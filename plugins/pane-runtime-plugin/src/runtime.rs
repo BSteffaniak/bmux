@@ -16380,6 +16380,45 @@ async fn shutdown_removed_runtimes(
     shutdown_panes_owned(host, panes, true).await
 }
 
+/// A host with a runtime whose panes run `/bin/sh`, and attach tokens.
+#[cfg(test)]
+pub(crate) fn running_host_for_test() -> PaneRuntimeHost {
+    struct NoTokens;
+    impl bmux_attach_token_state::AttachTokens for NoTokens {
+        fn issue(&self, _: SessionId) -> bmux_attach_token_state::AttachGrant {
+            unreachable!("nothing attaches")
+        }
+        fn consume(
+            &self,
+            _: SessionId,
+            _: Uuid,
+        ) -> std::result::Result<(), bmux_attach_token_state::AttachTokenValidationError> {
+            unreachable!("nothing attaches")
+        }
+        fn remove_for_session(&self, _: SessionId) {}
+    }
+    let mut host = PaneRuntimeHost::detached();
+    host.attach_tokens = Some(bmux_attach_token_state::AttachTokenPort::local(Arc::new(
+        NoTokens,
+    )));
+    activate_pane_runtime(
+        &host,
+        PaneRuntimePluginConfig {
+            shell: "/bin/sh".into(),
+            pane_term: "xterm-256color".into(),
+            bracketed_paste: true,
+            shell_integration_root: None,
+            scrollback_rows: 100,
+            images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+            colors: bmux_terminal_protocol::ReportedColors::default(),
+        },
+        PanePaddingConfig::default(),
+        viewport_owner::ViewportSettings::default(),
+    )
+    .expect("activate pane runtime");
+    host
+}
+
 pub(crate) fn activate_pane_runtime(
     host: &PaneRuntimeHost,
     config: PaneRuntimePluginConfig,

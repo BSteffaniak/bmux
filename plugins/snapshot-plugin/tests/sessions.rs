@@ -539,6 +539,6 @@ async fn live_restore() -> author::Result<()> {
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_live_restore_is_refused_while_sessions_run() {
+async fn a_live_restore_brings_back_what_is_missing() {
     live_restore().await.unwrap();
 }

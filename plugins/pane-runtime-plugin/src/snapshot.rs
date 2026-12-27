@@ -255,6 +255,10 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
         snapshot: ParticipantSnapshot,
     ) -> author::Result<()> {
         let host = self.snapshot_participant(&snapshot.participant_id)?;
+        let recorded = host.session_records().list().await.map_err(failed)?;
+        if let Ok(mut ran) = self.ran_at_validate.lock() {
+            *ran = running(&host, &recorded);
+        }
         author::blocking("pane-runtime-snapshot", move || {
             let (payload, mut bad) = decode_missing(&host, &snapshot)?;
             validate_payload_restore(&host, &payload).map_err(failed)?;
@@ -280,24 +284,11 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
         snapshot: ParticipantSnapshot,
     ) -> author::Result<()> {
         let host = self.snapshot_participant(&snapshot.participant_id)?;
-        let recorded = host.session_records().list().await.map_err(failed)?;
-        let restored = match decode_missing(&host, &snapshot) {
-            Ok((payload, unreadable)) => {
-                let (host, owned) = (host.clone(), recorded.iter().copied().collect());
-                author::blocking("pane-runtime-snapshot", move || {
-                    // A session whose panes are all lost executions ends with them.
-                    let ended = sessions_not_restored(&payload);
-                    apply_pane_runtime_payload(&host, &payload, |session| {
-                        BTreeSet::contains(&owned, &session)
-                    })
-                    .map(|(_, bad)| (ended, [unreadable, bad].concat()))
-                })
-                .await?
-                .map_err(failed)
-            }
-            Err(error) => Err(error),
-        };
-        settle(&host, recorded, restored).await
+        let ran = self
+            .ran_at_validate
+            .lock()
+            .map_or_default(|mut ran| std::mem::take(&mut *ran));
+        restore_missing(&host, &snapshot, ran).await
     }
 
     async fn quiesce(&self, _cx: &author::Call, participant_id: String) -> author::Result<()> {
@@ -306,57 +297,167 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
     }
 }
 
+/// The sessions of `recorded` that run or start now.
+fn running(host: &crate::runtime::PaneRuntimeHost, recorded: &[SessionId]) -> BTreeSet<SessionId> {
+    recorded
+        .iter()
+        .copied()
+        .filter(|session| host.session_runs_or_starts(*session))
+        .collect()
+}
+
+/// What became of the saved sessions that did not run.
+#[derive(Default)]
+struct Restored {
+    /// Their programs were started.
+    started: Vec<SessionId>,
+    /// They ended with the server that ran them.
+    ended: Vec<SessionId>,
+    /// They cannot be restored.
+    bad: Vec<BadSession>,
+    /// One that was started has a floating pane that every session shows.
+    shown_everywhere: bool,
+}
+
+/// Start what `snapshot` has of the sessions that do not run. Those of `ran`
+/// ran when the restore began: one of them that is missing by now was closed.
+async fn restore_missing(
+    host: &crate::runtime::PaneRuntimeHost,
+    snapshot: &ParticipantSnapshot,
+    mut ran: BTreeSet<SessionId>,
+) -> author::Result<()> {
+    let recorded = host.session_records().list().await.map_err(failed)?;
+    ran.extend(running(host, &recorded));
+    let restored = match decode_missing(host, snapshot) {
+        Ok((payload, unreadable)) => {
+            let (host, owned) = (
+                host.clone(),
+                recorded.iter().copied().collect::<BTreeSet<_>>(),
+            );
+            author::blocking("pane-runtime-snapshot", move || {
+                start_missing(&host, &payload, unreadable, &owned)
+            })
+            .await?
+            .map_err(failed)
+        }
+        Err(error) => Err(error),
+    };
+    settle(host, recorded, ran, restored).await
+}
+
+fn start_missing(
+    host: &crate::runtime::PaneRuntimeHost,
+    payload: &PaneRuntimeSnapshotV1,
+    unreadable: Vec<BadSession>,
+    recorded: &BTreeSet<SessionId>,
+) -> bmux_error::Result<Restored> {
+    // A session whose panes are all lost executions ends with them.
+    let ended = sessions_not_restored(payload);
+    let (_, bad) =
+        apply_pane_runtime_payload(host, payload, |session| recorded.contains(&session))?;
+    let started: Vec<&PaneRuntimeSessionSnapshotV1> = payload
+        .sessions
+        .iter()
+        .filter(|entry| {
+            !ended.contains(&SessionId(entry.session_id))
+                && !bad.iter().any(|bad| bad.session == Some(entry.session_id))
+        })
+        .collect();
+    Ok(Restored {
+        shown_everywhere: started.iter().any(|entry| {
+            entry
+                .floating_surfaces
+                .iter()
+                .any(|surface| surface.scope == FloatingPaneScope::ServerGlobal)
+        }),
+        started: started
+            .iter()
+            .map(|entry| SessionId(entry.session_id))
+            .collect(),
+        ended,
+        bad: [unreadable, bad].concat(),
+    })
+}
+
 /// End the restore of the sessions `recorded` when it started: those with no
-/// runtime now, and none on its way, were not restored. `restored` holds the
-/// sessions that ended with the server, and those that cannot be restored.
+/// runtime now, and none on its way, were not restored. Sessions may have been
+/// closed since: they are gone, and what was started of them is stopped.
 async fn settle(
     host: &crate::runtime::PaneRuntimeHost,
     recorded: Vec<SessionId>,
-    restored: author::Result<(Vec<SessionId>, Vec<BadSession>)>,
+    ran: BTreeSet<SessionId>,
+    restored: author::Result<Restored>,
 ) -> author::Result<()> {
     let records = host.session_records();
-    let (ended, mut bad) = match restored {
-        Ok((ended, bad)) => (ended, Ok(bad)),
-        Err(error) => (Vec::new(), Err(error)),
+    let now = records.list().await.unwrap_or_else(|error| {
+        warn!(%error, "session records not listed after a restore; none is taken for closed");
+        recorded.clone()
+    });
+    let (restored, bad) = match restored {
+        Ok(mut restored) => {
+            let bad = std::mem::take(&mut restored.bad);
+            (restored, Ok(bad))
+        }
+        Err(error) => (Restored::default(), Err(error)),
     };
-    if let Ok(bad) = &mut bad {
-        let known: BTreeSet<Uuid> = bad.iter().filter_map(|bad| bad.session).collect();
-        for session in &recorded {
-            if !host.session_runs_or_starts(*session)
-                && !ended.contains(session)
-                && !known.contains(&session.0)
-            {
-                bad.push(BadSession {
-                    session: Some(session.0),
-                    name: None,
-                    reason: "it was saved without its panes".into(),
-                });
-            }
-        }
-        for bad in bad {
-            if let Some(session) = bad.session {
-                bad.name = records.name(SessionId(session)).await;
-            }
+    // One closed before its programs started had no runtime to stop yet.
+    for session in &restored.started {
+        if !now.contains(session)
+            && let Err(error) =
+                crate::handlers::pane_commands::stop_session_runtime(host, *session).await
+        {
+            warn!(session_id = %session.0, ?error, "session closed during its restore not stopped");
         }
     }
-    // A session with no runtime cannot be opened: its record, contexts and
-    // selections go, and what was saved of it stays in the copy the
-    // snapshot plugin keeps.
-    let unrecorded: Vec<SessionId> = bad
-        .iter()
-        .flatten()
-        .filter_map(|bad| bad.session.map(SessionId))
-        .filter(|session| !recorded.contains(session))
-        .collect();
-    for session in unrecorded {
-        records.release(session).await;
-    }
+    let bad = match bad {
+        Ok(mut bad) => {
+            for session in &recorded {
+                if !host.session_runs_or_starts(*session)
+                    && !restored.started.contains(session)
+                    && !restored.ended.contains(session)
+                    && !bad.iter().any(|bad| bad.session == Some(session.0))
+                {
+                    bad.push(BadSession {
+                        session: Some(session.0),
+                        name: None,
+                        reason: "it was saved without its panes".into(),
+                    });
+                }
+            }
+            // A session with no runtime cannot be opened: its record, contexts
+            // and selections go, and what was saved of it stays in the copy the
+            // snapshot plugin keeps.
+            for session in bad.iter().filter_map(|bad| bad.session.map(SessionId)) {
+                if !recorded.contains(&session) {
+                    records.release(session).await;
+                }
+            }
+            // Closed by someone, not lost.
+            bad.retain(|bad| {
+                !bad.session.map(SessionId).is_some_and(|session| {
+                    ran.contains(&session)
+                        || (recorded.contains(&session) && !now.contains(&session))
+                })
+            });
+            for bad in &mut bad {
+                if let Some(session) = bad.session {
+                    bad.name = records.name(SessionId(session)).await;
+                }
+            }
+            Ok(bad)
+        }
+        Err(error) => Err(error),
+    };
     for session in recorded {
         if !host.session_runs_or_starts(session)
             && let Err(error) = records.forget(session).await
         {
             warn!(session_id = %session.0, %error, "unrestored session's record not forgotten");
         }
+    }
+    // Clients attached to other sessions show it too.
+    if restored.shown_everywhere {
+        crate::handlers::pane_commands::emit_attach_view_changed_scene_all(host);
     }
     let bad = bad?;
     if bad.is_empty() {
@@ -987,7 +1088,7 @@ mod tests {
     };
     use bmux_plugin_sdk::StatefulPluginSnapshot;
     use bmux_session_models::SessionId;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     /// Records of sessions, and whether each was known to start when it was
     /// recorded.
@@ -995,6 +1096,8 @@ mod tests {
     struct Records {
         host: std::sync::OnceLock<crate::runtime::PaneRuntimeHost>,
         recorded: std::sync::Mutex<Vec<SessionId>>,
+        /// Closed right after the records are listed for the first time.
+        closes: std::sync::Mutex<Vec<SessionId>>,
     }
 
     impl crate::owner_state::SessionRecords for Records {
@@ -1014,12 +1117,75 @@ mod tests {
         }
 
         fn list(&self) -> crate::owner_state::Pending<'_, Vec<SessionId>> {
-            Box::pin(std::future::ready(Ok(self
-                .recorded
-                .lock()
-                .unwrap()
-                .clone())))
+            let mut recorded = self.recorded.lock().unwrap();
+            let listed = recorded.clone();
+            let closed = std::mem::take(&mut *self.closes.lock().unwrap());
+            recorded.retain(|session| !closed.contains(session));
+            drop(recorded);
+            Box::pin(std::future::ready(Ok(listed)))
         }
+    }
+
+    /// A saved session with one pane, which runs `/bin/sh`.
+    fn saved_session(id: SessionId) -> serde_json::Value {
+        serde_json::json!({
+            "session_id": id.0,
+            "panes": [{ "id": crate::ids::new_uuid(), "shell": "/bin/sh" }],
+        })
+    }
+
+    fn saved(sessions: &[serde_json::Value]) -> super::ParticipantSnapshot {
+        super::ParticipantSnapshot {
+            participant_id: super::PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().into(),
+            schema_version: PANE_RUNTIME_PLUGIN_SNAPSHOT_VERSION,
+            payload: serde_json::to_vec(&serde_json::json!({ "sessions": sessions })).unwrap(),
+        }
+    }
+
+    /// One that is closed while the programs start has no runtime to stop yet:
+    /// the restore stops it, and says nothing of it.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_closed_during_its_restore_does_not_run() {
+        let records = switchy_thread::sync::Arc::new(Records::default());
+        let host = crate::runtime::running_host_for_test().with_session_records(records.clone());
+        let [closed, kept] = [1, 2].map(|id| SessionId(switchy_uuid::Uuid::from_u128(id)));
+        *records.recorded.lock().unwrap() = vec![closed, kept];
+        *records.closes.lock().unwrap() = vec![closed];
+
+        let snapshot = saved(&[saved_session(closed), saved_session(kept)]);
+        super::restore_missing(&host, &snapshot, BTreeSet::new())
+            .await
+            .unwrap();
+        assert_eq!(*records.recorded.lock().unwrap(), [kept]);
+        assert_eq!(host.session_runtime_handle().0.active_session_ids(), [kept]);
+        crate::handlers::pane_commands::stop_session_runtime(&host, kept)
+            .await
+            .unwrap();
+    }
+
+    /// What the person closes meanwhile did not fail to come back, whether the
+    /// restore was still checking the file or already restoring from it.
+    #[switchy_async::test]
+    async fn a_running_session_closed_during_a_restore_is_no_failure() {
+        let records = switchy_thread::sync::Arc::new(Records::default());
+        let host =
+            crate::runtime::PaneRuntimeHost::detached().with_session_records(records.clone());
+        let [early, late, lost] =
+            [1, 2, 3].map(|id| SessionId(switchy_uuid::Uuid::from_u128(id)));
+        *records.recorded.lock().unwrap() = vec![early, late, lost];
+        *records.closes.lock().unwrap() = vec![late];
+
+        let damaged = |id: SessionId| serde_json::json!({ "session_id": id.0, "panes": "?" });
+        let snapshot = saved(&[damaged(early), damaged(late), damaged(lost)]);
+        let failed = super::restore_missing(&host, &snapshot, BTreeSet::from([early]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(failed.contains(&lost.0.to_string()), "{failed}");
+        for closed in [early, late] {
+            assert!(!failed.contains(&closed.0.to_string()), "{failed}");
+        }
+        assert_eq!(*records.recorded.lock().unwrap(), []);
     }
 
     /// Its record comes before its runtime: a restore that sees only the
@@ -1035,7 +1201,7 @@ mod tests {
         drop(host.record_session(lost, None).await.unwrap());
 
         let listed = host.session_records().list().await.unwrap();
-        let failed = super::settle(&host, listed, Ok((Vec::new(), Vec::new())))
+        let failed = super::settle(&host, listed, BTreeSet::new(), Ok(super::Restored::default()))
             .await
             .unwrap_err()
             .to_string();

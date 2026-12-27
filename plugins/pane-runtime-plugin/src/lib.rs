@@ -189,6 +189,10 @@ pub struct PaneRuntimePlugin {
     /// Whether this is a frontend instance: it binds the ports and runs no
     /// pane runtime of its own.
     is_frontend: switchy_thread::sync::atomic::AtomicBool,
+    /// The sessions that ran when a snapshot was last checked, for the restore
+    /// that follows.
+    ran_at_validate:
+        switchy_thread::sync::Mutex<std::collections::BTreeSet<bmux_session_models::SessionId>>,
 }
 
 fn slot_mut<T>(
