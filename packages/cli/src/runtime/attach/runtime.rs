@@ -20988,12 +20988,7 @@ async fn execute_attach_event_actions(
                     continue;
                 }
                 let shown_before = view_state.scroll_presentation();
-                // Keys work in the view from here on: back at the live end it is still theirs.
-                if view_state.holds_input()
-                    && let Some(view) = view_state.focused_scrollback_mut()
-                {
-                    view.opened_by_mouse = false;
-                }
+                view_state.keep_scroll_mode();
                 if let Err(error) =
                     handle_attach_ui_action_with_scrollback(client, &action, view_state, now).await
                 {
@@ -21479,6 +21474,7 @@ async fn handle_attach_action_dispatch(
         }
         AttachEventAction::Ui(ui_action) => {
             let shown_before = view_state.scroll_presentation();
+            view_state.keep_scroll_mode();
             if let Err(error) =
                 handle_attach_ui_action_with_scrollback(client, &ui_action, view_state, now).await
             {
