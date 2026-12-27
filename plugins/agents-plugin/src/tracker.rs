@@ -178,6 +178,8 @@ impl Tracker {
                 self.report(&view, &report);
             }
             if let Some(track) = self.tracks.get_mut(&view.pane_id) {
+                // The pane may have moved to another session.
+                track.session_id = view.session_id;
                 let inherited = track
                     .inherited
                     .get_or_insert_with(|| (view.title.clone(), view.progress.clone()));
@@ -601,6 +603,20 @@ mod tests {
             screen_revision,
             foreground_revision: 0,
         }
+    }
+
+    /// An agent's screen is read, and its state told, where its pane is now.
+    #[test]
+    fn an_agent_goes_along_with_its_pane_to_another_session() {
+        let mut pane = Pane::claude();
+        pane.show(None, "", 1_000);
+        let session_id = Uuid::from_u128(10);
+        pane.tracker.set_views(vec![PaneView {
+            session_id,
+            ..view(None, 2)
+        }]);
+        assert_eq!(pane.tracker.screens_to_read(), [(session_id, PANE)]);
+        assert_eq!(pane.tracker.snapshot()[0].session_id, session_id);
     }
 
     /// A pane: its retained signals, then its screen read at that revision,
