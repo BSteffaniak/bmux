@@ -697,8 +697,8 @@ impl BmuxSnapshotOrchestrator {
         };
         format!(
             "Nothing is saved until {path}{whose} is moved away; then run `bmux server save`. If \
-             it can be read again, restart the server to restore it: what runs then is saved \
-             beside it"
+             it can be read again, restore it with `bmux server restore --yes` or by restarting the \
+             server: what runs then is saved beside it"
         )
     }
 
