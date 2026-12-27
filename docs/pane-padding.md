@@ -70,10 +70,10 @@ bmux pane-padding configure
 
 ```toml
 [keybindings.runtime]
-"Ctrl+A P" = "plugin:bmux.pane_runtime:pane-padding-configure"
+p = "plugin:bmux.pane_runtime:pane-padding-configure"
 ```
 
-The recommended chord is `Ctrl+A, P`. The modal previews edge padding, content
+That is `Ctrl+A`, then `p`, instead of the previous tab. The modal previews edge padding, content
 limits, presets, and alignment immediately without changing pane outer
 rectangles or split ratios. `Esc` cancels and restores the underlying
 declarative/runtime state; `Enter` applies once.
@@ -184,7 +184,7 @@ gutters. Resizing below 180 columns returns it to normal full-width behavior.
 
 To preview and adopt the same result interactively:
 
-1. Focus the pane on the superwide monitor and run `bmux pane-padding configure` (or press the recommended `Ctrl+A, P` binding).
+1. Focus the pane on the superwide monitor and run `bmux pane-padding configure` (or press the `Ctrl+A`, `p` binding from above).
 2. Keep **Scope** on **Current pane** and choose **Centered 120**. The pane's outer rectangle and neighboring split ratios remain unchanged while its PTY becomes at most 120 columns and the content is centered.
 3. Resize the terminal or move the pane between narrow and wide layouts to inspect clamping. Padding consumes only available interior space and never expands or rearranges the pane.
 4. Press `Esc` to restore the exact prior geometry, or choose a lifetime and press `Enter` to apply. Use **Global default** only when future panes should inherit the same 120-column centered constraint.

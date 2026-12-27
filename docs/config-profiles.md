@@ -70,7 +70,7 @@ active_profile = "dev_local"
 layer_order = ["defaults", "profile:vim", "profile:team_base", "profile:active", "config"]
 
 [composition.profiles.team_base]
-extends = ["tmux_compat", "zellij_compat"]
+extends = ["zellij_compat", "tmux_compat"]
 
 [composition.profiles.team_base.patch.general]
 server_timeout = 9000
@@ -106,7 +106,11 @@ active_profile = "tmux_compat"
 ```
 
 This enables the built-in tmux-style profile (including `ctrl+b` prefix and
-common pane/window keys) as your active profile.
+common pane/window keys) as your active profile. As in tmux, the prefix and one
+key run one command, then keys go to the pane again; `ctrl+b ctrl+b` sends one
+`ctrl+b`. Your own keys belong in `[keybindings.runtime]`; those in
+`[keybindings.modes.normal.bindings]` work after the prefix too, as long as no
+key enters mode `normal`.
 
 ## Quick Preset: zellij
 
@@ -126,8 +130,10 @@ as its source of truth. Actions without a meaningful bmux equivalent are
 omitted rather than mapped to unrelated behavior. These currently include
 locked mode, pane/tab renaming, floating and stacked panes, pane movement and
 groups, synchronized tabs, scrollback editing/search, session-manager UI, and
-writing a literal mode-prefix key. Personal prefix schemes such as `ctrl+a`
-belong in user configuration, not this compatibility profile.
+writing a literal mode-prefix key. The profile turns the prefix off
+(`prefix = ""`), so `ctrl+a` goes to the program in the pane. Personal prefix
+schemes such as `ctrl+a` belong in user configuration, not this compatibility
+profile.
 
 ## Compose tmux + zellij + local overrides
 
@@ -136,14 +142,16 @@ belong in user configuration, not this compatibility profile.
 active_profile = "my_combo"
 
 [composition.profiles.my_combo]
-extends = ["tmux_compat", "zellij_compat"]
+extends = ["zellij_compat", "tmux_compat"]
 
 [composition.profiles.my_combo.patch.general]
 server_timeout = 9000
 ```
 
-Because parent application is left-to-right, `zellij_compat` (rightmost here)
-wins on conflicting keys.
+Because parent application is left-to-right, `tmux_compat` (rightmost here)
+wins on conflicting settings. This order matters: `zellij_compat` turns the
+prefix off, and `tmux_compat` sets it to `ctrl+b`. `bmux config profiles lint`
+warns when a later profile turns off the prefix of an earlier one.
 
 ## Example: Rightmost Parent Wins
 
@@ -167,6 +175,12 @@ Effective `general.server_timeout` is `200`.
 
 Modal keybindings are configured under `keybindings.modes`. Profile composition
 can patch the whole keybinding block or only specific nested keys.
+
+`keybindings.runtime` holds the keys after the prefix. They work in every
+passthrough mode, and without the prefix in mode `normal`, together with the
+keys that plugins propose. A mode's own bindings and `keybindings.global` win
+over them; in mode `normal`, your runtime keys win over its default bindings.
+Write the keys without the prefix (one written with it means the same).
 
 `enter_mode <mode_id>` targets are validated at startup. Invalid targets fail
 startup with a configuration error.

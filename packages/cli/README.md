@@ -332,7 +332,10 @@ Attach also supports follow mode:
 
 Attach UI defaults (user-overridable via keybindings):
 
+- `Ctrl-A` is the prefix: it and one key run one command, then keys go to the pane again. `Ctrl-A` twice sends it to the pane once, and `Ctrl-A Esc` takes it back. After an unbound key, the pane gets both keys
 - `Ctrl-A d`: detach
+- `Ctrl-A ?`: help, with every key that works
+- `Ctrl-A c`: new tab; `Ctrl-A x`: close the pane
 - `Ctrl-A [`: enter scrollback mode for the focused pane
 - scrollback mode: arrows or `h/j/k/l` move the cursor, `v` starts selection, `y` copies selection, `Enter` copies selection and exits (or just exits if nothing is selected), `PageUp/PageDown` page, `Ctrl-Y/Ctrl-E` line-scroll the viewport, `g/G` top/bottom, `Ctrl-A ]` or `Esc` cancel selection / exit
 
@@ -340,6 +343,20 @@ Key names are case-insensitive: write a shifted letter as `shift+g`
 (`G` alone means `g`). A binding matches the key however the terminal
 reports it, whether as the lowercase letter with Shift or as the uppercase
 letter typed; help and hints show it as `G`.
+
+The keys after the prefix are `[keybindings.runtime]`, written without it, and those that
+plugins propose; your own win. `prefix` names another key, and `prefix = ""` turns it off, so
+that `Ctrl-A` always goes to the shell:
+
+```toml
+[keybindings]
+prefix = "ctrl+b"
+
+[keybindings.runtime]
+m = "zoom_pane" # Ctrl-B m
+```
+
+A binding of your own on the prefix key itself, global or in the mode, takes its place.
 
 Prefix timeout behavior is configurable under `[keybindings]`:
 

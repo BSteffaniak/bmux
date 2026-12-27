@@ -580,7 +580,8 @@ send-attach key=<chord>
 
 #### `prefix-key`
 
-Compatibility alias that sends `Ctrl-A` plus one key via `send-attach`.
+Compatibility alias that sends the prefix key (`keybindings.prefix`, `Ctrl-A` by
+default) plus one key via `send-attach`.
 
 ```
 prefix-key key=<char>

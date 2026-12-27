@@ -37,7 +37,7 @@ the terminal's edge. Either way the status hint says which terminal sizes it,
 at what size, and which key takes it:
 
 ```text
-sized by laptop (120x40) | C-a = take | C-a ? help
+sized by laptop (120x40) | Ctrl-A = take | Ctrl-A ? help
 ```
 
 A terminal names itself with `BMUX_CLIENT_NAME`, or its host name.

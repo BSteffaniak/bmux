@@ -64,7 +64,7 @@ bmux list-sessions
 bmux attach dev
 ```
 
-Inside an attached session, `bmux detach` disconnects the client without intentionally terminating the session. Read [configuration profiles](docs/config-profiles.md) for modal and tmux-compatible interaction rather than assuming another multiplexer’s keybindings.
+Inside an attached session, `Ctrl-A d` or `bmux detach` disconnects the client without intentionally terminating the session. Read [configuration profiles](docs/config-profiles.md) for modal and tmux-compatible interaction rather than assuming another multiplexer’s keybindings.
 
 ## Architecture
 
