@@ -1,5 +1,6 @@
-//! The functions of the host under servers of HTTP.
+//! The functions of the host under `http`: its servers, and the answers its clients get.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use crate::held::Held;
 use crate::host::State;
 use crate::machine::exchange::{Event, Rules, Trouble};
 use crate::machine::files::error_number;
+use crate::machine::replies::{Follows, Replies, Reply};
 use crate::machine::serve::{Ending, Said, Server};
 use crate::machine::sockets::Listening;
 
@@ -195,7 +197,98 @@ fn message(rt: &mut Runtime, args: &[Value], is_chunked: bool, ends: bool) -> Js
     Ok(bytes)
 }
 
+/// A reply, as `[kind, ...]`.
+fn reply(rt: &mut Runtime, reply: Reply) -> JsResult<Value> {
+    let mut list = List {
+        rt,
+        all: Vec::new(),
+    };
+    match reply {
+        // `status, reason, whether HTTP/1.1, what follows (0 another head, 1 a body, 2 a body and
+        // maybe other answers, 3 no HTTP)`, and the fields.
+        Reply::Head(head, follows) => {
+            list.add(0_u32.into());
+            list.add(u32::from(head.status).into());
+            list.add_text(head.reason.as_bytes());
+            list.add(Value::Bool(head.version == Version::Http11));
+            let follows: u32 = match follows {
+                Follows::Head => 0,
+                Follows::Body { stays } => 1 + u32::from(stays),
+                Follows::Other => 3,
+            };
+            list.add(follows.into());
+            list.add_headers(&head.headers);
+        }
+        Reply::Body(piece) => {
+            list.add(1_u32.into());
+            let piece = list.rt.new_uint8_array_of(piece)?;
+            list.add(piece);
+        }
+        Reply::End(trailers) => {
+            list.add(2_u32.into());
+            list.add_headers(&trailers);
+        }
+    }
+    Ok(list.finish())
+}
+
+/// Defines what clients read answers with.
+fn define_replies(define: &mut Define<'_>) {
+    // `(bytes of a head)`: a handle.
+    define.now("replies", |rt, state, args| {
+        let limits = Limits {
+            max_head_bytes: usize::try_from(bits(rt, args, 0)?).unwrap_or(usize::MAX),
+            max_headers: MOST_FIELDS,
+            ..Limits::DEFAULT
+        };
+        let replies = Rc::new(RefCell::new(Replies::new(limits)));
+        Ok(state.held.add(rt, replies))
+    });
+    // `(handle, method)`: a request was sent.
+    define.now("expect", |rt, state, args| {
+        let method = text(rt, args, 1)?;
+        if let Some(replies) = state.held.get::<RefCell<Replies>>(rt, args.first()) {
+            replies.borrow_mut().expect(method);
+        }
+        Ok(Value::Undefined)
+    });
+    // `(handle, bytes, or undefined at the end)`
+    define.now("take", |rt, state, args| {
+        let bytes = match args.get(1) {
+            None | Some(Value::Undefined) => None,
+            bytes => Some(copied(rt, bytes)?),
+        };
+        if let Some(replies) = state.held.get::<RefCell<Replies>>(rt, args.first()) {
+            let mut replies = replies.borrow_mut();
+            match bytes {
+                None => replies.end(),
+                Some(bytes) => replies.take(&bytes),
+            }
+        }
+        Ok(Value::Undefined)
+    });
+    // `(handle)`: what came next, the name of what is wrong with it, or undefined.
+    define.now("nextReply", |rt, state, args| {
+        let Some(replies) = state.held.get::<RefCell<Replies>>(rt, args.first()) else {
+            return Ok(Value::Undefined);
+        };
+        let next = replies.borrow_mut().read();
+        match next {
+            Ok(None) => Ok(Value::Undefined),
+            Ok(Some(next)) => reply(rt, next),
+            Err(error) => Ok(rt.string_from_latin1(format!("{error:?}").as_bytes())),
+        }
+    });
+    // `(handle)`: the bytes after what ended HTTP.
+    define.now("restOfReplies", |rt, state, args| {
+        let replies = state.held.get::<RefCell<Replies>>(rt, args.first());
+        let rest = replies.map_or_else(Vec::new, |replies| replies.borrow_mut().rest());
+        rt.new_uint8_array_of(rest)
+    });
+}
+
 pub fn define(define: &mut Define<'_>) {
+    define_replies(define);
     // `(tell, address or undefined, port, backlog, whether only IPv6, ...rules)`: `[number, handle,
     // address, port]`. `tell(undefined, said)` hears of all that `hear` lists.
     define.now("serve", |rt, state, args| {

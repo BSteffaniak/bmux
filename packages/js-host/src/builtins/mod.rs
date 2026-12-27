@@ -83,6 +83,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/files", include_str!("internal/files.js")),
     ("internal/glob", include_str!("internal/glob.js")),
     (
+        "internal/http-client",
+        include_str!("internal/http-client.js"),
+    ),
+    (
         "internal/http-server",
         include_str!("internal/http-server.js"),
     ),
@@ -237,6 +241,7 @@ pub fn costly(name: &str) -> &'static [&'static str] {
         ],
         "crypto" => &["subtle", "webcrypto"],
         "http" => &[
+            "Agent",
             "ClientRequest",
             "IncomingMessage",
             "OutgoingMessage",

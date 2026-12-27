@@ -1,0 +1,411 @@
+### an answer
+const server = http.createServer((q, r) => { log(q.method, q.url, q.rawHeaders.filter((_, i, all) => all[i - 1] !== "Host")); r.setHeader("X-A", ["1", "2"]); r.sendDate = false; r.end("hello"); }).listen(0, "127.0.0.1", () => {
+  const { port } = server.address();
+  const request = http.get(`http://127.0.0.1:${port}/a?b=c#d`, (response) => {
+    log(response.statusCode, response.statusMessage, response.httpVersion, response.headers, response.rawHeaders, response instanceof http.IncomingMessage, response.req === request, response.url, response.method);
+    response.setEncoding("utf8").on("data", (text) => log(text)).on("end", () => { log(response.complete, response.trailers); server.close(() => log("closed")); });
+  });
+  log(request.method, request.path, request.host, request.protocol, request.getHeader("host") === `127.0.0.1:${port}`, request.agent === http.globalAgent, request instanceof http.OutgoingMessage, request.finished, request.shouldKeepAlive, request.useChunkedEncodingByDefault);
+  for (const name of ["socket", "finish", "response", "close", "error", "abort", "timeout"]) request.on(name, () => log("event", name));
+});
+---
+GET /a?b=c 127.0.0.1 http: true true true true true false
+event socket
+event finish
+GET /a?b=c [ 'Host', 'Connection', 'keep-alive' ]
+200 OK 1.1 {
+  'x-a': '1, 2',
+  connection: 'keep-alive',
+  'keep-alive': 'timeout=5',
+  'content-length': '5'
+} [
+  'X-A',
+  '1',
+  'X-A',
+  '2',
+  'Connection',
+  'keep-alive',
+  'Keep-Alive',
+  'timeout=5',
+  'Content-Length',
+  '5'
+] true true  null
+event response
+hello
+true {}
+event close
+closed
+### bodies of requests
+const server = http.createServer(async (q, r) => {
+  let text = "";
+  for await (const piece of q) text += piece;
+  r.end(JSON.stringify([q.method, q.headers["content-length"], q.headers["transfer-encoding"], q.headers.connection, text.length > 20 ? text.length : text, q.trailers]));
+}).listen(0, "127.0.0.1", async () => {
+  const { port } = server.address();
+  const ask = (options, send) => new Promise((done) => {
+    const request = http.request({ port, host: "127.0.0.1", ...options }, async (response) => {
+      let text = "";
+      for await (const piece of response) text += piece;
+      log(text);
+      done();
+    });
+    send(request);
+  });
+  await ask({ method: "POST" }, (request) => request.end("once"));
+  await ask({ method: "post" }, (request) => { request.write("a"); request.write("b"); request.end("c"); });
+  await ask({ method: "PUT", headers: { "Content-Length": 4 } }, (request) => { request.write("ab"); request.end("cd"); });
+  await ask({ method: "POST" }, (request) => request.end());
+  await ask({ method: "GET" }, (request) => request.end());
+  await ask({ method: "POST", headers: { Trailer: "Sum" } }, (request) => { request.write("x"); request.addTrailers({ Sum: "1" }); request.end(); });
+  await ask({ method: "POST" }, (request) => { require("stream").Readable.from(Array(100).fill("0123456789")).pipe(request); });
+  await ask({ method: "POST" }, (request) => {
+    let left = 40;
+    const more = () => { while (left-- > 0) if (!request.write("x".repeat(100000))) return request.once("drain", more); request.end(); };
+    more();
+  });
+  await ask({ method: "POST", agent: false }, (request) => request.end("alone"));
+  server.close();
+});
+---
+["POST","4",null,"keep-alive","once",{}]
+["POST",null,"chunked","keep-alive","abc",{}]
+["PUT","4",null,"keep-alive","abcd",{}]
+["POST","0",null,"keep-alive","",{}]
+["GET",null,null,"keep-alive","",{}]
+["POST",null,"chunked","keep-alive","x",{"sum":"1"}]
+["POST",null,"chunked","keep-alive",1000,{}]
+["POST",null,"chunked","keep-alive",4000000,{}]
+["POST","5",null,"close","alone",{}]
+### heads of requests
+const server = net.createServer((socket) => {
+  let text = "";
+  socket.on("data", (piece) => { text += piece; if (text.includes("\r\n\r\n")) { log(text.replace(/:\d{4,5}\r/, ":PORT\r").split("\r\n")); socket.end("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"); } });
+}).listen(0, "127.0.0.1", async () => {
+  const { port } = server.address();
+  const ask = async (options, act) => { const request = http.request({ port, host: "127.0.0.1", ...options }); act?.(request); request.end(); const [response] = await events.once(request, "response"); response.resume(); await events.once(request, "close"); };
+  await ask({});
+  await ask({ path: "/x?y", headers: { "X-A": 1, "x-b": ["2", "3"], cookie: ["a=1", "b=2"] }, auth: "me:secret" });
+  await ask({ headers: ["Host", "own", "X-A", "1", "X-A", "2"] });
+  await ask({ headers: [["Host", "own"], ["X-A", "1"]] });
+  await ask({ setHost: false, agent: new http.Agent({ keepAlive: true }) });
+  await ask({ headers: { Host: "mine", Connection: "close" } });
+  await ask({ method: "OPTIONS", path: "*" });
+  await ask({}, (request) => { request.setHeader("Late", "1"); request.removeHeader("Host"); request.setHeader("X-Case", "a"); request.setHeader("x-case", "b"); });
+  await ask({}, (request) => request.flushHeaders());
+  server.close();
+});
+---
+[
+  'GET / HTTP/1.1',
+  'Host: 127.0.0.1:PORT',
+  'Connection: keep-alive',
+  '',
+  ''
+]
+[
+  'GET /x?y HTTP/1.1',
+  'X-A: 1',
+  'x-b: 2',
+  'x-b: 3',
+  'cookie: a=1; b=2',
+  'Host: 127.0.0.1:PORT',
+  'Authorization: Basic bWU6c2VjcmV0',
+  'Connection: keep-alive',
+  '',
+  ''
+]
+[
+  'GET / HTTP/1.1',
+  'Host: own',
+  'X-A: 1',
+  'X-A: 2',
+  'Connection: keep-alive',
+  '',
+  ''
+]
+[
+  'GET / HTTP/1.1',
+  'Host: own',
+  'X-A: 1',
+  'Connection: keep-alive',
+  '',
+  ''
+]
+[ 'GET / HTTP/1.1', 'Connection: keep-alive', '', '' ]
+[ 'GET / HTTP/1.1', 'Host: mine', 'Connection: close', '', '' ]
+[
+  'OPTIONS * HTTP/1.1',
+  'Host: 127.0.0.1:PORT',
+  'Connection: keep-alive',
+  '',
+  ''
+]
+[
+  'GET / HTTP/1.1',
+  'Late: 1',
+  'x-case: b',
+  'Connection: keep-alive',
+  '',
+  ''
+]
+[
+  'GET / HTTP/1.1',
+  'Host: 127.0.0.1:PORT',
+  'Connection: keep-alive',
+  '',
+  ''
+]
+### an agent that keeps connections
+const sockets = new Set();
+const server = http.createServer((q, r) => { sockets.add(q.socket); r.end(q.url); }).listen(0, "127.0.0.1", async () => {
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 2 });
+  const { port } = server.address();
+  const ask = (path) => new Promise((done, failed) => {
+    const request = http.get({ port, host: "127.0.0.1", path, agent }, (response) => { let text = ""; response.on("data", (piece) => { text += piece; }).on("end", () => done([text, request.reusedSocket])); }).on("error", failed);
+  });
+  log(await ask("/1"));
+  await new Promise((done) => setTimeout(done, 5));
+  const name = agent.getName({ port, host: "127.0.0.1" });
+  log(Object.keys(agent.freeSockets).length, Object.keys(agent.sockets).length, agent.freeSockets[name].length, agent.totalSocketCount);
+  log(await ask("/2"));
+  log((await Promise.all(["/3", "/4", "/5", "/6", "/7"].map(ask))).map(([text]) => text));
+  log(sockets.size);
+  await new Promise((done) => setTimeout(done, 5));
+  log(agent.totalSocketCount, Object.keys(agent.requests));
+  agent.destroy();
+  server.close(() => log("closed"));
+});
+---
+[ '/1', false ]
+1 0 1 1
+[ '/2', true ]
+[ '/3', '/4', '/5', '/6', '/7' ]
+2
+2 []
+closed
+### a free connection that closes is not used again
+let come = 0;
+const server = net.createServer((socket) => {
+  come++;
+  socket.on("error", () => {}).on("data", () => { socket.write("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na"); setTimeout(() => socket.end(), 10); });
+}).listen(0, "127.0.0.1", async () => {
+  const agent = new http.Agent({ keepAlive: true });
+  for (let i = 0; i < 2; i++) {
+    const [response] = await events.once(http.get({ port: server.address().port, host: "127.0.0.1", agent }), "response");
+    response.resume();
+    await events.once(response, "end");
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  log(come, agent.totalSocketCount);
+  server.close();
+});
+---
+2 0
+### nobody answers
+const server = net.createServer((socket) => socket.resume().end()).listen(0, "127.0.0.1", async () => {
+  const { port } = server.address();
+  const ask = (options, act) => new Promise((done) => {
+    const request = http.get({ port, host: "127.0.0.1", ...options }, () => log("response"));
+    request.on("error", (error) => log("error", error.code, error.message.replace(/:\d+$/, ":PORT"), request.destroyed)).on("close", () => { log("close", request.destroyed); done(); });
+    act?.(request);
+  });
+  await ask({});
+  await ask({ agent: false });
+  await new Promise((done) => server.close(done));
+  await ask({});
+  await ask({ host: "name.invalid" }, (request) => request.on("error", (error) => log(error.syscall)));
+  await ask({}, (request) => request.destroy());
+  await ask({}, (request) => request.destroy(new Error("mine")));
+  await ask({}, (request) => { request.on("abort", () => log("abort")); request.abort(); log(request.aborted); });
+  const control = new AbortController();
+  setImmediate(() => control.abort());
+  const silent = net.createServer(() => {}).listen(0, "127.0.0.1", async () => {
+    await ask({ port: silent.address().port, signal: control.signal }, (request) => request.on("error", (error) => log(error.name)));
+    await ask({ port: silent.address().port, timeout: 20 }, (request) => request.on("timeout", () => { log("timeout"); request.destroy(); }));
+    await ask({ port: silent.address().port }, (request) => request.setTimeout(20, () => { log("callback"); request.destroy(new Error("slow")); }));
+    process.exit();
+  });
+});
+---
+error ECONNRESET socket hang up false
+close true
+error ECONNRESET socket hang up false
+close true
+error ECONNREFUSED connect ECONNREFUSED 127.0.0.1:PORT false
+close true
+error ENOTFOUND getaddrinfo ENOTFOUND name.invalid false
+getaddrinfo
+close true
+error ECONNRESET socket hang up true
+close true
+error undefined mine true
+close true
+true
+close true
+abort
+error ABORT_ERR The operation was aborted true
+AbortError
+close true
+timeout
+error ECONNRESET socket hang up true
+close true
+callback
+error undefined slow true
+close true
+### answers that break off
+const answers = {
+  "a length": "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", "chunks": "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+  "no length": "HTTP/1.1 200 OK\r\n\r\nabc", "a head": "HTTP/1.1 200 OK\r\nConte", "no HTTP": "hello\r\n\r\n", "two lengths": "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+  "a bad chunk": "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", "a head too long": `HTTP/1.1 200 OK\r\nA: ${"a".repeat(17000)}\r\n\r\n`,
+};
+let answer;
+const server = net.createServer((socket) => { socket.on("error", () => {}).once("data", () => socket.end(answer)); }).listen(0, "127.0.0.1", async () => {
+  for (const name of Object.keys(answers)) {
+    answer = answers[name];
+    log(`# ${name}`);
+    await new Promise((done) => {
+      const request = http.get({ port: server.address().port, host: "127.0.0.1", agent: false }, (response) => {
+        response.setEncoding("latin1").on("data", (text) => log("data", text)).on("end", () => log("end")).on("aborted", () => log("aborted")).on("error", (error) => log("response error", error.code, error.message)).on("close", () => log("response close", response.complete, response.destroyed));
+      });
+      request.on("error", (error) => log("request error", error.code)).on("close", () => { log("close"); setTimeout(done, 5); });
+    });
+  }
+  server.close();
+});
+---
+# a length
+data abc
+aborted
+close
+response error ECONNRESET aborted
+response close false true
+# chunks
+data abc
+aborted
+close
+response error ECONNRESET aborted
+response close false true
+# no length
+data abc
+end
+response close true true
+close
+# a head
+request error ECONNRESET
+close
+# no HTTP
+request error HPE_INVALID_CONSTANT
+close
+# two lengths
+request error HPE_INVALID_TRANSFER_ENCODING
+close
+# a bad chunk
+request error HPE_INVALID_CHUNK_SIZE
+aborted
+close
+response error ECONNRESET aborted
+response close false true
+# a head too long
+request error HPE_HEADER_OVERFLOW
+close
+### what comes before the answer
+const server = http.createServer();
+server.on("checkContinue", (q, r) => { r.writeEarlyHints({ link: "</a>; rel=preload" }); r.writeContinue(); q.resume().on("end", () => r.end("fine")); });
+server.listen(0, "127.0.0.1", () => {
+  const request = http.request({ port: server.address().port, host: "127.0.0.1", method: "POST", headers: { Expect: "100-continue", "Content-Length": 2 } }, (response) => { log(response.statusCode); response.resume(); server.close(); });
+  request.on("information", (info) => log(info.statusCode, info.statusMessage, info.headers, info.rawHeaders)).on("continue", () => { log("continue"); request.end("ab"); });
+  request.flushHeaders();
+});
+---
+103 Early Hints { link: '</a>; rel=preload' } [ 'Link', '</a>; rel=preload' ]
+continue
+100 Continue {} []
+200
+### a connection that becomes something else, as a client
+const server = http.createServer().on("upgrade", (q, socket) => { socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\nfirst"); socket.pipe(socket); });
+server.on("connect", (q, socket) => socket.end("HTTP/1.1 200 Fine\r\n\r\ntunnel"));
+server.listen(0, "127.0.0.1", async () => {
+  const { port } = server.address();
+  const request = http.get({ port, host: "127.0.0.1", headers: { Connection: "Upgrade", Upgrade: "x" } }, () => log("response"));
+  const [response, socket, head] = await events.once(request, "upgrade");
+  log(response.statusCode, response.headers.upgrade, String(head), socket === request.socket, request.destroyed, socket.listenerCount("data"));
+  socket.write("echo");
+  log(String((await events.once(socket, "data"))[0]));
+  socket.end();
+  await events.once(socket, "close");
+  const other = http.request({ port, host: "127.0.0.1", method: "CONNECT", path: "a:1" }).on("connect", (response, socket, head) => { log(response.statusCode, response.statusMessage, String(head)); socket.end(); server.close(); });
+  other.end();
+  await events.once(other, "close");
+  const plain = http.createServer((q, r) => r.end("x")).listen(0, "127.0.0.1", () => {
+    http.get({ port: plain.address().port, host: "127.0.0.1", headers: { Connection: "Upgrade", Upgrade: "x" } }, (response) => { log(response.statusCode, response.upgrade); response.resume(); plain.close(); });
+  });
+});
+---
+101 x first true true 0
+echo
+200 Fine tunnel
+200 false
+### streams of the script's own
+const { Duplex } = require("stream");
+const make = (options) => {
+  const socket = new Duplex({
+    read() {},
+    write(piece, encoding, done) { text += piece; if (text.endsWith("\r\n\r\n")) setImmediate(() => { this.push("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"); this.push("\r\nok"); }); done(); },
+  });
+  log(options.host, options.port, options.path);
+  return socket;
+};
+let text = "";
+http.get({ host: "nowhere", path: "/x", createConnection: make }, (response) => { log(text.split("\r\n")); response.on("data", (piece) => log(String(piece))).on("end", () => log("end")); }).on("close", () => log("close"));
+---
+nowhere 80 undefined
+[ 'GET /x HTTP/1.1', 'Host: nowhere:80', 'Connection: close', '', '' ]
+ok
+end
+### options that are wrong, of clients
+for (const options of [{ path: "/a b" }, { protocol: "https:" }, { method: "A B" }, { method: 5 }, { host: 5 }, { agent: 5 }, { timeout: "a" }, { headers: { "a b": 1 } }, { headers: { a: "\n" } }, { port: 70000 }, { signal: 5 }, { maxHeaderSize: -1 }]) {
+  try { http.request(options).on("error", (error) => log("later", error.code)); log("fine"); } catch (error) { log(error.name, error.code, error.message); }
+}
+for (const address of ["nonsense", "https://localhost/"]) try { http.get(address); } catch (error) { log(error.name, error.code); }
+for (const options of [{ scheduling: "x" }, { maxTotalSockets: 0 }]) try { new http.Agent(options); } catch (error) { log(error.name, error.code, error.message); }
+log(http.globalAgent.keepAlive, http.globalAgent.options.timeout, http.Agent.defaultMaxSockets, new http.Agent().getName({ host: "a", port: 1, family: 4 }));
+---
+TypeError ERR_UNESCAPED_CHARACTERS Request path contains unescaped characters
+TypeError ERR_INVALID_PROTOCOL Protocol "https:" not supported. Expected "http:"
+TypeError ERR_INVALID_HTTP_TOKEN Method must be a valid HTTP token ["A B"]
+TypeError ERR_INVALID_ARG_TYPE The "options.method" property must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options.host" property must be of type string or one of undefined or null. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options.agent" property must be one of Agent-like Object, undefined, or false. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "timeout" argument must be of type number. Received type string ('a')
+TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"]
+TypeError ERR_INVALID_CHAR Invalid character in header content ["a"]
+RangeError ERR_SOCKET_BAD_PORT Port should be >= 0 and < 65536. Received type number (70000).
+TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received type number (5)
+RangeError ERR_OUT_OF_RANGE The value of "maxHeaderSize" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+TypeError ERR_INVALID_URL
+TypeError ERR_INVALID_PROTOCOL
+TypeError ERR_INVALID_ARG_VALUE The argument 'scheduling' must be one of: 'fifo', 'lifo'. Received 'x'
+RangeError ERR_OUT_OF_RANGE The value of "maxTotalSockets" is out of range. It must be >= 1. Received 0
+true 5000 Infinity a:1::4
+### answers nobody reads do not end the program
+const server = http.createServer((q, r) => r.end("x".repeat(10))).listen(0, "127.0.0.1", () => {
+  server.unref();
+  let left = 5;
+  for (let i = 0; i < 5; i++) http.get({ port: server.address().port, host: "127.0.0.1" }).on("close", () => { if (--left === 0) log("all"); });
+});
+---
+all
+### large answers wait for the reader
+const server = http.createServer((q, r) => { require("stream").Readable.from(function* () { for (let i = 0; i < 100; i++) yield Buffer.alloc(50000, i); }()).pipe(r); }).listen(0, "127.0.0.1", () => {
+  http.get({ port: server.address().port, host: "127.0.0.1" }, async (response) => {
+    await new Promise((done) => setTimeout(done, 100));
+    log(response.readableLength < 1000000);
+    let size = 0;
+    for await (const piece of response) size += piece.length;
+    log(size);
+    server.close();
+  });
+});
+---
+true
+5000000

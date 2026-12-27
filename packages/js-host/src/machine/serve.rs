@@ -899,6 +899,29 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_is_free_when_all_is_sent() {
+        const SIZE: usize = 8 << 20;
+        let site = Site::new();
+        let (client, line) = site.connect(4);
+        (&client).write_all(GET).unwrap();
+        assert_eq!(site.target(), "/1");
+        line.write(vec![b'x'; SIZE], &site.held, false);
+        line.answered(true);
+        assert_eq!(site.target(), "/2");
+        line.free();
+        (&client).write_all(b"rest").unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert!(site.desk.next().is_none());
+        (&client).read_exact(&mut vec![0; SIZE]).unwrap();
+        let (4, Said::Freed(stream, rest)) = site.hear() else {
+            panic!("it is not free");
+        };
+        // (Or it is still in the connection.)
+        assert!(rest.is_empty() || rest == b"rest");
+        drop(stream);
+    }
+
+    #[test]
     fn only_so_many_connections_are_open() {
         let site = Site::new();
         let listener = site.listener.try_clone().unwrap();

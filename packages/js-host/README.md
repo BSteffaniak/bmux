@@ -295,8 +295,8 @@ What else differs from Node:
 
 **`http`**
 
-- There are servers; `request`, `get` and connections of an `Agent` are missing.
-  Clients can use `fetch`.
+- `setGlobalProxyFromEnv`, `WebSocket` and proxies of an `Agent` are missing, and so
+  is `socketPath`.
 - A connection reads and checks requests on another thread, with the
   [`switchy_http_wire`](https://github.com/MoosicBox/MoosicBox) crate. The script
   hears of a request when its head is complete, and of the next one on that
@@ -318,6 +318,9 @@ What else differs from Node:
 - `headersTimeout`, `requestTimeout` and `keepAliveTimeout` are kept to exactly, so
   `connectionsCheckingInterval` does nothing. Changes count for connections that
   come after them.
+- Clients refuse what servers refuse, too: an answer with both `Content-Length` and
+  `Transfer-Encoding`, for one. If anything comes over a free connection of an
+  `Agent`, it closes, so that it never counts as the next answer.
 - A server that is closing ends each connection with its last answer, and not only
   when nothing was asked for a while.
 - A server has at most half as many connections as the system allows open files.
@@ -379,7 +382,8 @@ reject with it. This works:
 - **`dns`**: `lookup`, `setDefaultResultOrder` and `Resolver` objects. The system
   tells why it knows no address only in words, so each error but `EAI_AGAIN` is
   `ENOTFOUND`; `hints` change nothing.
-- **`https`**: agents with their settings. Servers can be made, but `listen` throws.
+- **`https`**: agents with their settings, without connections. Servers can be made,
+  but `listen` throws. For requests, there is `fetch`.
 - **`http2`**: `constants` and `getDefaultSettings`.
 - **`perf_hooks`**: `performance`, with `now` and `timeOrigin` alone.
 - **`readline`**: `cursorTo`, `moveCursor`, `clearLine` and `clearScreenDown`.
@@ -408,7 +412,7 @@ model.
 | --------------- | ---------------------------------------------------------------------------- |
 | `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir`, what `fs` reads |
 | `write`         | what `fs` changes                                                            |
-| `network`       | `fetch`, connections of `net`, and looking up names but `localhost`          |
+| `network`       | `fetch`, connections of `net` and `http`, looking up names but `localhost`   |
 | `listen`        | servers of `net` and `http`, each port, or all                               |
 | `child_process` | `process.kill` of other processes, `os.setPriority`                          |
 
