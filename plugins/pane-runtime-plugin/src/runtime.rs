@@ -8871,6 +8871,14 @@ impl SessionRuntimeManager {
             .get_mut(&session_id)
             .expect("runtime inserted before validation");
         runtime.fit_floating();
+        // Snapshots of older builds have the focus on a shared pane, which only
+        // clients have in focus now.
+        if runtime.is_shared_pane(focused_pane_id)
+            && let Some(tiled) = runtime.tiled_focus()
+        {
+            runtime.focused_pane_id = tiled;
+        }
+        let focused_pane_id = runtime.focused_pane_id;
         for surface in &mut runtime.floating_surfaces {
             surface.visible |= surface.pane_id == focused_pane_id;
         }
@@ -29471,6 +29479,54 @@ exit 7"#
         assert_eq!(*restored.last_requested_size.lock().unwrap(), (38, 40));
         let removed = manager.remove_runtime(session_id).expect("remove runtime");
         shutdown_runtime_handle(host, removed).await;
+    }
+
+    /// Older builds gave a session's focus to a pane of every client, which a session cannot
+    /// have in focus any more.
+    #[switchy_async::test]
+    async fn a_restored_session_has_its_tiled_pane_in_focus_not_a_shared_one() {
+        for (scope, keeps) in [
+            (FloatingPaneScope::ClientGlobal, false),
+            (FloatingPaneScope::ServerGlobal, false),
+            (FloatingPaneScope::PerSession, true),
+        ] {
+            let host = PaneRuntimeHost::detached();
+            let session = SessionId(crate::ids::new_uuid());
+            let [tiled, floating] = new_panes::<2>();
+            let (pane_exit_tx, _pane_exit_rx) = mpsc::unbounded_channel();
+            let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+            let mut manager = SessionRuntimeManager::new(
+                host.clone(),
+                shell.to_string(),
+                "xterm-256color".to_string(),
+                ProtocolProfile::Bmux,
+                true,
+                None,
+                PanePaddingConfig::default(),
+                pane_exit_tx,
+            );
+            let panes = [tiled, floating].map(|id| PaneRuntimeMeta {
+                id,
+                name: None,
+                shell: shell.to_string(),
+                launch: None,
+                resurrection: PaneResurrectionSnapshot::default(),
+            });
+            let request = RestoreRuntimeRequest {
+                layout_root: Some(PaneLayoutNode::Leaf { pane_id: tiled }),
+                focused_pane_id: floating,
+                floating_surfaces: vec![floating_surface(floating, scope)],
+                ..RestoreRuntimeRequest::default()
+            };
+            manager.restore_runtime(session, &panes, request).unwrap();
+            let expected = if keeps { floating } else { tiled };
+            assert_eq!(
+                manager.runtimes[&session].focused_pane_id, expected,
+                "{scope:?}"
+            );
+            let removed = manager.remove_runtime(session).unwrap();
+            shutdown_runtime_handle(&host, removed).await;
+        }
     }
 
     #[switchy_async::test]
