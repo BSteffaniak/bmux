@@ -106,6 +106,9 @@ impl TerminalCopies {
         self.route = self
             .place
             .map_or(CopyRoute::Local, |place| CopyRoute::new(setting, place));
+        if matches!(self.route, CopyRoute::Local) {
+            self.pending = None;
+        }
     }
 
     /// Copy `text` as the route says, `local` being the copy to this machine's clipboard.
@@ -114,7 +117,11 @@ impl TerminalCopies {
             CopyRoute::Local => local(text).map(|()| CopiedTo::Clipboard),
             CopyRoute::Terminal => self.queue(text),
             CopyRoute::LocalElseTerminal => match local(text) {
-                Ok(()) => Ok(CopiedTo::Clipboard),
+                Ok(()) => {
+                    // Older than this text, which it must not replace.
+                    self.pending = None;
+                    Ok(CopiedTo::Clipboard)
+                }
                 Err(error) => {
                     switchy_log::debug!(%error, "no local clipboard; copying through the terminal");
                     self.queue(text)
@@ -124,7 +131,13 @@ impl TerminalCopies {
             CopyRoute::Both => {
                 let queued = self.queue(text);
                 match local(text) {
-                    Ok(()) => Ok(CopiedTo::Clipboard),
+                    Ok(()) => {
+                        if queued.is_err() {
+                            // What is still held is older than this text.
+                            self.pending = None;
+                        }
+                        Ok(CopiedTo::Clipboard)
+                    }
                     Err(error) => {
                         switchy_log::debug!(%error, "copying to the forwarded display failed");
                         queued.map_err(|refused| neither(&refused, &error))
@@ -249,6 +262,28 @@ mod tests {
         let mut copies = TerminalCopies::new(ClipboardCopyToTerminal::Always, None);
         assert_eq!(copies.copy("hi", |_| Ok(())).unwrap(), CopiedTo::Clipboard);
         assert!(copies.copy("hi", |_| bmux_error::bail!("refused")).is_err());
+        assert_eq!(copies.take_pending(), None);
+    }
+
+    /// The terminal was too slow for "a" when a newer text reached only the local clipboard.
+    #[test]
+    fn a_copy_still_held_never_follows_a_newer_one() {
+        let long = "x".repeat(bmux_tui::clipboard::MAX_OSC52_TEXT + 1);
+        let forwarded = CopyPlace {
+            ssh: true,
+            forwarded_display: true,
+        };
+        let unavailable = |_: &str| bmux_error::bail!("unavailable");
+        for (place, newer) in [(forwarded, &*long), (LOCAL, &*long), (LOCAL, "b")] {
+            let mut copies = TerminalCopies::new(ClipboardCopyToTerminal::Auto, Some(place));
+            assert_eq!(copies.copy("a", unavailable).unwrap(), CopiedTo::Terminal);
+            assert_eq!(copies.copy(newer, |_| Ok(())).unwrap(), CopiedTo::Clipboard);
+            assert_eq!(copies.take_pending(), None, "{place:?}");
+        }
+
+        let mut copies = TerminalCopies::new(ClipboardCopyToTerminal::Always, Some(LOCAL));
+        copies.copy("a", unavailable).unwrap();
+        copies.configure(ClipboardCopyToTerminal::Never);
         assert_eq!(copies.take_pending(), None);
     }
 

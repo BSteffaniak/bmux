@@ -8596,6 +8596,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             .min();
         #[cfg(feature = "image-kitty")]
         if view_state.terminal_presenter.sends_image() {
+            // A held copy goes before the next part, or a large image would keep it to its end.
+            if !terminal.output_backlogged() {
+                flush_terminal_copy(terminal, &mut view_state)?;
+            }
             let backlogged = terminal.output_backlogged();
             if let Some(part) = image_parts.next(
                 &mut view_state.terminal_presenter,
