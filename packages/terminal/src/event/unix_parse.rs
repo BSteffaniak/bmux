@@ -204,7 +204,7 @@ fn parse_csi(buffer: &[u8], raw_mode: bool) -> Parsed {
             }
             match last {
                 b'M' => parse_rxvt_mouse(buffer),
-                b'~' => parse_tilde_key(buffer),
+                b'~' => parse_tilde_key(buffer, raw_mode),
                 b'u' => parse_csi_u(buffer, raw_mode),
                 b'R' if is_modified_f3(buffer) => parse_modified_key(buffer),
                 b'R' => parse_cursor_position(buffer),
@@ -470,11 +470,15 @@ fn parse_csi_u(buffer: &[u8], raw_mode: bool) -> Parsed {
     })
 }
 
-/// `CSI number [; mask[:kind]] ~`.
-fn parse_tilde_key(buffer: &[u8]) -> Parsed {
+/// `CSI number [; mask[:kind]] ~`, or `CSI 27 ; mask ; codepoint ~`, xterm's `modifyOtherKeys`
+/// form of `CSI codepoint ; mask u`.
+fn parse_tilde_key(buffer: &[u8], raw_mode: bool) -> Parsed {
     let Some(text) = parameters(buffer) else {
         return Invalid;
     };
+    if let Some((mask, codepoint)) = text.strip_prefix("27;").and_then(|key| key.split_once(';')) {
+        return parse_csi_u(format!("\x1b[{codepoint};{mask}u").as_bytes(), raw_mode);
+    }
     let mut fields = text.split(';');
     let Some(number) = fields.next().and_then(|number| number.parse::<u8>().ok()) else {
         return Invalid;
@@ -899,6 +903,18 @@ mod tests {
             k(KeyCode::Delete, KeyModifiers::CONTROL)
         );
         assert_eq!(decode_all(b"\x1b[99~", true), Vec::<InternalEvent>::new());
+    }
+
+    #[test]
+    fn xterm_modified_keys() {
+        for (xterm, kitty) in [
+            (&b"\x1b[27;5;32~"[..], &b"\x1b[32;5u"[..]),
+            (b"\x1b[27;5;13~", b"\x1b[13;5u"),
+            (b"\x1b[27;2;9~", b"\x1b[9;2u"),
+        ] {
+            assert_eq!(one_key(xterm), one_key(kitty), "{xterm:?}");
+        }
+        assert_eq!(decode_all(b"\x1b[27;5~", true), Vec::<InternalEvent>::new());
     }
 
     #[test]
