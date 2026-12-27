@@ -53,41 +53,30 @@ impl bmux_snapshot_runtime::Saved for ContextState {
 }
 
 impl ContextState {
-    /// Take the state from `saved`. A context of a session `saved` does not
-    /// know stays: it was made while the saved sessions were being restored.
-    pub fn restore(&mut self, saved: ContextStateSnapshot) {
-        let known: BTreeSet<SessionId> = saved.session_by_context.values().copied().collect();
-        let mut new = bmux_snapshot_runtime::Saved::saved(self);
-        new.session_by_context
-            .retain(|_, session| !known.contains(session));
-        let is_new = |id: &Uuid| new.session_by_context.contains_key(id);
-        let mut contexts = saved.contexts;
-        contexts.extend(new.contexts.into_iter().filter(|(id, _)| is_new(id)));
-        self.restore_contexts(contexts);
-        self.mru_contexts = new.mru_contexts.into_iter().filter(is_new).collect();
-        self.mru_contexts.extend(saved.mru_contexts);
+    /// Add the saved contexts that are not here. Those that are, and what the
+    /// clients connected now selected, cleared or visited, stay as they are:
+    /// their sessions may run. Older files name clients of connections that
+    /// are gone. Contexts created afterwards still follow every restored one
+    /// in creation order.
+    pub fn restore(&mut self, mut saved: ContextStateSnapshot) {
+        saved.contexts.append(&mut self.contexts);
+        self.contexts = saved.contexts;
+        saved
+            .session_by_context
+            .append(&mut self.session_by_context);
         self.session_by_context = saved.session_by_context;
-        self.session_by_context.extend(new.session_by_context);
-        // Older files name the clients of connections that are gone. Those
-        // connected now keep what they selected or cleared, and where they were.
-        let contexts = &self.contexts;
-        self.selected_by_client
-            .retain(|_, selected| contexts.contains_key(selected));
-        for visited in self.visited_by_client.values_mut() {
-            visited.retain(|context| contexts.contains_key(context));
+        for id in saved.mru_contexts {
+            if !self.mru_contexts.contains(&id) {
+                self.mru_contexts.push_back(id);
+            }
         }
-    }
-
-    /// Replace the contexts with restored ones; contexts created afterwards
-    /// still follow every restored one in creation order.
-    pub fn restore_contexts(&mut self, contexts: BTreeMap<Uuid, RuntimeContext>) {
-        let restored_next = contexts
+        let next = self
+            .contexts
             .values()
             .filter_map(|context| context.creation_order)
             .max()
             .map_or(0, |order| order.saturating_add(1));
-        self.next_creation_order = self.next_creation_order.max(restored_next);
-        self.contexts = contexts;
+        self.next_creation_order = self.next_creation_order.max(next);
     }
 
     /// List contexts MRU-first, then insertion order for stragglers.
@@ -524,7 +513,7 @@ mod visit_tests {
         assert!(order(&state, first) < order(&state, second));
 
         let mut restored = ContextState::default();
-        restored.restore_contexts(state.contexts.clone());
+        restored.restore(bmux_snapshot_runtime::Saved::saved(&state));
         let third = restored.create(client, None, BTreeMap::new()).id;
         assert!(order(&restored, third) > order(&state, second));
     }

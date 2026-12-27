@@ -86,7 +86,7 @@ interface snapshot-state {
 @access(owner-local)
 interface snapshot-commands {
     command save-now() -> result<snapshot-types.snapshot-save-result, snapshot-types.snapshot-error>;
-    // Refused, before anything changes, while a session runs.
+    // Adds what is missing; what runs stays as it is.
     command restore-apply() -> result<snapshot-types.snapshot-apply-summary, snapshot-types.snapshot-error>;
 }
 
@@ -116,7 +116,8 @@ extension-point participant version 1 {
         query snapshot(participant_id: string) -> snapshot-participant-types-v1.participant-snapshot;
         /// Check a saved payload without applying it.
         query validate(snapshot: snapshot-participant-types-v1.participant-snapshot) -> unit;
-        /// Replace the participant's state with a saved payload. One that can
+        /// Add what a saved payload has and the participant does not: what
+        /// is there may be in use, and stays as it is. One that can
         /// restore a part of it does, and fails with what it left out: the
         /// snapshot plugin keeps the payload, so that nothing is lost.
         command restore(snapshot: snapshot-participant-types-v1.participant-snapshot) -> unit;
@@ -167,7 +168,7 @@ cli-command restore "Validate the persisted snapshot, or restore it" {
     option dry-run: boolean summary "Only validate snapshot readability and schema";
     option yes: boolean
         conflicts-with(dry-run)
-        summary "Restore the persisted snapshot; refused while a session runs";
+        summary "Restore what is missing; what runs stays as it is";
 }
 
 cli-help "server restore" { order 4; }

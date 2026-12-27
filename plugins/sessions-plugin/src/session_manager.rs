@@ -77,16 +77,13 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Replace every session with the `saved` ones. Their clients in older
-    /// files are of connections that are gone; those connected now stay
-    /// members of the sessions they are in.
+    /// Add the `saved` sessions that are not here. Those that are may run, and
+    /// stay as they are. The clients in older files are of connections that
+    /// are gone.
     pub fn restore(&mut self, saved: Vec<Session>) {
-        let mut before = std::mem::take(&mut self.sessions);
         for mut session in saved {
-            session.clients = before
-                .remove(&session.id)
-                .map_or_default(|session| session.clients);
-            self.sessions.insert(session.id, session);
+            session.clients.clear();
+            self.sessions.entry(session.id).or_insert(session);
         }
     }
 
@@ -161,7 +158,9 @@ mod tests {
 
         // As an older version saved it.
         file[0].add_client(gone);
+        let later = manager.create_session(None).unwrap();
         manager.restore(file.clone());
+        assert!(manager.get_session(&later).is_some(), "started since");
         let members = |manager: &SessionManager| manager.get_session(&id).unwrap().clients.clone();
         assert_eq!(members(&manager), [live].into());
 

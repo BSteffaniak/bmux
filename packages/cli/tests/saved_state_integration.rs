@@ -655,3 +655,83 @@ async fn a_chain_of_followers_settles_and_a_circle_is_refused() {
     drop(clients);
     env.finish();
 }
+
+/// Every session with the number of its clients.
+async fn members(client: &mut BmuxClient) -> Vec<(Uuid, u32)> {
+    let sessions = bmux_sessions_plugin_api::sessions_state::client::list_sessions(client)
+        .await
+        .expect("list sessions");
+    let mut members: Vec<_> = sessions.iter().map(|s| (s.id, s.client_count)).collect();
+    members.sort();
+    members
+}
+
+/// A restore into a running server brings back what ended, and leaves alone
+/// what runs: also a session the file does not have, and who is attached.
+#[switchy_async::test]
+async fn a_restore_leaves_running_sessions_and_attached_clients_as_they_are() {
+    use bmux_clients_plugin_api::clients_state::client::current_client;
+    use bmux_tabs_plugin_api::tabs_commands::client::kill_tab;
+    use bmux_workspaces_plugin_api::{
+        workspaces_commands::client::new_workspace, workspaces_state::client::current_workspace,
+    };
+    // Only what the test asks for is saved.
+    let mut env = server("live-restore", "debounce-ms = 60000");
+    env.start();
+    let mut client = connect(&env).await;
+    let (ended, ended_session) = add_tab(&mut client, "ended").await;
+    new_workspace(&mut client, Some("work".to_owned()))
+        .await
+        .expect("workspace request")
+        .expect("make a workspace");
+    let (shown, session) = add_tab(&mut client, "shown").await;
+    attach(&mut client, session).await;
+    support::assert_success(&env.run(&["server", "save"]), "save while attached");
+
+    kill_tab(&mut client, ended.to_string(), false)
+        .await
+        .expect("kill request")
+        .expect("end a saved tab");
+    let mut other = connect(&env).await;
+    let (_, later) = add_tab(&mut other, "later").await;
+    rename(&mut client, shown, "renamed").await;
+    let before = (
+        current_client(&mut client).await.expect("identity"),
+        current_workspace(&mut client).await.expect("workspace"),
+        looked_at(&mut client).await,
+        pane_ids(&mut client, session).await,
+        pane_ids(&mut client, later).await,
+    );
+    let mut running = members(&mut client).await;
+    assert!(running.contains(&(session, 1)), "{running:?}");
+    assert!(running.iter().all(|(id, _)| *id != ended_session));
+    assert_eq!(before.1.as_ref().expect("a workspace").name, "work");
+    assert_eq!(before.2, [shown]);
+
+    support::assert_success(
+        &env.run(&["server", "restore", "--yes"]),
+        "restore into the running server",
+    );
+    let after = (
+        current_client(&mut client).await.expect("identity"),
+        current_workspace(&mut client).await.expect("workspace"),
+        looked_at(&mut client).await,
+        pane_ids(&mut client, session).await,
+        pane_ids(&mut client, later).await,
+    );
+    assert_eq!(format!("{after:?}"), format!("{before:?}"));
+    assert_eq!(pane_ids(&mut client, ended_session).await.len(), 1);
+    running.push((ended_session, 0));
+    running.sort();
+    assert_eq!(members(&mut client).await, running);
+
+    // The attached client still types, and saving goes on.
+    type_line(&mut client, session, before.3[0], "still here").await;
+    support::assert_success(&env.run(&["server", "save"]), "save after the restore");
+    let contexts = saved(&env, CONTEXTS).expect("saved contexts").to_string();
+    for name in ["ended", "renamed", "later"] {
+        assert!(contexts.contains(name), "{name}: {contexts}");
+    }
+    drop((client, other));
+    env.finish();
+}

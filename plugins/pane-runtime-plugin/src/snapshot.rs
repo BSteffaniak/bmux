@@ -256,7 +256,7 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
     ) -> author::Result<()> {
         let host = self.snapshot_participant(&snapshot.participant_id)?;
         author::blocking("pane-runtime-snapshot", move || {
-            let (payload, mut bad) = decode_participant(&snapshot)?;
+            let (payload, mut bad) = decode_missing(&host, &snapshot)?;
             validate_payload_restore(&host, &payload).map_err(failed)?;
             bad.extend(
                 restorable(&payload)
@@ -281,7 +281,7 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
     ) -> author::Result<()> {
         let host = self.snapshot_participant(&snapshot.participant_id)?;
         let recorded = host.session_records().list().await.map_err(failed)?;
-        let restored = match decode_participant(&snapshot) {
+        let restored = match decode_missing(&host, &snapshot) {
             Ok((payload, unreadable)) => {
                 let (host, owned) = (host.clone(), recorded.iter().copied().collect());
                 author::blocking("pane-runtime-snapshot", move || {
@@ -644,6 +644,19 @@ fn runtime_meta(pane: &PaneRuntimeSnapshotV1Pane) -> PaneRuntimeMeta {
             last_known_cwd: pane.last_known_cwd.clone(),
         },
     }
+}
+
+/// What was saved of the sessions that do not run, nor start, now: a restore
+/// into a running server leaves the others, and their records, as they are.
+fn decode_missing(
+    host: &crate::runtime::PaneRuntimeHost,
+    snapshot: &ParticipantSnapshot,
+) -> author::Result<(PaneRuntimeSnapshotV1, Vec<BadSession>)> {
+    let (mut payload, mut bad) = decode_participant(snapshot)?;
+    let runs = |session| host.session_runs_or_starts(SessionId(session));
+    payload.sessions.retain(|entry| !runs(entry.session_id));
+    bad.retain(|bad| !bad.session.is_some_and(runs));
+    Ok((payload, bad))
 }
 
 /// The sessions of `payload` that had only panes that cannot be restored (see
@@ -1365,6 +1378,41 @@ mod tests {
             super::apply_pane_runtime_payload(&host, &payload, |_| false).unwrap(),
             (vec![pane_id], Vec::new())
         );
+    }
+
+    /// Nothing of a session that runs or starts is restored, nor does it
+    /// count as one that cannot be.
+    #[switchy_async::test]
+    async fn running_sessions_are_left_as_they_are() {
+        let records = switchy_thread::sync::Arc::new(Records::default());
+        let host =
+            crate::runtime::PaneRuntimeHost::detached().with_session_records(records.clone());
+        assert!(records.host.set(host.clone()).is_ok());
+        let [starts, damaged, ended] = [1, 2, 3].map(switchy_uuid::Uuid::from_u128);
+        let running = [
+            host.record_session(SessionId(starts), None).await.unwrap(),
+            host.record_session(SessionId(damaged), None).await.unwrap(),
+        ];
+        let session = |id: switchy_uuid::Uuid| {
+            serde_json::json!({ "session_id": id, "panes": [{
+                "id": crate::ids::new_uuid(), "shell": "/bin/sh", "resume_policy": "nonresumable",
+            }]})
+        };
+        let snapshot = super::ParticipantSnapshot {
+            participant_id: super::PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().into(),
+            schema_version: PANE_RUNTIME_PLUGIN_SNAPSHOT_VERSION,
+            payload: serde_json::to_vec(&serde_json::json!({ "sessions": [
+                session(starts), session(ended), { "session_id": damaged, "panes": "?" },
+            ]}))
+            .unwrap(),
+        };
+        let (missing, bad) = super::decode_missing(&host, &snapshot).unwrap();
+        assert_eq!(super::sessions_not_restored(&missing), [SessionId(ended)]);
+        assert_eq!((missing.sessions.len(), bad), (1, Vec::new()));
+
+        drop(running);
+        let (missing, bad) = super::decode_missing(&host, &snapshot).unwrap();
+        assert_eq!((missing.sessions.len(), bad.len()), (2, 1));
     }
 
     /// Only the executions' panes are dropped: a session keeps its shells, its layout closes

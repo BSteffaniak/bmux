@@ -168,11 +168,6 @@ impl SessionManagerWriter for SessionManagerAdapter {
             .inner
             .write()
             .map_err(|_| bmux_error::err!("session-manager lock poisoned"))?;
-        let running = manager.list_sessions().len();
-        bmux_error::ensure!(
-            running == 0,
-            "{running} session(s) started meanwhile, and restoring would lose them"
-        );
         manager.restore(snapshot.0);
         drop(manager);
         Ok(())
@@ -1137,10 +1132,9 @@ mod tests {
             .collect()
     }
 
-    /// One that started since the restore was found possible is not lost, nor
-    /// are its programs left without it.
+    /// One that runs is not lost, nor are its programs left without it.
     #[test]
-    fn saved_sessions_are_not_restored_over_running_ones() {
+    fn saved_sessions_join_the_running_ones() {
         let participant = |plugin: &SessionsPlugin| SessionsStatefulPlugin {
             writer: Arc::new(SessionManagerAdapter {
                 inner: plugin.manager().unwrap(),
@@ -1157,16 +1151,10 @@ mod tests {
                 .unwrap();
         }
         let snapshot = participant(&saved).snapshot().unwrap();
-        let refused = participant(&running)
-            .restore_snapshot(snapshot.clone())
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains("started meanwhile"), "{refused}");
-        assert_eq!(session_names(&running), [Some("running".to_string())]);
-
-        let empty = activated_instance();
-        participant(&empty).restore_snapshot(snapshot).unwrap();
-        assert_eq!(session_names(&empty), [Some("saved".to_string())]);
+        participant(&running).restore_snapshot(snapshot).unwrap();
+        let mut names = session_names(&running);
+        names.sort();
+        assert_eq!(names, ["running", "saved"].map(|name| Some(name.into())));
     }
 
     #[test]

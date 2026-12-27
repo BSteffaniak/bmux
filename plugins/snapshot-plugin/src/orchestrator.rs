@@ -27,7 +27,7 @@ use switchy_thread::sync::{
 use crate::participant::Participant;
 use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
 use bmux_snapshot_plugin_api::session_sections::{
-    Torn, all_sessions, remove_sessions, remove_unreadable_sessions, saved_sessions, whole_sessions,
+    Torn, all_sessions, remove_sessions, remove_unreadable_sessions, whole_sessions,
 };
 
 /// How often a save captures the sections before it mends what they disagree
@@ -463,8 +463,8 @@ impl BmuxSnapshotOrchestrator {
         match self.read_envelope().await {
             Ok(None) => self.allow_writes(None),
             Ok(Some(_)) if unrestored && !asked => Err(SnapshotOrchestratorError::Other(
-                "the saved file was not restored, but can be read now: restart the server to \
-                 restore it, or run `bmux server save` to replace it"
+                "the saved file was not restored, but can be read now: run \
+                 `bmux server restore --yes` to restore it, or `bmux server save` to replace it"
                     .into(),
             )),
             Ok(Some(source)) => {
@@ -955,19 +955,10 @@ impl BmuxSnapshotOrchestrator {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let discovered = discovery(&self.managed_catalog).await?;
-                let running = self.running_sessions().await?;
                 Ok(DryRunReport {
                     ok: true,
                     message: format!(
-                        "{section_count} sections, {validated} registered payloads validated: [{ids}]{}{}",
-                        if running.is_empty() {
-                            String::new()
-                        } else {
-                            format!(
-                                "; not possible while sessions are running ({})",
-                                running.join(", ")
-                            )
-                        },
+                        "{section_count} sections, {validated} registered payloads validated: [{ids}]{}",
                         discovered.map_or_else(String::new, |discovery| format!("; {discovery}")),
                     ),
                 })
@@ -981,42 +972,9 @@ impl BmuxSnapshotOrchestrator {
         }
     }
 
-    /// The sessions there are now, by name.
-    ///
-    /// # Errors
-    /// Which there are cannot be told.
-    async fn running_sessions(&self) -> SnapshotOrchestratorResult<Vec<String>> {
-        let sections = self.collect_sections().await?;
-        let sessions = saved_sessions(&sections).map_err(|error| {
-            SnapshotOrchestratorError::Other(format!(
-                "sessions may be running, and which cannot be told: {error:#}"
-            ))
-        })?;
-        Ok(sessions
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(id, name)| name.unwrap_or_else(|| id.to_string()))
-            .collect())
-    }
-
-    /// How to go back to a copy of the snapshot at `path`.
-    fn going_back(&self, path: &Path) -> String {
-        let copy = if self.managed_catalog.is_some() {
-            "in the file, replace this target's entry under \"targets\" with the copy's \
-             (the other entries are other targets' layouts):"
-        } else {
-            "put the copy in place of"
-        };
-        format!(
-            "To go back to a saved copy, stop the server, {copy} {}, and start the server",
-            path.display()
-        )
-    }
-
-    /// Restore the saved snapshot into the running server, when no session
-    /// runs there. It is refused before anything changes while one does
-    /// (restoring would have to stop its programs), or when a participant
-    /// rejects its section.
+    /// Restore what is missing of the saved snapshot into the running server:
+    /// what is there stays as it is. It is refused before anything changes
+    /// when a participant rejects its section.
     ///
     /// No save runs meanwhile: it would replace the file with a state that is
     /// partly the restored one. After a restore that was abandoned, or that
@@ -1027,29 +985,17 @@ impl BmuxSnapshotOrchestrator {
     /// Persistence is disabled, the final save was already made, the restore
     /// was refused, the file cannot be read, or some of it was not restored.
     pub async fn restore_apply(&self) -> SnapshotOrchestratorResult<RestoreSummary> {
-        let Some(path) = &self.path else {
+        if self.path.is_none() {
             return Err(SnapshotOrchestratorError::Disabled);
-        };
+        }
         let finalized = self.finalized.lock().await;
         if *finalized {
             return Err(SnapshotOrchestratorError::Other(
                 "the final snapshot is saved; nothing is restored any more".into(),
             ));
         }
-        // Sessions that run now can be saved again, whatever comes of this.
+        // What runs now can be saved again, whatever comes of this.
         let reopened = self.reopen_writes(false).await;
-        let running = self.running_sessions().await?;
-        if !running.is_empty() {
-            return Err(SnapshotOrchestratorError::Other(format!(
-                "nothing was restored: sessions are running ({}), and restoring would stop their \
-                 programs. {}{}",
-                running.join(", "),
-                self.going_back(path),
-                reopened
-                    .err()
-                    .map_or_else(String::new, |error| format!(". {}", words(error)))
-            )));
-        }
         let restored = self.restore_locked(reopened.is_ok()).await;
         drop(finalized);
         restored
@@ -2693,12 +2639,6 @@ mod tests {
                 Some(bytes) => std::fs::write(&path, bytes).unwrap(),
                 None => std::fs::remove_file(&path).unwrap(),
             }
-            if at_the_end == Some(&saved[..]) && !ids.is_empty() {
-                // Nor does a restore that is refused let it be replaced.
-                let refused = orchestrator.restore_apply().await.unwrap_err().to_string();
-                assert!(refused.contains("restart the server"), "{refused}");
-                assert!(!orchestrator.writes_allowed().unwrap());
-            }
             let written = orchestrator.finalize().await.unwrap();
             let beside = files_beside(&path);
             let Some(bytes) = at_the_end else {
@@ -2719,6 +2659,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Nor does it have to wait for the next start: a restore that is asked
+    /// for takes it, and saving goes on.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_that_can_be_read_again_is_restored_into_the_running_server() {
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+        std::fs::write(&path, b"?").unwrap();
+        let orchestrator = orchestrator_of(&path, &running(&[1]));
+        assert!(orchestrator.restore_if_present().await.is_err());
+        assert!(orchestrator.restore_apply().await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"?");
+        let mut source = sessions_source(&[3], 0);
+        source.sections.pop();
+        let source =
+            bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope::build(source.sections)
+                .unwrap();
+        std::fs::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
+        assert_eq!(
+            orchestrator.restore_apply().await.unwrap().failed_plugins,
+            0
+        );
+        assert!(orchestrator.writes_allowed().unwrap());
     }
 
     /// Someone who asks for a save gets one; what it replaces is in a copy.
@@ -2742,7 +2706,7 @@ mod tests {
     }
 
     /// The targets' layouts are in one file, so a copy is an entry of it, and
-    /// neither the advice nor the restore touches the others.
+    /// neither putting it back nor a restore touches the others.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_managed_copy_holds_this_target_and_can_be_put_back() {
         let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
@@ -2781,9 +2745,8 @@ mod tests {
         assert_ne!(catalog("a").load().unwrap().unwrap(), ours);
         assert_eq!(catalog("b").load().unwrap().unwrap(), theirs);
 
-        // The advice: this target's entry from the copy, the others as they are.
-        let advice = orchestrator.going_back(catalog("a").path());
-        assert!(advice.contains("this target's entry"), "{advice}");
+        // Put back as the README says: this target's entry from the copy, the
+        // others as they are.
         let read = |path: &std::path::Path| -> serde_json::Value {
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
         };
@@ -2807,36 +2770,6 @@ mod tests {
             std::fs::read(catalog("a").path()).unwrap(),
             b"not a catalog"
         );
-    }
-
-    /// Without knowing whether sessions run, none is put at risk.
-    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_restore_is_refused_when_the_running_sessions_cannot_be_told() {
-        struct Unreadable;
-        impl StatefulPlugin for Unreadable {
-            fn id(&self) -> PluginEventKind {
-                PluginEventKind::from_static(sections::SESSIONS_SECTION_ID)
-            }
-            fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
-                Ok(StatefulPluginSnapshot::new(self.id(), 1, b"?".to_vec()))
-            }
-            fn restore_snapshot(&self, _: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
-                panic!("nothing is restored");
-            }
-        }
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
-        let mut registry = StatefulPluginRegistry::new();
-        registry.push(StatefulPluginHandle::new(Unreadable));
-        let orchestrator = orchestrator_over(
-            Some(path),
-            Arc::new(SnapshotDirtyFlag::new()),
-            Arc::new(RwLock::new(registry)),
-        );
-        orchestrator.restore_if_present().await.unwrap();
-        orchestrator.save_now().await.unwrap();
-        let error = orchestrator.restore_apply().await.unwrap_err().to_string();
-        assert!(error.contains("sessions may be running"), "{error}");
     }
 
     /// The session records, panes and contexts of a fake server, captured by

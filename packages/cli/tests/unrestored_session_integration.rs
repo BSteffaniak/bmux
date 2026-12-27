@@ -1,6 +1,6 @@
 //! A saved session that cannot be restored: a restarted server restores the
-//! others, tells whoever attaches first, keeps what it left out, and refuses
-//! to restore over running sessions.
+//! others, tells whoever attaches first, and keeps what it left out. A restore
+//! later leaves the running sessions alone.
 //!
 //! The client runs under `bmux drive` (a real terminal); its server is an
 //! isolated fixture server.
@@ -113,18 +113,10 @@ fn whoever_attaches_reads_which_session_was_not_restored() {
         .count();
     assert_eq!(copies, 1);
 
-    // A restore over running sessions is refused, and they go on.
+    // A restore leaves the running sessions alone, and saving goes on.
     let listed = server.run(&["session", "list"]).stdout;
-    let refused = server.run(&["server", "restore", "--yes"]);
-    let refusal = text(&refused);
-    assert!(
-        !refused.status.success()
-            && refusal.contains("nothing was restored: sessions are running")
-            && refusal.contains("alpha")
-            && refusal.contains("put the copy in place of"),
-        "{refusal}"
-    );
-    support::assert_success(&server.run(&["server", "save"]), "save after the refusal");
+    support::assert_success(&server.run(&["server", "restore", "--yes"]), "restore");
+    support::assert_success(&server.run(&["server", "save"]), "save after the restore");
     assert_eq!(server.run(&["session", "list"]).stdout, listed);
 
     drop(drive);

@@ -14,8 +14,8 @@ in its host lifecycle startup step, before the host reports ready, and saves
 the final snapshot in its persist-phase shutdown step. What it cannot restore
 does not stop the rest: whoever attaches first is told, a copy of the file is
 kept, and saving goes on. A restore into a running server
-(`bmux server restore --yes`) is refused while a session runs there, before it
-changes anything. Save, restore and status are the typed `snapshot-state` and
+(`bmux server restore --yes`) adds what is missing there, and leaves what runs as
+it is. Save, restore and status are the typed `snapshot-state` and
 `snapshot-commands` services of `bmux_snapshot_plugin_api`.
 
 ## Copies
@@ -38,8 +38,8 @@ A file that cannot be read at all is never replaced: nothing is saved while it i
 there. Move it away and run `bmux server save`. (A restore into a running server
 that finds such a file moves it to `bmux-snapshot-v1.unreadable-<time>.json`
 itself, unless the server found it so when it started.) If the file can be read
-again, for example after its permissions were corrected, restart the server to
-restore it: a server that stops does not replace a snapshot it never restored. It
+again, for example after its permissions were corrected, restart the server or run
+`bmux server restore --yes` to restore it: a server that stops does not replace a snapshot it never restored. It
 saves the sessions that ran to `bmux-snapshot-v1.running-<time>.json` beside it,
 which can be put back like a copy and also stays until you remove it.
 

@@ -170,6 +170,6 @@ pub trait ContextStateWriter: ContextStateReader {
     ) -> Option<(Uuid, Option<SessionId>)>;
     /// Capture a full snapshot for persistence.
     fn snapshot(&self) -> ContextStateSnapshot;
-    /// Replace state with a previously-captured snapshot.
+    /// Add what a previously-captured snapshot has and this does not.
     fn restore_snapshot(&self, snapshot: ContextStateSnapshot);
 }
