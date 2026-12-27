@@ -17,7 +17,7 @@ The journal is a service handler standing in for a plugin; everything between
 the two ends of a call is bmux's own.
 
 In half the runs the server also loads the real sessions, contexts, clients,
-permissions, snapshot, tabs and pane runtime plugins, bundled into the program, and two clients type lines into
+permissions, snapshot, workspaces, tabs and pane runtime plugins, bundled into the program, and two clients type lines into
 one shared pane and read its screen, reconnecting when the server dies. A third
 makes, names and moves tabs, whose status the tabs plugin asks simulated `git`
 (which sometimes never answers) and `hostname` programs for. The

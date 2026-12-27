@@ -35,6 +35,7 @@ bmux_permissions_plugin = { path = "../plugins/permissions-plugin", default-feat
 bmux_snapshot_plugin = { path = "../plugins/snapshot-plugin", default-features = false }
 bmux_snapshot_plugin_api = { path = "../plugins/snapshot-plugin-api", default-features = false }
 bmux_tabs_plugin = { path = "../plugins/tabs-plugin", default-features = false }
+bmux_workspaces_plugin = { path = "../plugins/workspaces-plugin", default-features = false }
 bmux_tabs_plugin_api = { path = "../plugins/tabs-plugin-api", default-features = false }
 bmux_pane_runtime_plugin_api = { path = "../plugins/pane-runtime-plugin-api", default-features = false }
 bmux_pane_runtime_plugin_client = { path = "../plugins/pane-runtime-plugin-client", default-features = false }

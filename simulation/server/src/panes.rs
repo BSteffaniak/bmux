@@ -45,6 +45,8 @@ pub async fn load(server: &BmuxServer) -> Result<Arc<TestHost>, String> {
         bmux_permissions_plugin::plugin_crate(),
         bmux_snapshot_plugin::plugin_crate(),
         bmux_pane_runtime_plugin::plugin_crate(),
+        // A server has no tabs plugin without it, and its catalog is restored before the tabs.
+        bmux_workspaces_plugin::plugin_crate(),
         bmux_tabs_plugin::plugin_crate(),
     ] {
         host = host.load(plugin).await.map_err(|error| error.to_string())?;

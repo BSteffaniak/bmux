@@ -29,6 +29,7 @@ bmux_snapshot_plugin = { workspace = true }
 bmux_snapshot_plugin_api = { workspace = true }
 bmux_tabs_plugin = { workspace = true }
 bmux_tabs_plugin_api = { workspace = true }
+bmux_workspaces_plugin = { workspace = true }
 bmux_toml = { workspace = true }
 bmux_simvar_tui      = { workspace = true }
 sim_support          = { workspace = true }

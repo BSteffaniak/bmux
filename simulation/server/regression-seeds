@@ -16,3 +16,4 @@
 8777394885010417601 76621546073506 SERVER_SIM_PANES=1 # not a bug: four clients' large entries through 16-byte buffers took 133 seconds to answer, and the client's limit was 60
 9627612679005018234 45299438735032 SERVER_SIM_PANES=1 # a power cut took the saved sessions: another plugin made their directory, and nobody made it durable
 12242261547770184730 22522988477077 SERVER_SIM_PANES=1 # not a bug in bmux: the test host never collected a call whose client had left
+10905417958234963666 61735269533731 SERVER_SIM_PANES=1 SIMULATOR_SCHEDULE_STRATEGY=swarm SIMULATOR_WEAK_MEMORY=swarm SIMULATOR_ASYNC_WORKERS=swarm # not a bug in bmux: the server had tabs without the workspaces plugin they need, so no restore succeeded and nothing was saved

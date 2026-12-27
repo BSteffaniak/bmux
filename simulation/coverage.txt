@@ -73,4 +73,5 @@ simulated bmux_terminal_protocol
 simulated bmux_toml
 simulated bmux_unicode_segmentation
 simulated bmux_wipe
+simulated bmux_workspaces_plugin
 simulated bmux_workspaces_plugin_api
