@@ -697,6 +697,7 @@ const CALLER_TERMINAL_VARIABLES: &[&str] = &[
     "TMUX",
     "TMUX_PANE",
     "BMUX_PANE",
+    "BMUX_PANE_ID",
     "BMUX_SHELL_MARKER",
     "BMUX_SHELL_CALLBACK",
     "BMUX_ROOT_SHELL_PID",

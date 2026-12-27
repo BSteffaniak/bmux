@@ -9371,6 +9371,8 @@ impl SessionRuntimeManager {
             if let Some(resume) = &application_resume {
                 command.env("APPLICATION_RESURRECTION_HOST", &resume.endpoint);
             }
+            // After a launch's own environment, which may hold another pane's.
+            command.env("BMUX_PANE_ID", pane_id.to_string());
             // One conventional owner path for explicit programs and prepared
             // initial shells. Preserve the prepared argv/cwd/environment rather
             // than constructing a second shell command or idle ctty anchor.

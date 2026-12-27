@@ -56,6 +56,7 @@ pub(super) fn terminal_environment(
         "TERM_PROGRAM",
         "TERM_PROGRAM_VERSION",
         "BMUX_PANE",
+        "BMUX_PANE_ID",
         "BMUX_IMAGE_PROTOCOL",
     ];
     const OUTER: &[&str] = &[
@@ -99,11 +100,13 @@ mod tests {
     fn caller_routing_survives_terminal_overlay() {
         let mut command = bmux_pty::SpawnCommand::new("fixture");
         command.env("TERM", "screen-256color");
+        command.env("BMUX_PANE_ID", "this-pane");
         let entries = vec![
             entry("NATIVE", "日本語"),
             entry("EMPTY", ""),
             entry("BMUX_RUNTIME_DIR", "/caller/runtime"),
             entry("TERM", "outer"),
+            entry("BMUX_PANE_ID", "calling-pane"),
         ];
         assert!(validate(&entries).is_ok());
         let overlaid = terminal_environment(entries, &command);
@@ -112,6 +115,7 @@ mod tests {
             entry("EMPTY", ""),
             entry("BMUX_RUNTIME_DIR", "/caller/runtime"),
             entry("TERM", "screen-256color"),
+            entry("BMUX_PANE_ID", "this-pane"),
         ] {
             assert!(
                 overlaid
