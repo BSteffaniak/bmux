@@ -9,7 +9,7 @@ use bmux_plugin_sdk::PluginEvent;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use switchy_async::sync::oneshot;
+use switchy_async::sync::{oneshot, watch};
 use switchy_log::{debug, warn};
 
 /// How many events wait for a busy plugin.
@@ -57,6 +57,8 @@ struct Queued {
     event: Arc<PluginEvent>,
     /// What the sender's commands resolve against, and so the plugin's.
     state: Arc<Option<RuntimeCommandState>>,
+    /// Who waits for the plugin to begin with it.
+    begun: Option<oneshot::Sender<()>>,
     /// Who waits for it to be handled. Such an event is never dropped.
     handled: Option<oneshot::Sender<std::result::Result<(), String>>>,
 }
@@ -66,6 +68,24 @@ struct Queued {
 pub(in crate::runtime) struct EventFailure {
     pub plugin_id: String,
     pub reason: String,
+}
+
+/// How long a plugin that is asked something may work.
+#[derive(Clone, Copy)]
+pub(super) struct AskLimits {
+    /// On each event before the one it is asked with.
+    pub earlier: Duration,
+    /// On that one.
+    pub asked: Duration,
+}
+
+/// The event that a plugin worked on for too long; it may never answer.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Stuck {
+    /// One before the one it was asked with.
+    Earlier,
+    /// The one it was asked with.
+    Asked,
 }
 
 impl EventQueue {
@@ -107,6 +127,7 @@ pub(in crate::runtime) fn queue_event<T: EventTarget>(plugins: &[T], event: Plug
             Queued {
                 event: Arc::clone(&event),
                 state: Arc::clone(&state),
+                begun: None,
                 handled: None,
             },
         );
@@ -133,6 +154,7 @@ pub(in crate::runtime) async fn dispatch_event<T: EventTarget>(
                 Queued {
                     event: Arc::clone(&event),
                     state: Arc::clone(&state),
+                    begun: None,
                     handled: Some(sender),
                 },
             );
@@ -162,28 +184,57 @@ pub(in crate::runtime) async fn dispatch_event<T: EventTarget>(
 }
 
 /// Queue `event` for `plugin`, also when it does not subscribe to it, and wait
-/// for its answer. `None` when it works on one event, this one or one before
-/// it, for longer than `limit`: it may never answer. Until a worker is free for
-/// it no time counts, since that says nothing about the plugin.
+/// for its answer. Until a worker is free for it no time counts, since that says
+/// nothing about the plugin.
+///
+/// # Errors
+/// The plugin works on one event for longer than `limits` allow.
 pub(super) async fn ask_plugin<T: EventTarget>(
     plugin: &T,
     event: PluginEvent,
-    limit: Duration,
-) -> Option<std::result::Result<(), String>> {
-    let (sender, mut handled) = oneshot::channel();
+    limits: AskLimits,
+) -> std::result::Result<std::result::Result<(), String>, Stuck> {
+    let (begun, mut working) = oneshot::channel();
+    let (sender, handled) = oneshot::channel();
     enqueue(
         plugin,
         Queued {
             event: Arc::new(event),
             state: Arc::new(current_command_state()),
+            begun: Some(begun),
             handled: Some(sender),
         },
     );
     loop {
-        let left = limit.checked_sub(plugin.queue().working_for().unwrap_or_default())?;
-        if let Ok(answer) = switchy_async::time::timeout(left, &mut handled).await {
-            return Some(answer.unwrap_or_else(|_| Err("it takes no more events".to_string())));
+        let worked = plugin.queue().working_for().unwrap_or_default();
+        let left = limits.earlier.checked_sub(worked).ok_or(Stuck::Earlier)?;
+        // It also ends when the event is dropped; then there is no answer either.
+        if switchy_async::time::timeout(left, &mut working)
+            .await
+            .is_ok()
+        {
+            break;
         }
+    }
+    switchy_async::time::timeout(limits.asked, handled)
+        .await
+        .map_or(Err(Stuck::Asked), |answer| {
+            Ok(answer.unwrap_or_else(|_| Err("it takes no more events".to_string())))
+        })
+}
+
+/// [`ask_plugin`], but `None` when `stopping` turns true first: a host that
+/// stops needs no answer, and the plugin may be a while.
+pub(super) async fn ask_plugin_until<T: EventTarget>(
+    mut stopping: watch::Receiver<bool>,
+    plugin: &T,
+    event: PluginEvent,
+    limits: AskLimits,
+) -> Option<std::result::Result<std::result::Result<(), String>, Stuck>> {
+    let stopped = async { while !*stopping.borrow() && stopping.changed().await.is_ok() {} };
+    switchy_async::select! {
+        answer = ask_plugin(plugin, event, limits) => Some(answer),
+        () = stopped => None,
     }
 }
 
@@ -236,6 +287,7 @@ async fn deliver<T: EventTarget>(plugin: T) {
         let Queued {
             event,
             state,
+            begun,
             handled,
         } = queued;
         if missed > 0 {
@@ -254,6 +306,9 @@ async fn deliver<T: EventTarget>(plugin: T) {
         let (target, handling) = (plugin.clone(), Arc::clone(&event));
         let result = dispatch_plugin_callback(state, move || {
             target.queue().lock().working = Some(Instant::now());
+            if let Some(begun) = begun {
+                let _ = begun.send(());
+            }
             target.handle(&handling)
         })
         .await
@@ -428,27 +483,89 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let limit = Duration::from_millis(200);
+            let limits = AskLimits {
+                earlier: limit,
+                asked: limit,
+            };
             let (free, busy) = mpsc::channel::<()>();
             let worker = switchy_async::task::spawn_blocking(move || busy.recv());
             let plugin = Fake::failing("asked", "for-others");
             let asked = plugin.clone();
             let answer = switchy_async::task::spawn(async move {
-                ask_plugin(&asked, event("for-others"), limit).await
+                ask_plugin(&asked, event("for-others"), limits).await
             });
             switchy_async::time::sleep(3 * limit).await;
             assert!(!answer.is_finished());
             free.send(()).unwrap();
             worker.await.unwrap().unwrap();
-            assert_eq!(answer.await.unwrap(), Some(Err("no good".to_string())));
+            assert_eq!(answer.await.unwrap(), Ok(Err("no good".to_string())));
 
             // It hangs with this event or with one before it.
-            for waits in ["settings", "earlier"] {
+            for (waits, stuck) in [("settings", Stuck::Asked), ("earlier", Stuck::Earlier)] {
                 let (plugin, release) = Fake::hanging("hanging", waits);
                 queue_event(std::slice::from_ref(&plugin), event("earlier"));
-                assert_eq!(ask_plugin(&plugin, event("settings"), limit).await, None);
+                let answer = ask_plugin(&plugin, event("settings"), limits).await;
+                assert_eq!(answer, Err(stuck));
                 drop(release);
             }
         });
+    }
+
+    #[switchy_async::test]
+    async fn earlier_work_does_not_count_as_the_time_to_answer() {
+        let limits = AskLimits {
+            earlier: LONG,
+            asked: Duration::from_secs(1),
+        };
+        let (plugin, release) = Fake::hanging("busy", "earlier");
+        queue_event(std::slice::from_ref(&plugin), event("earlier"));
+        plugin.until_got("earlier").await;
+        let answer = ask_plugin(&plugin, event("settings"), limits);
+        let earlier = async {
+            switchy_async::time::sleep(2 * limits.asked).await;
+            assert_eq!(plugin.got(), ["earlier"]);
+            release.send(()).unwrap();
+        };
+        let (answer, ()) = switchy_async::join!(answer, earlier);
+        assert_eq!(answer, Ok(Ok(())));
+        assert_eq!(plugin.got(), ["earlier", "settings"]);
+
+        // A long limit for earlier work gives the event itself no more time.
+        let (plugin, release) = Fake::hanging("hanging", "settings");
+        queue_event(std::slice::from_ref(&plugin), event("earlier"));
+        let started = Instant::now();
+        let answer = ask_plugin(&plugin, event("settings"), limits).await;
+        assert_eq!(answer, Err(Stuck::Asked));
+        assert!(started.elapsed() < LONG);
+        drop(release);
+    }
+
+    #[switchy_async::test]
+    async fn a_stopping_host_does_not_wait_for_a_busy_plugin() {
+        let limits = AskLimits {
+            earlier: LONG,
+            asked: LONG,
+        };
+        for hangs in ["earlier", "settings"] {
+            let (plugin, release) = Fake::hanging("busy", hangs);
+            queue_event(std::slice::from_ref(&plugin), event("earlier"));
+            let (stop, stopping) = watch::channel(false);
+            let started = Instant::now();
+            let answer = ask_plugin_until(stopping, &plugin, event("settings"), limits);
+            let stops = async {
+                plugin.until_got(hangs).await;
+                stop.send(true).unwrap();
+            };
+            let (answer, ()) = switchy_async::join!(answer, stops);
+            assert_eq!(answer, None);
+            assert!(started.elapsed() < LONG);
+
+            // It is not given up: it still hears of what comes, the stop too.
+            release.send(()).unwrap();
+            queue_event(std::slice::from_ref(&plugin), event("later"));
+            plugin.until_got("later").await;
+            assert_eq!(plugin.got(), ["earlier", "settings", "later"]);
+        }
     }
 
     #[switchy_async::test]

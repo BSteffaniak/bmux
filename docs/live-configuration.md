@@ -50,7 +50,8 @@ bmux.theme keeps its previous settings: theme not found: hakcer, mode-aware
 ```
 
 A plugin that gives no answer within 10 seconds does not run any more until bmux is restarted, and
-the clients say so. Everything else goes on.
+the clients say so. What it was still busy with before does not count, unless that takes more than a
+minute. Everything else goes on.
 
 An unknown key and a key binding that cannot work are mistakes too. bmux starts in spite of these:
 it leaves them out, or uses a default, and says which. Such a mistake is not in the way of other

@@ -11,7 +11,7 @@
 //! does not stop cleanly, nothing takes its place: two instances could work
 //! on the same state. When it stopped and the new one does not start, the old
 //! plugin is started again.
-use super::event_queue::{EventTarget as _, ask_plugin};
+use super::event_queue::{AskLimits, EventTarget as _, Stuck, ask_plugin_until};
 use super::{
     LOADED_PLUGIN_CACHE, LiveFacts, LivePlugins, MISSING, PluginLoading, PluginSnapshot,
     ProductionPlugin, STARTING_WAIT, activate_loaded_plugins, backend_enabled_plugins,
@@ -42,10 +42,13 @@ use switchy_log::{info, warn};
 /// How long running calls may finish by themselves before a stopping plugin
 /// cancels them. Longer than an ordinary call, shorter than a person waits.
 const CALL_GRACE: Duration = Duration::from_secs(5);
-/// How long a plugin may take over its changed settings, or an event before
-/// them. The host does nothing else for its plugins and its configuration
-/// meanwhile, and cannot stop.
-const SETTINGS_LIMIT: Duration = Duration::from_secs(10);
+/// How long a plugin may take over its changed settings, and over each event
+/// before them: a busy one is not a stuck one. The host does nothing else for
+/// its plugins and its configuration meanwhile, unless it stops.
+const SETTINGS_LIMITS: AskLimits = AskLimits {
+    earlier: Duration::from_secs(60),
+    asked: Duration::from_secs(10),
+};
 /// How often a stopping plugin's running calls are looked at.
 const CALL_POLL: Duration = Duration::from_millis(10);
 
@@ -393,13 +396,16 @@ impl<'a> PluginHost<'a> {
             }
             told = true;
             let event = PluginEvent::settings_changed(now.get(id));
-            match ask_plugin(plugin, event, SETTINGS_LIMIT).await {
-                Some(Ok(())) => {
+            let answer = ask_plugin_until(stopping.clone(), plugin, event, SETTINGS_LIMITS).await;
+            // The host stops: the plugin hears of that next, like the others.
+            let Some(answer) = answer else { break };
+            match answer {
+                Ok(Ok(())) => {
                     info!(plugin_id = id, "plugin took its changed settings");
                     self.refusals.take(id);
                     self.accepted.remove(id);
                 }
-                Some(Err(error)) => {
+                Ok(Err(error)) => {
                     warn!(plugin_id = id, error, "plugin refused its changed settings");
                     let kept = self
                         .accepted
@@ -412,7 +418,7 @@ impl<'a> PluginHost<'a> {
                         kept: Some(kept_document(kept.as_ref())),
                     });
                 }
-                None => self.give_up(plugin.clone()),
+                Err(stuck) => self.give_up(plugin.clone(), &stuck),
             }
         }
         if told {
@@ -423,12 +429,18 @@ impl<'a> PluginHost<'a> {
     /// `plugin` does not answer: its handler may work on, or wait, for as long
     /// as the host runs. So nothing is asked of it any more, not even to stop,
     /// and no other instance takes its place.
-    fn give_up(&mut self, plugin: ProductionPlugin) {
+    fn give_up(&mut self, plugin: ProductionPlugin, stuck: &Stuck) {
         let plugin_id = plugin.declaration.id.as_str().to_owned();
-        let reason = format!(
-            "it did not take its changed settings within {} seconds",
-            SETTINGS_LIMIT.as_secs()
-        );
+        let reason = match stuck {
+            Stuck::Asked => format!(
+                "it did not take its changed settings within {} seconds",
+                SETTINGS_LIMITS.asked.as_secs()
+            ),
+            Stuck::Earlier => format!(
+                "it worked on an event before its changed settings for more than {} seconds",
+                SETTINGS_LIMITS.earlier.as_secs()
+            ),
+        };
         self.forget(&plugin_id);
         plugin.queue().close();
         // Its shutdown step would be another call.
