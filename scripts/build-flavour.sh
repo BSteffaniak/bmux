@@ -87,7 +87,7 @@ case "$what" in
     ;;
   bench)
     for page in react-todomvc preact-todomvc vue-todomvc router virtual-list chart.js d3 \
-      mermaid blank-pages; do
+      mermaid blank-pages fetch-pages stream-pages; do
       train+=(--train "cd packages/html && \"\$BIN\" --child $page 1")
     done
     cargo_args=(test --locked --release "${target[@]}" -p bmux_html --features native,bmux_js

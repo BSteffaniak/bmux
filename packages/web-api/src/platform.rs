@@ -30,6 +30,20 @@ pub const STREAMING: &str = include_str!("streaming.js");
 /// time a page needs one.
 pub const REQUESTS: &str = include_str!("requests.js");
 
+/// The source of the platform's part `name`, which the prelude runs the first time a page needs
+/// it (the `module` native).
+#[must_use]
+pub fn module_source(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "requests" => REQUESTS,
+        "streaming" => STREAMING,
+        "streams" => bmux_web_scripts::STREAMS,
+        "trusted_types" => TRUSTED_TYPES,
+        "windows" => WINDOWS,
+        _ => return None,
+    })
+}
+
 /// Consecutive turns that may exceed the CPU budget before scripts stop.
 const OVERRUNS_BEFORE_STOP: u32 = 3;
 /// Most rounds of microtask checkpoint and rejection notification in one turn.

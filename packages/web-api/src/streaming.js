@@ -5,7 +5,7 @@
 
   // ---------- the Streams Standard ----------
   let made = null;
-  const standard = () => made || (made = env.compile(H.streams("source")[0])({
+  const standard = () => made || (made = H.module("streams")({
     Promise, then: env.then, TextEncoder: env.TextEncoder, TextDecoder,
     newAbortController: () => new AbortController(),
     isAbortSignal: (v) => v instanceof AbortSignal && Object.hasOwn(v, "aborted"),

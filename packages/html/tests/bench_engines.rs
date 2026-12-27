@@ -112,6 +112,8 @@ mod gates {
         "d3",
         "mermaid",
         "blank-pages",
+        "fetch-pages",
+        "stream-pages",
     ];
 
     fn open(name: &'static str, source: &str) -> frameworks::App<'static> {
@@ -132,6 +134,18 @@ mod gates {
             .with_resolver(Arc::new(libraries::libraries))
             .load(source, Some("https://pages.local/"), PagePolicy::default())
             .expect("load")
+    }
+
+    /// Twenty pages in turn, each running `script` until it has set `window.x` to "hi".
+    fn request_pages(script: &str) {
+        let page = format!("<!doctype html><html><body><p>hi</p><script>{script}</script>");
+        for _ in 0..20 {
+            let document = library(&page);
+            let _ = document.layout(Viewport::new(40, 10));
+            frameworks::settle(&document, &mut 0);
+            assert_eq!(libraries::eval(&document, "window.x"), "hi");
+            document.close().expect("close");
+        }
     }
 
     /// A page with one tiny script, laid out once.
@@ -230,6 +244,15 @@ mod gates {
                     blank_page();
                 }
             }
+            // Twenty pages with a request, and twenty that read its response in pieces: what the
+            // parts of the platform cost that a page runs on first use.
+            "fetch-pages" => request_pages(
+                "fetch('data:text/plain,hi').then((r) => r.text()).then((t) => { window.x = t; });",
+            ),
+            "stream-pages" => request_pages(
+                "fetch('data:text/plain,hi').then((r) => r.body.getReader().read())\
+                 .then(({ value }) => { window.x = new TextDecoder().decode(value); });",
+            ),
             "chart.js" => {
                 let document = library(libraries::CHART);
                 let _ = document.layout(Viewport::new(100, 40));

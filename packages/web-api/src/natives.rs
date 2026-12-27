@@ -733,8 +733,16 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             None => s.host.allows_eval(a.boolean(0)),
         })
     });
-    // The web's streams: `("source")` their script and `("page")` what pages do with them (both
-    // compiled on first use), `("classes")` the names of the classes. And what compresses for
+    // A part of the platform that the prelude runs on first use, by its name. It runs in the
+    // page's realm, but its text is ours, so its compiled code can be shared by the documents
+    // of the process, as the prelude's is.
+    native!("module", |s, rt, a| {
+        let name = a.string(0)?;
+        let source = crate::platform::module_source(&name)
+            .ok_or_else(|| crate::runtime::JsError::Message(format!("no module {name}")))?;
+        rt.eval_script(source, &format!("bmux:{name}.js")).map(Js)
+    });
+    // The web's streams: `("classes")` the names of the classes. And what compresses for
     // them: `("open", is compressing, format)` gives a handle or -1, `("run", handle, bytes, is
     // end)` bytes and whether there is more (or what is wrong, or `"memory"`), `("close", handle)`.
     native!("streams", |s, rt, a| {
@@ -743,9 +751,6 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let handle = || a.number(1).map(|n| n as u32);
         let text = |text: &str| Field::Text(text.to_string());
         JsResult::Ok(match a.string(0)?.as_str() {
-            "source" => vec![text(bmux_web_scripts::STREAMS)],
-            "page" => vec![text(crate::platform::STREAMING)],
-            "requests" => vec![text(crate::platform::REQUESTS)],
             "classes" => bmux_web_scripts::STREAM_CLASSES
                 .iter()
                 .map(|name| text(name))
@@ -770,17 +775,12 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             _ => Vec::new(),
         })
     });
-    // Trusted Types and CSP state: `("source")` the Trusted Types API's source text
-    // (compiled on first use), `("required")`, `("policy", name)`, `("sink", sink,
+    // Trusted Types and CSP state: `("required")`, `("policy", name)`, `("sink", sink,
     // sample)`; `("csp")` whether any policy applies, `("eval")` whether compiling a
     // string would violate one, `("hook")` route string compilation through the page.
-    native!("windowsSource", |s, rt, a| JsResult::Ok(
-        crate::platform::WINDOWS.to_string()
-    ));
     native!("trustedTypes", |s, rt, a| {
         let op = a.string(0)?;
         JsResult::Ok(match op.as_str() {
-            "source" => crate::platform::TRUSTED_TYPES.to_string(),
             "required" => s.host.trusted_types_required().to_string(),
             "csp" => s.host.has_csp().to_string(),
             "eval" => s.host.eval_violates().to_string(),

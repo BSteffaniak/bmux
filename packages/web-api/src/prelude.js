@@ -23,7 +23,7 @@
   const NativeFunction = Function;
   const NativePromise = Promise;
   const nativeThen = Promise.prototype.then;
-  let internalCompile = false; // the platform compiling its own code: never refused
+  let internalCompile = false; // the platform compiling a page's string it allowed already
   function internalEval(source) {
     internalCompile = true;
     try { return nativeEval(source); } finally { internalCompile = false; }
@@ -31,7 +31,7 @@
   let cspActive = false;
   let ttRequired = false;
   let security = null;
-  const S = () => security || (H.trustedTypes("hook"), security = internalEval(H.trustedTypes("source"))(G, H, {
+  const S = () => security || (H.trustedTypes("hook"), security = H.module("trusted_types")(G, H, {
     internalEval, NativeFunction, NativeError: Error, Event, classes: securityClasses,
     isCspActive: () => cspActive, isTTRequired: () => ttRequired,
   }));
@@ -3477,7 +3477,7 @@
   // Linked windows (cross-origin frames' restricted windows, other tabs' pages): compiled on
   // first use from windows.js, so pages that never reach one pay nothing.
   let windowsModule = null;
-  const W = () => windowsModule || (windowsModule = internalEval(H.windowsSource())(G, H, { objectTag, isError, isStream, DOMException, Node, Blob, FormData }));
+  const W = () => windowsModule || (windowsModule = H.module("windows")(G, H, { objectTag, isError, isStream, DOMException, Node, Blob, FormData }));
   Object.defineProperty(G, "opener", { configurable: true, get: () => windowsModule === null ? null : W().opener(), set(v) { if (v === null && windowsModule !== null) W().forgetOpener(); } });
 
   // `window.open(url, target, features)`: `_self` / `_parent` / `_top`, or a frame of this
@@ -3668,8 +3668,8 @@
   // Standard, which `bmux js` shares (bmux_web_scripts): each compiled on first use. The globals
   // of the standard are getters until then.
   let streamingModule = null;
-  const streaming = () => streamingModule || (streamingModule = internalEval(H.streams("page")[0])(H, {
-    compile: internalEval, Promise: NativePromise, then: nativeThen, TextEncoder, TextDecoder, AbortController, AbortSignal,
+  const streaming = () => streamingModule || (streamingModule = H.module("streaming")(H, {
+    Promise: NativePromise, then: nativeThen, TextEncoder, TextDecoder, AbortController, AbortSignal,
     DOMException, clone, objectTag, decodeWhole, bodyBytes, network,
   }));
   const isStream = (v) => streamingModule !== null && streamingModule.isStream(v);
@@ -4214,7 +4214,7 @@
   // ---------- network (policy-gated natively) ----------
   // What is needed once a page sends a request (requests.js), compiled then.
   let networkModule = null;
-  const network = () => networkModule || (networkModule = internalEval(H.streams("requests")[0])(H, {
+  const network = () => networkModule || (networkModule = H.module("requests")(H, {
     EventTarget, Event, ProgressEvent, DOMException, URL, Request, Response, Blob, File, FormData, BYTES, fire, streaming,
     baseHref, extractBody, bodyBytes, blobParts, blobUrlEntry, makeBlob, blobType, fromUtf8, latin1, B64, recordResource, later,
     clearLater: (id) => { timers.delete(id); }, clock: () => now,
