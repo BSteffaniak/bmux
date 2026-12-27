@@ -120,26 +120,8 @@ async fn layout_root(
     value.get("layout_root").expect("layout root").clone()
 }
 
-/// The path of a shell these tests need. A machine without it fails at once and
-/// by name: typed into a pane, a missing shell only looks like a prompt that
-/// never comes.
-fn shell_path(shell: &str) -> String {
-    let resolved = std::process::Command::new("which")
-        .arg(shell)
-        .output()
-        .expect("run which");
-    assert!(
-        resolved.status.success(),
-        "{shell} required for restart coverage"
-    );
-    String::from_utf8(resolved.stdout)
-        .expect("shell path is UTF-8")
-        .trim()
-        .to_owned()
-}
-
 fn bash_path() -> String {
-    shell_path("bash")
+    support::shell_path("bash")
 }
 
 /// Nested shells re-execute the shipped `bmux` binary as their lifecycle
@@ -187,7 +169,7 @@ async fn shell_application_session_survives_real_daemon_restart() {
 
 #[switchy_async::test]
 async fn fish_application_session_survives_real_daemon_restart() {
-    round_trip(true, &shell_path("fish")).await;
+    round_trip(true, &support::shell_path("fish")).await;
 }
 
 #[switchy_async::test]
@@ -275,7 +257,7 @@ fn shell_of_a_daemon(shell: &str, environment: &[String]) -> (String, Option<i32
     let mut process = PtyCommand::new("env")
         .arg("-i")
         .args(environment)
-        .args([shell_path(shell).as_str(), "-i"])
+        .args([support::shell_path(shell).as_str(), "-i"])
         .current_dir("/")
         .spawn(PtySize {
             rows: 30,
@@ -354,7 +336,7 @@ fi
     .unwrap();
     server.write_config(&format!(
         "[general]\ndefault_shell = '{}'\n",
-        shell_path("zsh")
+        support::shell_path("zsh")
     ));
     server.start();
     let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
@@ -453,7 +435,7 @@ async fn nested_round_trip(
     nested: &[&str],
 ) {
     for nested_shell in nested {
-        shell_path(nested_shell);
+        support::shell_path(nested_shell);
     }
     let mut server = support::ServerEnv::new("application-resurrection");
     server.isolate_shell_config();

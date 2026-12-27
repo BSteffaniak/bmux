@@ -53,7 +53,8 @@ fn server_with_script(label: &str, settings: &str, script: &str) -> support::Ser
 fn server_with_bash(label: &str, settings: &str) -> support::ServerEnv {
     let mut env = support::ServerEnv::new(label);
     env.isolate_shell_config();
-    configure(&env, Path::new("/bin/bash"), true, settings);
+    let bash = support::shell_path("bash");
+    configure(&env, Path::new(&bash), true, settings);
     env
 }
 

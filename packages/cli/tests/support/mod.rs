@@ -760,6 +760,22 @@ pub fn combined_output(output: &Output) -> String {
     )
 }
 
+/// The path of a shell a test needs: systems keep it in different places. A
+/// machine without it fails at once and by name: bmux runs another shell in the
+/// place of one that is missing, so a test would only see what never comes.
+#[allow(dead_code)] // This shared fixture module is compiled separately by each integration target.
+pub fn shell_path(shell: &str) -> String {
+    let resolved = Command::new("which")
+        .arg(shell)
+        .output()
+        .expect("run which");
+    assert!(resolved.status.success(), "this test needs {shell}");
+    String::from_utf8(resolved.stdout)
+        .expect("shell path is UTF-8")
+        .trim()
+        .to_owned()
+}
+
 pub fn assert_success(output: &Output, operation: &str) {
     assert!(
         output.status.success(),
