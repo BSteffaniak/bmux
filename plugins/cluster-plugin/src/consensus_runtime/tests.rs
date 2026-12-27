@@ -940,13 +940,12 @@ async fn a_voter_taken_out_before_its_record_was_published_can_finish_leaving() 
     };
     let leave = asks(Remove, &leaver);
     let transition = |authorization: ConsensusVoterChangeAuthorization| {
-        let proposed =
-            crate::consensus_membership::removal_plan(
-                &members,
-                &authorization.target_node_id,
-                &authorization.actor_node_id,
-            )
-            .unwrap();
+        let proposed = crate::consensus_membership::removal_plan(
+            &members,
+            &authorization.target_node_id,
+            &authorization.actor_node_id,
+        )
+        .unwrap();
         cluster.on_leader(
             move |node| {
                 let (authorization, proposed) = (authorization.clone(), proposed.clone());
