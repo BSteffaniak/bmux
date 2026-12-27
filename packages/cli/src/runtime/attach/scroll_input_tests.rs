@@ -326,3 +326,68 @@ async fn the_mouse_reaches_only_a_program_that_is_in_view() {
         selected.sent_in_all(1 + usize::from(input)).await;
     }
 }
+
+/// Keys that scroll a view which the wheel opened back to its live end stay in scroll mode there:
+/// one press too many does not reach the shell.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wheeled_view_that_keys_scroll_to_the_end_still_holds_input() {
+    let control = |c| {
+        let code = KeyCode::Char(c);
+        key(code, KeyModifiers::CONTROL, KeyEventKind::Press)
+    };
+    let shifted_g = key(KeyCode::Char('G'), KeyModifiers::SHIFT, KeyEventKind::Press);
+    for down in [control('d'), control('f'), typed('j'), shifted_g] {
+        let mut attached = Attached::new("").await;
+        let pane = attached.pane;
+        let up = MouseEventKind::ScrollUp;
+        attached.mouse(up, KeyModifiers::NONE, (3, 3)).await;
+        let (width, rows) = attach_pane_inner_size(&attached.state, pane).unwrap();
+        publish_scrollback_window(&mut attached.state, pane, history_window(width, rows, 3));
+        attached.state.request_scroll_offset(pane, 3);
+        assert!(attached.state.holds_input());
+        // `j` first moves the cursor down the screen.
+        for _ in 0..rows + 3 {
+            attached.take(down.clone()).await;
+        }
+        assert_eq!(attached.state.requested_scroll_offset(pane), Some(0));
+        attached.take(down.clone()).await;
+        attached.take(typed('x')).await;
+        assert!(attached.state.holds_input(), "{down:?}");
+        attached.sent_in_all(0).await;
+        attached.state.exit_focused_scrollback();
+        attached.take(typed('x')).await;
+        attached.sent_in_all(1).await;
+    }
+}
+
+/// A click that a program would take but scroll mode keeps says so. A button held since before
+/// is dragged over history without the program, which still hears of the release.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_over_history_says_it_was_kept() {
+    let left = MouseButton::Left;
+    let right = MouseButton::Right;
+    let program = "\x1b[?1049h\x1b[?1003h\x1b[?1006h";
+    for (output, hints) in [(program, true), ("", false)] {
+        let mut attached = Attached::new(output).await;
+        assert!(enter_manual_copy_mode(&mut attached.state));
+        attached
+            .mouse(MouseEventKind::Down(right), KeyModifiers::NONE, (3, 3))
+            .await;
+        assert_eq!(attached.status().contains("input not sent"), hints);
+    }
+
+    let mut attached = Attached::new(program).await;
+    attached
+        .mouse(MouseEventKind::Down(left), KeyModifiers::NONE, (3, 3))
+        .await;
+    attached.sent_in_all(1).await;
+    assert!(enter_manual_copy_mode(&mut attached.state));
+    attached
+        .mouse(MouseEventKind::Drag(left), KeyModifiers::NONE, (4, 3))
+        .await;
+    attached
+        .mouse(MouseEventKind::Up(left), KeyModifiers::NONE, (4, 3))
+        .await;
+    attached.sent_in_all(2).await;
+    assert_eq!(attached.state.mouse.pane_presses.len(), 0);
+}
