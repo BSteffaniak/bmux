@@ -6,7 +6,7 @@ use bmux_plugin_sdk::{
     StatefulPluginHandle, StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest,
     StorageKey, StorageSetRequest,
 };
-use std::sync::{Arc, RwLock};
+use switchy_thread::sync::{Arc, RwLock};
 
 pub const ID: PluginEventKind = PluginEventKind::from_static("bmux.workspaces/catalog");
 
@@ -62,8 +62,8 @@ fn decode(snapshot: &StatefulPluginSnapshot) -> StatefulPluginResult<Vec<Workspa
                 details: error.to_string(),
             }
         })?;
-    let mut ids = std::collections::HashSet::new();
-    let mut names = std::collections::HashSet::new();
+    let mut ids = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
     if records.iter().any(|record| {
         record.name.trim().is_empty() || !ids.insert(record.id) || !names.insert(&record.name)
     }) {

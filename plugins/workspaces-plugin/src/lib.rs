@@ -48,9 +48,11 @@ use declaration::provides::{
     workspaces_commands::v1::WorkspacesCommands, workspaces_state::v1::WorkspacesState,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::collections::{BTreeMap, BTreeSet};
+use switchy_thread::sync::{
+    Arc, RwLock,
+    atomic::{AtomicU64, Ordering},
+};
 use switchy_uuid::Uuid;
 
 const DEFAULT_WORKSPACE_NAME: &str = "default";
@@ -76,8 +78,8 @@ const STORAGE_CAPABILITY: &str = "bmux.storage";
 #[serde(deny_unknown_fields)]
 struct NavigationHistory {
     version: u32,
-    active_by_client: HashMap<Uuid, Uuid>,
-    previous_by_client: HashMap<Uuid, Uuid>,
+    active_by_client: BTreeMap<Uuid, Uuid>,
+    previous_by_client: BTreeMap<Uuid, Uuid>,
 }
 
 /// The workspace one viewer was last recorded in, and the one before.
@@ -94,7 +96,7 @@ struct Navigation {
 #[serde(deny_unknown_fields)]
 struct PrincipalHistory {
     version: u32,
-    by_principal: HashMap<Uuid, Navigation>,
+    by_principal: BTreeMap<Uuid, Navigation>,
 }
 
 /// A connected client the host announced.
@@ -115,11 +117,11 @@ struct WorkspaceRecord {
 #[derive(Debug, Default)]
 struct WorkspaceState {
     records: Vec<WorkspaceRecord>,
-    active_by_client: HashMap<Uuid, Uuid>,
-    previous_by_client: HashMap<Uuid, Uuid>,
-    selected_context_by_client_workspace: HashMap<(Uuid, Uuid), Uuid>,
-    navigation_by_principal: HashMap<Uuid, Navigation>,
-    connections: HashMap<Uuid, Connection>,
+    active_by_client: BTreeMap<Uuid, Uuid>,
+    previous_by_client: BTreeMap<Uuid, Uuid>,
+    selected_context_by_client_workspace: BTreeMap<(Uuid, Uuid), Uuid>,
+    navigation_by_principal: BTreeMap<Uuid, Navigation>,
+    connections: BTreeMap<Uuid, Connection>,
     replacement: Option<Replacement>,
 }
 
@@ -186,7 +188,7 @@ impl WorkspaceState {
             })
     }
 
-    fn exists(&self, workspace_id: Uuid) -> bool {
+    fn has_workspace(&self, workspace_id: Uuid) -> bool {
         self.records.iter().any(|record| record.id == workspace_id)
     }
 
@@ -195,7 +197,7 @@ impl WorkspaceState {
         self.active_by_client
             .get(&client_id)
             .copied()
-            .filter(|id| self.exists(*id))
+            .filter(|id| self.has_workspace(*id))
             .unwrap_or_else(|| home_workspace(&self.records))
     }
 
@@ -224,7 +226,7 @@ impl WorkspaceState {
         } else {
             Some(current)
         };
-        if let Some(from) = from.filter(|id| *id != workspace_id && self.exists(*id)) {
+        if let Some(from) = from.filter(|id| *id != workspace_id && self.has_workspace(*id)) {
             self.previous_by_client.insert(client_id, from);
         }
         self.active_by_client.insert(client_id, workspace_id);
@@ -251,7 +253,7 @@ impl WorkspaceState {
             [Some(navigation.active), navigation.previous]
                 .into_iter()
                 .flatten()
-                .find(|id| *id != current && self.exists(*id))
+                .find(|id| *id != current && self.has_workspace(*id))
         };
         match self.navigation(client_id) {
             Some(own) if own.previous.is_some() => left(own),
@@ -298,7 +300,7 @@ impl WorkspaceState {
 
     /// Forget every client that is not `connected`; returns whether there
     /// was one.
-    fn retain_clients(&mut self, connected: &HashSet<Uuid>) -> bool {
+    fn retain_clients(&mut self, connected: &BTreeSet<Uuid>) -> bool {
         let before = self.active_by_client.len() + self.previous_by_client.len();
         self.active_by_client.retain(|id, _| connected.contains(id));
         self.previous_by_client
@@ -503,7 +505,7 @@ impl WorkspaceEvents {
 
 #[derive(Default)]
 pub struct WorkspacesPlugin {
-    events: std::sync::RwLock<WorkspaceEvents>,
+    events: RwLock<WorkspaceEvents>,
     /// The workspace catalog's snapshot participant.
     snapshot: bmux_snapshot_runtime::OwnParticipants,
 }
@@ -525,8 +527,8 @@ impl WorkspacesPlugin {
 }
 
 fn slot_mut<T>(
-    slot: &std::sync::RwLock<T>,
-) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, PluginCommandError> {
+    slot: &RwLock<T>,
+) -> std::result::Result<switchy_thread::sync::RwLockWriteGuard<'_, T>, PluginCommandError> {
     slot.write()
         .map_err(|_| PluginCommandError::failed("plugin state lock poisoned"))
 }
@@ -1006,7 +1008,7 @@ async fn selected_tab(host: &impl Host, caller_id: Uuid) -> Result<Option<Uuid>,
 
 /// The clients connected now. None when the clients plugin cannot answer:
 /// at a server's start nothing is connected yet.
-async fn connected_clients(host: &impl Host) -> HashSet<Uuid> {
+async fn connected_clients(host: &impl Host) -> BTreeSet<Uuid> {
     clients_state::v1::Client::remote(host.clone())
         .list_clients()
         .await
@@ -1681,10 +1683,10 @@ async fn save_navigation_history(
     .map_err(|reason| WorkspaceCommandError::Failed { reason })
 }
 
-async fn load_principal_history(host: &impl Host) -> Result<HashMap<Uuid, Navigation>, String> {
+async fn load_principal_history(host: &impl Host) -> Result<BTreeMap<Uuid, Navigation>, String> {
     let key = StorageKey::new(PRINCIPAL_HISTORY_KEY).map_err(|error| error.to_string())?;
     let Some(value) = storage_get(host, key).await? else {
-        return Ok(HashMap::new());
+        return Ok(BTreeMap::new());
     };
     let history: PrincipalHistory =
         serde_json::from_slice(&value).map_err(|error| error.to_string())?;
@@ -1710,14 +1712,14 @@ async fn save_principal_history(
 async fn load_client_workspace_map(
     host: &impl Host,
     key: &str,
-) -> Result<HashMap<Uuid, Uuid>, String> {
+) -> Result<BTreeMap<Uuid, Uuid>, String> {
     storage_get(
         host,
         StorageKey::new(key).map_err(|error| error.to_string())?,
     )
     .await?
     .map_or_else(
-        || Ok(HashMap::new()),
+        || Ok(BTreeMap::new()),
         |value| serde_json::from_slice(&value).map_err(|error| error.to_string()),
     )
 }
@@ -1914,7 +1916,7 @@ mod tests {
         }
         let mut state = super::WorkspaceState::default();
         state.ensure_default();
-        let state = std::sync::RwLock::new(state);
+        let state = super::RwLock::new(state);
         let result = super::persist_new_workspace(
             &Transport(std::sync::Arc::new(FailingStorage)),
             &state,
@@ -1953,7 +1955,6 @@ mod tests {
         PluginError, ServiceKind, StorageGetResponse, decode_service_message,
         encode_service_message,
     };
-    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     /// Serves a workspace operation's onward calls from a synchronous mock
@@ -2025,7 +2026,7 @@ mod tests {
         contexts: Mutex<Vec<contexts_state::ContextSummary>>,
         selected_contexts: Mutex<Vec<Uuid>>,
         /// Each client's selected tab, as the clients plugin records it.
-        selections: Mutex<HashMap<Uuid, Uuid>>,
+        selections: Mutex<BTreeMap<Uuid, Uuid>>,
         /// A tab `place-tab` fails to move.
         unmovable: Mutex<Option<Uuid>>,
         /// What happens to the tabs just after `place-tab` moved one.
@@ -2043,7 +2044,7 @@ mod tests {
                 current_client_id: Mutex::new(current_client_id),
                 contexts: Mutex::new(contexts),
                 selected_contexts: Mutex::new(Vec::new()),
-                selections: Mutex::new(HashMap::new()),
+                selections: Mutex::new(BTreeMap::new()),
                 unmovable: Mutex::new(None),
                 on_place: Mutex::new(None),
                 on_save: Mutex::new(None),
@@ -2357,7 +2358,8 @@ mod tests {
     async fn navigation_history_migration_preserves_legacy_and_rejects_unknown_versions() {
         let host = Transport(Arc::new(MockHost::new(Uuid::from_u128(1), Vec::new())));
         let original =
-            serde_json::to_vec(&HashMap::from([(Uuid::from_u128(1), Uuid::from_u128(4))])).unwrap();
+            serde_json::to_vec(&BTreeMap::from([(Uuid::from_u128(1), Uuid::from_u128(4))]))
+                .unwrap();
         host.0
             .storage
             .lock()
@@ -2457,7 +2459,7 @@ mod tests {
         let [a, b, closed] = [2, 3, 4].map(Uuid::from_u128);
         let mut state = WorkspaceState {
             records: vec![record(a), record(b)],
-            navigation_by_principal: HashMap::from([(
+            navigation_by_principal: BTreeMap::from([(
                 principal,
                 Navigation {
                     active: closed,
@@ -2491,9 +2493,9 @@ mod tests {
     fn client_selection_maps_round_trip_through_storage() {
         let client_id = Uuid::from_u128(1);
         let workspace_id = Uuid::from_u128(2);
-        let values = HashMap::from([(client_id, workspace_id)]);
+        let values = BTreeMap::from([(client_id, workspace_id)]);
         let encoded = serde_json::to_vec(&values).expect("selection map should encode");
-        let decoded: HashMap<Uuid, Uuid> =
+        let decoded: BTreeMap<Uuid, Uuid> =
             serde_json::from_slice(&encoded).expect("selection map should decode");
         assert_eq!(decoded, values);
     }
@@ -2506,9 +2508,12 @@ mod tests {
         let second_client = Uuid::from_u128(2);
         let mut state = WorkspaceState {
             records: vec![record(removed), record(fallback)],
-            active_by_client: HashMap::from([(first_client, removed), (second_client, fallback)]),
-            previous_by_client: HashMap::from([(first_client, fallback), (second_client, removed)]),
-            navigation_by_principal: HashMap::from([(
+            active_by_client: BTreeMap::from([(first_client, removed), (second_client, fallback)]),
+            previous_by_client: BTreeMap::from([
+                (first_client, fallback),
+                (second_client, removed),
+            ]),
+            navigation_by_principal: BTreeMap::from([(
                 Uuid::from_u128(9),
                 Navigation {
                     active: fallback,
@@ -2790,7 +2795,7 @@ mod tests {
                         name: "workspace-4".into(),
                     },
                 ],
-                selected_context_by_client_workspace: HashMap::from([(
+                selected_context_by_client_workspace: BTreeMap::from([(
                     (client, other),
                     Uuid::from_u128(103),
                 )]),
@@ -2851,8 +2856,8 @@ mod tests {
                         name: "second".to_string(),
                     },
                 ],
-                active_by_client: HashMap::new(),
-                previous_by_client: HashMap::new(),
+                active_by_client: BTreeMap::new(),
+                previous_by_client: BTreeMap::new(),
                 ..WorkspaceState::default()
             },
         );
@@ -2934,11 +2939,11 @@ mod tests {
                         name: "removed".to_string(),
                     },
                 ],
-                active_by_client: HashMap::from([
+                active_by_client: BTreeMap::from([
                     (deleting_client, fallback_workspace),
                     (viewing_client, removed_workspace),
                 ]),
-                previous_by_client: HashMap::from([
+                previous_by_client: BTreeMap::from([
                     (deleting_client, removed_workspace),
                     (viewing_client, fallback_workspace),
                 ]),

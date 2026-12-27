@@ -35,6 +35,7 @@ switchy_async = { workspace = true, features = [
     "util",
 ] }
 switchy_log = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [features]

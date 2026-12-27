@@ -8421,6 +8421,7 @@ dependencies = [
  "serde_json",
  "switchy_async",
  "switchy_log",
+ "switchy_thread",
  "switchy_uuid",
 ]
 
