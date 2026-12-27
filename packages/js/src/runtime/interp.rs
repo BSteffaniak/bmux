@@ -2446,6 +2446,41 @@ impl Runtime {
                         return Err(Throw::Terminate(t));
                     }
                 }
+                Instr::AddResource {
+                    list,
+                    src,
+                    is_async,
+                } => {
+                    let (l, v) = (r!(list).get(), r!(src).get());
+                    let l = self.add_scope_resource(l, &v, is_async)?;
+                    r!(list) = Val::from(l);
+                }
+                Instr::DisposeNext { base, done } => {
+                    let at = base;
+                    let mut wait = None;
+                    if let Value::Object(list) = r!(at + 2).get() {
+                        let threw = r!(at).get().same_value(&Value::from(1), &self.heap);
+                        let thrown = threw.then(|| r!(at + 1).get());
+                        match self.dispose_scope_next(list, thrown)? {
+                            Ok(v) => wait = Some(v),
+                            Err(Some(e)) => {
+                                r!(at) = Val::from(Value::from(1));
+                                r!(at + 1) = Val::from(e);
+                            }
+                            Err(None) => {}
+                        }
+                    }
+                    match wait {
+                        Some(v) => r!(at + 3) = Val::from(v),
+                        None => next = done as usize,
+                    }
+                }
+                Instr::DisposeFailed { list, error } => {
+                    if let Value::Object(list) = r!(list).get() {
+                        let e = r!(error).get();
+                        self.disposal_failed(list, e);
+                    }
+                }
                 Instr::IterCall {
                     dst,
                     iter,
@@ -4417,10 +4452,6 @@ impl Runtime {
     /// Creates the `prototype` object of function `f` whose `prototype` property is still a
     /// [`Slot::LazyPrototype`], stores it in the property and returns it.
     pub(crate) fn materialize_prototype(&mut self, f: Gc) -> Value {
-        // On a global object the lazy slot is `Intl`, created on first access (in that realm).
-        if let Some(realm) = self.realm_of_global(f) {
-            return self.with_realm(Realm(realm), crate::intl::materialize);
-        }
         if let Some(realm) = self.own_function_realm(f)
             && realm != self.realm
         {
@@ -4472,10 +4503,15 @@ impl Runtime {
             Some(Slot::LazyBuiltin(index)) => {
                 let entry = self.lazy_builtins[index as usize];
                 // The function's name is its key (`define_method` interned it).
-                let name = self
-                    .atoms
-                    .string(atom)
-                    .map_or_default(crate::string::ConstStr::to_rust_string);
+                let name = if self.atoms.is_symbol(atom) {
+                    let description = self.atoms.description(atom);
+                    let text = description.map_or_default(crate::string::ConstStr::to_rust_string);
+                    format!("[{text}]")
+                } else {
+                    self.atoms
+                        .string(atom)
+                        .map_or_default(crate::string::ConstStr::to_rust_string)
+                };
                 // Made in the realm that owns the holder, whichever realm touches it.
                 let fun = match entry.f {
                     super::LazyFn::Builtin(f) => self.with_realm(Realm(entry.realm), |rt| {
@@ -4495,7 +4531,13 @@ impl Runtime {
                 o.replace_named(&self.shapes, atom, Slot::Data(Val::object(fun)));
                 Value::Object(fun)
             }
-            Some(Slot::LazyPrototype) => self.materialize_prototype(holder),
+            // On a global object it is a global created on first access (in that realm).
+            Some(Slot::LazyPrototype) => match self.realm_of_global(holder) {
+                Some(realm) => self.with_realm(Realm(realm), |rt| {
+                    crate::builtins::materialize_global(rt, atom)
+                }),
+                None => self.materialize_prototype(holder),
+            },
             Some(Slot::Data(value)) => value.into_value(),
             _ => Value::Undefined,
         }
@@ -4509,7 +4551,9 @@ impl Runtime {
             && let Some((_, p)) = self.heap.obj(g).get_named(&self.shapes, a)
             && matches!(p.slot, Slot::LazyPrototype)
         {
-            self.with_realm(Realm(realm), crate::intl::materialize);
+            self.with_realm(Realm(realm), |rt| {
+                crate::builtins::materialize_global(rt, a)
+            });
             return;
         }
         if key != PropertyKey::Atom(names::PROTOTYPE) {

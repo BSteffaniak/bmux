@@ -78,7 +78,7 @@ pub struct Program<'a> {
     pub parsed: Option<&'a ParsedRefs<'a>>,
 }
 
-/// `var`, `let` or `const`.
+/// The keyword of a variable declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VarKind {
     /// `var`
@@ -87,6 +87,24 @@ pub enum VarKind {
     Let,
     /// `const`
     Const,
+    /// `using`
+    Using,
+    /// `await using`
+    AwaitUsing,
+}
+
+impl VarKind {
+    /// Whether it declares resources disposed of when the scope ends.
+    #[must_use]
+    pub const fn disposes(self) -> bool {
+        matches!(self, Self::Using | Self::AwaitUsing)
+    }
+
+    /// Whether its bindings are never assigned again and need an initializer.
+    #[must_use]
+    pub const fn is_constant(self) -> bool {
+        matches!(self, Self::Const | Self::Using | Self::AwaitUsing)
+    }
 }
 
 /// One declarator: `pattern = init`.

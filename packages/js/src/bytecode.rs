@@ -1472,6 +1472,26 @@ define_instrs! {
         value: Reg,
         missing: Label,
     },
+    /// Adds what a `using` (or `await using`) declaration was given to the resources in
+    /// `list` (undefined before the first one), throwing if it cannot be disposed of.
+    AddResource {
+        list: Reg,
+        src: Reg,
+        is_async: bool,
+    },
+    /// Disposes of the resources in `base + 2`, last one first, and jumps to `done`. `base`
+    /// and `base + 1` hold the completion before it (1 and the error for a throw), and after
+    /// it, changed if disposing threw. Stops with a value to wait for in `base + 3`, to be run
+    /// again after that.
+    DisposeNext {
+        base: Reg,
+        done: Label,
+    },
+    /// Waiting for a disposal of the resources in `list` threw `error`.
+    DisposeFailed {
+        list: Reg,
+        error: Reg,
+    },
     ForInStart {
         dst: Reg,
         obj: Reg,

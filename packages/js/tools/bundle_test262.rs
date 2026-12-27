@@ -21,7 +21,6 @@ const EXCLUDED_FEATURES: &[&str] = &[
     "import-defer",
     "source-phase-imports",
     "source-phase-imports-module-source",
-    "explicit-resource-management",
     "import-attributes",
     "await-dictionary",
     "upsert",
@@ -91,6 +90,17 @@ const ADDED_LATER: &[(&str, &[&str], &[&str])] = &[
     ),
     ("Intl", &["test/intl402"], &[]),
     ("multiple realms", &[], &["cross-realm"]),
+    (
+        "explicit resource management",
+        &[
+            "test/built-ins/AsyncDisposableStack",
+            "test/built-ins/AsyncIteratorPrototype",
+            "test/built-ins/DisposableStack",
+            "test/built-ins/SuppressedError",
+            "test/staging/explicit-resource-management",
+        ],
+        &["explicit-resource-management"],
+    ),
 ];
 
 /// The sampling group of a test: 0 for the original subset, else 1 + its `ADDED_LATER` index.
@@ -107,11 +117,14 @@ fn group(dir: &str, feats: &[String]) -> usize {
 const VENDORED_DIRS: &[&str] = &[
     "test/built-ins/Array",
     "test/built-ins/ArrayBuffer",
+    "test/built-ins/AsyncDisposableStack",
+    "test/built-ins/AsyncIteratorPrototype",
     "test/built-ins/Atomics",
     "test/built-ins/BigInt",
     "test/built-ins/Boolean",
     "test/built-ins/DataView",
     "test/built-ins/Date",
+    "test/built-ins/DisposableStack",
     "test/built-ins/Error",
     "test/built-ins/Function",
     "test/built-ins/Iterator",
@@ -128,6 +141,7 @@ const VENDORED_DIRS: &[&str] = &[
     "test/built-ins/Set",
     "test/built-ins/SharedArrayBuffer",
     "test/built-ins/String",
+    "test/built-ins/SuppressedError",
     "test/built-ins/Symbol",
     "test/built-ins/TypedArray",
     "test/built-ins/TypedArrayConstructors",
@@ -136,6 +150,7 @@ const VENDORED_DIRS: &[&str] = &[
     "test/built-ins/WeakSet",
     "test/intl402",
     "test/language",
+    "test/staging/explicit-resource-management",
 ];
 
 /// Recursively lists `.js` files, siblings sorted (the runner's execution order).

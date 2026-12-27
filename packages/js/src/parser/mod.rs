@@ -280,6 +280,8 @@ impl Ctx {
 pub(crate) enum ScopeKind {
     Function,
     Block,
+    /// The clauses of a `switch`.
+    Switch,
     Catch,
     /// Top level of a script, eval code or function constructor body.
     Script,

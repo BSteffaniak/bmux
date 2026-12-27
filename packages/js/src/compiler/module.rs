@@ -210,9 +210,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
                 .push((slot, crate::bytecode::FunctionCode::new(code)));
         }
         let r = self.reg();
-        for s in program.body {
-            self.stmt(s)?;
-        }
+        self.statements(program.body)?;
         self.emit(Instr::LoadUndef { dst: r });
         self.emit(Instr::Return { src: r });
         self.f().scopes.pop();

@@ -288,6 +288,7 @@ fn data_fields(
         | ObjectKind::AsyncFromSyncIterator(_)
         | ObjectKind::IteratorHelper(_)
         | ObjectKind::ForIn(_) => Err(Declined::Cell("iterator state")),
+        ObjectKind::DisposableStack(_) => Err(Declined::Cell("disposable stack")),
         ObjectKind::Intl(_) => Err(Declined::Cell("Intl object")),
         ObjectKind::Namespace(_) => Err(Declined::Cell("module namespace")),
         ObjectKind::ArrayBuffer(_) | ObjectKind::TypedArray(_) | ObjectKind::DataView(_) => {

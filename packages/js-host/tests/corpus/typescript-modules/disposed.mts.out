@@ -1,0 +1,9 @@
+each
+dispose each
+undefined
+other
+dispose other
+body a,b object
+dispose c
+dispose b
+dispose a

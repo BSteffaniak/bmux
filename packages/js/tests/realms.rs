@@ -145,3 +145,28 @@ fn lazy_builtin_methods_materialize_in_their_own_realm() {
         "true,true,true,true,true,true",
     );
 }
+
+#[test]
+fn classes_made_on_first_use_belong_to_their_realm() {
+    // The other realm's class is found for `new.target` though nothing there has used it yet,
+    // and though a script deleted its global.
+    check(
+        "var other = $262.createRealm().global;
+         delete other.AsyncDisposableStack;
+         var target = other.Function(); target.prototype = 1;
+         var a = Reflect.construct(DisposableStack, [], target);
+         var b = Reflect.construct(AsyncDisposableStack, [], target);
+         var name = (x) => Object.getPrototypeOf(x).constructor.name;
+         [Object.getPrototypeOf(a) === other.DisposableStack.prototype, a instanceof DisposableStack,
+          name(b), b instanceof AsyncDisposableStack, typeof other.AsyncDisposableStack,
+          Object.getPrototypeOf(b.use) === other.Function.prototype].join()",
+        "true,false,AsyncDisposableStack,false,undefined,true",
+    );
+    check(
+        "var other = $262.createRealm().global;
+         var throws = (text) => ({ [Symbol.dispose]() { throw text; } });
+         var e; try { other.Function('t', '{ using a = t(1), b = t(2); }')(throws); } catch (x) { e = x; }
+         [e.error, e.suppressed, e instanceof other.SuppressedError, e instanceof SuppressedError].join()",
+        "1,2,true,false",
+    );
+}

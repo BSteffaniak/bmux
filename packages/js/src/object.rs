@@ -1076,6 +1076,61 @@ impl RegistryData {
     }
 }
 
+/// How a [`Resource`] is disposed of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposal {
+    /// `method` is called on the value.
+    Method,
+    /// As `Method`, with the `Symbol.dispose` method of an asynchronous resource: its result
+    /// is not waited for.
+    SyncMethod,
+    /// `method` is called with the value.
+    Argument,
+    /// `method` is called without the value.
+    Callback,
+    /// There is nothing to call (`null` in an `await using`).
+    Nothing,
+}
+
+/// A `DisposableResource`.
+#[derive(Debug, Clone)]
+pub struct Resource {
+    /// The value.
+    pub value: Value,
+    /// What disposes of it.
+    pub method: Value,
+    /// How `method` is called.
+    pub disposal: Disposal,
+    /// The result is waited for.
+    pub asynchronous: bool,
+}
+
+/// The resources of a `DisposableStack`, an `AsyncDisposableStack` or a scope with `using`
+/// declarations, and how far disposing of them is.
+#[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent facts.
+pub struct DisposableStack {
+    /// The resources, disposed of from the last one on.
+    pub resources: Vec<Resource>,
+    /// An `AsyncDisposableStack`.
+    pub asynchronous: bool,
+    /// Disposed of, or its resources moved.
+    pub disposed: bool,
+    /// What the scope or a disposal threw so far.
+    pub failure: Option<Value>,
+    /// Something that is to be waited for had nothing to wait for (`needsAwait`).
+    pub must_wait: bool,
+    /// A disposal was waited for (`hasAwaited`).
+    pub waited: bool,
+}
+
+impl DisposableStack {
+    /// Its `malloc` memory.
+    pub(crate) const fn heap_bytes(&self) -> usize {
+        size_of::<Self>() + self.resources.capacity() * size_of::<Resource>() + 2 * BLOCK
+    }
+}
+
 /// `ArrayBuffer` / `SharedArrayBuffer` storage.
 #[derive(Debug, Clone, Default)]
 pub struct BufferData {
@@ -1262,6 +1317,9 @@ pub enum ObjectKind {
     WeakRef(Box<Value>),
     /// A `FinalizationRegistry`.
     FinalizationRegistry(Box<RegistryData>),
+    /// A `DisposableStack` or `AsyncDisposableStack`, or the resources of a scope (which no
+    /// script sees).
+    DisposableStack(Box<DisposableStack>),
     /// A Promise.
     Promise(crate::heap::CellBox<PromiseData>),
     /// A Proxy.

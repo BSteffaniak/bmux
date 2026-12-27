@@ -5,7 +5,7 @@ use crate::ast::{
     Block, ExportDecl, ExportSpec, Expr, ForHead, ForInit, ImportDecl, ImportSpec, Name, Pattern,
     Stmt, SwitchCase, VarDecl, VarKind,
 };
-use crate::lexer::{Punct, SyntaxError, TokenKind};
+use crate::lexer::{Punct, SyntaxError, Token, TokenKind};
 
 impl<'a> Parser<'a> {
     /// `StatementListItem`: a statement or a declaration.
@@ -24,7 +24,65 @@ impl<'a> Parser<'a> {
         if self.is_kw("let") && self.let_declaration_ahead()? {
             return self.parse_lexical_declaration(VarKind::Let);
         }
+        if let Some(kind) = self.using_declaration_ahead()? {
+            return self.parse_using_declaration(kind);
+        }
         self.parse_statement()
+    }
+
+    /// Whether `using x` or `await using x` starts here (with no line break inside): the names
+    /// are ordinary identifiers everywhere else.
+    fn using_declaration_ahead(&self) -> Result<Option<VarKind>, SyntaxError> {
+        let binding = |t: &Token<'a>| {
+            !t.newline_before
+                && matches!(&t.kind, TokenKind::Identifier { name, .. }
+                    if &**name != "in" && &**name != "instanceof")
+        };
+        if self.is_kw("using") {
+            return Ok(binding(&self.peek()?).then_some(VarKind::Using));
+        }
+        if self.ctx.await_kw && self.is_kw("await") {
+            let mut lx = self.lx.clone();
+            let using = lx.next_token()?;
+            if using.is_keyword("using") && !using.newline_before && binding(&lx.next_token()?) {
+                return Ok(Some(VarKind::AwaitUsing));
+            }
+        }
+        Ok(None)
+    }
+
+    fn parse_using_declaration(&mut self, kind: VarKind) -> Result<Stmt<'a>, SyntaxError> {
+        match self.scopes.last().and_then(|s| s.kind) {
+            Some(ScopeKind::Script) => {
+                return self.error(
+                    "`using` is not allowed at the top level of a script",
+                    self.start(),
+                );
+            }
+            Some(ScopeKind::Switch) => {
+                return self.error(
+                    "`using` is not allowed directly in a `switch` clause",
+                    self.start(),
+                );
+            }
+            _ => {}
+        }
+        if kind == VarKind::AwaitUsing {
+            self.start_await_using()?;
+        }
+        self.parse_lexical_declaration(kind)
+    }
+
+    /// Takes the `await` of an `await using`.
+    fn start_await_using(&mut self) -> Result<(), SyntaxError> {
+        if self.ctx.in_params {
+            return self.error("`await` in parameters", self.start());
+        }
+        if !self.ctx.in_function {
+            self.has_top_level_await = true;
+        }
+        self.advance()?;
+        Ok(())
     }
 
     /// Whether `async` here starts `async function` (no line break between).
@@ -65,12 +123,12 @@ impl<'a> Parser<'a> {
         let mut decls = self.take_vec();
         loop {
             let start = self.start();
-            let target = self.parse_binding_target()?;
+            let target = self.parse_declared(kind)?;
             self.declare_pattern(&target, kind)?;
             let init = if self.eat(Punct::Eq)? {
                 Some(self.parse_assignment()?)
             } else {
-                if require_init && (kind == VarKind::Const || !target.is_ident()) {
+                if require_init && (kind.is_constant() || !target.is_ident()) {
                     return self.error("missing initializer in declaration", start);
                 }
                 None
@@ -85,6 +143,16 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(decls)
+    }
+
+    /// What a declarator of this kind binds: `using` takes plain names only.
+    fn parse_declared(&mut self, kind: VarKind) -> Result<Pattern<'a>, SyntaxError> {
+        let start = self.start();
+        let target = self.parse_binding_target()?;
+        if kind.disposes() && !target.is_ident() {
+            return self.error("`using` declares names, not patterns", start);
+        }
+        Ok(target)
     }
 
     /// Declares the names bound by a pattern.
@@ -484,7 +552,7 @@ impl<'a> Parser<'a> {
         let disc = self.parse_expression()?;
         self.expect(Punct::RParen)?;
         self.expect(Punct::LBrace)?;
-        self.push_scope(ScopeKind::Block);
+        self.push_scope(ScopeKind::Switch);
         self.breakable += 1;
         let result = (|| {
             let mut cases = self.take_vec();
@@ -631,16 +699,28 @@ impl<'a> Parser<'a> {
                 _ => None,
             }
         } else {
-            None
+            match self.using_declaration_ahead()? {
+                // `for (using of xs)` assigns to a variable of that name, whatever follows;
+                // `for (using of = r; ...)` declares `of`.
+                Some(VarKind::Using) if self.peek()?.is_keyword("of") => {
+                    let mut lx = self.lx.clone();
+                    lx.next_token()?;
+                    lx.next_token()?.is(Punct::Eq).then_some(VarKind::Using)
+                }
+                other => other,
+            }
         };
         if let Some(kind) = decl_kind {
             let decl_start = self.start();
+            if kind == VarKind::AwaitUsing {
+                self.start_await_using()?;
+            }
             self.advance()?;
             let target_start = self.start();
-            let target = self.parse_binding_target()?;
+            let target = self.parse_declared(kind)?;
             if self.is_kw("of") || self.is_kw("in") {
                 let is_of = self.is_kw("of");
-                if is_await && !is_of {
+                if !is_of && (is_await || kind.disposes()) {
                     return self.unexpected();
                 }
                 self.declare_pattern(&target, kind)?;
@@ -705,7 +785,7 @@ impl<'a> Parser<'a> {
                     span: self.span_from(start),
                 });
             }
-            if init.is_none() && (kind == VarKind::Const || !target.is_ident()) {
+            if init.is_none() && (kind.is_constant() || !target.is_ident()) {
                 return self.error("missing initializer in declaration", target_start);
             }
             decls.push(VarDecl {
@@ -715,7 +795,7 @@ impl<'a> Parser<'a> {
             });
             while self.eat(Punct::Comma)? {
                 let s = self.start();
-                let target = self.parse_binding_target()?;
+                let target = self.parse_declared(kind)?;
                 self.declare_pattern(&target, kind)?;
                 let init = if self.eat(Punct::Eq)? {
                     let saved = self.ctx.no_in;
@@ -724,7 +804,7 @@ impl<'a> Parser<'a> {
                     self.ctx.no_in = saved;
                     Some(e?)
                 } else {
-                    if kind == VarKind::Const || !target.is_ident() {
+                    if kind.is_constant() || !target.is_ident() {
                         return self.error("missing initializer in declaration", s);
                     }
                     None

@@ -136,14 +136,25 @@ impl Runtime {
             self.define_method_eager(g, name, length, f);
             return;
         }
-        // The function object is made on first observable access (see `materialize_slot`).
+        let key = self.atoms.intern_str(name);
+        self.define_lazy_method(g, key, length, f);
+    }
+
+    /// Defines a builtin method whose function object is made on first observable access (see
+    /// `materialize_slot`), named after its key (`[description]` for a symbol).
+    pub(crate) fn define_lazy_method(
+        &mut self,
+        g: Gc,
+        key: Atom,
+        length: u32,
+        f: crate::object::NativeFnPtr,
+    ) {
         let index = u32::try_from(self.lazy_builtins.len()).expect("fewer than 2^32 builtins");
         self.lazy_builtins.push(crate::runtime::LazyBuiltin {
             f: crate::runtime::LazyFn::Builtin(f),
             length,
             realm: self.realm,
         });
-        let key = self.atoms.intern_str(name);
         self.heap.put_named(
             g,
             &mut self.shapes,

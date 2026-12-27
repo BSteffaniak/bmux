@@ -258,6 +258,8 @@ struct FnCtx<'s> {
     checkpoint_at: u32,
     env_depth: u16,
     jumps: Vec<Jump<'s>>,
+    /// The resources of the innermost scope with `using` declarations.
+    resources: Option<Reg>,
     captures: Captures<'s>,
     /// Every binding is captured (direct eval or `with` inside).
     all_captured: bool,
@@ -565,6 +567,7 @@ impl<'a, 's> Compiler<'a, 's> {
             checkpoint_at: 0,
             env_depth: 0,
             jumps: b.jumps,
+            resources: None,
             captures,
             all_captured: all,
             kind,
@@ -808,6 +811,7 @@ impl<'a, 's> Compiler<'a, 's> {
             | Instr::JmpCmp { target: t, .. }
             | Instr::IterNext { done: t, .. }
             | Instr::ForInNext { done: t, .. }
+            | Instr::DisposeNext { done: t, .. }
             | Instr::IterCall { missing: t, .. }
             | Instr::ResumeDispatch { ret_target: t, .. } => std::mem::replace(t, target),
             _ => u32::MAX,
@@ -1468,6 +1472,15 @@ impl<'a, 's> Compiler<'a, 's> {
         }
         let idx = self.konst(Const::Globals(Arc::new(decls)));
         self.emit(Instr::DeclareGlobals { idx });
+        // Arrow functions read the script's `this` from an environment, as they do a function's.
+        let shares_this = self.is_captured(THIS);
+        if shares_this {
+            self.open_scope(ScopeKind::Block, &[(Name(THIS), BindKind::Hidden)], false);
+            let r = self.reg();
+            self.emit(Instr::LoadThis { dst: r });
+            self.init_name(THIS, r);
+            self.free_to(r);
+        }
         self.open_scope(ScopeKind::Script, &[], false);
         if is_eval {
             let lex = stmt::lexical_bindings(body);
@@ -1500,6 +1513,9 @@ impl<'a, 's> Compiler<'a, 's> {
             self.drop_scope();
         }
         self.drop_scope();
+        if shares_this {
+            self.drop_scope();
+        }
         self.emit(Instr::Return { src: result });
         Ok(())
     }
@@ -1927,9 +1943,7 @@ impl<'s> Compiler<'_, 's> {
             self.emit(Instr::GeneratorStart);
         }
         self.field_name = field_name;
-        for s in func.body {
-            self.stmt(s)?;
-        }
+        self.statements(func.body)?;
         self.field_name = None;
         // Implicit return.
         let r = self.reg();

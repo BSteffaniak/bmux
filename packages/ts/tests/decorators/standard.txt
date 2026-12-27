@@ -1018,3 +1018,44 @@ sub 12
 12
 d class m undefined
 m
+=== resources with decorated classes
+class Resource {
+  @trace("field") name: string = "r";
+  constructor(readonly end = "") {}
+  @trace("dispose") [Symbol.dispose](): void { log("dispose", this.name + this.end); }
+}
+{
+  using a: Resource = new Resource("1"), b = null as Disposable | null;
+  using c = new (@trace("class") class extends Resource {})("2")!;
+  @trace("in the block") class D { @trace("static") static d = log("d"); }
+  log("body");
+}
+for (using each of [new Resource("3")] as Resource[]) { @trace("in the loop") class E {} }
+---
+make field
+make dispose
+call dispose [function [Symbol.dispose]] {kind: "method", name: Symbol(Symbol.dispose), static: false, private: false} ["has", "get"] no metadata false
+call field undefined {kind: "field", name: "name", static: false, private: false} ["has", "get", "set"] no metadata false
+initializer of dispose object
+initializer of field object
+make class
+call class [class ] {kind: "class", name: ""} no access no metadata false
+initializer of class function
+initializer of dispose object
+initializer of field object
+make in the block
+make static
+call static undefined {kind: "field", name: "d", static: true, private: false} ["has", "get", "set"] no metadata false
+call in the block [class D] {kind: "class", name: "D"} no access no metadata false
+d
+initializer of static function
+initializer of in the block function
+body
+dispose r2
+dispose r1
+initializer of dispose object
+initializer of field object
+make in the loop
+call in the loop [class E] {kind: "class", name: "E"} no access no metadata false
+initializer of in the loop function
+dispose r3

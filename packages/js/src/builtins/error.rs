@@ -1,6 +1,7 @@
-//! `Error`, the native error types and `AggregateError`.
+//! `Error`, the native error types, `AggregateError` and `SuppressedError`.
 
-use super::{arg, make_ctor};
+use super::disposable::LazyClass;
+use super::{arg, define_global, make_class, make_ctor};
 use crate::atoms::names;
 use crate::object::ObjectKind;
 use crate::runtime::Runtime;
@@ -51,18 +52,8 @@ pub(super) fn install(rt: &mut Runtime) {
         ("URIError", uri_error_ctor),
     ];
     for (name, f) in kinds {
-        let p = rt.new_object_with(Some(ep), ObjectKind::Ordinary);
-        let c = make_ctor(rt, name, 1, f, p);
-        rt.heap.set_proto(c, Some(e), &rt.shapes);
-        let string_value = Value::string_in(name, &mut rt.heap);
-        rt.define_value(p, names::NAME.into(), string_value, WRITABLE | CONFIGURABLE);
-        let string_value = Value::string_in("", &mut rt.heap);
-        rt.define_value(
-            p,
-            names::MESSAGE.into(),
-            string_value,
-            WRITABLE | CONFIGURABLE,
-        );
+        let (c, p) = error_class(rt, name, 1, f);
+        define_global(rt, name, c);
         let i = &mut rt.intrinsics;
         match name {
             "TypeError" => (i.type_error, i.type_error_prototype) = (c, p),
@@ -73,25 +64,33 @@ pub(super) fn install(rt: &mut Runtime) {
             _ => (i.uri_error, i.uri_error_prototype) = (c, p),
         }
     }
-    let ap = rt.new_object_with(Some(ep), ObjectKind::Ordinary);
-    let a = make_ctor(rt, "AggregateError", 2, aggregate_error_ctor, ap);
-    rt.heap.set_proto(a, Some(e), &rt.shapes);
-    let string_value = Value::string_in("AggregateError", &mut rt.heap);
-    rt.define_value(
-        ap,
-        names::NAME.into(),
-        string_value,
-        WRITABLE | CONFIGURABLE,
-    );
-    let string_value = Value::string_in("", &mut rt.heap);
-    rt.define_value(
-        ap,
-        names::MESSAGE.into(),
-        string_value,
-        WRITABLE | CONFIGURABLE,
-    );
+    let (a, ap) = error_class(rt, "AggregateError", 2, aggregate_error_ctor);
+    define_global(rt, "AggregateError", a);
     rt.intrinsics.aggregate_error = a;
     rt.intrinsics.aggregate_error_prototype = ap;
+}
+
+/// `SuppressedError`: the constructor and its prototype.
+pub(super) fn make_suppressed_error(rt: &mut Runtime) -> (Gc, Gc) {
+    error_class(rt, "SuppressedError", 3, suppressed_error_ctor)
+}
+
+/// A subclass of `Error`, without its global: the constructor and its prototype.
+fn error_class(
+    rt: &mut Runtime,
+    name: &str,
+    length: u32,
+    f: crate::object::NativeFnPtr,
+) -> (Gc, Gc) {
+    let (e, ep) = (rt.intrinsics.error, rt.intrinsics.error_prototype);
+    let p = rt.new_object_with(Some(ep), ObjectKind::Ordinary);
+    let c = make_class(rt, name, length, f, p);
+    rt.heap.set_proto(c, Some(e), &rt.shapes);
+    for (key, text) in [(names::NAME, name), (names::MESSAGE, "")] {
+        let text = Value::string_in(text, &mut rt.heap);
+        rt.define_value(p, key.into(), text, WRITABLE | CONFIGURABLE);
+    }
+    (c, p)
 }
 
 fn make_error_object(
@@ -175,6 +174,35 @@ fn aggregate_error_ctor(
         WRITABLE | CONFIGURABLE,
     );
     Ok(Value::Object(o))
+}
+
+fn suppressed_error_ctor(
+    rt: &mut Runtime,
+    _: &Value,
+    args: &[Value],
+    nt: Option<&Value>,
+) -> JsResult<Value> {
+    let p = rt.intrinsics.suppressed_error_prototype;
+    let o = make_error_object(rt, nt, p, &arg(args, 2), &Value::Undefined)?;
+    define_suppressed(rt, o, arg(args, 0), arg(args, 1));
+    Ok(Value::Object(o))
+}
+
+fn define_suppressed(rt: &mut Runtime, o: Gc, error: Value, suppressed: Value) {
+    for (name, value) in [("error", error), ("suppressed", suppressed)] {
+        let key = rt.atoms.key_str(name);
+        rt.define_value(o, key, value, WRITABLE | CONFIGURABLE);
+    }
+}
+
+/// The `SuppressedError` for `error`, thrown by a disposal after `suppressed` was thrown.
+pub(super) fn suppressed_error(rt: &mut Runtime, error: Value, suppressed: Value) -> Value {
+    let p = LazyClass::SuppressedError.ensure(rt);
+    let made = rt.make_error(p, "An error was suppressed during disposal");
+    if let Value::Object(o) = made {
+        define_suppressed(rt, o, error, suppressed);
+    }
+    made
 }
 
 fn error_to_string(

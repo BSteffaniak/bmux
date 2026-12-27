@@ -253,6 +253,7 @@ fn external_size(o: &Object) -> usize {
         ObjectKind::Error(Some(s)) => s.heap_bytes(),
         ObjectKind::CallSite(_) => boxed::<crate::runtime::call_sites::CallSite>(),
         ObjectKind::FinalizationRegistry(r) => r.heap_bytes(),
+        ObjectKind::DisposableStack(s) => s.heap_bytes(),
         _ => 0,
     };
     props + elems + kind
@@ -1486,6 +1487,16 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
             visit_value(f, &r.cleanup);
             for (_, held, _) in &r.cells {
                 visit_value(f, held);
+            }
+        }
+        ObjectKind::DisposableStack(s) => {
+            external += s.heap_bytes();
+            for r in &s.resources {
+                visit_value(f, &r.value);
+                visit_value(f, &r.method);
+            }
+            if let Some(v) = &s.failure {
+                visit_value(f, v);
             }
         }
         // Weak collections are traced as ephemerons in `finish_collection`.
