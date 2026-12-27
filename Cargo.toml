@@ -802,6 +802,7 @@ bmux_plugin_runtime          = { path = "packages/plugin-runtime" }
 bmux_plugin_schema           = { path = "packages/plugin-schema" }
 bmux_plugin_sdk              = { path = "packages/plugin-sdk" }
 bmux_pty                     = { path = "packages/pty" }
+bmux_socket_path             = { path = "packages/socket-path" }
 bmux_syntax_render           = { path = "packages/syntax-render" }
 bmux_terminal                = { path = "packages/terminal" }
 bmux_terminal_grid           = { path = "packages/terminal-grid" }
