@@ -217,7 +217,10 @@ impl FollowState {
             return Err("follower client not connected");
         }
         if global && self.follows_globally(leader_client_id, follower_client_id) {
-            return Err("target client already follows this one, directly or through others");
+            return Err(
+                "target client already follows this one, directly or through others; \
+                 it must stop following first (`bmux unfollow --client <id>`)",
+            );
         }
 
         self.follows.insert(
