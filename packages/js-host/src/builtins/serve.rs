@@ -10,6 +10,7 @@ use switchy_http_wire::{Headers, Limits, Version};
 use super::files::{Define, bits, done, flag, given, number_of};
 use super::sockets::{address, port, shown};
 use super::{copied, text};
+use crate::held::Held;
 use crate::host::State;
 use crate::machine::exchange::{Event, Rules, Trouble};
 use crate::machine::files::error_number;
@@ -83,7 +84,12 @@ impl List<'_> {
 }
 
 /// What was said, as `[connection, kind, ...]`.
-fn hear(rt: &mut Runtime, id: u64, said: Said) -> JsResult<Value> {
+fn hear(
+    rt: &mut Runtime,
+    objects: &Held,
+    server: &Server,
+    (id, said): (u64, Said),
+) -> JsResult<Value> {
     if let Said::Open(all) = &said {
         return Ok(shown(rt, all, vec![number_of(id), Value::from(0_u32)]));
     }
@@ -101,6 +107,7 @@ fn hear(rt: &mut Runtime, id: u64, said: Said) -> JsResult<Value> {
         Said::Came(Event::Left) => 5,
         Said::Sent => 6,
         Said::Closed(_) => 7,
+        Said::Freed(..) => 8,
     };
     list.add(kind.into());
     match said {
@@ -118,6 +125,12 @@ fn hear(rt: &mut Runtime, id: u64, said: Said) -> JsResult<Value> {
         Said::Came(Event::Body(piece)) => {
             let piece = list.rt.new_uint8_array_of(piece)?;
             list.add(piece);
+        }
+        Said::Freed(stream, rest) => {
+            let socket = objects.add(list.rt, Rc::new(server.socket(stream)));
+            list.add(socket);
+            let rest = list.rt.new_uint8_array_of(rest)?;
+            list.add(rest);
         }
         Said::Came(Event::End(trailers)) => list.add_headers(&trailers),
         Said::Came(Event::Trouble(trouble)) => {
@@ -202,11 +215,11 @@ pub fn define(define: &mut Define<'_>) {
         done(rt, state, server, |rt, state, server| {
             let address = server.address();
             let server = Rc::new(server);
-            let heard = Rc::clone(&server);
+            let (heard, objects) = (Rc::clone(&server), Rc::clone(&state.held));
             state.works.last(rt, id, tell, move |rt| {
-                heard
-                    .next()
-                    .map_or(Ok(Value::Undefined), |(id, said)| hear(rt, id, said))
+                heard.next().map_or(Ok(Value::Undefined), |said| {
+                    hear(rt, &objects, &heard, said)
+                })
             });
             let handle = state.held.add(rt, server);
             Ok(shown(rt, &[address], vec![number_of(id), handle]))
@@ -247,6 +260,13 @@ pub fn define(define: &mut Define<'_>) {
     define.now("wantBody", |rt, state, args| {
         if let Some((_, line)) = line(rt, state, args)? {
             line.read();
+        }
+        Ok(Value::Undefined)
+    });
+    // `(handle, connection)`: asks for the connection itself, after what was sent.
+    define.now("free", |rt, state, args| {
+        if let Some((_, line)) = line(rt, state, args)? {
+            line.free();
         }
         Ok(Value::Undefined)
     });

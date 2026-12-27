@@ -295,8 +295,8 @@ What else differs from Node:
 
 **`http`**
 
-- There are servers; `request`, `get`, connections of an `Agent`, and the events
-  `upgrade` and `connect` are missing. Clients can use `fetch`.
+- There are servers; `request`, `get` and connections of an `Agent` are missing.
+  Clients can use `fetch`.
 - A connection reads and checks requests on another thread, with the
   [`switchy_http_wire`](https://github.com/MoosicBox/MoosicBox) crate. The script
   hears of a request when its head is complete, and of the next one on that
@@ -304,7 +304,9 @@ What else differs from Node:
 - `req.socket` is a `Socket` that is made when it is asked for. Its addresses,
   `setTimeout`, `write`, `end` and `destroy` work, and it closes with the
   connection, but it reads nothing: `data` never comes. `setNoDelay` and
-  `setKeepAlive` change nothing; answers are never delayed.
+  `setKeepAlive` change nothing; answers are never delayed. With the events
+  `upgrade` and `connect` it becomes an ordinary socket.
+- A request with a body is never an `upgrade`, but an ordinary request.
 - What is not HTTP is a `clientError`, or without a listener the answer Node gives.
   The `HPE_` codes tell the same kinds of errors, but `bytesParsed` is 0, there is
   no `rawPacket`, and a second `Content-Length` or one after `Transfer-Encoding`
