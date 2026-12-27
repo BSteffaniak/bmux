@@ -2724,7 +2724,9 @@ pub struct MouseBehaviorConfig {
     /// `cursor_keys` scrolls programs such as `less` and `man` by `scroll_lines_per_tick` lines,
     /// unless the program turned that off (mode 1007).
     pub alternate_screen_wheel: AlternateScreenWheelBehavior,
-    /// What to do when a bmux-managed mouse selection drag is released.
+    /// What to do when a bmux-managed mouse selection drag is released: `select` keeps it,
+    /// `copy` copies it too, `copy_and_exit` copies it and leaves it. `auto` is `copy` in a
+    /// terminal, and `select` in a `bterm` window, which has a key that copies.
     pub selection_release: MouseSelectionReleaseBehavior,
     /// Resize panes by dragging shared pane borders.
     pub resize_borders: bool,
@@ -2935,7 +2937,9 @@ pub enum AlternateScreenWheelBehavior {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, ConfigDocEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum MouseSelectionReleaseBehavior {
+    /// `Copy` in a terminal. `Select` in a `bterm` window, which has a key that copies.
     #[default]
+    Auto,
     Select,
     Copy,
     CopyAndExit,
@@ -5148,10 +5152,7 @@ timeout_profile = "missing"
             mouse.alternate_screen_wheel,
             AlternateScreenWheelBehavior::CursorKeys
         );
-        assert_eq!(
-            mouse.selection_release,
-            MouseSelectionReleaseBehavior::Select
-        );
+        assert_eq!(mouse.selection_release, MouseSelectionReleaseBehavior::Auto);
         assert!(mouse.resize_borders);
         assert_eq!(mouse.hover_delay_ms, 0);
     }

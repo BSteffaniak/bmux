@@ -956,8 +956,9 @@ exit_scrollback_on_bottom = true
 # Alternate-screen panes that did not request mouse tracking (less, man) get cursor keys,
 # unless they turned mode 1007 off. Alternatives: ignore, forward_only, scrollback_only.
 alternate_screen_wheel = "cursor_keys"
-# Mouse selection release behavior: select, copy, or copy_and_exit.
-selection_release = "select"
+# Mouse selection release behavior: select, copy, copy_and_exit, or auto: copy in a
+# terminal, select in a bterm window (which has a key that copies).
+selection_release = "auto"
 
 [behavior.mouse.gesture_actions]
 click_left = "plugin:bmux.tabs:new-tab"

@@ -24635,8 +24635,7 @@ pub fn handle_attach_mouse_selection_drag_at(
 ) -> bool {
     if super::pane_zoom_native::drag_selection(view_state, mouse_event) {
         if matches!(mouse_event.kind, MouseEventKind::Up(MouseButton::Left))
-            && view_state.mouse.config.selection_release
-                != bmux_config::MouseSelectionReleaseBehavior::Select
+            && selection_release(view_state) != bmux_config::MouseSelectionReleaseBehavior::Select
         {
             copy_attach_selection_at(view_state, false, now);
         }
@@ -24884,6 +24883,17 @@ fn offer_primary_selection(view_state: &mut AttachViewState, text: String) {
     }
 }
 
+/// What releasing a selection drag does. In a terminal it copies unless configured: no key is
+/// bound to copying there.
+fn selection_release(view_state: &AttachViewState) -> bmux_config::MouseSelectionReleaseBehavior {
+    use bmux_config::MouseSelectionReleaseBehavior::{Auto, Copy, Select};
+    match view_state.mouse.config.selection_release {
+        Auto if has_native_clipboard() => Select,
+        Auto => Copy,
+        configured => configured,
+    }
+}
+
 fn finish_attach_mouse_selection_drag_at(view_state: &mut AttachViewState, now: Instant) -> bool {
     let Some(drag) = view_state.mouse.selection_drag.take() else {
         return false;
@@ -24894,7 +24904,7 @@ fn finish_attach_mouse_selection_drag_at(view_state: &mut AttachViewState, now: 
             view_state.pending_scroll.remove(&drag.pane_id);
         }
         let shown_before = view_state.scroll_presentation();
-        let release = view_state.mouse.config.selection_release;
+        let release = selection_release(view_state);
         let destination = Destination {
             clipboard: release != bmux_config::MouseSelectionReleaseBehavior::Select,
             primary: has_native_clipboard(),
