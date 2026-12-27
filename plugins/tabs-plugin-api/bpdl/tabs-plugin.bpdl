@@ -1317,7 +1317,7 @@ cli-command swap-pane "Exchange the active pane with the one beside it" {
         required
         values("next", "prev", "left", "right", "up", "down")
         value-name "DIRECTION";
-    option pane-id: string value-name "PANE_ID" summary "Pane to move (default: the active one)";
+    option pane-id: string value-name "PANE_ID" summary "Pane to move (default: this one, or the active one)";
     option session: string short "s" value-name "SESSION";
 }
 
