@@ -286,10 +286,11 @@ fn group_activity(group: i64) -> Option<Activity> {
 }
 
 #[cfg(target_os = "macos")]
-mod mac {
+pub(super) mod mac {
     use std::sync::OnceLock;
 
-    /// `PROC_PGRP_ONLY` from `<sys/proc_info.h>`, which libc does not export.
+    /// From `<sys/proc_info.h>`; libc does not export them.
+    const PROC_ALL_PIDS: u32 = 1;
     const PROC_PGRP_ONLY: u32 = 2;
 
     /// One `proc_pidinfo` flavor for `pid`, or `None` when it is gone or
@@ -315,17 +316,24 @@ mod mac {
 
     /// The pids in process group `group`.
     pub fn group_members(group: i64) -> Option<Vec<u32>> {
-        let group = u32::try_from(group).ok()?;
+        list_pids(PROC_PGRP_ONLY, u32::try_from(group).ok()?)
+    }
+
+    /// The pids of every process.
+    pub fn all_pids() -> Option<Vec<u32>> {
+        list_pids(PROC_ALL_PIDS, 0)
+    }
+
+    fn list_pids(kind: u32, of: u32) -> Option<Vec<u32>> {
         let pid_size = std::mem::size_of::<libc::pid_t>();
-        // Room for the group plus headroom for processes it starts meanwhile.
+        // Room for them plus headroom for processes started meanwhile.
         // SAFETY: a null buffer asks only for the size needed.
-        let needed = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group, std::ptr::null_mut(), 0) };
+        let needed = unsafe { libc::proc_listpids(kind, of, std::ptr::null_mut(), 0) };
         let capacity = usize::try_from(needed).ok()? / pid_size + 16;
         let mut pids: Vec<libc::pid_t> = vec![0; capacity];
         let bytes = libc::c_int::try_from(capacity * pid_size).ok()?;
         // SAFETY: the buffer holds `bytes` writable bytes of pids.
-        let written =
-            unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group, pids.as_mut_ptr().cast(), bytes) };
+        let written = unsafe { libc::proc_listpids(kind, of, pids.as_mut_ptr().cast(), bytes) };
         let count = usize::try_from(written).ok()? / pid_size;
         pids.truncate(count);
         Some(

@@ -23,6 +23,7 @@ use bmux_pane_runtime_plugin_api::{
 use serde::{Deserialize, Serialize};
 use switchy_uuid::Uuid;
 
+use super::process::{self, ProcessIdentity};
 use crate::sandbox;
 
 use crate::types::{PluginConfig, SandboxEnvMode};
@@ -36,6 +37,8 @@ const SERVER_STARTUP_TIMEOUT: Duration = crate::sandbox::SANDBOX_STARTUP_BOUND;
 const CAPTURE_READ_BYTES: u32 = 262_144;
 /// Scrollback of a session's terminal, for `look --history`.
 const SCROLLBACK_LINES: usize = 100_000;
+/// How long a server asked to stop has for it: it writes its last state while exiting.
+const SERVER_EXIT_GRACE: Duration = Duration::from_secs(10);
 
 /// What `session.json` records about one drive session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +79,12 @@ pub struct SessionRecord {
     /// Protocol findings already reported, so each command reports only new ones.
     #[serde(default)]
     pub reported_findings: Vec<String>,
+    /// The session's server and program, where the system tells processes apart by more than
+    /// their number.
+    #[serde(default)]
+    pub server: Option<ProcessIdentity>,
+    #[serde(default)]
+    pub program: Option<ProcessIdentity>,
 }
 
 impl SessionRecord {
@@ -85,6 +94,11 @@ impl SessionRecord {
             pane_id: self.pane_id,
             execution_token: self.execution_token,
         }
+    }
+
+    /// Whether the session's server is known to have ended.
+    pub fn dead(&self) -> bool {
+        self.server.as_ref().is_some_and(|server| !server.alive())
     }
 }
 
@@ -161,8 +175,39 @@ pub fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// A free session name derived from the program (`htop`, then `htop-2`, ...).
-pub fn default_name(program: &str) -> String {
+/// Create the directory of a new session, which gives it to this start alone: `name`'s, or
+/// that of the first free name derived from the program (`htop`, then `htop-2`, ...). Returns
+/// the name and the directory.
+///
+/// # Errors
+/// Fails when `name` is taken, and leaves that session alone.
+pub fn claim_directory(name: Option<&str>, program: &str) -> Result<(String, PathBuf)> {
+    private_drive_home()?;
+    let base = name.map_or_else(|| base_name(program), ToOwned::to_owned);
+    for number in 1.. {
+        let candidate = if number == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{number}")
+        };
+        let dir = session_dir(&candidate);
+        match sandbox::create_private_directory(&dir) {
+            Ok(()) => return Ok((candidate, dir)),
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(error).with_context(|| format!("failed creating {}", dir.display()));
+            }
+            Err(_) if name.is_none() => {}
+            Err(_) => break,
+        }
+    }
+    bail!(
+        "a drive session named '{base}' already exists; stop it with `bmux drive stop -s {base}` \
+         or pick another name"
+    )
+}
+
+/// The name of a session of `program` when no other has it.
+fn base_name(program: &str) -> String {
     let base: String = Path::new(program)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -177,18 +222,8 @@ pub fn default_name(program: &str) -> String {
         })
         .take(40)
         .collect();
-    let base = if base.trim_matches('-').is_empty() {
-        "term".to_owned()
-    } else {
-        base.trim_matches('-').to_owned()
-    };
-    if !session_dir(&base).exists() {
-        return base;
-    }
-    (2..)
-        .map(|n| format!("{base}-{n}"))
-        .find(|name| !session_dir(name).exists())
-        .unwrap_or(base)
+    let base = base.trim_matches('-');
+    if base.is_empty() { "term" } else { base }.to_owned()
 }
 
 /// Every session directory with a readable record, sorted by name.
@@ -303,6 +338,8 @@ pub struct Connection {
     configured: Duration,
     /// When the command's own `--timeout` runs out.
     deadline: Option<Instant>,
+    lease: PathBuf,
+    renewed: Option<Instant>,
 }
 
 impl Connection {
@@ -314,7 +351,25 @@ impl Connection {
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
         self.client
             .set_request_timeout(request_timeout(self.configured, left));
+        self.renew_lease();
         &mut self.client
+    }
+
+    /// Tell a server with an idle limit that the session is in use, at most once a second.
+    fn renew_lease(&mut self) {
+        if self
+            .renewed
+            .is_some_and(|renewed| renewed.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.renewed = Some(Instant::now());
+        // Only a session with a limit has the file.
+        if let Ok(file) = std::fs::File::options().write(true).open(&self.lease)
+            && let Err(error) = file.set_modified(std::time::SystemTime::now())
+        {
+            switchy_log::warn!(%error, "failed renewing the drive session's idle limit");
+        }
     }
 }
 
@@ -335,6 +390,16 @@ pub async fn connect_for(dir: &Path, timeout: Duration) -> Result<Connection> {
 }
 
 async fn connect_until(dir: &Path, deadline: Option<Instant>) -> Result<Connection> {
+    reach(dir, deadline).await.map_err(|error| {
+        bmux_error::err!(
+            "the session's bmux server is not reachable ({error}); it may have been stopped. \
+             Remove it with `bmux drive stop` and start again"
+        )
+    })
+}
+
+/// Connect to the session's server, or say only why that failed.
+pub async fn reach(dir: &Path, deadline: Option<Instant>) -> Result<Connection> {
     let configured = Duration::from_millis(BmuxConfig::load()?.general.server_timeout.max(1));
     let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
     let client = BmuxClient::connect_with_paths_and_timeout(
@@ -342,18 +407,20 @@ async fn connect_until(dir: &Path, deadline: Option<Instant>) -> Result<Connecti
         "bmux-drive",
         request_timeout(configured, left),
     )
-    .await
-    .map_err(|error| {
-        bmux_error::err!(
-            "the session's bmux server is not reachable ({error}); it may have been stopped. \
-             Remove it with `bmux drive stop` and start again"
-        )
-    })?;
+    .await?;
     Ok(Connection {
         client,
         configured,
         deadline,
+        lease: lease_path(dir),
+        renewed: None,
     })
+}
+
+/// The file whose modification time says when the session was last used, and whose text how
+/// many seconds its server waits for the next time (see the server's `launch_lease`).
+fn lease_path(dir: &Path) -> PathBuf {
+    sandbox_paths(dir).runtime_dir.join("lease")
 }
 
 /// Options for starting a program.
@@ -378,22 +445,24 @@ pub fn configured_capture_limit() -> Result<Option<u64>> {
         .and_then(|bytes| u64::try_from(bytes).ok()))
 }
 
-/// Create the session directory and its private daemon server, which ends when process
-/// `owner` does, if one is given. Its capture of the program's output keeps `capture_limit`
-/// bytes (the pane runtime's default when `None`).
+/// Start the private daemon server of a claimed session directory, which ends when process
+/// `owner` does, if one is given, and once no command used the session for `idle_limit`. Its
+/// capture of the program's output keeps `capture_limit` bytes (the pane runtime's default
+/// when `None`).
 pub async fn start_server(
     dir: &Path,
     bmux: &Path,
     owner: Option<u32>,
     capture_limit: Option<u64>,
+    idle_limit: Option<Duration>,
 ) -> Result<()> {
-    private_drive_home()?;
-    sandbox::create_private_directory(dir)
-        .with_context(|| format!("drive session directory {} already exists", dir.display()))?;
     let root = sandbox_root(dir);
     sandbox::create_private_directory(&root)?;
     let paths = sandbox_paths(dir);
     sandbox::create_private_directory(&paths.runtime_dir)?;
+    if let Some(limit) = idle_limit {
+        std::fs::write(lease_path(dir), limit.as_secs().max(1).to_string())?;
+    }
     let plugins = PluginConfig::default();
     let env = BTreeMap::from([(
         "HOME".to_owned(),
@@ -454,19 +523,82 @@ pub async fn start_server(
     sandbox::wait_for_server_ready(&paths, SERVER_STARTUP_TIMEOUT, None).await
 }
 
-/// Stop the session's server and remove its directory. Best effort: a server
-/// that is already gone still has its directory removed.
-pub async fn stop_server(dir: &Path) -> Result<()> {
-    let pid = server_pid(dir);
-    if let Ok(mut connection) = connect(dir).await {
-        let _ =
-            crate::rt::timeout(Duration::from_secs(10), connection.client().stop_server()).await;
+/// End a session's server and program and remove its directory. A server that answers is asked
+/// first; one that does not end by itself is ended with signals. Returns what had to be done
+/// beyond asking.
+///
+/// # Errors
+/// Fails, and keeps the directory, when a process of the session still runs or cannot be told
+/// from others.
+pub async fn end_session(
+    dir: &Path,
+    connection: Option<Connection>,
+    server: Option<&ProcessIdentity>,
+    program: Option<&ProcessIdentity>,
+) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
+    let mut asked = false;
+    if let Some(mut connection) = connection {
+        asked = crate::rt::timeout(SERVER_EXIT_GRACE, connection.client().stop_server())
+            .await
+            .is_ok_and(|stopped| stopped.is_ok());
     }
-    // The server writes its last state while exiting: wait for the process.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while pid.is_some_and(process_alive) && Instant::now() < deadline {
+    if let Some(server) = server {
+        let ended = asked && process::wait_for_exit(server, SERVER_EXIT_GRACE).await;
+        if !ended && server.alive() {
+            notes.push(format!(
+                "the session's server (process {}) did not end by itself; it was ended with a signal",
+                server.pid
+            ));
+            bmux_error::ensure!(
+                process::end(server, SERVER_EXIT_GRACE).await,
+                "the session's server, process {}, still runs after SIGKILL",
+                server.pid
+            );
+        }
+    } else {
+        end_unidentified_server(dir).await?;
+    }
+    if let Some(program) = program {
+        // Its terminal is gone, which ends most programs.
+        let killed = process::end_session_of(program, Duration::from_secs(1)).await?;
+        if !killed.is_empty() {
+            let pids: Vec<_> = killed.iter().map(ToString::to_string).collect();
+            notes.push(format!(
+                "the program, or what it started, outlived its terminal and was killed (process {})",
+                pids.join(", ")
+            ));
+        }
+    } else if !asked {
+        // A server that is asked ends its program with all it started.
+        notes.push(
+            "the program's process is not recorded, so it is not known whether anything it \
+             started still runs"
+                .to_owned(),
+        );
+    }
+    remove_session_directory(dir).await?;
+    Ok(notes)
+}
+
+/// Wait for a server known only by the number it wrote down. It is not signalled: the number
+/// may be another process's by now.
+async fn end_unidentified_server(dir: &Path) -> Result<()> {
+    let Some(pid) = server_pid(dir) else {
+        return Ok(());
+    };
+    let deadline = Instant::now() + SERVER_EXIT_GRACE;
+    while process_alive(pid) {
+        bmux_error::ensure!(
+            Instant::now() < deadline,
+            "process {pid}, which may be the session's server, still runs; end it if it is"
+        );
         crate::rt::sleep(Duration::from_millis(25)).await;
     }
+    Ok(())
+}
+
+async fn remove_session_directory(dir: &Path) -> Result<()> {
     let mut attempt = 0;
     loop {
         match std::fs::remove_dir_all(dir) {
@@ -483,6 +615,11 @@ pub async fn stop_server(dir: &Path) -> Result<()> {
             }
         }
     }
+}
+
+/// The server that wrote its number in `dir`, just after it did, or while it answers.
+pub fn running_server(dir: &Path) -> Option<ProcessIdentity> {
+    server_pid(dir).and_then(ProcessIdentity::of)
 }
 
 fn server_pid(dir: &Path) -> Option<u32> {

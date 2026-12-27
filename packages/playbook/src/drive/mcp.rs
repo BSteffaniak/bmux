@@ -110,14 +110,7 @@ async fn run_tool(driver: &Driver, name: &str, args: &Value) -> Result<Value> {
                 text.push_str("no drive sessions running");
             }
             for session in sessions {
-                let _ = writeln!(
-                    text,
-                    "{}  {}  {}  (in {})",
-                    session.name,
-                    session.size,
-                    super::shell_join(&session.command),
-                    session.cwd
-                );
+                let _ = writeln!(text, "{}", session.render());
             }
             return Ok(text_result(text, false));
         }
@@ -218,6 +211,7 @@ fn tool_words(name: &str, args: &Value) -> Result<Vec<String>> {
             flag(&mut words, "size", "--size");
             flag(&mut words, "cwd", "--cwd");
             flag(&mut words, "capture_limit", "--capture-limit");
+            flag(&mut words, "idle_limit_secs", "--idle-limit");
             flag(&mut words, "timeout_secs", "--timeout");
             if let Some(env) = args.get("env").and_then(Value::as_object) {
                 for (key, value) in env {
@@ -323,6 +317,7 @@ fn tools() -> Value {
                     "cwd": { "type": "string", "description": "Working directory (default: the server's current directory)" },
                     "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment variables" },
                     "capture_limit": { "type": "string", "description": "Output kept for lint, e.g. 16MiB (default 64MiB); past it the oldest is dropped and the program goes on" },
+                    "idle_limit_secs": { "type": "number", "description": "End the session when nothing used it for this long (default: never)" },
                     "timeout_secs": { "type": "number", "description": "Seconds to wait for the first screen (default 15)" },
                 },
                 "required": ["command"],
@@ -460,13 +455,13 @@ fn tools() -> Value {
         (
             "stop",
             json!({
-                "description": "Stop the program (SIGHUP, then kill) and the session; returns exit status, final screen, lint and the recorded script. Quit the program with its own keys first to test its exit path.",
+                "description": "Stop the program (SIGHUP, then kill) and the session, also one whose server hangs or has died; returns exit status, final screen, lint and the recorded script. Quit the program with its own keys first to test its exit path.",
                 "properties": { "session": session, "grace_secs": { "type": "number" } },
             }),
         ),
         (
             "list",
-            json!({ "description": "List running sessions.", "properties": {} }),
+            json!({ "description": "List sessions, those whose server has died marked DEAD.", "properties": {} }),
         ),
         (
             "script",
@@ -540,7 +535,7 @@ mod tests {
         let calls = [
             (
                 "start",
-                json!({ "command": ["htop", "-d", "10"], "size": "100x30", "env": { "A": "b" } }),
+                json!({ "command": ["htop", "-d", "10"], "size": "100x30", "idle_limit_secs": 60, "env": { "A": "b" } }),
             ),
             ("type", json!({ "text": "hello", "enter": true })),
             ("press", json!({ "keys": ["Down", "C-c"] })),

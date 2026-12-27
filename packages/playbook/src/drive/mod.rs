@@ -15,6 +15,7 @@ mod lint;
 pub mod mcp;
 pub(crate) mod observe;
 mod png;
+mod process;
 mod script;
 mod session;
 mod settle;
@@ -228,6 +229,8 @@ fn human_bytes(bytes: u64) -> String {
 #[derive(Debug, Clone)]
 pub struct StartOptions {
     pub name: Option<String>,
+    /// What an unnamed session's name is derived from, in place of the program.
+    pub name_from: Option<String>,
     pub command: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: BTreeMap<String, String>,
@@ -239,6 +242,8 @@ pub struct StartOptions {
     pub owner_pid: Option<u32>,
     /// Output bytes the session's capture keeps; `None` for the configured limit.
     pub capture_limit: Option<u64>,
+    /// End the session when no command used it for this long.
+    pub idle_limit: Option<Duration>,
 }
 
 /// Input an agent sends.
@@ -308,35 +313,37 @@ impl Driver {
             (2..=1000).contains(&options.cols) && (2..=1000).contains(&options.rows),
             "size must be between 2x2 and 1000x1000"
         );
-        session::private_drive_home()?;
-        let name = match &options.name {
-            Some(name) => {
-                session::validate_name(name)?;
-                if session::session_dir(name).exists() {
-                    bail!(
-                        "a drive session named '{name}' already exists; stop it with `bmux drive stop -s {name}` or pick another name"
-                    );
-                }
-                name.clone()
-            }
-            None => session::default_name(program),
-        };
+        if let Some(name) = &options.name {
+            session::validate_name(name)?;
+        }
         let cwd = match &options.cwd {
             Some(cwd) => std::path::absolute(cwd)?,
             None => std::env::current_dir().context("no current directory")?,
         };
         let resolved = session::resolve_program(program, &cwd)?;
-        let dir = session::session_dir(&name);
         let capture_limit = match options.capture_limit {
             Some(limit) => Some(limit),
             None => session::configured_capture_limit()?,
         };
-        if let Err(error) =
-            session::start_server(&dir, &self.bmux, options.owner_pid, capture_limit).await
+        // From here on the directory is this start's own, to remove when it fails.
+        let (name, dir) = session::claim_directory(
+            options.name.as_deref(),
+            options.name_from.as_deref().unwrap_or(program),
+        )?;
+        if let Err(error) = session::start_server(
+            &dir,
+            &self.bmux,
+            options.owner_pid,
+            capture_limit,
+            options.idle_limit,
+        )
+        .await
         {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(error);
+            // It may run all the same, too late for the start.
+            let server = session::running_server(&dir);
+            return Err(clean_up(&dir, server.as_ref(), error).await);
         }
+        let server = session::running_server(&dir);
         let started = async {
             let mut client = session::connect_for(&dir, options.timeout).await?;
             let execution = session::launch(
@@ -351,7 +358,7 @@ impl Driver {
                 },
             )
             .await?;
-            let record = SessionRecord {
+            let mut record = SessionRecord {
                 version: session::state_version(),
                 name: name.clone(),
                 command: options.command.clone(),
@@ -371,17 +378,19 @@ impl Driver {
                 warned_nearly_full: false,
                 warned_dropped: false,
                 reported_findings: Vec::new(),
+                server: server.clone(),
+                program: None,
             };
+            record.program = session::program_pid(&mut client, &record)
+                .await
+                .and_then(process::ProcessIdentity::of);
             session::write_record(&dir, &record)?;
             Ok::<_, bmux_error::Error>((client, record))
         }
         .await;
         let (mut client, mut record) = match started {
             Ok(started) => started,
-            Err(error) => {
-                let _ = session::stop_server(&dir).await;
-                return Err(error);
-            }
+            Err(error) => return Err(clean_up(&dir, server.as_ref(), error).await),
         };
         script::append(&dir, &script::start_line(&options, &cwd))?;
         let _lock = session::lock_session(&dir)?;
@@ -934,40 +943,86 @@ impl Driver {
     pub async fn stop(&self, name: Option<&str>, grace: Duration) -> Result<Report> {
         let (dir, record) = session::resolve_session(name)?;
         let mut report = Report::new(&record.name, "stop");
-        let stopped = async {
+        // The script is on disk, whatever became of the server.
+        report.script = Some(script::read(&dir)?);
+        let mut connection = None;
+        if record.dead() {
+            report.notes.push(
+                "the session's server had already ended, so the program's exit, last screen and \
+                 lint are not known"
+                    .into(),
+            );
+        } else {
             let _lock = session::lock_session(&dir)?;
-            let mut client = session::connect(&dir).await?;
-            let status = session::status(&mut client, &record).await?;
-            let settled = if settle::is_running(&status) {
-                let start = Instant::now();
-                let status = session::terminate(&mut client, &record, grace).await?;
-                report.notes.push(
-                    "the program was still running, so it was stopped with a signal; quit it with \
-                     its own keys first to check its normal exit path"
-                        .into(),
-                );
-                settle::exited_from_status(&status, start.elapsed())
-            } else {
-                settle::exited_from_status(&status, Duration::ZERO)
-            };
-            report.settled = Some(settled);
-            if let Ok(screen) = self.observe(&mut client, &record).await {
-                report.screen = Some(screen);
+            match session::reach(&dir, None).await {
+                Ok(mut client) => {
+                    if let Err(error) = self
+                        .last_report(&mut client, &record, grace, &mut report)
+                        .await
+                    {
+                        report
+                            .notes
+                            .push(format!("the session's server failed to report: {error:#}"));
+                    }
+                    // It answers, so it is asked to end, whatever it could not report.
+                    connection = Some(client);
+                }
+                Err(error) => report.notes.push(format!(
+                    "the session's server did not answer ({error}), so the program's exit, last \
+                     screen and lint are not known"
+                )),
             }
-            let news = self.read_news(&mut client, &record).await?;
-            report.notes.extend(news.capture_note());
-            report.lint = Some(news.linter.report(true));
-            report.script = Some(script::read(&dir)?);
-            Ok::<_, bmux_error::Error>(())
         }
-        .await;
-        if let Err(error) = stopped {
-            report
-                .notes
-                .push(format!("the session's server was not reachable: {error:#}"));
+        let server = record.server.clone().or_else(|| {
+            // Of a session without it, whoever answers is the server.
+            connection
+                .as_ref()
+                .and_then(|_| session::running_server(&dir))
+        });
+        let ended =
+            session::end_session(&dir, connection, server.as_ref(), record.program.as_ref()).await;
+        match ended {
+            Ok(notes) => report.notes.extend(notes),
+            Err(error) => {
+                report.ok = false;
+                report.notes.push(format!(
+                    "{error:#}; the session's directory is kept: {}",
+                    dir.display()
+                ));
+            }
         }
-        session::stop_server(&dir).await?;
         Ok(report)
+    }
+
+    /// Stop the program and report how it ended.
+    async fn last_report(
+        &self,
+        client: &mut Connection,
+        record: &SessionRecord,
+        grace: Duration,
+        report: &mut Report,
+    ) -> Result<()> {
+        let status = session::status(client, record).await?;
+        let settled = if settle::is_running(&status) {
+            let start = Instant::now();
+            let status = session::terminate(client, record, grace).await?;
+            report.notes.push(
+                "the program was still running, so it was stopped with a signal; quit it with \
+                 its own keys first to check its normal exit path"
+                    .into(),
+            );
+            settle::exited_from_status(&status, start.elapsed())
+        } else {
+            settle::exited_from_status(&status, Duration::ZERO)
+        };
+        report.settled = Some(settled);
+        if let Ok(screen) = self.observe(client, record).await {
+            report.screen = Some(screen);
+        }
+        let news = self.read_news(client, record).await?;
+        report.notes.extend(news.capture_note());
+        report.lint = Some(news.linter.report(true));
+        Ok(())
     }
 
     /// # Errors
@@ -976,6 +1031,7 @@ impl Driver {
         Ok(session::list_sessions()?
             .into_iter()
             .map(|record| SessionSummary {
+                dead: record.dead(),
                 name: record.name,
                 command: record.command,
                 cwd: record.cwd,
@@ -1018,7 +1074,6 @@ impl Driver {
         size: Option<(u16, u16)>,
         quiet: Duration,
     ) -> ScriptRun {
-        let name = session::default_name("script-run");
         let mut run = ScriptRun {
             size: size.map(|(cols, rows)| format!("{cols}x{rows}")),
             passed: true,
@@ -1028,9 +1083,9 @@ impl Driver {
             final_screen: None,
             findings: Vec::new(),
         };
-        let mut started = false;
+        let mut started = None;
         for (index, step) in steps.iter().enumerate() {
-            let result = self.run_step(&name, step, size, quiet, &mut started).await;
+            let result = self.run_step(step, size, quiet, &mut started).await;
             run.steps = index + 1;
             match result {
                 Ok(report) if report.ok => {}
@@ -1049,13 +1104,24 @@ impl Driver {
                 }
             }
         }
-        if started {
-            match self.stop(Some(&name), Duration::from_millis(500)).await {
+        if let Some(name) = &started {
+            match self.stop(Some(name), Duration::from_millis(500)).await {
                 Ok(report) => {
                     if run.final_screen.is_none() && !run.passed {
                         run.final_screen = report.screen.map(|screen| screen.text());
                     }
                     run.findings = report.lint.map(|lint| lint.findings).unwrap_or_default();
+                    if !report.ok {
+                        run.findings.push(Finding {
+                            id: "stop".into(),
+                            severity: Severity::Warning,
+                            message: format!(
+                                "stopping the run failed: {}",
+                                report.notes.join("; ")
+                            ),
+                            fix: None,
+                        });
+                    }
                 }
                 Err(error) => {
                     run.findings.push(Finding {
@@ -1072,27 +1138,30 @@ impl Driver {
 
     async fn run_step(
         &self,
-        name: &str,
         step: &script::Step,
         size: Option<(u16, u16)>,
         quiet: Duration,
-        started: &mut bool,
+        started: &mut Option<String>,
     ) -> Result<Report> {
         match &step.command {
             cli::Command::Start(args) => {
-                bmux_error::ensure!(!*started, "a script starts one program");
-                let mut options = args.start_options(Some(name.to_owned()))?;
+                bmux_error::ensure!(started.is_none(), "a script starts one program");
+                let mut options = args.start_options(None)?;
+                options.name = None;
+                options.name_from = Some("script-run".to_owned());
                 if let Some((cols, rows)) = size {
                     options.cols = cols;
                     options.rows = rows;
                 }
                 options.quiet = quiet;
-                let report = self.start(options).await;
-                *started = report.is_ok();
-                report
+                let report = self.start(options).await?;
+                *started = Some(report.session.clone());
+                Ok(report)
             }
             other => {
-                bmux_error::ensure!(*started, "the script must begin with `start`");
+                let name = started
+                    .as_deref()
+                    .context("the script must begin with `start`")?;
                 cli::execute_in_session(self, other, Some(name)).await
             }
         }
@@ -1243,6 +1312,26 @@ pub struct SessionSummary {
     pub cwd: String,
     pub size: String,
     pub age_secs: u64,
+    /// Its server has ended: only `script` and `stop` are of use.
+    pub dead: bool,
+}
+
+impl SessionSummary {
+    pub fn render(&self) -> String {
+        format!(
+            "{}  {}  {}  ({}s, in {}){}",
+            self.name,
+            self.size,
+            shell_join(&self.command),
+            self.age_secs,
+            self.cwd,
+            if self.dead {
+                "  DEAD: its server has ended; `stop` prints its script and removes it"
+            } else {
+                ""
+            }
+        )
+    }
 }
 
 /// The outcome of replaying a script once.
@@ -1289,6 +1378,19 @@ impl ScriptRun {
             let _ = writeln!(out, "  {}", finding.render().replace('\n', "\n  "));
         }
         out
+    }
+}
+
+/// End what a failed start left running and return why it failed, and what still runs.
+async fn clean_up(
+    dir: &Path,
+    server: Option<&process::ProcessIdentity>,
+    error: bmux_error::Error,
+) -> bmux_error::Error {
+    let connection = session::reach(dir, None).await.ok();
+    match session::end_session(dir, connection, server, None).await {
+        Ok(_) => error,
+        Err(left) => bmux_error::err!("{error:#}; {left:#} (see {})", dir.display()),
     }
 }
 

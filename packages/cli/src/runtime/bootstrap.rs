@@ -517,6 +517,11 @@ async fn run_server_start_inner(
     } else {
         None
     };
+    let launch_lease = if foreground_internal {
+        super::launch_lease::capture(&paths.runtime_dir)?
+    } else {
+        None
+    };
     // Directory preparation can only tighten safe default-path permissions; it
     // never grants the launcher endpoint or lifetime-claim mutation authority.
     paths.ensure_runtime_dir()?;
@@ -911,10 +916,16 @@ async fn run_server_start_inner(
         std::future::pending::<()>().await;
     };
     switchy_async::pin!(managed_idle);
-    // Raced against the run, which it ends by asking for an ordinary shutdown.
+    // Raced against the run, which either ends by asking for an ordinary shutdown.
     let owner_exit = async {
-        super::launch_owner::exited(launch_owner).await;
-        switchy_log::info!("the process this server belongs to has exited; shutting down");
+        switchy_async::select! {
+            () = super::launch_owner::exited(launch_owner) => {
+                switchy_log::info!("the process this server belongs to has exited; shutting down");
+            }
+            () = super::launch_lease::expired(launch_lease) => {
+                switchy_log::info!("nobody used this server for its idle limit; shutting down");
+            }
+        }
         server.request_shutdown();
         std::future::pending::<()>().await;
     };

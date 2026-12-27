@@ -77,6 +77,24 @@ lint reads the ordered capture of the program's output. Its state is kept with
 the session, so each command reads and checks only what the program wrote since
 the last one, however long the session runs.
 
+### When a session ends
+
+`stop` ends the program and the session's server and removes its directory. It
+knows both processes by number and start time, so it never ends another process
+that got the number later. A server that does not answer is asked to end with
+SIGTERM and killed 10 seconds later. What outlives its terminal is killed too:
+the program, and what it started in its terminal session, also when the program
+itself has ended (`nohup worker &` in a shell). The recorded script is
+read from disk, so it is reported even then; the exit status, last screen and
+lint of the program are not known. When a process cannot be ended, `stop` exits
+with 1, names it, and keeps the directory.
+
+Sessions persist until stopped, unless `start` got `--owner-pid PID` (end with
+that process) or `--idle-limit SECS` (end when no drive command used the session
+for that long, whether or not the program is busy). `list` marks a session
+`DEAD` when its server has ended without `stop`: after an idle limit, a crash or
+a restart of the machine. `stop` then prints its script and removes it.
+
 ### The capture limit
 
 The capture keeps the newest output, 64 MiB unless `start --capture-limit SIZE`

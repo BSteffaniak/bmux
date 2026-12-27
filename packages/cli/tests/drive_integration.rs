@@ -589,3 +589,265 @@ fn arrow_keys_focus_the_pane_on_that_side() {
         ui.run(&format!("echo {step}-$P"), &format!("{step}-{pane}"));
     }
 }
+
+/// A started session whose program says its process id and does not mind losing its terminal.
+struct Stubborn {
+    server: libc::pid_t,
+    program: libc::pid_t,
+    directory: PathBuf,
+}
+
+impl Stubborn {
+    fn start(home: &Home, options: &[&str]) -> Self {
+        let file = home.path().join("program");
+        let program = format!(
+            "trap '' HUP; echo $$ > '{}'; echo up; while :; do sleep 1; done",
+            file.display()
+        );
+        let mut start = vec!["start", "--name", "stubborn"];
+        start.extend(options);
+        start.extend(["--", "sh", "-c", &program]);
+        let started = home.json(&start);
+        assert_eq!(started["ok"], true, "{started:#}");
+        assert_eq!(home.json(&["wait", "--text", "up"])["ok"], true);
+        let directory = home.path().join("drive/stubborn");
+        Self {
+            server: pid_in(&server_metadata(&directory)),
+            program: std::fs::read_to_string(&file)
+                .expect("the program's id")
+                .trim()
+                .parse()
+                .expect("a process id"),
+            directory,
+        }
+    }
+
+    fn signal_server(&self, signal: libc::c_int) {
+        // SAFETY: the server this test started, which is not collected before it is gone.
+        assert_eq!(unsafe { libc::kill(self.server, signal) }, 0);
+    }
+
+    fn kill_server(&self) {
+        self.signal_server(libc::SIGKILL);
+        bmux_test_support::wait::until("the server to end", || !alive(self.server));
+    }
+
+    /// Write another process id into the session's files, as if the server had had it.
+    fn change_server(&self, change: impl Fn(&mut serde_json::Value), pid: u32) {
+        let edit = |path: &Path, change: &dyn Fn(&mut serde_json::Value)| {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).expect("a session file"))
+                    .expect("JSON");
+            change(&mut value);
+            std::fs::write(path, value.to_string()).expect("write the session file");
+        };
+        edit(&self.directory.join("session.json"), &change);
+        edit(&server_metadata(&self.directory), &|metadata| {
+            metadata["pid"] = pid.into();
+        });
+    }
+}
+
+fn assert_has_script(report: &serde_json::Value) {
+    let script = report["script"].as_str().expect("the script from disk");
+    assert!(script.contains("wait --text up"), "{script}");
+}
+
+#[test]
+fn stop_ends_a_server_that_hangs_and_its_program() {
+    let home = Home::new();
+    let session = Stubborn::start(&home, &[]);
+    session.signal_server(libc::SIGSTOP);
+    let stopped = home.json(&["stop"]);
+    assert_eq!(stopped["ok"], true, "{stopped:#}");
+    let notes = notes(std::slice::from_ref(&stopped));
+    assert!(notes.contains("did not answer"), "{notes}");
+    assert!(notes.contains("ended with a signal"), "{notes}");
+    assert_has_script(&stopped);
+    assert!(!alive(session.server), "the server ended");
+    assert!(!alive(session.program), "the program ended");
+    assert!(!session.directory.exists());
+}
+
+#[test]
+fn stop_cleans_up_after_a_server_that_died() {
+    let home = Home::new();
+    let session = Stubborn::start(&home, &[]);
+    assert_eq!(home.json(&["list"])[0]["dead"], false);
+    session.kill_server();
+    assert!(alive(session.program), "it outlives its terminal");
+    assert_eq!(home.json(&["list"])[0]["dead"], true);
+    let list = shown(&home.drive(&["list"]));
+    assert!(list.contains("DEAD"), "{list}");
+
+    let stopped = home.json(&["stop"]);
+    assert_eq!(stopped["ok"], true, "{stopped:#}");
+    let notes = notes(std::slice::from_ref(&stopped));
+    assert!(notes.contains("had already ended"), "{notes}");
+    assert!(notes.contains("outlived its terminal"), "{notes}");
+    assert_has_script(&stopped);
+    assert!(!alive(session.program), "the program ended");
+    assert!(!session.directory.exists());
+}
+
+/// The shell ends with its terminal; what it started with `nohup` does not.
+#[test]
+fn stop_ends_what_a_dead_program_left_after_its_server_died() {
+    let home = Home::new();
+    let file = home.path().join("worker");
+    let program = format!(
+        "(trap '' HUP; exec sleep 600) & echo $! > '{}'; echo up; wait",
+        file.display()
+    );
+    let started = home.json(&["start", "--name", "left", "--", "sh", "-c", &program]);
+    assert_eq!(started["ok"], true, "{started:#}");
+    assert_eq!(home.json(&["wait", "--text", "up"])["ok"], true);
+    let directory = home.path().join("drive/left");
+    let record = std::fs::read(directory.join("session.json")).expect("the record");
+    let record: serde_json::Value = serde_json::from_slice(&record).expect("JSON");
+    let leader = record["program"]["pid"].as_i64().expect("the shell's id");
+    let leader = libc::pid_t::try_from(leader).expect("a process id");
+    let worker = std::fs::read_to_string(&file).expect("the worker's id");
+    let worker: libc::pid_t = worker.trim().parse().expect("a process id");
+    let server = pid_in(&server_metadata(&directory));
+    // SAFETY: the server this test started, which is not collected before it is gone.
+    assert_eq!(unsafe { libc::kill(server, libc::SIGKILL) }, 0);
+    bmux_test_support::wait::until("the shell to end", || !alive(leader));
+    assert!(alive(worker), "the worker outlives them");
+
+    let stopped = home.json(&["stop"]);
+    assert_eq!(stopped["ok"], true, "{stopped:#}");
+    let notes = notes(std::slice::from_ref(&stopped));
+    assert!(notes.contains(&format!("process {worker}")), "{notes}");
+    assert!(!alive(worker), "the worker ended");
+    assert!(!directory.exists());
+}
+
+/// A server that answers is asked to end, though it cannot report on the program.
+#[test]
+fn stop_asks_a_server_that_does_not_know_the_program() {
+    let home = Home::new();
+    let session = Stubborn::start(&home, &[]);
+    // As an older bmux wrote it, without the server's identity.
+    session.change_server(
+        |record| {
+            record["server"] = serde_json::Value::Null;
+            record["execution_token"] = switchy_uuid::Uuid::new_v4().to_string().into();
+        },
+        u32::try_from(session.server).expect("a process id"),
+    );
+    let stopped = home.json(&["stop"]);
+    assert_eq!(stopped["ok"], true, "{stopped:#}");
+    let notes = notes(std::slice::from_ref(&stopped));
+    assert!(notes.contains("failed to report"), "{notes}");
+    assert!(!notes.contains("with a signal"), "{notes}");
+    assert!(!alive(session.server) && !alive(session.program));
+    assert!(!session.directory.exists());
+}
+
+#[test]
+fn starts_at_the_same_moment_leave_each_other_alone() {
+    let home = Home::new();
+    let start_two = |options: &[&str]| -> Vec<Output> {
+        let barrier = std::sync::Barrier::new(2);
+        let start = || {
+            let mut start = vec!["start"];
+            start.extend(options);
+            start.extend(["--", "sleep", "600"]);
+            barrier.wait();
+            home.drive(&start)
+        };
+        std::thread::scope(|scope| {
+            let other = scope.spawn(start);
+            vec![start(), other.join().expect("a start")]
+        })
+    };
+    let names = || -> Vec<String> {
+        let sessions = home.json(&["list"]);
+        let sessions = sessions.as_array().expect("sessions");
+        assert!(sessions.iter().all(|one| one["dead"] == false));
+        let name = |one: &serde_json::Value| one["name"].as_str().expect("a name").to_owned();
+        sessions.iter().map(name).collect()
+    };
+    for output in start_two(&[]) {
+        assert!(output.status.success(), "{}", shown(&output));
+    }
+    assert_eq!(names(), ["sleep", "sleep-2"]);
+    // Of two that want one name, one gets it.
+    let named = start_two(&["--name", "same"]);
+    let refused: Vec<_> = named.iter().filter(|one| !one.status.success()).collect();
+    assert_eq!(
+        refused.len(),
+        1,
+        "{}",
+        named.iter().map(shown).collect::<String>()
+    );
+    assert!(shown(refused[0]).contains("already exists"));
+    assert_eq!(names(), ["same", "sleep", "sleep-2"]);
+    for name in names() {
+        let stopped = home.json(&["-s", &name, "stop"]);
+        assert_eq!(stopped["ok"], true, "{stopped:#}");
+    }
+}
+
+#[test]
+fn stop_leaves_a_process_alone_that_got_the_servers_number() {
+    let home = Home::new();
+    let session = Stubborn::start(&home, &[]);
+    session.kill_server();
+    let mut other = Command::new("sleep").arg("600").spawn().expect("a process");
+    let pid = other.id();
+    session.change_server(|record| record["server"]["pid"] = pid.into(), pid);
+    assert_eq!(home.json(&["list"])[0]["dead"], true);
+    let stopped = home.json(&["stop"]);
+    assert_eq!(stopped["ok"], true, "{stopped:#}");
+    let still_runs = other.try_wait().expect("its state").is_none();
+    other.kill().expect("end it");
+    other.wait().expect("its exit");
+    assert!(still_runs, "stop ended a process of somebody else");
+    assert!(!session.directory.exists());
+}
+
+/// Nothing tells whether the process is the server: it is not signalled, and nothing is lost.
+#[test]
+fn stop_keeps_the_directory_when_it_cannot_end_the_server() {
+    let home = Home::new();
+    let session = Stubborn::start(&home, &[]);
+    session.kill_server();
+    let mut other = Command::new("sleep").arg("600").spawn().expect("a process");
+    let pid = other.id();
+    session.change_server(|record| record["server"] = serde_json::Value::Null, pid);
+    let output = home.drive(&["--json", "stop"]);
+    let still_runs = other.try_wait().expect("its state").is_none();
+    other.kill().expect("end it");
+    other.wait().expect("its exit");
+    assert_eq!(output.status.code(), Some(1), "{}", shown(&output));
+    let stopped: serde_json::Value = serde_json::from_slice(&output.stdout).expect("a report");
+    assert!(
+        notes(std::slice::from_ref(&stopped)).contains("directory is kept"),
+        "{stopped:#}"
+    );
+    assert_has_script(&stopped);
+    assert!(still_runs && session.directory.join("script.drive").exists());
+    // With the process gone, the session can be stopped.
+    let again = home.json(&["stop"]);
+    assert_eq!(again["ok"], true, "{again:#}");
+    assert!(!session.directory.exists());
+    assert!(!alive(session.program), "the program ended");
+}
+
+#[test]
+fn a_session_nobody_uses_ends_at_its_idle_limit() {
+    let home = Home::new();
+    let session = Stubborn::start(&home, &["--idle-limit", "4"]);
+    // One command longer than the limit is use all along.
+    let waited = home.json(&["wait", "--text", "never", "--timeout", "9"]);
+    assert_eq!(waited["ok"], false, "{waited:#}");
+    assert!(alive(session.server), "the session was in use");
+    bmux_test_support::wait::until("the server to end", || !alive(session.server));
+    assert_eq!(home.json(&["list"])[0]["dead"], true);
+    let stopped = home.json(&["stop"]);
+    assert_eq!(stopped["ok"], true, "{stopped:#}");
+    assert_has_script(&stopped);
+    assert!(!alive(session.program), "the program ended");
+}

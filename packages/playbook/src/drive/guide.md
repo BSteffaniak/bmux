@@ -43,7 +43,8 @@ actions.
   starts a program. It inherits your environment (PATH, HOME, ...), with
   `TERM=xterm-256color`. Relative program paths resolve against `--cwd`. With
   `--owner-pid PID` the session ends when that process exits: a test passes its
-  own id, so that a killed test leaves no session behind.
+  own id, so that a killed test leaves no session behind. With
+  `--idle-limit SECS` it ends when no drive command used it for that long.
 - `bmux drive press KEY...` sends keys: `Enter Esc Tab S-Tab Backspace Space Up
   Down Left Right Home End PgUp PgDn Insert Delete F1`-`F12`, single characters
   (`q`, `Q`, `/`, `:`), `C-c` (ctrl), `M-x` (alt), `S-Up` (shift), `C-M-Left`,
@@ -81,8 +82,11 @@ actions.
 - `bmux drive stop [--grace SECS]` ends the session: SIGHUP, then kill if
   needed. It reports the exit status, the final screen, a full lint and the
   recorded script. Quit with the program's own keys first when the exit path
-  matters.
-- `bmux drive list` lists sessions; `-s NAME` picks one when several run.
+  matters. A session whose server hangs is ended with signals, and its program
+  with it; the script comes from disk. If a process cannot be ended, `stop`
+  fails, says which, and keeps the session's directory.
+- `bmux drive list` lists sessions, marking `DEAD` those whose server has ended;
+  `-s NAME` picks one when several run.
 - `bmux drive script [-o FILE]` prints the session as a replayable script: every
   action, plus every `wait --text` and `expect` that passed.
 - `bmux drive run FILE [--size 80x24,40x12,200x60]` replays a script, once per

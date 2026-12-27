@@ -205,7 +205,7 @@ pub enum Command {
         /// Seconds the program gets to exit after being signalled, before it is killed
         grace: f64 [.long().default_value("2")],
     } [],
-    /// List running sessions
+    /// List sessions, those whose server has died marked DEAD
     List [],
     /// Print the recorded script of this session (a replayable test)
     Script {
@@ -246,6 +246,9 @@ pub struct StartArgs {
     /// End the session when this process exits (a test passes its own id, so
     /// that nothing outlives it when it is killed)
     pub owner_pid: Option<u32> [.long().value_name("PID")],
+    /// End the session when no drive command has used it for this many seconds, so that a
+    /// forgotten one does not run for ever (default: no limit)
+    pub idle_limit: Option<f64> [.long().value_name("SECS")],
     /// The program and its arguments, after --
     pub command: Vec<String> [.last(true).required(true).value_name("PROGRAM")],
 }
@@ -264,6 +267,7 @@ impl StartArgs {
         }
         Ok(StartOptions {
             name: name.or_else(|| self.name.clone()),
+            name_from: None,
             command: self.command.clone(),
             cwd: self.cwd.clone(),
             env,
@@ -272,6 +276,7 @@ impl StartArgs {
             timeout: seconds(self.timeout)?,
             quiet: DEFAULT_QUIET,
             owner_pid: self.owner_pid,
+            idle_limit: self.idle_limit.map(idle_limit).transpose()?,
             capture_limit: self
                 .capture_limit
                 .as_deref()
@@ -293,6 +298,16 @@ impl ActionWait {
     fn timeout(&self) -> Result<Duration> {
         self.timeout.map_or(Ok(DEFAULT_ACTION_TIMEOUT), seconds)
     }
+}
+
+/// An idle limit in whole seconds, which is how the session's server counts.
+fn idle_limit(value: f64) -> Result<Duration> {
+    let limit = seconds(value)?;
+    bmux_error::ensure!(
+        limit >= Duration::from_secs(1),
+        "an idle limit is at least 1 second"
+    );
+    Ok(limit)
 }
 
 fn seconds(value: f64) -> Result<Duration> {
@@ -584,14 +599,7 @@ pub async fn run(bmux: PathBuf, arguments: Vec<String>) -> Result<u8> {
                 println!("no drive sessions running");
             } else {
                 for session in sessions {
-                    println!(
-                        "{}  {}  {}  ({}s, in {})",
-                        session.name,
-                        session.size,
-                        super::shell_join(&session.command),
-                        session.age_secs,
-                        session.cwd
-                    );
+                    println!("{}", session.render());
                 }
             }
             return Ok(0);
