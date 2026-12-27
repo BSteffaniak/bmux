@@ -926,6 +926,8 @@ fn open_display_track_file(path: &Path) -> Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        // Windows locks no file that is opened only for appending.
+        .read(true)
         .open(path)
         .with_context(|| format!("failed opening display track {}", path.display()))
 }
