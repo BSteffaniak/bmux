@@ -408,7 +408,6 @@ impl BmuxSnapshotOrchestrator {
         }
         let restore_order = restore_order(&dependencies)?;
         let mut restored_ids = BTreeSet::new();
-        let mut failed_ids = BTreeSet::new();
         let mut restored = 0usize;
         let mut failed = 0usize;
         for id in restore_order {
@@ -422,21 +421,21 @@ impl BmuxSnapshotOrchestrator {
                 continue;
             }
             let participant = registered[&id];
-            let unavailable = dependencies[&id].iter().find(|dependency| {
-                !registered.contains_key(*dependency)
-                    || !available_section_ids.contains(*dependency)
-                    || failed_ids.contains(*dependency)
-                    || !restored_ids.contains(*dependency)
-            });
-            if let Some(dependency) = unavailable {
-                failed += 1;
-                failed_ids.insert(id.clone());
-                warn!(participant = %id, %dependency, "snapshot participant dependency unavailable; restore skipped");
-                continue;
-            }
+            // Nothing was saved for it, so nothing of it can fail to come back.
             let Some(section) = sections.remove(&id) else {
                 continue;
             };
+            // One that is neither here nor saved has nothing to restore first.
+            let unavailable = dependencies[&id].iter().find(|dependency| {
+                (registered.contains_key(*dependency)
+                    || available_section_ids.contains(*dependency))
+                    && !restored_ids.contains(*dependency)
+            });
+            if let Some(dependency) = unavailable {
+                failed += 1;
+                warn!(participant = %id, %dependency, "snapshot participant dependency unavailable; restore skipped");
+                continue;
+            }
             match participant.restore(section).await {
                 Ok(()) => {
                     restored += 1;
@@ -444,7 +443,6 @@ impl BmuxSnapshotOrchestrator {
                 }
                 Err(err) => {
                     failed += 1;
-                    failed_ids.insert(id.clone());
                     warn!("stateful plugin restore failed for '{id}': {err}");
                 }
             }
@@ -460,7 +458,8 @@ impl BmuxSnapshotOrchestrator {
 }
 
 /// Dependencies before dependents; ties in id order. Dependencies on
-/// unregistered participants are ignored here (restore skips the dependent).
+/// unregistered participants are ignored here (restore skips the dependent if
+/// the snapshot has a section of theirs).
 fn restore_order(
     dependencies: &BTreeMap<String, Vec<String>>,
 ) -> SnapshotOrchestratorResult<Vec<String>> {
@@ -988,6 +987,82 @@ mod tests {
             *restored.lock().unwrap(),
             vec![session_id.to_string(), pane_id.to_string()]
         );
+    }
+
+    /// A dependency counts when there is something of it to restore first. A
+    /// restore that fails refuses every save of this server and, as the file
+    /// stays, of the next ones.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_dependency_with_something_to_restore_can_be_missing() {
+        /// Whether the dependency is registered, the sections in the file, and
+        /// the sections restored (`None`: the restore fails).
+        type Case = (
+            bool,
+            &'static [&'static str],
+            Option<&'static [&'static str]>,
+        );
+        const DEPENDENCY: &str = "test/catalog";
+        const DEPENDENT: &str = "test/arrangement";
+        let cases: [Case; 5] = [
+            (
+                true,
+                &[DEPENDENT, DEPENDENCY],
+                Some(&[DEPENDENCY, DEPENDENT]),
+            ),
+            // Its plugin is not here, and was not when the file was saved.
+            (false, &[DEPENDENT], Some(&[DEPENDENT])),
+            // Both plugins came after the file was saved.
+            (true, &[], Some(&[])),
+            // What the dependent relies on was saved, and cannot come back.
+            (false, &[DEPENDENT, DEPENDENCY], None),
+            (true, &[DEPENDENT], None),
+        ];
+        for (registered, saved, expected) in cases {
+            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+            let sections = saved
+                .iter()
+                .map(|id| bmux_snapshot_plugin_api::envelope::SectionV1 {
+                    id: (*id).to_owned(),
+                    version: 1,
+                    bytes: Vec::new(),
+                })
+                .collect();
+            let envelope =
+                bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope::build(sections)
+                    .unwrap();
+            let source = serde_json::to_vec(&envelope).unwrap();
+            std::fs::write(&path, &source).unwrap();
+            let restored = Arc::new(Mutex::new(Vec::new()));
+            let mut registry = StatefulPluginRegistry::new();
+            registry.push(StatefulPluginHandle::new(OrderedParticipant {
+                id: PluginEventKind::from_static(DEPENDENT),
+                dependencies: vec![PluginEventKind::from_static(DEPENDENCY)],
+                restored: Arc::clone(&restored),
+            }));
+            if registered {
+                registry.push(StatefulPluginHandle::new(OrderedParticipant {
+                    id: PluginEventKind::from_static(DEPENDENCY),
+                    dependencies: Vec::new(),
+                    restored: Arc::clone(&restored),
+                }));
+            }
+            let orchestrator = orchestrator_over(
+                Some(path.clone()),
+                Arc::new(SnapshotDirtyFlag::new()),
+                Arc::new(RwLock::new(registry)),
+            );
+            let case = format!("registered: {registered}, saved: {saved:?}");
+            let restore = orchestrator.restore_if_present().await;
+            assert_eq!(restore.is_ok(), expected.is_some(), "{case}: {restore:?}");
+            let saving = orchestrator.save_now().await;
+            assert_eq!(saving.is_ok(), expected.is_some(), "{case}: {saving:?}");
+            if let Some(expected) = expected {
+                assert_eq!(*restored.lock().unwrap(), expected, "{case}");
+            } else {
+                assert_eq!(std::fs::read(&path).unwrap(), source, "{case}");
+            }
+        }
     }
 
     #[test]
