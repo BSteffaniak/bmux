@@ -464,6 +464,11 @@ fn faults(usual: &[Fault]) -> Vec<Fault> {
 #[test]
 #[serial]
 fn five_voters_keep_every_acknowledged_write() {
+    // CI tests each set of features in turn, and this in a job of its own.
+    if std::env::var("BMUX_FIVE_VOTERS").is_ok_and(|choice| choice == "skip") {
+        println!("skipped: BMUX_FIVE_VOTERS=skip");
+        return;
+    }
     let mut trial = Trial::new("five", number("BMUX_FIVE_VOTERS_SEED").unwrap_or(1));
     let mut faults = faults(&ONE_OF_EACH_KIND);
     trial.draw.shuffle(&mut faults);

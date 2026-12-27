@@ -261,16 +261,24 @@ impl Cluster {
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("start cluster invite");
-        let mut lines = BufReader::new(invite.stdout.take().expect("invite stdout"))
-            .lines()
-            .map_while(Result::ok);
-        let code = lines
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("bmux cluster join ")
-                    .map(str::to_owned)
-            })
-            .expect("the invite prints a join command");
+        let output = BufReader::new(invite.stdout.take().expect("invite stdout"));
+        let (print, printed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                let _ = print.send(line);
+            }
+        });
+        let mut lines = std::iter::from_fn(|| printed.recv_timeout(HANG_GUARD).ok());
+        let code = lines.find_map(|line| {
+            line.trim()
+                .strip_prefix("bmux cluster join ")
+                .map(str::to_owned)
+        });
+        let Some(code) = code else {
+            let _ = invite.kill();
+            let _ = invite.wait();
+            panic!("the invite prints no join command\n{}", self.diagnosis());
+        };
         let joined = node
             .host
             .run(&["cluster", "join", &code, "--node-name", &node.name]);
@@ -287,6 +295,10 @@ impl Cluster {
             );
         }
         let rest = lines.collect::<Vec<_>>();
+        // Its output ends with it, or it hangs and is ended here, which is no success.
+        if printed.try_recv() != Err(std::sync::mpsc::TryRecvError::Disconnected) {
+            let _ = invite.kill();
+        }
         let ended = invite.wait().expect("the invite ends");
         assert!(ended.success(), "the invite failed: {rest:?}");
         node.identify();

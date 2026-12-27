@@ -419,10 +419,9 @@ impl Bench<'_> {
         assert!(pane.answers(&mut attach, HANG_GUARD), "the pane answers");
         let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
         for _ in 0..samples {
-            if let Some((input, output)) = pane.round_trip(&mut attach, HANG_GUARD) {
-                inputs.push(input);
-                outputs.push(output);
-            }
+            let (input, output) = answered(pane.round_trip(&mut attach, HANG_GUARD));
+            inputs.push(input);
+            outputs.push(output);
             std::thread::sleep(ms(20));
         }
         let name = self.named("input, from the keyboard to the pane's program");
@@ -444,9 +443,8 @@ impl Bench<'_> {
         let mut resizes = Vec::new();
         for turn in 0..samples / 5 {
             let columns = if turn % 2 == 0 { 90 } else { 100 };
-            if let Some(took) = pane.resized(&mut attach, columns, HANG_GUARD) {
-                resizes.push(took);
-            }
+            let took = pane.resized(&mut attach, columns, HANG_GUARD);
+            resizes.push(took.unwrap_or(HANG_GUARD));
         }
         let name = self.named("a resize reaches the pane's program");
         self.report
@@ -600,9 +598,8 @@ impl Bench<'_> {
         let mut typed = |more: &dyn Fn(usize) -> bool| {
             let mut samples = Vec::new();
             while more(samples.len()) {
-                if let Some((input, output)) = pane.round_trip(&mut attach, HANG_GUARD) {
-                    samples.push(input + output);
-                }
+                let (input, output) = answered(pane.round_trip(&mut attach, HANG_GUARD));
+                samples.push((input + output).min(HANG_GUARD));
             }
             samples.sort_unstable();
             percentile(&samples, 99)
@@ -623,6 +620,12 @@ impl Bench<'_> {
             self.environment.name
         );
     }
+}
+
+/// What was typed and never answered took all the time there was, both ways: which way it was
+/// lost, nobody knows.
+fn answered(round_trip: Option<(Duration, Duration)>) -> (Duration, Duration) {
+    round_trip.unwrap_or((HANG_GUARD, HANG_GUARD))
 }
 
 /// How long each of `samples` writes to `workspace` took at the leader behind `door`.
@@ -671,7 +674,7 @@ fn availability(door: &Door, pane: &Pane) -> Option<PaneAvailability> {
 /// How long the node behind `door`, alone, takes to refuse a write.
 ///
 /// # Errors
-/// It did not refuse it.
+/// It did not refuse it, or failed in another way, which does not say that nothing was written.
 fn refused(door: &Door, workspace: switchy_uuid::Uuid) -> Result<Duration, String> {
     let rename = ControlCommandRequest::RenameWorkspace {
         workspace_id: WorkspaceId { value: workspace },
@@ -691,7 +694,11 @@ fn refused(door: &Door, workspace: switchy_uuid::Uuid) -> Result<Duration, Strin
         Ok(Ok(_) | Err(ControlServiceError::Rejected { .. })) => {
             Err("the write was decided".into())
         }
-        Ok(Err(_)) | Err(_) => Ok(began.elapsed()),
+        Ok(Err(
+            ControlServiceError::QuorumUnavailable { .. } | ControlServiceError::NotLeader { .. },
+        )) => Ok(began.elapsed()),
+        Ok(Err(other)) => Err(format!("not refused: {other:?}")),
+        Err(error) => Err(format!("not refused: {error}")),
     }
 }
 
