@@ -116,7 +116,7 @@ impl Subject {
     }
 }
 
-async fn target(
+pub async fn target(
     caller: &impl Host,
     client: Option<Uuid>,
     shown: Option<Uuid>,
@@ -133,22 +133,26 @@ async fn select_for(caller: &impl Host, client: Uuid, tab: Uuid) -> Result<(), S
         .await
 }
 
-/// Who looks at `pane`: the client whose own it is, or the session it shows in.
-/// Neither for a pane of every session, or one this server does not have.
-async fn pane_viewer(
-    caller: &impl Host,
-    pane: Uuid,
-) -> Result<(Option<Uuid>, Option<Uuid>), String> {
+/// The session `pane` runs in; `None` when this server has no such pane.
+pub async fn pane_session(caller: &impl Host, pane: Uuid) -> Result<Option<Uuid>, String> {
     let listed = pane_runtime_state::client::list_pane_processes(&mut dispatch_client(caller))
         .await
         .map_err(|error| typed_service_error("pane-runtime-state/list-pane-processes", error))?
         .map_err(|error| format!("list-pane-processes failed: {error:?}"))?;
-    let Some(session) = listed
+    Ok(listed
         .panes
         .into_iter()
         .find(|process| process.pane_id == pane)
-        .map(|process| process.session_id)
-    else {
+        .map(|process| process.session_id))
+}
+
+/// Who looks at `pane`: the client whose own it is, or the session it shows in.
+/// Neither for a pane of every session, or one this server does not have.
+pub async fn pane_viewer(
+    caller: &impl Host,
+    pane: Uuid,
+) -> Result<(Option<Uuid>, Option<Uuid>), String> {
+    let Some(session) = pane_session(caller, pane).await? else {
         return Ok((None, None));
     };
     let floating =
@@ -235,13 +239,10 @@ pub async fn command(
     caller: &impl Host,
     context: &NativeCommandContext,
 ) -> Result<Option<ClientTabAck>, String> {
-    let (client, arguments) = session_scope::split_option(&context.arguments, &["--client"])?;
+    let (client, arguments) = client_option(&context.arguments)?;
     if client.is_none() && !context.invocation_source.is_cli() {
         return Ok(None);
     }
-    let client = client
-        .map(|id| Uuid::parse_str(&id).map_err(|_| format!("--client must be a UUID, got '{id}'")))
-        .transpose()?;
     let action = match context.command.as_str() {
         "next-tab" => ClientTabAction::Next,
         "prev-tab" => ClientTabAction::Previous,
@@ -267,21 +268,40 @@ pub async fn command(
     if context.caller_client_id.is_some() {
         return act(plugin, caller, client, None, action).await.map(Some);
     }
-    // simulation-safe: only a command line reads its own shell's environment
-    let pane = std::env::var("BMUX_PANE_ID")
-        .ok()
-        .and_then(|id| Uuid::parse_str(&id).ok());
+    let pane = shell_pane();
     tabs_client_commands::client::act(&mut dispatch_client(caller), client, pane, action)
         .await
-        .map_err(|error| {
-            let failed = typed_service_error("tabs-client-commands/act", &error);
-            if error.is_service_absent() || failed.contains(NO_PROVIDER) {
-                "the running server is older than this command; restart it".to_string()
-            } else {
-                failed
-            }
-        })?
+        .map_err(|error| command_failed("tabs-client-commands/act", &error))?
         .map(Some)
+}
+
+/// Split `--client CLIENT_ID` off a command's arguments.
+pub fn client_option(arguments: &[String]) -> Result<(Option<Uuid>, Vec<String>), String> {
+    let (client, arguments) = session_scope::split_option(arguments, &["--client"])?;
+    let client = client
+        .map(|id| Uuid::parse_str(&id).map_err(|_| format!("--client must be a UUID, got '{id}'")))
+        .transpose()?;
+    Ok((client, arguments))
+}
+
+/// The pane whose shell runs this command line.
+pub fn shell_pane() -> Option<Uuid> {
+    // simulation-safe: only a command line reads its own shell's environment
+    let pane = std::env::var("BMUX_PANE_ID").ok()?;
+    Uuid::parse_str(&pane).ok()
+}
+
+/// Why a command line's request to `service` failed.
+pub fn command_failed(
+    service: &'static str,
+    error: &bmux_plugin_sdk::TypedServiceClientError,
+) -> String {
+    let failed = typed_service_error(service, error);
+    if error.is_service_absent() || failed.contains(NO_PROVIDER) {
+        "the running server is older than this command; restart it".to_string()
+    } else {
+        failed
+    }
 }
 
 /// How a server says that it lacks a checked service. A command line's own route

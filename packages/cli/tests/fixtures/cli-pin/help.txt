@@ -121,6 +121,8 @@ Commands:
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
   select-layout                    Make the panes equally large, or arrange them in a named layout
+  break-pane                       Move a running pane into a new tab
+  join-pane                        Move a running pane into another tab
   connect                          Attach to a saved host, or pair this device with a host
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
@@ -278,6 +280,8 @@ Commands:
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
   select-layout                    Make the panes equally large, or arrange them in a named layout
+  break-pane                       Move a running pane into a new tab
+  join-pane                        Move a running pane into another tab
   connect                          Attach to a saved host, or pair this device with a host
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
@@ -435,6 +439,8 @@ Commands:
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
   select-layout                    Make the panes equally large, or arrange them in a named layout
+  break-pane                       Move a running pane into a new tab
+  join-pane                        Move a running pane into another tab
   connect                          Attach to a saved host, or pair this device with a host
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
@@ -21836,6 +21842,120 @@ Options:
   -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux break-pane --help
+exit 0 stdout
+Move a running pane into a new tab
+
+Usage: bmux break-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 Name of the new tab
+      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
+      --stay                        Keep showing the tab the pane leaves
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux break-pane -h
+exit 0 stdout
+Move a running pane into a new tab
+
+Usage: bmux break-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 Name of the new tab
+      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
+      --stay                        Keep showing the tab the pane leaves
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help break-pane
+exit 0 stdout
+Move a running pane into a new tab
+
+Usage: bmux break-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 Name of the new tab
+      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
+      --stay                        Keep showing the tab the pane leaves
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux join-pane --help
+exit 0 stdout
+Move a running pane into another tab
+
+Usage: bmux join-pane [OPTIONS] <TAB>
+
+Arguments:
+  <TAB>  Name or id of the tab, 'next', 'prev', or 'active' for your own
+
+Options:
+      --beside <PANE_ID>            Pane of that tab to go beside (default: its active one)
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --direction <DIRECTION>       Which side of that pane (default: right) [possible values: right, left, up, down]
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           Session the pane is in
+      --stay                        Keep showing the tab the pane leaves
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux join-pane -h
+exit 0 stdout
+Move a running pane into another tab
+
+Usage: bmux join-pane [OPTIONS] <TAB>
+
+Arguments:
+  <TAB>  Name or id of the tab, 'next', 'prev', or 'active' for your own
+
+Options:
+      --beside <PANE_ID>            Pane of that tab to go beside (default: its active one)
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --direction <DIRECTION>       Which side of that pane (default: right) [possible values: right, left, up, down]
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           Session the pane is in
+      --stay                        Keep showing the tab the pane leaves
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help join-pane
+exit 0 stdout
+Move a running pane into another tab
+
+Usage: bmux join-pane [OPTIONS] <TAB>
+
+Arguments:
+  <TAB>  Name or id of the tab, 'next', 'prev', or 'active' for your own
+
+Options:
+      --beside <PANE_ID>            Pane of that tab to go beside (default: its active one)
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --direction <DIRECTION>       Which side of that pane (default: right) [possible values: right, left, up, down]
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           Session the pane is in
+      --stay                        Keep showing the tab the pane leaves
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 

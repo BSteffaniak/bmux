@@ -241,6 +241,7 @@ plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-catalog-v1 26c142fcf66cf9572b
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-commands ad11e259a779db9c5f501bb4cf0942008c73bf0f1889154f0221a0342679f181
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-session-commands/v1 35bccede06e7abb75c417e5aa387f19eccf63ed3b82bc51a2f49e3a75f7240e7
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-client-commands/v1 958bbab000e76d7fc2aed12cdc9a455d46276ae615c502855c88c52fe8a12a94
+plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-pane-moves-v1 61eab471bd107bab4007255eedcbd0a07210d9c307b51168954f6be5b54043f5
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-views/v1 dd19049b366017339a7118f4eccac3cf8a7a23b8c50619d5d16cb41a715f9168
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-commands/v1 8990c3704bbf35432d7fc9478a92c601aebe28075b9ad5dca2c5e31b62b7fbe4
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-attachment/v1 1527f11bbd9472ab6f6a74393662cf741a06703bccc6c488a379287ddf9b7df7

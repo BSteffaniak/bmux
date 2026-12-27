@@ -443,6 +443,10 @@ key binding would. That is the client named with `--client` (see
 choose from, the command fails and changes nothing. `detach --others` detaches
 your other attached clients and leaves that one attached.
 
+`break-pane` and `join-pane` take that client along with the pane, which is the
+shell's own unless `--pane-id` or `--session` says otherwise. With `--stay` they
+move the pane alone and need no attached client.
+
 Tab target values for `switch`/`kill` support:
 
 - tab name
@@ -462,7 +466,7 @@ The pane commands `focus-pane-in-direction`, `split-pane`, `resize-pane`,
 `zoom-pane`, `close-active-pane`, `restart-pane`, those for
 [floating panes](../../docs/floating-panes.md) and those that
 [move panes](../../docs/concepts.md#moving-panes) (`swap-pane`, `rotate-panes`,
-`select-layout`) take `--session` too.
+`select-layout`, `break-pane`, `join-pane`) take `--session` too.
 
 When `--session` is omitted, `list-tabs` and `list-floating-panes` list those of
 every session and **`kill-all-tabs` closes every tab**. The other pane commands

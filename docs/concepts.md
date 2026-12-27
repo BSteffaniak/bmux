@@ -190,6 +190,26 @@ Within a tab (`plugin:bmux.tabs:...`, or the same commands at a shell):
 
 These change the tiled panes only and end a zoom, which would hide the result.
 
+To another tab:
+
+- `break-pane` moves the active pane into a new tab, the last of the workspace. The
+  only pane of a tab stays.
+- `join-pane TAB` moves it beside the active pane of the tab `TAB` (a name, an id,
+  `next` or `prev`), on the right unless `--direction` says otherwise.
+- You go along with the pane; `--stay` keeps you where you are. Other clients stay
+  where they are.
+- At a shell, both move the pane that the shell runs in unless `--pane-id` or
+  `--session` names another, and take the attached client along that shows it, or
+  your only one, or the one `--client` names. Without such a client, use `--stay`.
+- A tab that loses its last pane closes, as when that pane is closed: whoever still
+  looked at it goes on to another tab.
+- A floating pane that belongs to the pane goes along. A floating pane that is moved
+  itself gets a place in the layout.
+- A move needs the rights to close panes in the one tab and to split in the other.
+  One that is refused changes nothing.
+- While the program in the pane has not read all that was typed or pasted, the pane
+  stays where it is: the rest would be lost. Try again once it has.
+
 ### When the server is slow or goes away
 
 An attachment never ends because a request failed. A banner on the top row

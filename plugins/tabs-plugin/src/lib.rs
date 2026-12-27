@@ -964,6 +964,7 @@ impl Plugin for TabsPlugin {
             .provide::<dyn declaration::provides::tabs_personal_labels::v1::TabsPersonalLabels>()
             .provide::<dyn declaration::provides::tabs_session_commands::v1::TabsSessionCommands>()
             .provide::<dyn declaration::provides::tabs_client_commands::v1::TabsClientCommands>()
+            .provide::<dyn declaration::provides::tabs_pane_moves_v1::v1::TabsPaneMovesV1>()
             .commands::<dyn declaration::Commands>()
             // `git status` and `hostname`, for each tab's status.
             .host_io(HostIo::Process)
@@ -2163,6 +2164,8 @@ tabs_command_handlers!(
     swap_pane,
     rotate_panes,
     select_layout,
+    break_pane,
+    join_pane,
     list_floating_panes,
     create_floating_pane,
     focus_floating_pane,
@@ -2682,6 +2685,23 @@ async fn handle_command(
         }
         "swap-pane" | "rotate-panes" | "select-layout" => {
             pane_moves::arrange_command(caller, context).await
+        }
+        "break-pane" | "join-pane" => {
+            let (moved, follow) = pane_moves::command(plugin, caller, context).await?;
+            let tab = moved.tab_id.to_string();
+            if emit_to_stdout {
+                println!("moved pane {} to tab context: {tab}", moved.pane_id);
+            }
+            if follow {
+                record_selected_context_outcome(
+                    cx,
+                    &TabAck {
+                        ok: true,
+                        id: Some(tab),
+                    },
+                );
+            }
+            Ok(())
         }
         "zoom-pane" => {
             let session = command_session(caller, context).await?;
@@ -3712,29 +3732,8 @@ async fn create_tab_joining_view(
     bound: BoundView,
     session: Option<Uuid>,
 ) -> Result<(TabAck, Result<personal_views::CreatedTabJoin, String>), String> {
-    let beside = match session {
-        Some(session) => session_scope::tabs(caller, Some(session))
-            .await?
-            .into_iter()
-            .next(),
-        None => None,
-    };
-    let (workspace, contexts) = if let Some(beside) = beside {
-        let workspace_id = context_workspace_id(&beside);
-        (
-            workspace_attribute(workspace_id),
-            filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id),
-        )
-    } else {
-        (
-            active_workspace_attribute(caller).await,
-            list_contexts_in_active_workspace(caller).await?,
-        )
-    };
-    seed_known_contexts(runtime_state, &contexts);
-    let resolved_name = name.or_else(|| Some(next_default_tab_name_for_contexts(&contexts)));
-    let mut attributes = BTreeMap::new();
-    attributes.insert("workspace".to_string(), workspace);
+    let (name, attributes) = new_tab_identity(caller, runtime_state, name, session).await?;
+    let resolved_name = Some(name);
     let context = if *policy == cwd::DirectoryPolicy::RuntimeDefault {
         create_context(caller, resolved_name, attributes).await?
     } else {
@@ -3765,12 +3764,64 @@ async fn create_tab_joining_view(
             attributes,
         }
     };
+    let joined = place_created_tab(caller, runtime_state, &context, bound).await?;
+    Ok((
+        TabAck {
+            ok: true,
+            id: Some(context.id.to_string()),
+        },
+        joined,
+    ))
+}
+
+/// The name of a tab about to be created (the workspace's next default one
+/// without `name`) and its attributes, which put it in the workspace of
+/// `session`'s tab, or in the caller's active one without such a tab.
+async fn new_tab_identity(
+    caller: &impl Host,
+    runtime_state: &TabRuntimeStateHandle,
+    name: Option<String>,
+    session: Option<Uuid>,
+) -> Result<(String, BTreeMap<String, String>), String> {
+    let beside = match session {
+        Some(session) => session_scope::tabs(caller, Some(session))
+            .await?
+            .into_iter()
+            .next(),
+        None => None,
+    };
+    let (workspace, contexts) = if let Some(beside) = beside {
+        let workspace_id = context_workspace_id(&beside);
+        (
+            workspace_attribute(workspace_id),
+            filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id),
+        )
+    } else {
+        (
+            active_workspace_attribute(caller).await,
+            list_contexts_in_active_workspace(caller).await?,
+        )
+    };
+    seed_known_contexts(runtime_state, &contexts);
+    let name = name.unwrap_or_else(|| next_default_tab_name_for_contexts(&contexts));
+    let attributes = BTreeMap::from([("workspace".to_string(), workspace)]);
+    Ok((name, attributes))
+}
+
+/// Append the created tab to its workspace's order and to the creating
+/// attachment's view (see [`create_tab_joining_view`]).
+async fn place_created_tab(
+    caller: &impl Host,
+    runtime_state: &TabRuntimeStateHandle,
+    context: &ContextSummary,
+    bound: BoundView,
+) -> Result<Result<personal_views::CreatedTabJoin, String>, String> {
     let context_id = context.id;
     cache_known_context(runtime_state, context_id, context.name.clone());
     append_context_to_workspace_order(
         &tab_states(runtime_state),
         caller,
-        context_workspace_id(&context),
+        context_workspace_id(context),
         context_id,
     )
     .await?;
@@ -3779,20 +3830,14 @@ async fn create_tab_joining_view(
         caller,
         tab_states(runtime_state),
         context_id,
-        context_workspace_id(&context),
+        context_workspace_id(context),
         bound,
     )
     .await;
     if let Err(error) = &joined {
         log_tab_rename_error(caller, format!("tab {context_id} created; {error}")).await;
     }
-    Ok((
-        TabAck {
-            ok: true,
-            id: Some(context_id.to_string()),
-        },
-        joined,
-    ))
+    Ok(joined)
 }
 
 fn normalize_tab_name(name: &str) -> Result<String, String> {
@@ -5603,6 +5648,9 @@ mod tests {
         killed_workspaces: Mutex<Vec<Uuid>>,
         selects: Mutex<Vec<Uuid>>,
         renames: Mutex<Vec<(Uuid, String)>>,
+        /// The panes that moved: the pane, and the session it left and went to.
+        pane_moves: Mutex<Vec<(Uuid, Uuid, Uuid)>>,
+        fail_join: Mutex<bool>,
         storage: Mutex<BTreeMap<String, Vec<u8>>>,
         creation_order: MockCreationOrder,
     }
@@ -5639,6 +5687,8 @@ mod tests {
                 killed_workspaces: Mutex::new(Vec::new()),
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
+                pane_moves: Mutex::new(Vec::new()),
+                fail_join: Mutex::new(false),
                 storage: Mutex::new(BTreeMap::new()),
                 creation_order: MockCreationOrder::Unreported,
             })
@@ -5667,6 +5717,8 @@ mod tests {
                 killed_workspaces: Mutex::new(Vec::new()),
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
+                pane_moves: Mutex::new(Vec::new()),
+                fail_join: Mutex::new(false),
                 storage: Mutex::new(BTreeMap::new()),
                 creation_order: MockCreationOrder::Unreported,
             })
@@ -5695,6 +5747,8 @@ mod tests {
                 killed_workspaces: Mutex::new(Vec::new()),
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
+                pane_moves: Mutex::new(Vec::new()),
+                fail_join: Mutex::new(false),
                 storage: Mutex::new(BTreeMap::new()),
                 creation_order: MockCreationOrder::Unreported,
             })
@@ -5738,7 +5792,7 @@ mod tests {
         ) -> bmux_plugin_sdk::Result<Vec<u8>> {
             let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
             let payload = if checked {
-                let contract = <bmux_contexts_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface_id).or_else(|| <bmux_sessions_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface_id)).or_else(|| <bmux_clients_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface_id)).or_else(|| <bmux_workspaces_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface_id)).expect("generated mock contract");
+                let contract = <bmux_contexts_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface_id).or_else(|| <bmux_sessions_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface_id)).or_else(|| <bmux_clients_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface_id)).or_else(|| <bmux_workspaces_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface_id)).or_else(|| <bmux_pane_runtime_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface_id)).expect("generated mock contract");
                 bmux_plugin_sdk::service_contract::decode_for(interface_id, contract, &payload)?
                     .to_vec()
             } else {
@@ -6106,6 +6160,53 @@ mod tests {
                             .collect();
                         encode_service_message(&sessions)
                     }
+                    ("pane-runtime-moves-v1", operation) => {
+                        use bmux_pane_runtime_plugin_api::pane_runtime_commands::PaneCommandError;
+                        use bmux_pane_runtime_plugin_api::pane_runtime_moves_v1::{
+                            PaneMoved, client,
+                        };
+                        let (pane_id, source, target) = if operation == "join-pane" {
+                            let request: client::JoinPaneRequest =
+                                decode_service_message(&payload)?;
+                            (
+                                request.pane_id,
+                                request.session_id,
+                                request.target_session_id,
+                            )
+                        } else {
+                            assert_eq!(operation, "break-pane");
+                            let request: client::BreakPaneRequest =
+                                decode_service_message(&payload)?;
+                            (request.pane_id, request.session_id, Uuid::new_v4())
+                        };
+                        let pane_id = pane_id.unwrap_or_else(Uuid::new_v4);
+                        self.pane_moves
+                            .lock()
+                            .unwrap()
+                            .push((pane_id, source, target));
+                        let moved = if operation == "join-pane" && *self.fail_join.lock().unwrap() {
+                            Err(PaneCommandError::PaneNotFound)
+                        } else {
+                            Ok(PaneMoved {
+                                pane_id,
+                                source_session_id: source,
+                                session_id: target,
+                                source_ended: false,
+                            })
+                        };
+                        encode_service_message(&moved)
+                    }
+                    ("contexts-adoption-v1", "create-context-for-session") => {
+                        let refused: Result<
+                            bmux_contexts_plugin_api::contexts_commands::ContextAck,
+                            _,
+                        > = Err(
+                            bmux_contexts_plugin_api::contexts_commands::CreateContextError::Failed {
+                                reason: "mock adoption failure".to_string(),
+                            },
+                        );
+                        encode_service_message(&refused)
+                    }
                     ("contexts-bindings-v1", "list-session-bindings") => {
                         let bindings: Vec<_> = self
                             .sessions
@@ -6228,6 +6329,42 @@ mod tests {
 
     fn runtime_state() -> TabRuntimeStateHandle {
         TabRuntimeStateHandle::default()
+    }
+
+    /// The pane has left its tab by the time creating the new one fails: it goes back, and the
+    /// failure says so. When it cannot, the failure names the command that reaches it.
+    #[switchy_async::test]
+    async fn a_pane_whose_new_tab_is_not_created_goes_back() {
+        for stranded in [false, true] {
+            let sessions = sample_sessions_three();
+            let host = MockHost::with_sessions(sessions.clone());
+            *host.fail_join.lock().unwrap() = stranded;
+            let source = sessions[0].id;
+            let failed = super::pane_moves::break_pane(
+                &host,
+                &Arc::new(Mutex::new(TabRuntimeState::default())),
+                source,
+                None,
+                None,
+                Some(Subject::Caller),
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(failed.contains("mock adoption failure"), "{failed}");
+            let moves = host.pane_moves.lock().unwrap().clone();
+            let [(pane, from, to), back] = moves[..] else {
+                panic!("{moves:?}");
+            };
+            assert_eq!((from, back), (source, (pane, to, source)));
+            let said = if stranded {
+                format!("bmux join-pane {source} --session {to} --stay")
+            } else {
+                "back in its tab".to_string()
+            };
+            assert!(failed.contains(&said), "{failed}");
+            assert_eq!(list_contexts(&host).await.unwrap().len(), sessions.len());
+        }
     }
 
     #[switchy_async::test]
