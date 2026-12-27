@@ -292,3 +292,37 @@ async fn a_release_follows_a_binding_that_enters_scroll_mode() {
     }
     attached.sent_in_all(1).await;
 }
+
+/// Over history nothing of the mouse reaches a program that takes it. Over its live screen a
+/// click does, and closes the selection there; moving the pointer leaves that.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mouse_reaches_only_a_program_that_is_in_view() {
+    let events = [
+        MouseEventKind::Moved,
+        MouseEventKind::ScrollUp,
+        MouseEventKind::Down(MouseButton::Right),
+        MouseEventKind::Down(MouseButton::Middle),
+    ];
+    // A full-screen program that asks for every movement.
+    let program = "\x1b[?1049h\x1b[?1003h\x1b[?1006h";
+    let mut scrolled = Attached::new(program).await;
+    assert!(enter_manual_copy_mode(&mut scrolled.state));
+    for kind in events {
+        scrolled.mouse(kind, KeyModifiers::NONE, (3, 3)).await;
+        assert!(scrolled.state.scrollback_active(), "{kind:?}");
+    }
+    scrolled.state.exit_focused_scrollback();
+    scrolled.mouse(events[0], KeyModifiers::NONE, (4, 3)).await;
+    scrolled.sent_in_all(1).await;
+
+    for kind in events {
+        let mut selected = Attached::new(program).await;
+        selected.select().await;
+        selected.mouse(kind, KeyModifiers::NONE, (3, 3)).await;
+        let input = kind != MouseEventKind::Moved;
+        assert_eq!(selected.state.scrollback_active(), !input, "{kind:?}");
+        selected.state.exit_focused_scrollback();
+        selected.take(typed('x')).await;
+        selected.sent_in_all(1 + usize::from(input)).await;
+    }
+}
