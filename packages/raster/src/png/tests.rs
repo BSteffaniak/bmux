@@ -324,6 +324,70 @@ mod reference {
         assert!(decoded > 100, "only {decoded} fixtures decode");
     }
 
+    /// Every depth, colour type and interlacing of the fixtures, in regions at each edge and
+    /// inside.
+    #[test]
+    fn a_region_holds_the_pixels_of_a_whole_decode() {
+        let mut compared = 0;
+        for line in std::fs::read_to_string(fixtures().join("expected.tsv"))
+            .unwrap()
+            .lines()
+        {
+            let name = line.split('\t').next().unwrap();
+            let bytes = std::fs::read(fixtures().join(name)).unwrap();
+            let Ok(whole) = decode_png(&bytes, 1024, 1024, 1 << 20, || false) else {
+                continue;
+            };
+            let (width, height) = (whole.width, whole.height);
+            for (x, y, w, h) in [
+                (0, 0, width, height),
+                (width / 3, height / 3, width.div_ceil(3), height.div_ceil(3)),
+                (width - 1, height - 1, 1, 1),
+                (0, height / 2, width, 1),
+                (width / 2, 0, 1, height),
+            ] {
+                let region = Region {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                };
+                let expected: Vec<u8> = (y..y + h)
+                    .flat_map(|row| {
+                        let start = (row * width + x) as usize * 4;
+                        whole.rgba[start..start + w as usize * 4].to_vec()
+                    })
+                    .collect();
+                let decoded = decode_png_region(&bytes, region, 1 << 20);
+                assert!(decoded == Ok(expected), "{name}: {region:?} differs");
+                compared += 1;
+            }
+        }
+        assert!(compared > 500, "only {compared} regions compared");
+    }
+
+    #[test]
+    fn a_region_outside_the_image_or_the_limit_is_refused() {
+        let png = encode_png(8, 8, 4, &[7; 256]).unwrap();
+        let region = |x, y, width, height| Region {
+            x,
+            y,
+            width,
+            height,
+        };
+        for outside in [
+            region(8, 0, 1, 1),
+            region(1, 0, 8, 1),
+            region(0, 1, 1, 8),
+            region(u32::MAX, 0, 2, 1),
+            region(0, 0, 0, 1),
+        ] {
+            assert!(decode_png_region(&png, outside, 1 << 20).is_err());
+        }
+        assert!(decode_png_region(&png, region(0, 0, 8, 8), 255).is_err());
+        assert!(decode_png_region(&png, region(0, 0, 8, 8), 256).is_ok());
+    }
+
     #[test]
     fn strips_need_room_for_a_row_and_stop_when_cancelled() {
         let png = encode_png(8, 8, 4, &[7; 256]).unwrap();

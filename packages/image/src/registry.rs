@@ -197,6 +197,12 @@ const KITTY_IMAGE_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 #[cfg(feature = "kitty")]
 const TOO_LARGE: &str = "EFBIG: image data too large";
 
+/// Most pixels a PNG may say it has for a part of it to be shown: Kitty's own largest image,
+/// 10,000 by 10,000. Reading a part takes memory for the part and a few rows, but time for all
+/// rows down to it.
+#[cfg(feature = "kitty")]
+const KITTY_CUT_PNG_PIXELS: u64 = 10_000 * 10_000;
+
 /// Which of a Kitty image's placements one is.
 #[cfg(feature = "kitty")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1672,11 +1678,28 @@ impl ImageRegistry {
         limit: usize,
     ) -> Result<(Vec<u8>, u32, u32), &'static str> {
         use crate::model::KittyFormat;
-        let data = crate::codec::kitty::medium::load(data, details, limit)?;
-        let channels = match format {
-            KittyFormat::Rgb => 3,
-            KittyFormat::Rgba => 4,
-            KittyFormat::Png => {
+        // Sizes come from the pane's output: never let their product overflow. One that does is
+        // no size.
+        let size = |channels| {
+            u64::from(width)
+                .checked_mul(u64::from(height))
+                .and_then(|pixels| pixels.checked_mul(channels))
+                .unwrap_or(0)
+        };
+        let expected = match format {
+            KittyFormat::Rgb => Some(size(3)),
+            KittyFormat::Rgba => Some(size(4)),
+            KittyFormat::Png => None,
+        };
+        let data = crate::codec::kitty::medium::load(data, details, limit, expected)?;
+        match expected {
+            Some(expected) => {
+                if expected == 0 || data.len() as u64 != expected {
+                    return Err(crate::codec::kitty::medium::SIZE_MISMATCH);
+                }
+                Ok((data, width, height))
+            }
+            None => {
                 if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
                     return Err("EINVAL: not PNG data");
                 }
@@ -1690,19 +1713,9 @@ impl ImageRegistry {
                 let (width, height) = bmux_raster::png::Decoder::new(&data, &options)
                     .map(|png| (png.header().width, png.header().height))
                     .map_err(|_| "EBADPNG: PNG data cannot be read")?;
-                return Ok((data, width, height));
+                Ok((data, width, height))
             }
-        };
-        // Sizes come from the pane's output: never let their product overflow.
-        let expected = u64::from(width)
-            .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(channels));
-        if expected.is_none_or(|expected| {
-            expected == 0 || u64::try_from(data.len()).ok() != Some(expected)
-        }) {
-            return Err("EINVAL: image data does not match its size");
         }
-        Ok((data, width, height))
     }
 
     /// Owe the pane's program Kitty's answer to a command about `image_id`: none for a command
@@ -1744,18 +1757,13 @@ impl ImageRegistry {
         };
         // A placement with a source rectangle shows only that part of the image; the
         // retained image is that part, so it fills the placement's cells unstretched.
-        let transmitted = kitty_source_pixels(transmitted, placement.source_rect)?;
+        // Clients leave out one over the limit: say so rather than keep what nobody sees.
+        let limit = self.max_image_bytes.max(crate::DECODED_IMAGE_BYTE_LIMIT) as u64;
+        let transmitted = kitty_source_pixels(transmitted, placement.source_rect, limit)?;
         let pixel_size = ImagePixelSize {
             width: transmitted.width,
             height: transmitted.height,
         };
-        // Clients leave such an image out: say so rather than keep what nobody sees.
-        let decoded = u64::from(pixel_size.width)
-            .saturating_mul(u64::from(pixel_size.height))
-            .saturating_mul(4);
-        if decoded > self.max_image_bytes.max(crate::DECODED_IMAGE_BYTE_LIMIT) as u64 {
-            return Err(TOO_LARGE);
-        }
         let mut cell_size = pixel_size_to_cells(pixel_size, cell_pixel_width, cell_pixel_height);
         if placement.cell_size.cols > 0 && placement.cell_size.rows == 0 {
             cell_size.rows = u16::try_from(
@@ -2331,18 +2339,31 @@ impl Default for ImageRegistry {
 /// The pixels a Kitty placement shows: the whole transmitted image, or the part its source
 /// rectangle (`x`, `y`, `w`, `h`; a zero size reaches the image edge) selects, as RGBA.
 ///
+/// Nothing is allocated for a size the program only claims: what is shown is checked against
+/// `limit` first, in bytes as RGBA, and a part of a PNG is decoded without the rest.
+///
 /// # Errors
 ///
+/// * What is shown is over `limit`, or part of a PNG of more than [`KITTY_CUT_PNG_PIXELS`].
 /// * The rectangle starts outside the image or selects no pixels.
 /// * The image data does not match its size or cannot be decoded.
 #[cfg(feature = "kitty")]
 fn kitty_source_pixels(
     transmitted: &crate::model::KittyTransmittedImage,
     crop: Option<crate::model::KittySourceRect>,
+    limit: u64,
 ) -> Result<std::borrow::Cow<'_, crate::model::KittyTransmittedImage>, &'static str> {
     use crate::model::KittyFormat;
     let (width, height) = (transmitted.width, transmitted.height);
+    let within = |width: u32, height: u32| {
+        let bytes = u64::from(width) * u64::from(height);
+        if bytes.saturating_mul(4) > limit {
+            return Err(TOO_LARGE);
+        }
+        Ok(())
+    };
     let Some(crop) = crop else {
+        within(width, height)?;
         return Ok(std::borrow::Cow::Borrowed(transmitted));
     };
     if crop.x >= width || crop.y >= height {
@@ -2356,27 +2377,39 @@ fn kitty_source_pixels(
         0 => height - crop.y,
         h => h.min(height - crop.y),
     };
+    within(crop_width, crop_height)?;
     if (crop.x, crop.y, crop_width, crop_height) == (0, 0, width, height) {
         return Ok(std::borrow::Cow::Borrowed(transmitted));
     }
-    let (channels, rgba) = match transmitted.format {
-        KittyFormat::Rgb => (3_usize, None),
-        KittyFormat::Rgba => (4, None),
+    let shown = |format, data| {
+        std::borrow::Cow::Owned(crate::model::KittyTransmittedImage {
+            image_id: transmitted.image_id,
+            format,
+            data,
+            width: crop_width,
+            height: crop_height,
+        })
+    };
+    let channels = match transmitted.format {
+        KittyFormat::Rgb => 3_usize,
+        KittyFormat::Rgba => 4,
         KittyFormat::Png => {
-            let limit = u64::from(width)
-                .checked_mul(u64::from(height))
-                .and_then(|pixels| pixels.checked_mul(4))
-                .ok_or("EINVAL: image data does not match its size")?;
-            let decoded = bmux_raster::decode(&transmitted.data, width, height, limit)
-                .map_err(|_| "EINVAL: image cannot be decoded")?;
-            if (decoded.width, decoded.height) != (width, height) {
-                return Err("EINVAL: image data does not match its size");
+            if u64::from(width) * u64::from(height) > KITTY_CUT_PNG_PIXELS {
+                return Err(TOO_LARGE);
             }
-            (4, Some(decoded.rgba))
+            let region = bmux_raster::png::Region {
+                x: crop.x,
+                y: crop.y,
+                width: crop_width,
+                height: crop_height,
+            };
+            return bmux_raster::decode_png_region(&transmitted.data, region, limit)
+                .map(|rgba| shown(KittyFormat::Rgba, rgba))
+                .map_err(|_| "EINVAL: image cannot be decoded");
         }
     };
-    const MISMATCH: &str = "EINVAL: image data does not match its size";
-    let source = rgba.as_deref().unwrap_or(&transmitted.data);
+    const MISMATCH: &str = crate::codec::kitty::medium::SIZE_MISMATCH;
+    let source = &transmitted.data;
     let stride = (width as usize).checked_mul(channels).ok_or(MISMATCH)?;
     if stride.checked_mul(height as usize) != Some(source.len()) {
         return Err(MISMATCH);
@@ -2388,19 +2421,7 @@ fn kitty_source_pixels(
         let start = row as usize * stride + crop.x as usize * channels;
         data.extend_from_slice(source.get(start..start + row_bytes).ok_or(MISMATCH)?);
     }
-    Ok(std::borrow::Cow::Owned(
-        crate::model::KittyTransmittedImage {
-            image_id: transmitted.image_id,
-            format: if channels == 3 {
-                KittyFormat::Rgb
-            } else {
-                KittyFormat::Rgba
-            },
-            data,
-            width: crop_width,
-            height: crop_height,
-        },
-    ))
+    Ok(shown(transmitted.format, data))
 }
 
 /// Convert pixel dimensions to cell dimensions.

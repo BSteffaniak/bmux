@@ -11,7 +11,7 @@ mod reduce;
 #[cfg(test)]
 mod tests;
 
-pub use decode::{Decoder, Error, Header, Layout, Options};
+pub use decode::{Decoder, Error, Header, Layout, Options, Region};
 pub use encode::{Compression, EncodeError, ImageSpec, RowEncoder, encode, encode_image};
 pub use reduce::encode_rgba8_reduced;
 
@@ -251,6 +251,37 @@ pub fn decode_png_strips(
     Ok(())
 }
 
+/// Decode only the pixels of `region` of a PNG to straight RGBA8: those of [`crate::decode`], but
+/// memory is taken for the region and a few rows, whatever size the image says it has. `max_alloc`
+/// bounds each of the two.
+///
+/// The time grows with the image down to the region's last row (all of an interlaced one), so
+/// bound the image's size first when the file is not trusted.
+///
+/// # Errors
+/// Returns an error for invalid data, a region outside the image, or exceeded limits.
+pub fn decode_png_region(bytes: &[u8], region: Region, max_alloc: u64) -> Result<Vec<u8>, String> {
+    let options = Options {
+        max_width: u32::MAX,
+        max_height: u32::MAX,
+        budget: max_alloc,
+        text: false,
+        icc_profile: false,
+    };
+    let decoder = Decoder::new(bytes, &options).map_err(|e| e.to_string())?;
+    let len = byte_len(region.width, region.height, 4)?;
+    if u64::try_from(len).map_err(|e| e.to_string())? > max_alloc {
+        return Err("PNG region exceeds allocation limit".to_owned());
+    }
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(len).map_err(|e| e.to_string())?;
+    rgba.resize(len, 0);
+    decoder
+        .decode_rgba8_region(region, &mut rgba, || false)
+        .map_err(|e| e.to_string())?;
+    Ok(rgba)
+}
+
 pub(crate) fn decode_png(
     bytes: &[u8],
     max_width: u32,
@@ -286,8 +317,7 @@ pub(crate) fn decode_png(
     // compacting forward before expanding to four channels.
     let sample_count = rgba.len() / 2;
     for i in 0..sample_count {
-        let value = u16::from_be_bytes([rgba[2 * i], rgba[2 * i + 1]]);
-        rgba[i] = ((u32::from(value) + 128) / 257) as u8;
+        rgba[i] = decode::nearest_8_bit([rgba[2 * i], rgba[2 * i + 1]]);
     }
     rgba.truncate(sample_count);
     if layout.color != ColorType::Rgba {

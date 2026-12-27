@@ -22,18 +22,24 @@ use crate::model::{KittyMedium, KittyTransmitDetails};
 /// The one reply for a named medium (file, temporary file, shared memory) that cannot be used.
 pub(crate) const NAMED_MEDIUM_ERROR: &str = "EBADF: cannot read file";
 
+/// The reply for pixels that are not as many as their transmission said.
+pub(crate) const SIZE_MISMATCH: &str = "EINVAL: image data does not match its size";
+
 /// The PNG file signature a `t=f` file must start with.
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// The bytes `data` and `details` describe, decompressed, at most `limit` of them.
+/// The bytes `data` and `details` describe, decompressed, at most `limit` of them. Compressed
+/// data is unpacked no further than `size`, what the pixels it was announced as take, if that is
+/// known.
 ///
 /// # Errors
 /// Returns the Kitty error reply for a medium that cannot be read, is not allowed, holds more
-/// than `limit` bytes, or does not decompress.
+/// than `limit` bytes, does not decompress, or decompresses to more than `size`.
 pub(crate) fn load(
     data: Vec<u8>,
     details: &KittyTransmitDetails,
     limit: usize,
+    size: Option<u64>,
 ) -> Result<Vec<u8>, &'static str> {
     let named = |bytes: Result<Vec<u8>, &'static str>| bytes.map_err(|_| NAMED_MEDIUM_ERROR);
     let bytes = match details.medium {
@@ -47,7 +53,11 @@ pub(crate) fn load(
         KittyMedium::SharedMemory => named(read_shared_memory(&data, details, limit))?,
     };
     if details.compressed {
-        return inflate(&bytes, limit);
+        let size = size.and_then(|size| usize::try_from(size).ok());
+        return match size.filter(|size| *size < limit) {
+            Some(size) => inflate(&bytes, size, SIZE_MISMATCH),
+            None => inflate(&bytes, limit, "EFBIG: image data too large"),
+        };
     }
     if bytes.len() > limit {
         return Err("EFBIG: image data too large");
@@ -187,11 +197,11 @@ fn read_shared_memory(
     Ok(bytes)
 }
 
-/// Decompress zlib `bytes`, at most `limit` bytes of output.
-fn inflate(bytes: &[u8], limit: usize) -> Result<Vec<u8>, &'static str> {
+/// Decompress zlib `bytes`, at most `limit` bytes of output: `more` is the error for more.
+fn inflate(bytes: &[u8], limit: usize, more: &'static str) -> Result<Vec<u8>, &'static str> {
     switchy_deflate::decompress(switchy_deflate::Format::Zlib, bytes, limit).map_err(|error| {
         match error {
-            switchy_deflate::InflateError::Limit => "EFBIG: image data too large",
+            switchy_deflate::InflateError::Limit => more,
             _ => "EINVAL: bad zlib data",
         }
     })
@@ -199,8 +209,17 @@ fn inflate(bytes: &[u8], limit: usize) -> Result<Vec<u8>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NAMED_MEDIUM_ERROR, PNG_SIGNATURE, load};
+    use super::{NAMED_MEDIUM_ERROR, PNG_SIGNATURE, SIZE_MISMATCH};
     use crate::model::{KittyMedium, KittyTransmitDetails};
+
+    /// Data of no announced size.
+    fn load(
+        data: Vec<u8>,
+        details: &KittyTransmitDetails,
+        limit: usize,
+    ) -> Result<Vec<u8>, &'static str> {
+        super::load(data, details, limit, None)
+    }
 
     fn details(medium: KittyMedium) -> KittyTransmitDetails {
         KittyTransmitDetails {
@@ -236,8 +255,17 @@ mod tests {
         };
         assert_eq!(load(compressed.clone(), &zlib, 100), Ok(vec![7; 100]));
         assert_eq!(
-            load(compressed, &zlib, 99),
+            load(compressed.clone(), &zlib, 99),
             Err("EFBIG: image data too large")
+        );
+        let sized = |size| super::load(compressed.clone(), &zlib, 100, Some(size));
+        assert_eq!(sized(100), Ok(vec![7; 100]));
+        assert_eq!(sized(99), Err(SIZE_MISMATCH));
+        assert_eq!(sized(0), Err(SIZE_MISMATCH));
+        assert_eq!(
+            super::load(compressed.clone(), &zlib, 99, Some(100)),
+            Err("EFBIG: image data too large"),
+            "the limit comes first"
         );
         assert_eq!(
             load(b"not zlib".to_vec(), &zlib, 100),

@@ -408,7 +408,8 @@ started with.
 2. Check that `behavior.images.enabled` is `true` (default).
 3. Ensure the image is within size limits (`max_image_bytes`).
    A Kitty image over them is refused: the program gets `EFBIG` as its answer,
-   if it asked for one.
+   if it asked for one. Parts of a larger PNG (a source rectangle) are shown, up
+   to 10,000x10,000 pixels in all, as in Kitty.
 4. Look for "image not shown" in the client's log: it says why an image was left
    out. In a terminal with Kitty graphics, the pictures on screen may take 64 MiB
    together (width x height x 4, plus the file): two of 3840x2160 if their files

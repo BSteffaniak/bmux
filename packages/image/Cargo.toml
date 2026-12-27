@@ -44,6 +44,10 @@ bmux_test_support = { workspace = true }
 proptest          = { workspace = true }
 
 [[test]]
+name              = "claimed_sizes"
+required-features = ["iterm2", "kitty", "sixel"]
+
+[[test]]
 name              = "fuzz_image_protocols"
 required-features = ["iterm2", "kitty", "sixel"]
 

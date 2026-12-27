@@ -33,6 +33,15 @@ pub struct Header {
     pub interlaced: bool,
 }
 
+/// A rectangle of an image's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Decoded sample layout: channels per pixel and bytes per sample (1, or 2 in PNG's
 /// big-endian order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,6 +438,102 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
+    /// Decode the pixels of `region` to RGBA8 (`region.width * region.height * 4` bytes of `out`),
+    /// polling `cancelled` before each stored row. Only rows are in memory besides, never the
+    /// whole image; what an image that is not interlaced stores below the region is not read.
+    ///
+    /// # Errors
+    /// Fails for a region outside the image, corrupt image data, or with [`Error::Cancelled`].
+    pub fn decode_rgba8_region(
+        &self,
+        region: Region,
+        out: &mut [u8],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), Error> {
+        let h = &self.header;
+        let inside = |start: u32, len: u32, size: u32| {
+            len > 0 && start.checked_add(len).is_some_and(|end| end <= size)
+        };
+        if !inside(region.x, region.width, h.width) || !inside(region.y, region.height, h.height) {
+            return Err(Error::Limits("region outside the image"));
+        }
+        if self.output_len().is_none() {
+            return Err(Error::Limits("image too large"));
+        }
+        let (left, top) = (region.x as usize, region.y as usize);
+        let right = left + region.width as usize;
+        let bottom = top + region.height as usize;
+        let stride = region.width as usize * 4;
+        if Some(out.len()) != stride.checked_mul(region.height as usize) {
+            return Err(Error::Limits("output buffer size mismatch"));
+        }
+        let image_data = image_data(&mut Chunks {
+            bytes: self.bytes,
+            pos: self.image_data_at,
+        })?;
+        let raw_bits = usize::from(h.bit_depth) * h.color.channels();
+        let transform = self.transform()?;
+        let samples = self.layout.color.channels();
+        let mut rows = Rows::new(&image_data, self.filtered_len());
+        for pass in passes(h.interlaced) {
+            let width = pass.count(h.width as usize, pass.x0, pass.dx);
+            let height = pass.count(h.height as usize, pass.y0, pass.dy);
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let raw_len = (width * raw_bits).div_ceil(8);
+            let mut prev = vec![0_u8; raw_len];
+            let mut current = vec![0_u8; raw_len];
+            let mut native = vec![0_u8; width * self.layout.bytes_per_pixel()];
+            let mut rgba = vec![0_u8; width * 4];
+            for row in 0..height {
+                let y = pass.y0 + row * pass.dy;
+                if y >= bottom && !h.interlaced {
+                    break;
+                }
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let filtered = rows.next(raw_len + 1)?;
+                if y >= bottom {
+                    // The next pass comes after it.
+                    continue;
+                }
+                unfilter(
+                    filtered[0],
+                    raw_bits.div_ceil(8),
+                    &filtered[1..],
+                    &prev,
+                    &mut current,
+                )
+                .map_err(Error::Format)?;
+                if y >= top {
+                    transform.apply(&current, &mut native, width);
+                    if self.layout.sixteen_bit {
+                        for sample in 0..width * samples {
+                            native[sample] =
+                                nearest_8_bit([native[2 * sample], native[2 * sample + 1]]);
+                        }
+                    }
+                    to_rgba8(self.layout.color, &native[..width * samples], &mut rgba);
+                    let shown = &mut out[(y - top) * stride..][..stride];
+                    if pass.dx == 1 {
+                        shown.copy_from_slice(&rgba[left * 4..right * 4]);
+                    } else {
+                        for (column, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                            let x = pass.x0 + column * pass.dx;
+                            if (left..right).contains(&x) {
+                                shown[(x - left) * 4..][..4].copy_from_slice(pixel);
+                            }
+                        }
+                    }
+                }
+                std::mem::swap(&mut prev, &mut current);
+            }
+        }
+        Ok(())
+    }
+
     /// Bytes of the image's filtered rows, all passes together.
     fn filtered_len(&self) -> usize {
         let h = &self.header;
@@ -570,6 +675,11 @@ impl<'a> Decoder<'a> {
             _ => Transform::Copy,
         })
     }
+}
+
+/// The eight-bit sample nearest to a sixteen-bit one, as PNG stores it.
+pub(super) const fn nearest_8_bit(sample: [u8; 2]) -> u8 {
+    ((u16::from_be_bytes(sample) as u32 + 128) / 257) as u8
 }
 
 fn read_header(bytes: &[u8]) -> Result<Header, Error> {
