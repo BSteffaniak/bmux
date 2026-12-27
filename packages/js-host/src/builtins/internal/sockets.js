@@ -119,9 +119,11 @@
   }
   inherit(Socket, Duplex);
 
-  // From here on the socket is connected through `handle`.
-  function attach(socket, handle) {
+  // From here on the socket is connected through `handle`, which has sent and received so much.
+  function attach(socket, handle, received = 0, sent = 0) {
     socket._handle = handle;
+    socket[kReceived] = received;
+    socket[kSent] = sent;
     open.add(socket);
     const { noDelay, keepAlive, keepAliveInitialDelay } = socket[kOptions];
     if (noDelay) host.noDelay(handle.native, true);
@@ -664,5 +666,5 @@
     return connect(socket, options, callback);
   }
 
-  return { Socket, Server, createConnection, normalize, kServe };
+  return { Socket, Server, createConnection, normalize, kServe, attach };
 })

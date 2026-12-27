@@ -6,7 +6,7 @@
   const { inherit } = require("internal/stand-ins");
   const { Readable, Stream } = require("internal/streams");
   const net = require("net");
-  const { Socket, kServe } = require("internal/sockets");
+  const { Socket, kServe, attach } = require("internal/sockets");
   const { STATUS_CODES, validateHeaderName, validateHeaderValue } = require("http");
   const { nextTick } = process;
   const host = natives.sockets();
@@ -16,7 +16,7 @@
   const CHUNK = 1, LAST = 2, STAYS = 4, TELLS = 8;
   const IF_IDLE = 0, WHEN_SENT = 1, AT_ONCE = 2;
   // The kinds of what it says.
-  const OPEN = 0, REQUEST = 1, BODY = 2, END = 3, TROUBLE = 4, LEFT = 5, SENT = 6, CLOSED = 7;
+  const OPEN = 0, REQUEST = 1, BODY = 2, END = 3, TROUBLE = 4, LEFT = 5, SENT = 6, CLOSED = 7, FREED = 8;
   const HIGH = 64 * 1024;
 
   const kLine = Symbol("connection"), kHeaders = Symbol("headers"), kTrailers = Symbol("trailers"), kDistinct = Symbol("headersDistinct"), kTrailersDistinct = Symbol("trailersDistinct");
@@ -647,6 +647,8 @@
       this.isOver = false;
       this.answers = undefined;
       this.own = null;
+      // The event that gets the connection itself.
+      this.leaves = undefined;
     }
 
     // Most programs never look at it.
@@ -795,6 +797,9 @@
     this.joinDuplicateHeaders = joinDuplicateHeaders ?? false;
     if (rejectNonStandardBodyWrites !== undefined) wantBoolean(rejectNonStandardBodyWrites, "options.rejectNonStandardBodyWrites");
     this.rejectNonStandardBodyWrites = rejectNonStandardBodyWrites ?? false;
+    const { shouldUpgradeCallback } = options;
+    if (shouldUpgradeCallback !== undefined) wantFunction(shouldUpgradeCallback, "options.shouldUpgradeCallback");
+    this.shouldUpgradeCallback = shouldUpgradeCallback ?? function () { return this.listenerCount("upgrade") > 0; };
     if (listener) this.on("request", listener);
     this.httpAllowHalfOpen = false;
     this.timeout = 0;
@@ -905,7 +910,10 @@
         return;
       }
       case TROUBLE: return trouble(server, line, said[2], said[3]);
+      case FREED: return free(server, line, said[2], said[3]);
       case LEFT:
+        // (Who gets the connection hears it by itself.)
+        if (line.leaves) return;
         // As Node: what is written by now is sent, and nothing after it.
         line.hangUp(WHEN_SENT);
         return;
@@ -955,6 +963,15 @@
     line.requests++;
     line.read += url.length;
     line.touch();
+    if (!hasBody && isUpgrade(server, request, method)) {
+      // The script gets the connection once it is free. Nothing answers this request here.
+      request.upgrade = true;
+      request.complete = true;
+      request.push(null);
+      line.leaves = method === "CONNECT" ? "connect" : "upgrade";
+      host.free(server[kHandle], line.id);
+      return;
+    }
     const response = new server._response(request, { rejectNonStandardBodyWrites: server.rejectNonStandardBodyWrites });
     response._keepAliveTimeout = server.keepAliveTimeout;
     response._maxRequestsPerSocket = server.maxRequestsPerSocket;
@@ -992,6 +1009,28 @@
       return;
     }
     server.emit("request", request, response);
+  }
+
+  function isUpgrade(server, request, method) {
+    if (method === "CONNECT") return server.listenerCount("connect") > 0;
+    const { upgrade, connection } = request.headers;
+    return upgrade !== undefined && connection !== undefined && /(?:^|[\s,])upgrade(?:$|[\s,])/i.test(connection) && Boolean(server.shouldUpgradeCallback(request));
+  }
+
+  // The connection is only bytes from here on, and its socket like any other.
+  function free(server, line, native, rest) {
+    const { socket, request, leaves } = line;
+    server[kLines].delete(line.id);
+    line.request = null;
+    Object.setPrototypeOf(socket, Socket.prototype);
+    socket.off("timeout", late);
+    socket._server = server;
+    socket[kLine] = null;
+    attach(socket, { native, reading: 0, keeps: true }, line.read + rest.length, line.written);
+    request.socket = socket;
+    settle(server);
+    if (socket._readableState.reading) socket._read();
+    server.emit(leaves, request, socket, Buffer.from(rest.buffer, 0, rest.length));
   }
 
   // All that was written is with the system.

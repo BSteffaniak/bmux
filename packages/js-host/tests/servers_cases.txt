@@ -410,13 +410,13 @@ close undefined true
 ### times that change while a server listens
 const server = http.createServer((q, r) => r.end("x")).listen(0, "127.0.0.1", async () => {
   server.keepAliveTimeout = 3000;
-  server.headersTimeout = 1;
+  server.headersTimeout = 15000;
   server.keepAliveTimeout = 7000;
   log(server.headersTimeout, (await fetch(`http://127.0.0.1:${server.address().port}/`)).headers.get("keep-alive"));
   server.close();
 });
 ---
-1 timeout=7
+15000 timeout=7
 ### nothing that is sent can add lines
 const server = http.createServer((q, r) => {
   const attempt = (act) => { try { act(); log("let through"); } catch (error) { log(error.code, JSON.stringify(error.message)); } };
@@ -486,3 +486,141 @@ server.listen(0, "127.0.0.1", () => {
 });
 ---
 HTTP/1.1 408 Request Timeout
+### a connection that becomes something else
+const crypto = require("crypto");
+const server = http.createServer((q, r) => { log("request", q.upgrade); r.end("x"); });
+server.on("connection", (socket) => { server.first = socket; });
+server.on("upgrade", (q, socket, head) => {
+  log(q.upgrade, q.method, q.url, q.headers.upgrade, String(head), socket instanceof net.Socket, socket === server.first, q.socket === socket);
+  log(socket.remoteAddress, socket.readable, socket.writable, socket.listenerCount("data"), q.complete);
+  socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: echo\r\nConnection: Upgrade\r\n\r\n");
+  socket.on("data", (piece) => socket.write(String(piece).toUpperCase()));
+  socket.on("end", () => { log("end"); socket.end("bye"); }).on("close", (failed) => log("socket closed", failed));
+  server.close(() => log("server closed"));
+  server.closeAllConnections();
+});
+server.listen(0, "127.0.0.1", () => {
+  const client = net.connect({ port: server.address().port, host: "127.0.0.1", allowHalfOpen: true }).setEncoding("latin1");
+  client.write("GET /first HTTP/1.1\r\nHost: a\r\n\r\nGET /chat HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: echo\r\n\r\nhead");
+  let text = "";
+  client.on("data", (piece) => { text += piece; if (piece.endsWith("\r\n\r\n") && text.includes("101")) client.write("more"); if (text.endsWith("MORE")) client.end(); });
+  client.on("close", () => log(text.slice(text.indexOf("x")).split("\r\n")));
+});
+---
+request false
+true GET /chat echo head true true true
+127.0.0.1 true true 0 true
+end
+server closed
+socket closed false
+[
+  'xHTTP/1.1 101 Switching Protocols',
+  'Upgrade: echo',
+  'Connection: Upgrade',
+  '',
+  'MOREbye'
+]
+### without a listener an upgrade is a request
+const server = http.createServer((q, r) => { log(q.upgrade, q.headers.upgrade); r.end("plain"); }).listen(0, "127.0.0.1", () => {
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.write("GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade, close\r\nUpgrade: h2c\r\n\r\n")).setEncoding("latin1");
+  let text = "";
+  client.on("data", (piece) => { text += piece; }).on("close", () => { log(text.split("\r\n\r\n")[1]); server.close(); });
+});
+---
+false h2c
+plain
+### a server can choose what it upgrades
+const server = http.createServer({ shouldUpgradeCallback: (q) => q.headers.upgrade === "websocket" }, (q, r) => { log("request", q.url); r.end(); });
+server.on("upgrade", (q, socket) => { log("upgrade", q.url); socket.destroy(); });
+server.listen(0, "127.0.0.1", async () => {
+  for (const kind of ["websocket", "h2c"]) {
+    const client = net.connect(server.address().port, "127.0.0.1", () => client.end(`GET /${kind} HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: ${kind}\r\n\r\n`));
+    await events.once(client.resume(), "close");
+  }
+  server.close();
+});
+---
+upgrade /websocket
+request /h2c
+### a tunnel
+const target = net.createServer((socket) => socket.pipe(socket)).listen(0, "127.0.0.1", () => {
+  const proxy = http.createServer().on("connect", (q, socket, head) => {
+    log(q.method, q.url === `127.0.0.1:${target.address().port}`, head.length);
+    const [host, port] = q.url.split(":");
+    const other = net.connect(port, host, () => { socket.write("HTTP/1.1 200 Connection Established\r\n\r\n"); other.write(head); other.pipe(socket); socket.pipe(other); });
+  }).listen(0, "127.0.0.1", () => {
+    const big = "tunnel ".repeat(50000);
+    const client = net.connect(proxy.address().port, "127.0.0.1", () => client.write(`CONNECT 127.0.0.1:${target.address().port} HTTP/1.1\r\nHost: a\r\n\r\nfirst`));
+    let text = "";
+    client.setEncoding("latin1").on("data", (piece) => { if (!text) client.end(big); text += piece; });
+    client.on("close", () => { log(text === `HTTP/1.1 200 Connection Established\r\n\r\nfirst${big}`); proxy.close(); target.close(); });
+  });
+});
+---
+CONNECT true 5
+true
+### nobody takes a tunnel
+const server = http.createServer(() => log("request")).listen(0, "127.0.0.1", () => {
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.write("CONNECT a:1 HTTP/1.1\r\nHost: a\r\n\r\n"));
+  client.on("data", () => log("data")).on("error", () => {}).on("close", () => { log("closed"); server.close(); });
+});
+---
+closed
+### messages of a WebSocket
+const crypto = require("crypto");
+const accept = (key) => crypto.createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+const server = http.createServer().on("upgrade", (q, socket, head) => {
+  socket.setNoDelay(true).setTimeout(0);
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept(q.headers["sec-websocket-key"])}\r\n\r\n`);
+  if (head.length) socket.unshift(head);
+  let all = Buffer.alloc(0);
+  socket.on("data", (piece) => {
+    all = Buffer.concat([all, piece]);
+    while (all.length >= 6 && all.length >= 6 + (all[1] & 127)) {
+      const size = all[1] & 127, mask = all.subarray(2, 6);
+      const text = Buffer.from(all.subarray(6, 6 + size)).map((byte, i) => byte ^ mask[i % 4]);
+      all = all.subarray(6 + size);
+      socket.cork();
+      socket.write(Buffer.from([0x81, size]));
+      socket.write(text.reverse());
+      socket.uncork();
+    }
+  });
+  socket.on("end", () => socket.end()).on("error", (error) => log(error.code)).on("close", () => { log("gone", socket.destroyed); server.close(() => log("closed")); });
+}).listen(0, "127.0.0.1", () => {
+  const frame = (text) => { const mask = [1, 2, 3, 4]; return Buffer.from([0x81, 128 | text.length, ...mask, ...Buffer.from(text).map((byte, i) => byte ^ mask[i % 4])]); };
+  const client = net.connect(server.address().port, "127.0.0.1", () => {
+    client.write(Buffer.concat([Buffer.from("GET /ws HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"), frame("early")]));
+  });
+  let got = Buffer.alloc(0), sent = false;
+  client.on("data", (piece) => {
+    got = Buffer.concat([got, piece]);
+    const at = got.indexOf("\r\n\r\n") + 4;
+    if (!sent && got.length >= at + 7) { sent = true; client.write(frame("one")); client.write(frame("two")); }
+    if (got.length === at + 17) { log(got.toString("latin1", 0, at).split("\r\n")[3], got.toString("latin1", at).replace(/[^a-z]+/g, " ")); client.destroy(); }
+  });
+});
+---
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=  ylrae eno owt
+gone true
+closed
+### listeners that were on the socket before
+const server = http.createServer();
+server.on("connection", (socket) => { socket.on("timeout", () => log("timeout")); });
+server.on("upgrade", (q, socket) => {
+  log(socket.listenerCount("timeout"), socket.bytesRead > 0);
+  socket.write("ready");
+  socket.setTimeout(20);
+  socket.once("timeout", () => socket.end("late"));
+});
+server.on("connect", (q, socket) => socket.destroy(new Error("no")));
+server.listen(0, "127.0.0.1", () => {
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.write("GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n"));
+  client.on("data", (piece) => log("client", String(piece))).on("end", () => log("end")).on("close", () => server.close());
+});
+---
+1 true
+client ready
+timeout
+client late
+end

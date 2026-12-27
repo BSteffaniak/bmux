@@ -15,13 +15,13 @@ use std::task::{Context, Poll, Waker, ready};
 use std::time::{Duration, Instant};
 
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
-use switchy_async::net::TcpListener;
+use switchy_async::net::{TcpListener, TcpStream};
 use switchy_async::net_runtime::task::{JoinHandle, spawn};
 use switchy_async::net_runtime::time::{Sleep, sleep};
 
 use super::disk;
 use super::exchange::{After, Event, Exchange, PIECE, Rules};
-use super::sockets::{Held, Listening, Sockets, Weighed, pause};
+use super::sockets::{Held, Listening, Socket, Sockets, Weighed, pause};
 use super::tasks::Signal;
 
 /// The events that wait for the script; requests beyond them wait with their connections.
@@ -48,6 +48,9 @@ pub enum Said {
     Came(Event),
     /// The system has all that was written.
     Sent,
+    /// It speaks HTTP no more, as the script asked: the connection, and what came after the
+    /// request. This is the last.
+    Freed(TcpStream, Vec<u8>),
     /// It is closed, by an error or not. This is the last.
     Closed(Option<io::Error>),
 }
@@ -167,6 +170,8 @@ struct Orders {
     /// The answer is complete; whether the connection may stay.
     answered: Option<bool>,
     ending: Option<Ending>,
+    /// The connection is to speak something else after what is written.
+    frees: bool,
     /// The task, if it waits.
     waker: Option<Waker>,
 }
@@ -215,6 +220,11 @@ impl Line {
         self.order(|orders| orders.answered = Some(stays));
     }
 
+    /// Asks for the connection itself, after a request without a body.
+    pub fn free(&self) {
+        self.order(|orders| orders.frees = true);
+    }
+
     pub fn end(&self, ending: Ending) {
         self.order(|orders| {
             let is_more = |now: Ending| (now as u8) < ending as u8;
@@ -230,6 +240,8 @@ enum Closing {
     No,
     /// Once all is sent.
     Sent,
+    /// Not at all, but the script gets it once all is sent.
+    Free,
     /// The client still sends: for so many more bytes, and until then.
     Lingering(usize, Pin<Box<Sleep>>),
 }
@@ -290,8 +302,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let answered = orders.answered.take();
         self.tells |= std::mem::take(&mut orders.tells);
         let ending = orders.ending.take();
+        let frees = std::mem::take(&mut orders.frees);
         drop(orders);
         self.writes.extend(writes);
+        if frees && matches!(self.closing, Closing::No) {
+            self.closing = Closing::Free;
+        }
         if let Some(stays) = answered {
             // What is left of a body goes without the script.
             self.reads = false;
@@ -315,7 +331,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 self.exchange.leave();
                 self.close();
             }
-            Some(Ending::Now) => return Poll::Ready(()),
+            Some(Ending::Now) => {
+                self.closing = Closing::Sent;
+                return Poll::Ready(());
+            }
         }
         Poll::Pending
     }
@@ -434,6 +453,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 continue;
             }
             let is_sent = self.poll_send(cx)?.is_ready();
+            if matches!(self.closing, Closing::Free) {
+                return if is_sent {
+                    Poll::Ready(Ok(()))
+                } else {
+                    Poll::Pending
+                };
+            }
             if matches!(self.closing, Closing::Sent) {
                 if !is_sent {
                     return Poll::Pending;
@@ -474,16 +500,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 }
 
-/// Speaks HTTP until the connection is closed.
-async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut connection: Connection<S>) {
+/// Speaks HTTP until the connection is closed, or free for something else.
+async fn connection(mut connection: Connection<TcpStream>) {
     let result = std::future::poll_fn(|cx| connection.poll_all(cx)).await;
     let Connection {
         id,
         stream,
         desk,
         writes,
+        closing,
+        mut exchange,
         ..
     } = connection;
+    if result.is_ok() && matches!(closing, Closing::Free) {
+        desk.close(id);
+        desk.say(id, Said::Freed(stream, exchange.leave()));
+        return;
+    }
     // What was not sent is no longer held, and the client hears of the end before the script.
     drop((stream, writes));
     desk.close(id);
@@ -502,7 +535,7 @@ pub struct Server {
     address: SocketAddr,
     door: Arc<Mutex<Door>>,
     desk: Arc<Desk>,
-    held: Held,
+    sockets: Sockets,
     task: JoinHandle<()>,
 }
 
@@ -529,7 +562,7 @@ impl Server {
             address,
             door,
             desk,
-            held: Arc::clone(sockets.held_bytes()),
+            sockets: sockets.clone(),
             task,
         })
     }
@@ -539,7 +572,12 @@ impl Server {
     }
 
     pub const fn held(&self) -> &Held {
-        &self.held
+        self.sockets.held_bytes()
+    }
+
+    /// A connection that is free, for `net`.
+    pub fn socket(&self, stream: TcpStream) -> Socket {
+        self.sockets.socket_of(Some(stream))
     }
 
     pub fn next(&self) -> Option<(u64, Said)> {

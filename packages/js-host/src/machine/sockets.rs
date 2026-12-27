@@ -81,7 +81,7 @@ impl Sockets {
         self.socket_of(None)
     }
 
-    fn socket_of(&self, stream: Option<TcpStream>) -> Socket {
+    pub fn socket_of(&self, stream: Option<TcpStream>) -> Socket {
         Socket {
             sockets: self.clone(),
             stream: Arc::new(Mutex::new(stream)),
