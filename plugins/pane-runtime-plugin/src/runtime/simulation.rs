@@ -1101,7 +1101,7 @@ impl Panes {
         while let Ok(event) = exits.try_recv() {
             if event.is_current(&lock(&self.server.manager)) {
                 panes.push(Pane {
-                    session: event.session_id,
+                    session: event.home.session(),
                     pane: event.pane_id,
                 });
             }
