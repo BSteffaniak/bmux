@@ -27,7 +27,15 @@ impl bmux_snapshot_runtime::Saved for SessionManager {
     type Part = Vec<Session>;
 
     fn saved(&self) -> Vec<Session> {
-        self.sessions.values().cloned().collect()
+        self.sessions
+            .values()
+            .cloned()
+            .map(|mut session| {
+                // A client is one connection: its membership ends with it.
+                session.clients.clear();
+                session
+            })
+            .collect()
     }
 }
 
@@ -67,6 +75,19 @@ impl SessionManager {
         }
         self.sessions.insert(id, session);
         Ok(())
+    }
+
+    /// Replace every session with the `saved` ones. Their clients in older
+    /// files are of connections that are gone; those connected now stay
+    /// members of the sessions they are in.
+    pub fn restore(&mut self, saved: Vec<Session>) {
+        let mut before = std::mem::take(&mut self.sessions);
+        for mut session in saved {
+            session.clients = before
+                .remove(&session.id)
+                .map_or_default(|session| session.clients);
+            self.sessions.insert(session.id, session);
+        }
     }
 
     /// Reference to a session by id.
@@ -124,6 +145,30 @@ impl SessionManager {
 #[cfg(test)]
 mod tests {
     use super::SessionManager;
+    use bmux_session_models::ClientId;
+    use bmux_snapshot_runtime::Saved as _;
+
+    /// A client is one connection: a file brings none back, and a restore
+    /// asked for while clients are connected leaves them where they are.
+    #[test]
+    fn members_are_live_connections_only() {
+        let (gone, live) = (ClientId::new(), ClientId::new());
+        let mut manager = SessionManager::new();
+        let id = manager.create_session(None).unwrap();
+        manager.get_session_mut(&id).unwrap().add_client(live);
+        let mut file = manager.saved();
+        assert!(file[0].clients.is_empty());
+
+        // As an older version saved it.
+        file[0].add_client(gone);
+        manager.restore(file.clone());
+        let members = |manager: &SessionManager| manager.get_session(&id).unwrap().clients.clone();
+        assert_eq!(members(&manager), [live].into());
+
+        let mut restarted = SessionManager::new();
+        restarted.restore(file);
+        assert!(members(&restarted).is_empty());
+    }
 
     #[test]
     fn rename_session_updates_display_name() {

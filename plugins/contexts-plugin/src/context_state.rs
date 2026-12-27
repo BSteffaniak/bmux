@@ -45,7 +45,8 @@ impl bmux_snapshot_runtime::Saved for ContextState {
         ContextStateSnapshot {
             contexts: self.contexts.clone(),
             session_by_context: self.session_by_context.clone(),
-            selected_by_client: self.selected_by_client.clone(),
+            // A client is one connection: its selection ends with it.
+            selected_by_client: BTreeMap::new(),
             mru_contexts: self.mru_contexts.clone(),
         }
     }

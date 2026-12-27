@@ -48,7 +48,11 @@ pub struct ClientSummary {
     pub following_global: bool,
 }
 
-/// Snapshot of follow-state suitable for persistence round-trips.
+/// The follow-state section of a saved snapshot.
+///
+/// All of it is about clients, and a client is one connection, which ends
+/// with the server at the latest. So it is written empty and not restored;
+/// older files name clients that are gone.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FollowStateSnapshot {
     pub connected_clients: BTreeSet<ClientId>,
@@ -72,24 +76,6 @@ pub struct FollowStateSnapshot {
 pub struct FollowEntrySnapshot {
     pub leader_client_id: ClientId,
     pub global: bool,
-}
-
-impl From<FollowEntry> for FollowEntrySnapshot {
-    fn from(entry: FollowEntry) -> Self {
-        Self {
-            leader_client_id: entry.leader_client_id,
-            global: entry.global,
-        }
-    }
-}
-
-impl From<FollowEntrySnapshot> for FollowEntry {
-    fn from(entry: FollowEntrySnapshot) -> Self {
-        Self {
-            leader_client_id: entry.leader_client_id,
-            global: entry.global,
-        }
-    }
 }
 
 /// Read-only view over follow-state. The clients plugin provides the real
@@ -176,7 +162,8 @@ pub trait FollowStateWriter: FollowStateReader {
     fn clear_selections_for_session(&self, session_id: SessionId);
     /// Capture a full snapshot (for persistence).
     fn snapshot(&self) -> FollowStateSnapshot;
-    /// Replace state with a previously-captured snapshot.
+    /// Accept a previously-captured snapshot, of which nothing is restored:
+    /// see [`FollowStateSnapshot`].
     fn restore_snapshot(&self, snapshot: FollowStateSnapshot);
     /// Update the client's attached streaming session (the session
     /// whose attach-open stream is currently held by this client).

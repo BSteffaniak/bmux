@@ -308,6 +308,18 @@ impl WorkspaceState {
         self.active_by_client.len() + self.previous_by_client.len() != before
     }
 
+    /// Replace the workspaces with restored ones. The clients connected now
+    /// stay where they are, unless their workspace is not among those.
+    fn restore(&mut self, records: Vec<WorkspaceRecord>) {
+        let kept: BTreeSet<Uuid> = records.iter().map(|record| record.id).collect();
+        self.records = records;
+        self.replacement = None;
+        self.active_by_client.retain(|_, id| kept.contains(id));
+        self.previous_by_client.retain(|_, id| kept.contains(id));
+        self.selected_context_by_client_workspace
+            .retain(|(_, workspace), _| kept.contains(workspace));
+    }
+
     /// Publish `records`, which no longer hold `workspace_id`, and point
     /// everything that named it to `fallback_id`.
     fn remove(&mut self, workspace_id: Uuid, fallback_id: Uuid, records: Vec<WorkspaceRecord>) {
@@ -1932,6 +1944,31 @@ mod tests {
         assert!(state.records[0].id.is_nil());
         assert!(state.active_by_client.is_empty());
     }
+    #[test]
+    fn a_restore_leaves_connected_clients_in_workspaces_that_still_exist() {
+        use std::collections::BTreeMap;
+        let [stays, moves, kept, gone, tab] = [1, 2, 3, 4, 5].map(switchy_uuid::Uuid::from_u128);
+        let mut state = super::WorkspaceState {
+            active_by_client: BTreeMap::from([(stays, kept), (moves, gone)]),
+            previous_by_client: BTreeMap::from([(stays, gone), (moves, kept)]),
+            selected_context_by_client_workspace: BTreeMap::from([
+                ((stays, kept), tab),
+                ((moves, gone), tab),
+            ]),
+            ..super::WorkspaceState::default()
+        };
+        state.restore(vec![super::WorkspaceRecord {
+            id: kept,
+            name: "kept".into(),
+        }]);
+        assert_eq!(state.active_by_client, BTreeMap::from([(stays, kept)]));
+        assert_eq!(state.previous_by_client, BTreeMap::from([(moves, kept)]));
+        assert_eq!(
+            state.selected_context_by_client_workspace,
+            BTreeMap::from([((stays, kept), tab)])
+        );
+    }
+
     #[test]
     fn manifest_declares_tab_placement_capability() {
         use bmux_plugin_sdk::TypedServiceEndpoint;

@@ -50,6 +50,8 @@ pub struct RuntimeContext {
 pub struct ContextStateSnapshot {
     pub contexts: BTreeMap<Uuid, RuntimeContext>,
     pub session_by_context: BTreeMap<Uuid, SessionId>,
+    /// Written empty and not restored: a client is one connection. Older
+    /// files name clients that are gone.
     pub selected_by_client: BTreeMap<ClientId, Uuid>,
     pub mru_contexts: VecDeque<Uuid>,
 }

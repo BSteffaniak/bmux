@@ -534,6 +534,14 @@ sections whose restore fails are counted as failures but never abort the
 rest of the restore, and a partial restore keeps writes blocked so it
 cannot replace the source file.
 
+What belongs to a connected client (its selection, follow, session
+membership) is neither saved nor restored: a client id names one connection,
+which ends with the server. Files of older versions still list such clients;
+a restore drops them and keeps the state of clients connected now, as far as
+the tab or workspace it names still exists. Floating panes that only the client
+that opened them sees are saved, so that their processes can be ended, but not
+restored.
+
 ### Orchestrator and lifecycle
 
 `BmuxSnapshotOrchestrator` in `plugins/snapshot-plugin/src/orchestrator.rs`

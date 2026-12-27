@@ -441,9 +441,10 @@ fn validate_snapshot_owner(
     Ok(())
 }
 
-/// `payload` without the panes that cannot be resumed (program executions, whose process
-/// authority died with their server: their argv is never replayed), and the ids of those
-/// panes. Every other pane is kept: a session loses only those panes (its layout closes over
+/// `payload` without the panes that are not restored, and the ids of those: program
+/// executions, whose process authority died with their server (their argv is never
+/// replayed), and floating panes that only the client that opened them sees, which is one
+/// connection and gone. Every other pane is kept: a session loses only those panes (its layout closes over
 /// them, as closing them would, and focus, zoom and floating surfaces that named them are
 /// repaired), and a session left with none is dropped.
 fn restorable(payload: &PaneRuntimeSnapshotV1) -> (PaneRuntimeSnapshotV1, Vec<Uuid>) {
@@ -453,8 +454,16 @@ fn restorable(payload: &PaneRuntimeSnapshotV1) -> (PaneRuntimeSnapshotV1, Vec<Uu
         let gone: Vec<Uuid> = entry
             .panes
             .iter()
-            .filter(|pane| pane.resume_policy == ExecutionResumePolicy::Nonresumable)
-            .map(|pane| pane.id)
+            .map(|pane| (pane.id, pane.resume_policy))
+            .filter(|(id, policy)| {
+                *policy == ExecutionResumePolicy::Nonresumable
+                    || entry.floating_surfaces.iter().any(|surface| {
+                        surface.pane_id == *id
+                            && surface.scope == FloatingPaneScope::ClientGlobal
+                            && surface.client_id.is_some()
+                    })
+            })
+            .map(|(id, _)| id)
             .collect();
         if gone.is_empty() {
             sessions.push(entry.clone());
@@ -536,7 +545,7 @@ fn sessions_not_restored(payload: &PaneRuntimeSnapshotV1) -> Vec<SessionId> {
     }
     warn!(
         panes = ?skipped,
-        "not restoring program executions whose process authority was lost (argv is never replayed); every other pane is restored"
+        "not restoring program executions whose process authority was lost (argv is never replayed), nor floating panes of clients that are gone; every other pane is restored"
     );
     payload
         .sessions
@@ -1212,6 +1221,44 @@ mod tests {
             ..restorable.clone()
         };
         assert_eq!(super::restorable(&plain), (plain.clone(), Vec::new()));
+    }
+
+    /// A client is one connection: nobody would ever see its own floating
+    /// pane again. One without an owner is everybody's.
+    #[test]
+    fn restorable_drops_the_floating_panes_of_clients() {
+        let [session, tiled, owned, shared, client] =
+            std::array::from_fn(|_| crate::ids::new_uuid());
+        let pane =
+            |id: switchy_uuid::Uuid| serde_json::json!({ "id": id, "shell": "/bin/sh" });
+        let surface = |pane: switchy_uuid::Uuid, client: Option<switchy_uuid::Uuid>| {
+            serde_json::json!({
+                "id": crate::ids::new_uuid(), "pane_id": pane, "client_id": client,
+                "scope": super::FloatingPaneScope::ClientGlobal,
+                "x": 0, "y": 0, "w": 1, "h": 1, "z": 0,
+                "visible": true, "opaque": true, "accepts_input": true, "cursor_owner": false,
+            })
+        };
+        let payload: super::PaneRuntimeSnapshotV1 = serde_json::from_value(serde_json::json!({
+            "sessions": [{
+                "session_id": session,
+                "panes": [pane(tiled), pane(owned), pane(shared)],
+                "focused_pane_id": owned,
+                "layout_root": { "kind": "leaf", "pane_id": tiled },
+                "floating_surfaces": [surface(owned, Some(client)), surface(shared, None)],
+            }]
+        }))
+        .unwrap();
+        let (restorable, skipped) = super::restorable(&payload);
+        assert_eq!(skipped, vec![owned]);
+        let entry = &restorable.sessions[0];
+        assert_eq!(
+            entry.panes.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+            vec![tiled, shared]
+        );
+        assert_eq!(entry.focused_pane_id, Some(tiled));
+        assert_eq!(entry.floating_surfaces.len(), 1);
+        assert_eq!(entry.floating_surfaces[0].pane_id, shared);
     }
 
     #[test]

@@ -283,10 +283,17 @@ impl ContextStateWriter for ContextStateAdapter {
             |state| {
                 state.restore_contexts(snapshot.contexts);
                 state.session_by_context = snapshot.session_by_context;
-                state.selected_by_client = snapshot.selected_by_client;
+                // Older files name the clients of connections that are gone.
+                // Those connected now keep what they selected or cleared, and
+                // where they were.
+                let contexts = &state.contexts;
+                state
+                    .selected_by_client
+                    .retain(|_, selected| contexts.contains_key(selected));
+                for visited in state.visited_by_client.values_mut() {
+                    visited.retain(|context| contexts.contains_key(context));
+                }
                 state.mru_contexts = snapshot.mru_contexts;
-                state.visited_by_client.clear();
-                state.cleared_clients.clear();
             },
             (),
         );
@@ -2336,6 +2343,34 @@ mod tests {
         assert_eq!(adapter.list().len(), 2);
     }
 
+    /// A client is one connection: a file brings none back, and a restore
+    /// asked for while clients are connected leaves them where they are.
+    #[test]
+    fn selections_are_of_live_connections_only() {
+        let (gone, live) = (ClientId::new(), ClientId::new());
+        let state = Arc::new(SavedState::new(ContextState::default()));
+        let adapter = ContextStateAdapter {
+            inner: Arc::clone(&state),
+            events: ContextEvents::default(),
+        };
+        let kept = adapter.create(live, None, BTreeMap::new()).id;
+        let mut file = adapter.snapshot();
+        assert_eq!(file.selected_by_client, BTreeMap::new());
+
+        // As an older version saved it.
+        file.selected_by_client.insert(gone, kept);
+        adapter.restore_snapshot(file.clone());
+        assert_eq!(
+            state.read().unwrap().selected_by_client,
+            BTreeMap::from([(live, kept)])
+        );
+
+        // A context the file does not have cannot stay selected.
+        adapter.create(live, None, BTreeMap::new());
+        adapter.restore_snapshot(file);
+        assert_eq!(state.read().unwrap().selected_by_client, BTreeMap::new());
+    }
+
     #[test]
     fn remove_contexts_for_session_clears_mapping_and_reselects_client() {
         let client_id = ClientId::new();
@@ -2986,14 +3021,15 @@ mod tests {
         assert!(handle.clear_selection_for_client(cleared));
         assert!(handle.selection_cleared_for_client(cleared));
 
-        // Disconnect forgets it; restoring a snapshot starts with no clears.
+        // Disconnect forgets it; restoring a snapshot does not, for the
+        // client is still connected.
         assert_eq!(clear_selection_for_client(&events, cleared), Ok(false));
         handle.disconnect_client(cleared);
         assert!(!handle.selection_cleared_for_client(cleared));
         assert_eq!(clear_selection_for_client(&events, cleared), Ok(false));
         let snapshot = handle.snapshot();
         handle.restore_snapshot(snapshot);
-        assert!(!handle.selection_cleared_for_client(cleared));
+        assert!(handle.selection_cleared_for_client(cleared));
     }
 
     #[test]
@@ -3044,11 +3080,11 @@ mod tests {
         handle.disconnect_client(other);
         assert_eq!(current(), Vec::<Uuid>::new());
 
-        // Restoring a snapshot starts with no clears.
+        // Restoring a snapshot leaves the clients connected now as they are.
         assert_eq!(clear_selection_for_client(&events, cleared), Ok(true));
         assert_eq!(current(), vec![cleared.0]);
         handle.restore_snapshot(handle.snapshot());
-        assert_eq!(current(), Vec::<Uuid>::new());
+        assert_eq!(current(), vec![cleared.0]);
     }
 
     #[test]

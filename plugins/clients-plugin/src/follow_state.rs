@@ -74,18 +74,8 @@ impl bmux_snapshot_runtime::Saved for FollowState {
     type Part = FollowStateSnapshot;
 
     fn saved(&self) -> FollowStateSnapshot {
-        FollowStateSnapshot {
-            connected_clients: self.connected_clients.clone(),
-            selected_contexts: self.selected_contexts.clone(),
-            selected_sessions: self.selected_sessions.clone(),
-            follows: self
-                .follows
-                .iter()
-                .map(|(id, entry)| (*id, (*entry).into()))
-                .collect(),
-            attached_stream_sessions: self.attached_stream_sessions.clone(),
-            attach_detach_allowed: self.attach_detach_allowed.clone(),
-        }
+        // All of it is about connections, which end with the server.
+        FollowStateSnapshot::default()
     }
 }
 

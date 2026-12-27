@@ -513,33 +513,9 @@ impl FollowStateWriter for FollowStateAdapter {
         )
     }
 
-    fn restore_snapshot(&self, snapshot: FollowStateSnapshot) {
-        self.with_write(
-            |state| {
-                let restored_clients = snapshot
-                    .connected_clients
-                    .iter()
-                    .copied()
-                    .collect::<Vec<_>>();
-                // Fence reservations before replacing their underlying target.
-                for client in &restored_clients {
-                    let revision = state.selection_revisions.entry(*client).or_default();
-                    *revision = revision.saturating_add(1);
-                }
-                state.connected_clients = snapshot.connected_clients;
-                state.selected_contexts = snapshot.selected_contexts;
-                state.selected_sessions = snapshot.selected_sessions;
-                state.follows = snapshot
-                    .follows
-                    .into_iter()
-                    .map(|(id, entry)| (id, entry.into()))
-                    .collect();
-                state.attached_stream_sessions = snapshot.attached_stream_sessions;
-                state.attach_detach_allowed = snapshot.attach_detach_allowed;
-            },
-            (),
-        );
-    }
+    /// The clients an older file names are gone, and those connected now
+    /// (a restore a user asked for) keep their state.
+    fn restore_snapshot(&self, _snapshot: FollowStateSnapshot) {}
 
     fn set_attached_stream_session(&self, client_id: ClientId, session_id: Option<SessionId>) {
         self.with_write(
@@ -2545,5 +2521,31 @@ mod follow_tests {
         for id in 1..=3 {
             assert_eq!(tabs.of(client(id)), Some(tab(2)), "client {id}");
         }
+    }
+
+    /// A client is one connection: a file brings none back, and a restore
+    /// asked for while clients are connected leaves them as they are.
+    #[test]
+    fn a_snapshot_holds_and_restores_no_clients() {
+        let (events, _, _) = three(1);
+        let state = events.state.clone().unwrap();
+        let adapter = FollowStateAdapter {
+            inner: Arc::clone(&state),
+            events,
+        };
+        assert_eq!(adapter.snapshot(), FollowStateSnapshot::default());
+
+        // As an older version saved it.
+        let (gone, session) = (client(8), Some(SessionId(tab(1))));
+        adapter.restore_snapshot(FollowStateSnapshot {
+            connected_clients: [gone].into(),
+            attached_stream_sessions: [(gone, session)].into(),
+            ..FollowStateSnapshot::default()
+        });
+        assert_eq!(
+            state.read().unwrap().connected_clients,
+            [client(1), client(2), client(3)].into()
+        );
+        assert_eq!(list_presence(&adapter.events), Vec::<Presence>::new());
     }
 }

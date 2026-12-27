@@ -11,7 +11,7 @@
 #[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
 mod support;
 
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ use bmux_pane_runtime_plugin_api::{
 };
 use bmux_snapshot_plugin_api::SNAPSHOT_FILE_NAME;
 use bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope;
+use bmux_tabs_plugin_api::tabs_status;
 use serde_json::Value;
 use switchy_uuid::Uuid;
 
@@ -510,6 +511,84 @@ async fn add_tab(client: &mut BmuxClient, name: &str) -> (Uuid, Uuid) {
             .expect("the tab runs a session")
             .session_id;
     (tab, session)
+}
+
+/// The tabs that attached clients in focused terminals show.
+async fn looked_at(client: &mut BmuxClient) -> Vec<Uuid> {
+    bmux_clients_plugin_api::clients_presence_state_v1::client::list_presence(client)
+        .await
+        .expect("list presence")
+        .into_iter()
+        .filter(|client| client.terminal_focused)
+        .filter_map(|client| client.selected_context_id)
+        .collect()
+}
+
+/// A client that was attached when the server crashed is gone: it looks at no
+/// tab, so a bell there is marked until someone does.
+#[switchy_async::test]
+async fn a_bell_is_marked_in_the_tab_a_client_showed_when_the_server_crashed() {
+    // Every pane rings each time someone writes to the pipe.
+    let mut env = server_with_script(
+        "saved-ghost",
+        "debounce-ms = 200",
+        "mkfifo \"$HOME/ring\" 2>/dev/null\nwhile :; do read -r _ < \"$HOME/ring\"; printf '\\a'; done\n",
+    );
+    env.isolate_shell_config();
+    env.start();
+    let mut client = connect(&env).await;
+    let (first, first_session) = add_tab(&mut client, "first").await;
+    let (second, second_session) = add_tab(&mut client, "second").await;
+    attach(&mut client, first_session).await;
+    assert_eq!(looked_at(&mut client).await, [first]);
+    support::assert_success(&env.run(&["server", "save"]), "save while attached");
+    let contexts = saved(&env, CONTEXTS).expect("saved contexts");
+    assert_eq!(contexts["selected_by_client"], serde_json::json!({}));
+    env.kill();
+    drop(client);
+
+    env.start();
+    let mut client = connect(&env).await;
+    assert_eq!(looked_at(&mut client).await, Vec::<Uuid>::new());
+    attach(&mut client, second_session).await;
+    assert_eq!(looked_at(&mut client).await, [second]);
+    client.subscribe_events().await.expect("subscribe");
+
+    let ring = env.root().join("home/ring");
+    let deadline = Instant::now() + support::HANG_GUARD;
+    let mut last = None;
+    while last != Some(tabs_status::TabState::NeedsInput) {
+        assert!(
+            Instant::now() < deadline,
+            "the bell left no mark, the tab is {last:?}\n{}",
+            env.server_output_and_logs()
+        );
+        // Without a pane that waits at the pipe, it does not open.
+        if let Ok(mut pipe) = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&ring)
+        {
+            // The pane may have gone on already: it is rung again below.
+            let _ = std::io::Write::write_all(&mut pipe, b"ring\n");
+        }
+        for event in client.poll_events(64).await.expect("poll events") {
+            if let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event
+                && kind == tabs_status::STATE_KIND.as_str()
+            {
+                let status: tabs_status::TabStatusSnapshot =
+                    serde_json::from_slice(&payload).expect("a tab status");
+                last = status
+                    .tabs
+                    .into_iter()
+                    .find(|tab| tab.tab_id == first)
+                    .map(|tab| tab.state);
+            }
+        }
+        switchy_async::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop(client);
+    env.finish();
 }
 
 /// Clients that follow each other in a circle would move one another for

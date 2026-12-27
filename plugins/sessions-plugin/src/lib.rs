@@ -164,15 +164,7 @@ impl SessionManagerWriter for SessionManagerAdapter {
     }
 
     fn restore_snapshot(&self, snapshot: SessionManagerSnapshot) {
-        self.with_write(
-            |mgr| {
-                *mgr = SessionManager::new();
-                for session in snapshot.0 {
-                    let _ = mgr.insert_session(session);
-                }
-            },
-            (),
-        );
+        self.with_write(|mgr| mgr.restore(snapshot.0), ());
     }
 }
 
