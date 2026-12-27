@@ -503,7 +503,7 @@ This records evidence, not closure; each gate below remains binding.
 - Gate 5: `ConsensusNode` runs the owned driver behind the existing control services, bootstrap, capability publication, authoritative reads and worker reconcilers (see the status section below).
 - Gate 6: legacy-store rejection without mutation, single store ownership, no-replace initialization publication and owned-format restart are tested; per-owner recovery admission replaces process-wide state.
 - Gate 8: OpenRaft and its adapters are removed (`cargo tree -i openraft` is empty).
-- Gate 7: a harness measures a release build against ADR-0008 ([Budgets](#budgets-of-adr-0008)); not all are met or measured. The independent review has not started.
+- Gate 7: a harness measures a release build against ADR-0008 ([Budgets](#budgets-of-adr-0008)): of 44 budgets, 15 are met, 23 are missed and 6 were not measured. The independent review has not started.
 
 ### Five real voters
 
@@ -532,14 +532,30 @@ After each fault all voters must hold the same state, and `history.rs` checks th
 The seed decides the faults, their order and their nodes, not the timing of real processes: a
 failure names its seed and what every node logged, but may need several runs to come back.
 
-Proven so far: 44 rounds in 31 minutes with seed 11, each fault above at least twice (1,428 writes
-acknowledged, 1,218 linearizable reads, at most 18 s without a write, when no quorum was left), one
-round of each with seed 1, and the short version with seeds 2, 3 and 4. Runs of many hours have not
-been made.
+Proven so far: 44 rounds in 31 minutes with seed 11, each fault above at least twice, with the code
+of commit `60e8b9a96` on master `e0f18847c`, so before the first rule below had its present form
+(1,428 writes acknowledged, 1,218 linearizable reads, at most 18 s without a write, when no quorum
+was left), one round of each with seed 1, and the short version with seeds 2 to 5; with that form,
+the short version with seed 6. Runs of many hours have not been made. A voter was only ever replaced
+while all else was well, never during another fault, and slow links are used only for the budgets
+below.
+
+These rules came from what the trial found:
+
+- **A leader steps down when no quorum answers it.** Its heartbeats would keep the others from
+  electing one that is heard. Any answer of its term counts that arrives while it waits, however old
+  the request, and so does every answered part of a snapshot transfer. It waits for two of the longest
+  election timeouts, widened by its election back-off, and at least for three of the configured ones:
+  6 s, longer than one request may take (5 s).
+- **A voter that knows a leader ignores a candidate that is no voter** in its effective membership, and
+  keeps its term. A removed voter that was not told would else depose the leader again and again. A
+  voter without a leader may still vote for it: the candidate may be a voter by entries it misses.
+- **A decided command is answered without a quorum**, from the applied state of any node that is asked
+  and has applied it: its outcome is final. Repeated commands therefore take no log entries.
 
 ### Budgets of ADR-0008
 
-Measured on 2026-12-27 with a release build (master `3174a46e9` and the fixes of this section), on a
+Measured on 2026-12-27 with a release build (master `3174a46e9` and the fixes of this section, before the step-down rule got its present limits and before lost keys counted as a miss), on a
 virtual machine with 4 cores of an AMD EPYC 9355P and 8 GB. All nodes share it, so its load counts
 against them. 20 failures and 150 samples each; ADR-0008 asks for 100 failures. The
 links are delayed by the preloaded library to the LAN and WAN of ADR-0008.
