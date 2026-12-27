@@ -13,13 +13,11 @@ pub(super) fn resolve(view: &AttachViewState) -> Option<ResolvedPointerShape> {
     }
     let gesture = view.mouse.resize_drag.map_or_else(
         || {
-            if view.mouse.floating_drag.is_some() {
-                Some(PointerShape::Grabbing)
-            } else if view.mouse.selection_drag.is_some() {
-                Some(PointerShape::Text)
-            } else {
-                None
-            }
+            let floating = view.mouse.floating_drag.map(|drag| {
+                super::runtime::floating_resize_shape(drag.edges).unwrap_or(PointerShape::Grabbing)
+            });
+            let selecting = view.mouse.selection_drag.is_some();
+            floating.or_else(|| selecting.then_some(PointerShape::Text))
         },
         |resize| {
             Some(

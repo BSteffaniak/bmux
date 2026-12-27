@@ -729,6 +729,25 @@ impl AttachSimHarness {
         })
     }
 
+    fn place_floating(&mut self, pane_id: Uuid, place: impl Fn(AttachRect) -> AttachRect) {
+        let Some(layout_state) = &mut self.view_state.cached_layout_state else {
+            return;
+        };
+        for surface in &mut layout_state.scene.surfaces {
+            if surface.pane_id == Some(pane_id) && surface.kind == AttachSurfaceKind::FloatingPane {
+                let (from, content) = (surface.rect, surface.content_rect);
+                let to = place(from);
+                surface.rect = to;
+                surface.content_rect = AttachRect {
+                    x: to.x + (content.x - from.x),
+                    y: to.y + (content.y - from.y),
+                    w: to.w - (from.w - content.w),
+                    h: to.h - (from.h - content.h),
+                };
+            }
+        }
+    }
+
     fn apply_effect(&mut self, effect: AttachUiEffect) {
         match effect.clone() {
             AttachUiEffect::Resize { .. } => {}
@@ -743,23 +762,17 @@ impl AttachSimHarness {
                 self.view_state.mouse.last_focused_pane_id = Some(pane_id);
             }
             AttachUiEffect::MoveFloating { pane_id, x, y } => {
-                if let Some(layout_state) = &mut self.view_state.cached_layout_state {
-                    for surface in &mut layout_state.scene.surfaces {
-                        if surface.pane_id == Some(pane_id)
-                            && surface.kind == AttachSurfaceKind::FloatingPane
-                        {
-                            let inner_x_offset =
-                                surface.content_rect.x.saturating_sub(surface.rect.x);
-                            let inner_y_offset =
-                                surface.content_rect.y.saturating_sub(surface.rect.y);
-                            surface.rect.x = x;
-                            surface.rect.y = y;
-                            surface.content_rect.x = x.saturating_add(inner_x_offset);
-                            surface.content_rect.y = y.saturating_add(inner_y_offset);
-                        }
-                    }
-                }
+                self.place_floating(pane_id, |rect| AttachRect { x, y, ..rect });
             }
+            AttachUiEffect::ResizeFloating {
+                pane_id,
+                horizontal,
+                vertical,
+            } => self.place_floating(pane_id, |rect| {
+                let (x, w) = horizontal.unwrap_or((rect.x, rect.w));
+                let (y, h) = vertical.unwrap_or((rect.y, rect.h));
+                AttachRect { x, y, w, h }
+            }),
         }
         self.effects.push(effect);
     }
@@ -1170,5 +1183,34 @@ mod tests {
                 } if *pane_id == Uuid::from_u128(32)
             )
         }));
+    }
+
+    #[test]
+    fn attach_sim_mouse_floating_edges_resize() {
+        let floating = Uuid::from_u128(32);
+        // The pane covers columns 2 to 11 and rows 2 to 7 of 40 by 23.
+        for (from, to, horizontal, vertical) in [
+            ((11, 4), (15, 9), Some((2, 14)), None),
+            ((2, 4), (0, 4), Some((0, 12)), None),
+            ((2, 4), (30, 4), Some((8, 4)), None),
+            ((5, 7), (5, 3), None, Some((2, 3))),
+            ((11, 7), (90, 90), Some((2, 38)), Some((2, 21))),
+            ((2, 7), (4, 8), Some((4, 8)), Some((2, 7))),
+        ] {
+            let mut sim = AttachSimHarness::new(100, 24);
+            sim.seed_floating_pane_layout();
+            sim.send_mouse(left_mouse(TerminalMousePhase::Down, from.0, from.1));
+            sim.send_mouse(left_mouse(TerminalMousePhase::Drag, to.0, to.1));
+            sim.send_mouse(left_mouse(TerminalMousePhase::Up, to.0, to.1));
+            assert_eq!(
+                sim.effects()[1..],
+                [AttachUiEffect::ResizeFloating {
+                    pane_id: floating,
+                    horizontal,
+                    vertical,
+                }],
+                "{from:?} to {to:?}"
+            );
+        }
     }
 }

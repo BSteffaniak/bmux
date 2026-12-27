@@ -1769,19 +1769,39 @@ pub enum AttachUiEffect {
         x: u16,
         y: u16,
     },
+    /// Only the axes that change: the other keeps its place and its size.
+    ResizeFloating {
+        pane_id: Uuid,
+        /// The left column and the width.
+        horizontal: Option<(u16, u16)>,
+        /// The top row and the height.
+        vertical: Option<(u16, u16)>,
+    },
+}
+
+/// The edges of a floating pane that a drag moves. Without one it moves the pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FloatingEdges {
+    pub left: bool,
+    pub right: bool,
+    pub bottom: bool,
+}
+
+impl FloatingEdges {
+    pub const fn any(self) -> bool {
+        self.left || self.right || self.bottom
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttachMouseFloatingDrag {
     pub pane_id: Uuid,
-    pub start_x: u16,
-    pub start_y: u16,
-    pub width: u16,
-    pub height: u16,
-    pub scene_max_x: u16,
-    pub scene_max_y: u16,
-    pub last_x: u16,
-    pub last_y: u16,
+    pub edges: FloatingEdges,
+    /// The pane when the drag began, and as last asked for.
+    pub start: bmux_attach_layout_protocol::AttachRect,
+    pub last: bmux_attach_layout_protocol::AttachRect,
+    /// What the tiled panes cover.
+    pub area: bmux_attach_layout_protocol::AttachRect,
     pub start_column: u16,
     pub start_row: u16,
 }
@@ -2850,16 +2870,18 @@ mod tests {
     }
 
     fn test_floating_drag() -> AttachMouseFloatingDrag {
+        let rect = bmux_attach_layout_protocol::AttachRect {
+            x: 0,
+            y: 0,
+            w: 10,
+            h: 5,
+        };
         AttachMouseFloatingDrag {
             pane_id: Uuid::from_u128(3),
-            start_x: 0,
-            start_y: 0,
-            width: 10,
-            height: 5,
-            scene_max_x: 80,
-            scene_max_y: 24,
-            last_x: 0,
-            last_y: 0,
+            edges: FloatingEdges::default(),
+            start: rect,
+            last: rect,
+            area: rect,
             start_column: 0,
             start_row: 0,
         }
