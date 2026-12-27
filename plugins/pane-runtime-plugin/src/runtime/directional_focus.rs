@@ -1,4 +1,5 @@
-//! Which pane a move of focus to the left, right, up or down goes to.
+//! Which pane a move to the left, right, up or down goes to: of focus, or of a pane that
+//! changes places with it.
 //!
 //! The pane on that side is a tiled pane that touches the edge of the pane the move
 //! starts at: it covers cells just outside that edge. When several touch it, the one
@@ -25,13 +26,13 @@ const UNSIZED_LAYOUT_ROOT: LayoutRect = LayoutRect {
     h: 10_000,
 };
 
-/// The pane beside the focused one, or `None` at the layout's edge (and for the
-/// directions that go through the panes in order, which have no side).
-pub(super) fn pane_beside_focused(
+/// The pane beside `start`, or `None` at the layout's edge (and for the directions that go
+/// through the panes in order, which have no side).
+pub(super) fn pane_beside(
     runtime: &SessionRuntimeHandle,
+    start: Uuid,
     direction: PaneFocusDirection,
 ) -> Option<Uuid> {
-    let focused = runtime.focused_pane_id;
     let root = runtime
         .attach_viewport
         .map_or(UNSIZED_LAYOUT_ROOT, |viewport| {
@@ -48,10 +49,10 @@ pub(super) fn pane_beside_focused(
     // Every pane gets at least one cell, so without enough of them panes overlap, and
     // together cover more than there is.
     let area = |rect: &LayoutRect| u64::from(rect.w) * u64::from(rect.h);
-    if rects.contains_key(&focused) && rects.values().map(area).sum::<u64>() != area(&root) {
+    if rects.contains_key(&start) && rects.values().map(area).sum::<u64>() != area(&root) {
         rects = rects_in(UNSIZED_LAYOUT_ROOT);
     }
-    let from = if let Some(rect) = rects.get(&focused) {
+    let from = if let Some(rect) = rects.get(&start) {
         // Also while the pane is zoomed: the layout below the zoom counts.
         *rect
     } else {
@@ -65,12 +66,12 @@ pub(super) fn pane_beside_focused(
         runtime
             .floating_surfaces
             .iter()
-            .find(|surface| surface.pane_id == focused)?
+            .find(|surface| surface.pane_id == start)?
             .rect
     };
     ordered_tiled_pane_ids(runtime)
         .into_iter()
-        .filter(|pane_id| *pane_id != focused)
+        .filter(|pane_id| *pane_id != start)
         .filter(|pane_id| {
             rects
                 .get(pane_id)

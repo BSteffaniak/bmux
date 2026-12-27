@@ -1205,6 +1205,54 @@ interface pane-runtime-floating-state-v1 {
         -> result<list<pane-runtime-state.floating-pane-summary>, pane-runtime-commands.pane-command-error>;
 }
 
+// Rearranging the tiled panes of a session. Every pane, its program and all it
+// shows stay; focus stays on the pane that had it, so input goes on to the same
+// program. A zoomed session shows all panes again when their places change.
+@capability(PANE_RUNTIME_WRITE)
+@access(input)
+interface pane-runtime-layout-v1 {
+    enum pane-side { left, right, up, down, next, previous }
+    enum pane-step { next, previous }
+
+    enum pane-arrangement {
+        // The arrangement there is, with equal sizes.
+        equal,
+        // Side by side, and one above the other.
+        columns,
+        rows,
+        // The first pane on the left (top) half, the others beside (below) it.
+        main-left,
+        main-top,
+        grid,
+        // The one after (before) the arrangement there is, of the five above.
+        next,
+        previous,
+    }
+
+    record panes-arranged {
+        session-id: uuid,
+        // The pane asked about, or the focused one.
+        pane-id: uuid,
+        // Whether any pane has another place or size.
+        changed: bool,
+    }
+
+    // Exchange the places of a pane (the focused one without `pane-id`) and the
+    // pane on that side: for left, right, up and down the one focus would move
+    // to, and none at the layout's edge, where nothing changes; `next` and
+    // `previous` go round the panes in order.
+    command swap-pane(session-id: uuid, pane-id: uuid?, side: pane-side)
+        -> result<panes-arranged, pane-runtime-commands.pane-command-error>;
+
+    // Move every pane to the place after its own or before it, the one at the
+    // end to the other end.
+    command rotate-panes(session-id: uuid, step: pane-step)
+        -> result<panes-arranged, pane-runtime-commands.pane-command-error>;
+
+    command arrange-panes(session-id: uuid, arrangement: pane-arrangement)
+        -> result<panes-arranged, pane-runtime-commands.pane-command-error>;
+}
+
 // Which attached client sizes a session. Every client that may resize the
 // session (`pane.resize`) reports its viewport with `attach-set-viewport`; the
 // session uses one report, picked by the pane-runtime `viewport.sizing`
@@ -2304,6 +2352,7 @@ world pane-runtime {
     provide pane-runtime-commands;
     provide pane-runtime-floating-v1;
     provide pane-runtime-floating-state-v1;
+    provide pane-runtime-layout-v1;
     provide attach-runtime-commands;
     provide attach-viewport-owner-v1;
     provide attach-client-restrictions-v1;
