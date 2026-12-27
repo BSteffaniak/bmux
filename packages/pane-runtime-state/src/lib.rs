@@ -11,6 +11,7 @@
 //!
 //! - `layout`: layout tree types (`PaneLayoutNode`, split direction,
 //!   rect, floating surface).
+//! - `floating`: a floating pane's geometry, creation and changes.
 //! - `meta`: per-pane identity + launch + resurrection records.
 //! - `attach`: `AttachViewport` record shared between server's attach
 //!   path and the plugin's layout math.
@@ -23,6 +24,7 @@
 
 pub mod attach;
 pub mod error;
+pub mod floating;
 pub mod layout;
 pub mod manager_handle;
 pub mod meta;
@@ -30,6 +32,10 @@ pub mod output;
 
 pub use attach::{AttachContentRegion, AttachViewport};
 pub use error::SessionRuntimeError;
+pub use floating::{
+    FloatingAxis, FloatingGeometry, FloatingLength, FloatingPaneChange, FloatingPaneRequest,
+    FloatingPanesToggled, FloatingPlacement,
+};
 pub use layout::{
     FloatingPaneLayer, FloatingPaneScope, FloatingSurfaceRuntime, LayoutRect, PaneLayoutNode,
     PaneResizeDirection, contains_pane,

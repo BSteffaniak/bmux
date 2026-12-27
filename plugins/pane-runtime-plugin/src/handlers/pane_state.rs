@@ -104,6 +104,29 @@ pub fn list_panes(
     })
 }
 
+pub(super) fn floating_pane_summary(
+    surface: bmux_pane_runtime_state::FloatingPaneRuntimeSummary,
+) -> FloatingPaneSummary {
+    FloatingPaneSummary {
+        id: surface.id,
+        pane_id: surface.pane_id,
+        anchor_pane_id: surface.anchor_pane_id,
+        context_id: surface.context_id,
+        client_id: surface.client_id.map(|client_id| client_id.0),
+        x: surface.rect.x,
+        y: surface.rect.y,
+        w: surface.rect.w,
+        h: surface.rect.h,
+        scope: floating_scope_name(surface.scope).to_string(),
+        layer: floating_layer_name(surface.layer).to_string(),
+        z: surface.z,
+        visible: surface.visible,
+        opaque: surface.opaque,
+        accepts_input: surface.accepts_input,
+        cursor_owner: surface.cursor_owner,
+    }
+}
+
 pub fn list_floating_panes(
     host: &crate::runtime::PaneRuntimeHost,
     req: &ListFloatingPanesArgs,
@@ -117,24 +140,7 @@ pub fn list_floating_panes(
         .list_floating_panes(session_id)
         .map_err(|_| PaneStateError::SessionNotFound)?
         .into_iter()
-        .map(|surface| FloatingPaneSummary {
-            id: surface.id,
-            pane_id: surface.pane_id,
-            anchor_pane_id: surface.anchor_pane_id,
-            context_id: surface.context_id,
-            client_id: surface.client_id.map(|client_id| client_id.0),
-            x: surface.rect.x,
-            y: surface.rect.y,
-            w: surface.rect.w,
-            h: surface.rect.h,
-            scope: floating_scope_name(surface.scope).to_string(),
-            layer: floating_layer_name(surface.layer).to_string(),
-            z: surface.z,
-            visible: surface.visible,
-            opaque: surface.opaque,
-            accepts_input: surface.accepts_input,
-            cursor_owner: surface.cursor_owner,
-        })
+        .map(floating_pane_summary)
         .collect();
     Ok(FloatingPaneList {
         session_id: req.session_id,

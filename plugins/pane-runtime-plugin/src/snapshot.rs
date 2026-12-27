@@ -12,7 +12,7 @@ use bmux_plugin_sdk::author;
 use bmux_plugin_sdk::{
     PluginEventKind, StatefulPluginError, StatefulPluginResult, StatefulPluginSnapshot,
 };
-use bmux_session_models::{ClientId, SessionId};
+use bmux_session_models::SessionId;
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use bmux_snapshot_plugin_api::snapshot_participant_types_v1::ParticipantSnapshot;
 use serde::{Deserialize, Serialize};
@@ -22,9 +22,9 @@ use switchy_uuid::Uuid;
 
 use crate::padding::PanePaddingSpec;
 use bmux_pane_runtime_state::{
-    AttachViewport, FloatingPaneLayer, FloatingPaneScope, FloatingSurfaceRuntime, LayoutRect,
-    PaneCommandSource, PaneLaunchSpec, PaneLayoutNode, PaneResurrectionSnapshot, PaneRuntimeMeta,
-    RestoreRuntimeRequest,
+    AttachViewport, FloatingGeometry, FloatingPaneLayer, FloatingPaneScope, FloatingSurfaceRuntime,
+    LayoutRect, PaneCommandSource, PaneLaunchSpec, PaneLayoutNode, PaneResurrectionSnapshot,
+    PaneRuntimeMeta, RestoreRuntimeRequest,
 };
 
 /// Stable id for the pane-runtime plugin snapshot surface.
@@ -149,6 +149,10 @@ pub struct PaneRuntimeSnapshotV1FloatingSurface {
     pub y: u16,
     pub w: u16,
     pub h: u16,
+    /// The geometry it was asked to have; without one (older snapshots) it is
+    /// asked to be where it was.
+    #[serde(default)]
+    pub geometry: Option<FloatingGeometry>,
     pub z: i32,
     #[serde(default)]
     pub scope: FloatingPaneScope,
@@ -500,18 +504,20 @@ fn build_pane_runtime_payload(
                 pane_id: surface.pane_id,
                 anchor_pane_id: surface.anchor_pane_id,
                 context_id: surface.context_id,
-                client_id: surface.client_id.map(|client_id| client_id.0),
+                // A client is one connection: it does not outlive this server.
+                client_id: None,
                 x: surface.rect.x,
                 y: surface.rect.y,
                 w: surface.rect.w,
                 h: surface.rect.h,
+                geometry: Some(surface.geometry),
                 z: surface.z,
                 scope: surface.scope,
                 layer: surface.layer,
                 visible: surface.visible,
                 opaque: surface.opaque,
                 accepts_input: surface.accepts_input,
-                cursor_owner: surface.cursor_owner,
+                cursor_owner: surface.pane_id == runtime.focused_pane_id,
             })
             .collect();
 
@@ -551,8 +557,7 @@ fn validate_snapshot_owner(
 
 /// `payload` without the panes that are not restored, and the ids of those: program
 /// executions, whose process authority died with their server (their argv is never
-/// replayed), and floating panes that only the client that opened them sees, which is one
-/// connection and gone. Every other pane is kept: a session loses only those panes (its layout closes over
+/// replayed). Every other pane is kept: a session loses only those panes (its layout closes over
 /// them, as closing them would, and focus, zoom and floating surfaces that named them are
 /// repaired), and a session left with none is dropped.
 fn restorable(payload: &PaneRuntimeSnapshotV1) -> (PaneRuntimeSnapshotV1, Vec<Uuid>) {
@@ -562,16 +567,8 @@ fn restorable(payload: &PaneRuntimeSnapshotV1) -> (PaneRuntimeSnapshotV1, Vec<Uu
         let gone: Vec<Uuid> = entry
             .panes
             .iter()
-            .map(|pane| (pane.id, pane.resume_policy))
-            .filter(|(id, policy)| {
-                *policy == ExecutionResumePolicy::Nonresumable
-                    || entry.floating_surfaces.iter().any(|surface| {
-                        surface.pane_id == *id
-                            && surface.scope == FloatingPaneScope::ClientGlobal
-                            && surface.client_id.is_some()
-                    })
-            })
-            .map(|(id, _)| id)
+            .filter(|pane| pane.resume_policy == ExecutionResumePolicy::Nonresumable)
+            .map(|pane| pane.id)
             .collect();
         if gone.is_empty() {
             sessions.push(entry.clone());
@@ -607,6 +604,11 @@ fn restorable(payload: &PaneRuntimeSnapshotV1) -> (PaneRuntimeSnapshotV1, Vec<Uu
                 .cloned()
                 .map(|mut surface| {
                     surface.anchor_pane_id = kept(&surface.anchor_pane_id);
+                    if surface.scope == FloatingPaneScope::PerPane
+                        && surface.anchor_pane_id.is_none()
+                    {
+                        surface.scope = FloatingPaneScope::PerWindow;
+                    }
                     surface
                 })
                 .collect(),
@@ -653,7 +655,7 @@ fn sessions_not_restored(payload: &PaneRuntimeSnapshotV1) -> Vec<SessionId> {
     }
     warn!(
         panes = ?skipped,
-        "not restoring program executions whose process authority was lost (argv is never replayed), nor floating panes of clients that are gone; every other pane is restored"
+        "not restoring program executions whose process authority was lost (argv is never replayed); every other pane is restored"
     );
     payload
         .sessions
@@ -728,10 +730,45 @@ fn check_session(entry: &PaneRuntimeSessionSnapshotV1) -> bmux_error::Result<()>
         crate::runtime::validate_layout(
             Some(&layout_from_snapshot(layout)),
             entry.panes.iter().map(|pane| pane.id),
-            entry.floating_surfaces.iter().map(|surface| surface.pane_id),
+            entry
+                .floating_surfaces
+                .iter()
+                .map(|surface| surface.pane_id),
         )?;
     }
     Ok(())
+}
+
+/// The floating pane a snapshot has as `surface`, in a session of the area `area`.
+fn restored_surface(
+    surface: &PaneRuntimeSnapshotV1FloatingSurface,
+    area: LayoutRect,
+) -> FloatingSurfaceRuntime {
+    let rect = LayoutRect {
+        x: surface.x,
+        y: surface.y,
+        w: surface.w,
+        h: surface.h,
+    };
+    FloatingSurfaceRuntime {
+        id: surface.id,
+        pane_id: surface.pane_id,
+        anchor_pane_id: surface.anchor_pane_id,
+        context_id: surface.context_id,
+        // Its client's connection ended with the server (older snapshots name it): the
+        // next one that attaches here gets the pane.
+        client_id: None,
+        rect,
+        geometry: surface
+            .geometry
+            .unwrap_or_else(|| FloatingGeometry::at(rect, area)),
+        z: surface.z,
+        scope: surface.scope,
+        layer: surface.layer,
+        visible: surface.visible,
+        opaque: surface.opaque,
+        accepts_input: surface.accepts_input,
+    }
 }
 
 /// Restore `payload`'s sessions (each must be `recorded`), but for the panes
@@ -785,29 +822,12 @@ fn restore_session(
         .focused_pane_id
         .or_else(|| entry.panes.first().map(|p| p.id))
         .expect("a checked session has panes");
+    let attach_viewport = entry.attach_viewport.map(AttachViewport::normalize);
+    let area = crate::runtime::floating_area(attach_viewport);
     let floating_surfaces = entry
         .floating_surfaces
         .iter()
-        .map(|surface| FloatingSurfaceRuntime {
-            id: surface.id,
-            pane_id: surface.pane_id,
-            anchor_pane_id: surface.anchor_pane_id,
-            context_id: surface.context_id,
-            client_id: surface.client_id.map(ClientId),
-            rect: LayoutRect {
-                x: surface.x,
-                y: surface.y,
-                w: surface.w,
-                h: surface.h,
-            },
-            z: surface.z,
-            scope: surface.scope,
-            layer: surface.layer,
-            visible: surface.visible,
-            opaque: surface.opaque,
-            accepts_input: surface.accepts_input,
-            cursor_owner: surface.cursor_owner,
-        })
+        .map(|surface| restored_surface(surface, area))
         .collect::<Vec<_>>();
 
     host.session_runtime_handle().0.restore_runtime(
@@ -818,7 +838,7 @@ fn restore_session(
             focused_pane_id,
             zoomed_pane_id: entry.zoomed_pane_id,
             floating_surfaces,
-            attach_viewport: entry.attach_viewport.map(AttachViewport::normalize),
+            attach_viewport,
         },
     )
 }
@@ -1164,6 +1184,7 @@ mod tests {
                     y: 2,
                     w: 40,
                     h: 10,
+                    geometry: Some(bmux_pane_runtime_state::FloatingGeometry::default()),
                     z: 0,
                     scope: FloatingPaneScope::PerWindow,
                     layer: FloatingPaneLayer::FloatingPane,
@@ -1427,42 +1448,35 @@ mod tests {
         assert_eq!(super::restorable(&plain), (plain.clone(), Vec::new()));
     }
 
-    /// A client is one connection: nobody would ever see its own floating
-    /// pane again. One without an owner is everybody's.
+    /// A client is one connection, gone with its server: its own floating pane comes back
+    /// without an owner, also from a snapshot that names one.
     #[test]
-    fn restorable_drops_the_floating_panes_of_clients() {
-        let [session, tiled, owned, shared, client] =
-            std::array::from_fn(|_| crate::ids::new_uuid());
-        let pane =
-            |id: switchy_uuid::Uuid| serde_json::json!({ "id": id, "shell": "/bin/sh" });
-        let surface = |pane: switchy_uuid::Uuid, client: Option<switchy_uuid::Uuid>| {
-            serde_json::json!({
-                "id": crate::ids::new_uuid(), "pane_id": pane, "client_id": client,
-                "scope": super::FloatingPaneScope::ClientGlobal,
-                "x": 0, "y": 0, "w": 1, "h": 1, "z": 0,
-                "visible": true, "opaque": true, "accepts_input": true, "cursor_owner": false,
-            })
-        };
+    fn the_floating_panes_of_clients_come_back_without_an_owner() {
+        let [session, tiled, owned, client] = std::array::from_fn(|_| crate::ids::new_uuid());
+        let pane = |id: switchy_uuid::Uuid| serde_json::json!({ "id": id, "shell": "/bin/sh" });
         let payload: super::PaneRuntimeSnapshotV1 = serde_json::from_value(serde_json::json!({
             "sessions": [{
                 "session_id": session,
-                "panes": [pane(tiled), pane(owned), pane(shared)],
-                "focused_pane_id": owned,
+                "panes": [pane(tiled), pane(owned)],
+                "focused_pane_id": tiled,
                 "layout_root": { "kind": "leaf", "pane_id": tiled },
-                "floating_surfaces": [surface(owned, Some(client)), surface(shared, None)],
+                "floating_surfaces": [{
+                    "id": crate::ids::new_uuid(), "pane_id": owned, "client_id": client,
+                    "scope": super::FloatingPaneScope::ClientGlobal,
+                    "x": 0, "y": 0, "w": 1, "h": 1, "z": 0,
+                    "visible": true, "opaque": true, "accepts_input": true, "cursor_owner": false,
+                }],
             }]
         }))
         .unwrap();
-        let (restorable, skipped) = super::restorable(&payload);
-        assert_eq!(skipped, vec![owned]);
-        let entry = &restorable.sessions[0];
-        assert_eq!(
-            entry.panes.iter().map(|pane| pane.id).collect::<Vec<_>>(),
-            vec![tiled, shared]
+        assert_eq!(super::restorable(&payload), (payload.clone(), Vec::new()));
+        let restored = super::restored_surface(
+            &payload.sessions[0].floating_surfaces[0],
+            crate::runtime::floating_area(None),
         );
-        assert_eq!(entry.focused_pane_id, Some(tiled));
-        assert_eq!(entry.floating_surfaces.len(), 1);
-        assert_eq!(entry.floating_surfaces[0].pane_id, shared);
+        assert_eq!(restored.pane_id, owned);
+        assert_eq!(restored.scope, FloatingPaneScope::ClientGlobal);
+        assert_eq!(restored.client_id, None);
     }
 
     #[test]
