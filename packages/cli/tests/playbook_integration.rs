@@ -70,7 +70,7 @@ struct BmuxCommandSandbox {
 impl BmuxCommandSandbox {
     fn new(label: &str) -> Self {
         let root = TempDirGuard::new(label);
-        for dir in ["config", "runtime", "data", "state", "logs"] {
+        for dir in ["config", "runtime", "data", "state", "logs", "tmp"] {
             let builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             let builder = {
@@ -100,6 +100,11 @@ impl BmuxCommandSandbox {
             .env("BMUX_DATA_DIR", self.root.path().join("data"))
             .env("BMUX_STATE_DIR", self.root.path().join("state"))
             .env("BMUX_LOG_DIR", self.root.path().join("logs"));
+        // A failed playbook keeps its sandbox (`bpb-...`), and a killed one all of it: in
+        // here, so that it goes with this directory.
+        for variable in ["TMPDIR", "TMP", "TEMP"] {
+            command.env(variable, self.root.path().join("tmp"));
+        }
     }
 }
 
@@ -172,7 +177,7 @@ async fn read_response_for_request_id(
 
 /// Run a playbook fixture via the bmux binary and return parsed JSON output.
 fn run_playbook_fixture(name: &str) -> (serde_json::Value, bool) {
-    run_playbook_fixture_in(name, BmuxCommandSandbox::new("run-playbook-fixture"))
+    run_playbook_fixture_in(name, &BmuxCommandSandbox::new("run-playbook-fixture"))
 }
 
 /// Run `name` with `config` (a fixture) also as the playbook process's own
@@ -184,10 +189,11 @@ fn run_playbook_fixture_with_client_config(name: &str, config: &str) -> (serde_j
         sandbox.root.path().join("config/bmux.toml"),
     )
     .expect("copy client config");
-    run_playbook_fixture_in(name, sandbox)
+    run_playbook_fixture_in(name, &sandbox)
 }
 
-fn run_playbook_fixture_in(name: &str, sandbox: BmuxCommandSandbox) -> (serde_json::Value, bool) {
+/// Run `name` in `sandbox`, which also holds the sandbox a failed playbook keeps.
+fn run_playbook_fixture_in(name: &str, sandbox: &BmuxCommandSandbox) -> (serde_json::Value, bool) {
     let (json, pass, _) = run_playbook_fixture_with_stderr(name, sandbox);
     (json, pass)
 }
@@ -195,7 +201,7 @@ fn run_playbook_fixture_in(name: &str, sandbox: BmuxCommandSandbox) -> (serde_js
 /// Run `name` in `sandbox`, also returning the process's stderr.
 fn run_playbook_fixture_with_stderr(
     name: &str,
-    sandbox: BmuxCommandSandbox,
+    sandbox: &BmuxCommandSandbox,
 ) -> (serde_json::Value, bool, String) {
     let fixture = fixtures_dir().join(name);
     assert!(fixture.exists(), "fixture not found: {}", fixture.display());
@@ -518,7 +524,7 @@ fn playbook_real_attach_finder_switches_sandbox_tabs() {
 fn playbook_real_attach_ending_with_finder_open_shuts_down_promptly() {
     let (json, pass, stderr) = run_playbook_fixture_with_stderr(
         "finder_open_at_detach_real_attach.dsl",
-        BmuxCommandSandbox::new("run-playbook-fixture"),
+        &BmuxCommandSandbox::new("run-playbook-fixture"),
     );
     assert!(pass, "finder should open: {json:#}");
     // The open finder prompt must not keep the finder's activation (and so
@@ -1040,7 +1046,8 @@ fn playbook_snapshot_capture() {
 
 #[test]
 fn playbook_failing_assert() {
-    let (json, pass) = run_playbook_fixture("failing_assert.dsl");
+    let sandbox = BmuxCommandSandbox::new("run-playbook-fixture");
+    let (json, pass) = run_playbook_fixture_in("failing_assert.dsl", &sandbox);
     assert!(!pass, "failing playbook should not pass: {json:#}");
 
     let steps = json["steps"].as_array().expect("steps should be array");
@@ -1421,6 +1428,9 @@ assert-screen contains='nonexistent_xyz_api'
         f.failure_captures.is_some(),
         "failed step should have failure_captures"
     );
+    // A failed playbook keeps its sandbox's directory for its reader.
+    let kept = result.sandbox_root.expect("a failed playbook's sandbox");
+    std::fs::remove_dir_all(kept).unwrap();
 }
 
 // ---------------------------------------------------------------------------

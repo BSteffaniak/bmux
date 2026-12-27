@@ -293,8 +293,7 @@ mod ordered_replay_tests {
         use bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::{
             TerminalCaptureEvent, TerminalCaptureEventKind, TerminalCaptureFormat,
         };
-        let root = std::env::temp_dir().join(format!("bmux-ordered-replay-{}", Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
+        let root = bmux_test_tmp::scratch_dir("bmux-ordered-replay");
         let events = [
             TerminalCaptureEvent {
                 mono_ns: 10,

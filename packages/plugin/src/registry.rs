@@ -1592,16 +1592,9 @@ mod tests {
     use bmux_plugin_sdk::{ApiVersion, HostMetadata, HostScope};
     use std::fs;
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir() -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time should be monotonic for test")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("bmux-plugin-test-{nanos}"));
-        fs::create_dir_all(&dir).expect("temp dir should be created");
-        dir
+        bmux_test_support::scratch_dir("bmux-plugin-test")
     }
 
     fn artifact(version: &str, component: ComponentRole) -> crate::InstalledArtifact {

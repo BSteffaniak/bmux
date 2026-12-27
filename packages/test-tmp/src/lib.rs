@@ -90,6 +90,59 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     }
 }
 
+thread_local! {
+    /// The directories [`scratch_dir`] made for this thread.
+    static SCRATCH: std::cell::RefCell<Scratch> = const { std::cell::RefCell::new(Scratch(Vec::new())) };
+}
+
+/// Directories removed when dropped.
+struct Scratch(Vec<PathBuf>);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if std::env::var_os("BMUX_TEST_KEEP_ARTIFACTS").is_some_and(|value| value == "1") {
+            return;
+        }
+        for path in self.0.drain(..) {
+            // A test may have removed it itself.
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+/// Creates a new directory `<prefix>-<unique>`, private to the current user, in the
+/// platform temporary directory (nextest's `TMPDIR`), for the files of a unit test.
+///
+/// It is removed when the calling thread ends, so a test, which has a thread of its own,
+/// needs no cleanup of its own even when it fails. `BMUX_TEST_KEEP_ARTIFACTS=1` keeps it.
+/// For a directory other processes use, or that outlives the test's thread, see
+/// [`FixtureDir`].
+///
+/// # Panics
+/// When the directory cannot be created.
+#[must_use]
+pub fn scratch_dir(prefix: &str) -> PathBuf {
+    scratch_dir_in(&std::env::temp_dir(), prefix)
+}
+
+fn scratch_dir_in(parent: &Path, prefix: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_nanos());
+    // The process id and a count: tests run at the same time, in one process or several,
+    // and may read the same time.
+    let path = parent.join(format!(
+        "{prefix}-{nanos}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    create_private_dir(&path)
+        .unwrap_or_else(|error| panic!("create test directory {}: {error}", path.display()));
+    SCRATCH.with_borrow_mut(|scratch| scratch.0.push(path.clone()));
+    path
+}
+
 /// The file a live fixture directory's owner holds an exclusive lock on.
 const OWNER_LOCK: &str = ".bmux-fixture-owner";
 
@@ -298,6 +351,23 @@ mod tests {
                 self.0.remove().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_scratch_directory_lasts_as_long_as_its_thread() {
+        let (first, second) = std::thread::spawn(|| {
+            let (first, second) = (scratch_dir("bmux-scratch"), scratch_dir("bmux-scratch"));
+            assert_ne!(first, second);
+            std::fs::create_dir(first.join("a")).unwrap();
+            std::fs::write(first.join("a/file"), b"").unwrap();
+            // A test that cleans up itself is no error.
+            std::fs::remove_dir(&second).unwrap();
+            (first, second)
+        })
+        .join()
+        .unwrap();
+        assert!(!first.exists());
+        assert!(!second.exists());
     }
 
     #[test]

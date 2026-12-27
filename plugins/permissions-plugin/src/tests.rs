@@ -602,10 +602,7 @@ async fn provenance_fixture_queries_are_isolated_without_kernel_authority() {
 }
 
 fn service_test_data_dir() -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("bmux-permissions-service-test-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).expect("test data dir should be creatable");
-    dir
+    bmux_plugin_test::scratch_dir("bmux-permissions-service-test")
 }
 
 #[switchy_async::test]

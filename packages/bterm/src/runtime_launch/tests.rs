@@ -148,23 +148,8 @@ impl Root {
 
 impl Drop for Root {
     fn drop(&mut self) {
-        // Delete only this fixture's known files, never recurse into user roots.
-        for name in [
-            "startup.lock",
-            "server-lifetime.lock",
-            "startup.log",
-            "server.sock",
-            "bterm-principal.lock",
-            "runtime/principal-id",
-            "launched",
-            "ready",
-            "release",
-            "done",
-        ] {
-            let _ = std::fs::remove_file(self.0.join(name));
-        }
-        let _ = std::fs::remove_dir(self.0.join("runtime"));
-        let _ = std::fs::remove_dir(&self.0);
+        // Created new by this fixture; links in it are removed, not followed.
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

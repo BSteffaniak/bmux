@@ -4084,20 +4084,8 @@ mod tests {
             .expect("service progressed while callback waited");
     }
 
-    static TEMP_DIR_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
     fn temp_dir() -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time should be monotonic for test")
-            .as_nanos();
-        let id = TEMP_DIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // The process id too: nextest runs each test in its own process (the counter is 0 in
-        // every one), and the clock may read the same in two of them.
-        let pid = std::process::id();
-        let dir = std::env::temp_dir().join(format!("bmux-cli-plugin-test-{nanos}-{pid}-{id}"));
-        std::fs::create_dir_all(&dir).expect("temp dir should be created");
-        dir
+        bmux_test_tmp::scratch_dir("bmux-cli-plugin-test")
     }
 
     #[allow(clippy::wildcard_imports)]

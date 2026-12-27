@@ -3142,7 +3142,6 @@ mod tests {
         encode_service_message,
     };
     use std::sync::{Arc, Mutex};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// Test-only host authority: always live, never cancelled. Stands in for
     /// the admitted invocation scope a real host binds per call.
@@ -3337,17 +3336,7 @@ mod tests {
     }
 
     fn temp_theme_dir(label: &str) -> std::path::PathBuf {
-        let unique = format!(
-            "bmux-theme-{label}-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system time before epoch")
-                .as_nanos()
-        );
-        let dir = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&dir).expect("create temp theme dir");
-        dir
+        bmux_test_support::scratch_dir(&format!("bmux-theme-{label}"))
     }
 
     #[test]

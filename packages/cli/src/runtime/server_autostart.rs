@@ -1860,14 +1860,7 @@ mod tests {
     }
 
     fn temp_path(name: &str) -> PathBuf {
-        // Reserve a unique directory atomically: parallel tests must not share
-        // timestamp-derived paths that another fixture can remove during repair.
-        switchy_fs::standard::temp_dir::Builder::new()
-            .prefix("bmux-autostart-test-")
-            .tempdir()
-            .expect("isolated autostart test directory")
-            .keep()
-            .join(name)
+        bmux_test_tmp::scratch_dir("bmux-autostart-test").join(name)
     }
 
     fn spec(platform: Platform, runtime: &str, executable: &str) -> ServiceSpec {
@@ -2369,6 +2362,8 @@ mod tests {
 
     #[test]
     fn systemd_declaration_quotes_paths_and_uses_failure_restart() {
+        // The arguments name a configuration the environment selects.
+        let _guard = ENV_LOCK.lock().expect("env lock");
         let spec = spec(Platform::Linux, "work", "/opt/Bmux Tools/bmux");
         let unit = render_systemd_unit(&spec);
         assert!(unit.contains(

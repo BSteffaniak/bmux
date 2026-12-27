@@ -6044,8 +6044,7 @@ exited = ""
     #[cfg(feature = "bundled-decoration-scripts")]
     #[test]
     fn resolve_decoration_script_matches_bundled_name() {
-        let tmp = std::env::temp_dir().join(format!("bmux-script-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let tmp = bmux_test_support::scratch_dir("bmux-script-test");
         let resolved = resolve_decoration_script(std::slice::from_ref(&tmp), "pulse")
             .expect("bundled `pulse` script must resolve by bare name");
         assert!(
@@ -6057,7 +6056,7 @@ exited = ""
 
     #[test]
     fn resolve_decoration_script_reads_filesystem_path() {
-        let tmp = std::env::temp_dir().join(format!("bmux-script-test-{}", Uuid::new_v4()));
+        let tmp = bmux_test_support::scratch_dir("bmux-script-test");
         std::fs::create_dir_all(tmp.join("decorations")).expect("mkdir");
         let rel = "decorations/test.lua";
         let body = "function decorate(message) return {} end\n";
@@ -6070,7 +6069,7 @@ exited = ""
 
     #[test]
     fn resolve_decoration_script_refuses_escapes_oversized_and_special_files() {
-        let root = std::env::temp_dir().join(format!("bmux-script-test-{}", Uuid::new_v4()));
+        let root = bmux_test_support::scratch_dir("bmux-script-test");
         let config = root.join("config");
         std::fs::create_dir_all(&config).expect("mkdir");
         let body = "function decorate(message) return {} end\n";
@@ -6102,8 +6101,7 @@ exited = ""
 
     #[test]
     fn resolve_decoration_script_returns_none_for_unknown_name() {
-        let tmp = std::env::temp_dir().join(format!("bmux-script-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let tmp = bmux_test_support::scratch_dir("bmux-script-test");
         assert!(resolve_decoration_script(std::slice::from_ref(&tmp), "no-such-script").is_none());
     }
 
@@ -6723,8 +6721,7 @@ exited = ""
     fn invalid_lua_replacement_keeps_working_backend() {
         let plugin = DecorationPlugin::new();
         let shared = plugin.state.clone();
-        let dir = std::env::temp_dir().join(format!("bmux-script-replace-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("create script directory");
+        let dir = bmux_test_support::scratch_dir("bmux-script-replace");
         let path = dir.join("test.lua");
         std::fs::write(&path, "function decorate(message) return {} end").expect("write script");
         plugin.state.with_state(move |state| {
@@ -7112,8 +7109,7 @@ exited = ""
             script = "decorations/snake.lua"
             "##,
         );
-        let config_dir =
-            std::env::temp_dir().join(format!("bmux-components-test-{}", Uuid::new_v4()));
+        let config_dir = bmux_test_support::scratch_dir("bmux-components-test");
         std::fs::create_dir_all(config_dir.join("decorations")).expect("mkdir decorations");
         write_component_test_script(&config_dir, "border", "B");
         write_component_test_script(&config_dir, "snake", "S");
@@ -7194,8 +7190,7 @@ exited = ""
             script = "decorations/score.lua"
             "##,
         );
-        let config_dir =
-            std::env::temp_dir().join(format!("bmux-components-test-{}", Uuid::new_v4()));
+        let config_dir = bmux_test_support::scratch_dir("bmux-components-test");
         std::fs::create_dir_all(config_dir.join("decorations")).expect("mkdir decorations");
         write_component_test_script(&config_dir, "ball", "B");
         write_component_test_script(&config_dir, "score", "S");
@@ -7543,7 +7538,7 @@ exited = ""
 
     #[test]
     fn resolve_decoration_script_probes_all_candidates_for_filesystem_paths() {
-        let base = std::env::temp_dir().join(format!("bmux-chain-test-{}", Uuid::new_v4()));
+        let base = bmux_test_support::scratch_dir("bmux-chain-test");
         let primary = base.join("primary");
         let secondary = base.join("secondary");
         std::fs::create_dir_all(&primary).expect("mkdir primary");
@@ -7565,8 +7560,7 @@ exited = ""
     #[test]
     fn probe_config_file_falls_back_to_config_dir_when_chain_is_empty() {
         use bmux_plugin_sdk::HostConnectionInfo;
-        let tmp = std::env::temp_dir().join(format!("bmux-probe-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let tmp = bmux_test_support::scratch_dir("bmux-probe-test");
         std::fs::write(tmp.join("bmux.toml"), "").expect("write");
 
         let info = HostConnectionInfo {
@@ -7585,7 +7579,7 @@ exited = ""
     #[test]
     fn probe_config_file_uses_chain_when_populated() {
         use bmux_plugin_sdk::HostConnectionInfo;
-        let base = std::env::temp_dir().join(format!("bmux-probe-test-{}", Uuid::new_v4()));
+        let base = bmux_test_support::scratch_dir("bmux-probe-test");
         let primary = base.join("primary");
         let secondary = base.join("secondary");
         std::fs::create_dir_all(&primary).expect("mkdir primary");

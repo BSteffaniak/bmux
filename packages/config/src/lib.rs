@@ -4243,7 +4243,25 @@ mod tests {
         );
         let dir = std::env::temp_dir().join(unique);
         std::fs::create_dir_all(&dir).expect("failed to create temp test directory");
+        DIRECTORIES.with_borrow_mut(|directories| directories.0.push(dir.clone()));
         dir.join("bmux.toml")
+    }
+
+    thread_local! {
+        /// The directories this thread's test made, removed when the thread ends.
+        static DIRECTORIES: std::cell::RefCell<Directories> =
+            const { std::cell::RefCell::new(Directories(Vec::new())) };
+    }
+
+    struct Directories(Vec<std::path::PathBuf>);
+
+    impl Drop for Directories {
+        fn drop(&mut self) {
+            for directory in self.0.drain(..) {
+                // Many tests remove theirs themselves.
+                let _ = std::fs::remove_dir_all(directory);
+            }
+        }
     }
 
     pub fn env_lock() -> &'static std::sync::Mutex<()> {

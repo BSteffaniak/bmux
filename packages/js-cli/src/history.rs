@@ -132,7 +132,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn file(name: &str) -> PathBuf {
-        let directory = std::env::temp_dir().join(format!("bmux-js-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("bmux-js-{name}-{}", std::process::id()));
         let file = directory.join(name);
         let _ = std::fs::remove_file(&file);
         file
@@ -155,6 +155,7 @@ mod tests {
             let mode = std::fs::metadata(&file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -167,7 +168,8 @@ mod tests {
         let kept = History::from_file(file.clone());
         assert_eq!(kept.inputs().len(), MOST);
         assert_eq!(kept.inputs().last(), Some(&(2 * MOST).to_string()));
-        assert_eq!(History::from_file(file).inputs(), kept.inputs());
+        assert_eq!(History::from_file(file.clone()).inputs(), kept.inputs());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]

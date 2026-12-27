@@ -245,13 +245,7 @@ mod tests {
     use super::*;
 
     fn test_paths() -> ConfigPaths {
-        let root = std::env::temp_dir().join(format!(
-            "bmux-scrollback-mode-state-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |duration| duration.as_nanos())
-        ));
+        let root = bmux_test_tmp::scratch_dir("bmux-scrollback-mode-state");
         ConfigPaths::new(
             root.join("config"),
             root.join("runtime"),

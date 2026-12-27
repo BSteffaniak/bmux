@@ -2287,11 +2287,7 @@ mod tests {
     use switchy_uuid::Uuid;
 
     fn temp_dir() -> PathBuf {
-        // Nextest runs these fixtures in separate processes: wall-clock samples
-        // are not an exclusive directory identity when clocks share resolution.
-        let dir = std::env::temp_dir().join(format!("bmux-recording-test-{}", Uuid::new_v4()));
-        fs::create_dir_all(&dir).expect("temp dir should be created");
-        dir
+        bmux_test_tmp::scratch_dir("bmux-recording-test")
     }
 
     /// The events of a recording, read segment by segment.

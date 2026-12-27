@@ -232,9 +232,7 @@ fn publish_directory_noreplace(source: &Path, target: &Path) -> Result<()> {
 mod publication_tests {
     #[test]
     fn no_replace_publication_rejects_competing_empty_directory() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-no-replace-{}", switchy_uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
+        let root = bmux_test_tmp::scratch_dir("bmux-no-replace");
         let source = root.join("staging");
         let target = root.join("published");
         std::fs::create_dir(&source).unwrap();

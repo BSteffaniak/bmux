@@ -71,6 +71,7 @@ use bmux_plugin_sdk::author::{
 };
 use bmux_plugin_sdk::definition::{ComponentRole, PluginHostServices};
 use bmux_plugin_sdk::{NativeLifecycleContext, PluginInvocationId, TypedServiceRegistry};
+pub use bmux_test_tmp::scratch_dir;
 pub use routes::{CallRecord, HostCallDeadline};
 use routes::{Dispatch, Routes, settle};
 
