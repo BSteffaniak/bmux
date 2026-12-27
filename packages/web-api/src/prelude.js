@@ -854,7 +854,11 @@
     constructor() { super(); this.aborted = false; this.reason = undefined; this.onabort = null; }
     throwIfAborted() { if (this.aborted) throw this.reason; }
     static abort(reason) { const c = new AbortController(); c.abort(reason); return c.signal; }
-    static timeout(ms) { const c = new AbortController(); later(() => c.abort(new DOMException("timed out", "TimeoutError")), ms); return c.signal; }
+    static timeout(ms) {
+      ms = Math.trunc(Number(ms));
+      if (!(ms >= 0 && ms <= Number.MAX_SAFE_INTEGER)) throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': the delay is outside the range of an unsigned integer.");
+      const c = new AbortController(); later(() => c.abort(new DOMException("timed out", "TimeoutError")), ms); return c.signal;
+    }
   }
   class AbortController {
     constructor() { this.signal = new AbortSignal(); }

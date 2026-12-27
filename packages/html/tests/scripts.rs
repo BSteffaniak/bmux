@@ -362,6 +362,22 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn signals_time_out_after_a_number() {
+                let document = load(r#"<body><script>
+                    window.log = [];
+                    for (const ms of ["100", 7.9, 0, null]) AbortSignal.timeout(ms).addEventListener("abort", () => log.push(ms + "@" + performance.now()));
+                    for (const ms of [-1, NaN, Infinity, undefined]) try { AbortSignal.timeout(ms); } catch (e) { log.push(e.name); }
+                </script></body>"#);
+                while let Some(next) = document.next_wake().unwrap() {
+                    document.tick(next).unwrap();
+                }
+                assert_eq!(
+                    eval(&document, "log.join()"),
+                    "TypeError,TypeError,TypeError,TypeError,0@0,null@0,7.9@7,100@100"
+                );
+            }
+
+            #[test]
             fn disclosures_toggle_with_events_and_activations() {
                 let document = load(r#"<body><details id="d"><summary id="s">More</summary><p>hidden body</p></details>
                     <script>window.toggles = 0; document.getElementById('d').addEventListener('toggle', () => toggles++);</script></body>"#);
