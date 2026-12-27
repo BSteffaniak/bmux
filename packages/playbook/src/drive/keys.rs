@@ -155,7 +155,7 @@ pub fn parse_key(token: &str) -> Result<KeyPress> {
     let key = parse_key_name(rest).ok_or_else(|| {
         bmux_error::err!(
             "unknown key '{token}'; use names like Enter, Esc, Tab, Backspace, Space, Up, Down, \
-             Left, Right, Home, End, PgUp, PgDn, Insert, Delete, F1-F12, KP0-KP9, KPEnter, single \
+             Left, Right, Home, End, PgUp, PgDn, Insert, Delete, F1-F20, KP0-KP9, KPEnter, single \
              characters, and modifiers C- (ctrl), M- (alt), S- (shift)"
         )
     })?;
@@ -216,7 +216,7 @@ fn parse_key_name(name: &str) -> Option<Key> {
                 return keypad_key(name.strip_prefix('_').unwrap_or(name)).map(Key::Keypad);
             }
             let number = lower.strip_prefix('f')?.parse::<u8>().ok()?;
-            if (1..=12).contains(&number) {
+            if (1..=20).contains(&number) {
                 Key::F(number)
             } else {
                 return None;
@@ -640,6 +640,14 @@ mod tests {
         );
         assert_eq!(keys("M-Esc"), "\x1b\x1b");
         assert_eq!(keys_in("C-Backspace", kitty(1)), "\x1b[127;5u");
+    }
+
+    #[test]
+    fn function_keys_go_up_to_f20() {
+        assert_eq!(keys("F13 S-F13 F20"), "\x1b[25~\x1b[25;2~\x1b[34~");
+        assert_eq!(keys_in("F13 F20", kitty(1)), "\x1b[57376u\x1b[57383u");
+        assert!(parse_key("F21").is_err());
+        assert!(parse_key("F0").is_err());
     }
 
     #[test]

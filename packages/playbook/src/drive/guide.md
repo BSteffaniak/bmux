@@ -46,7 +46,7 @@ actions.
   own id, so that a killed test leaves no session behind. With
   `--idle-limit SECS` it ends when no drive command used it for that long.
 - `bmux drive press KEY...` sends keys: `Enter Esc Tab S-Tab Backspace Space Up
-  Down Left Right Home End PgUp PgDn Insert Delete F1`-`F12`, single characters
+  Down Left Right Home End PgUp PgDn Insert Delete F1`-`F20`, single characters
   (`q`, `Q`, `/`, `:`), `C-c` (ctrl), `M-x` (alt), `S-Up` (shift), `C-M-Left`,
   repeats such as `Down*5`, and `KP0`-`KP9`, `KP+`, `KPEnter` on the keypad. Each
   key is encoded for the modes the program has set by then: xterm's bytes, or

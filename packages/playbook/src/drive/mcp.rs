@@ -352,7 +352,7 @@ fn tools() -> Value {
         (
             "press",
             action(
-                "Press keys and return the settled screen. Names: Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete F1-F12, KP0-KP9 KPEnter keypad, single characters (q Q /), C-x ctrl, M-x alt, S-x shift, repeats like Down*3.",
+                "Press keys and return the settled screen. Names: Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete F1-F20, KP0-KP9 KPEnter keypad, single characters (q Q /), C-x ctrl, M-x alt, S-x shift, repeats like Down*3.",
                 json!({
                     "keys": { "type": "array", "items": { "type": "string" }, "description": "e.g. [\"Down\", \"Down\", \"Enter\"] or [\"C-c\"]" },
                 }),

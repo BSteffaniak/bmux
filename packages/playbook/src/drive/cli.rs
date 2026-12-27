@@ -41,7 +41,7 @@ Typical loop:
   bmux drive stop                # quits, then lint: did it restore the terminal?
 
 Keys: Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete \
-F1-F12, KP0-KP9 KPEnter (keypad), single characters (q Q / :), C-x (ctrl), M-x (alt), S-x \
+F1-F20, KP0-KP9 KPEnter (keypad), single characters (q Q / :), C-x (ctrl), M-x (alt), S-x \
 (shift), repeats like Down*5.
 
 Run `bmux drive guide` for a fuller guide, or `bmux drive mcp` to serve these tools over MCP.";
