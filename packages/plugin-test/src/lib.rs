@@ -222,6 +222,8 @@ impl TestHost {
     }
 
     fn over(mode: Mode, data_dir: std::path::PathBuf, stores_files: bool) -> Self {
+        // A simulation loads no library and starts no real bmux: nothing to keep digests of.
+        #[cfg(not(feature = "simulator"))]
         bmux_test_tmp::share_executable_digests();
         let extensions = Arc::new(ExtensionPoints::new());
         bmux_plugin::host_lifecycle::declare(&extensions)

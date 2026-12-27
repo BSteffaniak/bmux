@@ -63,3 +63,7 @@ required-features = ["woff", "woff2"]
 [[example]]
 name              = "font_query"
 required-features = ["system"]
+
+[package.metadata.switchy.simulation]
+reason = "Shapes and draws text. The recording plugin links it to export recordings as pictures, which no run does."
+runs   = false

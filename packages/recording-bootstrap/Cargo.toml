@@ -14,6 +14,7 @@ version.workspace    = true
 bmux_config               = { workspace = true }
 bmux_recording_plugin_api = { workspace = true }
 bmux_recording_protocol   = { workspace = true }
+switchy_env               = { workspace = true, features = ["std"] }
 
 [features]
 fail-on-warnings = [

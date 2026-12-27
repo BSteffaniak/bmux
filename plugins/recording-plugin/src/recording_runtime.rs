@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, OnceLock, mpsc};
+use switchy_thread::thread;
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
@@ -475,7 +476,7 @@ impl RecordingRuntime {
         let files = match opened {
             Ok(files) => files,
             Err(error) => {
-                let _ = std::fs::remove_dir_all(&dir);
+                let _ = switchy_fs::sync::remove_dir_all(&dir);
                 return Err(error);
             }
         };
@@ -521,7 +522,7 @@ impl RecordingRuntime {
         let writer = match spawned {
             Ok(writer) => writer,
             Err(error) => {
-                let _ = std::fs::remove_dir_all(&dir);
+                let _ = switchy_fs::sync::remove_dir_all(&dir);
                 return Err(error).context("failed to spawn recording writer thread");
             }
         };
@@ -1127,7 +1128,7 @@ impl Drop for UnfinishedCut {
         if let Some(dir) = self.dir.take() {
             // Some systems do not remove a directory with an open file.
             self.owner = None;
-            if let Err(error) = std::fs::remove_dir_all(&dir) {
+            if let Err(error) = switchy_fs::sync::remove_dir_all(&dir) {
                 switchy_log::warn!("failed removing unfinished cut {}: {error}", dir.display());
             }
         }
@@ -1193,18 +1194,23 @@ fn normalize_recording_name(name: Option<String>) -> Result<Option<String>> {
     Ok(Some(trimmed.to_string()))
 }
 
+/// Whether a lock was not taken because another holds it.
+fn is_busy(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::WouldBlock
+}
+
 /// What a recording's writer thread owns from the start.
 struct WriterFiles {
     owner: Option<ownership::OwnerLock>,
-    segment: std::fs::File,
+    segment: switchy_fs::sync::File,
     /// A process capture's live output file.
-    raw: Option<BufWriter<std::fs::File>>,
+    raw: Option<BufWriter<switchy_fs::sync::File>>,
 }
 
 struct WriterTask {
     rx: mpsc::Receiver<WriterMessage>,
-    segment: BufWriter<std::fs::File>,
-    raw: Option<BufWriter<std::fs::File>>,
+    segment: BufWriter<switchy_fs::sync::File>,
+    raw: Option<BufWriter<switchy_fs::sync::File>>,
     recording_dir: PathBuf,
     manifest_path: PathBuf,
     summary: RecordingSummary,
@@ -1236,7 +1242,15 @@ impl WriterRun {
         let summary = task.summary.clone();
         let written =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Writer::new(task).run()))
-                .unwrap_or_else(|_| Err(bmux_error::err!("the recording writer panicked")));
+                .unwrap_or_else(|panic| {
+                    // A simulated kill unwinds, and a process that was killed finishes nothing.
+                    #[cfg(feature = "simulator")]
+                    if panic.is::<switchy_thread::simulator::Killed>() {
+                        std::panic::resume_unwind(panic);
+                    }
+                    drop(panic);
+                    Err(bmux_error::err!("the recording writer panicked"))
+                });
         let error = match written {
             Ok(summary) => {
                 if let Some(owner) = self.owner {
@@ -1486,7 +1500,7 @@ impl Writer {
 fn open_next_recording_segment(
     recording_dir: &Path,
     segment_name: &str,
-) -> Result<BufWriter<std::fs::File>> {
+) -> Result<BufWriter<switchy_fs::sync::File>> {
     let segment_path = recording_dir.join(segment_name);
     let file = crate::platform::open_append(&segment_path)
         .with_context(|| format!("failed opening new segment file {}", segment_path.display()))?;
@@ -1506,7 +1520,7 @@ fn write_encoded_frame(writer: &mut impl Write, encoded: &[u8]) -> std::io::Resu
 }
 
 fn append_live_output(
-    raw: Option<&mut BufWriter<std::fs::File>>,
+    raw: Option<&mut BufWriter<switchy_fs::sync::File>>,
     event: &QueuedEvent,
 ) -> Result<()> {
     if event.kind == RecordingEventKind::PaneOutputRaw
@@ -1548,7 +1562,7 @@ fn prune_closed_segments(
         let _ = closed_segments.pop_front();
 
         let segment_path = recording_dir.join(&name);
-        if let Err(error) = std::fs::remove_file(&segment_path)
+        if let Err(error) = switchy_fs::sync::remove_file(&segment_path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
             return Err(error).with_context(|| {
@@ -1573,19 +1587,18 @@ fn prune_closed_segments(
 fn compute_total_segment_bytes(recording_dir: &Path, segments: &[String]) -> u64 {
     segments
         .iter()
-        .map(|name| std::fs::metadata(recording_dir.join(name)).map_or(0, |m| m.len()))
+        .map(|name| switchy_fs::sync::metadata(recording_dir.join(name)).map_or(0, |m| m.len()))
         .sum()
 }
 
 fn list_segment_names(recording_dir: &Path) -> Result<Vec<String>> {
     let mut indexed = Vec::new();
-    for entry in std::fs::read_dir(recording_dir).with_context(|| {
+    for entry in switchy_fs::sync::read_dir_sorted(recording_dir).with_context(|| {
         format!(
             "failed reading recording directory {}",
             recording_dir.display()
         )
     })? {
-        let entry = entry?;
         if !entry.file_type()?.is_file() {
             continue;
         }
@@ -1607,7 +1620,7 @@ fn list_segment_names(recording_dir: &Path) -> Result<Vec<String>> {
 
 #[cfg(test)]
 fn read_recording_events(path: &Path) -> Result<Vec<RecordingEventEnvelope>> {
-    let bytes = std::fs::read(path)
+    let bytes = switchy_fs::sync::read(path)
         .with_context(|| format!("failed reading recording segment {}", path.display()))?;
     let result = read_frames::<RecordingEventEnvelope>(&bytes).map_err(|error| {
         bmux_error::err!(
@@ -1663,7 +1676,7 @@ fn read_segment(
 ) -> Result<SegmentEnd> {
     use std::io::Read as _;
     let context = || format!("failed reading recording segment {}", path.display());
-    let file = std::fs::File::open(path).with_context(context)?;
+    let file = switchy_fs::sync::File::open(path).with_context(context)?;
     let mut reader = std::io::BufReader::new(file);
     let mut frame = Vec::new();
     let mut offset = 0_u64;
@@ -1723,7 +1736,7 @@ struct RotatingSegments<'a> {
     segment_limit_bytes: u64,
     segment_bytes: u64,
     segment_names: Vec<String>,
-    writer: BufWriter<std::fs::File>,
+    writer: BufWriter<switchy_fs::sync::File>,
 }
 
 impl<'a> RotatingSegments<'a> {
@@ -1739,7 +1752,10 @@ impl<'a> RotatingSegments<'a> {
         })
     }
 
-    fn open_segment(recording_dir: &Path, segment_name: &str) -> Result<BufWriter<std::fs::File>> {
+    fn open_segment(
+        recording_dir: &Path,
+        segment_name: &str,
+    ) -> Result<BufWriter<switchy_fs::sync::File>> {
         let path = recording_dir.join(segment_name);
         Ok(BufWriter::new(
             crate::platform::open_append(&path).with_context(|| {
@@ -1772,16 +1788,20 @@ impl<'a> RotatingSegments<'a> {
 
 fn copy_owner_client_metadata(source_dir: &Path, dest_dir: &Path) -> Result<()> {
     let owner_path = source_dir.join("owner-client-id.txt");
-    if !owner_path.exists() {
+    if !switchy_fs::exists(&owner_path) {
         return Ok(());
     }
-    std::fs::copy(&owner_path, dest_dir.join("owner-client-id.txt")).with_context(|| {
-        format!(
-            "failed copying owner client metadata from {}",
-            owner_path.display()
-        )
-    })?;
-    Ok(())
+    switchy_fs::sync::read(&owner_path)
+        .map_err(bmux_error::Error::from)
+        .and_then(|owner| {
+            crate::durable::write_atomic(&dest_dir.join("owner-client-id.txt"), &owner)
+        })
+        .with_context(|| {
+            format!(
+                "failed copying owner client metadata from {}",
+                owner_path.display()
+            )
+        })
 }
 
 fn push_cut_stream_opened_baseline(
@@ -2090,7 +2110,7 @@ impl CutDisplayTrack {
 
         let output_path = dest_dir.join(format!("display-{}.bin", self.client));
         let mut writer = BufWriter::new(
-            std::fs::OpenOptions::new()
+            switchy_fs::sync::OpenOptions::new()
                 .create(true)
                 .write(true)
                 .truncate(true)
@@ -2114,7 +2134,7 @@ const FILE_TIME_GRAIN_NS: i128 = 2_000_000_000;
 
 /// When the file at `path` last changed, in nanoseconds since the Unix epoch.
 fn modified_ns(path: &Path) -> Option<i128> {
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let modified = switchy_fs::sync::metadata(path).ok()?.modified().ok()?;
     i128::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_nanos()).ok()
 }
 
@@ -2133,13 +2153,12 @@ fn display_tracks_for_cut(
 /// The files of every display track in `source_dir`, in order, by client.
 fn display_track_files(source_dir: &Path) -> Result<BTreeMap<Uuid, Vec<PathBuf>>> {
     let mut segments_of: BTreeMap<Uuid, Vec<(u64, PathBuf)>> = BTreeMap::new();
-    for entry in std::fs::read_dir(source_dir).with_context(|| {
+    for entry in switchy_fs::sync::read_dir_sorted(source_dir).with_context(|| {
         format!(
             "failed reading recording directory {}",
             source_dir.display()
         )
     })? {
-        let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
         if let Some((client, segment)) = parse_display_track_source_name(&name)
             && entry.file_type()?.is_file()
@@ -2164,7 +2183,7 @@ fn display_track_files(source_dir: &Path) -> Result<BTreeMap<Uuid, Vec<PathBuf>>
 fn read_track_frames(files: &[PathBuf]) -> Result<Vec<DisplayTrackEnvelope>> {
     let mut frames = Vec::new();
     for path in files {
-        let bytes = match std::fs::read(path) {
+        let bytes = match switchy_fs::sync::read(path) {
             Ok(bytes) => bytes,
             // A client of an older bmux removes its old segments whoever reads them.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -2224,7 +2243,7 @@ fn write_manifest_with(
 }
 
 fn read_manifest(path: &Path) -> Result<RecordingSummary> {
-    let bytes = std::fs::read(path)
+    let bytes = switchy_fs::sync::read(path)
         .with_context(|| format!("failed reading recording manifest {}", path.display()))?;
     let manifest: Manifest = serde_json::from_slice(&bytes)?;
     Ok(manifest.summary)
@@ -2268,7 +2287,7 @@ fn payload_size(payload: &RecordingPayload) -> u64 {
 
 #[allow(clippy::cast_possible_truncation)]
 fn epoch_millis_now() -> u64 {
-    SystemTime::now()
+    switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
 }

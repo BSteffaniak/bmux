@@ -42,10 +42,10 @@ use bmux_plugin_runtime::rt::services::{
 use bmux_recording_protocol::{RecordingEventKind, RecordingPayload as ProtocolRecordingPayload};
 use bmux_recording_runtime::{RecordMeta, RecordingSink, RecordingSinkHandle};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::BTreeMap;
 use std::task::{Context, Poll, Waker};
+use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, RwLock};
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 
@@ -281,7 +281,7 @@ impl RecordingBridge {
             events,
             filters: RwLock::new(Vec::new()),
             next_seq: Mutex::new(1),
-            acks: Mutex::new(HashMap::new()),
+            acks: Mutex::new(BTreeMap::new()),
             closed: AtomicBool::new(false),
         });
         self.0
@@ -352,7 +352,7 @@ struct Attachment {
     filters: RwLock<Vec<CaptureFilter>>,
     /// Held across a push: frames reach the stream in sequence order.
     next_seq: Mutex<u64>,
-    acks: Mutex<HashMap<u64, std::sync::mpsc::SyncSender<Result<(), String>>>>,
+    acks: Mutex<BTreeMap<u64, switchy_thread::sync::mpsc::SyncSender<Result<(), String>>>>,
     closed: AtomicBool,
 }
 
@@ -375,7 +375,7 @@ impl Attachment {
         kind: RecordingEventKind,
         payload: RecordingPayload,
         meta: RecordMeta,
-        ack: Option<std::sync::mpsc::SyncSender<Result<(), String>>>,
+        ack: Option<switchy_thread::sync::mpsc::SyncSender<Result<(), String>>>,
     ) -> Result<(), String> {
         let mut next = self
             .next_seq
@@ -435,7 +435,7 @@ impl RecordingSink for ForwardSink {
         if self.0.closed.load(Ordering::Acquire) {
             return Err(Attachment::detached());
         }
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
         self.0.push(kind, payload, meta, Some(sender))?;
         receiver.recv().map_err(|_| {
             "recording sink detached before the recording plugin acknowledged this checked \
@@ -615,7 +615,8 @@ impl Attached {
     /// push wakes it directly, with no runtime involved) or until
     /// `interrupted` holds after an unpark of this thread.
     pub fn next_blocking(&mut self, interrupted: impl Fn() -> bool) -> Next {
-        let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+        // simulation-safe: see `ThreadWaker`.
+        let waker = Waker::from(std::sync::Arc::new(ThreadWaker(std::thread::current())));
         let cx = Context::from_waker(&waker);
         loop {
             match self.0.poll_next(&cx) {
@@ -625,6 +626,7 @@ impl Attached {
                 Poll::Pending if interrupted() => return Next::Interrupted,
                 // A wake (or an unpark) before parking leaves its token, so
                 // none is lost; a spurious return polls again.
+                // simulation-safe: see `ThreadWaker`.
                 Poll::Pending => std::thread::park(),
             }
         }
@@ -648,6 +650,7 @@ pub enum Next {
 }
 
 /// Wakes the thread parked in [`Attached::next_blocking`].
+// simulation-safe: only a dynamic library's plugin waits here, and simulations load none.
 struct ThreadWaker(std::thread::Thread);
 
 impl std::task::Wake for ThreadWaker {

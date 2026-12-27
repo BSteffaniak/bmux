@@ -10,13 +10,14 @@ mod native;
 #[cfg(not(any(unix, windows)))]
 compile_error!("interactive recording supports Unix and Windows hosts only");
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "simulator")))]
 #[path = "platform/windows_storage.rs"]
 mod storage;
-#[cfg(unix)]
+// Simulated files behave as on Unix, whatever the host.
+#[cfg(any(unix, feature = "simulator"))]
 #[path = "platform/unix_storage.rs"]
 mod storage;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "simulator")))]
 #[path = "platform/windows_security.rs"]
 mod windows_security;
 pub(crate) use native::{

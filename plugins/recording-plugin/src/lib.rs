@@ -71,8 +71,8 @@ use bmux_recording_runtime::{
     RecordMeta, RecordingSink, RecordingSinkHandle, RollingRecordingSettings,
 };
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use switchy_thread::sync::{Arc, Mutex, RwLock};
+use switchy_time::Instant;
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 
@@ -241,8 +241,11 @@ impl Default for RecordingPlugin {
 }
 
 fn slot_mut<T>(
-    slot: &std::sync::RwLock<T>,
-) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, bmux_plugin_sdk::PluginCommandError> {
+    slot: &switchy_thread::sync::RwLock<T>,
+) -> std::result::Result<
+    switchy_thread::sync::RwLockWriteGuard<'_, T>,
+    bmux_plugin_sdk::PluginCommandError,
+> {
     slot.write()
         .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
 }
@@ -728,7 +731,7 @@ const MAX_RECORDING_TASKS: usize = 16;
 #[derive(Default)]
 struct AcceptedCuts {
     running: Mutex<usize>,
-    done: std::sync::Condvar,
+    done: switchy_thread::sync::Condvar,
 }
 
 impl AcceptedCuts {
@@ -747,14 +750,14 @@ impl AcceptedCuts {
             running = self
                 .done
                 .wait(running)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         }
     }
 
-    fn count(&self) -> std::sync::MutexGuard<'_, usize> {
+    fn count(&self) -> switchy_thread::sync::MutexGuard<'_, usize> {
         self.running
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 }
 
@@ -781,11 +784,11 @@ pub struct RecordingOwner {
     tasks: Arc<Mutex<Vec<rt::JoinHandle<()>>>>,
     prune: Arc<Mutex<Option<PruneWorker>>>,
     process: Arc<RwLock<Option<process_runtime::ProcessBinding>>>,
-    cleanup_failed: Arc<std::sync::atomic::AtomicBool>,
+    cleanup_failed: Arc<switchy_thread::sync::atomic::AtomicBool>,
     /// A queued cut or export job panicked.
-    task_panicked: Arc<std::sync::atomic::AtomicBool>,
+    task_panicked: Arc<switchy_thread::sync::atomic::AtomicBool>,
     lifecycle: Arc<switchy_async::sync::Mutex<()>>,
-    activation_claimed: Arc<std::sync::atomic::AtomicBool>,
+    activation_claimed: Arc<switchy_thread::sync::atomic::AtomicBool>,
     /// Removes the directories of deleted and pruned recordings.
     remove_tree: Arc<maintenance::RemoveTree>,
     /// A dynamic activation's attachment to the host recording bridge.
@@ -821,10 +824,10 @@ impl RecordingOwner {
             tasks: Arc::new(Mutex::new(Vec::new())),
             prune: Arc::new(Mutex::new(None)),
             process: Arc::new(RwLock::new(None)),
-            cleanup_failed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            task_panicked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cleanup_failed: Arc::new(switchy_thread::sync::atomic::AtomicBool::new(false)),
+            task_panicked: Arc::new(switchy_thread::sync::atomic::AtomicBool::new(false)),
             lifecycle: Arc::new(switchy_async::sync::Mutex::new(())),
-            activation_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            activation_claimed: Arc::new(switchy_thread::sync::atomic::AtomicBool::new(false)),
             remove_tree: Arc::new(maintenance::remove_tree),
             capture: None,
         }
@@ -905,10 +908,10 @@ impl RecordingOwner {
         // activation remains owned until explicit successful cleanup.
         if self
             .cleanup_failed
-            .load(std::sync::atomic::Ordering::Acquire)
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
             || self
                 .activation_claimed
-                .swap(true, std::sync::atomic::Ordering::AcqRel)
+                .swap(true, switchy_thread::sync::atomic::Ordering::AcqRel)
         {
             return Err(PluginCommandError::unavailable(
                 "recording active or cleanup required",
@@ -1002,7 +1005,7 @@ impl RecordingOwner {
             // Teardown may already have cancelled it; only a panic fails.
             if task.await.is_err_and(|error| error.is_panic()) {
                 self.cleanup_failed
-                    .store(true, std::sync::atomic::Ordering::Release);
+                    .store(true, switchy_thread::sync::atomic::Ordering::Release);
                 return Err(PluginCommandError::failed("recording prune task panicked"));
             }
         }
@@ -1016,13 +1019,13 @@ impl RecordingOwner {
         );
         let mut task_failed = self
             .task_panicked
-            .load(std::sync::atomic::Ordering::Acquire);
+            .load(switchy_thread::sync::atomic::Ordering::Acquire);
         for task in tasks {
             task_failed |= task.await.is_err_and(|error| error.is_panic());
         }
         if task_failed {
             self.cleanup_failed
-                .store(true, std::sync::atomic::Ordering::Release);
+                .store(true, switchy_thread::sync::atomic::Ordering::Release);
             return Err(PluginCommandError::failed(
                 "recording export task panicked; cleanup required",
             ));
@@ -1033,7 +1036,7 @@ impl RecordingOwner {
         let _lifecycle = self.lifecycle.lock().await;
         if self
             .cleanup_failed
-            .load(std::sync::atomic::Ordering::Acquire)
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
         {
             return Err(PluginCommandError::failed(
                 "recording producer failed; cleanup requires explicit recovery",
@@ -1051,7 +1054,7 @@ impl RecordingOwner {
                 .lock()
                 .map_err(|_| PluginCommandError::failed("manual runtime poisoned"))?;
             if let Some(held) = runtime.held_recording()
-                && Path::new(&held.path).join("process-capture").exists()
+                && switchy_fs::exists(Path::new(&held.path).join("process-capture"))
             {
                 return Err(PluginCommandError::unavailable(
                     "recording cleanup required: managed process capture must finish explicitly",
@@ -1107,7 +1110,7 @@ impl RecordingOwner {
             .remove_sink()
             .map_err(PluginCommandError::failed)?;
         self.activation_claimed
-            .store(false, std::sync::atomic::Ordering::Release);
+            .store(false, switchy_thread::sync::atomic::Ordering::Release);
         Ok(())
     }
     /// The process service for one call, under that call's host authority.
@@ -1192,7 +1195,7 @@ impl RecordingOwner {
         without_input: bool,
     ) -> bmux_error::Result<RecordingSummary> {
         // Clients write what they drew before this moment, and the cut waits for it.
-        let told_at_ns = std::time::SystemTime::now()
+        let told_at_ns = switchy_time::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .and_then(|now| u64::try_from(now.as_nanos()).ok())
@@ -1811,10 +1814,10 @@ impl RecordingOwner {
             })
     }
     /// The jobs. Nothing that holds them can leave them half changed.
-    fn recording_jobs(&self) -> std::sync::MutexGuard<'_, jobs::JobBook> {
+    fn recording_jobs(&self) -> switchy_thread::sync::MutexGuard<'_, jobs::JobBook> {
         self.jobs
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
     fn recording_list_generated(&self) -> Vec<recording_types::RecordingSummary> {
         Self::or_logged("list", self.handle_list())
@@ -1869,7 +1872,7 @@ impl RecordingOwner {
 
         if self
             .task_panicked
-            .load(std::sync::atomic::Ordering::Acquire)
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
         {
             return Err(generated_failed("prior recording task panicked"));
         }
@@ -1894,7 +1897,7 @@ impl RecordingOwner {
             if std::panic::catch_unwind(run).is_err() {
                 owner
                     .task_panicked
-                    .store(true, std::sync::atomic::Ordering::Release);
+                    .store(true, switchy_thread::sync::atomic::Ordering::Release);
             }
         }));
 
@@ -2462,7 +2465,7 @@ pub(crate) fn recording_error_message(error: &recording_types::RecordingError) -
 
 fn new_recording_job(kind: recording_types::RecordingJobKind) -> recording_types::RecordingJob {
     recording_types::RecordingJob {
-        id: switchy_uuid::Uuid::new_v4(),
+        id: durable::new_id(),
         kind,
         status: recording_types::RecordingJobStatus::Queued,
         recording_id: None,
@@ -2582,7 +2585,7 @@ fn collect_rolling_usage(root: &Path) -> std::io::Result<RecordingRollingUsage> 
     let mut bytes = 0_u64;
     let mut files = 0_u64;
     let mut directories = 0_u64;
-    if !root.exists() {
+    if !switchy_fs::exists(root) {
         return Ok(RecordingRollingUsage {
             bytes,
             files,
@@ -2605,15 +2608,16 @@ fn collect_rolling_usage_recursive(
     files: &mut u64,
     directories: &mut u64,
 ) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
+    for entry in switchy_fs::sync::read_dir_sorted(dir)? {
         let path = entry.path();
-        if path.is_dir() {
+        // Follows symbolic links; one that leads nowhere counts for nothing.
+        let Ok(meta) = switchy_fs::sync::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
             *directories += 1;
             collect_rolling_usage_recursive(&path, bytes, files, directories)?;
-        } else if path.is_file()
-            && let Ok(meta) = entry.metadata()
-        {
+        } else if meta.is_file() {
             *bytes += meta.len();
             *files += 1;
         }
@@ -2622,16 +2626,18 @@ fn collect_rolling_usage_recursive(
 }
 
 fn clear_rolling_root(root: &Path) -> std::io::Result<()> {
-    if !root.exists() {
+    if !switchy_fs::exists(root) {
         return Ok(());
     }
-    for entry in std::fs::read_dir(root)? {
-        let entry = entry?;
+    for entry in switchy_fs::sync::read_dir_sorted(root)? {
         let path = entry.path();
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path)?;
-        } else if path.is_file() {
-            std::fs::remove_file(&path)?;
+        let Ok(meta) = switchy_fs::sync::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            switchy_fs::sync::remove_dir_all(&path)?;
+        } else if meta.is_file() {
+            switchy_fs::sync::remove_file(&path)?;
         }
     }
     Ok(())

@@ -4,10 +4,12 @@
 //! manifest exists until the recording is finished, and then removes the file.
 //! The system drops the lock when the process ends, however it ends, so a
 //! recording that is not finished and whose lock is free was interrupted.
+use super::is_busy;
 use bmux_error::Result;
-use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_fs::sync::File;
+use switchy_time::Instant;
 
 pub(super) const OWNER_LOCK_FILE_NAME: &str = "owner.lock";
 
@@ -34,16 +36,16 @@ impl OwnerLock {
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Some(Self { file, path })),
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(2));
+                Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                    switchy_thread::thread::sleep(Duration::from_millis(2));
                 }
-                Err(TryLockError::WouldBlock) => {
+                Err(error) if is_busy(&error) => {
                     bmux_error::bail!("{} is owned by another process", dir.display())
                 }
-                Err(TryLockError::Error(error)) => {
+                Err(error) => {
                     switchy_log::warn!("recording {} has no owner lock: {error}", dir.display());
                     drop(file);
-                    let _ = std::fs::remove_file(&path);
+                    let _ = switchy_fs::sync::remove_file(&path);
                     return Ok(None);
                 }
             }
@@ -52,7 +54,7 @@ impl OwnerLock {
 
     /// The recording is finished: nothing owns it any more.
     pub(super) fn finish(self) {
-        if let Err(error) = std::fs::remove_file(&self.path) {
+        if let Err(error) = switchy_fs::sync::remove_file(&self.path) {
             switchy_log::warn!("failed removing {}: {error}", self.path.display());
         }
     }

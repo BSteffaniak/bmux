@@ -11,12 +11,13 @@ use super::{
     read_segment, write_settled_manifest,
 };
 use bmux_error::{Context, Result};
+use bmux_plugin_runtime::run_shared::RunShared;
 use bmux_recording_protocol::live_files::SEGMENTS_LOCK_FILE_NAME;
 use bmux_recording_protocol::{RECORDING_FORMAT_VERSION, RecordingSummary};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
+use switchy_thread::sync::{Mutex, PoisonError};
 use switchy_uuid::Uuid;
 
 /// A recording without a lock file (from an older bmux) may still have a live writer. It counts
@@ -32,7 +33,7 @@ const SET_ASIDE_PREFIX: &str = ".deleted-";
 pub(crate) type RemoveTree = dyn Fn(&Path) -> std::io::Result<()> + Send + Sync;
 
 pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(path) {
+    match switchy_fs::sync::remove_dir_all(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -40,7 +41,7 @@ pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
 
 /// Every directory directly in `root`, by path; none when `root` does not exist.
 fn directories(root: &Path) -> Result<Vec<PathBuf>> {
-    let entries = match std::fs::read_dir(root) {
+    let entries = match switchy_fs::sync::read_dir_sorted(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
@@ -49,9 +50,11 @@ fn directories(root: &Path) -> Result<Vec<PathBuf>> {
         }
     };
     Ok(entries
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
+        .iter()
+        .filter_map(|entry| {
+            let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            is_directory.then(|| entry.path())
+        })
         .collect())
 }
 
@@ -64,19 +67,18 @@ fn file_name(path: &Path) -> &str {
 /// Whether nothing in `dir` changed for `quiet`.
 fn quiet_for(dir: &Path, quiet: Duration) -> bool {
     let modified = |path: &Path| {
-        std::fs::metadata(path)
+        switchy_fs::sync::metadata(path)
             .and_then(|data| data.modified())
             .ok()
     };
-    let newest = std::fs::read_dir(dir)
+    let newest = switchy_fs::sync::read_dir_sorted(dir)
         .into_iter()
-        .flatten()
         .flatten()
         .filter_map(|entry| modified(&entry.path()))
         .chain(modified(dir))
         .max();
     newest.is_some_and(|newest| {
-        SystemTime::now()
+        switchy_time::now()
             .duration_since(newest)
             .is_ok_and(|age| age >= quiet)
     })
@@ -91,7 +93,7 @@ fn settled_summary(dir: &Path) -> Result<RecordingSummary> {
     let summary = read_manifest(&manifest_path)?;
     // A process capture that lost its owner has its own recovery, which compares the recording
     // with what the terminal delivered.
-    if summary.ended_epoch_ms.is_some() || dir.join(PROCESS_CAPTURE_FILE_NAME).exists() {
+    if summary.ended_epoch_ms.is_some() || switchy_fs::exists(dir.join(PROCESS_CAPTURE_FILE_NAME)) {
         return Ok(summary);
     }
     let owner = owner_of(dir);
@@ -108,14 +110,14 @@ fn settled_summary(dir: &Path) -> Result<RecordingSummary> {
         _ if quiet_for(dir, UNKNOWN_OWNER_QUIET) => None,
         _ => return Ok(summary),
     };
-    let failure = unsettled_failures().get(file_name(dir)).cloned();
+    let failure = unsettled_failures(|reasons| reasons.get(file_name(dir)).cloned());
     let outcome = failure.as_deref().map_or_else(
         || RecordingOutcome::interrupted("the server that wrote it ended before finishing it"),
         RecordingOutcome::failed,
     );
     let state = outcome.state;
     settle(dir, &mut summary, outcome)?;
-    unsettled_failures().remove(file_name(dir));
+    unsettled_failures(|reasons| reasons.remove(file_name(dir)));
     if let Some(lock) = lock {
         lock.finish();
     }
@@ -162,7 +164,12 @@ pub(super) fn settle(
         // Another version's events are not readable here; when they were written is.
         last_wall_ms = segments
             .iter()
-            .filter_map(|name| std::fs::metadata(dir.join(name)).ok()?.modified().ok())
+            .filter_map(|name| {
+                switchy_fs::sync::metadata(dir.join(name))
+                    .ok()?
+                    .modified()
+                    .ok()
+            })
             .max()
             .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
             .and_then(|modified| u64::try_from(modified.as_millis()).ok());
@@ -181,25 +188,28 @@ pub(super) fn settle(
 
 /// Why recordings of this process failed whose manifest could not say so yet, by directory name
 /// (their id). Whatever settles one later, such as a listing, takes the reason from here.
-fn unsettled_failures() -> MutexGuard<'static, BTreeMap<String, String>> {
-    static REASONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
-    REASONS.lock().unwrap_or_else(PoisonError::into_inner)
+fn unsettled_failures<R>(with: impl FnOnce(&mut BTreeMap<String, String>) -> R) -> R {
+    // simulation-safe: one per process
+    static REASONS: RunShared<Mutex<BTreeMap<String, String>>> = RunShared::new(Mutex::default);
+    REASONS.with(|reasons| with(&mut reasons.lock().unwrap_or_else(PoisonError::into_inner)))
 }
 
 /// Finish the manifest of a recording whose writer failed; returns whether it is finished. A
 /// managed process's recording stays unfinished for its own recovery. On a disk that is still
 /// full nothing can be written: the lock file then stays, and a later pass settles it.
 pub(super) fn settle_failed(dir: &Path, mut summary: RecordingSummary, reason: &str) -> bool {
-    if dir.join(PROCESS_CAPTURE_FILE_NAME).exists() {
+    if switchy_fs::exists(dir.join(PROCESS_CAPTURE_FILE_NAME)) {
         return false;
     }
     match settle(dir, &mut summary, RecordingOutcome::failed(reason)) {
         Ok(()) => {
-            unsettled_failures().remove(file_name(dir));
+            unsettled_failures(|reasons| reasons.remove(file_name(dir)));
             true
         }
         Err(error) => {
-            unsettled_failures().insert(file_name(dir).to_string(), reason.to_string());
+            unsettled_failures(|reasons| {
+                reasons.insert(file_name(dir).to_string(), reason.to_string())
+            });
             switchy_log::warn!("failed settling recording {}: {error:#}", dir.display());
             false
         }
@@ -220,7 +230,9 @@ pub(super) fn settle_failed_if_unsettled(dir: &Path, reason: &str) {
 }
 
 fn cut_off(path: &Path, len: u64) -> std::io::Result<()> {
-    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let file = switchy_fs::sync::OpenOptions::new()
+        .write(true)
+        .open(path)?;
     file.set_len(len)?;
     file.sync_all()
 }
@@ -232,7 +244,9 @@ fn cut_off(path: &Path, len: u64) -> std::io::Result<()> {
 pub fn list_recordings(root: &Path) -> Result<Vec<RecordingSummary>> {
     let mut recordings = directories(root)?
         .iter()
-        .filter(|dir| !file_name(dir).starts_with('.') && dir.join(MANIFEST_FILE_NAME).exists())
+        .filter(|dir| {
+            !file_name(dir).starts_with('.') && switchy_fs::exists(dir.join(MANIFEST_FILE_NAME))
+        })
         .filter_map(|dir| settled_or_as_written(dir))
         .collect::<Vec<_>>();
     recordings.sort_by_key(|recording| std::cmp::Reverse(recording.started_epoch_ms));
@@ -257,7 +271,7 @@ pub(crate) fn recording_outcome(dir: &Path) -> Option<RecordingOutcome> {
     struct Ended {
         outcome: Option<RecordingOutcome>,
     }
-    let bytes = std::fs::read(dir.join(MANIFEST_FILE_NAME)).ok()?;
+    let bytes = switchy_fs::sync::read(dir.join(MANIFEST_FILE_NAME)).ok()?;
     serde_json::from_slice::<Ended>(&bytes).ok()?.outcome
 }
 
@@ -289,7 +303,7 @@ pub(crate) fn prune_recordings(
         if name.starts_with('.') {
             continue;
         }
-        if !dir.join(MANIFEST_FILE_NAME).exists() {
+        if !switchy_fs::exists(dir.join(MANIFEST_FILE_NAME)) {
             if let Some(aside) = set_aside_debris(&dir) {
                 remove_or_warn(&aside, remove);
             }
@@ -341,7 +355,7 @@ fn remove_or_warn(dir: &Path, remove: &RemoveTree) -> bool {
 /// Returns where it is now: where it was, when it cannot be renamed.
 fn set_aside(dir: &Path) -> PathBuf {
     let aside = dir.with_file_name(format!("{SET_ASIDE_PREFIX}{}", Uuid::new_v4()));
-    match std::fs::rename(dir, &aside) {
+    match switchy_fs::sync::rename(dir, &aside) {
         Ok(()) => aside,
         Err(error) => {
             switchy_log::warn!("failed setting {} aside: {error}", dir.display());
@@ -371,17 +385,17 @@ fn set_aside_debris(dir: &Path) -> Option<PathBuf> {
             None
         }
     };
-    if dir.join(MANIFEST_FILE_NAME).exists() {
+    if switchy_fs::exists(dir.join(MANIFEST_FILE_NAME)) {
         return None;
     }
     Some(set_aside(dir))
 }
 
 fn holds_only_recording_files(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = switchy_fs::sync::read_dir_sorted(dir) else {
         return false;
     };
-    entries.flatten().all(|entry| {
+    entries.iter().all(|entry| {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             return false;
@@ -425,7 +439,7 @@ pub(crate) fn remove_ended_runs(root: &Path, remove: &RemoveTree) {
 pub(crate) fn set_aside_recording(root: &Path, id: Uuid) -> Result<(RecordingSummary, PathBuf)> {
     let dir = root.join(id.to_string());
     let manifest_path = dir.join(MANIFEST_FILE_NAME);
-    if !manifest_path.exists() {
+    if !switchy_fs::exists(&manifest_path) {
         bmux_error::bail!("recording not found: {id}")
     }
     // Held until the directory is out of the way.
@@ -454,7 +468,7 @@ pub(crate) fn remove_set_aside(dir: &Path, remove: &RemoveTree) -> Result<()> {
 pub(crate) fn delete_all_recordings(root: &Path, remove: &RemoveTree) -> Result<usize> {
     let mut deleted = 0;
     for dir in directories(root)? {
-        if file_name(&dir).starts_with('.') || !dir.join(MANIFEST_FILE_NAME).exists() {
+        if file_name(&dir).starts_with('.') || !switchy_fs::exists(dir.join(MANIFEST_FILE_NAME)) {
             continue;
         }
         let owner = owner_of(&dir);

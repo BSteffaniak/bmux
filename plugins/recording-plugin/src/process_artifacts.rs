@@ -244,7 +244,7 @@ mod publication_tests {
     }
 }
 
-type ArtifactWriter = BufWriter<File>;
+type ArtifactWriter = BufWriter<switchy_fs::sync::File>;
 
 /// The artifacts written from the recording's events; only the selected ones exist.
 struct SegmentWriters {

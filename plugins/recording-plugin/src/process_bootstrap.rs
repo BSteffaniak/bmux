@@ -220,8 +220,15 @@ fn start_owned(root: &Path, executable: &Path) -> Result<std::process::Output> {
     let paths = paths(root);
     ensure!(executable.is_absolute(), "BMUX executable is not absolute");
     let diagnostics_path = root.join(format!("server-launch-{}.stderr", Uuid::new_v4()));
-    let diagnostics = crate::platform::create_new(&diagnostics_path)
-        .context("creating dedicated server launch diagnostics")?;
+    // Private from its creation; the child then gets a file handle of its own.
+    drop(
+        crate::platform::create_new(&diagnostics_path)
+            .context("creating dedicated server launch diagnostics")?,
+    );
+    let diagnostics = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&diagnostics_path)
+        .context("opening dedicated server launch diagnostics")?;
     let mut command = Command::new(executable);
     command.env_clear();
     keep_digest_cache(&mut command);

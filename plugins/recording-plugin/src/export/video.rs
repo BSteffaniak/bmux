@@ -19,9 +19,9 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
-use switchy_thread::sync::{Arc, Mutex, PoisonError, mpsc};
 use switchy_thread::thread::{Builder, sleep};
 
 /// A trial encode of two frames: long enough to open a GPU on a busy machine,

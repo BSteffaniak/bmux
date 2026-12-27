@@ -140,6 +140,7 @@ only = [
     "shutdown_progress_port.rs",
     "stream_admission.rs",
     "typed_dispatch_bridge.rs",
+    "typed_service_caller.rs",
     "wire_events.rs",
 ]
 

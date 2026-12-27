@@ -10,7 +10,7 @@
 //!   [`SinkCell`] itself; inside a dynamic library each record reaches the
 //!   same cell through [`PRODUCER_SERVICE`], answered while the call opens,
 //!   so a checked record waits for its result exactly as in process.
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use bmux_plugin::host_ports::{self, Route};
 use bmux_plugin_runtime::rt::services::{ScopeServices, ServiceOutcome, StreamEvents};

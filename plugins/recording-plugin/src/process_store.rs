@@ -25,7 +25,8 @@ impl ProcessStore {
     }
 
     pub(crate) fn load(&self, run_id: Uuid) -> Result<RunStatus> {
-        let bytes = std::fs::read(self.path(run_id)).context("reading process run metadata")?;
+        let bytes =
+            switchy_fs::sync::read(self.path(run_id)).context("reading process run metadata")?;
         let value: RunStatus =
             serde_json::from_slice(&bytes).context("corrupt process run metadata")?;
         ensure!(
@@ -44,7 +45,7 @@ impl ProcessStore {
             "invalid initial process metadata"
         );
         ensure!(
-            !self.path(value.run_id).exists(),
+            !switchy_fs::exists(self.path(value.run_id)),
             "process run already exists"
         );
         self.write(value)
@@ -116,7 +117,7 @@ impl ProcessStore {
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 ensure!(
-                    std::fs::read(path)? == data,
+                    switchy_fs::sync::read(path)? == data,
                     "conflicting mutation reuse or incomplete admission"
                 );
                 Ok(true)
@@ -155,7 +156,7 @@ impl ProcessStore {
         run: Uuid,
     ) -> Result<bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalLaunchReservation>
     {
-        Ok(serde_json::from_slice(&std::fs::read(
+        Ok(serde_json::from_slice(&switchy_fs::sync::read(
             self.root.join(format!("reservation-{run}.json")),
         )?)?)
     }
@@ -171,7 +172,7 @@ impl ProcessStore {
                 .root
                 .join(format!("input-event-complete-{run}-{mutation}.json"));
             ensure!(
-                complete.try_exists()?,
+                crate::durable::exists(&complete)?,
                 "input source event publication uncertain; original timing cannot be replayed"
             );
             return Ok(());
@@ -194,11 +195,11 @@ impl ProcessStore {
         let path = self
             .root
             .join(format!("input-receipt-{run}-{mutation}.json"));
-        if !path.try_exists()? {
+        if !crate::durable::exists(&path)? {
             return Ok(None);
         }
         let receipt: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalInputReceipt =
-            serde_json::from_slice(&std::fs::read(path)?)?;
+            serde_json::from_slice(&switchy_fs::sync::read(path)?)?;
         ensure!(
             receipt.input_mutation_id == mutation
                 && receipt.execution == self.reservation(run)?.execution,
@@ -228,10 +229,12 @@ impl ProcessStore {
         Option<bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureCursor>,
     > {
         let path = self.root.join(format!("capture-cursor-{run}.json"));
-        if !path.try_exists()? {
+        if !crate::durable::exists(&path)? {
             return Ok(None);
         }
-        Ok(Some(serde_json::from_slice(&std::fs::read(path)?)?))
+        Ok(Some(serde_json::from_slice(&switchy_fs::sync::read(
+            path,
+        )?)?))
     }
     pub(crate) fn commit_raw_batch(
         &self,
@@ -268,9 +271,9 @@ impl ProcessStore {
             batch.cursor.offset, batch.continuation.offset
         ));
         let data = serde_json::to_vec(batch)?;
-        if path.try_exists()? {
+        if crate::durable::exists(&path)? {
             ensure!(
-                std::fs::read(&path)? == data,
+                switchy_fs::sync::read(&path)? == data,
                 "conflicting replayed canonical raw batch"
             );
         } else {

@@ -8,7 +8,7 @@ use bmux_plugin_sdk::rt;
 use bmux_recording_plugin_api::recording_process_v4 as process;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 use switchy_uuid::Uuid;
 
 use crate::process_store::ProcessStore;
@@ -80,7 +80,7 @@ pub(crate) struct ProcessBinding {
     runtime_root: String,
     isolated: bool,
     mutation: Arc<Mutex<()>>,
-    manual: Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
+    manual: Arc<switchy_thread::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
     /// A dynamic activation's attachment to the host recording bridge.
     capture: Option<Arc<crate::host_capture::HostCapture>>,
 }
@@ -90,7 +90,7 @@ impl ProcessBinding {
         root: PathBuf,
         runtime_root: String,
         isolated: bool,
-        manual: Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
+        manual: Arc<switchy_thread::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
         capture: Option<Arc<crate::host_capture::HostCapture>>,
     ) -> Self {
         Self {
@@ -123,7 +123,7 @@ pub(crate) struct ProcessService {
     runtime_root: String,
     isolated: bool,
     mutation: Arc<Mutex<()>>,
-    manual: Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
+    manual: Arc<switchy_thread::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
     capture: Option<Arc<crate::host_capture::HostCapture>>,
 }
 
@@ -145,7 +145,7 @@ fn closed_original_events(
 ) -> Result<OriginalWriterClosure> {
     use std::io::Read;
     use switchy_digest::Sha256;
-    let bytes = std::fs::read(directory.join("manifest.json"))?;
+    let bytes = switchy_fs::sync::read(directory.join("manifest.json"))?;
     let manifest: crate::recording_runtime::Manifest = serde_json::from_slice(&bytes)?;
     ensure!(
         manifest.summary.id == value.recording_id && manifest.summary.ended_epoch_ms.is_some(),
@@ -160,7 +160,7 @@ fn closed_original_events(
             std::path::Path::new(name).components().count() == 1 && !name.starts_with('.'),
             "invalid original event segment"
         );
-        let mut file = std::fs::File::open(directory.join(name))?;
+        let mut file = switchy_fs::sync::File::open(directory.join(name))?;
         let mut digest = Sha256::new();
         loop {
             let mut prefix = [0; 4];
@@ -212,14 +212,14 @@ fn closed_original_events(
 fn validate_projected_output(directory: &Path) -> Result<()> {
     use std::io::Read;
     let manifest: crate::recording_runtime::Manifest =
-        serde_json::from_slice(&std::fs::read(directory.join("manifest.json"))?)?;
-    let mut projected = std::fs::File::open(directory.join("output.live"))?;
+        serde_json::from_slice(&switchy_fs::sync::read(directory.join("manifest.json"))?)?;
+    let mut projected = switchy_fs::sync::File::open(directory.join("output.live"))?;
     for name in &manifest.summary.segments {
         ensure!(
             Path::new(name).components().count() == 1 && !name.starts_with('.'),
             "invalid original event segment"
         );
-        let mut segment = std::fs::File::open(directory.join(name))?;
+        let mut segment = switchy_fs::sync::File::open(directory.join(name))?;
         loop {
             let mut prefix = [0; 4];
             if segment.read(&mut prefix[..1])? == 0 {
@@ -257,10 +257,10 @@ fn validate_projected_output(directory: &Path) -> Result<()> {
 
 fn original_writer_closed(directory: &std::path::Path, value: &process::RunStatus) -> Result<bool> {
     let path = directory.join("original-writer-closure.json");
-    if !path.try_exists()? {
+    if !crate::durable::exists(&path)? {
         return Ok(false);
     }
-    let receipt: OriginalWriterClosure = serde_json::from_slice(&std::fs::read(path)?)?;
+    let receipt: OriginalWriterClosure = serde_json::from_slice(&switchy_fs::sync::read(path)?)?;
     ensure!(
         receipt.version == 1,
         "unsupported original writer closure version"
@@ -280,8 +280,10 @@ pub(crate) fn verified_launch_root(request: &str, owner: &str) -> Result<String>
     // The admitted spelling is stable request identity; the filesystem locator
     // may have an alias (e.g. macOS /tmp). Verify the same existing owned root,
     // then retain the original owner spelling in the durable intent.
-    let requested = std::fs::canonicalize(request).context("resolving requested runtime root")?;
-    let canonical_owner = std::fs::canonicalize(owner).context("resolving owned runtime root")?;
+    let requested =
+        switchy_fs::sync::canonicalize(request).context("resolving requested runtime root")?;
+    let canonical_owner =
+        switchy_fs::sync::canonicalize(owner).context("resolving owned runtime root")?;
     ensure!(
         requested == canonical_owner,
         "isolated runtime locator mismatch"
@@ -974,11 +976,12 @@ impl ProcessService {
     async fn persist_ordered_capture(&self, value: &process::RunStatus) -> Result<()> {
         use bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1 as presentation;
         let directory = self.root.join(value.recording_id.to_string());
-        if !directory.join("capture-format.json").try_exists()? {
+        if !crate::durable::exists(directory.join("capture-format.json"))? {
             return Ok(());
         }
-        let format: presentation::TerminalCaptureFormat =
-            serde_json::from_slice(&std::fs::read(directory.join("capture-format.json"))?)?;
+        let format: presentation::TerminalCaptureFormat = serde_json::from_slice(
+            &switchy_fs::sync::read(directory.join("capture-format.json"))?,
+        )?;
         let reference = execution(value)?;
         let mut client = ProcessDispatchClient::new(&self.caller);
         let mut offset = 0;
@@ -1017,9 +1020,9 @@ impl ProcessService {
             .root
             .join(value.recording_id.to_string())
             .join("output.raw");
-        if path.try_exists()? {
+        if crate::durable::exists(&path)? {
             ensure!(
-                std::fs::read(&path)? == bytes,
+                switchy_fs::sync::read(&path)? == bytes,
                 "persisted raw source differs from execution authority"
             );
         } else {
@@ -1031,7 +1034,7 @@ impl ProcessService {
     fn close_original_writer(&self, value: &process::RunStatus, watermark: u64) -> Result<()> {
         let directory = self.root.join(value.recording_id.to_string());
         let manifest: crate::recording_runtime::Manifest =
-            serde_json::from_slice(&std::fs::read(directory.join("manifest.json"))?)?;
+            serde_json::from_slice(&switchy_fs::sync::read(directory.join("manifest.json"))?)?;
         if manifest.summary.ended_epoch_ms.is_none() {
             stop_capture(&self.manual, value.recording_id)?;
             // Persist original writer disposition independently of derived raw
@@ -1125,7 +1128,7 @@ impl ProcessService {
         // Runtime stop joins the bounded writer and durably publishes its manifest.
         let directory = self.root.join(value.recording_id.to_string());
         let manifest: crate::recording_runtime::Manifest =
-            serde_json::from_slice(&std::fs::read(directory.join("manifest.json"))?)?;
+            serde_json::from_slice(&switchy_fs::sync::read(directory.join("manifest.json"))?)?;
         // Recovery after a durable writer stop but interrupted derived artifact publication.
         if manifest.summary.ended_epoch_ms.is_none()
             && let Err(error) = stop_capture(&self.manual, value.recording_id)
@@ -1139,7 +1142,7 @@ impl ProcessService {
         // before acknowledging finalization, including interruption-recovery retries.
         ensure!(
             !whole
-                || std::fs::metadata(directory.join("output.raw"))?.len()
+                || switchy_fs::sync::metadata(directory.join("output.raw"))?.len()
                     == status.output_watermark,
             "canonical capture does not match drained execution output watermark"
         );
@@ -1343,7 +1346,7 @@ fn execution(value: &process::RunStatus) -> Result<pane::TerminalExecutionRef> {
 }
 
 pub(crate) fn stop_capture(
-    manual: &Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
+    manual: &Arc<switchy_thread::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
     id: Uuid,
 ) -> Result<()> {
     let handle = Some(Arc::clone(manual)).context("manual recording runtime unavailable")?;
@@ -1359,7 +1362,7 @@ pub(crate) fn stop_capture(
 }
 
 fn capture_writer_ack(
-    manual: &Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
+    manual: &Arc<switchy_thread::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
     id: Uuid,
 ) -> Result<Option<crate::recording_runtime::writer_ack::WriterAck>> {
     let Some(handle) = Some(Arc::clone(manual)) else {
@@ -1760,7 +1763,7 @@ fn read_cut_output(
     since: u64,
     max_bytes: u32,
 ) -> Result<process::OutputRead> {
-    let held = std::fs::metadata(directory.join("output.live"))?.len();
+    let held = switchy_fs::sync::metadata(directory.join("output.live"))?.len();
     // The recording may be behind the capture, and lacks the queries bmux itself answered.
     ensure_read_limit(since, max_bytes, held.max(status.output_watermark))?;
     if since >= held {
@@ -1789,12 +1792,13 @@ fn read_output_through(
         max_bytes > 0 && max_bytes <= 1024 * 1024,
         "max-bytes must be 1..1048576"
     );
-    let source = if status.capture_finalized && directory.join("output.raw").try_exists()? {
-        directory.join("output.raw")
-    } else {
-        directory.join("output.live")
-    };
-    let mut file = std::fs::File::open(source)?;
+    let source =
+        if status.capture_finalized && crate::durable::exists(directory.join("output.raw"))? {
+            directory.join("output.raw")
+        } else {
+            directory.join("output.live")
+        };
+    let mut file = switchy_fs::sync::File::open(source)?;
     let length = file.metadata()?.len();
     ensure!(
         !status.output_drained || length <= status.output_watermark,

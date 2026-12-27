@@ -77,6 +77,10 @@ fail-on-warnings = [
     "bmux_terminal_protocol/fail-on-warnings",
 ]
 
+[package.metadata.switchy.simulation]
+reason = "Composes what an attached terminal shows. The recording plugin links it to export recordings as pictures, which no run does."
+runs   = false
+
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.
 [target.'cfg(not(windows))'.dependencies]

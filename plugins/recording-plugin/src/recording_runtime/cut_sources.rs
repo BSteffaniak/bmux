@@ -3,14 +3,16 @@
 //! Two processes write the files: the server its events, and each attached client its display
 //! track. Both write them in batches, so a cut asks for what is still buffered, and waits a
 //! limited time for it: a writer that does not answer costs the cut its last moments only.
+use super::is_busy;
 use super::writer_ack::WriterAck;
 use bmux_recording_protocol::live_files::{
     DisplayTrackClock, SEGMENTS_LOCK_FILE_NAME, display_clock_file_name, display_lock_client,
     display_lock_file_name,
 };
-use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
+use switchy_fs::sync::File;
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 /// How long a cut waits for the recording's writer to flush.
@@ -50,8 +52,8 @@ pub(super) fn keep_segments(dir: &Path) -> Option<SegmentsLock> {
             loop {
                 match file.try_lock_shared() {
                     Ok(()) => return Ok(SegmentsLock(file)),
-                    Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                        std::thread::sleep(POLL);
+                    Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                        switchy_thread::thread::sleep(POLL);
                     }
                     Err(error) => return Err(error.to_string()),
                 }
@@ -80,9 +82,9 @@ pub(super) fn may_remove_segments(dir: &Path) -> Removal {
     };
     match file.try_lock() {
         Ok(()) => Removal::Allowed(Some(SegmentsLock(file))),
-        Err(TryLockError::WouldBlock) => Removal::Later,
+        Err(error) if is_busy(&error) => Removal::Later,
         // A file system without locks: a cut could not take one either.
-        Err(TryLockError::Error(_)) => Removal::Allowed(None),
+        Err(_) => Removal::Allowed(None),
     }
 }
 
@@ -124,17 +126,17 @@ fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        std::thread::sleep(POLL);
+        switchy_thread::thread::sleep(POLL);
     }
 }
 
 /// Whether every client that writes a display track into `dir` wrote it up to `since`.
 fn displays_written_since(dir: &Path, since: u64) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = switchy_fs::sync::read_dir_sorted(dir) else {
         return true;
     };
     entries
-        .flatten()
+        .iter()
         .filter_map(|entry| display_lock_client(entry.file_name().to_str()?))
         .all(|client| {
             display_clock(dir, client).is_some_and(|clock| clock.wall_epoch_ns >= since)
@@ -148,7 +150,7 @@ const ENDED_TRACK_GRACE: Duration = Duration::from_secs(5);
 /// Remove the display tracks in `dir` whose clients are gone and that last changed before the
 /// `window`: a client removes its old segments only while it writes.
 pub(super) fn remove_ended_tracks(dir: &Path, window: Duration) {
-    let Some(cutoff) = SystemTime::now().checked_sub(window.saturating_add(ENDED_TRACK_GRACE))
+    let Some(cutoff) = switchy_time::now().checked_sub(window.saturating_add(ENDED_TRACK_GRACE))
     else {
         return;
     };
@@ -159,7 +161,7 @@ pub(super) fn remove_ended_tracks(dir: &Path, window: Duration) {
         .into_iter()
         .filter(|(client, files)| {
             let old = |path: &PathBuf| {
-                std::fs::metadata(path)
+                switchy_fs::sync::metadata(path)
                     .and_then(|file| file.modified())
                     .is_ok_and(|at| at < cutoff)
             };
@@ -180,7 +182,7 @@ pub(super) fn remove_ended_tracks(dir: &Path, window: Duration) {
             display_clock_file_name(client),
         ];
         for path in files.into_iter().chain(rest.map(|name| dir.join(name))) {
-            if let Err(error) = std::fs::remove_file(&path)
+            if let Err(error) = switchy_fs::sync::remove_file(&path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
                 switchy_log::warn!("failed removing {}: {error}", path.display());
@@ -209,8 +211,8 @@ pub(super) fn display_writer(dir: &Path, client: Uuid) -> DisplayWriter {
         };
     };
     match file.try_lock_shared() {
-        Err(TryLockError::WouldBlock) => DisplayWriter::Live,
-        Err(TryLockError::Error(_)) => DisplayWriter::Unknown,
+        Err(error) if is_busy(&error) => DisplayWriter::Live,
+        Err(_) => DisplayWriter::Unknown,
         Ok(()) => {
             let _ = file.unlock();
             DisplayWriter::Ended
@@ -219,7 +221,7 @@ pub(super) fn display_writer(dir: &Path, client: Uuid) -> DisplayWriter {
 }
 
 pub(super) fn display_clock(dir: &Path, client: Uuid) -> Option<DisplayTrackClock> {
-    std::fs::read_to_string(dir.join(display_clock_file_name(client)))
+    switchy_fs::sync::read_to_string(dir.join(display_clock_file_name(client)))
         .ok()?
         .parse()
         .ok()

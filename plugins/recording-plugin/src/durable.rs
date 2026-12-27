@@ -3,6 +3,23 @@ use bmux_error::{Context, Result};
 use std::io::Write;
 use std::path::Path;
 
+/// An identifier nothing else has.
+pub(crate) fn new_id() -> switchy_uuid::Uuid {
+    switchy_uuid::Uuid::new_v4()
+}
+
+/// Whether there is something at `path`.
+///
+/// # Errors
+/// It cannot be told.
+pub(crate) fn exists(path: impl AsRef<Path>) -> std::io::Result<bool> {
+    match switchy_fs::sync::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().context("durable file has no parent")?;
     let temporary = parent.join(format!(".recording-{}.tmp", switchy_uuid::Uuid::new_v4()));
@@ -19,7 +36,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         Ok(())
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = switchy_fs::sync::remove_file(&temporary);
     }
     result
 }

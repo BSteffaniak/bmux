@@ -4,7 +4,8 @@
 //! while, so whoever queued it can ask; its recording stays, whatever happens to the job.
 use bmux_recording_plugin_api::recording_types::{RecordingJob, RecordingJobStatus};
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 /// How long the outcome of a finished job is kept.

@@ -143,7 +143,7 @@ pub fn recording_plugin_config(
         export: export_settings(
             &config.recording.export,
             excluded_gpus(&config.rendering.exclude_adapters, |name| {
-                std::env::var(name).ok()
+                switchy_env::var(name).ok()
             }),
         ),
         startup_recording,

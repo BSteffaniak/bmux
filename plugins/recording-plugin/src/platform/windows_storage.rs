@@ -146,7 +146,10 @@ pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
 
 /// Establish the namespace entry with a write-through move before returning an
 /// open writer. Callers still must flush contents before acknowledging a write.
-pub(crate) fn create_new(path: &Path) -> io::Result<File> {
+pub(crate) fn create_new(path: &Path) -> io::Result<switchy_fs::sync::File> {
+    create_new_native(path).map(Into::into)
+}
+fn create_new_native(path: &Path) -> io::Result<File> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("private file has no parent"))?;
@@ -171,7 +174,10 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(crate) fn open_append(path: &Path) -> io::Result<File> {
+pub(crate) fn open_append(path: &Path) -> io::Result<switchy_fs::sync::File> {
+    open_append_native(path).map(Into::into)
+}
+fn open_append_native(path: &Path) -> io::Result<File> {
     match create_new(path) {
         Ok(file) => drop(file),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}

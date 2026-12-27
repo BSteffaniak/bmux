@@ -5,7 +5,7 @@ use bmux_plugin_sdk::definition::{
     ActivationId, PluginCreateContext, PluginDefinition, PluginHostServices,
     PluginLifecycleContext, PluginResult,
 };
-use std::sync::{Arc, Mutex, RwLock};
+use switchy_thread::sync::{Arc, Mutex, RwLock};
 
 type Binder = Arc<
     dyn Fn(
@@ -24,7 +24,7 @@ type Configuration = RwLock<Option<RecordingActivationConfiguration>>;
 pub(super) struct Scoped {
     created: PluginCreateContext,
     bind: Binder,
-    active: std::sync::atomic::AtomicBool,
+    active: switchy_thread::sync::atomic::AtomicBool,
     activation: Mutex<Option<ActivationId>>,
 }
 
@@ -84,12 +84,15 @@ impl Scoped {
     /// The owner activated: admit commands and services.
     pub(super) fn mark_active(&self) {
         self.active
-            .store(true, std::sync::atomic::Ordering::Release);
+            .store(true, switchy_thread::sync::atomic::Ordering::Release);
     }
 
     /// Refuse work before activation completed or after cleanup began.
     pub(super) fn ready(&self) -> PluginResult<()> {
-        if self.active.load(std::sync::atomic::Ordering::Acquire) {
+        if self
+            .active
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
+        {
             Ok(())
         } else {
             Err(not_ready())
@@ -114,7 +117,7 @@ impl Scoped {
             ));
         }
         self.active
-            .store(false, std::sync::atomic::Ordering::Release);
+            .store(false, switchy_thread::sync::atomic::Ordering::Release);
         Ok(())
     }
 
@@ -157,7 +160,7 @@ pub fn definition(
                 scoped: Some(Scoped {
                     created: created.clone(),
                     bind: bind.clone(),
-                    active: std::sync::atomic::AtomicBool::new(false),
+                    active: switchy_thread::sync::atomic::AtomicBool::new(false),
                     activation: Mutex::new(None),
                 }),
                 ..RecordingPlugin::default()

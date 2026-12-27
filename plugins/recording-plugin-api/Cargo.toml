@@ -48,3 +48,7 @@ fail-on-warnings = [
     "bmux_recording_protocol/fail-on-warnings",
     "bmux_recording_runtime/fail-on-warnings",
 ]
+
+[package.metadata.switchy.simulation]
+# What a command does to recordings while no server runs.
+native = ["offline_prune.rs"]

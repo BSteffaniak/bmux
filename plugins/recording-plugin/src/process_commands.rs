@@ -114,7 +114,7 @@ pub(crate) async fn execute(
                     crate::process_runtime::refresh_finalized_cleanup(
                         &mut client,
                         &crate::process_store::ProcessStore::new(&root)?,
-                        &std::sync::Mutex::new(()),
+                        &switchy_thread::sync::Mutex::new(()),
                         status,
                     )
                     .await?
