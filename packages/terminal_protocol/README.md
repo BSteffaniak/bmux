@@ -42,7 +42,7 @@ implements.
 - **1048** reads back as last set, for the active screen: 1 once a cursor is
   saved (by DECSC and entering 1049 too), 2 once resetting the mode restores it.
 - **DECRQSS**: `m` (the rendition, colors beyond the 16 ANSI ones written with
-  colons), `r` (the scroll margins) and ` q` (the cursor's shape).
+  colons), `r` (the scroll margins) and `SP q` (the cursor's shape).
 - **XTGETTCAP**: one reply for each name asked, `0+r` with the name for one that
   is unknown. The names are those editors ask for: `Tc`, `RGB`, `setrgbf`,
   `setrgbb`, `Co`, underline styles and colors, the cursor's shape and the keys.

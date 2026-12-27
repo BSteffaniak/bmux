@@ -10,13 +10,13 @@ All of it is implemented (`bmux_plugin_sdk::author`,
 `scripts/package-plugin.py`, `bmux_plugin_test`) and proven by the reference
 plugins, each tested bundled and as a real dylib under `TestHost`:
 
-| Example                    | Exercises                                                                                                                       |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `examples/hello-plugin`    | a BPDL command with typed arguments                                                                                             |
-| `examples/counter-plugin`  | provided services, a streaming operation, a retained contract event (`emits`), a command calling back through the host          |
-| `examples/watcher-plugin`  | required services, a streaming call to another plugin, a typed event subscription in an activation-owned task, a provided query |
+| Example                    | Exercises                                                                                                                                                                     |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `examples/hello-plugin`    | a BPDL command with typed arguments                                                                                                                                           |
+| `examples/counter-plugin`  | provided services, a streaming operation, a retained contract event (`emits`), a command calling back through the host                                                        |
+| `examples/watcher-plugin`  | required services, a streaming call to another plugin, a typed event subscription in an activation-owned task, a provided query                                               |
 | `examples/live-plugin`     | `live-reload`: one plugin built as several editions, which a running server replaces, restores or refuses to replace; `live-settings`: it takes a changed label or refuses it |
-| `examples/io-probe-plugin` | sockets and child processes through plug-rt, and refusal of undeclared host IO                                                  |
+| `examples/io-probe-plugin` | sockets and child processes through plug-rt, and refusal of undeclared host IO                                                                                                |
 
 `examples/native-plugin` covers BPDL `cli-command`s (raw argv) through the
 generated
