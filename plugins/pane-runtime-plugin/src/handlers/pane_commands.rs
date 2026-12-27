@@ -354,7 +354,7 @@ pub(super) fn emit_attach_view_changed_scene(host: &crate::runtime::PaneRuntimeH
     super::publish_focus_state_snapshot(host);
 }
 
-pub(super) fn emit_attach_view_changed_scene_all(host: &crate::runtime::PaneRuntimeHost) {
+pub(crate) fn emit_attach_view_changed_scene_all(host: &crate::runtime::PaneRuntimeHost) {
     let Some(handle) = host.registered_session_runtime() else {
         return;
     };
@@ -946,7 +946,7 @@ async fn kill_session_runtime(
 }
 
 /// Stop a forgotten session's runtime and announce that it ended.
-async fn stop_session_runtime(
+pub(crate) async fn stop_session_runtime(
     host: &crate::runtime::PaneRuntimeHost,
     session_id: SessionId,
 ) -> Result<SessionAck, SessionRuntimeCommandError> {

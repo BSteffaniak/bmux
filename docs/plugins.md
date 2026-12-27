@@ -558,9 +558,9 @@ them out of all of them, as it does a context whose session is in none.
 What belongs to a connected client (its selection, follow, session
 membership) is neither saved nor restored: a client id names one connection,
 which ends with the server. Files of older versions still list such clients;
-a restore drops them and keeps the state of clients connected now. Floating
-panes that only the client that opened them sees are saved, so that their
-processes can be ended, but not restored.
+a restore drops them and keeps the state of clients connected now. A
+floating pane that only the client that opened it sees is restored without an
+owner: the next client that attaches to its session gets it.
 
 ### Orchestrator and lifecycle
 
