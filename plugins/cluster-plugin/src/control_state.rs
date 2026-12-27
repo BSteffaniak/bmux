@@ -675,6 +675,20 @@ impl ControlState {
         decode_snapshot(bytes)
     }
 
+    /// What [`Self::apply`] would answer to a command that was applied before, once that is
+    /// final: a workflow that still runs has an outcome that changes.
+    #[must_use]
+    pub fn outcome(&self, command: &ControlCommand) -> Option<ControlResponse> {
+        let key = DedupKey {
+            principal_id: command.principal_id.clone(),
+            command_id: command.command_id.value,
+        };
+        let existing = self.dedup.get(&key)?;
+        (existing.response.workflow_status == ControlWorkflowStatus::Complete
+            && existing.fingerprint == request_fingerprint(command))
+        .then(|| existing.response.clone())
+    }
+
     /// Applies one already-authorized committed command deterministically.
     ///
     /// # Panics

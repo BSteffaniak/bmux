@@ -1575,7 +1575,17 @@ impl ConsensusNode {
         &self,
         mut command: bmux_cluster_plugin_api::cluster_types::ControlCommand,
     ) -> Result<ControlResponse, ControlServiceError> {
+        // Clients that get no answer in time ask again, while what they asked before still
+        // waits its turn. Were every copy to take a round of the quorum, the leader could work
+        // for ever on what nobody waits for any more. So a decided command is only looked up,
+        // before its turn and in its turn: a copy may have been decided meanwhile.
+        if let Some(decided) = self.decided(&command) {
+            return decided;
+        }
         let _submission = self.inner.membership_submission.lock().await;
+        if let Some(decided) = self.decided(&command) {
+            return decided;
+        }
         // The leader dates commands (ADR-0011): retention counts from this, and must not
         // depend on the clock of whoever asked. A retry still finds its first outcome. A
         // membership record carries the date its credential is checked at.
@@ -1586,6 +1596,15 @@ impl ConsensusNode {
             command.issued_at_unix_ms = crate::now_unix_ms();
         }
         self.mutate_locked(command).await
+    }
+
+    /// The outcome of `command`, if it is committed: it is final, so it takes no quorum.
+    fn decided(
+        &self,
+        command: &bmux_cluster_plugin_api::cluster_types::ControlCommand,
+    ) -> Option<Result<ControlResponse, ControlServiceError>> {
+        self.with_applied(|state| state.outcome(command))
+            .map(Self::response)
     }
 
     pub(crate) async fn mutate_locked(
@@ -1767,6 +1786,17 @@ impl ConsensusNode {
         )
     }
 
+    fn response(response: ControlResponse) -> Result<ControlResponse, ControlServiceError> {
+        match response.result {
+            bmux_cluster_plugin_api::cluster_types::ControlCommandResult::Rejected { error } => {
+                Err(ControlServiceError::Rejected { error })
+            }
+            bmux_cluster_plugin_api::cluster_types::ControlCommandResult::Accepted { .. } => {
+                Ok(response)
+            }
+        }
+    }
+
     fn decode_write_response(
         command_id: &bmux_cluster_plugin_api::cluster_types::CommandId,
         result: Result<Vec<u8>, ConsensusWriteError>,
@@ -1779,16 +1809,7 @@ impl ConsensusNode {
                             reason: format!("committed control response is invalid: {error}"),
                         }
                     })?;
-                match &response.result {
-                    bmux_cluster_plugin_api::cluster_types::ControlCommandResult::Rejected {
-                        error,
-                    } => Err(ControlServiceError::Rejected {
-                        error: error.clone(),
-                    }),
-                    bmux_cluster_plugin_api::cluster_types::ControlCommandResult::Accepted {
-                        ..
-                    } => Ok(response),
-                }
+                Self::response(response)
             }
             Err(ConsensusWriteError::NotLeader(not_leader)) => {
                 Err(ControlServiceError::NotLeader {

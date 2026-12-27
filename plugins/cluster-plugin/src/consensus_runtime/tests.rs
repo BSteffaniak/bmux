@@ -482,6 +482,52 @@ async fn three_voters_replicate_and_resume_after_leader_shutdown() {
     }
 }
 
+/// Clients repeat what is not answered in time: if every copy took a round of the quorum, a slow
+/// leader would never get through them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decided_command_is_answered_without_the_quorum() {
+    let network = MemoryNetwork::default();
+    let roots = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let ids = [NodeId::from(21), NodeId::from(22)];
+    let mut nodes = Vec::new();
+    for index in 0..2 {
+        nodes.push(start_node(roots[index].path(), ids[index], &network, index == 0).await);
+    }
+    wait_for_leader(&[&nodes[0]]).await;
+    nodes[0]
+        .change_voters(ids.iter().map(|id| (*id, endpoint(*id))).collect())
+        .await
+        .unwrap();
+    let accepted = nodes[0].mutate(command(1, 1)).await.unwrap();
+    let refused = nodes[0].mutate(command(2, 1)).await.unwrap_err();
+    assert!(matches!(refused, ControlServiceError::Rejected { .. }));
+
+    // Copies that queued behind the first one, too.
+    let commit = nodes[0].status().commit;
+    let mut copies = tokio::task::JoinSet::new();
+    for _ in 0..20 {
+        let node = nodes[0].clone();
+        copies.spawn(async move { node.mutate(command(3, 3)).await });
+    }
+    let answers = copies.join_all().await;
+    assert!(answers.iter().all(|answer| *answer == answers[0]));
+    let entries = nodes[0].status().commit.unwrap().index.0 - commit.unwrap().index.0;
+    assert_eq!(entries, 1, "20 copies of one command take one entry");
+
+    network.isolate(ids[1]);
+    let watched = Duration::from_millis(500);
+    for (sent, answer) in [(command(1, 1), Ok(accepted)), (command(2, 1), Err(refused))] {
+        let again = switchy_async::time::timeout(watched, nodes[0].mutate(sent)).await;
+        assert_eq!(again.expect("answered at once"), answer);
+    }
+    // Another request under a decided command's id is not that command.
+    let other = switchy_async::time::timeout(watched, nodes[0].mutate(command(1, 9))).await;
+    assert!(!matches!(other, Ok(Ok(_))), "{other:?}");
+    for node in &nodes {
+        node.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn quorum_loss_rejects_writes_and_keeps_stale_reads() {
     let network = MemoryNetwork::default();
