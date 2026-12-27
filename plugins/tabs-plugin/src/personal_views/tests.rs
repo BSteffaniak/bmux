@@ -1302,13 +1302,20 @@ fn snapshots_round_trip_absent_references_and_outcomes() {
     // third owner exists that the snapshot does not know.
     let restored = Fixture::new(FakeCatalog::default());
     let c = owner(3);
-    restored.ensure_default(c);
+    let kept = restored.ensure_default(c);
+    let here = restored.ensure_default(b);
     let state = validate(&snapshot).unwrap();
     restored.repo().restore_state(&state).unwrap();
     assert_eq!(restored.view(a, view.view_id), f.view(a, view.view_id));
     assert_eq!(restored.members(a, view.view_id, WS), order);
-    assert_eq!(restored.repo().list_views(b), f.repo().list_views(b));
-    assert_eq!(restored.repo().list_views(c).unwrap().len(), 0);
+    // Views made here stay, and the saved ones join them.
+    let views = |fixture: &Fixture, owner| -> Vec<Uuid> {
+        let views = fixture.repo().list_views(owner).unwrap();
+        views.iter().map(|view| view.view_id).collect()
+    };
+    let saved = views(&f, b)[0];
+    assert_eq!(views(&restored, b), [here.view_id, saved]);
+    assert_eq!(views(&restored, c), [kept.view_id]);
     // Outcomes survive: the same mutation replays its recorded result.
     assert_eq!(
         restored

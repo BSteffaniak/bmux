@@ -558,10 +558,9 @@ them out of all of them, as it does a context whose session is in none.
 What belongs to a connected client (its selection, follow, session
 membership) is neither saved nor restored: a client id names one connection,
 which ends with the server. Files of older versions still list such clients;
-a restore drops them and keeps the state of clients connected now, as far as
-the tab or workspace it names still exists. Floating panes that only the client
-that opened them sees are saved, so that their processes can be ended, but not
-restored.
+a restore drops them and keeps the state of clients connected now. Floating
+panes that only the client that opened them sees are saved, so that their
+processes can be ended, but not restored.
 
 ### Orchestrator and lifecycle
 
@@ -580,11 +579,14 @@ collection, replacement and finalization.
   windows if changes never pause. A save takes the mark before it collects the
   sections, so a change meanwhile leads to another save, and sets it again if it
   fails.
-- A restore a user asks for (`bmux server restore --yes`) adds what is missing.
-  The sessions that run then, and their contexts, stay as they are. It is refused,
-  before it changes anything, when a participant rejects its section. It keeps
-  saves waiting until it is done. After one that failed or was abandoned, nothing
-  is saved before a copy of the file it read is kept.
+- A restore a user asks for (`bmux server restore --yes`) only adds what is
+  missing, after what is there. What runs or was made since the save stays as it
+  is: sessions and their contexts, workspaces, the places of tabs, personal views.
+  It is refused, before it changes anything, when a participant rejects its
+  section. It keeps saves waiting until it is done. After one that failed or was
+  abandoned, nothing is saved before a copy of the file it read is kept.
+- At startup, workspaces, places and personal views are added in the same way to
+  those in the plugins' own storage.
 - The plugin's host lifecycle startup step restores the saved file after
   every plugin is active and before the server reports ready; participant
   restores are admitted only during that step.

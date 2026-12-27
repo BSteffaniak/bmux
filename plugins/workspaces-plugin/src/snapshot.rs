@@ -95,7 +95,7 @@ impl StatefulPlugin for Catalog {
         decode(snapshot).map(|_| ())
     }
     fn restore_snapshot(&self, snapshot: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
-        let records = decode(&snapshot)?;
+        let saved = decode(&snapshot)?;
         let mut state = self
             .state
             .write()
@@ -103,13 +103,14 @@ impl StatefulPlugin for Catalog {
                 plugin: ID.as_str().into(),
                 details: "workspace state lock poisoned".into(),
             })?;
+        let records = state.with_saved(saved);
         save_catalog(&self.caller, &records).map_err(|error| {
             StatefulPluginError::RestoreFailed {
                 plugin: ID.as_str().into(),
                 details: error,
             }
         })?;
-        state.restore(records);
+        state.records = records;
         drop(state);
         Ok(())
     }

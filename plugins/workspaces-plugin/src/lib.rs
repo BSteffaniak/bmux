@@ -308,16 +308,24 @@ impl WorkspaceState {
         self.active_by_client.len() + self.previous_by_client.len() != before
     }
 
-    /// Replace the workspaces with restored ones. The clients connected now
-    /// stay where they are, unless their workspace is not among those.
-    fn restore(&mut self, records: Vec<WorkspaceRecord>) {
-        let kept: BTreeSet<Uuid> = records.iter().map(|record| record.id).collect();
-        self.records = records;
-        self.replacement = None;
-        self.active_by_client.retain(|_, id| kept.contains(id));
-        self.previous_by_client.retain(|_, id| kept.contains(id));
-        self.selected_context_by_client_workspace
-            .retain(|(_, workspace), _| kept.contains(workspace));
+    /// The workspaces here, then the `saved` ones that are not: a restore into
+    /// a running server changes none of those that are.
+    fn with_saved(&self, saved: Vec<WorkspaceRecord>) -> Vec<WorkspaceRecord> {
+        let mut records = self.records.clone();
+        for mut record in saved {
+            if records.iter().any(|here| here.id == record.id) {
+                continue;
+            }
+            // Its name may have been given to another since.
+            let name = record.name.clone();
+            let mut number = 2_usize;
+            while records.iter().any(|here| here.name == record.name) {
+                record.name = format!("{name}-{number}");
+                number += 1;
+            }
+            records.push(record);
+        }
+        records
     }
 
     /// Publish `records`, which no longer hold `workspace_id`, and point
@@ -1945,27 +1953,25 @@ mod tests {
         assert!(state.active_by_client.is_empty());
     }
     #[test]
-    fn a_restore_leaves_connected_clients_in_workspaces_that_still_exist() {
-        use std::collections::BTreeMap;
-        let [stays, moves, kept, gone, tab] = [1, 2, 3, 4, 5].map(switchy_uuid::Uuid::from_u128);
-        let mut state = super::WorkspaceState {
-            active_by_client: BTreeMap::from([(stays, kept), (moves, gone)]),
-            previous_by_client: BTreeMap::from([(stays, gone), (moves, kept)]),
-            selected_context_by_client_workspace: BTreeMap::from([
-                ((stays, kept), tab),
-                ((moves, gone), tab),
-            ]),
+    fn a_restore_adds_missing_workspaces_and_changes_none() {
+        let record = |id: u128, name: &str| super::WorkspaceRecord {
+            id: switchy_uuid::Uuid::from_u128(id),
+            name: name.into(),
+        };
+        let state = super::WorkspaceState {
+            records: vec![record(1, "renamed"), record(2, "work"), record(3, "work-2")],
             ..super::WorkspaceState::default()
         };
-        state.restore(vec![super::WorkspaceRecord {
-            id: kept,
-            name: "kept".into(),
-        }]);
-        assert_eq!(state.active_by_client, BTreeMap::from([(stays, kept)]));
-        assert_eq!(state.previous_by_client, BTreeMap::from([(moves, kept)]));
+        let saved = vec![record(4, "work"), record(1, "before"), record(5, "closed")];
         assert_eq!(
-            state.selected_context_by_client_workspace,
-            BTreeMap::from([((stays, kept), tab)])
+            state.with_saved(saved),
+            [
+                record(1, "renamed"),
+                record(2, "work"),
+                record(3, "work-2"),
+                record(4, "work-3"),
+                record(5, "closed"),
+            ]
         );
     }
 

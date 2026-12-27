@@ -735,3 +735,106 @@ async fn a_restore_leaves_running_sessions_and_attached_clients_as_they_are() {
     drop((client, other));
     env.finish();
 }
+
+/// Workspaces and the places of tabs are added to, not replaced: where the
+/// file and the running server disagree, the server is right.
+#[switchy_async::test]
+async fn a_restore_keeps_running_workspaces_and_the_places_of_tabs() {
+    use bmux_tabs_plugin_api::{
+        tabs_catalog_v1::client::list_tabs,
+        tabs_commands::{TabMovePlacement, client as tabs},
+    };
+    use bmux_workspaces_plugin_api::{
+        workspaces_commands::client as commands,
+        workspaces_state::{
+            WorkspaceSelector,
+            client::{current_workspace, list_workspaces},
+        },
+    };
+    async fn new_workspace(client: &mut BmuxClient, name: &str) -> Uuid {
+        commands::new_workspace(client, Some(name.to_owned()))
+            .await
+            .expect("workspace request")
+            .expect("make a workspace")
+            .id
+    }
+    let select = |id| WorkspaceSelector {
+        id: Some(id),
+        name: None,
+    };
+    /// Each workspace with its tabs, all in the order they are listed.
+    async fn arrangement(client: &mut BmuxClient) -> Vec<(String, Vec<String>)> {
+        let tabs = list_tabs(client)
+            .await
+            .expect("tabs request")
+            .expect("list the tabs");
+        list_workspaces(client)
+            .await
+            .expect("workspaces request")
+            .into_iter()
+            .map(|workspace| {
+                let tabs = tabs.iter().filter(|tab| tab.workspace_id == workspace.id);
+                (workspace.name, tabs.map(|tab| tab.name.clone()).collect())
+            })
+            .collect()
+    }
+
+    let mut env = server("live-arrangement", "debounce-ms = 60000");
+    env.start();
+    let mut client = connect(&env).await;
+    let (first, _) = add_tab(&mut client, "first").await;
+    let (ended, _) = add_tab(&mut client, "ended").await;
+    let (last, _) = add_tab(&mut client, "last").await;
+    let named = new_workspace(&mut client, "named").await;
+    let closed = new_workspace(&mut client, "closed").await;
+    support::assert_success(&env.run(&["server", "save"]), "save");
+
+    commands::rename_workspace(&mut client, select(named), "renamed".to_owned())
+        .await
+        .expect("rename request")
+        .expect("rename a workspace");
+    commands::kill_workspace(&mut client, select(closed))
+        .await
+        .expect("close request")
+        .expect("close a workspace");
+    tabs::move_tab(&mut client, last, first, TabMovePlacement::Before)
+        .await
+        .expect("move request")
+        .expect("move a tab");
+    tabs::kill_tab(&mut client, ended.to_string(), false)
+        .await
+        .expect("kill request")
+        .expect("end a tab");
+    // One made since, with the name of the one that was closed.
+    let later = new_workspace(&mut client, "closed").await;
+    add_tab(&mut client, "later").await;
+    let mut expected = arrangement(&mut client).await;
+    let places = |arrangement: &[(String, Vec<String>)]| {
+        let tabs = &arrangement[0].1;
+        ["last", "first"].map(|name| tabs.iter().position(|tab| tab == name))
+    };
+    assert_eq!(places(&expected), [Some(0), Some(1)], "{expected:?}");
+
+    for _ in 0..2 {
+        support::assert_success(
+            &env.run(&["server", "restore", "--yes"]),
+            "restore into the running server",
+        );
+    }
+    // What was missing comes last, and once.
+    expected[0].1.push("ended".to_owned());
+    expected.push(("closed-2".to_owned(), Vec::new()));
+    assert_eq!(arrangement(&mut client).await, expected);
+    let current = current_workspace(&mut client).await.expect("workspace");
+    assert_eq!(current.expect("a workspace").id, later);
+
+    // The restored arrangement is what the next server starts with.
+    support::assert_success(&env.run(&["server", "save"]), "save after the restore");
+    drop(client);
+    env.kill();
+    env.start();
+    let mut client = connect(&env).await;
+    assert_eq!(arrangement(&mut client).await, expected);
+    drop(client);
+    env.finish();
+}
