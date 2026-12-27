@@ -56,7 +56,8 @@ fn check(directory: &Directory, code: &str, expected: &str) {
     });
     assert_eq!((run.out.as_str(), run.err.as_str()), (expected, ""));
     if let (Some(before), Some(after)) = (before, peak()) {
-        let more = (after - before) / MIB;
+        // (The system counts roughly, and what was the peak before can be less now.)
+        let more = after.saturating_sub(before) / MIB;
         assert!(more < 100, "{more} MB more for {code}");
     }
 }
