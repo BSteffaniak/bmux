@@ -7,7 +7,7 @@ use bmux_playbook::managed::{OWNER_ENV, OWNER_STDIN};
 use bmux_playbook_plugin_api::playbook_types::{Attempt, Preparation};
 use serde::{Deserialize, Serialize};
 use switchy_fs::sync::{self as fs, File};
-use switchy_process::{Child, Command as ProcessCommand, Stdio};
+use switchy_process::{Child, Command as ProcessCommand, ExitStatus, Stdio};
 use switchy_time::Instant;
 
 const MAX_CHANNEL_BYTES: u64 = 16 * 1024;
@@ -97,8 +97,13 @@ impl Owner {
 
     pub(super) fn shutdown_settled(&mut self) -> Result<bool> {
         for run in self.runs.values_mut() {
-            run.refresh()?;
-            if run.child.is_some() || !run.snapshot.cleanup_acknowledged {
+            let seen = run.refresh();
+            // One that still runs is stopped or killed in time, whatever it reports.
+            if run.child.is_some() {
+                return Ok(false);
+            }
+            seen?;
+            if !run.snapshot.cleanup_acknowledged {
                 return Ok(false);
             }
         }
@@ -349,7 +354,11 @@ impl Owner {
 
     pub(super) fn control(&mut self, generation: u64, command: Command) -> Result<Attempt> {
         let run = self.run(generation)?;
-        run.refresh()?;
+        let seen = run.refresh();
+        // Stopping needs nothing of what the runner reports, which may be unreadable.
+        if !matches!(command, Command::Stop) {
+            seen?;
+        }
         if run.control.stop && !matches!(command, Command::Stop) {
             return Err("attempt is stopping; cancellation cannot be reversed".into());
         }
@@ -590,89 +599,103 @@ impl Run {
         if self.probe_deadline.is_some() {
             return self.refresh_probe();
         }
+        // Whether the runner is gone comes first: what it reported last is there by then. A
+        // report read before may be an older one than the runner that is gone left.
+        let exited = match self.child.as_mut() {
+            Some(child) => child.try_wait().map_err(message)?,
+            None => None,
+        };
+        // Nor does a report nobody can read keep a runner from being settled or killed.
+        let read = self.read_report();
+        if let Some(status) = exited {
+            self.settle(status, read.is_ok());
+        } else if self
+            .stop_requested
+            .is_some_and(|at| at.elapsed() >= STOP_DEADLINE)
+            && let Some(child) = self.child.as_mut()
+        {
+            child.kill().map_err(message)?;
+            child.wait().map_err(message)?;
+            self.child = None;
+            self.snapshot.phase = "cleanup-failed".into();
+            self.snapshot.cleanup_acknowledged = false;
+            self.snapshot.diagnostic = Some("emergency runner termination is NOT sandbox cleanup acknowledgement; restart blocked".into());
+            self.snapshot.revision += 1;
+        }
+        read
+    }
+
+    /// Take over what the runner reported since the last time.
+    fn read_report(&mut self) -> Result<()> {
         let path = Path::new(&self.snapshot.root).join("runner.json");
-        if exists(&path)? {
-            let bytes = read_bounded(&path)?;
-            if bytes != self.last_snapshot {
-                let observed: RunnerSnapshot = serde_json::from_slice(&bytes).map_err(message)?;
-                if observed.generation != self.snapshot.generation {
-                    return Err("worker snapshot has stale generation".into());
-                }
-                self.snapshot.phase = observed.phase;
-                self.snapshot.step = observed.step;
-                if observed.typing_done > observed.typing_total {
-                    return Err("invalid typing progress".into());
-                }
-                self.snapshot.typing_done = observed.typing_done;
-                self.snapshot.typing_total = observed.typing_total;
-                let expected_label = usize::try_from(observed.step)
-                    .ok()
-                    .and_then(|step| self.action_labels.get(step))
-                    .copied()
-                    .unwrap_or("");
-                // Never project arbitrary worker text as an action label.
-                self.snapshot.current_action = if observed.current_action == expected_label {
-                    expected_label.into()
-                } else {
-                    String::new()
-                };
-                if observed.action_count != 0 && observed.action_count != self.snapshot.action_count
-                {
-                    return Err("worker action count differs from prepared deck".into());
-                }
-                self.snapshot.session_id = observed.session_id;
-                self.snapshot.diagnostic = observed.diagnostic;
-                // Cleanup ack is published by the runner only after child reaping.
-                // It is not authoritative until the runner itself exits as well.
-                self.snapshot.cleanup_acknowledged =
-                    observed.cleanup_acknowledged && self.child.is_none();
-                self.last_snapshot = bytes;
-                self.snapshot.revision += 1;
-            }
+        if !exists(&path)? {
+            return Ok(());
         }
-        if let Some(child) = self.child.as_mut() {
-            if let Some(status) = child.try_wait().map_err(message)? {
-                self.child = None;
-                let acknowledged = if self.last_snapshot.is_empty() {
-                    false
-                } else {
-                    serde_json::from_slice::<RunnerSnapshot>(&self.last_snapshot)
-                        .map_err(message)?
-                        .cleanup_acknowledged
-                };
-                self.snapshot.cleanup_acknowledged = acknowledged;
-                if acknowledged && let Err(error) = self.cleanup_runtime() {
-                    self.snapshot.cleanup_acknowledged = false;
-                    self.snapshot.phase = "cleanup-failed".into();
-                    self.snapshot.diagnostic = Some(error);
-                }
-                if !acknowledged {
-                    self.snapshot.phase = "cleanup-failed".into();
-                    let diagnostic_path = Path::new(&self.snapshot.root).join("worker.stderr");
-                    let excerpt = read_bounded(&diagnostic_path).unwrap_or_default();
-                    let excerpt = String::from_utf8_lossy(&excerpt)
-                        .chars()
-                        .take(2048)
-                        .collect::<String>();
-                    self.snapshot.diagnostic = Some(format!(
-                        "runner exited ({status}) without sandbox cleanup acknowledgement; diagnostics retained: {excerpt}"
-                    ));
-                }
-                self.snapshot.revision += 1;
-            } else if self
-                .stop_requested
-                .is_some_and(|at| at.elapsed() >= STOP_DEADLINE)
-            {
-                child.kill().map_err(message)?;
-                child.wait().map_err(message)?;
-                self.child = None;
-                self.snapshot.phase = "cleanup-failed".into();
-                self.snapshot.cleanup_acknowledged = false;
-                self.snapshot.diagnostic = Some("emergency runner termination is NOT sandbox cleanup acknowledgement; restart blocked".into());
-                self.snapshot.revision += 1;
-            }
+        let bytes = read_bounded(&path)?;
+        if bytes == self.last_snapshot {
+            return Ok(());
         }
+        let observed: RunnerSnapshot = serde_json::from_slice(&bytes).map_err(message)?;
+        if observed.generation != self.snapshot.generation {
+            return Err("worker snapshot has stale generation".into());
+        }
+        if observed.typing_done > observed.typing_total {
+            return Err("invalid typing progress".into());
+        }
+        if observed.action_count != 0 && observed.action_count != self.snapshot.action_count {
+            return Err("worker action count differs from prepared deck".into());
+        }
+        self.snapshot.phase = observed.phase;
+        self.snapshot.step = observed.step;
+        self.snapshot.typing_done = observed.typing_done;
+        self.snapshot.typing_total = observed.typing_total;
+        let expected_label = usize::try_from(observed.step)
+            .ok()
+            .and_then(|step| self.action_labels.get(step))
+            .copied()
+            .unwrap_or("");
+        // Never project arbitrary worker text as an action label.
+        self.snapshot.current_action = if observed.current_action == expected_label {
+            expected_label.into()
+        } else {
+            String::new()
+        };
+        self.snapshot.session_id = observed.session_id;
+        self.snapshot.diagnostic = observed.diagnostic;
+        // Cleanup ack is published by the runner only after child reaping.
+        // It is not authoritative until the runner itself exits as well.
+        self.snapshot.cleanup_acknowledged = observed.cleanup_acknowledged && self.child.is_none();
+        self.last_snapshot = bytes;
+        self.snapshot.revision += 1;
         Ok(())
+    }
+
+    /// Conclude an attempt whose runner is gone. Its last report counts if it was `readable`.
+    fn settle(&mut self, status: ExitStatus, readable: bool) {
+        self.child = None;
+        let acknowledged = readable
+            && serde_json::from_slice::<RunnerSnapshot>(&self.last_snapshot)
+                .is_ok_and(|report| report.cleanup_acknowledged);
+        self.snapshot.cleanup_acknowledged = acknowledged;
+        if acknowledged {
+            if let Err(error) = self.cleanup_runtime() {
+                self.snapshot.cleanup_acknowledged = false;
+                self.snapshot.phase = "cleanup-failed".into();
+                self.snapshot.diagnostic = Some(error);
+            }
+        } else {
+            self.snapshot.phase = "cleanup-failed".into();
+            let diagnostic_path = Path::new(&self.snapshot.root).join("worker.stderr");
+            let excerpt = read_bounded(&diagnostic_path).unwrap_or_default();
+            let excerpt = String::from_utf8_lossy(&excerpt)
+                .chars()
+                .take(2048)
+                .collect::<String>();
+            self.snapshot.diagnostic = Some(format!(
+                "runner exited ({status}) without sandbox cleanup acknowledgement; diagnostics retained: {excerpt}"
+            ));
+        }
+        self.snapshot.revision += 1;
     }
 }
 
