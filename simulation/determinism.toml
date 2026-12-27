@@ -556,6 +556,12 @@ verdict = "not-run"
 reason = "Linked through the recording plugin, for exports as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
+name = "fontconfig-parser"
+version = "=0.5.9"
+verdict = "not-run"
+reason = "Linked on Linux only, through fontdb and resvg, with which the recording plugin exports recordings as pictures. Not deterministic in itself: it reads fontconfig's files with std::fs (directories sorted by name, but nothing a run's filesystem holds), and HOME, FONTCONFIG_PATH and the XDG directories with std::env, and has a public HashSet of the files read; no time, randomness, threads or unsafe code. None of it runs in a run: no line ran in 150 runs of server on Linux (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "fontdb"
 version = "=0.24.0"
 verdict = "not-run"
