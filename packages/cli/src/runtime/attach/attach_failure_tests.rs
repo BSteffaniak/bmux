@@ -560,6 +560,8 @@ pub(super) enum Reply {
     Service(Vec<u8>),
     /// Answer with a server error.
     Error(bmux_ipc::ErrorCode, &'static str),
+    /// Answer that the attach stream is gone, then say why.
+    Gone(bmux_ipc::Event),
     /// Never answer (the client times out).
     Silence,
     /// Close the connection.
@@ -585,6 +587,7 @@ pub(super) async fn scripted_client(
         let mut handshake = true;
         while let Ok(envelope) = stream.recv_envelope().await {
             let request: bmux_ipc::Request = bmux_ipc::decode(&envelope.payload).unwrap();
+            let mut why = None;
             let response = if handshake {
                 handshake = false;
                 let bmux_ipc::Request::Hello { contract, .. } = request else {
@@ -602,6 +605,13 @@ pub(super) async fn scripted_client(
                     seen.lock().unwrap().push(operation.clone());
                 }
                 match replies.pop_front().unwrap_or(Reply::Hangup) {
+                    Reply::Gone(event) => {
+                        why = Some(event);
+                        Response::Err(ErrorResponse {
+                            code: bmux_ipc::ErrorCode::NotFound,
+                            message: "session runtime not found".to_owned(),
+                        })
+                    }
                     Reply::Service(payload) => {
                         Response::Ok(ResponsePayload::ServiceInvoked { payload })
                     }
@@ -623,6 +633,13 @@ pub(super) async fn scripted_client(
                 .is_err()
             {
                 return;
+            }
+            if let Some(event) = why {
+                let event = bmux_ipc::encode(&event).unwrap();
+                stream
+                    .send_envelope(&Envelope::new(0, EnvelopeKind::Event, event))
+                    .await
+                    .unwrap();
             }
         }
     });
@@ -826,6 +843,61 @@ async fn context_switch_event_survives_a_slow_server() {
         Some("server slow: context switch timed out; retrying sync")
     );
     assert_eq!(state.attached_id, Uuid::from_u128(1));
+}
+
+/// Another client detached this one, or its session was removed: a request may
+/// fail for it before the event that says so arrives, which decides how the
+/// attachment ends, at once.
+#[switchy_async::test]
+async fn a_gone_stream_ends_as_the_event_after_it_says() {
+    use bmux_clients_plugin_api::clients_events::{self, ClientEvent};
+    use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
+
+    fn bus(kind: &str, event: &impl serde::Serialize) -> bmux_ipc::Event {
+        bmux_ipc::Event::PluginBusEvent {
+            kind: kind.to_owned(),
+            payload: serde_json::to_vec(event).unwrap(),
+        }
+    }
+    let detached = |client_id| {
+        let event = ClientEvent::Detached { client_id };
+        bus(clients_events::EVENT_KIND.as_str(), &event)
+    };
+    let removed = |session_id| {
+        let event = SessionEvent::Removed { session_id };
+        bus(sessions_events::EVENT_KIND.as_str(), &event)
+    };
+    let (me, other) = (Uuid::from_u128(7), Uuid::from_u128(8));
+    for (event, expected, says_why) in [
+        (detached(me), AttachExitReason::Detached, true),
+        (
+            removed(view().attached_id),
+            AttachExitReason::StreamClosed,
+            true,
+        ),
+        // Nothing says why: they are about others.
+        (detached(other), AttachExitReason::StreamClosed, false),
+        (removed(other), AttachExitReason::StreamClosed, false),
+    ] {
+        let mut state = view();
+        let (mut client, _) = scripted_client(vec![Reply::Gone(event)], HANG_GUARD).await;
+        let geometry = TerminalGeometry {
+            cols: 100,
+            rows: 30,
+        };
+        let error = update_attach_viewport_with_geometry(&mut client, &state, geometry)
+            .await
+            .expect_err("the stream is gone");
+        assert!(matches!(
+            absorb_attach_failure(&mut state, AttachOp::Resize, error.into()),
+            AttachFailureDisposition::Exit(AttachExitReason::StreamClosed)
+        ));
+        assert!(state.stream_gone);
+        let asked = Instant::now();
+        let reason = gone_stream_exit_reason(&mut client, me, state.attached_id).await;
+        assert_eq!(reason, expected);
+        assert_eq!(asked.elapsed() < GONE_STREAM_EVENT_WAIT, says_why);
+    }
 }
 
 #[switchy_async::test]

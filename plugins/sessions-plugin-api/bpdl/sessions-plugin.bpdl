@@ -263,9 +263,13 @@ cli-command session-attach "Attach to a session by name or UUID" {
         summary "Keep following across target session switches (requires --follow)";
 }
 
-@access(observe)
-cli-command detach "Detach from the current session" {
+@access(input)
+cli-command detach "Detach an attached client" {
     alias session detach;
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
+    option others: boolean summary "Detach every other attached client of yours instead";
 }
 
 cli-help "detach" { order 15; }

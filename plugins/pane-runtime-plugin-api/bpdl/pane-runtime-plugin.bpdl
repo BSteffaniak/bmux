@@ -1194,6 +1194,35 @@ interface attach-client-restrictions-v1 {
         -> result<u8, attach-runtime-commands.attach-command-error>;
 }
 
+// Detach attached clients of the caller's principal: `bmux detach` ends the
+// attachment of the terminal a person looks at, not its own connection.
+@capability(ATTACH_RUNTIME_WRITE)
+@access(input)
+interface attach-detach-clients-v1 {
+    record detach-failure {
+        client_id: uuid,
+        reason: string,
+    }
+
+    record detached-clients {
+        detached: list<uuid>,
+        // Clients that may not detach (`set-client-attach-policy`): they
+        // stay attached.
+        refused: list<uuid>,
+        // Clients whose detach failed; it does not keep the others attached.
+        failed: list<detach-failure>,
+    }
+
+    // `client_id` when given; else the client that shows `pane_id` (the pane
+    // the command runs in), or else the principal's only attached client. With
+    // none or several, or when only another principal's client shows the pane,
+    // it is an error and nothing is detached. With `others`
+    // that client stays, and every other attached client of the principal is
+    // detached.
+    command detach-clients(client_id: uuid?, pane_id: uuid?, others: bool)
+        -> result<detached-clients, string>;
+}
+
 @capability(ATTACH_RUNTIME_WRITE)
 @access(input)
 interface attach-runtime-commands {
@@ -2198,6 +2227,7 @@ world pane-runtime {
     provide attach-runtime-commands;
     provide attach-viewport-owner-v1;
     provide attach-client-restrictions-v1;
+    provide attach-detach-clients-v1;
     provide attach-runtime-state;
     provide attach-paced-frames-v1;
     provide attach-image-contents-v1;

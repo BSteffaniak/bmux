@@ -23,6 +23,7 @@ use bmux_plugin_sdk::{
     NativeCommandContext, NativeCommandInvocationSource, PluginCommandError, author,
 };
 use std::sync::Arc;
+use switchy_uuid::Uuid;
 
 /// The activation service a dynamic sessions plugin reaches its invoking
 /// CLI's terminal through.
@@ -32,6 +33,17 @@ type CommandFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = bmux_error::Result<u8>> + Send + 'a>>;
 
 type Attach = dyn Fn(Option<&str>, Option<&str>, bool) -> bmux_error::Result<u8> + Send + Sync;
+type Detach = dyn Fn(DetachRequest) -> bmux_error::Result<u8> + Send + Sync;
+
+/// What `detach` was asked to do.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DetachRequest {
+    /// The client to act on, instead of the one the server finds.
+    pub client: Option<Uuid>,
+    /// Detach the other clients, and not this one.
+    pub others: bool,
+}
+
 #[derive(Clone)]
 pub struct TerminalClient {
     /// Poll standalone I/O on the runtime owning the selected transport.
@@ -39,7 +51,7 @@ pub struct TerminalClient {
     pub connect_if_running:
         Arc<dyn Fn(&'static str) -> bmux_error::Result<Option<BmuxClient>> + Send + Sync>,
     pub attach: Arc<Attach>,
-    pub detach: Arc<dyn Fn() -> bmux_error::Result<u8> + Send + Sync>,
+    pub detach: Arc<Detach>,
     pub map_error: fn(ClientError) -> bmux_error::Error,
 }
 
@@ -152,6 +164,31 @@ impl ScopeServices for HostTerminal {
     }
 }
 
+fn detach_request(args: &[String]) -> Result<DetachRequest, PluginCommandError> {
+    let mut request = DetachRequest::default();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--others" => request.others = true,
+            "--client" => {
+                let id = args.next().unwrap_or_default();
+                let id = Uuid::parse_str(id).map_err(|_| {
+                    PluginCommandError::invalid_arguments(format!(
+                        "--client must be a UUID, got '{id}'"
+                    ))
+                })?;
+                request.client = Some(id);
+            }
+            _ => {
+                return Err(PluginCommandError::invalid_arguments(format!(
+                    "unexpected argument '{arg}'"
+                )));
+            }
+        }
+    }
+    Ok(request)
+}
+
 /// Run one standalone terminal command (synchronous: it drives terminal I/O).
 fn run_terminal_command(
     client: &TerminalClient,
@@ -187,7 +224,7 @@ fn run_terminal_command(
             }
             (client.attach)(target, follow, global)
         }
-        "detach" => (client.detach)(),
+        "detach" => (client.detach)(detach_request(args)?),
         "kill-session" | "kill-all-sessions" => {
             let force = args.iter().any(|s| s == "--force-local");
             (client.drive)(Box::pin(async {
@@ -207,4 +244,29 @@ fn run_terminal_command(
     result
         .map(i32::from)
         .map_err(|error| PluginCommandError::failed(format!("{error:#}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detach_takes_a_client_and_others() {
+        let parse = |args: &[&str]| {
+            detach_request(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        let id = Uuid::from_u128(7);
+        assert_eq!(parse(&[]).unwrap(), DetachRequest::default());
+        assert_eq!(
+            parse(&["--others", "--client", &id.to_string()]).unwrap(),
+            DetachRequest {
+                client: Some(id),
+                others: true,
+            }
+        );
+        // Never "no client given".
+        for refused in [&["--client"][..], &["--client", "me"], &["--other"]] {
+            parse(refused).unwrap_err();
+        }
+    }
 }

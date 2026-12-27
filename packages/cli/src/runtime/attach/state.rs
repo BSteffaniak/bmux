@@ -1172,6 +1172,8 @@ impl LoweredPluginSurface {
 pub struct AttachViewState {
     /// How server round trips have been going (attach failure policy state).
     pub link: AttachLinkHealth,
+    /// A request failed because the attach stream is gone.
+    pub(super) stream_gone: bool,
     /// Cached per-connection pointer-grid capability probe result (`None` until
     /// probed on this connection; reset on reconnect).
     pub(super) pointer_grid_available: Option<bool>,
@@ -2001,6 +2003,7 @@ impl AttachViewState {
     pub fn new(attach_info: bmux_client::AttachOpenInfo) -> Self {
         Self {
             link: AttachLinkHealth::default(),
+            stream_gone: false,
             pointer_grid_available: None,
             post_hydration_layout_sync_pending: false,
             retarget_settled_view_change: None,

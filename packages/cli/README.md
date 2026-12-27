@@ -314,6 +314,8 @@ bmux session list --json
 bmux session attach dev
 bmux session attach --follow 550e8400-e29b-41d4-a716-446655440000 --global
 bmux session detach
+bmux session detach --client 550e8400-e29b-41d4-a716-446655440000
+bmux session detach --others
 bmux session kill dev
 bmux session kill dev --force-local
 bmux session kill-all

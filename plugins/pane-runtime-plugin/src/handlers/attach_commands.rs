@@ -17,6 +17,7 @@ use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
     ContextSelector, SessionSelector,
 };
 use bmux_pane_runtime_plugin_api::attach_client_restrictions_v1 as restrictions_api;
+use bmux_pane_runtime_plugin_api::attach_detach_clients_v1 as detach_api;
 use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1 as owner_api;
 use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::{
     ClaimViewportRequest, CurrentViewportOwnerRequest, SetClientLabelRequest,
@@ -1728,6 +1729,90 @@ pub async fn detach(
     Ok(0)
 }
 
+/// `attach-detach-clients-v1.detach-clients`. The clients plugin picks the
+/// client, so that one of another principal is never detached.
+async fn detach_clients(
+    host: &crate::runtime::PaneRuntimeHost,
+    ctx: &Arc<NativeServiceContext>,
+    client: Option<Uuid>,
+    pane: Option<Uuid>,
+    others: bool,
+) -> Result<detach_api::DetachedClients, String> {
+    let shown = match pane {
+        Some(pane) => on_pool(host, ctx, move |host, _| pane_session(host, pane))
+            .await
+            .map_err(reason)?,
+        None => None,
+    };
+    let target = owners::command_target(ctx, client, shown)
+        .await
+        .map_err(reason)?
+        .map_err(|why| {
+            if others {
+                format!("{why}; with --others, --client names the one to keep")
+            } else {
+                why
+            }
+        })?;
+    let clients = if others {
+        target.others
+    } else {
+        vec![target.client_id]
+    };
+    let owners = owners::owners(host).map_err(reason)?;
+    let mut outcome = detach_api::DetachedClients {
+        detached: Vec::new(),
+        refused: Vec::new(),
+        failed: Vec::new(),
+    };
+    for client in clients {
+        let may_detach = with_clients(host, |clients| {
+            !clients.detach_disallowed.contains(&ClientId(client))
+        });
+        if !may_detach {
+            outcome.refused.push(client);
+            continue;
+        }
+        let detached = async {
+            on_pool(host, ctx, move |host, _| end_stream(host, ClientId(client)))
+                .await
+                .map_err(reason)?;
+            owners::report_detached(&owners, client).await
+        };
+        match detached.await {
+            Ok(()) => outcome.detached.push(client),
+            Err(reason) => outcome.failed.push(detach_api::DetachFailure {
+                client_id: client,
+                reason,
+            }),
+        }
+    }
+    Ok(outcome)
+}
+
+/// The session `pane` runs in; `None` when this server has no such pane.
+fn pane_session(
+    host: &crate::runtime::PaneRuntimeHost,
+    pane: Uuid,
+) -> Result<Option<SessionId>, AttachCommandError> {
+    let runtime = host
+        .registered_session_runtime()
+        .ok_or_else(|| failed("pane-runtime manager handle not registered"))?;
+    Ok(runtime
+        .0
+        .list_pane_processes()
+        .into_iter()
+        .find(|process| process.pane_id == pane)
+        .map(|process| process.session_id))
+}
+
+fn reason(error: AttachCommandError) -> String {
+    match error {
+        AttachCommandError::Failed { reason } => reason,
+        other => format!("{other:?}"),
+    }
+}
+
 /// What a detach ended.
 enum Ended {
     /// An observer's observation.
@@ -2340,6 +2425,19 @@ impl restrictions_api::v1::AttachClientRestrictionsV1 for crate::PaneRuntimePlug
             )
         })
         .await
+    }
+}
+
+impl detach_api::v1::AttachDetachClientsV1 for crate::PaneRuntimePlugin {
+    async fn detach_clients(
+        &self,
+        cx: &Call,
+        client_id: Option<Uuid>,
+        pane_id: Option<Uuid>,
+        others: bool,
+    ) -> author::Result<Result<detach_api::DetachedClients, String>> {
+        let (host, ctx) = self.admitted(cx).await?;
+        Ok(detach_clients(&host, &ctx, client_id, pane_id, others).await)
     }
 }
 

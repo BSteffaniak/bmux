@@ -10886,6 +10886,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         )
         .await;
     }
+    if exit_reason == AttachExitReason::StreamClosed && std::mem::take(&mut view_state.stream_gone) {
+        exit_reason =
+            gone_stream_exit_reason(&mut client, self_client_id, view_state.attached_id).await;
+    }
     // A lost connection is reconnected in place when the attachment knows how.
     let Some(reconnect) = reconnect.as_ref().filter(|_| exit_reason == AttachExitReason::ConnectionLost) else {
         break 'connection;
@@ -11644,6 +11648,15 @@ async fn handle_attach_stream_server_event(
             match serde_json::from_slice::<bmux_clients_plugin_api::clients_events::ClientEvent>(
                 payload,
             ) {
+                // Another client detached this one: end as its own detach does.
+                Ok(bmux_clients_plugin_api::clients_events::ClientEvent::Detached {
+                    client_id,
+                }) if client_id == self_client_id => {
+                    return Ok(AttachServerEventHandling {
+                        control: AttachLoopControl::Break(AttachExitReason::Detached),
+                        image_fetch_requested,
+                    });
+                }
                 Ok(event) => {
                     handle_clients_plugin_event(
                         client,
@@ -19710,6 +19723,45 @@ async fn handle_attached_session_removed(
     Ok(Some(AttachLoopControl::Break(
         AttachExitReason::StreamClosed,
     )))
+}
+
+/// How long to wait for the event that says why an attach stream is gone.
+const GONE_STREAM_EVENT_WAIT: Duration = Duration::from_secs(1);
+
+/// Why the attachment ends whose attach stream is gone. When another client detached this
+/// one, or its session was removed, a request can fail for it before the event that says so
+/// arrives.
+async fn gone_stream_exit_reason(
+    client: &mut StreamingBmuxClient,
+    self_client_id: Uuid,
+    attached_id: Uuid,
+) -> AttachExitReason {
+    use bmux_clients_plugin_api::clients_events::{self, ClientEvent};
+    use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
+
+    let said = async {
+        while let Some(event) = client.event_receiver().recv().await {
+            let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event else {
+                continue;
+            };
+            if kind == clients_events::EVENT_KIND.as_str()
+                && let Ok(ClientEvent::Detached { client_id }) = serde_json::from_slice(&payload)
+                && client_id == self_client_id
+            {
+                return AttachExitReason::Detached;
+            }
+            if kind == sessions_events::EVENT_KIND.as_str()
+                && let Ok(SessionEvent::Removed { session_id }) = serde_json::from_slice(&payload)
+                && session_id == attached_id
+            {
+                break;
+            }
+        }
+        AttachExitReason::StreamClosed
+    };
+    switchy_async::time::timeout(GONE_STREAM_EVENT_WAIT, said)
+        .await
+        .unwrap_or(AttachExitReason::StreamClosed)
 }
 
 /// The catalog changed on the server: the loop reads it in the background, and then

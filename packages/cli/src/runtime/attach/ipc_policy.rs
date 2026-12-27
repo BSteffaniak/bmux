@@ -5,7 +5,8 @@
 //! the only place deciding what a failure does to the attachment:
 //!
 //! - [`AttachIpcFailure::Gone`]: the attached runtime is gone; the attachment
-//!   ends as [`AttachExitReason::StreamClosed`].
+//!   ends as [`AttachExitReason::StreamClosed`], or as
+//!   [`AttachExitReason::Detached`] when another client detached this one.
 //! - [`AttachIpcFailure::Transient`]: the server is slow; the loop keeps
 //!   running, says so in the status line and resyncs the view. On a link
 //!   whose [`super::state::LinkLiveness`] presumes it lost after enough of
@@ -200,6 +201,7 @@ pub fn absorb_attach_failure(
     match failure {
         AttachIpcFailure::Gone => {
             switchy_log::info!(op = op.label(), error = %format!("{error:#}"), "attach.failure.gone");
+            view_state.stream_gone = true;
             AttachFailureDisposition::Exit(AttachExitReason::StreamClosed)
         }
         AttachIpcFailure::ConnectionLost => {

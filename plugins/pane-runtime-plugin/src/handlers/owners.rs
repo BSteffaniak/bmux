@@ -182,6 +182,31 @@ pub(super) async fn clear_caller_selection(
     }
 }
 
+/// The client a command of the caller acts on; an inner error says why there is
+/// none.
+pub(super) async fn command_target(
+    ctx: &NativeServiceContext,
+    client: Option<Uuid>,
+    shown: Option<SessionId>,
+) -> Result<Result<bmux_clients_plugin_api::clients_target_v1::Target, String>, AttachCommandError>
+{
+    bmux_clients_plugin_api::clients_target_v1::v1::Client::remote(invocation_port(ctx)?.clone())
+        .resolve(client, shown.map(|session| session.0))
+        .await
+        .map_err(|error| failed(error.to_string()))
+}
+
+/// Tell the clients plugin that `client` was detached.
+pub(super) async fn report_detached(
+    owners: &PluginHostServices,
+    client: Uuid,
+) -> Result<(), String> {
+    bmux_clients_plugin_api::clients_detachment_v1::v1::Client::remote(owners.clone())
+        .detached(client)
+        .await
+        .map_err(|error| format!("reporting the detached client failed: {error}"))?
+}
+
 /// Tell the clients plugin which session `client`'s attach stream shows.
 pub(super) async fn report_attached_stream(
     owners: &PluginHostServices,

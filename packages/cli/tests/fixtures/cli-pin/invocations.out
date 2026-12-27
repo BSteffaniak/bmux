@@ -1378,7 +1378,7 @@ Commands:
   kill-session                     Kill a session by name or UUID
   kill-all-sessions                Kill all sessions
   attach                           Attach to a session by name or UUID
-  detach                           Detach from the current session
+  detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
   session                          Session management commands
@@ -1618,7 +1618,7 @@ Commands:
   kill-session                     Kill a session by name or UUID
   kill-all-sessions                Kill all sessions
   attach                           Attach to a session by name or UUID
-  detach                           Detach from the current session
+  detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
   session                          Session management commands

@@ -1501,6 +1501,26 @@ fn gate8_owner_local_routes_are_refused_for_a_full_remote_principal() {
     fixture.owner_view.wait_text(&typed, STEP);
 }
 
+/// The owner-local route by which the pane runtime reports a detached client is
+/// no obstacle to a device that detaches its own.
+#[test]
+fn gate8_a_full_device_detaches_its_own_client_and_no_other() {
+    let mut fixture = paired("detach", Role::Full);
+    let mut viewer = fixture.client.connect(ALIAS, "work");
+    let typed = marker("attached");
+    viewer.type_marker(&typed);
+    viewer.wait_text(&typed, STEP);
+    let said = fixture
+        .client
+        .ok(&["--target", ALIAS, "detach"], "the device detaches");
+    assert_eq!(said.matches("detached client").count(), 1, "{said}");
+    let exit = viewer.wait_exit(STEP).expect("the detached viewer ends");
+    assert!(exit.success(), "{exit:?}");
+    let typed = marker("still-attached");
+    fixture.owner_view.type_marker(&typed);
+    fixture.owner_view.wait_text(&typed, STEP);
+}
+
 // ---------------------------------------------------------------------------------------
 // Gate 9: cluster over the paired transport.
 // ---------------------------------------------------------------------------------------

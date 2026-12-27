@@ -12,7 +12,7 @@ Commands:
   kill-session                     Kill a session by name or UUID
   kill-all-sessions                Kill all sessions
   attach                           Attach to a session by name or UUID
-  detach                           Detach from the current session
+  detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
   session                          Session management commands
@@ -164,7 +164,7 @@ Commands:
   kill-session                     Kill a session by name or UUID
   kill-all-sessions                Kill all sessions
   attach                           Attach to a session by name or UUID
-  detach                           Detach from the current session
+  detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
   session                          Session management commands
@@ -316,7 +316,7 @@ Commands:
   kill-session                     Kill a session by name or UUID
   kill-all-sessions                Kill all sessions
   attach                           Attach to a session by name or UUID
-  detach                           Detach from the current session
+  detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
   session                          Session management commands
@@ -1170,12 +1170,14 @@ Options:
 
 $ bmux detach --help
 exit 0 stdout
-Detach from the current session
+Detach an attached client
 
 Usage: bmux detach [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --others                      Detach every other attached client of yours instead
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1183,12 +1185,14 @@ Options:
 
 $ bmux detach -h
 exit 0 stdout
-Detach from the current session
+Detach an attached client
 
 Usage: bmux detach [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --others                      Detach every other attached client of yours instead
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1196,12 +1200,14 @@ Options:
 
 $ bmux help detach
 exit 0 stdout
-Detach from the current session
+Detach an attached client
 
 Usage: bmux detach [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --others                      Detach every other attached client of yours instead
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1316,7 +1322,7 @@ Commands:
   kill                      Kill a session by name or UUID
   kill-all                  Kill all sessions
   attach                    Attach to a session by name or UUID
-  detach                    Detach from the current session
+  detach                    Detach an attached client
   follow                    Follow another client's active target
   unfollow                  Stop following a client
   permissions               Permissions provider status
@@ -1349,7 +1355,7 @@ Commands:
   kill                      Kill a session by name or UUID
   kill-all                  Kill all sessions
   attach                    Attach to a session by name or UUID
-  detach                    Detach from the current session
+  detach                    Detach an attached client
   follow                    Follow another client's active target
   unfollow                  Stop following a client
   permissions               Permissions provider status
@@ -1382,7 +1388,7 @@ Commands:
   kill                      Kill a session by name or UUID
   kill-all                  Kill all sessions
   attach                    Attach to a session by name or UUID
-  detach                    Detach from the current session
+  detach                    Detach an attached client
   follow                    Follow another client's active target
   unfollow                  Stop following a client
   permissions               Permissions provider status
@@ -1683,12 +1689,14 @@ Options:
 
 $ bmux session detach --help
 exit 0 stdout
-Detach from the current session
+Detach an attached client
 
 Usage: bmux session detach [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --others                      Detach every other attached client of yours instead
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1696,12 +1704,14 @@ Options:
 
 $ bmux session detach -h
 exit 0 stdout
-Detach from the current session
+Detach an attached client
 
 Usage: bmux session detach [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --others                      Detach every other attached client of yours instead
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1709,12 +1719,14 @@ Options:
 
 $ bmux help session detach
 exit 0 stdout
-Detach from the current session
+Detach an attached client
 
 Usage: bmux session detach [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --others                      Detach every other attached client of yours instead
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]

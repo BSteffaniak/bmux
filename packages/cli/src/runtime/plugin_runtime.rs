@@ -3662,9 +3662,9 @@ fn sessions_terminal(state: &RuntimeCommandState) -> Arc<bmux_plugin::Activation
             let ctx = crate::connection::ConnectionContext::new(attach_target.as_deref());
             block_on_command(super::run_session_attach(target, follow, global, ctx))
         }),
-        detach: Arc::new(move || {
+        detach: Arc::new(move |request| {
             let ctx = crate::connection::ConnectionContext::new(detach_target.as_deref());
-            block_on_command(super::run_session_detach(ctx))
+            block_on_command(super::run_session_detach(&request, ctx))
         }),
         map_error: super::map_cli_client_error,
     })
