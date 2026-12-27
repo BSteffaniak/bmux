@@ -420,7 +420,11 @@ impl Typing {
         for delay_ms in [100, 200, 400, 800, 1_600, 3_200] {
             match self.send(ingress, &command_id, text).await {
                 Ok(_) => return,
-                Err(WorkerServiceError::Unavailable { .. }) => {
+                Err(
+                    WorkerServiceError::Unavailable { .. }
+                    | WorkerServiceError::StaleTerm { .. }
+                    | WorkerServiceError::LeaseExpired,
+                ) => {
                     sleep(Duration::from_millis(delay_ms)).await;
                 }
                 Err(error) => panic!("{text:?} was refused: {error:?}"),
