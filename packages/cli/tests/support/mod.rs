@@ -237,6 +237,8 @@ pub struct ServerEnv {
     pub log_level: Option<&'static str>,
     /// The manifest of a slot called `dev` that all commands run in.
     pub slot_manifest: Option<PathBuf>,
+    /// What the environment of this machine's bmux processes has besides.
+    pub variables: Vec<(&'static str, std::ffi::OsString)>,
 }
 
 impl ServerEnv {
@@ -283,6 +285,7 @@ impl ServerEnv {
             teardown_timeout_secs: None,
             log_level: None,
             slot_manifest: None,
+            variables: Vec::new(),
         }
     }
 
@@ -373,7 +376,8 @@ impl ServerEnv {
             .env("BMUX_CONFIG_DIR", &self.config_dir)
             .env("BMUX_DATA_DIR", &self.data_dir)
             .env("BMUX_STATE_DIR", &self.state_dir)
-            .env("BMUX_LOG_DIR", &self.log_dir);
+            .env("BMUX_LOG_DIR", &self.log_dir)
+            .envs(self.variables.iter().cloned());
         if let Some(manifest) = &self.slot_manifest {
             // The slot has a directory of its own, and may have a shared file under it.
             command

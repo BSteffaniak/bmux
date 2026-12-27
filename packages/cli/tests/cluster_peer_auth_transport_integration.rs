@@ -47,6 +47,15 @@ mod cluster_paired_membership;
 ))]
 mod cluster_unreachable_worker;
 
+// Five voters under faults, their history checked, and measured against ADR-0008's budgets.
+// The faults are injected with `LD_PRELOAD`.
+#[cfg(all(
+    target_os = "linux",
+    feature = "bundled-plugin-cluster",
+    feature = "bundled-plugin-connections"
+))]
+mod cluster_five_voters;
+
 use serial_test::serial;
 use support::{ServerEnv, assert_success};
 

@@ -26,6 +26,12 @@ binary(both_modes) | binary(~dylib)
 """
 slow-timeout = { period = "60s", terminate-after = 40, grace-period = "10s" }
 
+# Five servers that lose voters, links and disks, one fault after another: five minutes alone, and
+# more beside other tests. Each wait inside is bounded by itself.
+[[profile.default.overrides]]
+filter = "test(=cluster_five_voters::five_voters_keep_every_acknowledged_write)"
+slow-timeout = { period = "60s", terminate-after = 40, grace-period = "10s" }
+
 # Start the longest tests first so the suite's wall time is not the longest
 # test started late. Tests that compile plugins (dylib packaging, a git-sourced
 # SDK, trybuild) or run multi-node/restart scenarios come first; the remaining
@@ -37,7 +43,7 @@ binary(both_modes) | binary(author_api_dylib_integration)
 | binary(native_plugin_identity_integration)
 | binary(plugin_packaging_git_source_integration)
 | binary(compile_tests)
-| (binary(cluster_peer_auth_transport_integration) & test(three_paired_voters))
+| (binary(cluster_peer_auth_transport_integration) & test(/three_paired_voters|five_voters/))
 | (binary(recording_process_integration) & test(immediate_exit_and_startup_burst))
 """
 priority = 100

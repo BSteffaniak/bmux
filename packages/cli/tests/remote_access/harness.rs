@@ -247,6 +247,17 @@ impl Host {
     /// [`Host::start`] with `extra` appended to the server's configuration.
     #[must_use]
     pub fn start_with(label: &str, settings: RemoteSettings, extra: &str) -> Self {
+        Self::start_prepared(label, settings, extra, |_| {})
+    }
+
+    /// [`Host::start_with`], with what `prepare` changes before the server first starts.
+    #[must_use]
+    pub fn start_prepared(
+        label: &str,
+        settings: RemoteSettings,
+        extra: &str,
+        prepare: impl FnOnce(&mut ServerEnv),
+    ) -> Self {
         let mut env = ServerEnv::new(label);
         env.isolate_shell_config();
         private_dir(&env.root().join("home").join(".config"));
@@ -260,6 +271,7 @@ impl Host {
             crate::support::REQUEST_DEADLINE.as_millis(),
             settings.toml(),
         ));
+        prepare(&mut env);
         env.start();
         let host = Self { env };
         host.ok(&["remote", "enable", "--yes"], "enable hosting");
@@ -703,11 +715,26 @@ impl Term {
         }
     }
 
-    /// Sends bytes as typed input.
-    pub fn send(&mut self, bytes: &[u8]) {
+    /// Writes bytes as typed input, and returns at once.
+    pub fn write(&self, bytes: &[u8]) {
         self.writer
             .write(bytes.to_vec())
             .unwrap_or_else(|_| panic!("{}: terminal closed; {}", self.name, self.diagnostic()));
+    }
+
+    /// Gives the terminal another width.
+    // Two test binaries share this file, and only the cluster's budgets need this.
+    #[allow(dead_code)]
+    pub fn resize(&mut self, cols: u16) {
+        self.process
+            .resize(PtySize { rows: ROWS, cols })
+            .expect("resize the terminal");
+        self.screen.resize(cols, ROWS).expect("resize the screen");
+    }
+
+    /// Sends bytes as typed input.
+    pub fn send(&mut self, bytes: &[u8]) {
+        self.write(bytes);
         // Let a key sequence arrive as its own read, as from a person.
         self.pump(Duration::from_millis(50));
     }
