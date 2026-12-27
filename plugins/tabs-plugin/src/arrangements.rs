@@ -19,6 +19,25 @@ pub struct State {
     pub pending: BTreeMap<switchy_uuid::Uuid, switchy_uuid::Uuid>,
 }
 
+impl State {
+    /// Add what `saved` has and this does not: the tabs here keep their
+    /// places, and the saved ones follow in their order. A tab named in a
+    /// workspace it is not in is not shown there.
+    fn add(&mut self, saved: Self) {
+        for (workspace, tabs) in saved.orders {
+            let order = self.orders.entry(workspace).or_default();
+            for tab in tabs {
+                if !order.contains(&tab) {
+                    order.push(tab);
+                }
+            }
+        }
+        for (tab, workspace) in saved.pending {
+            self.pending.entry(tab).or_insert(workspace);
+        }
+    }
+}
+
 /// State of the in-memory arrangement cache.
 #[derive(Clone, Debug, Default)]
 pub enum CachedArrangement {
@@ -335,8 +354,9 @@ impl StatefulPlugin for Arrangements {
                 .transactions
                 .order
                 .lock_blocking(self.states.durable_root.as_deref())?;
-            let restored = snapshot_state(&snapshot)?;
-            write_state_cached(&self.states, &self.caller, &restored)
+            let mut state = read_state_cached(&self.states, &self.caller)?.unwrap_or_default();
+            state.add(snapshot_state(&snapshot)?);
+            write_state_cached(&self.states, &self.caller, &state)
         };
         restore().map_err(|details| StatefulPluginError::RestoreFailed {
             plugin: ID.as_str().into(),
@@ -366,6 +386,27 @@ mod tests {
         let legacy = StatefulPluginSnapshot::new(ID, 1, b"{}".to_vec());
         assert!(snapshot_state(&legacy).unwrap().pending.is_empty());
         assert!(snapshot_state(&StatefulPluginSnapshot::new(ID, 3, b"{}".to_vec())).is_err());
+    }
+
+    #[test]
+    fn a_restore_adds_missing_tabs_after_those_here() {
+        let [work, other, a, b, ended, later] =
+            [1, 2, 3, 4, 5, 6].map(switchy_uuid::Uuid::from_u128);
+        let mut state = State {
+            orders: BTreeMap::from([(work, vec![b, later, a])]),
+            pending: BTreeMap::from([(a, work)]),
+        };
+        state.add(State {
+            orders: BTreeMap::from([(work, vec![a, ended, b]), (other, vec![ended])]),
+            pending: BTreeMap::from([(a, other), (ended, other)]),
+        });
+        assert_eq!(
+            state,
+            State {
+                orders: BTreeMap::from([(work, vec![b, later, a, ended]), (other, vec![ended])]),
+                pending: BTreeMap::from([(a, work), (ended, other)]),
+            }
+        );
     }
 
     #[test]

@@ -297,6 +297,33 @@ impl OwnerDocument {
         Ok(())
     }
 
+    /// Add the views and outcomes `saved` has and this does not, as far as
+    /// there is room for them.
+    fn add(&mut self, saved: &Self) {
+        for view in &saved.views {
+            if self.views.len() < MAX_VIEWS && self.view(view.view_id).is_err() {
+                self.views.push(view.clone());
+            }
+        }
+        self.default_view = self
+            .default_view
+            .or_else(|| saved.default_view.filter(|id| self.view(*id).is_ok()));
+        // They are kept oldest first; those here are the newer ones.
+        let here: BTreeSet<_> = self.outcomes.iter().map(|o| o.mutation_id).collect();
+        let room = MAX_OUTCOMES.saturating_sub(self.outcomes.len());
+        let mut outcomes: Vec<_> = saved
+            .outcomes
+            .iter()
+            .rev()
+            .filter(|outcome| !here.contains(&outcome.mutation_id))
+            .take(room)
+            .cloned()
+            .collect();
+        outcomes.reverse();
+        outcomes.append(&mut self.outcomes);
+        self.outcomes = outcomes;
+    }
+
     fn view(&self, view_id: Uuid) -> Result<&StoredView> {
         self.views
             .iter()
@@ -1521,51 +1548,37 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         })
     }
 
-    /// Replace all personal views with a validated snapshot: index first,
-    /// then each document; indexed owners absent from the snapshot are reset
-    /// to an empty document so the result equals the snapshot.
+    /// Add the views of a validated snapshot that are not here: index first,
+    /// then each document.
     fn restore_state(&self, state: &SnapshotState) -> Result<()> {
-        let encoded = state
-            .documents
-            .iter()
-            .map(|document| Ok((Owner(document.owner), Self::encode(document)?)))
-            .collect::<Result<Vec<_>>>()?;
         let _guard = self.transaction().map_err(unavailable)?;
+        let mut encoded = Vec::new();
+        for saved in &state.documents {
+            let owner = Owner(saved.owner);
+            let mut document = self
+                .load_uncached(owner)?
+                .unwrap_or_else(|| OwnerDocument::empty(owner));
+            document.add(saved);
+            match Self::encode(&document) {
+                Ok(bytes) => encoded.push((owner, bytes)),
+                // Those here stay, rather than the whole restore failing.
+                Err(error) => {
+                    switchy_log::warn!(?error, "no room for an owner's saved personal views");
+                }
+            }
+        }
         let mut index = self.read_index_uncached()?;
-        let previous = index.owners.clone();
+        let known = index.owners.len();
         index
             .owners
             .extend(state.documents.iter().map(|document| document.owner));
-        if index.owners != previous {
+        if index.owners.len() != known {
             self.write_index(&index)?;
         }
-        let restored: BTreeSet<_> = state
-            .documents
-            .iter()
-            .map(|document| document.owner)
-            .collect();
         for (owner, bytes) in encoded {
             self.storage
                 .storage_set(&StorageSetRequest::new(document_key(owner), bytes))
                 .map_err(unavailable)?;
-        }
-        for owner in previous
-            .difference(&restored)
-            .copied()
-            .filter_map(Owner::from_resolved_principal)
-        {
-            if self
-                .storage
-                .storage_get(&StorageGetRequest::new(document_key(owner)))
-                .map_err(unavailable)?
-                .value
-                .is_some()
-            {
-                let bytes = Self::encode(&OwnerDocument::empty(owner))?;
-                self.storage
-                    .storage_set(&StorageSetRequest::new(document_key(owner), bytes))
-                    .map_err(unavailable)?;
-            }
         }
         if let Some(states) = self.states {
             states.personal_views_cache.clear();
