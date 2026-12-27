@@ -2085,6 +2085,21 @@ pub struct HeadlessAttachTerminal {
     attached_session_id: Arc<Mutex<Option<Uuid>>>,
 }
 
+/// A wait of this test that hangs shows `screen`, as long as there is one.
+#[cfg(test)]
+fn describe_screen_when_hung(screen: &Arc<Mutex<bmux_terminal_grid::TerminalGridStream>>) {
+    let screen = Arc::downgrade(screen);
+    bmux_test_support::wait::describe_hangs(move || {
+        let screen = screen.upgrade()?;
+        let Ok(stream) = screen.try_lock() else {
+            return Some("a headless screen is being written".to_owned());
+        };
+        let grid = stream.grid();
+        let text = bmux_terminal_grid::visible_text(grid, 0, grid.height());
+        Some(format!("a headless screen shows:\n{text}"))
+    });
+}
+
 #[cfg(any(test, feature = "playbook-host"))]
 impl HeadlessAttachTerminal {
     #[must_use]
@@ -2102,6 +2117,8 @@ impl HeadlessAttachTerminal {
             )
             .expect("headless terminal dimensions must be nonzero"),
         ));
+        #[cfg(test)]
+        describe_screen_when_hung(&screen);
         let geometry = Arc::new(Mutex::new(TerminalGeometry { cols, rows }));
         let output = Arc::new(Mutex::new(HeadlessTerminalOutput {
             bytes: Vec::new(),

@@ -5,6 +5,8 @@
 //! [`HANG_GUARD`], only turns a hang into a failure and is far beyond any
 //! realistic time on a loaded machine, so it never decides an outcome.
 
+use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -40,6 +42,34 @@ pub fn latency_budget(what: &str, elapsed: Duration, budget: Duration) {
     }
 }
 
+/// What the current thread's test says when one of its waits hangs.
+type Description = Box<dyn Fn() -> Option<String>>;
+
+thread_local! {
+    static ON_HANG: RefCell<Vec<Description>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Adds `describe` to the message of every wait on this thread that hangs from
+/// now on, for example what a screen shows; `None` adds nothing. A test's own
+/// waits run on one thread, also the async ones that its `block_on` polls.
+///
+/// `describe` must not wait for a lock: whoever hangs may hold it.
+pub fn describe_hangs(describe: impl Fn() -> Option<String> + 'static) {
+    ON_HANG.with_borrow_mut(|all| all.push(Box::new(describe)));
+}
+
+/// Panics, naming `what`, with everything [`describe_hangs`] was told.
+fn hung(what: &str) -> ! {
+    let mut message = format!("hung waiting for {what}");
+    // A thread that ends has nothing more to say.
+    let _ = ON_HANG.try_with(|all| {
+        for described in all.borrow().iter().filter_map(|describe| describe()) {
+            let _ = write!(message, "\n{described}");
+        }
+    });
+    panic!("{message}");
+}
+
 /// Blocks until `ready` returns `true`.
 ///
 /// # Panics
@@ -48,7 +78,9 @@ pub fn latency_budget(what: &str, elapsed: Duration, budget: Duration) {
 pub fn until(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + HANG_GUARD;
     while !ready() {
-        assert!(Instant::now() < deadline, "hung waiting for {what}");
+        if Instant::now() >= deadline {
+            hung(what);
+        }
         std::thread::sleep(POLL_INTERVAL);
     }
 }
@@ -69,7 +101,9 @@ where
 {
     let deadline = Instant::now() + HANG_GUARD;
     while !ready() {
-        assert!(Instant::now() < deadline, "hung waiting for {what}");
+        if Instant::now() >= deadline {
+            hung(what);
+        }
         pause().await;
     }
 }
@@ -101,6 +135,17 @@ mod tests {
         });
         setter.join().unwrap();
         assert!(checks >= 3);
+    }
+
+    #[test]
+    fn a_hang_says_what_the_test_added() {
+        describe_hangs(|| Some("the screen:\nready".to_owned()));
+        describe_hangs(|| None);
+        let hang = std::panic::catch_unwind(|| hung("a key")).unwrap_err();
+        assert_eq!(
+            hang.downcast_ref::<String>().unwrap(),
+            "hung waiting for a key\nthe screen:\nready"
+        );
     }
 
     #[test]

@@ -3,6 +3,48 @@
 use super::super::super::live_config::{AttachConfig, Files};
 use super::*;
 
+/// The newest warnings of this process, for a wait that hangs.
+static WARNINGS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+/// A line of the log for [`WARNINGS`].
+struct KeepWarnings;
+
+impl switchy_log::fmt::MakeWriter for KeepWarnings {
+    fn write_record(&self, record: &[u8]) -> io::Result<()> {
+        let mut warnings = WARNINGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if warnings.len() == 100 {
+            warnings.pop_front();
+        }
+        warnings.push_back(String::from_utf8_lossy(record).into_owned());
+        drop(warnings);
+        Ok(())
+    }
+}
+
+/// A wait of this test that hangs shows the newest warnings. Threads that no scope of the test
+/// reaches log them too, so they are the whole process's: under `cargo test` also other tests'.
+fn describe_warnings_when_hung() {
+    thread_local!(static DESCRIBED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if DESCRIBED.replace(true) {
+        return;
+    }
+    let _ = switchy_log::set_global_default(switchy_log::registry::Registry::new(
+        switchy_log::filter::Filter::new("warn"),
+        vec![Box::new(switchy_log::fmt::FmtLayer::new(KeepWarnings))],
+    ));
+    bmux_test_support::wait::describe_hangs(|| {
+        let lines = WARNINGS
+            .try_lock()
+            .ok()?
+            .iter()
+            .map(String::as_str)
+            .collect::<String>();
+        Some(format!("the newest warnings, of any test:\n{lines}"))
+    });
+}
+
 /// A terminal that notes when it takes and releases the mouse.
 struct MouseTerminal {
     inner: HeadlessAttachTerminal,
@@ -137,6 +179,7 @@ impl Attached {
 }
 
 fn runtime_paths(root: &std::path::Path) -> ConfigPaths {
+    describe_warnings_when_hung();
     let paths = ConfigPaths::new(
         root.join("config"),
         root.join("runtime"),
