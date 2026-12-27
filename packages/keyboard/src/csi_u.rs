@@ -222,6 +222,7 @@ pub struct DecodeResult {
 /// - `ESC [ <codepoint>:<shifted>:<base layout> ; <modifier> u` (CSI u with alternate keys)
 /// - `ESC [ 1 ; <modifier> <A-D|H|F|P-S>` (modified arrows/Home/End/F1-F4)
 /// - `ESC [ <number> ; <modifier> ~` (modified tilde keys)
+/// - `ESC [ 27 ; <modifier> ; <character> ~` (xterm's `modifyOtherKeys`)
 /// - `ESC [ <P|Q|S>` (F1, F2 and F4 as kitty sends them)
 #[must_use]
 pub fn decode(bytes: &[u8]) -> Option<DecodeResult> {
@@ -307,8 +308,18 @@ pub fn decode(bytes: &[u8]) -> Option<DecodeResult> {
         // Modified tilde key: <number> [; modifier] ~
         let number = *params.first()?;
         let modifier_param = params.get(1).copied().unwrap_or(1);
-        let modifiers = modifiers_from_param(u8::try_from(modifier_param).ok()?)?;
-        let key = tilde_number_to_keycode(number)?;
+        let mut modifiers = modifiers_from_param(u8::try_from(modifier_param).ok()?)?;
+        let key = match params.get(2) {
+            Some(&typed) if number == 27 => {
+                let key = codepoint_to_keycode(typed)?;
+                // A symbol is the one typed, with Shift.
+                if matches!(key, KeyCode::Char(ch) if !ch.is_alphabetic()) {
+                    modifiers.shift = false;
+                }
+                key
+            }
+            _ => tilde_number_to_keycode(number)?,
+        };
         return Some(DecodeResult {
             stroke: KeyStroke::with_modifiers(key, modifiers),
             alternates: KeyAlternates::default(),
@@ -411,6 +422,9 @@ const fn tilde_number_to_keycode(number: u32) -> Option<KeyCode> {
         3 => Some(KeyCode::Delete),
         5 => Some(KeyCode::PageUp),
         6 => Some(KeyCode::PageDown),
+        // tmux and the Linux console number them 1 and 4, rxvt 7 and 8.
+        1 | 7 => Some(KeyCode::Home),
+        4 | 8 => Some(KeyCode::End),
         // kitty's F3; rxvt numbers F1 to F4 like this.
         11 => Some(KeyCode::F(1)),
         12 => Some(KeyCode::F(2)),
@@ -1240,6 +1254,42 @@ mod tests {
         assert!(decode(b"\x1b[13").is_none());
         assert!(decode(b"\x1b[13;").is_none());
         assert!(decode(b"\x1b[13;5").is_none());
+    }
+
+    /// Terminals number Home and End in two ways.
+    #[test]
+    fn decode_numbered_home_and_end() {
+        for (bytes, key) in [
+            (b"\x1b[1~", KeyCode::Home),
+            (b"\x1b[7~", KeyCode::Home),
+            (b"\x1b[4~", KeyCode::End),
+            (b"\x1b[8~", KeyCode::End),
+        ] {
+            assert_eq!(decode(bytes).unwrap().stroke, KeyStroke::simple(key));
+        }
+        let ctrl_home = decode(b"\x1b[1;5~").unwrap().stroke;
+        assert_eq!(ctrl_home, crate::parse_key_stroke("ctrl+home").unwrap());
+    }
+
+    /// Xterm's `modifyOtherKeys` names a key by what it types.
+    #[test]
+    fn decode_xterm_modified_keys() {
+        for (bytes, binding) in [
+            (&b"\x1b[27;2;32~"[..], "shift+space"),
+            (b"\x1b[27;5;32~", "ctrl+space"),
+            (b"\x1b[27;5;13~", "ctrl+enter"),
+            (b"\x1b[27;6;65~", "ctrl+shift+a"),
+            (b"\x1b[27;6;43~", "ctrl+plus"),
+        ] {
+            let decoded = decode(bytes).unwrap();
+            assert_eq!(decoded.consumed, bytes.len());
+            assert_eq!(
+                decoded.stroke.binding(),
+                crate::parse_key_stroke(binding).unwrap(),
+                "{binding}"
+            );
+        }
+        assert!(decode(b"\x1b[27;5~").is_none());
     }
 
     #[test]
