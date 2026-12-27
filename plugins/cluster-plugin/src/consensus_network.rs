@@ -1075,12 +1075,55 @@ const LEADER_LOST: &str = "the leader was lost before it answered";
 /// The same for a command, which that leader may have passed on.
 const OUTCOME_UNKNOWN: &str = "the leader was lost before it answered: the command may still take effect; retry the same CommandId";
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ConsensusNodeRegistry {
     nodes: Arc<switchy_thread::sync::RwLock<std::collections::BTreeMap<NodeId, ConsensusNode>>>,
+    /// How many activations of the plugin have ended.
+    ended: Arc<switchy_async::sync::watch::Sender<u64>>,
+}
+
+impl Default for ConsensusNodeRegistry {
+    fn default() -> Self {
+        Self {
+            nodes: Arc::default(),
+            ended: Arc::new(switchy_async::sync::watch::Sender::new(0)),
+        }
+    }
+}
+
+/// One activation of the plugin, which nodes and what starts them must not outlive.
+#[derive(Clone)]
+pub struct Activity {
+    ended: switchy_async::sync::watch::Receiver<u64>,
+    this: u64,
+}
+
+impl Activity {
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        *self.ended.borrow() != self.this
+    }
+
+    pub async fn ended(&self) {
+        let mut ended = self.ended.clone();
+        let _ = ended.wait_for(|ended| *ended != self.this).await;
+    }
 }
 
 impl ConsensusNodeRegistry {
+    /// The activation that runs now.
+    #[must_use]
+    pub fn activity(&self) -> Activity {
+        let ended = self.ended.subscribe();
+        let this = *ended.borrow();
+        Activity { ended, this }
+    }
+
+    /// Ends the activation that runs now.
+    pub fn end_activity(&self) {
+        self.ended.send_modify(|ended| *ended += 1);
+    }
+
     /// Registers one active local consensus node.
     ///
     /// # Errors

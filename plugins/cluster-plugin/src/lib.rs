@@ -274,7 +274,8 @@ async fn settled_local_consensus_member(
     }
 }
 
-/// Starts this member's consensus node, and a new one whenever its disk was full.
+/// Starts this member's consensus node, and a new one whenever its disk was full. Fails when the
+/// first one does not start.
 async fn ensure_persistent_consensus_runtime(
     caller: Arc<bmux_plugin::TypedServiceCaller>,
     state_dir: PathBuf,
@@ -283,44 +284,100 @@ async fn ensure_persistent_consensus_runtime(
     preflight: owned_vote_store::PreflightAdmission,
     trust: member_trust::Passes,
 ) -> Result<(), String> {
-    let registry = nodes.clone();
-    let start = move || {
-        start_consensus_node(
+    let activity = nodes.activity();
+    let start = consensus_node_starter(
+        caller,
+        state_dir,
+        nodes.clone(),
+        bootstrap,
+        preflight,
+        trust,
+        activity.clone(),
+    );
+    if let Some(node) = start().await? {
+        bmux_plugin_sdk::rt::spawn(keep_consensus_node(Some(node), start, nodes, activity));
+    }
+    Ok(())
+}
+
+type Started = std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<Option<consensus_runtime::ConsensusNode>, String>>
+            + Send,
+    >,
+>;
+
+fn consensus_node_starter(
+    caller: Arc<bmux_plugin::TypedServiceCaller>,
+    state_dir: PathBuf,
+    nodes: consensus_network::ConsensusNodeRegistry,
+    bootstrap: Arc<switchy_async::sync::Mutex<()>>,
+    preflight: owned_vote_store::PreflightAdmission,
+    trust: member_trust::Passes,
+    activity: consensus_network::Activity,
+) -> impl Fn() -> Started + Send + Sync {
+    move || {
+        Box::pin(start_consensus_node(
             Arc::clone(&caller),
             state_dir.clone(),
             nodes.clone(),
             Arc::clone(&bootstrap),
             preflight.clone(),
             trust.clone(),
-        )
-    };
-    let Some(mut node) = start().await? else {
-        return Ok(());
-    };
-    bmux_plugin_sdk::rt::spawn(async move {
-        while release_out_of_space_node(&node, &registry).await {
-            let started = loop {
-                bmux_plugin_sdk::rt::time::sleep(OUT_OF_SPACE_RETRY).await;
-                match start().await {
-                    Ok(started) => break started,
-                    Err(error) => {
-                        switchy_log::error!(%error, "consensus storage cannot be opened after its disk was full");
-                    }
-                }
-            };
-            let Some(started) = started else {
-                return;
-            };
-            node = started;
-            // The first report may be lost: the log can be on the same disk.
-            switchy_log::warn!(node_id = %node.node_id(), "consensus storage failed for want of disk space, and is open again");
-        }
-    });
-    Ok(())
+            activity.clone(),
+        ))
+    }
 }
 
-/// How long to wait for room on a full disk before each attempt to go on.
-const OUT_OF_SPACE_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long to wait before each new attempt to start a node, as for room on a full disk.
+const START_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Keeps a consensus node running until `activity` ends: `node`, or else one that `start` starts,
+/// and a new one whenever its disk was full. Ends when there is nothing to run, or when the node
+/// stops for another reason.
+async fn keep_consensus_node(
+    mut node: Option<consensus_runtime::ConsensusNode>,
+    start: impl Fn() -> Started + Send + Sync,
+    nodes: consensus_network::ConsensusNodeRegistry,
+    activity: consensus_network::Activity,
+) {
+    let mut reported = String::new();
+    // Whether a node that should run did not.
+    let mut missing = false;
+    loop {
+        if let Some(running) = node.take() {
+            if !release_out_of_space_node(&running, &nodes).await {
+                return;
+            }
+            missing = true;
+        } else if activity.has_ended() {
+            return;
+        } else {
+            match start().await {
+                Ok(Some(started)) => {
+                    if std::mem::take(&mut missing) {
+                        // The first report may be lost: the log can be on the same disk.
+                        switchy_log::warn!(node_id = %started.node_id(), "cluster consensus node runs again");
+                    }
+                    reported.clear();
+                    node = Some(started);
+                    continue;
+                }
+                Ok(None) => return,
+                Err(error) if error == reported => {}
+                Err(error) => {
+                    switchy_log::error!(%error, "cluster consensus node does not start; trying again");
+                    reported = error;
+                    missing = true;
+                }
+            }
+        }
+        switchy_async::select! {
+            () = activity.ended() => return,
+            () = bmux_plugin_sdk::rt::time::sleep(START_RETRY) => {}
+        }
+    }
+}
 
 /// Waits until `node` stops. If that is because its disk was full, releases its store and returns
 /// whether a new node can take over. A voter must not need its server restarted for that: the
@@ -348,7 +405,39 @@ async fn release_out_of_space_node(
     released.is_ok()
 }
 
-/// Starts this member's consensus node, unless it has none or runs one.
+/// The founding membership is durable before the first election
+/// finishes. Do not publish the first control mutation until this node
+/// can establish quorum authority; a stale local view is not leadership.
+/// A sole voter is its own quorum, so its election always ends; the
+/// deadline only bounds a node that never runs one.
+async fn founding_quorum(node: &consensus_runtime::ConsensusNode) -> Result<(), String> {
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
+    loop {
+        let seen = node.status();
+        match node.linearizable_control_state().await {
+            Ok(_) => return Ok(()),
+            Err(consensus_runtime::ConsensusReadError::NotLeader(_)) => {
+                if !node.await_new_leader(&seen, deadline).await {
+                    return Err("timed out waiting for initial quorum authority".to_string());
+                }
+            }
+            // Not confirmed yet: read again once the engine moves on.
+            Err(consensus_runtime::ConsensusReadError::QuorumUnavailable(_)) => {
+                let mut status = node.status_watch();
+                let moved = status.wait_for(|now| *now != seen);
+                if !matches!(
+                    bmux_plugin_sdk::rt::time::timeout_at(deadline, moved).await,
+                    Ok(Ok(_))
+                ) {
+                    return Err("timed out waiting for initial quorum authority".to_string());
+                }
+            }
+            Err(error) => return Err(format!("initial quorum read failed: {error:?}")),
+        }
+    }
+}
+
+/// Starts this member's consensus node, unless it has none or runs one, or `activity` ended.
 async fn start_consensus_node(
     caller: Arc<bmux_plugin::TypedServiceCaller>,
     state_dir: PathBuf,
@@ -356,8 +445,12 @@ async fn start_consensus_node(
     bootstrap: Arc<switchy_async::sync::Mutex<()>>,
     preflight: owned_vote_store::PreflightAdmission,
     trust: member_trust::Passes,
+    activity: consensus_network::Activity,
 ) -> Result<Option<consensus_runtime::ConsensusNode>, String> {
     let _start_guard = bootstrap.lock().await;
+    if activity.has_ended() {
+        return Ok(None);
+    }
     let Some((cluster_id, identity, member, single_member)) =
         settled_local_consensus_member(caller.as_ref()).await?
     else {
@@ -401,36 +494,7 @@ async fn start_consensus_node(
         .map_err(|error| format!("failed reading committed membership at startup: {error:?}"))?
         .members;
     if single_member && committed_members.is_empty() {
-        // The founding membership is durable before the first election
-        // finishes. Do not publish the first control mutation until this node
-        // can establish quorum authority; a stale local view is not leadership.
-        // A sole voter is its own quorum, so its election always ends; the
-        // deadline only bounds a node that never runs one.
-        let deadline = bmux_plugin_sdk::rt::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
-        let ready = loop {
-            let seen = node.status();
-            match node.linearizable_control_state().await {
-                Ok(_) => break Ok(()),
-                Err(consensus_runtime::ConsensusReadError::NotLeader(_)) => {
-                    if !node.await_new_leader(&seen, deadline).await {
-                        break Err("timed out waiting for initial quorum authority".to_string());
-                    }
-                }
-                // Not confirmed yet: read again once the engine moves on.
-                Err(consensus_runtime::ConsensusReadError::QuorumUnavailable(_)) => {
-                    let mut status = node.status_watch();
-                    let moved = status.wait_for(|now| *now != seen);
-                    if !matches!(
-                        bmux_plugin_sdk::rt::time::timeout_at(deadline, moved).await,
-                        Ok(Ok(_))
-                    ) {
-                        break Err("timed out waiting for initial quorum authority".to_string());
-                    }
-                }
-                Err(error) => break Err(format!("initial quorum read failed: {error:?}")),
-            }
-        };
-        let founded = match ready {
+        let founded = match founding_quorum(&node).await {
             Ok(()) => {
                 consensus_membership::publish_members(
                     node.clone(),
@@ -644,16 +708,21 @@ impl Plugin for ClusterPlugin {
         let bootstrap = Arc::clone(&self.bootstrap);
         let preflight = self.preflight.clone();
         let trust = self.trust.clone();
-        drop(tasks.spawn_with_name("bmux-cluster-consensus-bootstrap", async move {
-            if let Err(error) =
-                ensure_persistent_consensus_runtime(
-                    caller, state_dir, nodes, bootstrap, preflight, trust,
-                )
-                .await
-            {
-                switchy_log::error!(%error, "failed ensuring persistent cluster consensus runtime");
-            }
-        }));
+        drop(
+            tasks.spawn_with_name("bmux-cluster-consensus-bootstrap", async move {
+                let activity = nodes.activity();
+                let start = consensus_node_starter(
+                    caller,
+                    state_dir,
+                    nodes.clone(),
+                    bootstrap,
+                    preflight,
+                    trust,
+                    activity.clone(),
+                );
+                keep_consensus_node(None, start, nodes, activity).await;
+            }),
+        );
         Ok(())
     }
 
@@ -672,6 +741,9 @@ impl Plugin for ClusterPlugin {
         if let Ok(mut handles) = self.handles.write() {
             *handles = None;
         }
+        // One that is starting registers first, and none starts after it.
+        self.nodes.end_activity();
+        let _start_guard = self.bootstrap.lock().await;
         if let Some(identity) = self.node_identity().as_ref() {
             let node_id = *identity.node_id();
             if let Ok(node) = self.nodes.get(node_id) {
@@ -1623,6 +1695,45 @@ mod tests {
             .split_once(": ")
             .filter(|_| error.code == "provider_failed")
             .map_or_else(|| error.code.clone(), |(code, _)| code.to_string())
+    }
+
+    /// What starts the node goes on trying, as after a full disk, and ends with the activation.
+    #[tokio::test]
+    async fn starting_the_consensus_node_is_tried_again_until_the_activation_ends() {
+        let attempts = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
+        let order = switchy_thread::sync::atomic::Ordering::SeqCst;
+        let start = |succeeds_at: usize| {
+            let attempts = Arc::clone(&attempts);
+            attempts.store(0, order);
+            move || -> Started {
+                let attempt = attempts.fetch_add(1, order) + 1;
+                Box::pin(async move {
+                    if attempt == succeeds_at {
+                        // No member of a cluster any more: there is nothing to run.
+                        return Ok(None);
+                    }
+                    Err("no space left on device".to_string())
+                })
+            }
+        };
+        let guard = std::time::Duration::from_secs(120);
+
+        let nodes = consensus_network::ConsensusNodeRegistry::default();
+        let kept = keep_consensus_node(None, start(2), nodes.clone(), nodes.activity());
+        tokio::time::timeout(guard, kept).await.expect("it ends");
+        assert_eq!(attempts.load(order), 2);
+
+        let activity = nodes.activity();
+        let kept = tokio::spawn(keep_consensus_node(None, start(0), nodes.clone(), activity));
+        while attempts.load(order) == 0 {
+            tokio::task::yield_now().await;
+        }
+        nodes.end_activity();
+        tokio::time::timeout(guard, kept)
+            .await
+            .expect("it ends")
+            .unwrap();
+        assert!(!nodes.activity().has_ended(), "the next activation runs");
     }
 
     #[test]
