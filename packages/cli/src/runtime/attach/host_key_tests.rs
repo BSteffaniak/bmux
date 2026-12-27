@@ -505,6 +505,7 @@ const KITTY_HOST_KEYS: &[(&str, &str, &str, &str)] = &[
     ("ctrl+8", "\x1b[56;5u", "\x7f", "\x1b[56;5u"),
     // Escape and Backspace.
     ("ctrl+[", "\x1b[91;5u", "\x1b", "\x1b[91;5u"),
+    ("alt+escape", "\x1b[27;3u", "\x1b\x1b", "\x1b[27;3u"),
     ("shift+backspace", "\x1b[127;2u", "\x7f", "\x1b[127;2u"),
     // Letters of another alphabet, in the place of a US key: a Cyrillic layout's Ctrl+С and
     // Ctrl+Х (Escape).

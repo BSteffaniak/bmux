@@ -13,7 +13,8 @@ use crate::types::{KeyCode, KeyStroke, Modifiers};
 /// The bytes are xterm's:
 /// - Ctrl maps letters, and the other characters xterm knows a control code for
 ///   (`Ctrl+\\`, `Ctrl+/`, `Ctrl+6`, ...), to that code; on any other character it is lost
-/// - Alt prepends ESC (0x1b) for chars, Enter, Tab, Backspace
+/// - Alt prepends ESC (0x1b) for chars, Enter, Tab, Backspace, Escape
+/// - Ctrl+Backspace is 0x08, Backspace 0x7f
 /// - Shift+Tab maps to the legacy back-tab sequence (`ESC [ Z`)
 /// - Shift on alphabetic chars maps to uppercase (A-Z)
 /// - Arrows, navigation and function keys carry Shift, Alt, Ctrl and Meta as a modifier
@@ -85,10 +86,15 @@ pub fn encode_with_modes(
         }
         KeyCode::Backspace => {
             push_alt(&mut out);
-            out.push(0x7f);
+            // Ctrl turns it into the other of the two codes a Backspace key has had.
+            out.push(if ctrl { 0x08 } else { 0x7f });
             Some(out)
         }
-        KeyCode::Escape => Some(vec![0x1b]),
+        KeyCode::Escape => {
+            push_alt(&mut out);
+            out.push(0x1b);
+            Some(out)
+        }
         KeyCode::Space => {
             push_alt(&mut out);
             // Terminals send NUL for Ctrl+Space (also Ctrl+@).
@@ -571,6 +577,28 @@ mod tests {
     fn encode_escape() {
         let stroke = KeyStroke::simple(KeyCode::Escape);
         assert_eq!(encode(&stroke).unwrap(), b"\x1b");
+    }
+
+    #[test]
+    fn escape_and_backspace_carry_alt_and_ctrl_as_xterm_sends_them() {
+        for (key, ctrl, alt, shift, bytes) in [
+            (KeyCode::Escape, false, true, false, b"\x1b\x1b".as_slice()),
+            (KeyCode::Escape, true, false, true, b"\x1b"),
+            (KeyCode::Backspace, false, false, true, b"\x7f"),
+            (KeyCode::Backspace, true, false, false, b"\x08"),
+            (KeyCode::Backspace, true, false, true, b"\x08"),
+            (KeyCode::Backspace, false, true, false, b"\x1b\x7f"),
+            (KeyCode::Backspace, true, true, false, b"\x1b\x08"),
+        ] {
+            let modifiers = Modifiers {
+                ctrl,
+                alt,
+                shift,
+                ..Modifiers::NONE
+            };
+            let stroke = KeyStroke::with_modifiers(key, modifiers);
+            assert_eq!(encode(&stroke).unwrap(), bytes, "{stroke:?}");
+        }
     }
 
     #[test]

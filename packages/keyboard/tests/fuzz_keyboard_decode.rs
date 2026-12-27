@@ -231,7 +231,11 @@ const LEGACY_LOSSY: &[LossyRule] = &[
     LossyRule {
         why: "keys that share a control code decode as one of them",
         loses: |key, bits| {
-            modifiers(bits).ctrl && matches!(key, KeyCode::Char('/' | '@' | '2' | '6' | '?' | '['))
+            modifiers(bits).ctrl
+                && matches!(
+                    key,
+                    KeyCode::Char('/' | '@' | '2' | '6' | '?' | '[') | KeyCode::Backspace
+                )
         },
     },
     LossyRule {
