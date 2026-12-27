@@ -24,6 +24,7 @@ pub(crate) mod live_presentation;
 pub(crate) mod managed_idle;
 mod managed_scope;
 pub(crate) mod output_filters;
+pub(crate) mod pane_moves;
 pub(crate) mod pty;
 pub(crate) mod pty_writer;
 mod recorded_layout;
@@ -11143,7 +11144,7 @@ impl SessionRuntimeManager {
             | PaneFocusDirection::Right
             | PaneFocusDirection::Up
             | PaneFocusDirection::Down => {
-                match directional_focus::pane_beside_focused(session, direction) {
+                match directional_focus::pane_beside(session, session.focused_pane_id, direction) {
                     Some(pane_id) => pane_id,
                     // At the layout's edge focus stays.
                     None => return Ok(session.focused_pane_id),
@@ -16547,6 +16548,8 @@ mod tests {
         FloatingGeometry, FloatingLength, FloatingPaneChange, FloatingPanesToggled,
         FloatingPlacement,
     };
+    mod pane_moves;
+
     fn two_instance_config() -> PaneRuntimePluginConfig {
         PaneRuntimePluginConfig {
             shell: "/bin/sh".into(),

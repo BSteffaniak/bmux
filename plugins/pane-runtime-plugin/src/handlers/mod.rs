@@ -25,6 +25,7 @@ pub(crate) mod output_push;
 mod owners;
 pub mod padding;
 pub mod pane_commands;
+mod pane_layout;
 pub mod pane_state;
 mod pointer_grid;
 mod providers;
