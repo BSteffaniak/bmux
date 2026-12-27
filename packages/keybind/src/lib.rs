@@ -95,6 +95,9 @@ pub enum RuntimeAction {
     ScrollDownHalfPage,
     MoveCursorLineStart,
     MoveCursorLineEnd,
+    /// Input for the pane that types nothing: the release of a key it holds, or a key without a
+    /// character, such as a modifier alone.
+    ForwardUntyped(Vec<u8>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,7 +220,7 @@ pub const fn action_to_name(action: &RuntimeAction) -> &'static str {
         RuntimeAction::EnterMode(_) => "enter_mode",
         RuntimeAction::SwitchProfile(_) => "switch_profile",
         RuntimeAction::PluginCommand { .. } => "plugin_command",
-        RuntimeAction::ForwardToPane(_) => "forward_to_pane",
+        RuntimeAction::ForwardToPane(_) | RuntimeAction::ForwardUntyped(_) => "forward_to_pane",
     }
 }
 

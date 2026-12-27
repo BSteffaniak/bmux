@@ -1666,7 +1666,7 @@ impl FakeAttachServer {
 }
 
 /// Wait (in real time) until `condition` holds.
-async fn eventually(what: &str, condition: impl FnMut() -> bool) {
+pub(super) async fn eventually(what: &str, condition: impl FnMut() -> bool) {
     bmux_test_support::wait::until_async(what, condition, || {
         switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL)
     })
@@ -3155,7 +3155,7 @@ async fn a_status_set_again_with_nothing_to_draw_still_expires() {
     attachment.end().await;
 }
 
-fn history_window(width: usize, rows: usize, offset: usize) -> PaneScrollbackWindow {
+pub(super) fn history_window(width: usize, rows: usize, offset: usize) -> PaneScrollbackWindow {
     PaneScrollbackWindow {
         screen_rows: 0,
         images: Vec::new(),
@@ -3296,6 +3296,60 @@ async fn cursor_keys_move_the_scrollback_cursor_and_reach_the_pane_only_outside_
     }
 }
 
+/// `git push` typed after scrolling up must not end up in the shell, unseen.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unbound_keys_and_pastes_reach_the_pane_only_outside_scroll_mode() {
+    let mut state = super::tests::attach_view_state_with_scrollback_fixture();
+    let pane = state.focused_pane_id().unwrap();
+    let refuse = || Reply::Error(bmux_ipc::ErrorCode::InvalidRequest, "refused");
+    let (mut client, operations) =
+        scripted_client((0..64).map(|_| refuse()).collect(), HANG_GUARD).await;
+    let mut processor =
+        InputProcessor::new(attach_keymap_from_config(&BmuxConfig::default()), false);
+    sync_attach_active_mode_from_processor(&mut state, processor.keymap(), None);
+    let sent = || {
+        let operations = operations.lock().unwrap();
+        operations
+            .iter()
+            .filter(|name| *name == "pane-direct-input")
+            .count()
+    };
+    let key = |character, modifiers| Event::Key(KeyEvent::new(KeyCode::Char(character), modifiers));
+    let inputs = [
+        key('x', KeyModifiers::NONE),
+        key('d', KeyModifiers::CONTROL),
+        key('/', KeyModifiers::NONE),
+        Event::Paste("rm -rf build\n".into()),
+    ];
+
+    // Entered without the processor being told, as a plugin's action does.
+    assert!(enter_attach_scrollback(&mut state));
+    let (width, rows) = attach_pane_inner_size(&state, pane).unwrap();
+    publish_scrollback_window(&mut state, pane, history_window(width, rows, 0));
+    for input in &inputs {
+        state.transient_status = None;
+        take(&mut client, &mut processor, &mut state, input.clone()).await;
+        let bound = matches!(input, Event::Key(key) if key.code == KeyCode::Char('d'));
+        let hint = state.transient_status.clone().unwrap_or_default();
+        assert_eq!(
+            hint.starts_with("scroll mode: input not sent, "),
+            !bound,
+            "{input:?}: {hint}"
+        );
+    }
+    native_committed_text(&mut client, &mut state, "ime", true)
+        .await
+        .unwrap();
+    assert!(state.scrollback_active());
+    // Input arrives in order, so anything sent above would be counted with the first below.
+    state.exit_focused_scrollback();
+    for (index, input) in inputs.into_iter().enumerate() {
+        take(&mut client, &mut processor, &mut state, input).await;
+        eventually("the input at the pane", || sent() > index).await;
+        assert_eq!(sent(), index + 1, "something was sent from scroll mode");
+    }
+}
+
 /// The wheel freezes a pane's scrollback under the same limit as the key.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_wheel_and_the_key_stop_at_the_frozen_pane_limit() {
@@ -3371,10 +3425,21 @@ async fn press(
     state: &mut AttachViewState,
     code: KeyCode,
 ) {
+    let key = Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    take(client, processor, state, key).await;
+}
+
+/// The attachment takes one event of its terminal.
+pub(super) async fn take(
+    client: &mut StreamingBmuxClient,
+    processor: &mut InputProcessor,
+    state: &mut AttachViewState,
+    event: Event,
+) {
     handle_attach_terminal_event(
         client,
         AttachTerminalEvent::from_terminal(
-            Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+            event,
             Instant::now(),
             TerminalGeometry { cols: 80, rows: 24 },
         ),

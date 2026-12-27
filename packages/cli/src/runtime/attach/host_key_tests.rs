@@ -172,7 +172,7 @@ fn pane_bytes(host: &mut Host, processor: &mut InputProcessor, sent: &str) -> St
     let bytes = actions(host, processor, sent)
         .into_iter()
         .flat_map(|action| match action {
-            AttachEventAction::Send(bytes) => bytes,
+            AttachEventAction::Send(bytes) | AttachEventAction::SendUntyped(bytes) => bytes,
             _ => panic!("{sent:?} did something else than type"),
         })
         .collect();
@@ -360,7 +360,7 @@ fn bterm_bytes(processor: &mut InputProcessor, event: &AttachHostEvent, in_burst
         .unwrap()
         .into_iter()
         .flat_map(|action| match action {
-            AttachEventAction::Send(bytes) => bytes,
+            AttachEventAction::Send(bytes) | AttachEventAction::SendUntyped(bytes) => bytes,
             AttachEventAction::Ignore => Vec::new(),
             _ => panic!("the key did something else than type"),
         })
