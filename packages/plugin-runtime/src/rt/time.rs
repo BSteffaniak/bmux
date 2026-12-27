@@ -8,7 +8,10 @@
 //! `Timeout::{get_ref, get_mut, into_inner}`, `Elapsed`, and
 //! `Instant::{now, elapsed, duration_since, checked_duration_since,
 //! saturating_duration_since, checked_add, checked_sub}` plus `Duration`
-//! arithmetic.
+//! arithmetic. These all end when they say.
+//!
+//! [`heartbeat`] is the timer for upkeep that need not: it says how much
+//! later it may beat, and the heartbeats of every plugin then beat together.
 //!
 //! In both modes the clock is the one of the activation scope the code runs
 //! in: the real clock, unless the host bound a virtual clock to the scope
@@ -27,6 +30,154 @@ pub use super::guest::time::{
     Elapsed, Instant, Interval, Sleep, Timeout, interval, interval_at, sleep, sleep_until, timeout,
     timeout_at,
 };
+
+use std::{pin::Pin, time::Duration};
+
+/// Beats about every `period`, for upkeep nobody waits for ([`heartbeat`]).
+#[derive(Debug)]
+pub struct Heartbeat {
+    sleep: Pin<Box<Sleep>>,
+    period: Duration,
+    slack: Duration,
+}
+
+/// A timer for upkeep that has to happen about every `period`, but not to the
+/// millisecond: each beat comes at least `period` and at most `period + slack`
+/// after the last one ended (the first after this call).
+///
+/// Heartbeats end at the same moments whoever made them, as far as their
+/// slack allows, so many plugins' upkeep wakes an idle host as often as one's.
+/// What was missed while the machine slept or the work took long is not made
+/// up for: one beat follows, then the next a period later.
+///
+/// Not for deadlines: a beat can come up to `slack` late. Use [`sleep`],
+/// [`timeout`] or [`interval`] for what somebody waits for, and an event
+/// instead of any timer when the thing looked for can announce itself.
+#[must_use]
+#[track_caller]
+pub fn heartbeat(period: Duration, slack: Duration) -> Heartbeat {
+    Heartbeat {
+        sleep: Box::pin(sleep_until(next_beat(period, slack))),
+        period,
+        slack,
+    }
+}
+
+impl Heartbeat {
+    /// Waits for the next beat. Dropping the wait loses nothing.
+    pub async fn beat(&mut self) {
+        self.sleep.as_mut().await;
+        self.reset();
+    }
+
+    /// Starts over: the next beat is a period from now.
+    pub fn reset(&mut self) {
+        let next = next_beat(self.period, self.slack);
+        self.sleep.as_mut().reset(next);
+    }
+}
+
+fn next_beat(period: Duration, slack: Duration) -> Instant {
+    // The machine's time of day is the one thing every plugin (each its own
+    // library, perhaps) and process counts alike. Only when beats fall
+    // together depends on it, so it may jump.
+    let time_of_day = switchy_time::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    Instant::now() + beat_after(time_of_day, period, slack)
+}
+
+/// How long after `time_of_day` the next beat comes: at the first moment from
+/// `period` on that is a whole number of steps, the longest power of two of
+/// milliseconds that `slack` allows. Whatever their slacks, heartbeats so
+/// share every moment they can: a longer step is a multiple of a shorter one.
+fn beat_after(time_of_day: Duration, period: Duration, slack: Duration) -> Duration {
+    let millis = u64::try_from(slack.as_millis()).unwrap_or(u64::MAX >> 1);
+    let Some(step) = millis.checked_ilog2().map(|power| 1_u128 << power) else {
+        return period;
+    };
+    let step = step * 1_000_000;
+    let past = (time_of_day + period).as_nanos() % step;
+    let wait = if past == 0 { 0 } else { step - past };
+    period + Duration::from_nanos(u64::try_from(wait).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod heartbeat_tests {
+    use super::*;
+
+    const fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    #[test]
+    fn a_beat_is_never_early_nor_later_than_its_slack() {
+        for time_of_day in (0..5_000).step_by(7).map(Duration::from_micros) {
+            for (period, slack) in [(1_000, 250), (4_000, 1_000), (100, 1), (30_000, 10_000)] {
+                let wait = beat_after(time_of_day, ms(period), ms(slack));
+                assert!(wait >= ms(period), "{wait:?} is early");
+                assert!(wait <= ms(period + slack), "{wait:?} is late");
+            }
+        }
+        assert_eq!(beat_after(ms(17), ms(1_000), Duration::ZERO), ms(1_000));
+    }
+
+    #[test]
+    fn beats_with_the_same_period_fall_together_whenever_they_began() {
+        // Fifty plugins that began within a second of each other.
+        let moments = (0..50)
+            .map(|plugin| {
+                let began = ms(1_798_325_000_000) + Duration::from_micros(plugin * 19_997);
+                began + beat_after(began, ms(1_000), ms(500))
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(moments.len() <= 5, "{moments:?}");
+        // From then on they stay together.
+        let next = moments
+            .iter()
+            .map(|moment| *moment + beat_after(*moment, ms(1_000), ms(500)))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(next.len() <= moments.len());
+    }
+
+    #[test]
+    fn beats_of_different_periods_share_the_moments_they_can() {
+        let slow = beat_after(ms(1_798_325_000_123), ms(4_000), ms(1_000)) + ms(1_798_325_000_123);
+        let fast = ms(256).as_nanos();
+        assert_eq!(
+            slow.as_nanos() % fast,
+            0,
+            "a moment every 250 ms slack has too"
+        );
+    }
+
+    /// A machine that slept, or work that took long, is followed by one beat,
+    /// while the other timers stay exact.
+    #[switchy_async::test]
+    async fn missed_beats_are_not_made_up_for_and_other_timers_stay_exact() {
+        let period = ms(40);
+        let mut heartbeat = heartbeat(period, ms(8));
+        let began = Instant::now();
+        heartbeat.beat().await;
+        assert!(began.elapsed() >= period);
+        sleep(ms(200)).await;
+        heartbeat.beat().await;
+        let resumed = Instant::now();
+        heartbeat.beat().await;
+        assert!(
+            resumed.elapsed() >= period,
+            "one beat, not a burst: {:?}",
+            resumed.elapsed()
+        );
+
+        let now = Instant::now();
+        assert_eq!(sleep_until(now + ms(123)).deadline(), now + ms(123));
+        let mut ticks = interval_at(now, ms(1));
+        for tick in 0..3 {
+            assert_eq!(ticks.tick().await, now + ms(tick));
+        }
+    }
+}
 
 #[cfg(not(bmux_plugin_dylib))]
 mod bundled {
