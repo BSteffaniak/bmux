@@ -10,7 +10,7 @@
 use super::{
     Prepared, RPC_TIMEOUT, Route, WireService, from_wire, prepare, request_id, sequence, wire,
 };
-use crate::consensus_driver::SnapshotObject;
+use crate::consensus_driver::{Moved, SnapshotObject};
 use crate::consensus_engine::{Message, NodeId};
 use crate::consensus_model::{LogIdentity, Membership, StoredMembership, Term};
 use crate::transfer_staging::{StagingDirectory, TransferKey, TransferStaging};
@@ -378,13 +378,14 @@ pub(super) async fn send<C>(
     term: Term,
     seq: u64,
     snapshot: SnapshotObject,
+    moved: &Moved,
 ) -> Option<Message>
 where
     C: crate::ClusterRuntimeOps + bmux_plugin::ServiceCaller + Sync,
 {
     let header = snapshot_header(&route.cluster, link, term, &snapshot)?;
-    let reply = match stage(caller, link, &route, &header, &snapshot.bytes).await {
-        Some(()) => install(caller, link, &route, header.clone(), term, seq).await,
+    let reply = match stage(caller, link, &route, &header, &snapshot.bytes, moved).await {
+        Some(()) => install(caller, link, &route, header.clone(), term, seq, moved).await,
         None => None,
     };
     let installed = matches!(
@@ -446,6 +447,7 @@ async fn stage<C>(
     route: &Route,
     header: &TransferHeader,
     bytes: &[u8],
+    moved: &Moved,
 ) -> Option<()>
 where
     C: crate::ClusterRuntimeOps + bmux_plugin::ServiceCaller + Sync,
@@ -460,15 +462,19 @@ where
             .ok()?
             .ok()?
             .ok()?;
+    moved();
     upload(bytes, offset, |offset, data| async move {
         let (endpoint, request) =
             signed(caller, link, route, "chunk", header, offset, data).await?;
         let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, endpoint);
-        bmux_plugin_sdk::rt::time::timeout(RPC_TIMEOUT, client::chunk(&mut remote, request))
-            .await
-            .ok()?
-            .ok()?
-            .ok()
+        let outcome =
+            bmux_plugin_sdk::rt::time::timeout(RPC_TIMEOUT, client::chunk(&mut remote, request))
+                .await
+                .ok()?
+                .ok()?
+                .ok()?;
+        moved();
+        Some(outcome)
     })
     .await?;
     let (endpoint, request) = signed(caller, link, route, "finish", header, 0, Vec::new()).await?;
@@ -481,6 +487,7 @@ where
     .ok()?
     .ok()?
     .ok()?;
+    moved();
     Some(())
 }
 
@@ -543,6 +550,7 @@ async fn install<C>(
     reference: TransferHeader,
     term: Term,
     seq: u64,
+    moved: &Moved,
 ) -> Option<Message>
 where
     C: crate::ClusterRuntimeOps + bmux_plugin::ServiceCaller + Sync,
@@ -555,6 +563,8 @@ where
     } = prepare(caller, link.local, link.to, route.clone())
         .await
         .ok()?;
+    // Installing takes as long as a request may by itself.
+    moved();
     let mut request = InstallRequest {
         request_id: request_id(link.incarnation, seq),
         reference,

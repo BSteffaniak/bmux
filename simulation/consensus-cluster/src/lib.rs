@@ -22,7 +22,7 @@ use std::io;
 use std::time::Duration;
 
 use bmux_cluster_plugin::consensus_driver::{
-    ClientError, Driver, DriverConfig, Jitter, Reply, SnapshotObject, Storage, Transport,
+    ClientError, Driver, DriverConfig, Jitter, Moved, Reply, SnapshotObject, Storage, Transport,
 };
 use bmux_cluster_plugin::consensus_engine::{Config, Engine, Message, NodeId, Rejection, Write};
 use bmux_cluster_plugin::consensus_model::{LogIdentity, Membership, StoredMembership, Term};
@@ -289,7 +289,14 @@ impl Transport for SimTransport {
         })
     }
 
-    fn send_snapshot(&self, to: NodeId, term: Term, seq: u64, snapshot: SnapshotObject) -> Reply {
+    fn send_snapshot(
+        &self,
+        to: NodeId,
+        term: Term,
+        seq: u64,
+        snapshot: SnapshotObject,
+        _: Moved,
+    ) -> Reply {
         let local = self.local;
         let world = self.world.clone();
         Box::pin(async move {

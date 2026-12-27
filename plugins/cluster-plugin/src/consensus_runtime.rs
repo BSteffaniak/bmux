@@ -551,11 +551,12 @@ impl<T: Transport> Transport for PeerBoundedTransport<T> {
         term: crate::consensus_model::Term,
         seq: u64,
         snapshot: SnapshotObject,
+        moved: crate::consensus_driver::Moved,
     ) -> crate::consensus_driver::Reply {
         let Some(permit) = self.admit(to) else {
             return Box::pin(async { None });
         };
-        let call = self.inner.send_snapshot(to, term, seq, snapshot);
+        let call = self.inner.send_snapshot(to, term, seq, snapshot, moved);
         Box::pin(async move {
             let reply = call.await;
             drop(permit);

@@ -9,7 +9,7 @@
 //! Snapshots travel through staged transfer and a separate install call; see
 //! [`snapshot`].
 
-use crate::consensus_driver::{Driver, Reply, SnapshotObject, Transport};
+use crate::consensus_driver::{Driver, Moved, Reply, SnapshotObject, Transport};
 use crate::consensus_engine::{AppendReplyOutcome, Message, NodeId};
 use crate::consensus_model::{Entry, LogIdentity, LogIndex, Term};
 use bmux_cluster_plugin_api::cluster_consensus_rpc_types::{
@@ -216,7 +216,14 @@ where
         Box::pin(async move { answered(to, request.await) })
     }
 
-    fn send_snapshot(&self, to: NodeId, term: Term, seq: u64, snapshot: SnapshotObject) -> Reply {
+    fn send_snapshot(
+        &self,
+        to: NodeId,
+        term: Term,
+        seq: u64,
+        snapshot: SnapshotObject,
+        moved: Moved,
+    ) -> Reply {
         let caller = self.caller.clone();
         let link = snapshot::Link {
             local: self.local,
@@ -229,7 +236,16 @@ where
             crate::consensus_network::supports_owned_snapshot_install,
         );
         Box::pin(async move {
-            snapshot::send(caller.as_ref(), link, route.ok()?, term, seq, snapshot).await
+            snapshot::send(
+                caller.as_ref(),
+                link,
+                route.ok()?,
+                term,
+                seq,
+                snapshot,
+                &moved,
+            )
+            .await
         })
     }
 }

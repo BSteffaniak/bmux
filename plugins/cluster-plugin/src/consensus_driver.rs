@@ -87,6 +87,9 @@ pub trait Storage: Send + Unpin + 'static {
     fn close(self) -> io::Result<()>;
 }
 
+/// Called whenever the peer answered a part of a snapshot transfer.
+pub type Moved = Arc<dyn Fn() + Send + Sync>;
+
 pub type Reply = Pin<Box<dyn Future<Output = Option<Message>> + Send>>;
 
 /// Authenticated request/response transport to peers.
@@ -95,7 +98,15 @@ pub trait Transport: Send + Sync + 'static {
     fn call(&self, to: NodeId, message: Message) -> Reply;
     /// Stage `snapshot` on `to` and install it there, returning the peer's
     /// `SnapshotReply`, or `None` when the attempt failed and should be retried.
-    fn send_snapshot(&self, to: NodeId, term: Term, seq: u64, snapshot: SnapshotObject) -> Reply;
+    /// A transfer may take long; `moved` tells the leader that the peer still answers.
+    fn send_snapshot(
+        &self,
+        to: NodeId,
+        term: Term,
+        seq: u64,
+        snapshot: SnapshotObject,
+        moved: Moved,
+    ) -> Reply;
 }
 
 /// Draws an election deadline within `[min, max]`.
@@ -192,6 +203,11 @@ enum Command<V> {
     },
     /// A snapshot transfer ended without a usable reply; retry on a heartbeat.
     SnapshotFailed {
+        peer: NodeId,
+        seq: u64,
+    },
+    /// The peer answered a part of a snapshot transfer.
+    SnapshotMoved {
         peer: NodeId,
         seq: u64,
     },
@@ -559,6 +575,7 @@ fn on_command<V>(
         Command::SnapshotFailed { peer, seq } => {
             engine.handle(Input::SnapshotSendFailed { peer, seq })
         }
+        Command::SnapshotMoved { peer, seq } => engine.handle(Input::SnapshotMoved { peer, seq }),
         Command::Shutdown => Vec::new(),
     }
 }
@@ -647,7 +664,14 @@ fn send_snapshot<V: Send + 'static, T: Transport>(
     let Some(snapshot) = snapshot else {
         return engine.handle(Input::SnapshotSendFailed { peer: to, seq });
     };
-    let call = transport.send_snapshot(to, term, seq, snapshot);
+    let notify = loopback.clone();
+    let moved: Moved = Arc::new(move || {
+        // With a full inbox the next part tells it.
+        if let Some(sender) = notify.upgrade() {
+            let _ = sender.try_send(Command::SnapshotMoved { peer: to, seq });
+        }
+    });
+    let call = transport.send_snapshot(to, term, seq, snapshot, moved);
     let loopback = loopback.clone();
     bmux_plugin_sdk::rt::spawn(async move {
         let reply = call.await;

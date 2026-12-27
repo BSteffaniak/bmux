@@ -110,7 +110,7 @@ impl Transport for MemoryTransport {
         })
     }
 
-    fn send_snapshot(&self, _: NodeId, _: Term, _: u64, _: SnapshotObject) -> Reply {
+    fn send_snapshot(&self, _: NodeId, _: Term, _: u64, _: SnapshotObject, _: Moved) -> Reply {
         Box::pin(async { None })
     }
 }
@@ -343,7 +343,7 @@ impl Transport for Unreachable {
         Box::pin(async { None })
     }
 
-    fn send_snapshot(&self, _: NodeId, _: Term, _: u64, _: SnapshotObject) -> Reply {
+    fn send_snapshot(&self, _: NodeId, _: Term, _: u64, _: SnapshotObject, _: Moved) -> Reply {
         Box::pin(async { None })
     }
 }

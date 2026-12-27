@@ -49,6 +49,9 @@ struct Cluster {
     holding: BTreeSet<NodeId>,
     timers: BTreeMap<(NodeId, TimerKind), u64>,
     down: BTreeSet<NodeId>,
+    /// A node to which messages take a time that the test decides, and those under way.
+    slow: Option<NodeId>,
+    late: Vec<(NodeId, NodeId, Message)>,
     log: Vec<(NodeId, Effect)>,
 }
 
@@ -61,6 +64,8 @@ impl Cluster {
             holding: BTreeSet::new(),
             timers: BTreeMap::new(),
             down: BTreeSet::new(),
+            slow: None,
+            late: Vec::new(),
             log: Vec::new(),
         };
         for id in voters.iter().chain(learners) {
@@ -124,6 +129,10 @@ impl Cluster {
                 return;
             };
             if self.down.contains(&from) || self.down.contains(&to) {
+                continue;
+            }
+            if self.slow == Some(to) {
+                self.late.push((from, to, message));
                 continue;
             }
             let effects = self
@@ -921,7 +930,7 @@ fn a_leader_that_no_quorum_answers_steps_down() {
     let mut cluster = Cluster::new(&[1, 2, 3], &[]);
     cluster.elect(1);
     let config = Config::default();
-    let patience = config.election_timeout.1.as_millis() * 2;
+    let patience = config.election_timeout.1.as_millis() * 3;
     let rounds = patience.div_ceil(config.heartbeat_interval.as_millis()) + 1;
     // One voter that answers is enough, for any time.
     cluster.down.insert(node(3));
@@ -947,6 +956,94 @@ fn a_leader_that_no_quorum_answers_steps_down() {
     assert!(sends_to(&last, node(2)).is_empty(), "{last:?}");
     let campaigns = |effect: &Effect| matches!(effect, Effect::SetTimer { kind, .. } if *kind == TimerKind::Election);
     assert!(last.iter().any(campaigns), "{last:?}");
+}
+
+/// A loaded host or a slow disk: from some moment on the answers come after two seconds, and later
+/// still as time goes on, but they come.
+#[test]
+fn a_leader_that_is_answered_late_goes_on() {
+    let interval = Config::default().heartbeat_interval;
+    // Whenever it begins, between two looks at who answered.
+    for prompt in 0..60 {
+        let mut cluster = Cluster::new(&[1, 2, 3], &[]);
+        cluster.elect(1);
+        let term = cluster.engine(1).term();
+        for _ in 0..prompt {
+            cluster.heartbeat(1);
+            cluster.settle();
+        }
+        cluster.slow = Some(node(1));
+        let mut under_way = VecDeque::new();
+        for beat in 0..1_000_u32 {
+            cluster.heartbeat(1);
+            cluster.settle();
+            assert!(
+                cluster.engine(1).is_leader(),
+                "gave up at heartbeat {beat} after {prompt}"
+            );
+            // Up to six seconds, more than it ever waits for a quorum.
+            let takes = Duration::from_millis(2_000 + u64::from(beat) * 4);
+            let now = interval * beat;
+            under_way.extend(cluster.late.drain(..).map(|late| (now + takes, late)));
+            while let Some((_, (from, _, message))) = under_way.pop_front_if(|(at, _)| *at <= now) {
+                cluster.input(1, Input::Message { from, message });
+            }
+        }
+        assert_eq!(cluster.engine(1).term(), term);
+    }
+}
+
+/// Of three voters one is lost, and the other gets a snapshot: while that moves, it answers
+/// nothing else.
+#[test]
+fn a_leader_whose_only_other_voter_receives_a_snapshot_goes_on() {
+    let mut cluster = Cluster::new(&[1, 2, 3], &[]);
+    cluster.elect(1);
+    cluster.down.insert(node(3));
+    let payload = b"missed".to_vec();
+    cluster.input(1, Input::Propose { token: 1, payload });
+    cluster.settle();
+    let through = cluster.engine(1).applied().unwrap();
+    let membership = cluster.engine(1).committed_membership().unwrap();
+    cluster.input(
+        1,
+        Input::Compacted {
+            through,
+            membership,
+        },
+    );
+    cluster.down = BTreeSet::from([node(2)]);
+    cluster.heartbeat(1);
+    cluster.settle();
+    let sending = |effect: &Effect| match effect {
+        Effect::SendSnapshot { to, seq, .. } if *to == node(3) => Some(*seq),
+        _ => None,
+    };
+    let seq = cluster.effects_of(1).find_map(sending).expect("a transfer");
+
+    let config = Config::default();
+    let patience = config.election_timeout.1 * 3;
+    let beats = patience.div_duration_f64(config.heartbeat_interval).ceil();
+    let within = |beat: u32| f64::from(beat) < beats * 4.0;
+    for beat in (0..).take_while(|beat| within(*beat)) {
+        cluster.heartbeat(1);
+        cluster.settle();
+        assert!(cluster.engine(1).is_leader(), "gave up at heartbeat {beat}");
+        // A part each 1.5 seconds.
+        if beat % 20 == 0 {
+            let peer = node(3);
+            cluster.input(1, Input::SnapshotMoved { peer, seq });
+        }
+    }
+    // It stands still, and so must the leader.
+    for _ in (0..).take_while(|beat| within(*beat)) {
+        if !cluster.engine(1).is_leader() {
+            return;
+        }
+        cluster.heartbeat(1);
+        cluster.settle();
+    }
+    panic!("it leads without a quorum");
 }
 
 #[test]

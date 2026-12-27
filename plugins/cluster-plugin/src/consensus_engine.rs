@@ -148,6 +148,11 @@ pub enum Input {
         peer: NodeId,
         seq: u64,
     },
+    /// The peer answered a part of the snapshot transfer `seq`, which goes on.
+    SnapshotMoved {
+        peer: NodeId,
+        seq: u64,
+    },
 }
 
 /// One durable log transaction: hard state, suffix replacement and commit
@@ -411,6 +416,9 @@ struct Peer {
     snapshot: Option<u64>,
     /// Highest sequence this peer answered in the current term.
     acked: u64,
+    /// Whether anything it answered in this term arrived since [`Engine::check_quorum`] last
+    /// looked, however old the request.
+    heard: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -428,10 +436,8 @@ struct Leader {
     reads: Vec<ReadRound>,
     /// Membership change requested by a client, finished by the uniform entry.
     transition: Option<u64>,
-    /// Heartbeats sent since a quorum was last known to answer, and the sequence number the
-    /// answers must exceed to count. See [`Engine::check_quorum`].
-    unanswered: u32,
-    asked_from: u64,
+    /// Heartbeats sent since [`Engine::check_quorum`] last looked who answered.
+    unchecked: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -677,6 +683,15 @@ impl Engine {
                     && state.snapshot == Some(seq)
                 {
                     state.snapshot = None;
+                }
+                Ok(())
+            }
+            Input::SnapshotMoved { peer, seq } => {
+                if let Role::Leader(leader) = &mut self.role
+                    && let Some(state) = leader.peers.get_mut(&peer)
+                    && state.snapshot == Some(seq)
+                {
+                    state.heard = true;
                 }
                 Ok(())
             }
@@ -947,30 +962,34 @@ impl Engine {
         }
     }
 
-    /// Whether a quorum answered this leader within two of the longest election timeouts.
+    /// Whether a quorum answered this leader lately.
     ///
     /// A leader whose messages arrive but who hears no answers can commit nothing, and its
-    /// heartbeats keep the others from electing one that can: it must give up by itself.
+    /// heartbeats keep the others from electing one that can: it must give up by itself. One
+    /// that is answered late still leads: any answer of this term counts that arrives while it
+    /// waits, also one to an old request or to a part of a snapshot. It waits for two of the
+    /// longest election timeouts, widened as those of an election are
+    /// ([`Self::election_backoff`]), and never less than three of the configured ones: the first
+    /// late answer comes before anything has widened them. The runtime's configuration makes
+    /// that longer than one request may take.
     fn check_quorum(&mut self) -> bool {
-        let patience = self.config.election_timeout.1 * 2;
+        let patience = self.config.election_timeout.1 * (2 * self.election_backoff()).max(3);
         let interval = self.config.heartbeat_interval;
         let membership = self.effective_membership();
         let Role::Leader(leader) = &mut self.role else {
             return true;
         };
-        leader.unanswered += 1;
-        if interval * leader.unanswered <= patience {
+        leader.unchecked += 1;
+        if interval * leader.unchecked <= patience {
             return true;
         }
+        leader.unchecked = 0;
         let answered = leader
             .peers
-            .iter()
-            .filter(|(_, peer)| peer.acked > leader.asked_from)
-            .map(|(id, _)| *id)
+            .iter_mut()
+            .filter_map(|(id, peer)| std::mem::take(&mut peer.heard).then_some(*id))
             .chain([self.id])
             .collect();
-        leader.unanswered = 0;
-        leader.asked_from = self.seq;
         membership.is_none_or(|stored| stored.membership.has_quorum(&answered))
     }
 
@@ -1052,8 +1071,7 @@ impl Engine {
             peers: BTreeMap::new(),
             reads: Vec::new(),
             transition: None,
-            unanswered: 0,
-            asked_from: self.seq,
+            unchecked: 0,
         };
         if let Some(membership) = self.effective_membership() {
             for peer in membership.membership.nodes().keys() {
@@ -1089,6 +1107,7 @@ impl Engine {
             probing: true,
             snapshot: None,
             acked: 0,
+            heard: false,
         }
     }
 
@@ -1556,6 +1575,7 @@ impl Engine {
             return Ok(());
         };
         state.acked = state.acked.max(seq);
+        state.heard = true;
         let was_inflight = state.inflight.contains(&seq);
         state.inflight.retain(|pending| *pending > seq);
         match outcome {
@@ -1618,7 +1638,11 @@ impl Engine {
         let Some(state) = leader.peers.get_mut(&from) else {
             return Ok(());
         };
-        if term < self.hard_state.term || state.snapshot != Some(seq) {
+        if term < self.hard_state.term {
+            return Ok(());
+        }
+        state.heard = true;
+        if state.snapshot != Some(seq) {
             return Ok(());
         }
         state.snapshot = None;

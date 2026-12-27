@@ -77,6 +77,7 @@ impl Transport for MemoryTransport {
         _: crate::consensus_model::Term,
         _: u64,
         _: SnapshotObject,
+        _: crate::consensus_driver::Moved,
     ) -> Reply {
         // Snapshot catch-up runs over the generated providers; see
         // `follower_catches_up_through_a_snapshot_over_generated_providers`.
