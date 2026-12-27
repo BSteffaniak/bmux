@@ -71,8 +71,8 @@ struct Lines {
 #[derive(Default)]
 struct Queue {
     said: VecDeque<(u64, Said)>,
-    /// Who waits for room.
-    waiting: Vec<Waker>,
+    /// Who waits for room, by the number of the connection.
+    waiting: BTreeMap<u64, Waker>,
 }
 
 impl Desk {
@@ -123,13 +123,14 @@ impl Desk {
     pub fn next(&self) -> Option<(u64, Said)> {
         let mut queue = lock(&self.said);
         let first = queue.said.pop_front()?;
-        let waiting = if queue.said.len() < QUEUE {
+        // (Not at each one that is heard, as only one more would find room.)
+        let waiting = if queue.said.len() <= QUEUE / 2 {
             std::mem::take(&mut queue.waiting)
         } else {
-            Vec::new()
+            BTreeMap::new()
         };
         drop(queue);
-        for waker in waiting {
+        for waker in waiting.into_values() {
             waker.wake();
         }
         Some(first)
@@ -140,13 +141,17 @@ impl Desk {
         self.signal.send();
     }
 
-    /// Whether there is room for another request. If not, it wakes `cx` when there is.
-    fn poll_room(&self, cx: &Context<'_>) -> Poll<()> {
+    /// Whether there is room for another request of a connection, or another connection. If not, it
+    /// wakes `cx` when there is.
+    ///
+    /// All else that is said comes at most once for each connection that is open, or that the
+    /// script still hears of, or if the script asks for it: so the queue is bounded.
+    fn poll_room(&self, id: u64, cx: &Context<'_>) -> Poll<()> {
         let mut queue = lock(&self.said);
         if queue.said.len() < QUEUE {
             return Poll::Ready(());
         }
-        queue.waiting.push(cx.waker().clone());
+        queue.waiting.insert(id, cx.waker().clone());
         Poll::Pending
     }
 }
@@ -363,7 +368,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let mut heard = false;
         loop {
             if self.request.is_some() {
-                if self.desk.poll_room(cx).is_pending() {
+                if self.desk.poll_room(self.id, cx).is_pending() {
                     return heard;
                 }
                 if let Some(request) = self.request.take() {
@@ -568,11 +573,15 @@ impl Drop for Server {
     }
 }
 
+/// Who waits for room to accept connections, among their numbers.
+const ACCEPTS: u64 = u64::MAX;
+
 /// Starts a task for each connection, for `most` at once.
 async fn accept(door: Arc<Mutex<Door>>, desk: Arc<Desk>, most: usize) {
     loop {
         let accepted = std::future::poll_fn(|cx| {
             ready!(desk.poll_fewer(most, cx));
+            ready!(desk.poll_room(ACCEPTS, cx));
             let door = lock(&door);
             let Some(listener) = &door.listener else {
                 return Poll::Ready(None);
@@ -609,9 +618,9 @@ async fn accept(door: Arc<Mutex<Door>>, desk: Arc<Desk>, most: usize) {
 #[allow(clippy::disallowed_types)] // The clients of tests.
 mod tests {
     use std::io::{Read as _, Write as _};
-    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
     use std::rc::Rc;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -619,10 +628,10 @@ mod tests {
     use switchy_http_wire::Limits;
 
     use super::super::exchange::{Event, PIECE, Rules, Trouble};
-    use super::super::sockets::Held;
+    use super::super::sockets::{Held, Listening, Sockets};
     use super::super::tasks::Pool;
     use super::super::worker::Worker;
-    use super::{Connection, Desk, Ending, Line, QUEUE, Said, connection};
+    use super::{Connection, Desk, Door, Ending, Line, QUEUE, Said, Server, accept, connection};
 
     /// Longer than any of it takes.
     const LONG: Duration = Duration::from_secs(30);
@@ -849,5 +858,80 @@ mod tests {
         for _ in &clients {
             assert_eq!(site.target(), "/1");
         }
+    }
+
+    #[test]
+    fn only_so_many_connections_are_open() {
+        let site = Site::new();
+        let listener = site.listener.try_clone().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = site.worker.within(|| net::TcpListener::from_std(listener));
+        let door = Arc::new(Mutex::new(Door {
+            listener: Some(listener.unwrap()),
+            rules: site.rules,
+        }));
+        site.worker.spawn(accept(door, Arc::clone(&site.desk), 2));
+        let address = site.listener.local_addr().unwrap();
+        let connect = || TcpStream::connect(address).unwrap();
+        let clients = [connect(), connect()];
+        assert!(matches!(site.hear(), (0, Said::Open(_))));
+        assert!(matches!(site.hear(), (1, Said::Open(_))));
+        let third = connect();
+        thread::sleep(Duration::from_millis(100));
+        assert!(site.desk.next().is_none());
+        drop(clients);
+        assert!(matches!(site.hear(), (0 | 1, Said::Closed(None))));
+        let mut others = [site.hear(), site.hear()];
+        others.sort_by_key(|(id, _)| *id);
+        assert!(matches!(
+            others,
+            [(0 | 1, Said::Closed(None)), (2, Said::Open(_))]
+        ));
+        drop(third);
+        assert!(matches!(site.hear(), (2, Said::Closed(None))));
+    }
+
+    /// The script hears of all that come and go while it does something else, but not at once.
+    #[test]
+    fn only_so_many_connections_wait_for_the_script() {
+        const ALL: usize = 600;
+        let site = Site::new();
+        let sockets = Sockets::new(Rc::clone(&site.worker));
+        let options = Listening {
+            // (Who finds the queue of the system full tries again only after a second.)
+            backlog: 1024,
+            ipv6_only: false,
+        };
+        let local = Some(Ipv4Addr::LOCALHOST.into());
+        let signal = Pool::default().signal(1);
+        let server = Server::new(&sockets, local, 0, options, site.rules, signal).unwrap();
+        let address = server.address();
+        let clients = thread::spawn(move || {
+            for _ in 0..ALL {
+                drop(TcpStream::connect(address).unwrap());
+            }
+        });
+        let waiting = || super::lock(&server.desk.said).said.len();
+        // Until it is full, and then for a while.
+        let start = Instant::now();
+        while waiting() < QUEUE {
+            assert!(start.elapsed() < LONG, "nobody comes");
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread::sleep(Duration::from_millis(300));
+        assert!(waiting() <= 2 * QUEUE, "{} wait", waiting());
+        let (mut open, mut closed) = (0, 0);
+        while closed < ALL {
+            assert!(start.elapsed() < LONG, "{open} came, {closed} went");
+            match server.next() {
+                Some((_, Said::Open(_))) => open += 1,
+                Some((_, Said::Closed(_))) => closed += 1,
+                Some(said) => panic!("{said:?}"),
+                None => thread::sleep(Duration::from_millis(1)),
+            }
+            assert!(waiting() <= 2 * QUEUE);
+        }
+        assert_eq!(open, ALL);
+        clients.join().unwrap();
     }
 }

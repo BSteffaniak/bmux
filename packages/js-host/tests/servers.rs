@@ -110,3 +110,31 @@ fn a_restricted_run_serves_only_on_its_ports() {
     let denied = run(Permissions::default().listen);
     assert!(denied.starts_with("ERR_ACCESS_DENIED Listen"), "{denied}");
 }
+
+/// The limits of heads: their size, their fields, and that a field stays one.
+#[test]
+fn heads_are_limited() {
+    let run = run(
+        limits(),
+        "const server = http.createServer((q, r) => r.end(String(q.rawHeaders.length)));
+         const ask = (more) => new Promise((done) => {
+             let text = '';
+             const client = net.connect(server.address().port, '127.0.0.1');
+             client.write('GET / HTTP/1.1\\r\\nHost: a\\r\\nConnection: close\\r\\n' + more + '\\r\\n');
+             client.on('data', (piece) => { text += piece; }).on('error', () => {});
+             client.on('close', () => { log(text.split('\\r\\n')[0], text.split('\\r\\n').at(-1)); done(); });
+         });
+         server.listen(0, '127.0.0.1', async () => {
+             await ask('a:\\r\\n'.repeat(1998));
+             await ask('a:\\r\\n'.repeat(1999));
+             await ask('a: ' + 'b'.repeat(16000) + '\\r\\n');
+             await ask('a: ' + 'b'.repeat(16384) + '\\r\\n');
+             server.close();
+         });",
+    );
+    let expected = "HTTP/1.1 200 OK 4000\n\
+        HTTP/1.1 431 Request Header Fields Too Large \n\
+        HTTP/1.1 200 OK 6\n\
+        HTTP/1.1 431 Request Header Fields Too Large \n";
+    assert_eq!((run.out.as_str(), run.err.as_str()), (expected, ""));
+}
