@@ -32,7 +32,7 @@ pub use application::{
 pub use atomic_write::update_file;
 pub use check::{
     ConfigCheck, ConfigProblem, ConfigProblemKind, check_config_files, check_config_text,
-    load_config_text, quoted_key,
+    cleared_prefix, load_config_text, quoted_key,
 };
 
 const STARTUP_SNAPSHOT_MARKER: &str = "_bmux_startup_snapshot";

@@ -2,7 +2,7 @@ use bmux_config::live::{changed_settings, reload_rules};
 use bmux_config::{
     BmuxConfig, CompositionResolution, ConfigCheck, ConfigLoadOverrides, ConfigPaths,
     ConfigProblem, ConfigScopeTarget, ScopedConfigLoadRequest, check_config_files,
-    check_config_text, load_config_text, quoted_key, update_file,
+    check_config_text, cleared_prefix, load_config_text, quoted_key, update_file,
 };
 use bmux_config_composition::{Reload, dotted, keys};
 use bmux_error::{Context, Result};
@@ -702,6 +702,13 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
         .context("failed resolving keymap timeout")?;
     let keymap = try_attach_keymap_from_bindings(&config, &filtered_attach_keybindings(&config))
         .context("failed compiling modal keymap for lint")?;
+    if let Some((set, cleared)) = cleared_prefix(&active.file(), &active.overrides)
+        .map_err(|error| bmux_error::err!("{error}"))?
+    {
+        warnings.push(format!(
+            "profile '{cleared}' turns off the prefix key that '{set}' sets; extend '{set}' after it, or set keybindings.prefix"
+        ));
+    }
     warnings.extend(unreachable_mode_warnings(&config, &keymap));
     warnings.extend(global_vs_mode_conflict_warnings(&config));
     warnings.extend(keymap.overlap_warnings());

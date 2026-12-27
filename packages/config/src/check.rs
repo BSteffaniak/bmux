@@ -647,7 +647,7 @@ pub fn flaws(mut value: bmux_toml::Value) -> Option<(Vec<Flaw>, bmux_toml::Value
 }
 
 /// The key bindings that make no keymap: not a key, not an action, a mode that does not exist,
-/// or the same keys twice.
+/// or the same keys twice; and a prefix that is not one key.
 fn binding_flaws(keys: &KeyBindingConfig) -> Vec<Flaw> {
     let defaults = KeyBindingConfig::default();
     let is_mode = |id: &str| {
@@ -665,6 +665,15 @@ fn binding_flaws(keys: &KeyBindingConfig) -> Vec<Flaw> {
         (vec!["scroll"], &keys.scroll, Some(&defaults.scroll)),
     ];
     let mut flaws = Vec::new();
+    let prefix = keys.prefix.trim();
+    if !prefix.is_empty() && bmux_keyboard::parse_key_stroke(prefix).is_err() {
+        let reason = "it is not a key";
+        flaws.push(Flaw {
+            path: strings(&["keybindings", "prefix"]),
+            message: reason.to_owned(),
+            reason,
+        });
+    }
     for (table, bindings, default) in tables.into_iter().chain(modes) {
         let mut flaw = |chord: &str, message: String, reason| {
             let mut path = strings(&["keybindings"]);
@@ -708,6 +717,41 @@ fn binding_flaws(keys: &KeyBindingConfig) -> Vec<Flaw> {
         }
     }
     flaws
+}
+
+/// The profile whose prefix key a later profile of the same selection turns off, and that later
+/// one, where neither the configuration's own settings nor another profile set one again.
+///
+/// # Errors
+/// Returns an error if a layer of the configuration cannot be read.
+pub fn cleared_prefix(
+    path: &Path,
+    overrides: &ConfigLoadOverrides,
+) -> crate::Result<Option<(String, String)>> {
+    let Some(raw) = crate::merged_raw_config_value_with_overrides(path, Some(overrides))? else {
+        return Ok(None);
+    };
+    let place = strings(&["keybindings", "prefix"]);
+    let Some(own) = composition(&raw).filter(|_| lookup(&raw, &place).is_none()) else {
+        return Ok(None);
+    };
+    let mut prefixes = BTreeMap::new();
+    for (name, profile) in built_in_composition_profiles().iter().chain(&own.profiles) {
+        let settings = bmux_toml::Value::Table(profile.patch.clone());
+        let prefix = lookup(&settings, &place)
+            .and_then(bmux_toml::Value::as_str)
+            .map(|prefix| prefix.trim().to_owned());
+        prefixes.insert(canonical_profile_id(name), prefix);
+    }
+    let (mut set, mut cleared) = (None, None);
+    for name in Profiles::of(&own).in_order() {
+        match prefixes.get(&name).and_then(Option::as_deref) {
+            Some("") => cleared = set.take().map(|set| (set, name)).or(cleared),
+            Some(_) => (set, cleared) = (Some(name), None),
+            None => {}
+        }
+    }
+    Ok(cleared)
 }
 
 /// Which profiles a configuration selects, and which those extend.
@@ -762,6 +806,31 @@ impl Profiles {
             }
         }
         found
+    }
+
+    /// The selected profiles, each after those it extends: the last one decides.
+    fn in_order(&self) -> Vec<String> {
+        fn visit(
+            profiles: &Profiles,
+            name: &String,
+            open: &mut Vec<String>,
+            all: &mut Vec<String>,
+        ) {
+            if open.contains(name) {
+                return;
+            }
+            open.push(name.clone());
+            for parent in profiles.parents.get(name).into_iter().flatten() {
+                visit(profiles, parent, open, all);
+            }
+            open.pop();
+            all.push(name.clone());
+        }
+        let mut all = Vec::new();
+        for name in &self.selected {
+            visit(self, name, &mut Vec::new(), &mut all);
+        }
+        all
     }
 
     /// The selected profiles, and those they extend, that do not exist.
@@ -1004,6 +1073,42 @@ mod tests {
                 "line 7: keybindings.modes.normal.bindings.\"alt+x\": unknown keymap action 'nonsense'",
             ]
         );
+    }
+
+    #[test]
+    fn a_profile_that_turns_off_the_prefix_of_another_is_named() {
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let file = dir.path().join("bmux.toml");
+        let cleared = |extends: &str, own: &str| {
+            let text = format!(
+                "{own}[composition]\nactive_profile = \"mine\"\n\
+                 [composition.profiles.mine]\nextends = [{extends}]\n"
+            );
+            std::fs::write(&file, text).unwrap();
+            cleared_prefix(&file, &ConfigLoadOverrides::default()).unwrap()
+        };
+        let both = Some(("tmux_compat".to_owned(), "zellij_compat".to_owned()));
+        assert_eq!(cleared("\"tmux_compat\", \"zellij_compat\"", ""), both);
+        assert_eq!(cleared("\"zellij_compat\", \"tmux_compat\"", ""), None);
+        assert_eq!(cleared("\"zellij_compat\"", ""), None);
+        let own = "[keybindings]\nprefix = \"ctrl+b\"\n";
+        assert_eq!(cleared("\"tmux_compat\", \"zellij_compat\"", own), None);
+    }
+
+    #[test]
+    fn a_prefix_is_one_key_or_empty() {
+        for prefix in ["ctrl+b", "", " "] {
+            let text = format!("[keybindings]\nprefix = \"{prefix}\"\n");
+            assert_eq!(check(&text), [""; 0], "{prefix}");
+        }
+        for prefix in ["ctlr+b", "ctrl+b x"] {
+            let text = format!("[keybindings]\nprefix = \"{prefix}\"\n");
+            assert_eq!(
+                check(&text),
+                ["line 2: keybindings.prefix: it is not a key"],
+                "{prefix}"
+            );
+        }
     }
 
     #[test]
