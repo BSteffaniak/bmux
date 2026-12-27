@@ -100,6 +100,17 @@ impl PushSpacing {
 mod tests {
     use super::*;
 
+    impl PushSpacing {
+        /// For tests that push at the real time: count the last frame and the last input from an
+        /// hour ahead, so that no gap or input window ends while the test runs, however slow the
+        /// machine is. The next frame sent counts from the real time again.
+        pub(in crate::handlers) fn hold(&mut self) {
+            let ahead = Instant::now() + Duration::from_hours(1);
+            self.last_sent = self.last_sent.map(|_| ahead);
+            self.input_at = self.input_at.map(|_| ahead);
+        }
+    }
+
     const fn us(micros: u64) -> Duration {
         Duration::from_micros(micros)
     }

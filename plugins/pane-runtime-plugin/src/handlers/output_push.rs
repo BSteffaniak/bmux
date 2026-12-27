@@ -1136,9 +1136,19 @@ mod tests {
         assert!(frame_subscriptions(&host).is_empty());
     }
 
-    /// Paced pushes to `client` until one has to keep its gap.
+    /// Change the spacing of `client`'s pushes.
+    fn spacing(
+        host: &crate::runtime::PaneRuntimeHost,
+        client: Uuid,
+        change: impl FnOnce(&mut PushSpacing),
+    ) {
+        change(&mut frame_subscriptions(host).get_mut(&client).unwrap().spacing);
+    }
+
+    /// Paced pushes to `client` until one has to keep its gap, which then does not end.
     fn push_until_gapped(host: &crate::runtime::PaneRuntimeHost, client: Uuid, stream: u64) {
         for _ in 0..100 {
+            spacing(host, client, PushSpacing::hold);
             if waits_for_gap(host, client) {
                 assert!(next_paced_push(host, client, || panic!("built early")).is_none());
                 return;
@@ -1174,6 +1184,9 @@ mod tests {
             bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(1)).await;
         }
 
+        // From here on nothing awaits, so no gap's timer runs: the wakes are the input's and the
+        // report's.
+        spacing(&host, client, PushSpacing::end);
         push_until_gapped(&host, client, stream);
         sink.take_wakes();
         client_input(&host, client);
@@ -1183,6 +1196,7 @@ mod tests {
         // The push after it goes as soon as the client has applied that one.
         let build = || Some((vec![dummy_frame(pane)], true));
         let push = next_paced_push(&host, client, build).expect("a push");
+        spacing(&host, client, PushSpacing::hold);
         assert!(waits_for_gap(&host, client));
         sink.take_wakes();
         paced_frames_applied(&host, client, stream, push.sequence).unwrap();
