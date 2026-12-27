@@ -1346,6 +1346,10 @@ pub struct AttachViewState {
     /// these are just this client's per-pane view offsets into that history.
     pub(super) captured_alternate: BTreeSet<Uuid>,
     pub pane_scrollback: PaneScrollbackViews,
+    /// Views of panes that left what this client shows, and whether each shows a captured
+    /// alternate screen. A pane may have moved to another tab, which this client then shows:
+    /// the server keeps the capture until the client shows a session without that pane.
+    departed_scrollback: std::collections::BTreeMap<Uuid, (PaneScrollbackView, bool)>,
     pub(super) decoded_history: std::collections::BTreeMap<
         Uuid,
         std::sync::Arc<
@@ -2130,6 +2134,7 @@ impl AttachViewState {
             input_kept_status: None,
             captured_alternate: BTreeSet::new(),
             pane_scrollback: PaneScrollbackViews::new(),
+            departed_scrollback: std::collections::BTreeMap::new(),
             decoded_history: std::collections::BTreeMap::new(),
             scroll_started: std::collections::BTreeMap::new(),
             scroll_boundary: std::collections::BTreeMap::new(),
@@ -2678,6 +2683,7 @@ impl AttachViewState {
     /// Leave every scrollback view. Detaching from a session frees its captures; within one,
     /// the server must be told.
     pub fn leave_all_scrollback(&mut self, session_changed: bool) {
+        self.departed_scrollback.clear();
         let left = std::mem::take(&mut self.pane_scrollback);
         if !session_changed {
             self.left_scrollback_pins.extend(
@@ -2693,8 +2699,31 @@ impl AttachViewState {
             .is_some_and(|pane_id| self.exit_scrollback_for(pane_id))
     }
 
-    /// Drop scrollback views for panes that no longer exist.
+    /// Go on to a session with the panes `active_pane_ids`: of the scrollback views only those
+    /// of panes that moved there stay.
+    pub fn take_scrollback_along(&mut self, active_pane_ids: &BTreeSet<Uuid>) {
+        self.retain_scrollback_panes(active_pane_ids);
+        self.departed_scrollback.clear();
+    }
+
+    /// Put aside the scrollback views of panes that are not shown any more, and take up those
+    /// of panes that are shown again.
     pub fn retain_scrollback_panes(&mut self, active_pane_ids: &BTreeSet<Uuid>) {
+        for (pane, view) in &self.pane_scrollback {
+            if !active_pane_ids.contains(pane) {
+                let alternate = self.captured_alternate.contains(pane);
+                self.departed_scrollback.insert(*pane, (*view, alternate));
+            }
+        }
+        for (pane, (view, alternate)) in self
+            .departed_scrollback
+            .extract_if(.., |pane, _| active_pane_ids.contains(pane))
+        {
+            if alternate {
+                self.captured_alternate.insert(pane);
+            }
+            self.pane_scrollback.entry(pane).or_insert(view);
+        }
         self.image_execution_incarnations
             .retain(|pane, _| active_pane_ids.contains(pane));
         self.captured_alternate
@@ -2834,6 +2863,44 @@ mod tests {
             [(pane, pin)]
         );
         assert_eq!(left(&|state| state.leave_all_scrollback(true)), []);
+    }
+
+    /// The selection in a pane that moves to another tab is there when the client shows that
+    /// tab next, and gone once the client went elsewhere.
+    #[test]
+    fn a_scrollback_view_follows_its_pane_to_the_next_session() {
+        let (moved, left) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let view = PaneScrollbackView {
+            offset: 3,
+            cursor: AttachScrollbackCursor { row: 1, col: 4 },
+            selection_anchor: Some(AttachScrollbackPosition { line: 7, col: 2 }),
+            captured_selection: None,
+            pin: None,
+        };
+        let shown = |panes: &[Uuid]| panes.iter().copied().collect::<BTreeSet<_>>();
+        // The layout without the pane may arrive before the client goes on, or not.
+        for layout_first in [true, false] {
+            let mut state = AttachViewState::new(bmux_client::AttachOpenInfo {
+                session_id: Uuid::new_v4(),
+                context_id: None,
+                can_write: true,
+            });
+            state.pane_scrollback.insert(moved, view);
+            state.pane_scrollback.insert(left, view);
+            state.captured_alternate.insert(moved);
+            if layout_first {
+                state.retain_scrollback_panes(&shown(&[left]));
+                assert!(!state.scrollback_active_for(moved));
+            }
+            state.take_scrollback_along(&shown(&[moved, Uuid::from_u128(3)]));
+            assert!(state.selection_active_for(moved));
+            assert!(state.captured_alternate.contains(&moved));
+            assert!(!state.scrollback_active_for(left));
+
+            state.take_scrollback_along(&shown(&[left]));
+            state.take_scrollback_along(&shown(&[moved]));
+            assert!(!state.scrollback_active_for(moved));
+        }
     }
 
     #[test]

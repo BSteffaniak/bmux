@@ -19326,9 +19326,14 @@ async fn hydrate_attach_state_from_snapshot_once(
         view_state.pane_buffers.clear();
         view_state.pane_mouse_protocol_hints.clear();
         view_state.pane_input_mode_hints.clear();
-        // A different session or a full resync invalidates every cached view.
-        view_state.captured_alternate.clear();
-        view_state.leave_all_scrollback(session_changed);
+        // A different session or a full resync invalidates every cached view, but for those of
+        // panes that moved to the session shown now.
+        if full_resync {
+            view_state.captured_alternate.clear();
+            view_state.leave_all_scrollback(session_changed);
+        } else {
+            view_state.take_scrollback_along(&active_pane_ids);
+        }
         view_state.decoded_history.clear();
         view_state.history_prefetch.clear();
         view_state.pending_scroll.clear();
