@@ -5,6 +5,7 @@ mod base64;
 mod buffer;
 mod collections;
 mod date;
+pub mod disposable;
 mod error;
 mod es2025;
 mod from_async;
@@ -39,6 +40,20 @@ pub fn arg(args: &[Value], i: usize) -> Value {
 
 /// Creates a constructor with `prototype` linked both ways and installs it as a global.
 pub fn make_ctor(rt: &mut Runtime, name: &str, length: u32, f: NativeFnPtr, proto: Gc) -> Gc {
+    let c = make_class(rt, name, length, f, proto);
+    define_global(rt, name, c);
+    c
+}
+
+fn define_global(rt: &mut Runtime, name: &str, object: Gc) {
+    let g = rt.intrinsics.global;
+    let key = rt.atoms.key_str(name);
+    let attrs = WRITABLE | CONFIGURABLE;
+    rt.define_value(g, key, Value::Object(object), attrs);
+}
+
+/// [`make_ctor`] without the global.
+fn make_class(rt: &mut Runtime, name: &str, length: u32, f: NativeFnPtr, proto: Gc) -> Gc {
     let c = rt.native_fn(name, length, f, true);
     rt.define_value(c, names::PROTOTYPE.into(), Value::Object(proto), 0);
     rt.define_value(
@@ -47,10 +62,24 @@ pub fn make_ctor(rt: &mut Runtime, name: &str, length: u32, f: NativeFnPtr, prot
         Value::Object(c),
         WRITABLE | CONFIGURABLE,
     );
-    let g = rt.intrinsics.global;
-    let key = rt.atoms.key_str(name);
-    rt.define_value(g, key, Value::Object(c), WRITABLE | CONFIGURABLE);
     c
+}
+
+/// Creates the global `name` of the current realm that is made on first access (`Intl` and the
+/// [`disposable::LazyClass`]es), stores it in its slot and returns it.
+pub fn materialize_global(rt: &mut Runtime, name: crate::value::Atom) -> Value {
+    let class = disposable::LazyClass::ALL
+        .into_iter()
+        .find(|class| rt.atoms.intern_str(class.name()) == name);
+    let Some(class) = class else {
+        return crate::intl::materialize(rt);
+    };
+    class.ensure(rt);
+    let g = rt.intrinsics.global;
+    rt.heap
+        .obj(g)
+        .get_named(&rt.shapes, name)
+        .map_or(Value::Undefined, |(_, p)| p.slot.value())
 }
 
 /// Defines a getter-only accessor.
@@ -92,6 +121,7 @@ pub fn install(rt: &mut Runtime) {
     buffer::install(rt);
     typed_array::install(rt);
     weakref::install(rt);
+    disposable::install(rt);
     set_methods::install(rt);
     iterator_helpers::install(rt);
     es2025::install(rt);

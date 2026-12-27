@@ -223,7 +223,7 @@ pub fn each_lexical<'s>(body: &'s [Stmt<'s>], f: &mut dyn FnMut(Name<'s>, BindKi
 fn lexical_of<'s>(s: &'s Stmt<'s>, out: &mut dyn FnMut(Name<'s>, BindKind)) {
     match s {
         Stmt::Var { kind, decls, .. } if *kind != VarKind::Var => {
-            let k = if *kind == VarKind::Const {
+            let k = if kind.is_constant() {
                 BindKind::Const
             } else {
                 BindKind::Let
@@ -355,14 +355,17 @@ impl<'s> Compiler<'_, 's> {
                             }),
                         _ => None,
                     };
+                    let using = kind.disposes().then_some((*kind, d.span.start));
                     match &d.init {
                         Some(init) if let Some(reg) = direct => {
                             if let Pattern::Ident(n, _) = &d.target {
                                 self.expr_named(init, reg, Some(n))?;
+                                self.add_resource(using, reg);
                                 self.init_name(n, reg);
                             }
                         }
                         Some(_) if let Some(v) = in_place => {
+                            self.add_resource(using, v);
                             self.bind_pattern(&d.target, v, mode)?;
                         }
                         Some(init) => {
@@ -384,6 +387,7 @@ impl<'s> Compiler<'_, 's> {
                             } else {
                                 self.expr(init, r)?;
                             }
+                            self.add_resource(using, r);
                             self.bind_pattern(&d.target, r, mode)?;
                         }
                         None => {
@@ -578,11 +582,106 @@ impl<'s> Compiler<'_, 's> {
 
     fn block(&mut self, b: &'s Block<'s>) -> CResult<()> {
         self.open_block(b.body, false)?;
-        for s in b.body {
-            self.stmt(s)?;
-        }
+        self.statements(b.body)?;
         self.close_scope();
         Ok(())
+    }
+
+    /// The statements of a block, function body or module, in their open scope: with `using`
+    /// declarations among them, however they end, what those declared is disposed of.
+    pub(super) fn statements(&mut self, body: &'s [Stmt<'s>]) -> CResult<()> {
+        let using = body.iter().fold(None, |found, s| match s {
+            Stmt::Var { kind, .. } if kind.disposes() => Some(strongest(found, *kind)),
+            _ => found,
+        });
+        let region = using.map(|kind| self.open_resources(kind));
+        for s in body {
+            self.stmt(s)?;
+        }
+        if let Some(region) = region {
+            self.close_resources(&region);
+        }
+        Ok(())
+    }
+
+    /// Starts a region whose end disposes of the resources declared directly in it: every way
+    /// out of it leads through [`Self::close_resources`], as through a `finally` block.
+    fn open_resources(&mut self, kind: VarKind) -> Resources {
+        // The completion (kind and value, as for `finally`), the resources and, between the
+        // steps of an asynchronous disposal, what to wait for.
+        let base = self.regs(4);
+        let list = base + 2;
+        self.emit(Instr::LoadUndef { dst: list });
+        let env_depth = self.fr().env_depth;
+        self.f().jumps.push(Jump::Finally {
+            entries: Vec::new(),
+            kind_reg: base,
+            value_reg: base + 1,
+            routes: Vec::new(),
+            env_depth,
+        });
+        Resources {
+            base,
+            is_async: kind == VarKind::AwaitUsing,
+            start: self.here(),
+            outer: self.f().resources.replace(list),
+        }
+    }
+
+    /// Adds the value a `using` declaration at `using.1` was given to the region's resources.
+    fn add_resource(&mut self, using: Option<(VarKind, u32)>, src: Reg) {
+        if let (Some((kind, at)), Some(list)) = (using, self.fr().resources) {
+            self.mark_position(at);
+            self.emit(Instr::AddResource {
+                list,
+                src,
+                is_async: kind == VarKind::AwaitUsing,
+            });
+        }
+    }
+
+    /// Ends the region: disposes of its resources, last one first, and goes on as it was left
+    /// (or throws what disposing threw).
+    fn close_resources(&mut self, region: &Resources) {
+        let Resources {
+            base,
+            is_async,
+            start,
+            outer,
+        } = *region;
+        self.f().resources = outer;
+        let routes = self.enter_finally(start, base, base + 1);
+        let top = self.here();
+        let step = self.emit(Instr::DisposeNext {
+            base,
+            done: u32::MAX,
+        });
+        if is_async {
+            let env_depth = self.fr().env_depth;
+            let waits = base + 3;
+            let start = self.here();
+            self.emit(Instr::Await {
+                dst: waits,
+                src: waits,
+            });
+            let end = self.here();
+            self.emit(Instr::Jmp { target: top });
+            let target = self.here();
+            self.f().handlers.push(Handler {
+                start,
+                end,
+                target,
+                env_depth,
+            });
+            self.emit(Instr::Catch { dst: waits });
+            self.emit(Instr::DisposeFailed {
+                list: base + 2,
+                error: waits,
+            });
+            self.emit(Instr::Jmp { target: top });
+        }
+        self.patch_here(step);
+        self.leave_finally(routes, base, base + 1);
     }
 
     fn export(&mut self, e: &'s ExportDecl<'s>) -> CResult<()> {
@@ -855,7 +954,7 @@ impl<'s> Compiler<'_, 's> {
                 if let Some(ForInit::Var(kind, decls)) = init
                     && *kind != VarKind::Var
                 {
-                    let k = if *kind == VarKind::Const {
+                    let k = if kind.is_constant() {
                         BindKind::Const
                     } else {
                         BindKind::Let
@@ -865,6 +964,12 @@ impl<'s> Compiler<'_, 's> {
                     }
                 }
                 self.open_scope(ScopeKind::Block, &lex, false);
+                let region = match init {
+                    Some(ForInit::Var(kind, _)) if kind.disposes() => {
+                        Some(self.open_resources(*kind))
+                    }
+                    _ => None,
+                };
                 let per_iteration =
                     self.f().scopes.last().is_some_and(|s| s.has_env) && !lex.is_empty();
                 match init {
@@ -911,6 +1016,9 @@ impl<'s> Compiler<'_, 's> {
                 }
                 for j in breaks {
                     self.patch_here(j);
+                }
+                if let Some(region) = region {
+                    self.close_resources(&region);
                 }
                 self.close_scope();
             }
@@ -1098,7 +1206,7 @@ impl<'s> Compiler<'_, 's> {
                     self.bind_pattern(p, val, BindMode::Assign)?;
                     self.stmt(body)?;
                 } else {
-                    let k = if *kind == VarKind::Const {
+                    let k = if kind.is_constant() {
                         BindKind::Const
                     } else {
                         BindKind::Let
@@ -1108,8 +1216,17 @@ impl<'s> Compiler<'_, 's> {
                     let names: Vec<(Name<'s>, BindKind)> =
                         v.into_iter().map(|(n, _)| (n, k)).collect();
                     self.open_scope(ScopeKind::Block, &names, false);
+                    let region = kind.disposes().then(|| self.open_resources(*kind));
+                    if let Pattern::Ident(_, span) = p
+                        && region.is_some()
+                    {
+                        self.add_resource(Some((*kind, span.start)), val);
+                    }
                     self.bind_pattern(p, val, BindMode::Init)?;
                     self.stmt(body)?;
+                    if let Some(region) = region {
+                        self.close_resources(&region);
+                    }
                     self.close_scope();
                 }
             }
@@ -1208,7 +1325,35 @@ impl<'s> Compiler<'_, 's> {
         } else {
             self.block(block)?;
         }
+        let routes = self.enter_finally(start, kind_reg, value_reg);
+        // The finally block must not clobber the pending completion value.
+        let saved_completion = self.completion_reg;
+        let fin_completion = self.reg();
+        if let Some(to) = saved_completion {
+            self.completion_reg = Some(fin_completion);
+            self.emit(Instr::LoadUndef {
+                dst: fin_completion,
+            });
+            self.f().jumps.push(Jump::Completion {
+                to,
+                from: fin_completion,
+            });
+        }
+        self.block(fin)?;
+        if saved_completion.is_some() {
+            self.f().jumps.pop();
+        }
+        self.completion_reg = saved_completion;
+        self.leave_finally(routes, kind_reg, value_reg);
+        Ok(())
+    }
+
+    /// Ends the protected code of a `finally` that began at `start` (its [`Jump::Finally`] is
+    /// the innermost jump entry): every way out of it leads here, with the completion's kind
+    /// (0 normal, 1 a throw, from 2 on the routes returned) and value in the registers.
+    fn enter_finally(&mut self, start: u32, kind_reg: Reg, value_reg: Reg) -> Vec<Route<'s>> {
         let end = self.here();
+        let env_depth = self.fr().env_depth;
         let (entries, routes) = match self.f().jumps.pop() {
             Some(Jump::Finally {
                 entries, routes, ..
@@ -1236,25 +1381,11 @@ impl<'s> Compiler<'_, 's> {
         for e in entries {
             self.patch_here(e);
         }
-        // The finally block must not clobber the pending completion value.
-        let saved_completion = self.completion_reg;
-        let fin_completion = self.reg();
-        if let Some(to) = saved_completion {
-            self.completion_reg = Some(fin_completion);
-            self.emit(Instr::LoadUndef {
-                dst: fin_completion,
-            });
-            self.f().jumps.push(Jump::Completion {
-                to,
-                from: fin_completion,
-            });
-        }
-        self.block(fin)?;
-        if saved_completion.is_some() {
-            self.f().jumps.pop();
-        }
-        self.completion_reg = saved_completion;
-        // Dispatch.
+        routes
+    }
+
+    /// Goes on after a `finally` as its protected code ended (see [`Self::enter_finally`]).
+    fn leave_finally(&mut self, routes: Vec<Route<'s>>, kind_reg: Reg, value_reg: Reg) {
         let k = self.reg();
         self.emit(Instr::LoadInt { dst: k, value: 1 });
         let skip_throw = self.emit(Instr::JmpStrictEq {
@@ -1285,7 +1416,6 @@ impl<'s> Compiler<'_, 's> {
             }
         }
         self.patch_here(done);
-        Ok(())
     }
 
     fn try_catch(
@@ -1322,6 +1452,27 @@ impl<'s> Compiler<'_, 's> {
         }
         self.patch_here(after);
         Ok(())
+    }
+}
+
+/// A region that disposes of the resources `using` declares in it (see
+/// `Compiler::open_resources`).
+struct Resources {
+    /// Four registers: the completion's kind and value, the resources, and what to wait for.
+    base: Reg,
+    /// An `await using` is among the declarations.
+    is_async: bool,
+    /// Its first instruction.
+    start: u32,
+    /// The resources of the region around it.
+    outer: Option<Reg>,
+}
+
+/// The kind of a region with declarations of both kinds.
+const fn strongest(found: Option<VarKind>, kind: VarKind) -> VarKind {
+    match found {
+        Some(VarKind::AwaitUsing) => VarKind::AwaitUsing,
+        _ => kind,
     }
 }
 

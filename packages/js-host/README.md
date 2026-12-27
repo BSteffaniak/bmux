@@ -46,9 +46,6 @@ whole run, and time for one turn. Every host needs a thread with
 
 - Some of Node's own modules (see below).
 
-`using` declarations cannot be parsed, but `Symbol.dispose` and
-`Symbol.asyncDispose` exist.
-
 A file is an ES module when it ends in `.mjs` or `.mts` or the `package.json` of
 its package has `"type": "module"`, and a CommonJS module when it ends in `.cjs`
 or `.cts` or that says `"commonjs"`. Otherwise it is a CommonJS module unless

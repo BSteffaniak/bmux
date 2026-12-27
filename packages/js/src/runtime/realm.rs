@@ -99,6 +99,9 @@ intrinsics! {
     uri_error_prototype,
     aggregate_error,
     aggregate_error_prototype,
+    suppressed_error_prototype,
+    disposable_stack_prototype,
+    async_disposable_stack_prototype,
     map,
     map_prototype,
     map_iterator_prototype,
@@ -309,8 +312,14 @@ impl Runtime {
         };
         let unset = Gc::new(0);
         if self.realm_intrinsics(realm).nth(i) == Some(unset) {
-            // `Intl`'s intrinsics exist once that realm's lazy `Intl` global is created.
+            // The intrinsics of globals created on first access exist once they are.
             self.with_realm(Realm(realm), |rt| {
+                for class in crate::builtins::disposable::LazyClass::ALL {
+                    class.ensure(rt);
+                }
+                if rt.intrinsics.nth(i) != Some(unset) {
+                    return;
+                }
                 let global = rt.intrinsics.global;
                 let key = rt.atoms.key_str("Intl");
                 rt.force_lazy_prototype(global, key);

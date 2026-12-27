@@ -58,6 +58,8 @@ const CASES: &[&str] = &[
     "Math.max.apply(null, { length: 2 ** 32 - 1 })",
     "(function () {}).apply(null, { length: 2 ** 32 - 1 })",
     "Reflect.apply(function () {}, null, { length: 2 ** 32 - 1 })",
+    "var s = new DisposableStack(); for (var i = 0; i < 10; i++) s.defer(Array.prototype.fill.bind({ length: 2 ** 53 - 1 }, 0)); s.dispose()",
+    "{ using a = { [Symbol.dispose]: Array.prototype.fill, length: 2 ** 53 - 1 }; }",
     "new (function () {})(...{ length: 2 ** 32 - 1, [Symbol.iterator]: Array.prototype[Symbol.iterator] })",
     "'x'.repeat(2 ** 30).length",
     "'x'.padStart(2 ** 30).length",

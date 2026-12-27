@@ -69,6 +69,7 @@ const fn reg_block(i: &Instr) -> Option<(u16, u16)> {
         Instr::IterNext { iter, .. }
         | Instr::IterNextRaw { iter, .. }
         | Instr::IterCall { iter, .. } => (iter, 2),
+        Instr::DisposeNext { base, .. } => (base, 4),
         _ => return None,
     })
 }

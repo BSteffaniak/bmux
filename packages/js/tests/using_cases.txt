@@ -1,0 +1,761 @@
+### blocks dispose in reverse order
+{ using a = r("a"), b = r("b"); using c = r("c"); log("body"); }
+log("after");
+---
+body
+dispose c
+dispose b
+dispose a
+after
+### null and undefined are skipped
+{ using a = null, b = undefined, c = r("c"); log(a, b); }
+---
+null undefined
+dispose c
+### return keeps its value
+const f = () => { using a = r("a"); return log("value") ?? 5; };
+log(f());
+---
+value
+dispose a
+5
+### return of a local that the disposal changes
+function g() { let n = 1; using a = { [Symbol.dispose]() { n = 2; } }; return n; }
+log(g());
+---
+1
+### declarations after inner scopes that have some
+{ using a = r("a"); { using b = r("b"); log("inner"); } using c = r("c"); log("between"); for (using d = r("d"); ;) { using e = r("e"); break; } for (using f of [r("f")]) log("loop"); using g = r("g"); log("body"); }
+{ await using a = ar("a"); { using b = r("b"); } await using c = ar("c"); log("body"); }
+---
+inner
+dispose b
+between
+dispose e
+dispose d
+loop
+dispose f
+body
+dispose g
+dispose c
+dispose a
+dispose b
+body
+start c
+end c
+start a
+end a
+### return out of nested scopes
+function f() { using a = r("a"); { using b = r("b"); for (;;) { using c = r("c"); return "v"; } } }
+log(f());
+---
+dispose c
+dispose b
+dispose a
+v
+### break and continue
+outer: for (let i = 0; i < 3; i++) {
+  using a = r("a" + i);
+  for (const j of [0, 1, 2]) { using b = r("b" + j); if (j == 1) { if (i == 1) break outer; continue outer; } }
+}
+---
+dispose b0
+dispose b1
+dispose a0
+dispose b0
+dispose b1
+dispose a1
+### break out of a labelled block
+l: { using a = r("a"); { using b = r("b"); break l; } }
+log("after");
+---
+dispose b
+dispose a
+after
+### throw goes on
+try { using a = r("a"); throw new Error("x"); } catch (e) { log(e.message); }
+---
+dispose a
+x
+### catch and finally blocks
+try { using a = r("a"); throw 1; } catch (e) { using b = r("b"); log(e); } finally { using c = r("c"); log("f"); }
+---
+dispose a
+1
+dispose b
+f
+dispose c
+### return replaced by a disposal's error
+function f() { using a = bad("a"); return 1; }
+try { f(); } catch (e) { log(show(e)); }
+---
+dispose a
+Error: a
+### finally around a disposal's error
+function f() { try { using a = bad("a"); return 1; } finally { log("finally"); return 2; } }
+log(f());
+---
+dispose a
+finally
+2
+### errors nest
+try { using a = bad("a"), b = r("b"), c = bad("c"), d = bad("d"); throw new Error("body"); } catch (e) { log(show(e)); }
+---
+dispose d
+dispose c
+dispose b
+dispose a
+(Error: a over (Error: c over (Error: d over Error: body)))
+### errors nest without one from the body
+try { using a = bad("a"); using b = bad("b"); } catch (e) { log(show(e)); }
+---
+dispose b
+dispose a
+(Error: a over Error: b)
+### a thrown undefined counts
+try { using a = bad("a"); throw undefined; } catch (e) { log(e instanceof SuppressedError, e.suppressed, show(e.error)); }
+---
+dispose a
+true undefined Error: a
+### a later initializer throws
+try { using a = r("a"), b = (() => { throw new Error("init"); })(); log("no"); } catch (e) { log(show(e)); }
+---
+dispose a
+Error: init
+### a later declaration is not disposable
+for (const v of [1, "s", {}, { [Symbol.dispose]: 1 }, { [Symbol.dispose]: null }, Symbol()])
+  try { using a = r("a"); using b = v; log("no"); } catch (e) { log(e.constructor.name); }
+---
+dispose a
+TypeError
+dispose a
+TypeError
+dispose a
+TypeError
+dispose a
+TypeError
+dispose a
+TypeError
+dispose a
+TypeError
+### functions can be resources
+{ const f = () => {}; f[Symbol.dispose] = () => log("f"); using x = f; }
+---
+f
+### the method is read once, at the declaration
+{ const o = { get [Symbol.dispose]() { log("get"); return function () { log(this === o); }; } }; using x = o; log("body"); }
+---
+get
+body
+true
+### the method is kept
+{ const o = r("old"); using x = o; o[Symbol.dispose] = () => log("new"); }
+---
+dispose old
+### primitives keep no method
+Number.prototype[Symbol.dispose] = () => log("never");
+try { using x = 1; } catch (e) { log(e.name); } finally { delete Number.prototype[Symbol.dispose]; }
+---
+TypeError
+### bindings are constant and in the dead zone
+try { x; using x = r("x"); } catch (e) { log(e.name); }
+try { using x = r("x"); x = 1; } catch (e) { log(e.name); }
+try { using x = (() => x)(); } catch (e) { log(e.name); }
+---
+ReferenceError
+dispose x
+TypeError
+ReferenceError
+### closures see the binding after its disposal
+let f; { using a = r("a"); f = () => a.name; } log(f());
+---
+dispose a
+a
+### closures in a loop
+const fs = []; for (using a of [r("1"), r("2")]) fs.push(() => a.name); log(fs.map((f) => f()).join());
+---
+dispose 1
+dispose 2
+1,2
+### names of anonymous functions
+Function.prototype[Symbol.dispose] = function () { log("d", this.name); };
+{ using fn = () => {}, k = class {}; log(fn.name, k.name); }
+delete Function.prototype[Symbol.dispose];
+---
+fn k
+d k
+d fn
+### for statement
+for (using a = r("a"), b = null; !a.done; a.done = true) { using c = r("c"); log("body"); }
+log("after");
+---
+body
+dispose c
+dispose a
+after
+### for statement left early
+function f() { for (using a = r("a"); ;) { return 1; } }
+log(f());
+l: for (using a = r("b"); ;) { for (;;) break l; }
+for (using a = r("c"); ;) { if (a.seen) break; a.seen = 1; continue; }
+---
+dispose a
+1
+dispose b
+dispose c
+### for statement whose test throws
+try { for (using a = r("a"); nope; ) ; } catch (e) { log(e.name); }
+---
+dispose a
+ReferenceError
+### for statement whose second initializer throws
+try { for (using a = r("a"), b = nope; ; ) ; } catch (e) { log(e.name); }
+---
+dispose a
+ReferenceError
+### for-of disposes every time round
+for (using a of [r("1"), null, r("2")]) log("body", a?.name);
+---
+body 1
+dispose 1
+body undefined
+body 2
+dispose 2
+### for-of closes the iterator after disposing
+const it = { [Symbol.iterator]() { return this; }, i: 0, next() { return { done: false, value: r("r" + this.i++) }; }, return() { log("return"); return {}; } };
+for (using a of it) { if (a.name == "r1") break; }
+try { for (using a of it) throw new Error("body"); } catch (e) { log(show(e)); }
+try { for (using a of { __proto__: it, i: 0, next() { return { done: false, value: 1 }; } }) log("no"); } catch (e) { log(e.name); }
+try { for (using a of { __proto__: it, next() { return { done: false, value: bad("b") }; } }) continue; } catch (e) { log(show(e)); }
+---
+dispose r0
+dispose r1
+return
+dispose r2
+return
+Error: body
+return
+TypeError
+dispose b
+return
+Error: b
+### for-of in a function
+function f() { for (using a of [r("1"), r("2")]) { if (a.name == "1") continue; return a.name; } }
+log(f());
+---
+dispose 1
+dispose 2
+2
+### static blocks
+class C { static { using a = r("a"); log("static"); } static x = log("field"); }
+---
+static
+dispose a
+field
+### constructors
+class A { constructor() { using a = r("a"); this.x = 1; } }
+class B extends A { constructor() { using b = r("b"); super(); log("super done"); } }
+log(new B().x);
+class D extends A { constructor() { using b = { [Symbol.dispose]: () => { super(); log("late"); } }; } }
+log(new D().x);
+---
+dispose a
+super done
+dispose b
+1
+dispose a
+late
+1
+### switch
+switch (1) { case 0: case 1: { using a = r("a"); log("one"); } case 2: { using b = r("b"); break; } default: log("no"); }
+---
+one
+dispose a
+dispose b
+### generators suspended inside
+function* g() { using a = r("a"); yield 1; { using b = r("b"); yield 2; } yield 3; }
+const all = g(); log(...all);
+const early = g(); early.next(); early.next(); log(JSON.stringify(early.return("x")));
+const thrown = g(); thrown.next(); try { thrown.throw(new Error("in")); } catch (e) { log(show(e)); }
+for (const v of g()) { if (v == 2) break; }
+---
+dispose b
+dispose a
+1 2 3
+dispose b
+dispose a
+{"value":"x","done":true}
+dispose a
+Error: in
+dispose b
+dispose a
+### a generator whose disposal throws on return
+function* g() { using a = bad("a"); yield 1; }
+const i = g(); i.next(); try { i.return(5); } catch (e) { log(show(e)); } log(JSON.stringify(i.next()));
+---
+dispose a
+Error: a
+{"done":true}
+### a generator never started disposes of nothing
+function* g() { using a = r("a"); } g().return(); log("none");
+---
+none
+### async function with using
+async function f() { using a = r("a"); await 0; log("awaited"); return "v"; }
+const p = f(); log("called"); log(await p);
+---
+called
+awaited
+dispose a
+v
+### await using waits for the disposal
+async function f() { await using a = ar("a", 3); using b = r("b"); await using c = ar("c", 1); log("body"); return "v"; }
+log(await f());
+---
+body
+start c
+end c
+dispose b
+start a
+end a
+v
+### await using falls back to dispose
+{ await using a = { [Symbol.dispose]() { log("sync"); return new Promise(() => {}); } }; }
+log("not waited for the result");
+---
+sync
+not waited for the result
+### await using prefers asyncDispose
+{ const o = { __proto__: ar("async"), [Symbol.dispose]() { log("sync"); } }; await using a = o; }
+{ const o = { [Symbol.asyncDispose]: null, [Symbol.dispose]() { log("sync"); } }; await using a = o; }
+---
+start async
+end async
+sync
+### await using of null waits once
+const t = ticks(); { await using a = null; } log(t());
+const u = ticks(); { await using a = null, b = undefined; await using c = null; } log(u());
+---
+2
+2
+### ticks of mixed scopes
+const t1 = ticks(); { using s = r("s"); await using a = null; } log(t1());
+const t2 = ticks(); { await using a = null; using s = r("s"); } log(t2());
+const t3 = ticks(); { await using a = null; using s = r("s"); await using b = ar("b", 0); } log(t3());
+const t4 = ticks(); { await using a = ar("a", 0); using s = r("s"); await using b = null; } log(t4());
+const t5 = ticks(); { await using a = { [Symbol.dispose]() {} }; } log(t5());
+const t6 = ticks(); try { await using a = { [Symbol.dispose]() { throw 1; } }; } catch {} log(t6());
+const t7 = ticks(); try { await using a = { [Symbol.asyncDispose]() { throw 1; } }; } catch {} log(t7());
+---
+dispose s
+2
+dispose s
+2
+start b
+end b
+dispose s
+2
+dispose s
+start a
+end a
+3
+2
+2
+1
+### await using errors nest
+const rejects = (n) => ({ async [Symbol.asyncDispose]() { log("d", n); throw new Error(n); } });
+try { await using a = rejects("a"), b = ar("b", 1); using c = bad("c"); await using d = rejects("d"); throw new Error("body"); } catch (e) { log(show(e)); }
+---
+d d
+dispose c
+start b
+end b
+d a
+(Error: a over (Error: c over (Error: d over Error: body)))
+### await using with break, continue and return
+async function f() { for (let i = 0; ; i++) { await using a = ar("a" + i, 1); if (i == 0) continue; if (i == 1) { l: { await using b = ar("b", 0); break l; } continue; } return i; } }
+log(await f());
+---
+start a0
+end a0
+start b
+end b
+start a1
+end a1
+start a2
+end a2
+2
+### await using in a for statement
+for (await using a = ar("a", 1); !a.done; a.done = 1) log("body"); log("after");
+---
+body
+start a
+end a
+after
+### await using in for-of and for-await
+for (await using a of [ar("1", 1), null, ar("2", 0)]) log("body", a?.name);
+for await (await using a of [ar("3", 1), Promise.resolve(ar("4", 0))]) log("body", a.name);
+for await (using a of [r("5"), r("6")]) { log("body", a.name); break; }
+---
+body 1
+start 1
+end 1
+body undefined
+body 2
+start 2
+end 2
+body 3
+start 3
+end 3
+body 4
+start 4
+end 4
+body 5
+dispose 5
+### for-await closes after disposing
+const it = { [Symbol.asyncIterator]() { return this; }, async next() { return { done: false, value: ar("v", 1) }; }, async return() { log("return"); return {}; } };
+for await (await using a of it) break;
+try { for await (await using a of it) throw new Error("x"); } catch (e) { log(show(e)); }
+---
+start v
+end v
+return
+start v
+end v
+return
+Error: x
+### async generators
+async function* g() { await using a = ar("a", 1); yield 1; using b = r("b"); yield 2; }
+for await (const v of g()) log(v);
+const i = g(); await i.next(); log(JSON.stringify(await i.return(7)));
+const j = g(); await j.next(); await j.next(); try { await j.throw(new Error("t")); } catch (e) { log(show(e)); }
+---
+1
+2
+dispose b
+start a
+end a
+start a
+end a
+{"value":7,"done":true}
+dispose b
+start a
+end a
+Error: t
+### async arrow and method
+const o = { async m() { await using a = ar("m", 0); return 1; } }; log(await o.m());
+log(await (async () => { await using a = ar("arrow", 0); return 2; })());
+---
+start m
+end m
+1
+start arrow
+end arrow
+2
+### using as an ordinary name
+var using = [1, 2]; using
+[0] = 5; log(using[0], using.length);
+for (using of [7]) log(using); for (using in { k: 1 }) log(using);
+using: for (;;) break using;
+{ let await_ = 1, x = 3; using
+x = 4; log(x); }
+---
+5 2
+7
+k
+4
+### of as a resource's name
+for (using of = r("of"); ;) break;
+for (await using of of [ar("o2", 0)]) log(of.name);
+{ using of = r("o3"); using using = r("o4"); }
+---
+dispose of
+o2
+start o2
+end o2
+dispose o4
+dispose o3
+### new lines
+{ using a
+= r("a"); log("in"); }
+---
+in
+dispose a
+### DisposableStack
+const s = new DisposableStack();
+log(s.disposed, s.use(null), s.use(r("u")).name, s.adopt(5, (v) => log("adopted", v)), s.defer(() => log("deferred", this === undefined)));
+log(s.dispose(), s.disposed, s.dispose());
+for (const m of ["use", "adopt", "defer", "move"]) try { s[m](null, () => {}); } catch (e) { log(m, e.name); }
+---
+false null u 5 undefined
+deferred false
+adopted 5
+dispose u
+undefined true undefined
+use ReferenceError
+adopt ReferenceError
+defer ReferenceError
+move ReferenceError
+### DisposableStack in a declaration
+{ using s = new DisposableStack(); s.use(r("a")); s.defer(() => log("d")); log("body"); }
+---
+body
+d
+dispose a
+### DisposableStack move
+const s = new DisposableStack(); s.use(r("a")); const t = s.move(); log(s.disposed, t.disposed, t !== s); s.dispose(); log("moved"); t.dispose();
+---
+true false true
+moved
+dispose a
+### DisposableStack errors
+const s = new DisposableStack(); s.use(bad("a")); s.defer(() => { throw new Error("b"); }); s.adopt(1, () => { throw new Error("c"); });
+try { s.dispose(); } catch (e) { log(show(e)); } log(s.disposed);
+for (const f of [() => s.use, () => new DisposableStack().use(1), () => new DisposableStack().use({}), () => new DisposableStack().adopt(1), () => new DisposableStack().defer({}), () => DisposableStack(), () => DisposableStack.prototype.dispose.call(new AsyncDisposableStack()), () => DisposableStack.prototype.disposed])
+  try { log(typeof f()); } catch (e) { log(e.name); }
+---
+dispose a
+(Error: a over (Error: b over Error: c))
+true
+function
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+### a stack disposed of from inside
+const s = new DisposableStack(); s.use(r("a")); s.defer(() => { s.dispose(); log("again", s.disposed); try { s.defer(() => {}); } catch (e) { log(e.name); } }); s.dispose();
+---
+again true
+ReferenceError
+dispose a
+### subclasses of the stacks
+class S extends DisposableStack { constructor() { super(); this.x = 1; } } const s = new S(); s.use(r("a")); const m = s.move(); log(m instanceof S, m instanceof DisposableStack, s.x); m.dispose();
+---
+false true 1
+dispose a
+### AsyncDisposableStack
+const s = new AsyncDisposableStack(); s.use(ar("a", 2)); s.use(r("sync")); s.adopt(1, async (v) => { await 0; log("adopted", v); }); s.defer(() => log("deferred"));
+const p = s.disposeAsync(); log("called", s.disposed); log(await p, await s.disposeAsync());
+---
+deferred
+called true
+adopted 1
+dispose sync
+start a
+end a
+undefined undefined
+### AsyncDisposableStack errors
+const s = new AsyncDisposableStack(); s.use(bad("a")); s.defer(async () => { throw new Error("b"); }); s.adopt(1, () => { throw new Error("c"); });
+try { await s.disposeAsync(); } catch (e) { log(show(e)); }
+try { await AsyncDisposableStack.prototype.disposeAsync.call({}); } catch (e) { log(e.name); }
+try { s.use(null); } catch (e) { log(e.name); }
+---
+dispose a
+(Error: a over (Error: b over Error: c))
+TypeError
+ReferenceError
+### ticks of AsyncDisposableStack
+const w = async (...rs) => { const s = new AsyncDisposableStack(); for (const v of rs) s.use(v); const t = ticks(); await s.disposeAsync(); return t(); };
+log(await w(), await w(null), await w(null, null), await w(ar("a", 0)), await w(null, ar("b", 0)), await w(r("c")), await w(r("d"), null));
+---
+start a
+end a
+start b
+end b
+dispose c
+dispose d
+2 3 3 3 3 3 3
+### a thenable whose constructor throws
+const evil = Promise.resolve(); Object.defineProperty(evil, "constructor", { get() { throw new Error("ctor"); } });
+try { await using a = { [Symbol.asyncDispose]() { return evil; } }; } catch (e) { log(show(e)); }
+const s = new AsyncDisposableStack(); s.defer(() => log("last")); s.defer(() => evil); try { await s.disposeAsync(); } catch (e) { log(show(e)); }
+---
+Error: ctor
+last
+Error: ctor
+### SuppressedError
+const e = new SuppressedError(1, 2, "m"); log(e.name, e.message, e.error, e.suppressed, Object.keys(e).length, Object.getOwnPropertyNames(e).filter((n) => n != "stack").join());
+try { using a = bad("a"); throw 1; } catch (e) { log(String(e), Object.getOwnPropertyNames(e).filter((n) => n != "stack").sort().join(), Object.keys(e).length); }
+log(Object.hasOwn(new SuppressedError(), "message"), SuppressedError.length, SuppressedError.name, SuppressedError("a") instanceof Error, Object.getPrototypeOf(SuppressedError) === Error, String(e), SuppressedError.prototype.message === "");
+---
+SuppressedError m 1 2 0 message,error,suppressed
+dispose a
+SuppressedError: An error was suppressed during disposal error,message,suppressed 0
+false 3 SuppressedError true true SuppressedError: m true
+### iterators can be disposed of
+function* g() { try { yield 1; } finally { log("closed"); } }
+{ using i = g(); log(i.next().value); }
+{ using i = [1][Symbol.iterator](); log(i.next().value); }
+async function* h() { try { yield 1; } finally { await 0; log("async closed"); } }
+{ await using i = h(); log((await i.next()).value); }
+log(await Object.getPrototypeOf(Object.getPrototypeOf(h.prototype))[Symbol.asyncDispose].call({}));
+---
+1
+closed
+1
+1
+async closed
+undefined
+### what the classes look like
+for (const C of [DisposableStack, AsyncDisposableStack]) { const p = C.prototype; log(C.name, C.length, Object.prototype.toString.call(new C()), Reflect.ownKeys(p).map((k) => String(k) + (typeof Object.getOwnPropertyDescriptor(p, k).value === "function" ? p[k].name + p[k].length : "")).sort().join()); }
+log(DisposableStack.prototype.dispose === DisposableStack.prototype[Symbol.dispose], Symbol.dispose.toString(), Symbol.asyncDispose.description, Symbol.keyFor(Symbol.dispose), JSON.stringify(Object.getOwnPropertyDescriptor(Symbol, "dispose")));
+---
+DisposableStack 0 [object DisposableStack] Symbol(Symbol.dispose)dispose0,Symbol(Symbol.toStringTag),adoptadopt2,constructorDisposableStack0,deferdefer1,disposed,disposedispose0,movemove0,useuse1
+AsyncDisposableStack 0 [object AsyncDisposableStack] Symbol(Symbol.asyncDispose)disposeAsync0,Symbol(Symbol.toStringTag),adoptadopt2,constructorAsyncDisposableStack0,deferdefer1,disposeAsyncdisposeAsync0,disposed,movemove0,useuse1
+true Symbol(Symbol.dispose) Symbol.asyncDispose undefined {"writable":false,"enumerable":false,"configurable":false}
+### what is a syntax error
+for (const s of ["using x = 1", "await using x = 1", "{ using x; }", "{ using [a] = 1; }", "{ using {a} = 1; }", "{ using a = 1, {b} = 2; }", "for (using x in {}) ;", "for (using x = 1 in {}) ;", "for (using of of []) ;", "for (using x;;) ;", "switch (1) { case 1: using x = null; }", "switch (1) { default: using x = null; }", "if (1) using x = null;", "a: using x = null;", "while (0) using x = null;", "{ using x = null; let x; }", "{ using x = null; var x; }", "{ using let = null; }", "{ await using x = null; }", "function f() { await using x = null; }", "async function f() { await using [x] = null; }", "async () => { for (await using x in {}) ; }", "class C { static { await using x = null; } }", "{ using x = null }", "() => { using x = null; }", "function f() { using x = null; }", "for (using x of []) ;", "for (using x = null;;) ;", "class C { static { using x = null; } }", "try { using x = null; } catch { using x = null; } finally { using x = null; }", "async () => { await using x = null; for (await using of of []) ; }", "async () => { for await (using x of []) ; }", "using\nx = 1", "async () => { await using; await using\nx = 1 }", "async () => { await\nusing x = null; }", "async () => { await\nusing\nx }", "async () => { switch (1) { case 1: await using x = null; } }", "label: { using x = null; }"]) {
+  let ok; try { (0, eval)("throw 'ok'; " + s); } catch (e) { ok = e.name ?? e; } log(ok, JSON.stringify(s));
+}
+---
+SyntaxError "using x = 1"
+SyntaxError "await using x = 1"
+SyntaxError "{ using x; }"
+ok "{ using [a] = 1; }"
+SyntaxError "{ using {a} = 1; }"
+SyntaxError "{ using a = 1, {b} = 2; }"
+SyntaxError "for (using x in {}) ;"
+SyntaxError "for (using x = 1 in {}) ;"
+SyntaxError "for (using of of []) ;"
+SyntaxError "for (using x;;) ;"
+SyntaxError "switch (1) { case 1: using x = null; }"
+SyntaxError "switch (1) { default: using x = null; }"
+SyntaxError "if (1) using x = null;"
+SyntaxError "a: using x = null;"
+SyntaxError "while (0) using x = null;"
+SyntaxError "{ using x = null; let x; }"
+SyntaxError "{ using x = null; var x; }"
+SyntaxError "{ using let = null; }"
+SyntaxError "{ await using x = null; }"
+SyntaxError "function f() { await using x = null; }"
+SyntaxError "async function f() { await using [x] = null; }"
+SyntaxError "async () => { for (await using x in {}) ; }"
+SyntaxError "class C { static { await using x = null; } }"
+ok "{ using x = null }"
+ok "() => { using x = null; }"
+ok "function f() { using x = null; }"
+ok "for (using x of []) ;"
+ok "for (using x = null;;) ;"
+ok "class C { static { using x = null; } }"
+ok "try { using x = null; } catch { using x = null; } finally { using x = null; }"
+ok "async () => { await using x = null; for (await using of of []) ; }"
+ok "async () => { for await (using x of []) ; }"
+ok "using\nx = 1"
+ok "async () => { await using; await using\nx = 1 }"
+SyntaxError "async () => { await\nusing x = null; }"
+ok "async () => { await\nusing\nx }"
+SyntaxError "async () => { switch (1) { case 1: await using x = null; } }"
+ok "label: { using x = null; }"
+### new Function bodies
+new Function("r", "using a = r('a');")(r);
+---
+dispose a
+### eval
+eval("{ using a = r('a'); log('in'); }"); log(eval("1; { using a = null; 3; }"));
+try { eval("using a = null;"); } catch (e) { log(e.name); }
+(function () { eval("{ using a = r('b'); var v = 1; }"); log(v); })();
+---
+in
+dispose a
+3
+SyntaxError
+dispose b
+1
+### many resources
+function f() { const seen = []; const s = new DisposableStack(); for (let i = 0; i < 5000; i++) s.defer(() => seen.push(i)); s.dispose(); return seen[0] + " " + seen.length + " " + seen.at(-1); }
+log(f());
+---
+4999 5000 0
+### many errors
+const s = new DisposableStack(); for (let i = 0; i < 2000; i++) s.defer(() => { throw i; });
+try { s.dispose(); } catch (e) { let n = 0; while (e instanceof SuppressedError) { if (e.error !== n++) { log("bad", n, e.error); break; } e = e.suppressed; } log(n, e); }
+---
+1999 1999
+### recursion
+function f(n) { using a = n ? null : r("deep"); return n ? f(n - 1) + 1 : 0; } log(f(300));
+---
+dispose deep
+300
+### a scope entered again
+for (let i = 0; i < 3; i++) { if (i == 1) { using a = null; log("null"); } else { using a = r("a" + i); } }
+---
+dispose a0
+null
+dispose a2
+### nested functions keep their own resources
+function f() { using a = r("outer"); const g = () => { using b = r("inner"); log("g"); }; g(); log("f"); } f();
+---
+g
+dispose inner
+f
+dispose outer
+### with statement
+new Function("r", "log", "with ({ x: 1 }) { using a = r('w'); log(x); }")(r, log);
+---
+1
+dispose w
+### labelled continue through an awaited scope
+o: for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) { await using a = ar(i + "" + j, 0); if (j == 0) continue o; }
+---
+start 00
+end 00
+start 10
+end 10
+### rethrown in finally with resources
+async function f() { try { await using a = ar("a", 0); throw new Error("1"); } finally { await using b = ar("b", 0); log("fin"); } }
+try { await f(); } catch (e) { log(show(e)); }
+---
+start a
+end a
+fin
+start b
+end b
+Error: 1
+### a class replaced before anything used it
+globalThis.SuppressedError = 5;
+try { using a = bad("a"); throw new Error("body"); } catch (e) {
+  log(e.name, e.error, e.suppressed, Object.getPrototypeOf(e).constructor.name);
+}
+log(globalThis.SuppressedError, typeof DisposableStack);
+---
+dispose a
+SuppressedError Error: a Error: body SuppressedError
+5 function
+### classes deleted before anything used them
+delete globalThis.DisposableStack; delete globalThis.SuppressedError;
+log(typeof DisposableStack, "DisposableStack" in globalThis, typeof AsyncDisposableStack);
+try { using a = bad("a"), b = bad("b"); } catch (e) { log(e.name, e.message, e instanceof Error, "SuppressedError" in globalThis); }
+---
+undefined false function
+dispose b
+dispose a
+SuppressedError An error was suppressed during disposal true false
+### globals of the classes and methods of iterators
+for (const name of ["DisposableStack", "AsyncDisposableStack", "SuppressedError"]) {
+  const d = Object.getOwnPropertyDescriptor(globalThis, name);
+  log(name, d.writable, d.enumerable, d.configurable, d.value === globalThis[name], d.value.name, d.value.length, d.value.prototype.constructor === d.value);
+}
+const it = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+const ait = Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}.prototype));
+for (const [o, k] of [[it, Symbol.dispose], [ait, Symbol.asyncDispose]]) {
+  log(o[k].name, o[k].length, o[k] === o[k], Object.getOwnPropertyDescriptor(o, k).enumerable, "prototype" in o[k]);
+}
+---
+DisposableStack true false true true DisposableStack 0 true
+AsyncDisposableStack true false true true AsyncDisposableStack 0 true
+SuppressedError true false true true SuppressedError 3 true
+[Symbol.dispose] 0 true false false
+[Symbol.asyncDispose] 0 true false false
+### the first class looked at in several ways
+log(Object.keys(globalThis).includes("DisposableStack"), Reflect.has(globalThis, "AsyncDisposableStack"));
+const { SuppressedError: S } = globalThis;
+log(S === SuppressedError, new S(1, 2, "m").message, SuppressedError(3, 4).suppressed);
+AsyncDisposableStack = 7;
+log(AsyncDisposableStack, Object.getOwnPropertyDescriptor(globalThis, "AsyncDisposableStack").value);
+---
+false true
+true m 4
+7 7

@@ -124,6 +124,8 @@ pub mod symbols {
     pub const TO_PRIMITIVE: Atom = Atom(BASE + 10);
     pub const TO_STRING_TAG: Atom = Atom(BASE + 11);
     pub const UNSCOPABLES: Atom = Atom(BASE + 12);
+    pub const DISPOSE: Atom = Atom(BASE + 13);
+    pub const ASYNC_DISPOSE: Atom = Atom(BASE + 14);
 
     /// (symbol, its description: `Symbol.` and its name as a property of `Symbol`).
     pub const ALL: &[(Atom, &str)] = &[
@@ -140,6 +142,8 @@ pub mod symbols {
         (TO_PRIMITIVE, "Symbol.toPrimitive"),
         (TO_STRING_TAG, "Symbol.toStringTag"),
         (UNSCOPABLES, "Symbol.unscopables"),
+        (DISPOSE, "Symbol.dispose"),
+        (ASYNC_DISPOSE, "Symbol.asyncDispose"),
     ];
 }
 
@@ -479,13 +483,18 @@ impl Atoms {
     /// Creates the table with the pre-interned names and well-known symbols.
     #[must_use]
     pub fn new() -> Self {
+        /// What the names of the built-ins grow to one by one.
+        const BUILT_IN: usize = 512;
         let mut a = Self {
-            entries: Vec::new(),
+            entries: Vec::with_capacity(BUILT_IN),
             base: None,
             base_len: 0,
             base_strings: std::cell::OnceCell::new(),
-            collectable: Vec::new(),
-            index: Index::default(),
+            collectable: Vec::with_capacity(BUILT_IN),
+            index: Index {
+                slots: vec![0; 2 * BUILT_IN],
+                len: 0,
+            },
             registry: BTreeMap::new(),
             bytes: 0,
             cells: Vec::new(),

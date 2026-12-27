@@ -55,6 +55,39 @@ fn functions_and_closures() {
 }
 
 #[test]
+fn arrow_functions_of_a_script_have_its_this() {
+    let same = "this === globalThis";
+    for arrow in [
+        format!("(() => {same})()"),
+        format!("var f = () => () => {same}; f()()"),
+        format!("let g = () => {same}; g.call(1)"),
+        format!("[1].map(() => {same})[0]"),
+        format!("{{ let x = 1; var h = () => x && {same}; }} h()"),
+        format!("var o = {{ m: () => {same} }}; o.m()"),
+        format!("(() => eval('{same}'))()"),
+        format!("var y; function q() {{ return y }} (() => {{ y = {same} }})(); q()"),
+    ] {
+        check(&arrow, "true");
+        check(&format!("'use strict'; {arrow}"), "true");
+        check(&format!("(0, eval)({arrow:?})"), "true");
+        check(&format!("eval({arrow:?})"), "true");
+        check(
+            &format!("(function () {{ return (0, eval)({arrow:?}) }}).call(1)"),
+            "true",
+        );
+    }
+    check(
+        "(async () => { globalThis.t = this })(); t === this",
+        "true",
+    );
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.eval_module("globalThis.u = (() => () => typeof this)()()", "m.mjs")
+        .unwrap();
+    let v = rt.eval_script("u", "u.js").unwrap();
+    assert_eq!(rt.display_value(&v), "undefined");
+}
+
+#[test]
 fn objects_and_arrays() {
     check("var o = {a: 1, b: {c: 2}}; o.b.c + o.a", "3");
     check("[1, 2, 3].map(x => x * 2).join('-')", "2-4-6");

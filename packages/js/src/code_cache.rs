@@ -42,7 +42,7 @@ use crate::string::ConstStr;
 use crate::value::Atom;
 
 /// The format version written first; bytes with another version are rejected.
-const VERSION: u32 = 16;
+const VERSION: u32 = 17;
 
 struct Writer<'a> {
     out: Vec<u8>,

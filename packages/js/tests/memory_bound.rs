@@ -26,6 +26,7 @@ const CASES: &[&str] = &[
     "const m = new Map(); for (let i = 0; ; i++) m.set(i, i);",
     "const s = new Set(); for (let i = 0; ; i++) s.add(i);",
     "const o = {}; for (let i = 0; ; i++) o['k' + i] = i;",
+    "const s = new DisposableStack(), r = { [Symbol.dispose]() {} }; for (;;) s.use(r);",
     "const hoard = []; for (;;) hoard.push('x'.repeat(1 << 16) + hoard.length);",
     "class P { #a = 1; #b = 2; #c = 3; } const hoard = []; for (;;) hoard.push(new P());",
     "const hoard = []; for (;;) hoard.push(Array.from({ length: 1e4 }, (_, i) => i));",

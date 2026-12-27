@@ -185,6 +185,10 @@ classes	{const k=[];for(;;)k.push(class{#a=1;b(){}static c=2})}
 weakmap	{const m=new WeakMap(),k=[];for(;;){const o={};k.push(o);m.set(o,1)}}
 weakref	{const k=[];for(;;)k.push(new WeakRef({}))}
 finreg	{const r=new FinalizationRegistry(()=>{}),k=[];for(;;){const o={};k.push(o);r.register(o,1)}}
+disposers	{const s=new DisposableStack;for(;;)s.defer(()=>{})}
+disposers many	{const k=[];for(;;){const s=new DisposableStack;s.use({[Symbol.dispose](){}});k.push(s.move())}}
+disposers that throw	{const s=new DisposableStack;for(let i=0;i<5e4;i++)s.defer(()=>{throw {}});s.dispose()}
+using suspended	{const k=[];async function f(){using a={[Symbol.dispose](){}};await new Promise(()=>{})}for(;;)k.push(f())}
 set union	{const a=new Set(new Array(B/512).fill(0).map((_, i)=>i));a.union(new Set(a)).union(a)}
 set keep big keys	{const s=new Set();for(let i=0;;i++)s.add(R('a',1000)+i)}
 map big keys	{const m=new Map();for(let i=0;;i++)m.set(R('\u1234',1000)+i,1)}
