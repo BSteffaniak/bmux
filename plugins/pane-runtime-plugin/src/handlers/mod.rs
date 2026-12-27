@@ -26,6 +26,7 @@ mod owners;
 pub mod padding;
 pub mod pane_commands;
 mod pane_layout;
+mod pane_moves;
 pub mod pane_state;
 mod pointer_grid;
 mod providers;

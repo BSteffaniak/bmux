@@ -181,7 +181,7 @@ fn failed_session(reason: impl Into<String>) -> SessionRuntimeCommandError {
 
 /// Enforce the operation-specific policy at the execution owner. Only an
 /// absent permissions plugin enables the local single-user fallback.
-async fn ensure_session_mutation_allowed(
+pub(super) async fn ensure_session_mutation_allowed(
     ctx: &bmux_plugin_sdk::NativeServiceContext,
     session_id: SessionId,
     action: &str,
@@ -554,7 +554,7 @@ pub async fn close_pane(
 
 /// Forget a session whose last pane closed (its record, contexts and client
 /// selections), then announce that it ended.
-async fn forget_ended_session(host: &crate::runtime::PaneRuntimeHost, session_id: SessionId) {
+pub(super) async fn forget_ended_session(host: &crate::runtime::PaneRuntimeHost, session_id: SessionId) {
     if let Err(error) = host.session_records().forget(session_id).await {
         warn!(session_id = %session_id.0, %error, "ended session's records not forgotten");
     }
