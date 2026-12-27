@@ -133,17 +133,41 @@ async fn select_for(caller: &impl Host, client: Uuid, tab: Uuid) -> Result<(), S
         .await
 }
 
-/// The session `pane` runs in; `None` when this server has no such pane.
-async fn pane_session(caller: &impl Host, pane: Uuid) -> Result<Option<Uuid>, String> {
+/// Who looks at `pane`: the client whose own it is, or the session it shows in.
+/// Neither for a pane of every session, or one this server does not have.
+async fn pane_viewer(
+    caller: &impl Host,
+    pane: Uuid,
+) -> Result<(Option<Uuid>, Option<Uuid>), String> {
     let listed = pane_runtime_state::client::list_pane_processes(&mut dispatch_client(caller))
         .await
         .map_err(|error| typed_service_error("pane-runtime-state/list-pane-processes", error))?
         .map_err(|error| format!("list-pane-processes failed: {error:?}"))?;
-    Ok(listed
+    let Some(session) = listed
         .panes
         .into_iter()
         .find(|process| process.pane_id == pane)
-        .map(|process| process.session_id))
+        .map(|process| process.session_id)
+    else {
+        return Ok((None, None));
+    };
+    let floating =
+        pane_runtime_state::client::list_floating_panes(&mut dispatch_client(caller), session)
+            .await
+            .map_err(|error| typed_service_error("pane-runtime-state/list-floating-panes", error))?
+            .map_err(|error| format!("list-floating-panes failed: {error:?}"))?;
+    Ok(floating
+        .panes
+        .into_iter()
+        .find(|surface| surface.pane_id == pane)
+        .map_or((None, Some(session)), |surface| {
+            match (surface.scope.as_str(), surface.client_id) {
+                ("server_global", _) => (None, None),
+                ("client_global", Some(client)) => (Some(client), None),
+                // One without a client shows in its own session only.
+                _ => (None, Some(session)),
+            }
+        }))
 }
 
 /// `tabs-client-commands/v1.act`.
@@ -162,9 +186,9 @@ pub async fn act(
         } => Some(session_scope::named(caller, session).await?),
         _ => None,
     };
-    let shown = match pane {
-        Some(pane) if client.is_none() => pane_session(caller, pane).await?,
-        _ => None,
+    let (client, shown) = match pane {
+        Some(pane) if client.is_none() => pane_viewer(caller, pane).await?,
+        _ => (client, None),
     };
     let client = target(caller, client, shown).await?.client_id;
     let subject = Subject::Client(client);

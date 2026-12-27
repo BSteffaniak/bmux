@@ -119,6 +119,24 @@ impl Fixture {
         Ok(())
     }
 
+    /// Open a floating pane of `scope` in `session`; its id.
+    async fn float(&self, session: Uuid, scope: &str) -> Result<Uuid> {
+        let session = session.to_string();
+        let args = [
+            "create-floating-pane",
+            "--session",
+            &session,
+            "--scope",
+            scope,
+        ];
+        let said = self.ok(None, &args).await?;
+        let (_, id) = said
+            .split_once("created floating pane: ")
+            .context("no pane id")?;
+        let id = id.split_whitespace().next().context("no pane id")?;
+        Ok(id.parse()?)
+    }
+
     async fn create_tab(&mut self, name: &str) -> Result<Uuid> {
         contexts_commands::client::create_context(
             &mut self.control,
@@ -344,6 +362,11 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
             a.session() == Some(gamma) && c.session() == Some(alpha),
             "wrong view"
         );
+        // Both see a pane of every session, wherever it runs; and that a client
+        // left in alpha is of the next one to come there, which is `a`.
+        let of_all = fixture.float(alpha, "server").await?;
+        fixture.all_refused(Some(of_all), &[], SEVERAL).await?;
+        let of_a = fixture.float(alpha, "client").await?;
         fixture.ok(Some(gamma_pane), &["prev-tab"]).await?;
         a.shows(alpha).await?;
         // Both show it now.
@@ -352,6 +375,12 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
         fixture.ok(Some(alpha_pane), &named).await?;
         a.shows(gamma).await?;
         ensure!(c.session() == Some(alpha), "a command moved the other view");
+        // Its own pane goes where it goes, not where that pane runs.
+        fixture.ok(Some(of_a), &["prev-tab"]).await?;
+        a.shows(alpha).await?;
+        fixture.ok(Some(of_a), &["next-tab"]).await?;
+        a.shows(gamma).await?;
+        ensure!(c.session() == Some(alpha), "its pane moved the other view");
 
         // A key binding still moves its own view.
         c.press_next_tab()?;
@@ -376,10 +405,10 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
         ensure!(kiosk.session() == Some(alpha), "the kiosk moved");
         ensure!(fixture.tabs().await? == ["alpha", "gamma"], "a tab closed");
 
-        // Detaching the others leaves the one that shows the pane, and the
+        // Detaching the others leaves the one whose pane it is, and the
         // one that may not detach does not keep the rest attached.
         let others = ["detach", "--others"];
-        let (accepted, said) = fixture.run(Some(gamma_pane), &others).await?;
+        let (accepted, said) = fixture.run(Some(of_a), &others).await?;
         ensure!(
             !accepted
                 && said.contains(&format!("detached client {}", c.id))
