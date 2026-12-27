@@ -3,7 +3,9 @@
 use crate::provider_reason;
 use crate::workers::Down;
 use bmux_client::AttachSessionError;
-use bmux_terminal_grid::{GridLimits, ReplicaCursor, TerminalGrid, TerminalGridStream};
+use bmux_terminal_grid::{
+    Cell, GridLimits, PhysicalRow, ReplicaCursor, TerminalGrid, TerminalGridStream,
+};
 use std::fmt::Write as _;
 
 /// A text shown in place of a pane's screen, at the pane's size.
@@ -95,36 +97,105 @@ impl Notice {
     }
 }
 
-/// The reset frame that brings a renderer's replica to `screen` with `mark` over its last line, as
-/// it is drawn at `drawn` (columns, rows), and the epoch it leaves the replica at. The program does
-/// not know of the mark, so the cursor and the modes stay its own.
-///
-/// # Errors
-/// The screen's frame does not apply to a new grid.
-pub fn marked_frame(
-    screen: &mut TerminalGrid,
-    mark: &str,
+/// A pane's screen with a mark over its last line, as a renderer's replica holds it. The program
+/// does not know of the mark, so the cursor and the modes stay its own.
+pub struct MarkedScreen {
+    grid: TerminalGridStream,
+    mark: String,
     drawn: (u16, u16),
-) -> Result<(Vec<u8>, u64), AttachSessionError> {
-    let failed = |error: &dyn std::fmt::Display| provider_reason(format!("mark failed: {error}"));
-    let mut whole = Vec::new();
-    screen.write_frame_since(ReplicaCursor::default(), 0, &mut whole);
-    let mut marked =
-        TerminalGridStream::new(1, 1, GridLimits::default()).map_err(|error| failed(&error))?;
-    marked
-        .grid_mut()
-        .apply_frame(&whole, &mut ReplicaCursor::default())
-        .map_err(|error| failed(&error))?;
-    let columns = marked.grid().width().min(usize::from(drawn.0));
-    let row = marked.grid().height().min(usize::from(drawn.1)).max(1);
-    let mark = mark.chars().take(columns).collect::<String>();
-    marked.process(format!("\x1b7\x1b[?6l\x1b[{row}H\x1b[0;7m{mark}\x1b8").as_bytes());
-    let mut frame = Vec::new();
-    let next = marked
-        .grid_mut()
-        .write_frame_since(ReplicaCursor::default(), 0, &mut frame)
-        .next;
-    Ok((frame, next.epoch))
+    /// The marked row, and what it holds.
+    row: usize,
+    cells: Vec<Cell>,
+    /// Where `grid` is as a replica of the screen without the mark.
+    screen: ReplicaCursor,
+    /// Where the renderer's replica of `grid` is.
+    renderer: ReplicaCursor,
+}
+
+impl MarkedScreen {
+    /// `screen` with `mark`, drawn at `drawn` (columns, rows), with the reset frame that brings a
+    /// renderer's replica to it and the epoch that leaves the replica at.
+    ///
+    /// # Errors
+    /// The screen's frame does not apply to a new grid.
+    pub fn new(
+        screen: &mut TerminalGrid,
+        mark: &str,
+        drawn: (u16, u16),
+    ) -> Result<(Self, Vec<u8>, u64), AttachSessionError> {
+        let failed =
+            |error: &dyn std::fmt::Display| provider_reason(format!("mark failed: {error}"));
+        let mut whole = Vec::new();
+        screen.write_frame_since(ReplicaCursor::default(), 0, &mut whole);
+        let mut grid =
+            TerminalGridStream::new(1, 1, GridLimits::default()).map_err(|error| failed(&error))?;
+        let mut at = ReplicaCursor::default();
+        grid.grid_mut()
+            .apply_frame(&whole, &mut at)
+            .map_err(|error| failed(&error))?;
+        let columns = grid.grid().width().min(usize::from(drawn.0));
+        let row = grid.grid().height().min(usize::from(drawn.1)).max(1);
+        let text = mark.chars().take(columns).collect::<String>();
+        grid.process(format!("\x1b7\x1b[?6l\x1b[{row}H\x1b[0;7m{text}\x1b8").as_bytes());
+        let mut frame = Vec::new();
+        let renderer = grid
+            .grid_mut()
+            .write_frame_since(ReplicaCursor::default(), 0, &mut frame)
+            .next;
+        let mut marked = Self {
+            grid,
+            mark: mark.to_string(),
+            drawn,
+            row: row - 1,
+            cells: Vec::new(),
+            screen: at,
+            renderer,
+        };
+        marked.cells = marked.marked_row().to_vec();
+        Ok((marked, frame, renderer.epoch))
+    }
+
+    /// The frame that brings the renderer's replica level with `screen` now, and the epoch it
+    /// leaves the replica at. `None` when the replica must get the whole screen: the mark is
+    /// another, its row was written or moved, or the screen has another size than it is drawn at.
+    /// So it must for a style that is new: the mark's own took the number it would have here.
+    pub fn follow(
+        &mut self,
+        screen: &mut TerminalGrid,
+        mark: &str,
+        drawn: (u16, u16),
+    ) -> Option<(Vec<u8>, u64)> {
+        let as_drawn =
+            (screen.width(), screen.height()) == (usize::from(drawn.0), usize::from(drawn.1));
+        if self.mark != mark || self.drawn != drawn || !as_drawn {
+            return None;
+        }
+        let mut frame = Vec::new();
+        let changes = screen.write_frame_since(self.screen, 0, &mut frame);
+        if changes.reset || changes.styles > 0 {
+            return None;
+        }
+        self.grid
+            .grid_mut()
+            .apply_frame(&frame, &mut self.screen)
+            .ok()?;
+        if self.marked_row() != self.cells {
+            return None;
+        }
+        self.renderer = self
+            .grid
+            .grid_mut()
+            .write_frame_since(self.renderer, 0, &mut frame)
+            .next;
+        Some((frame, self.renderer.epoch))
+    }
+
+    fn marked_row(&self) -> &[Cell] {
+        self.grid
+            .grid()
+            .viewport_row_ref(self.row)
+            .map_or(&[], PhysicalRow::cells)
+    }
 }
 
 /// `text` on one line of bounded length and without control characters: names and reasons come
