@@ -120,7 +120,11 @@ host = [
 ]
 # Deterministic simulation (see simulation/): files, threads and the environment are the run's.
 simulator = [
+    "bmux_client?/simulator",
+    "bmux_config?/simulator",
+    "bmux_ipc?/simulator",
     "bmux_plugin?/simulator",
+    "bmux_plugin_runtime?/simulator",
     "bmux_plugin_sdk?/simulator",
     "switchy_env/simulator",
     "switchy_fs/simulator",
