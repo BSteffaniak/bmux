@@ -204,9 +204,13 @@ impl WindowTypography {
     }
 
     pub(crate) fn flush(&mut self) {
+        self.flush_within(Duration::from_millis(200));
+    }
+
+    fn flush_within(&mut self, limit: Duration) {
         // Filesystem IO is never performed on the event thread. A stalled disk
         // must not make closing a window an unbounded join of a blocking task.
-        let deadline = Instant::now() + Duration::from_millis(200);
+        let deadline = Instant::now() + limit;
         loop {
             if self.saving.is_none() {
                 self.start_save(Instant::now());
@@ -218,7 +222,7 @@ impl WindowTypography {
                 Ok(result) => self.record_save(result, target, Instant::now()),
                 Err(_) => {
                     eprintln!(
-                        "bterm: zoom preference flush exceeded 200ms; latest target may not be retained"
+                        "bterm: zoom preference flush exceeded {limit:?}; latest target may not be retained"
                     );
                     break;
                 }
@@ -420,7 +424,8 @@ mod tests {
         );
         assert_eq!(first.controller.target_scale(), 1.1);
         assert_eq!(second.controller.target_scale(), 1.0);
-        first.flush();
+        // What is saved, not how fast this machine's disk is.
+        first.flush_within(bmux_test_support::wait::HANG_GUARD);
         assert_eq!(store.load().unwrap().unwrap().target_scale, 1.1);
         let restored = WindowTypography::new(native(), Some(store)).unwrap();
         assert_eq!(restored.controller.target_scale(), 1.1);
