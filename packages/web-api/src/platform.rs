@@ -30,11 +30,15 @@ pub const STREAMING: &str = include_str!("streaming.js");
 /// time a page needs one.
 pub const REQUESTS: &str = include_str!("requests.js");
 
+/// `EventSource`, which the prelude compiles the first time a page uses it.
+pub const EVENT_SOURCE: &str = include_str!("event_source.js");
+
 /// The source of the platform's part `name`, which the prelude runs the first time a page needs
 /// it (the `module` native).
 #[must_use]
 pub fn module_source(name: &str) -> Option<&'static str> {
     Some(match name {
+        "event_source" => EVENT_SOURCE,
         "requests" => REQUESTS,
         "streaming" => STREAMING,
         "streams" => bmux_web_scripts::STREAMS,

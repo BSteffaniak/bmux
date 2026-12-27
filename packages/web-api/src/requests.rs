@@ -16,6 +16,41 @@ pub enum BodyRead {
     Kept,
     /// Everything at once, when all of it is there.
     Whole,
+    /// The next events of a stream that [`PageRequests::open_events`] opened.
+    Events,
+}
+
+/// The request of an `EventSource`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventsRequest {
+    /// The URL, resolved against the document.
+    pub url: String,
+    /// Whether another origin gets cookies.
+    pub with_credentials: bool,
+    /// The last event ID, empty if there is none.
+    pub last_event_id: String,
+}
+
+/// An event of an event stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerEvent {
+    /// Its type.
+    pub event_type: String,
+    /// Its data.
+    pub data: String,
+    /// The last event ID when it was dispatched.
+    pub last_event_id: String,
+}
+
+/// What came of an event stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerEvents {
+    /// The events, which can be none.
+    pub events: Vec<ServerEvent>,
+    /// The last event ID after them.
+    pub last_event_id: String,
+    /// The pause before another connection in milliseconds, if the stream gave a new one.
+    pub retry: Option<u64>,
 }
 
 /// What came for a request.
@@ -27,10 +62,14 @@ pub enum FetchAnswer {
     Piece(Vec<u8>),
     /// The rest of the body. The request is over.
     Whole(Vec<u8>),
+    /// The next events.
+    Events(ServerEvents),
     /// The body has no more pieces. The request is over.
     End,
     /// The network failed. The request is over.
     Failed(String),
+    /// An event stream is over, and asking again would not help.
+    Refused(String),
 }
 
 /// The open requests of one document (see [`crate::WebHost::requests`]), by numbers that are
@@ -39,6 +78,16 @@ pub trait PageRequests {
     /// Opens `request`, whose head will be its first answer. `None`: this one cannot go on
     /// beside the page, and [`crate::WebHost::fetch_request`] has to do it.
     fn open(&self, request: &FetchRequest) -> Option<u32>;
+
+    /// Opens an event stream, which is read with [`BodyRead::Events`]. Its head comes only if it
+    /// is one.
+    ///
+    /// # Errors
+    ///
+    /// * This host cannot do it, or the document has too many. The message is for the console.
+    fn open_events(&self, request: &EventsRequest) -> Result<u32, String> {
+        Err(format!("no way to get the events of {}", request.url))
+    }
 
     /// Asks for the body of request `id`, once its head came: one answer for one call.
     fn read(&self, id: u32, how: BodyRead);

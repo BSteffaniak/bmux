@@ -4220,6 +4220,10 @@
     clearLater: (id) => { timers.delete(id); }, clock: () => now,
   }));
   lazyGlobal("XMLHttpRequest", () => network().XMLHttpRequest);
+  lazyGlobal("EventSource", () => H.module("event_source")(H, {
+    EventTarget, Event, MessageEvent, DOMException, URL, fire, baseHref, later,
+    clearLater: (id) => { timers.delete(id); }, clock: () => now, network,
+  }));
   const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
   class Headers {
     constructor(init) {

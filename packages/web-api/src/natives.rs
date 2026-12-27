@@ -267,6 +267,16 @@ fn response_fields(response: crate::FetchResponse) -> Vec<Field> {
     out
 }
 
+/// `[last event ID, retry or "", type, data, ID, type, ...]`
+fn events_fields(news: crate::ServerEvents) -> Vec<Field> {
+    let retry = news.retry.map_or_else(String::new, |ms| ms.to_string());
+    let mut out = vec![Field::Text(news.last_event_id), Field::Text(retry)];
+    for event in news.events {
+        out.extend([event.event_type, event.data, event.last_event_id].map(Field::Text));
+    }
+    out
+}
+
 /// `[id, kind, ...]`: a head goes on as a response does.
 fn answer_fields(id: u32, answer: FetchAnswer) -> Vec<Field> {
     let (kind, rest) = match answer {
@@ -274,8 +284,10 @@ fn answer_fields(id: u32, answer: FetchAnswer) -> Vec<Field> {
         FetchAnswer::Head(response, false) => ("empty", response_fields(*response)),
         FetchAnswer::Piece(bytes) => ("piece", vec![Field::Bytes(bytes)]),
         FetchAnswer::Whole(bytes) => ("whole", vec![Field::Bytes(bytes)]),
+        FetchAnswer::Events(news) => ("events", events_fields(news)),
         FetchAnswer::End => ("end", Vec::new()),
         FetchAnswer::Failed(message) => ("failed", vec![Field::Text(message)]),
+        FetchAnswer::Refused(message) => ("refused", vec![Field::Text(message)]),
     };
     let mut out = vec![Field::Text(id.to_string()), Field::Text(kind.to_string())];
     out.extend(rest);
@@ -1188,12 +1200,30 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let id = s.host.requests().and_then(|all| all.open(&request));
         JsResult::Ok(id.map_or(-1.0, f64::from))
     });
-    // fetchRead(id, "piece" | "kept" | "whole"): asks for a body (see `BodyRead`).
+    // eventsOpen(url, withCredentials, lastEventId) -> [the request's number, or "" and why there
+    // is none]
+    native!("eventsOpen", |s, rt, a| {
+        let request = crate::EventsRequest {
+            url: a.string(0)?,
+            with_credentials: a.boolean(1),
+            last_event_id: a.string(2)?,
+        };
+        let opened = s.host.requests().map_or_else(
+            || Err("this host has no network".to_string()),
+            |all| all.open_events(&request),
+        );
+        JsResult::Ok(match opened {
+            Ok(id) => vec![id.to_string()],
+            Err(message) => vec![String::new(), message],
+        })
+    });
+    // fetchRead(id, "piece" | "kept" | "whole" | "events"): asks for a body (see `BodyRead`).
     native!("fetchRead", |s, rt, a| {
         if let Some(requests) = s.host.requests() {
             let how = match a.string(1)?.as_str() {
                 "whole" => BodyRead::Whole,
                 "kept" => BodyRead::Kept,
+                "events" => BodyRead::Events,
                 _ => BodyRead::Piece,
             };
             requests.read(request_id(a.number(0)?), how);

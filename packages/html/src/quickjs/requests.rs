@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
-use bmux_web_api::{BodyRead, FetchAnswer, FetchResponse};
-use bmux_web_fetch::page::ScriptResponse;
+use bmux_web_api::{BodyRead, FetchAnswer, FetchResponse, ServerEvent, ServerEvents};
+use bmux_web_fetch::event_stream::EventStream;
+use bmux_web_fetch::page::{EventsRefused, ScriptResponse};
 use bmux_web_fetch::{Body, NetworkError};
 
 use crate::assets::MAX_OPEN_BODIES;
@@ -26,12 +27,22 @@ const TURN_BYTES: usize = 1024 * 1024;
 /// What a request costs besides its strings and body.
 const REQUEST_BYTES: usize = 2048;
 
+/// How many events a script gets at once at most.
+const EVENTS_AT_ONCE: usize = 64;
+
+/// How many bytes such events have before no other is added. Each has the last ID, which can be
+/// long.
+const EVENT_BYTES_AT_ONCE: usize = 1024 * 1024;
+
+/// How many event streams a document may have. They have no end, and `fetch` needs bodies, too.
+const MAX_EVENT_STREAMS: usize = MAX_OPEN_BODIES / 2;
+
 /// The call of a host that has to tick its document.
 pub type WakeHost = Arc<dyn Fn() + Send + Sync>;
 
 /// The head of a response, and its body.
 pub type Opening =
-    Pin<Box<dyn Future<Output = Result<ScriptResponse<Option<Body>>, String>> + Send>>;
+    Pin<Box<dyn Future<Output = Result<ScriptResponse<Option<Body>>, EventsRefused>> + Send>>;
 
 type Chunk = Result<Option<Vec<u8>>, NetworkError>;
 
@@ -106,11 +117,14 @@ struct Request {
     read: Option<BodyRead>,
     /// What it takes until its head is there.
     sent_bytes: usize,
+    /// Reads the body of an event stream.
+    events: Option<EventStream>,
 }
 
 impl Request {
-    const fn bytes(&self) -> usize {
-        self.held_bytes + self.sent_bytes
+    fn bytes(&self) -> usize {
+        let events = self.events.as_ref().map_or(0, EventStream::held_bytes);
+        self.held_bytes + self.sent_bytes + events
     }
 
     /// Goes on as far as it can without waiting. `limit` bounds a whole body.
@@ -124,9 +138,13 @@ impl Request {
             self.sent_bytes = 0;
             let mut response = match opened {
                 Ok(response) => response,
-                Err(message) => {
+                Err(EventsRefused { message, is_final }) => {
                     self.state = State::Over(Ok(()));
-                    return Some(FetchAnswer::Failed(message));
+                    return Some(if is_final {
+                        FetchAnswer::Refused(message)
+                    } else {
+                        FetchAnswer::Failed(message)
+                    });
                 }
             };
             let body = response.body.take();
@@ -172,13 +190,22 @@ impl Request {
     fn wants_more(&self) -> bool {
         match self.read {
             Some(BodyRead::Whole) => true,
-            Some(BodyRead::Piece | BodyRead::Kept) if self.held.is_empty() => true,
+            Some(BodyRead::Piece | BodyRead::Kept | BodyRead::Events) if self.held.is_empty() => {
+                true
+            }
             _ => self.held_bytes < HELD_BYTES,
         }
     }
 
     /// What the script asked for, if it is there.
     fn answer(&mut self, limit: u64) -> Option<FetchAnswer> {
+        if self.read == Some(BodyRead::Events) {
+            let answer = self.events_answer();
+            if answer.is_some() {
+                self.read = None;
+            }
+            return answer;
+        }
         let answer = match (self.read?, &self.state) {
             (how @ (BodyRead::Piece | BodyRead::Kept), _) if !self.held.is_empty() => {
                 let piece = self.held.pop_front().unwrap_or_default();
@@ -211,8 +238,59 @@ impl Request {
         Some(answer)
     }
 
+    /// The next events, or that there are no more.
+    fn events_answer(&mut self) -> Option<FetchAnswer> {
+        let stream = self.events.as_mut()?;
+        let before = stream.last_event_id().to_string();
+        let mut events = Vec::new();
+        let mut size = 0;
+        let mut result = Ok(());
+        while events.len() < EVENTS_AT_ONCE && size < EVENT_BYTES_AT_ONCE {
+            match stream.next_event() {
+                Ok(Some(event)) => {
+                    size += event.event_type.len() + event.data.len() + event.last_event_id.len();
+                    events.push(ServerEvent {
+                        event_type: event.event_type,
+                        data: event.data,
+                        last_event_id: event.last_event_id,
+                    });
+                }
+                Ok(None) => {
+                    let Some(piece) = self.held.pop_front() else {
+                        break;
+                    };
+                    self.held_bytes -= piece.len();
+                    stream.push(&piece);
+                    // There is room for another.
+                    self.waker.queue();
+                }
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        let retry = stream.take_retry();
+        if !events.is_empty() || retry.is_some() || stream.last_event_id() != before {
+            return Some(FetchAnswer::Events(ServerEvents {
+                events,
+                last_event_id: stream.last_event_id().to_string(),
+                retry,
+            }));
+        }
+        if let Err(error) = result {
+            return Some(FetchAnswer::Refused(error.to_string()));
+        }
+        match &self.state {
+            State::Over(Ok(())) => Some(FetchAnswer::End),
+            State::Over(Err(message)) => Some(FetchAnswer::Failed(message.clone())),
+            _ => None,
+        }
+    }
+
+    /// (Event streams are not something that a page loads.)
     const fn is_loading(&self) -> bool {
-        matches!(self.state, State::Head(_))
+        self.events.is_none() && matches!(self.state, State::Head(_))
             || matches!(self.read, Some(BodyRead::Whole | BodyRead::Kept))
     }
 
@@ -244,6 +322,7 @@ const fn is_last(answer: &FetchAnswer) -> bool {
         FetchAnswer::Whole(_)
             | FetchAnswer::End
             | FetchAnswer::Failed(_)
+            | FetchAnswer::Refused(_)
             | FetchAnswer::Head(_, false)
     )
 }
@@ -294,6 +373,32 @@ impl Requests {
 
     /// Adds a request that sends `sent` bytes.
     pub fn open(&self, opening: Opening, sent: usize) -> u32 {
+        self.add(opening, sent, None)
+    }
+
+    /// Whether there may be another event stream.
+    ///
+    /// # Errors
+    ///
+    /// * There are too many.
+    pub fn admit_events(&self) -> Result<(), String> {
+        let open = self.open.borrow();
+        let count = open.values().filter(|one| one.events.is_some()).count();
+        if count < MAX_EVENT_STREAMS {
+            return Ok(());
+        }
+        Err(format!(
+            "the document has {MAX_EVENT_STREAMS} event streams already"
+        ))
+    }
+
+    /// Adds an event stream that goes on from `last_event_id`.
+    pub fn open_events(&self, opening: Opening, sent: usize, last_event_id: &str) -> u32 {
+        let limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
+        self.add(opening, sent, Some(EventStream::new(limit, last_event_id)))
+    }
+
+    fn add(&self, opening: Opening, sent: usize, events: Option<EventStream>) -> u32 {
         let id = self.last_id.get().wrapping_add(1);
         self.last_id.set(id);
         let request = Request {
@@ -308,6 +413,7 @@ impl Requests {
             kept_bytes: 0,
             read: None,
             sent_bytes: sent + REQUEST_BYTES,
+            events,
         };
         self.bytes.set(self.bytes.get() + request.bytes());
         request.waker.queue();

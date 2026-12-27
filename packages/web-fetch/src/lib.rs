@@ -36,6 +36,7 @@ pub mod csp;
 pub mod csp_report;
 pub mod data_url;
 pub mod error;
+pub mod event_stream;
 mod fetch;
 pub mod headers;
 pub mod host;

@@ -15,7 +15,7 @@ use crate::fetch::{FetchConfig, Fetcher};
 use crate::headers::{HeaderList, isomorphic_decode};
 use crate::host::FetchHost;
 use crate::mime::{MimeType, SniffContext, SniffInput, sniff_in_context};
-use crate::request::{CredentialsMode, Destination, FetchClient, Mode, Request};
+use crate::request::{CacheMode, CredentialsMode, Destination, FetchClient, Mode, Request};
 use crate::response::{Response, ResponseType};
 use crate::transport::{BlockingTransport, Transport};
 
@@ -82,6 +82,31 @@ impl ScriptRequest {
             mode: Mode::Cors,
             credentials: CredentialsMode::SameOrigin,
             integrity: String::new(),
+        }
+    }
+}
+
+/// The longest last event ID that goes out as a header. Servers seldom take more than this for
+/// all headers together.
+const MAX_LAST_EVENT_ID: usize = 8 * 1024;
+
+/// Why an `EventSource` got no stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventsRefused {
+    /// The reason, for diagnostics.
+    pub message: String,
+    /// Another attempt would not help. Otherwise the connection failed, and the next may not.
+    pub is_final: bool,
+}
+
+impl From<NetworkError> for EventsRefused {
+    fn from(error: NetworkError) -> Self {
+        Self {
+            message: error.message,
+            is_final: !matches!(
+                error.kind,
+                NetworkErrorKind::Transport | NetworkErrorKind::Timeout
+            ),
         }
     }
 }
@@ -279,6 +304,67 @@ impl<B: BlockingTransport> PageFetcher<B> {
             let mut response = fetcher.fetch(request?).await;
             if let Some(error) = response.error.take() {
                 return Err(error);
+            }
+            let body = response.body.take();
+            Ok(script_response(&response, body))
+        }
+    }
+
+    /// Requests the event stream at `url` for an `EventSource` over `fetcher` (HTML section
+    /// 9.2.2), up to its head. Such a request has no preflight, whatever its headers are.
+    ///
+    /// # Errors
+    ///
+    /// * [`EventsRefused`], in the future.
+    pub fn open_events<U: Transport + 'static>(
+        &self,
+        fetcher: &Fetcher<U>,
+        url: &str,
+        with_credentials: bool,
+        last_event_id: &str,
+    ) -> impl Future<Output = Result<ScriptResponse<Option<Body>>, EventsRefused>> + Send + use<U, B>
+    {
+        let request = self.resolve(url).map(|url| {
+            let mut request = Request::new(url)
+                .with_mode(Mode::Cors)
+                .with_credentials(if with_credentials {
+                    CredentialsMode::Include
+                } else {
+                    CredentialsMode::SameOrigin
+                })
+                .with_client(self.client.clone())
+                .with_header("Accept", "text/event-stream");
+            request.cache_mode = CacheMode::NoStore;
+            if !last_event_id.is_empty() {
+                request = request.with_header("Last-Event-ID", last_event_id);
+            }
+            request
+        });
+        let fetcher = fetcher.clone();
+        let id_length = last_event_id.len();
+        async move {
+            let refused = |message: String| {
+                Err(EventsRefused {
+                    message,
+                    is_final: true,
+                })
+            };
+            if id_length > MAX_LAST_EVENT_ID {
+                return refused(format!(
+                    "the last event ID has {id_length} bytes, too many for a header"
+                ));
+            }
+            let mut response = fetcher.fetch(request?).await;
+            if let Some(error) = response.error.take() {
+                return Err(error.into());
+            }
+            if response.status != 200 {
+                return refused(format!("the server answered with {}", response.status));
+            }
+            let mime_type = (response.header_list.extract_mime_type())
+                .map_or_else(String::new, |mime| mime.essence());
+            if mime_type != "text/event-stream" {
+                return refused(format!("\"{mime_type}\" is not text/event-stream"));
             }
             let body = response.body.take();
             Ok(script_response(&response, body))

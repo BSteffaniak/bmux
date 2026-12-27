@@ -153,10 +153,18 @@
     if (!wait) return;
     waiting.delete(id);
     const { remote, done } = wait;
+    if (remote === null) { done(kind, fields); return; }
     if (kind === "piece" || kind === "whole") remote.size += fields[2].length;
     if (kind === "whole" || kind === "end" || kind === "empty") recordResource(remote.url, remote.initiator, remote.started, remote.size);
     if (kind !== "piece" && kind !== "body") stopRemote(remote);
     done(kind, fields);
+  }
+  // For requests that are none of those here: `done(kind, fields)` gets the next answer of
+  // request `id`.
+  function expect(id, done) { waiting.set(id, { remote: null, done }); }
+  function close(id) {
+    waiting.delete(id);
+    H.fetchClose(id);
   }
   function abortReason(signal) {
     return signal && signal.reason !== undefined ? signal.reason : new DOMException("The operation was aborted.", "AbortError");
@@ -461,6 +469,6 @@
   }
 
   return {
-    XMLHttpRequest, fetch, sendBeacon, multipart, parseMultipart, onAnswer, readRemote, closeRemote, takeRemote,
+    XMLHttpRequest, fetch, sendBeacon, multipart, parseMultipart, onAnswer, readRemote, closeRemote, takeRemote, expect, close,
   };
 })

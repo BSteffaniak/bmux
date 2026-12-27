@@ -20,7 +20,7 @@ use bmux_web_fetch::csp_report::{
     ReportContext, ReportDelivery, ReportingEndpoints, ViolationEvent, report_requests,
 };
 use bmux_web_fetch::headers::HeaderList;
-use bmux_web_fetch::page::{PageFetcher, ScriptRequest};
+use bmux_web_fetch::page::{EventsRefused, PageFetcher, ScriptRequest};
 use bmux_web_fetch::transport::Streaming;
 use bmux_web_fetch::{
     BlobEntry, BlockingTransport, Destination, FetchClient, FetchConfig, FetchHost, Fetcher,
@@ -1212,9 +1212,47 @@ impl AssetLoader {
         let opening = fetchers.network.open_script(streaming, &request);
         drop(fetchers);
         Some(Box::pin(async move {
-            opening
-                .await
-                .map_err(|e| format!("{}: {}", request.url, e.message))
+            opening.await.map_err(|error| EventsRefused {
+                message: format!("{}: {}", request.url, error.message),
+                is_final: false,
+            })
+        }))
+    }
+
+    /// Opens the event stream at `url` beside the page, if the host can.
+    ///
+    /// # Errors
+    ///
+    /// * Why this one cannot be opened; refusals of the network and of the policies come later.
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    pub fn open_events(
+        &self,
+        request: &bmux_web_api::EventsRequest,
+    ) -> Result<crate::quickjs::requests::Opening, String> {
+        let url = &request.url;
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(streaming) = &fetchers.streaming else {
+            return Err(format!(
+                "{url}: this host gives no responses while they come"
+            ));
+        };
+        let resolved = Url::parse_with_base(url, Some(&self.effective_base()))
+            .map_err(|error| format!("{url}: {error:?}"))?;
+        if !matches!(resolved.scheme(), "http" | "https") {
+            return Err(format!("{url}: only http and https have event streams"));
+        }
+        let opening = fetchers.network.open_events(
+            streaming,
+            resolved.as_str(),
+            request.with_credentials,
+            &request.last_event_id,
+        );
+        drop(fetchers);
+        Ok(Box::pin(async move {
+            opening.await.map_err(|refused| EventsRefused {
+                message: format!("{resolved}: {}", refused.message),
+                ..refused
+            })
         }))
     }
 

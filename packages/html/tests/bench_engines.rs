@@ -114,6 +114,7 @@ mod gates {
         "blank-pages",
         "fetch-pages",
         "stream-pages",
+        "event-pages",
     ];
 
     fn open(name: &'static str, source: &str) -> frameworks::App<'static> {
@@ -244,14 +245,18 @@ mod gates {
                     blank_page();
                 }
             }
-            // Twenty pages with a request, and twenty that read its response in pieces: what the
-            // parts of the platform cost that a page runs on first use.
+            // Twenty pages with a request, twenty that read its response in pieces, and twenty with
+            // an `EventSource` (which gets no stream here): what the parts of the platform cost that a
+            // page runs on first use.
             "fetch-pages" => request_pages(
                 "fetch('data:text/plain,hi').then((r) => r.text()).then((t) => { window.x = t; });",
             ),
             "stream-pages" => request_pages(
                 "fetch('data:text/plain,hi').then((r) => r.body.getReader().read())\
                  .then(({ value }) => { window.x = new TextDecoder().decode(value); });",
+            ),
+            "event-pages" => request_pages(
+                "new EventSource('https://pages.local/').onerror = () => { window.x = 'hi'; };",
             ),
             "chart.js" => {
                 let document = library(libraries::CHART);

@@ -1421,6 +1421,17 @@ impl PageRequests for PageHost {
         Some(id)
     }
 
+    fn open_events(&self, request: &bmux_web_api::EventsRequest) -> Result<u32, String> {
+        self.network.admit_events()?;
+        let opening = self.assets.open_events(request)?;
+        let sent = request.url.len() + request.last_event_id.len();
+        let id = (self.network).open_events(opening, sent, &request.last_event_id);
+        if !self.may_grow(0) {
+            self.network.close_all();
+        }
+        Ok(id)
+    }
+
     fn read(&self, id: u32, how: BodyRead) {
         self.network.read(id, how);
     }
