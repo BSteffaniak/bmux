@@ -6,6 +6,7 @@ pub(crate) mod writer_ack;
 pub use maintenance::prune_old_recordings;
 
 use bmux_error::{Context, Result};
+use bmux_pane_runtime_plugin_api::pane_runtime_recorded_events_v1::RecordedEvent;
 use bmux_recording_protocol::{
     DisplayTrackEnvelope, DisplayTrackEvent, RECORDING_FORMAT_VERSION,
     RecordingEventEnvelope as ProtocolRecordingEventEnvelope, RecordingEventKind,
@@ -155,22 +156,19 @@ impl RecordingCutPlan {
         self.pending.wait(&self.source_dir);
     }
 
-    /// Hand the events of the segment `name` that the cut keeps to `each`, in order.
-    fn for_each_kept_event(
+    /// Whether the cut holds this event.
+    fn keeps(&self, event: &RecordingEventEnvelope) -> bool {
+        (self.window.start..=self.window.end).contains(&event.wall_epoch_ms)
+            && !(self.without_input && event.kind == RecordingEventKind::PaneInputRaw)
+    }
+
+    /// Hand the events of the segment `name` to `each`, in order.
+    fn for_each_event(
         &self,
         name: &str,
-        mut each: impl FnMut(RecordingEventEnvelope) -> Result<Flow>,
+        each: impl FnMut(RecordingEventEnvelope) -> Result<Flow>,
     ) -> Result<()> {
-        let window = self.window.start..=self.window.end;
-        let read = for_each_recording_event(&self.source_dir.join(name), |event| {
-            if window.contains(&event.wall_epoch_ms)
-                && !(self.without_input && event.kind == RecordingEventKind::PaneInputRaw)
-            {
-                each(event)
-            } else {
-                Ok(Flow::Continue)
-            }
-        });
+        let read = for_each_recording_event(&self.source_dir.join(name), each);
         // Where a cut cannot keep its segments, the oldest may be gone by now.
         match read {
             Err(error) if self.segments.is_none() && is_not_found(&error) => Ok(()),
@@ -229,8 +227,66 @@ struct QueuedEvent {
     payload_bytes: u64,
     /// An output event's bytes, for a process capture's live output file.
     live_output: Option<Vec<u8>>,
+    /// What it says of a session's layout, if it says anything.
+    layout: Option<LayoutChange>,
     /// The encoded envelope, written as one frame.
     encoded: Vec<u8>,
+}
+
+/// What a recorded event says of a session's layout. A layout holds until the
+/// next one, so whatever drops earlier events (a rolling recording's pruned
+/// segments, a cut) must carry the last one on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutChange {
+    /// The session's whole layout.
+    Now(Uuid),
+    /// The session closed.
+    Closed(Uuid),
+}
+
+fn layout_change(payload: &RecordingPayload) -> Option<LayoutChange> {
+    Some(match crate::recorded_layout_event(payload)? {
+        RecordedEvent::Layout { value } => LayoutChange::Now(value.session_id),
+        RecordedEvent::SessionClosed { session_id } => LayoutChange::Closed(session_id),
+    })
+}
+
+/// Each open session's last layout.
+struct LastLayouts<T>(BTreeMap<Uuid, T>);
+
+impl<T> LastLayouts<T> {
+    const fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn apply(&mut self, change: LayoutChange, event: impl FnOnce() -> T) {
+        match change {
+            LayoutChange::Now(session) => {
+                self.0.insert(session, event());
+            }
+            LayoutChange::Closed(session) => {
+                self.0.remove(&session);
+            }
+        }
+    }
+}
+
+impl LastLayouts<Vec<u8>> {
+    /// Keep a written layout, if the recording is a rolling one.
+    fn remember(&mut self, event: &QueuedEvent, rolling: bool) {
+        if rolling && let Some(change) = event.layout {
+            self.apply(change, || event.encoded.clone());
+        }
+    }
+
+    /// Begin a segment with these: the segments that hold them may be pruned
+    /// before it. They keep their sequence numbers, so a cut knows those it has
+    /// already.
+    fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
+        self.0
+            .values()
+            .try_for_each(|encoded| write_encoded_frame(writer, encoded))
+    }
 }
 
 /// What a recording with these settings keeps, as the host bridge filters.
@@ -956,6 +1012,7 @@ impl ActiveRecording {
                 bmux_codec::to_vec(&envelope).context("failed encoding omitted recording event")?;
         }
         let payload_bytes = payload_size(&envelope.payload);
+        let layout = layout_change(&envelope.payload);
         let live_output = match envelope.payload {
             RecordingPayload::Bytes { data }
                 if self.live_output && kind == RecordingEventKind::PaneOutputRaw =>
@@ -970,6 +1027,7 @@ impl ActiveRecording {
             kind: envelope.kind,
             payload_bytes,
             live_output,
+            layout,
             encoded,
         };
         // The independent writer never takes the runtime lock. Blocking here
@@ -1006,10 +1064,20 @@ pub fn execute_recording_cut(mut plan: RecordingCutPlan) -> Result<RecordingSumm
     // The window's first event, found before anything is written: a window without events
     // leaves no cut directory behind.
     let mut first = None;
+    // The layouts the window begins with.
+    let mut layouts = LastLayouts::<RecordingEventEnvelope>::new();
     for name in &segment_names {
-        plan.for_each_kept_event(name, |event| {
-            first = Some((event.mono_ns, nanos(event.wall_epoch_ms)));
-            Ok(Flow::Stop)
+        plan.for_each_event(name, |event| {
+            if plan.keeps(&event) {
+                first = Some((event.mono_ns, nanos(event.wall_epoch_ms)));
+                return Ok(Flow::Stop);
+            }
+            if event.wall_epoch_ms < plan.window.start
+                && let Some(change) = layout_change(&event.payload)
+            {
+                layouts.apply(change, || event);
+            }
+            Ok(Flow::Continue)
         })?;
         if first.is_some() {
             break;
@@ -1048,25 +1116,18 @@ pub fn execute_recording_cut(mut plan: RecordingCutPlan) -> Result<RecordingSumm
     // process ends leaves a directory that is known to be abandoned.
     let unfinished = UnfinishedCut::own(&cut_dir)?;
 
-    // One event at a time, from one segment at a time: a cut holds neither the window's events
-    // nor more than the segment it reads.
-    let mut output = RotatingSegments::open(&cut_dir, plan.segment_mb)?;
-    let mut event_count = 0_u64;
-    let mut payload_bytes = 0_u64;
-    for name in &segment_names {
-        plan.for_each_kept_event(name, |mut event| {
-            event_count = event_count.saturating_add(1);
-            event.seq = event_count;
-            event.mono_ns = event
-                .mono_ns
-                .saturating_sub(first_mono_ns)
-                .saturating_add(first_event_ns);
-            payload_bytes = payload_bytes.saturating_add(payload_size(&event.payload));
-            output.write(&event)?;
-            Ok(Flow::Continue)
-        })?;
-    }
-    let segments = output.finish()?;
+    let started_epoch_ms = u64::try_from(origin_ns / 1_000_000).unwrap_or(0);
+    let (segments, event_count, payload_bytes) = write_cut_events(
+        &plan,
+        &segment_names,
+        &cut_dir,
+        layouts,
+        &CutStart {
+            epoch_ms: started_epoch_ms,
+            first_mono_ns,
+            first_event_ns,
+        },
+    )?;
     for track in &tracks {
         track.copy(&cut_dir, origin_ns)?;
     }
@@ -1084,7 +1145,7 @@ pub fn execute_recording_cut(mut plan: RecordingCutPlan) -> Result<RecordingSumm
             .into_iter()
             .filter(|kind| !(plan.without_input && *kind == RecordingEventKind::PaneInputRaw))
             .collect(),
-        started_epoch_ms: u64::try_from(origin_ns / 1_000_000).unwrap_or(0),
+        started_epoch_ms,
         ended_epoch_ms: Some(plan.window.end),
         event_count,
         payload_bytes,
@@ -1096,6 +1157,65 @@ pub fn execute_recording_cut(mut plan: RecordingCutPlan) -> Result<RecordingSumm
     unfinished.finish();
     drop(plan.segments);
     Ok(summary)
+}
+
+/// Where a cut's timeline begins.
+struct CutStart {
+    epoch_ms: u64,
+    /// When the first event happened, on the clock of the recording it is cut from.
+    first_mono_ns: u64,
+    /// When the first event happens in the cut: display frames may come before it.
+    first_event_ns: u64,
+}
+
+/// Write a cut's events, after the `layouts` its window begins with. Returns its
+/// segments, and how many events and payload bytes they hold.
+///
+/// One event at a time, from one segment at a time: a cut holds neither the window's events
+/// nor more than the segment it reads.
+fn write_cut_events(
+    plan: &RecordingCutPlan,
+    segment_names: &[String],
+    cut_dir: &Path,
+    layouts: LastLayouts<RecordingEventEnvelope>,
+    start: &CutStart,
+) -> Result<(Vec<String>, u64, u64)> {
+    let mut output = RotatingSegments::open(cut_dir, plan.segment_mb)?;
+    let mut event_count = 0_u64;
+    let mut payload_bytes = 0_u64;
+    for mut layout in layouts.0.into_values() {
+        event_count = event_count.saturating_add(1);
+        layout.seq = event_count;
+        layout.mono_ns = 0;
+        layout.wall_epoch_ms = start.epoch_ms;
+        payload_bytes = payload_bytes.saturating_add(payload_size(&layout.payload));
+        output.write(&layout)?;
+    }
+    // The layouts are written in order, unlike events of different panes.
+    let mut last_layout_seq = 0;
+    for name in segment_names {
+        plan.for_each_event(name, |mut event| {
+            if plan.keeps(&event) {
+                if layout_change(&event.payload).is_some() {
+                    // A segment may begin with layouts an earlier one holds.
+                    if event.seq <= last_layout_seq {
+                        return Ok(Flow::Continue);
+                    }
+                    last_layout_seq = event.seq;
+                }
+                event_count = event_count.saturating_add(1);
+                event.seq = event_count;
+                event.mono_ns = event
+                    .mono_ns
+                    .saturating_sub(start.first_mono_ns)
+                    .saturating_add(start.first_event_ns);
+                payload_bytes = payload_bytes.saturating_add(payload_size(&event.payload));
+                output.write(&event)?;
+            }
+            Ok(Flow::Continue)
+        })?;
+    }
+    Ok((output.finish()?, event_count, payload_bytes))
 }
 
 /// The directory of a cut being written, removed unless the cut is finished.
@@ -1287,6 +1407,8 @@ struct Writer {
     flush_deadline: Option<Instant>,
     written_seq: u64,
     flushed_seq: u64,
+    /// The layouts the next segment of a rolling recording begins with.
+    last_layouts: LastLayouts<Vec<u8>>,
 }
 
 impl Writer {
@@ -1302,6 +1424,7 @@ impl Writer {
             flush_deadline: None,
             written_seq: 0,
             flushed_seq: 0,
+            last_layouts: LastLayouts::new(),
         }
     }
 
@@ -1337,6 +1460,8 @@ impl Writer {
 
     fn write(&mut self, event: &QueuedEvent) -> Result<()> {
         self.persist(event)?;
+        self.last_layouts
+            .remember(event, self.task.rolling_window_secs.is_some());
         self.task.event_count.fetch_add(1, Ordering::SeqCst);
         self.task
             .payload_bytes
@@ -1428,7 +1553,8 @@ impl Writer {
         self.flush()?;
         self.segment_index = self.segment_index.saturating_add(1);
         let next = format!("events_{}.bin", self.segment_index);
-        self.task.segment = open_next_recording_segment(&self.task.recording_dir, &next)?;
+        self.task.segment =
+            open_next_recording_segment(&self.task.recording_dir, &next, &self.last_layouts)?;
         let closed = std::mem::replace(&mut self.segment_name, next.clone());
         self.closed_segments.push_back((closed, end_wall_ms));
         self.task.summary.segments.push(next);
@@ -1486,11 +1612,14 @@ impl Writer {
 fn open_next_recording_segment(
     recording_dir: &Path,
     segment_name: &str,
+    layouts: &LastLayouts<Vec<u8>>,
 ) -> Result<BufWriter<std::fs::File>> {
     let segment_path = recording_dir.join(segment_name);
     let file = crate::platform::open_append(&segment_path)
         .with_context(|| format!("failed opening new segment file {}", segment_path.display()))?;
-    Ok(BufWriter::new(file))
+    let mut writer = BufWriter::new(file);
+    layouts.write(&mut writer)?;
+    Ok(writer)
 }
 
 /// Write an encoded envelope as one length-prefixed frame (as [`write_frame`] does).
@@ -3849,6 +3978,146 @@ mod tests {
         assert!(cut.started_epoch_ms >= start);
 
         let _ = runtime.stop(None).expect("rolling recording should stop");
+    }
+
+    /// An event of no session, 100 ms plus `seq` after the epoch.
+    fn envelope(
+        seq: u64,
+        kind: RecordingEventKind,
+        payload: RecordingPayload,
+    ) -> super::RecordingEventEnvelope {
+        super::RecordingEventEnvelope {
+            seq,
+            mono_ns: seq * 1_000,
+            wall_epoch_ms: 100 + seq,
+            session_id: None,
+            pane_id: None,
+            client_id: None,
+            kind,
+            payload,
+        }
+    }
+
+    /// The layouts of a cut: those its window begins with come first, and a layout a segment
+    /// repeats for want of the earlier ones is not taken for a change.
+    #[test]
+    fn a_cut_begins_with_the_layouts_of_its_window() {
+        use bmux_pane_runtime_plugin_api::pane_runtime_recorded_events_v1::{
+            EVENT_KIND, RecordedEvent, RecordedLayout, RecordedNode,
+        };
+        let root = temp_dir();
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        let [kept, closed] = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        let change = |seq: u64, recorded: &RecordedEvent| {
+            let event = bmux_ipc::Event::PluginBusEvent {
+                kind: EVENT_KIND.as_str().to_string(),
+                payload: serde_json::to_vec(recorded).unwrap(),
+            };
+            envelope(
+                seq,
+                RecordingEventKind::ServerEvent,
+                RecordingPayload::ServerEvent { event },
+            )
+        };
+        let layout = |session_id: Uuid, pane: u128| RecordedEvent::Layout {
+            value: RecordedLayout {
+                session_id,
+                size: None,
+                layout: vec![RecordedNode::Pane {
+                    pane_id: Uuid::from_u128(pane),
+                }],
+                panes: Vec::new(),
+                floating_pane_ids: Vec::new(),
+                focused_pane_id: Uuid::from_u128(pane),
+                zoomed_pane_id: None,
+            },
+        };
+        let output = |seq: u64| {
+            envelope(
+                seq,
+                RecordingEventKind::PaneOutputRaw,
+                RecordingPayload::Bytes { data: vec![1] },
+            )
+        };
+        for (segment, events) in [
+            (
+                0,
+                vec![
+                    change(1, &layout(kept, 10)),
+                    change(2, &layout(closed, 20)),
+                    change(3, &layout(kept, 11)),
+                    change(4, &RecordedEvent::SessionClosed { session_id: closed }),
+                    output(5),
+                    change(6, &layout(kept, 12)),
+                ],
+            ),
+            // It repeats the last layout, with its number.
+            (1, vec![change(6, &layout(kept, 12)), output(7)]),
+        ] {
+            let mut file = fs::File::create(source.join(format!("events_{segment}.bin"))).unwrap();
+            for event in &events {
+                write_frame(&mut file, event).unwrap();
+            }
+        }
+        let plan = super::RecordingCutPlan {
+            source_dir: source,
+            output_root: root.join("cuts"),
+            name: None,
+            window: super::ResolvedCutWindow {
+                start: 105,
+                end: 107,
+                open_ended: false,
+            },
+            segment_mb: 1,
+            session_filter: None,
+            capture_input: false,
+            without_input: false,
+            profile: RecordingProfile::Functional,
+            event_kinds: vec![RecordingEventKind::ServerEvent],
+            pending: super::cut_sources::Pending::default(),
+            segments: None,
+        };
+        let cut = super::execute_recording_cut(plan).expect("the cut succeeds");
+        let events = cut
+            .segments
+            .iter()
+            .flat_map(|segment| {
+                super::read_recording_events(&Path::new(&cut.path).join(segment)).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let focused = events
+            .iter()
+            .map(|event| match crate::recorded_layout_event(&event.payload) {
+                Some(RecordedEvent::Layout { value }) => Some(value.focused_pane_id.as_u128()),
+                Some(RecordedEvent::SessionClosed { .. }) => panic!("closed before the window"),
+                None => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(focused, [Some(11), None, Some(12), None]);
+        assert_eq!(cut.event_count, 4);
+        assert_eq!(events[0].mono_ns, 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Each segment of a rolling recording begins with the current layouts, so pruning the
+    /// earlier ones does not lose them.
+    #[test]
+    fn a_rolling_segment_begins_with_the_last_layouts() {
+        let mut layouts = super::LastLayouts::<Vec<u8>>::new();
+        let [a, b] = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        layouts.apply(super::LayoutChange::Now(a), || vec![1]);
+        layouts.apply(super::LayoutChange::Now(b), || vec![2]);
+        layouts.apply(super::LayoutChange::Now(a), || vec![3]);
+        layouts.apply(super::LayoutChange::Closed(b), || vec![4]);
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        drop(super::open_next_recording_segment(&root, "events_1.bin", &layouts).unwrap());
+        assert_eq!(
+            fs::read(root.join("events_1.bin")).unwrap(),
+            [1, 0, 0, 0, 3]
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     /// A cut streams the window's events from segment to segment: events outside the window

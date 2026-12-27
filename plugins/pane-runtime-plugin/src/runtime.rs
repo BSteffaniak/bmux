@@ -24,6 +24,7 @@ mod managed_scope;
 pub(crate) mod output_filters;
 pub(crate) mod pty;
 pub(crate) mod pty_writer;
+mod recorded_layout;
 pub(crate) mod reservations;
 mod resurrection_link;
 pub(crate) mod session_control;
@@ -1662,6 +1663,18 @@ fn push_pane_runtime_notice(
     message: impl AsRef<str>,
 ) {
     let bytes = message.as_ref().as_bytes();
+    // Clients see it as output of the pane, so recordings hold it as that.
+    host.record_lazily(
+        RecordingEventKind::PaneOutputRaw,
+        RecordMeta {
+            session_id: Some(session_id.0),
+            pane_id: Some(pane_id),
+            client_id: None,
+        },
+        || RecordingPayload::Bytes {
+            data: bytes.to_vec(),
+        },
+    );
     if process_pane_output(terminal_grid, output_buffer, bytes).is_err() {
         return;
     }
@@ -1943,6 +1956,8 @@ struct SessionRuntimeManager {
     padding_previews: BTreeMap<Uuid, PanePaddingPreviewTransaction>,
     // Coalesced invalidations captured under the manager lock and published after unlock.
     pending_layout_revisions: BTreeMap<SessionId, u64>,
+    /// What recordings were last told of each session's panes.
+    recorded_layouts: recorded_layout::RecordedLayouts,
     /// Which attached client sizes each session (`viewport` settings).
     viewport_settings: viewport_owner::ViewportSettings,
     /// Names clients gave themselves, shown to other clients as the owner of
@@ -7634,6 +7649,17 @@ fn translate_attach_scene(scene: &mut AttachScene, dx: i32, dy: i32) {
     }
 }
 
+/// Write the layout of every session into the recordings that keep it.
+pub(crate) fn record_layouts(host: &PaneRuntimeHost) {
+    let recorded = with_viewport_manager(host, |manager| {
+        manager.record_layouts();
+        Ok(())
+    });
+    if let Err(error) = recorded {
+        debug!(?error, "no pane runtime to record layouts of");
+    }
+}
+
 /// The offset `client`'s scene of `session_id` sits at (see
 /// `SessionRuntimeManager::client_scene_offset`); positions a client sends in
 /// its own screen coordinates are moved back by it.
@@ -8397,6 +8423,7 @@ impl SessionRuntimeManager {
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             pane_exit_tx,
@@ -12537,6 +12564,8 @@ impl SessionRuntimeManager {
         // Typing is using the session. Resize before delivering the input, so
         // the program sees its new size before the keystroke.
         self.note_viewport_interaction(session_id, client_id, viewport_owner::Interaction::Typing);
+        // Recorded in the same order.
+        self.record_layout_changes();
 
         let scene = self.build_attach_scene_for_client(session_id, client_id)?;
         let focused_pane_id = match scene.focus {
@@ -13009,6 +13038,7 @@ impl ServerSessionRuntimeAdapter {
         let hold_started = switchy_time::Instant::now();
         let result = f(&mut guard);
         let revisions = std::mem::take(&mut guard.pending_layout_revisions);
+        guard.record_layout_changes();
         let hold = hold_started.elapsed();
         self.mark_holder_end();
         drop(guard);
@@ -16142,6 +16172,7 @@ fn with_padding_manager<R>(
     let (result, revisions, host) = {
         let mut manager = manager.lock().map_err(|_| SessionRuntimeError::Closed)?;
         let result = operation(&mut manager);
+        manager.record_layout_changes();
         (
             result,
             std::mem::take(&mut manager.pending_layout_revisions),
@@ -18088,6 +18119,9 @@ exit 7"#
     }
 
     use super::*;
+    use bmux_pane_runtime_plugin_api::pane_runtime_recorded_events_v1::{
+        RecordedEvent, RecordedLayout, RecordedNode, RecordedSize, RecordedSplitDirection,
+    };
     // Native checks of the platform layer's Unix target.
     #[cfg(unix)]
     use crate::platform::process_directory as observe_process_directory;
@@ -21378,6 +21412,102 @@ exit 7"#
         }
     }
 
+    /// Keeps the layout events it is given.
+    #[derive(Clone, Default)]
+    struct LayoutSink(Arc<Mutex<Vec<RecordedEvent>>>);
+
+    impl bmux_recording_runtime::RecordingSink for LayoutSink {
+        fn record(&self, kind: RecordingEventKind, payload: RecordingPayload, _: RecordMeta) {
+            let RecordingPayload::ServerEvent {
+                event: Event::PluginBusEvent { payload, .. },
+            } = payload
+            else {
+                panic!("not a layout: {kind:?}");
+            };
+            self.0
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(&payload).unwrap());
+        }
+    }
+
+    impl LayoutSink {
+        fn take(&self) -> Vec<RecordedEvent> {
+            std::mem::take(&mut self.0.lock().unwrap())
+        }
+
+        fn one_layout(&self) -> RecordedLayout {
+            match self.take().as_slice() {
+                [RecordedEvent::Layout { value }] => value.clone(),
+                events => panic!("not one layout: {events:?}"),
+            }
+        }
+    }
+
+    /// Recordings get every session's layout when they begin, and a layout for each change of
+    /// panes, focus, zoom or size, but none when nothing changed.
+    #[switchy_async::test]
+    async fn recordings_get_layouts_at_the_start_and_when_they_change() {
+        let session_id = SessionId(crate::ids::new_uuid());
+        let [first, second] = [crate::ids::new_uuid(), crate::ids::new_uuid()];
+        let mut manager =
+            manager_with_runtime(session_id, runtime_with_panes(&[first, second]));
+        let sink = LayoutSink::default();
+        manager.host.recording = Some(RecordingSinkHandle::new(sink.clone()));
+
+        manager.record_layout_changes();
+        assert_eq!(sink.one_layout().layout, [RecordedNode::Pane { pane_id: first }]);
+        manager.record_layout_changes();
+        assert_eq!(sink.take(), []);
+
+        let runtime = manager.runtimes.get_mut(&session_id).unwrap();
+        runtime.layout_root = Some(PaneLayoutNode::Split {
+            direction: PaneSplitDirection::Vertical,
+            ratio: 0.3,
+            first: Box::new(PaneLayoutNode::Leaf { pane_id: first }),
+            second: Box::new(PaneLayoutNode::Leaf { pane_id: second }),
+        });
+        runtime.attach_view_revision += 1;
+        manager.record_layout_changes();
+        let split = sink.one_layout();
+        assert_eq!(
+            split.layout,
+            [
+                RecordedNode::Split {
+                    direction: RecordedSplitDirection::Vertical,
+                    ratio_percent: 30
+                },
+                RecordedNode::Pane { pane_id: first },
+                RecordedNode::Pane { pane_id: second },
+            ]
+        );
+        assert_eq!(split.size, Some(RecordedSize { cols: 120, rows: 40 }));
+        assert!(split.panes[0].size.cols < split.panes[1].size.cols);
+
+        manager.runtimes.get_mut(&session_id).unwrap().focused_pane_id = second;
+        manager.record_layout_changes();
+        assert_eq!(sink.one_layout().focused_pane_id, second);
+
+        let viewport = &mut manager.runtimes.get_mut(&session_id).unwrap().attach_viewport;
+        viewport.as_mut().unwrap().cols = 100;
+        manager.record_layout_changes();
+        let narrow = sink.one_layout();
+        assert_eq!(narrow.size, Some(RecordedSize { cols: 100, rows: 40 }));
+
+        // A recording that begins now has it too.
+        manager.record_layouts();
+        assert_eq!(sink.one_layout(), narrow);
+
+        manager.runtimes.clear();
+        manager.record_layout_changes();
+        assert_eq!(
+            sink.take(),
+            [RecordedEvent::SessionClosed {
+                session_id: session_id.0
+            }]
+        );
+    }
+
     #[switchy_async::test]
     async fn rejected_split_preserves_focus_zoom_and_execution_count() {
         let session_id = SessionId(crate::ids::new_uuid());
@@ -21833,6 +21963,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
@@ -22001,6 +22132,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
@@ -22080,6 +22212,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
@@ -26059,6 +26192,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
@@ -26121,6 +26255,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
@@ -26175,6 +26310,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
@@ -26233,6 +26369,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
@@ -26283,6 +26420,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
@@ -27362,8 +27500,23 @@ exit 7"#
         assert!(pending.pending(OutputReader::Push));
     }
 
+    type RecordedBytes = (RecordingEventKind, Option<Uuid>, Vec<u8>);
+
+    /// Keeps the bytes it is given.
+    #[derive(Clone, Default)]
+    struct BytesSink(Arc<Mutex<Vec<RecordedBytes>>>);
+
+    impl bmux_recording_runtime::RecordingSink for BytesSink {
+        fn record(&self, kind: RecordingEventKind, payload: RecordingPayload, meta: RecordMeta) {
+            let RecordingPayload::Bytes { data } = payload else {
+                panic!("not bytes: {kind:?}");
+            };
+            self.0.lock().unwrap().push((kind, meta.pane_id, data));
+        }
+    }
+
     #[test]
-    fn runtime_notice_updates_grid_and_fanout() {
+    fn runtime_notice_updates_grid_fanout_and_recordings() {
         let pane_id = crate::ids::new_uuid();
         let session_id = SessionId(crate::ids::new_uuid());
         let output = Arc::new(switchy_thread::sync::Mutex::new(OutputFanoutBuffer::new(
@@ -27373,9 +27526,12 @@ exit 7"#
             TerminalGridStream::new(80, 24, GridLimits::default()).unwrap(),
         ));
         let dirty = Arc::new(OutputPending::default());
+        let sink = BytesSink::default();
+        let mut host = PaneRuntimeHost::detached();
+        host.recording = Some(RecordingSinkHandle::new(sink.clone()));
 
         push_pane_runtime_notice(
-            &PaneRuntimeHost::detached(),
+            &host,
             session_id,
             pane_id,
             &output,
@@ -27384,6 +27540,14 @@ exit 7"#
             "pane failed visibly",
         );
 
+        assert_eq!(
+            *sink.0.lock().unwrap(),
+            [(
+                RecordingEventKind::PaneOutputRaw,
+                Some(pane_id),
+                b"pane failed visibly".to_vec()
+            )]
+        );
         assert!(dirty.pending(OutputReader::Request));
         assert!(dirty.pending(OutputReader::Push));
         assert!(

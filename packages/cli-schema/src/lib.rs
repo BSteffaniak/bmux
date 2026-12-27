@@ -51,9 +51,6 @@ pub enum RecordingEventKindArg {
     ProtocolReplyRaw,
     PaneImage,
     ServerEvent,
-    RequestStart,
-    RequestDone,
-    RequestError,
     Custom,
 }
 }
@@ -747,9 +744,9 @@ pub enum ServerCommand {
         rolling_capture_output: bool [.long().conflicts_with("no_rolling_capture_output")],
         /// Disable rolling capture of pane output bytes for this run
         no_rolling_capture_output: bool [.long().conflicts_with("rolling_capture_output")],
-        /// Override rolling capture of lifecycle/request/custom events for this run
+        /// Override rolling capture of lifecycle/custom events for this run
         rolling_capture_events: bool [.long().conflicts_with("no_rolling_capture_events")],
-        /// Disable rolling capture of lifecycle/request/custom events for this run
+        /// Disable rolling capture of lifecycle/custom events for this run
         no_rolling_capture_events: bool [.long().conflicts_with("rolling_capture_events")],
         /// Override rolling capture of protocol reply bytes for this run
         rolling_capture_protocol_replies: bool [.long().conflicts_with("no_rolling_capture_protocol_replies")],

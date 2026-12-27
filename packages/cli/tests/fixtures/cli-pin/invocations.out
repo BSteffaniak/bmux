@@ -1338,7 +1338,7 @@ Options:
       --rolling-event-kind-all
           Enable all supported rolling event kinds
       --rolling-event-kind <ROLLING_EVENT_KIND>
-          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, custom]
       --rolling-capture-input
           Override rolling capture of pane input bytes for this run
       --no-rolling-capture-input
@@ -1348,9 +1348,9 @@ Options:
       --no-rolling-capture-output
           Disable rolling capture of pane output bytes for this run
       --rolling-capture-events
-          Override rolling capture of lifecycle/request/custom events for this run
+          Override rolling capture of lifecycle/custom events for this run
       --no-rolling-capture-events
-          Disable rolling capture of lifecycle/request/custom events for this run
+          Disable rolling capture of lifecycle/custom events for this run
       --rolling-capture-protocol-replies
           Override rolling capture of protocol reply bytes for this run
       --no-rolling-capture-protocol-replies
@@ -1544,7 +1544,7 @@ Options:
       --rolling-event-kind-all
           Enable all supported rolling event kinds
       --rolling-event-kind <ROLLING_EVENT_KIND>
-          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, custom]
       --rolling-capture-input
           Override rolling capture of pane input bytes for this run
       --no-rolling-capture-input
@@ -1554,9 +1554,9 @@ Options:
       --no-rolling-capture-output
           Disable rolling capture of pane output bytes for this run
       --rolling-capture-events
-          Override rolling capture of lifecycle/request/custom events for this run
+          Override rolling capture of lifecycle/custom events for this run
       --no-rolling-capture-events
-          Disable rolling capture of lifecycle/request/custom events for this run
+          Disable rolling capture of lifecycle/custom events for this run
       --rolling-capture-protocol-replies
           Override rolling capture of protocol reply bytes for this run
       --no-rolling-capture-protocol-replies
@@ -2359,7 +2359,7 @@ For more information, try '--help'.
 $ bmux server start --rolling-event-kind pane-input
 exit 2 stderr
 error: invalid value 'pane-input' for '--rolling-event-kind <ROLLING_EVENT_KIND>'
-  [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+  [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, custom]
 
   tip: a similar value exists: 'pane-input-raw'
 
