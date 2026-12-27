@@ -73,11 +73,10 @@ pub trait SessionManagerWriter: SessionManagerReader {
     fn remove_client(&self, session_id: SessionId, client_id: &ClientId);
     /// Capture a full snapshot for persistence.
     fn snapshot(&self) -> SessionManagerSnapshot;
-    /// Take the state from a previously-captured snapshot.
+    /// Add the sessions of a previously-captured snapshot that are not here.
     ///
     /// # Errors
     ///
-    /// Returns an error, and changes nothing, if there are sessions already:
-    /// replacing their records would leave their programs running unreachable.
+    /// Returns an error if the sessions cannot be reached.
     fn restore_snapshot(&self, snapshot: SessionManagerSnapshot) -> Result<()>;
 }

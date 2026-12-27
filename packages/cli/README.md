@@ -118,7 +118,7 @@ Shutdown behavior:
 - `bmux server stop` tries graceful IPC shutdown first.
 - If graceful shutdown times out, CLI falls back to PID-based termination.
 - A starting server restores the persisted snapshot by itself. A session that cannot be restored does not stop the others: whoever attaches first reads which one it was and why (`bmux server status` says it too), and a copy of the snapshot it was in is kept beside it as `bmux-snapshot-v1.unrestored-*.json`.
-- `bmux server restore --yes` restores the persisted snapshot into a running server that has no sessions. While a session runs it is refused and changes nothing. To go back to a copy of a snapshot, stop the server, put the copy in the snapshot's place and start it.
+- `bmux server restore --yes` restores the persisted snapshot into the running server. Sessions that run stay as they are, with their tabs; saved ones that do not run come back. To go back to a copy of a snapshot, stop the server, put the copy in the snapshot's place and start it.
 - `--force-local` kill bypass is allowed only when your profile principal matches the server owner principal (`bmux server whoami-principal`).
 
 ## Remote Access Commands

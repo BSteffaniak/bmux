@@ -3398,7 +3398,7 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --dry-run                     Only validate snapshot readability and schema
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --yes                         Restore the persisted snapshot; refused while a session runs
+      --yes                         Restore what is missing; what runs stays as it is
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -3413,7 +3413,7 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --dry-run                     Only validate snapshot readability and schema
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --yes                         Restore the persisted snapshot; refused while a session runs
+      --yes                         Restore what is missing; what runs stays as it is
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -3428,7 +3428,7 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --dry-run                     Only validate snapshot readability and schema
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --yes                         Restore the persisted snapshot; refused while a session runs
+      --yes                         Restore what is missing; what runs stays as it is
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help

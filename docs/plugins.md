@@ -580,13 +580,11 @@ collection, replacement and finalization.
   windows if changes never pause. A save takes the mark before it collects the
   sections, so a change meanwhile leads to another save, and sets it again if it
   fails.
-- A restore a user asks for (`bmux server restore --yes`) is refused, before it
-  changes anything, while a session runs, when which sessions run cannot be told,
-  or when a participant rejects its section. It keeps saves waiting until it is
-  done. After one that failed or was abandoned, nothing is saved before a copy of
-  the file it read is kept. A session that starts meanwhile stays: the sessions
-  participant refuses to restore over it, and the pane runtime does not take one
-  that is still starting for one saved without its panes.
+- A restore a user asks for (`bmux server restore --yes`) adds what is missing.
+  The sessions that run then, and their contexts, stay as they are. It is refused,
+  before it changes anything, when a participant rejects its section. It keeps
+  saves waiting until it is done. After one that failed or was abandoned, nothing
+  is saved before a copy of the file it read is kept.
 - The plugin's host lifecycle startup step restores the saved file after
   every plugin is active and before the server reports ready; participant
   restores are admitted only during that step.

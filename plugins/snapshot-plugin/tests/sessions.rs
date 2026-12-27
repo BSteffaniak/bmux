@@ -1,6 +1,6 @@
 //! Saved sessions, restored by the plugins that own them: one that cannot be
 //! restored does not keep the others from it, and a restore into a running
-//! server is refused while a session runs there.
+//! server brings back what is missing and leaves what runs as it is.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -184,6 +184,30 @@ async fn save(host: &TestHost) -> author::Result<()> {
         .save_now()
         .await?;
     domain(saved).map(|_| ())
+}
+
+async fn kill(host: &TestHost, session: Uuid) -> author::Result<()> {
+    let killed = host
+        .remote_as_client::<sessions_commands::v1::Client>(CLIENT)
+        .kill_session(
+            sessions_state::SessionSelector {
+                id: Some(session),
+                name: None,
+            },
+            true,
+        )
+        .await?;
+    domain(killed).map(|_| ())
+}
+
+/// `restore --yes`, which is to restore all there is to.
+async fn restore(host: &TestHost) -> author::Result<()> {
+    let restored = host
+        .remote::<snapshot_commands::v1::Client>()
+        .restore_apply()
+        .await?;
+    assert_eq!(domain(restored)?.failed_plugins, 0);
+    Ok(())
 }
 
 /// `restore --yes`, which is to fail: with what.
@@ -417,12 +441,10 @@ async fn live_restore() -> author::Result<()> {
     assert_eq!(ran.len(), 2, "{ran:?}");
     let looks_at = selected(&host).await?;
 
-    // Refused while they run, and nothing changed.
-    let refused = failed_restore(&host).await?;
-    assert!(
-        refused.contains("running") && refused.contains("extra"),
-        "{refused}"
-    );
+    // Nothing is missing, so nothing changes: also not the one the file does
+    // not have.
+    std::fs::write(&path, &copy).unwrap();
+    restore(&host).await?;
     assert_eq!(sessions(&host).await?, ["extra", "running"]);
     assert_eq!(tabs(&host).await?, ["extra", "running"]);
     assert_eq!(
@@ -443,18 +465,28 @@ async fn live_restore() -> author::Result<()> {
         2
     );
 
+    // The one that ended comes back beside the one that runs.
+    kill(&host, running).await?;
+    let left = programs(&host).await?;
+    assert_eq!(left.len(), 1, "{left:?}");
+    std::fs::write(&path, &copy).unwrap();
+    restore(&host).await?;
+    assert_eq!(sessions(&host).await?, ["extra", "running"]);
+    assert_eq!(tabs(&host).await?, ["extra", "running"]);
+    assert_eq!(
+        (
+            pane_ids(&host, running).await?,
+            pane_ids(&host, extra).await?
+        ),
+        panes
+    );
+    let run = started_programs(&host, 2).await?;
+    assert_eq!(run.len(), 2, "{run:?}");
+    assert!(run.contains(&left[0]), "{left:?} goes on: {run:?}");
+    save(&host).await?;
+
     for id in [running, extra] {
-        let killed = host
-            .remote_as_client::<sessions_commands::v1::Client>(CLIENT)
-            .kill_session(
-                sessions_state::SessionSelector {
-                    id: Some(id),
-                    name: None,
-                },
-                true,
-            )
-            .await?;
-        domain(killed)?;
+        kill(&host, id).await?;
     }
     assert_eq!(sessions(&host).await?, [""; 0]);
     assert_eq!(programs(&host).await?, []);
@@ -486,11 +518,7 @@ async fn live_restore() -> author::Result<()> {
 
     // With nothing running, the copy is restored; the client stays.
     std::fs::write(&path, &copy).unwrap();
-    let restored = host
-        .remote::<snapshot_commands::v1::Client>()
-        .restore_apply()
-        .await?;
-    assert_eq!(domain(restored)?.failed_plugins, 0);
+    restore(&host).await?;
     assert_eq!(sessions(&host).await?, ["running"]);
     assert_eq!(tabs(&host).await?, ["running"]);
     assert_eq!(pane_ids(&host, running).await?, panes.0);

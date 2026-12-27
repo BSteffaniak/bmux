@@ -2374,10 +2374,14 @@ mod tests {
             BTreeMap::from([(live, kept)])
         );
 
-        // A context the file does not have cannot stay selected.
-        adapter.create(live, None, BTreeMap::new());
+        // One made since the file was saved stays too, and stays selected.
+        let later = adapter.create(live, None, BTreeMap::new()).id;
         adapter.restore_snapshot(file);
-        assert_eq!(state.read().unwrap().selected_by_client, BTreeMap::new());
+        assert_eq!(
+            state.read().unwrap().selected_by_client,
+            BTreeMap::from([(live, later)])
+        );
+        assert_eq!(state.read().unwrap().mru_contexts, [later, kept]);
     }
 
     #[test]
@@ -2441,15 +2445,26 @@ mod tests {
 
         let mut state = ContextState::default();
         let new = add(&mut state, client, "new");
-        state.create(other, Some("bound to nothing".into()), BTreeMap::new());
+        let unbound = state.create(other, Some("not bound yet".into()), BTreeMap::new());
         state.restore(saved);
-        assert_eq!(state.contexts.len(), 3);
+        assert_eq!(state.contexts.len(), 4);
         assert_eq!(state.context_for_session(new.1), Some(new.0));
         assert_eq!(state.context_for_session(old.1), Some(old.0));
-        // What a connected client has selected stays while it exists.
-        assert_eq!(state.selected_by_client, BTreeMap::from([(client, new.0)]));
-        assert_eq!(state.mru_contexts[0], new.0);
-        assert_eq!(state.mru_contexts.len(), 3);
+        // What a connected client has selected stays.
+        assert_eq!(
+            state.selected_by_client,
+            BTreeMap::from([(client, new.0), (other, unbound.id)])
+        );
+        assert_eq!(
+            state
+                .mru_contexts
+                .iter()
+                .take(2)
+                .copied()
+                .collect::<Vec<_>>(),
+            [unbound.id, new.0]
+        );
+        assert_eq!(state.mru_contexts.len(), 4);
     }
 
     #[test]
