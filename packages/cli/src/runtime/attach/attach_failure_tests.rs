@@ -4314,6 +4314,31 @@ async fn the_wheel_sends_cursor_keys_to_a_program_on_the_alternate_screen() {
     expected.push((pane, b"\x1b[<64;2;2M".to_vec()));
     eventually("the last step", || server.inputs().len() >= expected.len()).await;
     assert_eq!(server.inputs(), expected);
+
+    // A selection on the pager's live screen is closed by the step, which the pager gets.
+    let buffer = view.pane_buffers.get_mut(&pane).unwrap();
+    buffer.protocol_tracker.process(b"\x1b[?1000l");
+    for (setting, sent) in [
+        (bmux_config::AlternateScreenWheelBehavior::Ignore, false),
+        (bmux_config::AlternateScreenWheelBehavior::CursorKeys, true),
+    ] {
+        view.mouse.config.alternate_screen_wheel = setting;
+        assert!(open_scrollback_by_mouse(&mut view, pane));
+        assert!(begin_attach_selection(&mut view));
+        let event = wheel_at(MouseEventKind::ScrollDown, 2);
+        let now = Instant::now();
+        let geometry = TerminalGeometry { cols: 80, rows: 24 };
+        let handled =
+            handle_attach_mouse_event_at(&mut client, event, &mut view, None, now, geometry).await;
+        assert_eq!(handled.is_ok(), sent, "{setting:?}");
+        assert_eq!(view.scrollback_active_for(pane), !sent, "{setting:?}");
+    }
+    expected.push((pane, b"\x1bOB".repeat(3)));
+    eventually("the pager's step", || {
+        server.inputs().len() >= expected.len()
+    })
+    .await;
+    assert_eq!(server.inputs(), expected);
 }
 
 /// A program told that a button is down hears that it is up before the view leaves it.
