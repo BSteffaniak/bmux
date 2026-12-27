@@ -1130,6 +1130,24 @@ impl Engine {
         last_log: Option<LogIdentity>,
         effects: &mut Vec<Effect>,
     ) {
+        let membership = self.effective_membership();
+        if Self::is_voter(membership.as_ref(), self.id)
+            && !Self::is_voter(membership.as_ref(), from)
+            && self.leader_hint().is_some_and(|leader| leader != from)
+        {
+            // A removed voter may not know that it is one: nobody tells it any more, so it
+            // campaigns at ever higher terms, which must not depose the leader. Once this voter
+            // has lost its leader it may vote for it: the candidate may be a voter by entries
+            // that are missing here.
+            effects.push(Effect::Send {
+                to: from,
+                message: Message::VoteReply {
+                    term: self.hard_state.term,
+                    granted: false,
+                },
+            });
+            return;
+        }
         if term > self.hard_state.term {
             self.step_down(term, None, effects);
         }

@@ -948,3 +948,63 @@ fn a_leader_that_no_quorum_answers_steps_down() {
     let campaigns = |effect: &Effect| matches!(effect, Effect::SetTimer { kind, .. } if *kind == TimerKind::Election);
     assert!(last.iter().any(campaigns), "{last:?}");
 }
+
+#[test]
+fn a_removed_voter_does_not_depose_the_leader() {
+    let mut cluster = Cluster::new(&[1, 2, 3, 4], &[]);
+    cluster.elect(1);
+    let term = cluster.engine(1).hard_state().term;
+    // It hears nothing of its removal.
+    cluster.down.insert(node(4));
+    cluster.input(
+        1,
+        Input::ChangeMembership {
+            token: 1,
+            target: membership(&[1, 2, 3], &[]),
+        },
+    );
+    cluster.settle();
+    cluster.heartbeat(1);
+    cluster.settle();
+    cluster.down.remove(&node(4));
+    for _ in 0..3 {
+        cluster.fire(4, TimerKind::Election);
+        cluster.settle();
+    }
+    assert!(cluster.engine(4).hard_state().term > term);
+    for voter in 1..=3 {
+        let engine = cluster.engine(voter);
+        assert_eq!(engine.hard_state().term, term);
+        assert_eq!(engine.leader_hint(), Some(node(1)));
+    }
+}
+
+/// Voters 1 and 2 are lost. Of those left only 5, which just joined, has the newest entry, and 4
+/// has not heard that 5 joined: 5 still wins its vote.
+#[test]
+fn a_new_voter_leads_with_the_vote_of_one_that_does_not_know_it() {
+    let mut cluster = Cluster::new(&[1, 2, 3, 4], &[5]);
+    cluster.elect(1);
+    cluster.down.insert(node(4));
+    let target = membership(&[1, 2, 3, 4, 5], &[]);
+    cluster.input(1, Input::ChangeMembership { token: 1, target });
+    for _ in 0..3 {
+        cluster.settle();
+        cluster.heartbeat(1);
+    }
+    cluster.settle();
+    cluster.down.insert(node(3));
+    let payload = b"newest".to_vec();
+    cluster.input(1, Input::Propose { token: 2, payload });
+    cluster.settle();
+    cluster.down = BTreeSet::from([node(1), node(2)]);
+
+    // It hears no leader, but its log is too old to win.
+    cluster.fire(4, TimerKind::Election);
+    cluster.settle();
+    for _ in 0..2 {
+        cluster.fire(5, TimerKind::Election);
+        cluster.settle();
+    }
+    assert!(cluster.engine(5).is_leader());
+}
