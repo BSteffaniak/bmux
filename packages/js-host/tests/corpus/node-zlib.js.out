@@ -401,6 +401,7 @@ Unzip call true
 Unzip proto 'Unzip,constructor | Zlib,constructor,params | ZlibBase,constructor,_closed,reset,_flush,_final,flush,close,_destroy,_transform,_processChunk'
 len [ [ 1, 'Deflate' ], [ 1, 'crc32' ], [ 3, 'asyncBufferWrapper' ], [ 2, 'syncBufferWrapper' ], [ 1, 'value' ], [ 3, 'asyncBufferWrapper' ] ]
 -- stream
+old names [ 2, 15, undefined ] false
 maxcb [
   'RangeError',
   'ERR_BUFFER_TOO_LARGE',

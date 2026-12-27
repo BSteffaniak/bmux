@@ -473,6 +473,8 @@
     defineProperty(exports, `create${name}`, { value, enumerable: true, configurable: true });
   }
   defineProperty(exports, "constants", { value: constants, enumerable: true });
+  // (An older way to the constants, which programs still use.)
+  for (const name of Object.keys(constants)) if (!name.startsWith("BROTLI_")) defineProperty(exports, name, { value: constants[name] });
   defineProperty(exports, "codes", { value: codes, enumerable: true });
 
   // Last: from here on, a property that is not there asks for the streams.

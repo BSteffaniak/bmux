@@ -115,3 +115,5 @@ await S("kept handle", (ok) => {
 await S("many", (ok) => { let left = 0; for (const [pack, unpack] of pairs) for (const [name, data] of Object.entries(datas)) { left++; z[pack](data, pack === "brotliCompress" ? { params: { [c.BROTLI_PARAM_QUALITY]: 3 } } : {}, (e, packed) => z[unpack](packed, (e, out) => { if (e || !out.equals(data)) log(unpack, name, e); if (--left === 0) ok(log("all")); })); } });
 for (const [pack, unpack] of pairs) await S(unpack, (ok) => { const parts = [], s = z["create" + pack[0].toUpperCase() + pack.slice(1)](pack === "brotliCompress" ? { params: { [c.BROTLI_PARAM_QUALITY]: 2 } } : {}); s.pipe(z["create" + unpack[0].toUpperCase() + unpack.slice(1)]()).on("data", (d) => parts.push(d)).on("end", () => { log(Buffer.concat(parts).equals(datas.words)); ok(); }); for (let at = 0; at < datas.words.length; at += 70001) s.write(datas.words.subarray(at, at + 70001)); s.end(); });
 })();
+// The older way to the constants.
+log("old names", ["Z_SYNC_FLUSH", "Z_DEFAULT_WINDOWBITS", "BROTLI_PARAM_QUALITY"].map((name) => z[name]), Object.keys(z).includes("Z_SYNC_FLUSH"));
