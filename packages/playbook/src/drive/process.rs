@@ -1,5 +1,5 @@
 //! The processes of a drive session, known by more than their number, so that
-//! ending one never ends another process that got its number later.
+//! ending one does not end another process that got its number later.
 //!
 //! Known on Linux and macOS. Elsewhere no process is identified, and nothing
 //! here ends one.
@@ -26,10 +26,23 @@ struct Started {
 }
 
 impl Started {
-    /// Whether a process that started then can be in the session of a leader that started at
-    /// `leader`.
-    fn can_follow(&self, leader: &Self) -> bool {
-        self.boot == leader.boot && self.at >= leader.at
+    /// Whether a process that started then, and whose session has the number of a leader that
+    /// started at `leader` and is gone, was that leader's. It was not when it is older: the
+    /// number is that of another session, whose leader has exited too.
+    ///
+    /// # Errors
+    /// Fails when it seems older, but `clock_steps`: start times are read from a clock that can
+    /// be set back.
+    fn followed(&self, leader: &Self, clock_steps: bool) -> io::Result<bool> {
+        if self.boot != leader.boot {
+            return Ok(false);
+        }
+        if self.at < leader.at && clock_steps {
+            return Err(io::Error::other(
+                "it seems older than the program, or the clock was set back",
+            ));
+        }
+        Ok(self.at >= leader.at)
     }
 }
 
@@ -56,7 +69,10 @@ impl ProcessIdentity {
         let leader = system::started(self.pid)
             .with_context(|| format!("process {} cannot be identified", self.pid))?;
         // While the session has members its number is not given out again.
-        if leader.is_some_and(|started| started != self.started) {
+        if leader
+            .as_ref()
+            .is_some_and(|started| *started != self.started)
+        {
             return Ok(Vec::new());
         }
         let mut members = Vec::new();
@@ -71,13 +87,15 @@ impl ProcessIdentity {
             if !is_member() {
                 continue;
             }
-            let started = started.with_context(|| {
-                format!("process {pid} of the program's session cannot be identified")
-            })?;
-            if let Some(started) = started {
-                // Older than the leader: the number is that of another session, whose leader
-                // has exited too.
-                if !started.can_follow(&self.started) {
+            let unidentified =
+                || format!("process {pid} of the program's session cannot be identified");
+            if let Some(started) = started.with_context(unidentified)? {
+                // With its leader there, the session is this one, whatever the times say.
+                if leader.is_none()
+                    && !started
+                        .followed(&self.started, system::CLOCK_STEPS)
+                        .with_context(unidentified)?
+                {
                     return Ok(Vec::new());
                 }
                 members.push(Self { pid, started });
@@ -175,6 +193,9 @@ const KILL_LIMIT: Duration = Duration::from_secs(5);
 mod system {
     use super::{Started, io};
 
+    /// Start times count from boot.
+    pub const CLOCK_STEPS: bool = false;
+
     pub fn started(pid: u32) -> io::Result<Option<Started>> {
         let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(stat) => stat,
@@ -222,6 +243,9 @@ mod system {
 mod system {
     use super::super::settle::mac;
     use super::{Started, io};
+
+    /// Start times are those of the wall clock.
+    pub const CLOCK_STEPS: bool = true;
 
     /// The start of `struct kinfo_proc` from `<sys/sysctl.h>`, which libc does not export. It
     /// begins with a `struct extern_proc` (`<sys/proc.h>`).
@@ -313,6 +337,8 @@ mod system {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod system {
     use super::{Started, io};
+
+    pub const CLOCK_STEPS: bool = false;
 
     #[expect(
         clippy::unnecessary_wraps,
@@ -409,8 +435,15 @@ mod tests {
         assert_eq!(identity.session().unwrap(), std::slice::from_ref(&sleeper));
         child.wait().unwrap();
         assert_eq!(identity.session().unwrap(), std::slice::from_ref(&sleeper));
-        // It started before this leader, so it is in the session of an earlier one.
-        assert!(later(&identity).session().unwrap().is_empty());
+        // It started before this leader, so it is in the session of an earlier one, where the
+        // clock does not leave that open.
+        let earlier = later(&identity).session();
+        if system::CLOCK_STEPS {
+            let error = format!("{:#}", earlier.unwrap_err());
+            assert!(error.contains(&sleeper.pid.to_string()), "{error}");
+        } else {
+            assert!(earlier.unwrap().is_empty());
+        }
         let mut rebooted = identity.clone();
         rebooted.started.boot = "earlier".into();
         assert!(rebooted.session().unwrap().is_empty());
@@ -427,6 +460,23 @@ mod tests {
         identity.signal(libc::SIGSTOP);
         assert!(end(&identity, LIMIT).await);
         assert_eq!(child.wait().unwrap().code(), Some(7));
+    }
+
+    #[test]
+    fn a_clock_set_back_leaves_open_whose_a_process_is() {
+        let at = |boot: &str, at| Started {
+            boot: boot.into(),
+            at,
+        };
+        let leader = at("now", 10);
+        for clock_steps in [false, true] {
+            let followed = |one: Started| one.followed(&leader, clock_steps);
+            assert!(followed(at("now", 10)).unwrap());
+            assert!(followed(at("now", 11)).unwrap());
+            assert!(!followed(at("earlier", 11)).unwrap());
+        }
+        assert!(!at("now", 9).followed(&leader, false).unwrap());
+        at("now", 9).followed(&leader, true).unwrap_err();
     }
 
     /// Such as what `sudo` runs. It is known to run, though a signal to it is refused.

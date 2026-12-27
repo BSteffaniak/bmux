@@ -924,6 +924,48 @@ fn stop_asks_a_server_that_does_not_know_the_program() {
     assert!(!session.directory.exists());
 }
 
+/// A server that ended as asked left nothing of the program's. What has the number of its
+/// session then is another's, also when that one's leader has ended too.
+#[test]
+fn stop_leaves_a_session_alone_that_got_the_programs_number() {
+    use std::os::unix::process::CommandExt as _;
+    let home = Home::new();
+    let session = Stubborn::start(&home, &[]);
+    let file = home.path().join("other");
+    let mut leader = Command::new("sh");
+    leader.args([
+        "-c",
+        &format!("sleep 600 >/dev/null 2>&1 & echo $! > '{}'", file.display()),
+    ]);
+    // SAFETY: setsid is async-signal-safe and takes nothing.
+    unsafe {
+        leader.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut leader = leader.spawn().expect("a session");
+    let number = leader.id();
+    assert!(leader.wait().expect("its exit").success());
+    let other = std::fs::read_to_string(&file).expect("the member's id");
+    let other: libc::pid_t = other.trim().parse().expect("a process id");
+    session.change_server(
+        |record| {
+            record["program"]["pid"] = number.into();
+            record["program"]["started"]["at"] = 1.into();
+        },
+        u32::try_from(session.server).expect("a process id"),
+    );
+    let stopped = home.json(&["stop"]);
+    let still_runs = alive(other);
+    // SAFETY: the process this test started.
+    unsafe { libc::kill(other, libc::SIGKILL) };
+    assert_eq!(stopped["ok"], true, "{stopped:#}");
+    assert!(still_runs, "stop ended a process of somebody else");
+    assert!(!alive(session.server) && !alive(session.program));
+    assert!(!session.directory.exists());
+}
+
 #[test]
 fn starts_at_the_same_moment_leave_each_other_alone() {
     let home = Home::new();

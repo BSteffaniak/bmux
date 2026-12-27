@@ -90,14 +90,23 @@ the last one, however long the session runs.
 ### When a session ends
 
 `stop` ends the program and the session's server and removes its directory. It
-knows both processes by number and start time, so it never ends another process
-that got the number later. A server that does not answer is asked to end with
-SIGTERM and killed 10 seconds later. What outlives its terminal is killed too:
-the program, and what it started in its terminal session, also when the program
-itself has ended (`nohup worker &` in a shell). The recorded script is
-read from disk, so it is reported even then; the exit status, last screen and
-lint of the program are not known. When a process cannot be ended, `stop` exits
-with 1, names it, and keeps the directory.
+knows both processes by number and start time, so it does not take another
+process that got the number later for one of them. A server that does not answer
+is asked to end with SIGTERM and killed 10 seconds later. What outlives its
+terminal is killed too: the program, and what it started in its terminal
+session. The recorded script is read from disk, so it is reported even then; the
+exit status, last screen and lint of the program are not known. When a process
+cannot be ended, `stop` exits with 1, names it, and keeps the directory.
+
+A server that ends as asked ends the program with all it started. Only when it
+did not, and the program itself has ended, does `stop` look for what the program
+left (`nohup worker &` in a shell) by the number of its terminal session alone.
+Processes older than the program are another session's, and are left alone. On
+macOS start times come from a clock that can be set back, so there `stop` fails
+instead and names the process. One case remains in which it can end processes
+that are not the session's: the server did not end as asked, the program and all
+it started have ended, their number went to a new session, and that one's leader
+has ended too.
 
 Sessions persist until stopped, unless `start` got `--owner-pid PID` (end with
 that process) or `--idle-limit SECS` (end when no drive command used the session

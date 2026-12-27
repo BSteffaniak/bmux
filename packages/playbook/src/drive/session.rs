@@ -543,8 +543,10 @@ pub async fn end_session(
             .await
             .is_ok_and(|stopped| stopped.is_ok());
     }
+    // Whether the server ended as asked, and so its program with all it started.
+    let mut ended = asked;
     if let Some(server) = server {
-        let ended = asked && process::wait_for_exit(server, SERVER_EXIT_GRACE).await;
+        ended = asked && process::wait_for_exit(server, SERVER_EXIT_GRACE).await;
         if !ended && server.alive() {
             notes.push(format!(
                 "the session's server (process {}) did not end by itself; it was ended with a signal",
@@ -560,8 +562,14 @@ pub async fn end_session(
         end_unidentified_server(dir).await?;
     }
     if let Some(program) = program {
-        // Its terminal is gone, which ends most programs.
-        let killed = process::end_session_of(program, Duration::from_secs(1)).await?;
+        // Without its leader a session is known by its number, which another may have by now.
+        // It is looked for only when something may be left of the program's.
+        let killed = if ended && !program.alive() {
+            Vec::new()
+        } else {
+            // Its terminal is gone, which ends most programs.
+            process::end_session_of(program, Duration::from_secs(1)).await?
+        };
         if !killed.is_empty() {
             let pids: Vec<_> = killed.iter().map(ToString::to_string).collect();
             notes.push(format!(
