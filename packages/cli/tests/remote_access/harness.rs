@@ -662,7 +662,7 @@ impl Term {
     }
 
     /// Takes output for at most `wait`; returns whether anything happened.
-    fn pump(&mut self, wait: Duration) -> bool {
+    pub fn pump(&mut self, wait: Duration) -> bool {
         if self.exit.is_some() {
             std::thread::sleep(wait.min(Duration::from_millis(20)));
             return false;

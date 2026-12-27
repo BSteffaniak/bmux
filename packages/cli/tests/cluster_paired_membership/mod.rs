@@ -5,7 +5,7 @@ use crate::support::{ServerEnv, combined_output};
 use serial_test::serial;
 use std::time::Duration;
 
-fn host(label: &str) -> Host {
+pub fn host(label: &str) -> Host {
     Host::start(label, RemoteSettings::loopback_host(reserve_udp_port()))
 }
 
@@ -50,7 +50,7 @@ fn members(node: &Host) -> String {
     String::from_utf8(output.stdout).expect("members output is UTF-8")
 }
 
-fn enrollment_token(issuer: &Host, endpoint: &str, voter: bool) -> String {
+pub fn enrollment_token(issuer: &Host, endpoint: &str, voter: bool) -> String {
     let mut args = vec![
         "cluster",
         "enrollment-token",
@@ -75,7 +75,7 @@ fn transient(text: &str) -> bool {
     text.contains("NotLeader {") || text.contains("RuntimeUnavailable {")
 }
 
-fn join(issuer: &Host, joiner: &Host, token: &str, issuer_name: &str, endpoint: &str) {
+pub fn join(issuer: &Host, joiner: &Host, token: &str, issuer_name: &str, endpoint: &str) {
     // A join waits out the elections it meets itself, as a user's would. It is
     // also retry-safe with the same token: the second acknowledges the first.
     for attempt in ["join", "retry the join after an assumed lost response"] {
