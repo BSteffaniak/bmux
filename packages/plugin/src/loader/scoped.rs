@@ -3646,6 +3646,27 @@ impl LoadedExecution {
         call.wake_observer();
         Ok(())
     }
+    /// Whether `call` may be acknowledged: it ended, and a lifecycle operation succeeded.
+    fn settled(call: &Call) -> Result<()> {
+        match &*call
+            .state
+            .lock()
+            .map_err(|_| failure("operation state poisoned"))?
+        {
+            CallState::Ready(outcome)
+                if call.lifecycle.is_none() || matches!(outcome, NativeOutcome::Unit) =>
+            {
+                Ok(())
+            }
+            CallState::Pending { .. } | CallState::Polling => Err(failure(
+                "the operation is still pending; wait for its outcome before acknowledging it",
+            )),
+            CallState::Ready(_) | CallState::Failed(_) => Err(failure(
+                "the plugin failed and its cleanup is unrepaired, so it stays loaded; restart the host to release it",
+            )),
+        }
+    }
+
     /// Final outcomes remain retrievable until this explicit acknowledgement.
     ///
     /// # Errors
@@ -3673,13 +3694,7 @@ impl LoadedExecution {
         if !Arc::ptr_eq(&self.call(id)?, &call) {
             return Err(failure("operation acknowledgement identity changed"));
         }
-        if !matches!(&*call.state.lock().map_err(|_| failure("operation state poisoned"))?, CallState::Ready(outcome)
-            if call.lifecycle.is_none() || matches!(outcome, NativeOutcome::Unit))
-        {
-            return Err(failure(
-                "operation pending or failed lifecycle requires repaired-cleanup acknowledgement",
-            ));
-        }
+        Self::settled(&call)?;
         if call.lifecycle == Some(false)
             && self.scope.state().map_err(scope_error)?
                 == bmux_plugin_runtime::LifecycleState::CleanupRequired
