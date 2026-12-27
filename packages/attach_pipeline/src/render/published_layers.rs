@@ -157,6 +157,8 @@ impl LayerPublisher {
             return Ok(false);
         }
         self.revision += 1;
+        // Exactly: a change can hold a whole surface, and an animation changes one a frame.
+        changes.reserve_exact(upserts.len());
         changes.extend(upserts.into_iter().map(|(key, pane, depth, items, links)| {
             PluginSurfaceChange::Upsert(
                 PluginSurface::pane(
