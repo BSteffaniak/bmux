@@ -16144,12 +16144,6 @@ fn build_retained_frame_plan(
     viewport: DamageRect,
     damage_policy: DamageCoalescingPolicy,
 ) -> RetainedFramePlan {
-    let frame_retained_damage = retained_frame_damage_from_frame_damage(
-        &layout_state.scene,
-        frame_damage,
-        viewport,
-        damage_policy,
-    );
     // What changed in the host overlays is damaged by their publication; they
     // repaint whole only when extension chrome over them may have changed.
     let explicit_ui_damage_rects = if frame_damage.extension_query_requested() {
@@ -16189,6 +16183,12 @@ fn build_retained_frame_plan(
         frame_damage.mark_extension_query();
         view_state.opaque_overlay_rects = opaque_overlay_rects;
     }
+    let frame_retained_damage = retained_frame_damage_from_frame_damage(
+        &layout_state.scene,
+        frame_damage,
+        viewport,
+        damage_policy,
+    );
     let merged_damage = merge_retained_damages(
         [
             frame_retained_damage.clone(),

@@ -2333,7 +2333,38 @@ pub fn retained_frame_damage_from_frame_damage(
             ));
         }
     }
+    rects.extend(damage_above_queried_extensions(scene, frame_damage));
     coalesce_absolute_damage(rects, viewport, policy)
+}
+
+/// An extension asked for its changes to a surface, such as a pane's border, may draw anywhere on
+/// it: what lies above it there is painted again.
+fn damage_above_queried_extensions<'a>(
+    scene: &'a AttachScene,
+    frame_damage: &'a FrameDamage,
+) -> impl Iterator<Item = DamageRect> + 'a {
+    let order = |index: usize, surface: &bmux_attach_layout_protocol::AttachSurface| {
+        (surface.layer, surface.z, index)
+    };
+    let visible = || {
+        scene
+            .surfaces
+            .iter()
+            .enumerate()
+            .filter(|(_, surface)| surface.visible)
+    };
+    visible()
+        .filter(|(_, surface)| frame_damage.extension_surface_queried(surface.id))
+        .flat_map(move |(index, queried)| {
+            visible()
+                .filter(move |(above, surface)| order(*above, surface) > order(index, queried))
+                .filter_map(|(_, surface)| {
+                    intersect_rects(
+                        damage_rect_from_attach_rect(surface.rect),
+                        damage_rect_from_attach_rect(queried.rect),
+                    )
+                })
+        })
 }
 
 #[must_use]
@@ -5287,6 +5318,54 @@ mod tests {
                 DamageRect::new(13, 9, 3, 1),
             ]
         );
+    }
+
+    #[test]
+    fn a_queried_border_repaints_the_panes_above_it_only() {
+        let surface = |id: u128, z, x, w| AttachSurface {
+            id: Uuid::from_u128(id),
+            kind: AttachSurfaceKind::FloatingPane,
+            layer: AttachLayer::FloatingPane,
+            z,
+            rect: AttachRect { x, y: 0, w, h: 10 },
+            content_rect: AttachRect {
+                x: x + 1,
+                y: 1,
+                w: w - 2,
+                h: 8,
+            },
+            interactive_regions: Vec::new(),
+            opaque: true,
+            visible: true,
+            accepts_input: true,
+            cursor_owner: false,
+            pane_id: Some(Uuid::from_u128(id + 100)),
+        };
+        // The second lies over the right half of the first; the third is beside both.
+        let scene = AttachScene {
+            session_id: Uuid::from_u128(1),
+            focus: AttachFocusTarget::None,
+            surfaces: vec![
+                surface(1, 0, 0, 20),
+                surface(2, 1, 10, 20),
+                surface(3, 2, 40, 20),
+            ],
+        };
+        let damage_of = |queried: u128| {
+            let mut damage = FrameDamage::default();
+            damage.mark_extension_surface_query(Uuid::from_u128(queried));
+            retained_frame_damage_from_frame_damage(
+                &scene,
+                &damage,
+                DamageRect::new(0, 0, 80, 24),
+                DamageCoalescingPolicy::default(),
+            )
+        };
+        assert_eq!(
+            damage_of(1),
+            RetainedDamage::Regions(vec![DamageRect::new(10, 0, 10, 10)])
+        );
+        assert_eq!(damage_of(2), RetainedDamage::None);
     }
 
     #[test]

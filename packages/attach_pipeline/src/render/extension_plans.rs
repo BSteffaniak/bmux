@@ -34,8 +34,8 @@ fn merge_render_damage(
     }
 }
 
-/// One extension's layer on one surface this frame: whose scene to plan, and where pane content
-/// repaints under it (its items there are painted again, content replay).
+/// One extension's layer on one surface this frame: whose scene to plan, and where pane content or
+/// other surfaces repaint under it (its items there are painted again, content replay).
 #[derive(Clone)]
 pub(super) struct ExtensionLayerSnapshot {
     pub(super) extension: Arc<dyn AttachRenderExtension>,
@@ -56,24 +56,34 @@ impl ExtensionLayerSnapshot {
         layer: RenderExtensionLayer,
         frame_damage: &FrameDamage,
     ) -> Self {
-        let content_replay_damage = if frame_damage.is_full_frame() {
+        let content_replay_damage = if frame_damage.is_full_frame()
+            || frame_damage.extension_surfaces().contains(&surface_id)
+        {
             RenderDamage::FullSurface
-        } else if frame_damage.content_surface_damaged(pane_id) {
+        } else {
             let content = ExtensionRect::new(
                 content_rect.x,
                 content_rect.y,
                 content_rect.w,
                 content_rect.h,
             );
-            if content.w == 0 || content.h == 0 {
-                RenderDamage::None
-            } else if content == surface_rect {
+            let content =
+                (frame_damage.content_surface_damaged(pane_id) && content.w > 0 && content.h > 0)
+                    .then_some(content);
+            if content == Some(surface_rect) {
                 RenderDamage::FullSurface
             } else {
-                RenderDamage::Regions(vec![content])
+                // What lies under the surface may have been painted over it.
+                let painted_over = frame_damage.extension_surface_rects(surface_id).iter();
+                RenderDamage::from_rects(content.into_iter().chain(painted_over.map(|rect| {
+                    ExtensionRect::new(
+                        surface_rect.x.saturating_add(rect.x),
+                        surface_rect.y.saturating_add(rect.y),
+                        rect.w,
+                        rect.h,
+                    )
+                })))
             }
-        } else {
-            RenderDamage::None
         };
         Self {
             extension: extension.clone(),
