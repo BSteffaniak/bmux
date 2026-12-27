@@ -269,8 +269,12 @@ Generate a playbook from an existing recording.
 bmux playbook from-recording <recording-id-or-name> [--output <path>]
 ```
 
-If `--output` is omitted, writes to stdout. The generated playbook includes
-`wait-for` barriers and `assert-screen` checks derived from the recorded output.
+If `--output` is omitted, writes to stdout. The generated playbook makes the
+recorded panes, types what was typed, waits for the recorded output with
+`wait-for`, and checks it with `assert-screen`. What the playbook cannot do is
+said on stderr and in `# warning:` comments at its top; the exit status is 0 all
+the same. A playbook holds what was typed, so only you can read the file that
+`--output` writes (on Windows, it has the access of its folder).
 See [Recording to Playbook Conversion](#recording-to-playbook-conversion).
 
 ---
@@ -1558,35 +1562,69 @@ Use `unsubscribe` to stop receiving push events.
 ## Recording to Playbook Conversion
 
 `bmux playbook from-recording` converts a recorded bmux session into a
-runnable playbook.
+runnable playbook. The recording can start at any time: it begins with the
+panes, focus and size each session has at that moment, and the playbook makes
+those first.
 
 ### What Gets Generated
 
-| Element         | Source                                   | How                                                                                                                       |
-| --------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `new-session`   | `NewSession` request in recording        | Direct mapping                                                                                                            |
-| `split-pane`    | `SplitPane` request                      | Direct mapping with direction                                                                                             |
-| `focus-pane`    | `FocusPane` request                      | Direct mapping with target index                                                                                          |
-| `send-keys`     | `AttachInput` / `PaneDirectInput` events | Consecutive inputs within 100ms are coalesced. `pane=N` added when input targets a non-focused pane.                      |
-| `wait-for`      | `PaneOutputRaw` events after a command   | Last non-empty line of structured-grid-parsed output becomes the barrier pattern. Digit sequences are collapsed to `\d+`. |
-| `assert-screen` | `PaneOutputRaw` events                   | Up to 3 distinctive content lines per response window become `contains=` checks.                                          |
-| `sleep`         | Gaps > 200ms with no input/output        | Mapped to `sleep ms=N`                                                                                                    |
-| `@viewport`     | First `AttachSetViewport` request        | Emitted as a directive                                                                                                    |
+A recording holds each pane's typed bytes (`pane-input-raw`) and output
+(`pane-output-raw`), and each session's layout when it begins and whenever its
+panes, focus or size change (`server-event`).
+
+| Element           | Source                   | How                                                                                                                                                                                      |
+| ----------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `new-session`     | A session's first layout | One for each session something happened in. Several sessions follow one another.                                                                                                          |
+| `split-pane`      | Changes of layout        | With direction and ratio.                                                                                                                                                                |
+| `focus-pane`      | Changes of focus         | With the index the pane has when the playbook runs.                                                                                                                                      |
+| `close-pane`      | Changes of layout        | Only for panes that were closed, not for programs that ended.                                                                                                                            |
+| `resize-viewport` | Changes of size          | The first size is the `@viewport`.                                                                                                                                                       |
+| `send-keys`       | Typed bytes              | Text typed without a pause of a second, and the key that ends it, are one step. `pane=N` is added when the pane is not the focused one.                                                  |
+| `wait-for`        | Output                   | Before each next step, for each pane with new output: the shortest end of its screen that it did not show before. `timeout=` allows three times what the recording took since the pane was typed into, if above 5 s.   |
+| `assert-screen`   | Output                   | Up to 3 new lines above that end.                                                                                                                                                        |
+| `sleep`           | Pauses without output    | Only when there is nothing to wait for: as long as the recording paused, 2 s at most.                                                                                                    |
+| `@timeout`        | All of these             | When the playbook may need more than the default.                                                                                                                                        |
 
 ### Pattern Robustness
 
 Generated patterns are made robust to non-deterministic content:
 
-- **Digit sequences** (`12345`) are replaced with `\d+`
+- **Digit sequences** (`12345`) are replaced with `\d+`, also in `assert-screen`
+- **Dates and random names** are left open: names of days and months, AM and PM,
+  UUIDs, hashes, and words that mix letters and digits or capitals as chance does
+  (`tmp.aB3xK9`). A line with one is not checked, and a `wait-for` that needs it
+  waits for the command above it and the prompt below it
 - **Regex metacharacters** (`.`, `*`, `+`, `$`, etc.) are escaped
 - **Structural text** (command names, paths, error messages) is preserved as
   literal matches
 
+Other text that differs in each run is not recognised, such as random names of
+plain words (`happy_newton`), a time zone, or how many lines a command prints.
+Edit such patterns by hand.
+
 ### Limitations
 
-- Multi-client recordings produce playbooks from a single client's perspective.
-- Very long outputs (>256KB ring buffer) may have incomplete screen
-  reconstruction.
+- The playbook starts new shells. Programs that ran before the recording began,
+  their working directories and what they showed are not made again.
+- The recording does not hold the shell or its environment. Where the prompt
+  differs from the recorded one, edit the `wait-for` patterns, or set `@shell`
+  and `@env`.
+- Input that was not recorded cannot be typed. With `--no-capture-input` the
+  playbook only checks output, and input typed into bmux's own private prompts
+  is missing.
+- Everything else that was typed is in the playbook, including a password typed
+  where a program did not show it. A warning names the lines that type what no
+  pane showed. Read the playbook before you share it.
+- A pane that was restarted after its program ended is not restarted. The
+  playbook warns of it.
+- A recording that lacks a part, or ends in the middle of one, is converted as far
+  as it goes, with a warning.
+- On a busy machine a key's output can be recorded before the key. The playbook
+  then waits for it too early; move that `wait-for` after the `send-keys`.
+- Zoomed and floating panes, and panes moved or resized by hand, are not made
+  again. The playbook warns of them.
+- Recordings made before bmux recorded layouts become a playbook with a single
+  80x24 pane, and a warning. Record again for a complete one.
 - Some manual editing may be needed for complex workflows (e.g., interactive
   programs, timing-sensitive sequences).
 
@@ -1903,8 +1941,9 @@ screen content.
    bmux playbook from-recording <recording-id-or-name> --output repro.dsl
    ```
 
-3. Review and edit the generated playbook. The auto-generated `wait-for`
-   patterns may need adjustment for your environment.
+3. Review and edit the generated playbook. Read its `# warning:` comments
+   first. The auto-generated `wait-for` patterns may need adjustment for your
+   environment.
 
 4. Run it:
 

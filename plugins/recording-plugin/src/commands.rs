@@ -489,10 +489,16 @@ async fn run_playbook_from_recording(
     let Some(recording_id) = positional.first() else {
         bmux_error::bail!("playbook from-recording requires a recording id/name or unique prefix");
     };
-    let events = load_recording_events(owner, host, context, recording_id).await?;
-    let playbook_dsl = crate::from_recording::events_to_playbook(&events);
+    let recording = load_recording(owner, host, context, recording_id).await?;
+    let conversion = crate::from_recording::events_to_playbook(&recording.events, recording.damage);
+    for warning in &conversion.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let playbook_dsl = conversion.playbook;
     if let Some(output) = args.option("output").or_else(|| args.short_option("o")) {
-        std::fs::write(&output, playbook_dsl)
+        // It holds what was typed, as the recording does, which is private too.
+        crate::platform::create_private(Path::new(&output))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, playbook_dsl.as_bytes()))
             .with_context(|| format!("failed writing playbook to {output}"))?;
         println!("wrote playbook to {output}");
     } else {
@@ -1480,12 +1486,29 @@ async fn resolve_recording_summary(
         .ok_or_else(|| bmux_error::err!("recording '{recording_id}' not found after resolving id"))
 }
 
+/// A recording's events, and what of it is missing, for the user to read.
+struct LoadedRecording {
+    events: Vec<RecordingEventEnvelope>,
+    damage: Vec<String>,
+}
+
 async fn load_recording_events(
     owner: &RecordingOwner,
     host: &PluginHostServices,
     context: &NativeCommandContext,
     recording_id: &str,
 ) -> Result<Vec<RecordingEventEnvelope>> {
+    Ok(load_recording(owner, host, context, recording_id)
+        .await?
+        .events)
+}
+
+async fn load_recording(
+    owner: &RecordingOwner,
+    host: &PluginHostServices,
+    context: &NativeCommandContext,
+    recording_id: &str,
+) -> Result<LoadedRecording> {
     let recordings = list_or_query_recordings(owner, host, context).await?;
     let id = resolve_recording_id_prefix(recording_id, &recordings)?;
     let recording_dir = owner
@@ -1507,10 +1530,18 @@ async fn load_recording_events(
     } else {
         vec!["events.bin".to_string()]
     };
-    let mut all_frames = Vec::new();
-    for segment_name in &segments {
+    read_segments(&recording_dir, &segments)
+}
+
+fn read_segments(recording_dir: &Path, segments: &[String]) -> Result<LoadedRecording> {
+    let mut events = Vec::new();
+    let mut damage = Vec::new();
+    for segment_name in segments {
         let segment_path = recording_dir.join(segment_name);
         if !segment_path.exists() {
+            damage.push(format!(
+                "a part of the recording, {segment_name}, is missing, and so is what happened then"
+            ));
             continue;
         }
         let bytes = std::fs::read(&segment_path).with_context(|| {
@@ -1525,9 +1556,15 @@ async fn load_recording_events(
                 segment_path.display()
             )
         })?;
-        all_frames.extend(result.frames);
+        if result.bytes_remaining > 0 {
+            damage.push(format!(
+                "a part of the recording, {segment_name}, ends in the middle of an event: the \
+                 recording is still running, or was cut short"
+            ));
+        }
+        events.extend(result.frames);
     }
-    Ok(all_frames)
+    Ok(LoadedRecording { events, damage })
 }
 
 fn resolve_recording_id_prefix(value: &str, recordings: &[RecordingSummary]) -> Result<Uuid> {
@@ -2133,6 +2170,42 @@ mod tests {
         .await
         .expect_err("a vanished job is an explicit failure");
         assert!(error.to_string().contains("disappeared"), "{error}");
+    }
+
+    #[test]
+    fn damaged_segments_are_told_of() {
+        let dir = std::env::temp_dir().join(format!("bmux-damage-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let read = |segments: &[&str]| {
+            let segments: Vec<String> = segments.iter().map(ToString::to_string).collect();
+            read_segments(&dir, &segments).unwrap().damage
+        };
+        std::fs::write(dir.join("whole.bin"), []).unwrap();
+        // A frame of 9 bytes, of which 2 were written.
+        std::fs::write(dir.join("cut.bin"), [9, 0, 0, 0, 1, 2]).unwrap();
+        assert_eq!(read(&["whole.bin"]), Vec::<String>::new());
+        let damage = read(&["whole.bin", "cut.bin", "gone.bin"]);
+        assert_eq!(damage.len(), 2, "{damage:?}");
+        assert!(damage[0].contains("cut.bin, ends in the middle"));
+        assert!(damage[1].contains("gone.bin, is missing"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_playbook_is_readable_by_its_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("bmux-private-{}", Uuid::new_v4()));
+        std::fs::write(&path, "an earlier, longer one").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for _ in 0..2 {
+            let mut file = crate::platform::create_private(&path).unwrap();
+            file.write_all(b"new").unwrap();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            assert_eq!(std::fs::read(&path).unwrap(), b"new");
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 
     #[test]
