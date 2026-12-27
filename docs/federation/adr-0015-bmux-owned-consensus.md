@@ -499,12 +499,102 @@ This records evidence, not closure; each gate below remains binding.
 - Gate 1: engine types and transitions are reviewable in `consensus_engine.rs` with unit tests per transition class; persistence-before-effect ordering is enforced by the engine's durable-reply gating.
 - Gate 2: safety invariants (election safety, state machine safety, log matching, leader completeness, commit/apply bounds, election-deadline liveness) are model checked; a seeded mutation (vote freshness disabled) is caught. Simulation found and fixed a liveness defect: a deposed leader with the freshest log lost its one-shot election deadline and the cluster livelocked.
 - Gate 3: the simulated filesystem models durability per inode and directory entry, torn writes, and injected I/O faults; cluster simulations crash hosts with power-loss semantics. Simulation found that a store directory's own entry must be durable before the store counts as initialized.
-- Gate 4: the cluster simulation runs three and five voters through partitions (symmetric and one-way), isolation, lossy and slow links, power-loss crashes and restarts, leader changes, voter removal and restoration through joint consensus, and snapshot catch-up; every run must reach a convergence verdict (identical applied state, every acknowledged write durable, nothing unproposed, linearizable reads observing earlier acknowledged writes). Multi-process tests (`cluster_peer_auth_transport_integration`) form three admitted voters and survive a restart; a production-runtime test catches a stopped follower up by snapshot over the generated providers. Five-voter multi-process tests remain open.
+- Gate 4: the cluster simulation runs three and five voters through partitions (symmetric and one-way), isolation, lossy and slow links, power-loss crashes and restarts, leader changes, voter removal and restoration through joint consensus, and snapshot catch-up; every run must reach a convergence verdict (identical applied state, every acknowledged write durable, nothing unproposed, linearizable reads observing earlier acknowledged writes). Multi-process tests (`cluster_peer_auth_transport_integration`) form three admitted voters and survive a restart; a production-runtime test catches a stopped follower up by snapshot over the generated providers. Five real bmux processes on one machine (`packages/cli/tests/cluster_five_voters`) keep every promise through each fault below while clients write and read through every node; [Five real voters](#five-real-voters) says what that proves.
 - Gate 5: `ConsensusNode` runs the owned driver behind the existing control services, bootstrap, capability publication, authoritative reads and worker reconcilers (see the status section below).
 - Gate 6: legacy-store rejection without mutation, single store ownership, no-replace initialization publication and owned-format restart are tested; per-owner recovery admission replaces process-wide state.
 - Gate 8: OpenRaft and its adapters are removed (`cargo tree -i openraft` is empty).
-- Gate 7 (reliability/performance qualification against ADR-0008 and independent review) has not started.
+- Gate 7: a harness measures a release build against ADR-0008 ([Budgets](#budgets-of-adr-0008)); not all are met or measured. The independent review has not started.
 
+### Five real voters
+
+```sh
+scripts/cluster-qualification.sh short [SEED]            # one fault of each kind; also runs in CI
+scripts/cluster-qualification.sh long [SECONDS] [SEED]   # all faults, for hours if asked
+scripts/cluster-qualification.sh budgets [REPORT]        # ADR-0008, with a release build
+```
+
+Each node is a bmux server with its own disk, paired with the others over the real transport. Five
+clients write to four registers and read them through all nodes, reconnect when an answer does not
+come, and repeat commands. The faults: kill and restart each voter in turn, the leader, the leader
+and another, or three; cut off a minority with and without the leader; a leader or follower that is
+heard but hears nobody, or hears but is not heard; pause the leader; replace a living and a dead
+voter by a new machine; catch up by snapshot; a full disk at the leader and at a follower; slow
+disks. A preloaded library injects those of links and disks, so no privileges are needed (Linux).
+
+After each fault all voters must hold the same state, and `history.rs` checks the clients' history:
+
+- no acknowledged write is lost, none is applied twice, also when it was repeated;
+- a write takes effect between its request and its answer, and a refusal names the true revision;
+- linearizable reads see every write acknowledged before they began, and never go back;
+- stale reads return a state that existed;
+- a side without a quorum decides no write and serves no linearizable read.
+
+The seed decides the faults, their order and their nodes, not the timing of real processes: a
+failure names its seed and what every node logged, but may need several runs to come back.
+
+Proven so far: 44 rounds in 31 minutes with seed 11, each fault above at least twice (1,428 writes
+acknowledged, 1,218 linearizable reads, at most 18 s without a write, when no quorum was left), one
+round of each with seed 1, and the short version with seeds 2, 3 and 4. Runs of many hours have not
+been made.
+
+### Budgets of ADR-0008
+
+Measured on 2026-12-27 with a release build (master `3174a46e9` and the fixes of this section), on a
+virtual machine with 4 cores of an AMD EPYC 9355P and 8 GB. All nodes share it, so its load counts
+against them. 20 failures and 150 samples each; ADR-0008 asks for 100 failures. The
+links are delayed by the preloaded library to the LAN and WAN of ADR-0008.
+
+The long loss of a leader that was looked into was a wait for the next election: every campaign doubles
+the election range, up to 8 times, and it narrows only in steady leadership
+(`Engine::election_backoff`), so failures close to each other cost more each time (1.4 s to 15 s
+over eight in 90 s). 30 s is where the client gives up.
+
+| Budget | Limit | Measured | Verdict |
+|---|---|---|---|
+| Local: median of typing with the cluster plugin, over without | <= 2% | +0.2% (0.9 ms and 0.9 ms) | PASS |
+| Local: p95 of typing with the cluster plugin, over without | <= 1 ms | 1.3 ms and 1.2 ms | PASS |
+| LAN: idle: CPU of each node | <= 2% of a core | 18.87% | **FAIL** |
+| LAN: idle: traffic each node sends, with encryption and keepalive | <= 10 KiB/s | 49.1 KiB/s | **FAIL** |
+| LAN: input, from the keyboard to the pane's program | p50 <= 5.0 ms, p95 <= 15.0 ms, p99 <= 30.0 ms | p50 12.2 ms, p95 30.7 ms, p99 67.0 ms, most 123.5 ms of 150 | **FAIL** |
+| LAN: output, from the pane's program to the screen | p50 <= 10.0 ms, p95 <= 30.0 ms, p99 <= 75.0 ms | p50 2.3 ms, p95 3.7 ms, p99 5.5 ms, most 9.3 ms of 150 | PASS |
+| LAN: a resize reaches the pane's program | p95 <= 100.0 ms | p50 97.2 ms, p95 217.7 ms, p99 220.7 ms, most 220.7 ms of 30 | **FAIL** |
+| LAN: a control action on the leader | p95 <= 100.0 ms | p50 73.4 ms, p95 194.7 ms, p99 236.1 ms, most 323.7 ms of 150 | **FAIL** |
+| LAN: attach to 24 panes, from starting bmux to the first pane's text | p95 <= 750.0 ms | p50 2.52 s, p95 5.00 s, p99 5.00 s, most 5.00 s of 15 | **FAIL** |
+| LAN: snapshots of all 24 panes, from starting bmux | p95 <= 1.25 s | p50 2.52 s, p95 5.00 s, p99 5.00 s, most 5.00 s of 15 | **FAIL** |
+| LAN: 24 panes of 10 KiB/s: CPU of the busiest node, all told | <= 1 core | 73% | PASS |
+| LAN: 24 panes of 10 KiB/s: consensus writes and store growth | 0 | 0 writes, 0 bytes | PASS |
+| LAN: p99 of typing while the log is written and compacted, over when not | <= 50 ms | 66.13 s over 48.6 ms | **FAIL** |
+| LAN: no quorum: a write is refused | <= 5 s of lease + 1 s | 30.00 s | **FAIL** |
+| LAN: no quorum: the last input a pane accepted | <= 5 s of lease | 4.74 s | PASS |
+| LAN: a lost worker's pane is suspect | <= 4.00 s | not seen | **FAIL** |
+| LAN: a lost worker's pane is unavailable | <= 8.00 s | not seen | **FAIL** |
+| LAN: a worker that returns can be used again | <= 5.00 s | 1.74 s | PASS |
+| LAN: replacements launched for a lost worker's pane | 0 | 0 | PASS |
+| LAN: healthy worker processes restarted when the leader is lost | 0 | 0 of 2 | PASS |
+| LAN: leader lost: a write is accepted again | p95 <= 2.00 s, p99 <= 5.00 s | p50 3.83 s, p95 30.00 s, p99 30.00 s, most 30.00 s of 20 | **FAIL** |
+| LAN: ingress lost: a client resumes at another | p95 <= 2.00 s, p99 <= 5.00 s | p50 3.61 s, p95 30.00 s, p99 30.00 s, most 30.00 s of 20 | **FAIL** |
+| LAN: invite codes in logs and stores | 0 | 0 | PASS |
+| WAN: input, from the keyboard to the pane's program | p95 <= 85.0 ms | p50 138.7 ms, p95 309.3 ms, p99 318.3 ms, most 372.7 ms of 150 | **FAIL** |
+| WAN: a resize reaches the pane's program | p95 <= 300.0 ms | p50 628.8 ms, p95 892.7 ms, p99 1.05 s, most 1.05 s of 30 | **FAIL** |
+| WAN: a control action on the leader | p95 <= 500.0 ms | p50 715.1 ms, p95 1.11 s, p99 1.18 s, most 1.27 s of 150 | **FAIL** |
+| WAN: attach to 24 panes, from starting bmux to the first pane's text | p95 <= 2.00 s | p50 20.27 s, p95 22.04 s, p99 22.04 s, most 22.04 s of 15 | **FAIL** |
+| WAN: snapshots of all 24 panes, from starting bmux | p95 <= 4.00 s | p50 20.27 s, p95 22.04 s, p99 22.04 s, most 22.04 s of 15 | **FAIL** |
+| WAN: no quorum: a write is refused | <= 5 s of lease + 1 s | 30.01 s | **FAIL** |
+| WAN: no quorum: the last input a pane accepted | <= 5 s of lease | 3.71 s | PASS |
+| WAN: a lost worker's pane is suspect | <= 4.00 s | not seen | **FAIL** |
+| WAN: a lost worker's pane is unavailable | <= 8.00 s | not seen | **FAIL** |
+| WAN: a worker that returns can be used again | <= 15.00 s | 8.47 s | PASS |
+| WAN: replacements launched for a lost worker's pane | 0 | 0 | PASS |
+| WAN: healthy worker processes restarted when the leader is lost | 0 | 0 of 2 | PASS |
+| WAN: leader lost: a write is accepted again | p95 <= 5.00 s, p99 <= 10.00 s | p50 9.84 s, p95 30.00 s, p99 30.00 s, most 30.00 s of 20 | **FAIL** |
+| WAN: ingress lost: a client resumes at another | p95 <= 5.00 s, p99 <= 10.00 s | p50 9.13 s, p95 30.00 s, p99 30.00 s, most 30.00 s of 20 | **FAIL** |
+| WAN: invite codes in logs and stores | 0 | 0 | PASS |
+| Resume with retained cursors, without output gaps | see ADR-0008 | `bmux attach` resumes inside the program and reports no time or gap | NOT MEASURED |
+| One slow pane does not delay the others | see ADR-0008 | covered by tests of the attach client, not timed here | NOT MEASURED |
+| Three voters and five workers; 100 panes and four clients | see ADR-0008 | this machine holds the three-node environments only | NOT MEASURED |
+| Control metadata is at most 10% of payload | see ADR-0008 | the product does not count payload apart from metadata | NOT MEASURED |
+| Queues, retained output and their caps | see ADR-0008 | the product reports no depths, evictions or gaps | NOT MEASURED |
+| Log, snapshots and deduplication stay bounded over 24 hours | see ADR-0008 | needs a day: `scripts/cluster-qualification.sh long 86400`, then the size of the stores | NOT MEASURED |
 ## Qualification gates
 
 Production replacement requires all of the following, independently of this
@@ -547,8 +637,8 @@ staging is disposable after restart and closes before the store on shutdown.
 Transfer staging and the store's file I/O go through `switchy_fs`, and staging
 expiry uses the simulated-capable clock.
 
-Still open: five-voter multi-process tests, the reliability/performance and
-independent review gates, and landing the MoosicBox switchy/simvar changes this
+Still open: the budgets of ADR-0008 that are missed or not measured, the
+independent review gate, and landing the MoosicBox switchy/simvar changes this
 work depends on (bmux currently patches them to a local integration branch).
 
 ## Consequences
