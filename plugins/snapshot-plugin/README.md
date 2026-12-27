@@ -44,8 +44,9 @@ saves the sessions that ran to `bmux-snapshot-v1.running-<time>.json` beside it,
 which can be put back like a copy and also stays until you remove it.
 
 When a copy could not be
-written, for example on a full disk, nothing is saved either;
-`bmux server save` tries again.
+written, for example on a full disk, nothing is saved either. That is tried again
+until it works, at least every 10 seconds while there is a change to save, as is
+a save that failed; `bmux server save` tries at once.
 
 ```toml
 [plugins.settings."bmux.snapshot"]

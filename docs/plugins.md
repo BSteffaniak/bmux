@@ -544,8 +544,9 @@ and the one the current status names. A managed target's copy is a catalog that
 holds only that target's entry.
 
 Without that copy, or when the source cannot be read at all, writes stay blocked
-so that nothing replaces the source. The next save a user asks for, and the final
-one, tries the copy again, and goes on if the source was moved away. A source that
+so that nothing replaces the source. A copy that failed is tried again until it
+works, at least every 10 seconds while there is a change to save. The next save a
+user asks for, and the final one, goes on if the source was moved away. A source that
 was never restored, because it could not be read or the restore was abandoned, is
 replaced only by a save a user asks for: the final save leaves it for the next
 start, and writes the sessions that run to `….running-<time>.json`.

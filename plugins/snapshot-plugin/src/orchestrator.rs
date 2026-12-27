@@ -346,15 +346,16 @@ impl BmuxSnapshotOrchestrator {
     }
 
     /// As [`Self::save_now`], for a save that nobody asked for: `None` while
-    /// writes are blocked. A restore that held the lock may have been abandoned,
-    /// and then only a save that is asked for replaces the file.
+    /// writes are blocked, unless all they wait for is a copy of the file, which
+    /// is tried again. A restore that held the lock may have been abandoned, and
+    /// then only a save that is asked for replaces the file.
     ///
     /// # Errors
-    /// A participant failed, or the file could not be written; the previous
-    /// file is kept.
+    /// The copy could still not be kept, a participant failed, or the file could
+    /// not be written; the previous file is kept.
     pub async fn save_due(&self) -> SnapshotOrchestratorResult<Option<PathBuf>> {
         let finalized = self.finalized.lock().await;
-        if *finalized || !self.writes_allowed()? {
+        if *finalized || !self.may_save() {
             return Ok(None);
         }
         let saved = self.save_locked().await;
@@ -439,6 +440,15 @@ impl BmuxSnapshotOrchestrator {
 
     pub(crate) fn writes_allowed(&self) -> SnapshotOrchestratorResult<bool> {
         self.lock_status().map(|status| status.writes_allowed)
+    }
+
+    /// Whether a save that nobody asked for may succeed: writes are allowed, or
+    /// blocked only for want of a copy, as on a full disk, which may have room
+    /// by now.
+    pub(crate) fn may_save(&self) -> bool {
+        self.lock_status().is_ok_and(|status| {
+            status.writes_allowed || (!status.unrestored && status.not_kept.is_some())
+        })
     }
 
     fn begin_restore(&self) -> SnapshotOrchestratorResult<()> {
@@ -2570,6 +2580,65 @@ mod tests {
         orchestrator.save_now().await.unwrap();
         assert_eq!(envelope_at(&path).sections[0].bytes, 5u32.to_le_bytes());
         assert_eq!(orchestrator.status().last_restore_error, None);
+    }
+
+    /// A directory that cannot be written to, as one on a full disk, is tried
+    /// again until it can: for the copy of a file that was not wholly restored,
+    /// and after a save that worked. No other change is needed.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn saving_goes_on_once_the_directory_can_be_written_to_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for refused in [true, false] {
+            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+            let rights = |mode| {
+                std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(mode))
+                    .unwrap();
+            };
+            let (registry, counter) = new_registry_with_counter(5);
+            let dirty = Arc::new(SnapshotDirtyFlag::new());
+            let orchestrator = Arc::new(
+                orchestrator_over(Some(path.clone()), Arc::clone(&dirty), registry)
+                    .with_debounce_ms(Some(1)),
+            );
+            if refused {
+                write_sections(&path, &[(TEST_ID.as_str(), &b"bad"[..])]);
+                rights(0o500);
+                orchestrator.restore_if_present().await.unwrap_err();
+                assert!(!orchestrator.writes_allowed().unwrap());
+            } else {
+                orchestrator.restore_if_present().await.unwrap();
+                orchestrator.save_now().await.unwrap();
+                rights(0o500);
+            }
+            let before = std::fs::read(&path).unwrap();
+            crate::start_debounce(&orchestrator).unwrap();
+            *counter.value.lock().unwrap() = 6;
+            dirty.mark_dirty();
+            switchy_async::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert!(dirty.is_dirty());
+
+            rights(0o700);
+            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                while std::fs::read(&path).unwrap() == before {
+                    switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("saving goes on");
+            assert_eq!(envelope_at(&path).sections[0].bytes, 6u32.to_le_bytes());
+            let kept: Vec<_> = files_beside(&path)
+                .iter()
+                .map(|file| std::fs::read(file).unwrap())
+                .collect();
+            assert_eq!(kept.len(), usize::from(refused));
+            if refused {
+                assert_eq!(envelope_at_bytes(&kept[0]), envelope_at_bytes(&before));
+            }
+            orchestrator.stop_debounce().await.unwrap();
+        }
     }
 
     /// A file that cannot be read blocks saving at startup; the sessions that

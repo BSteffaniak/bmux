@@ -66,9 +66,10 @@ use switchy_thread::sync::Arc;
 pub use bmux_snapshot_plugin_api::SNAPSHOT_FILE_NAME;
 /// Default debounce window between a change report and its save.
 const DEFAULT_DEBOUNCE_MS: u64 = 1_000;
-/// The least time between a failed save and the next try, however short the
-/// debounce window is.
+/// The time between a failed save and the next try, which doubles with every
+/// further failure up to [`LONGEST_SAVE_RETRY_PAUSE`].
 const SAVE_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+const LONGEST_SAVE_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(10);
 /// Most participants one snapshot serves through its participant services.
 const MAX_PARTICIPANTS: usize = 256;
 
@@ -632,6 +633,8 @@ fn start_debounce(
     let orchestrator = Arc::downgrade(orchestrator);
     let task = rt::spawn_named("snapshot-debounce", async move {
         debug!("snapshot debounce loop started (debounce_ms={debounce_ms})");
+        let mut pause = SAVE_RETRY_PAUSE;
+        let mut warned = None;
         loop {
             // Nothing runs while the saved state stays as it is.
             switchy_async::select! {
@@ -642,7 +645,7 @@ fn start_debounce(
             let Some(orchestrator) = orchestrator.upgrade() else {
                 break;
             };
-            if !orchestrator.writes_allowed().unwrap_or(false) {
+            if !orchestrator.may_save() {
                 drop(orchestrator);
                 // Allowing writes wakes the flag.
                 switchy_async::select! {
@@ -656,18 +659,28 @@ fn start_debounce(
             }
             // The save takes the marks, and puts them back if it fails.
             match orchestrator.save_due().await {
+                Ok(Some(_)) => {
+                    pause = SAVE_RETRY_PAUSE;
+                    warned = None;
+                }
                 // The final save was made: later changes are not saved.
                 Ok(None) if orchestrator.is_finalized().await => break,
-                // Saved, or a restore blocked writes meanwhile: then the next
-                // round waits until it allows them.
-                Ok(_) => {}
+                // A restore blocked writes meanwhile: the next round waits until
+                // it allows them.
+                Ok(None) => {}
                 Err(error) => {
-                    warn!("snapshot debounce flush failed: {error}");
+                    // Once, however long it stays so.
+                    let error = error.to_string();
+                    if warned.as_ref() != Some(&error) {
+                        warn!("snapshot debounce flush failed: {error}");
+                        warned = Some(error);
+                    }
                     drop(orchestrator);
                     switchy_async::select! {
                         _ = &mut stopped => break,
-                        () = rt::time::sleep(SAVE_RETRY_PAUSE) => {}
+                        () = rt::time::sleep(pause) => {}
                     }
+                    pause = (pause * 2).min(LONGEST_SAVE_RETRY_PAUSE);
                 }
             }
         }
