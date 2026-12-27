@@ -440,7 +440,7 @@ Supported attach-sim actions:
 | `terminal-event`   | Send normalized terminal input; currently mouse events are supported (also with `@driver real-attach`)                                                                                                                        |
 | `send-attach`      | Send an attach key chord through the attach keybinding processor in simulation                                                                                                                                                |
 | `assert-rendered`  | Assert rendered output contains or matches text                                                                                                                                                                               |
-| `assert-effect`    | Assert an effect such as `move-tab`, `resize-pane`, `focus-pane`, or `move-floating-pane` was emitted                                                                                                                         |
+| `assert-effect`    | Assert an effect such as `move-tab`, `resize-pane`, `focus-pane`, `move-floating-pane`, or `resize-floating-pane` was emitted                                                                                                 |
 | `assert-no-effect` | Assert an effect was not emitted                                                                                                                                                                                              |
 | `assert-state`     | Assert fake state; currently supports `windows.names`, `windows.active_name`, `scrollback.active`, `scrollback.cursor`, `selection.active`, `selection.text`, `help_overlay.open`, `help_overlay.scroll`, and `prompt.active` |
 

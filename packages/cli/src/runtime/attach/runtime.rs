@@ -42,7 +42,10 @@ use bmux_decoration_plugin_api::decoration_view_v1 as attach_decoration_view_api
 use bmux_error::{Context, Result};
 use bmux_ipc::InvokeServiceKind;
 use bmux_keybind::{action_to_config_name, parse_action};
-use bmux_pane_runtime_plugin_api::pane_runtime_events as pane_events;
+use bmux_pane_runtime_plugin_api::{
+    pane_runtime_commands as pane_commands, pane_runtime_events as pane_events,
+    pane_runtime_floating_v1 as floating_panes,
+};
 use bmux_permissions_plugin_api::session_policy_state;
 use bmux_plugin::layout::{PluginLayoutRequest, resolve_plugin_layout};
 use bmux_plugin::{
@@ -2678,9 +2681,9 @@ use super::state::{
     AttachMouseResizeAxisDrag, AttachMouseResizeDrag, AttachMouseSelectionDrag, AttachPointerOwner,
     AttachResizePacer, AttachScrollbackCursor, AttachScrollbackPosition, AttachSelectionScroll,
     AttachUiEffect, AttachUiMode, AttachUiReduction, AttachViewState, CachedAttachInputHooks,
-    ClipboardReadPayload, DeferredCopy, LocalPresentationFingerprint, LocalRowsFingerprint,
-    PaneRenderBuffer, PaneScrollbackView, PendingClipboardRead, PreRenderInputPreemptor,
-    PresentedFastPathMeta, ScrollbackPin,
+    ClipboardReadPayload, DeferredCopy, FloatingEdges, LocalPresentationFingerprint,
+    LocalRowsFingerprint, PaneRenderBuffer, PaneScrollbackView, PendingClipboardRead,
+    PreRenderInputPreemptor, PresentedFastPathMeta, ScrollbackPin,
 };
 use super::terminal_copy::CopiedTo;
 use super::tui_surface::component_theme;
@@ -22854,6 +22857,10 @@ async fn handle_attach_mouse_event_at(
         return Ok(());
     }
 
+    if view_state.can_write {
+        raise_clicked_floating_pane(client, view_state, mouse_event).await;
+    }
+
     // Terminal applications that explicitly enable mouse reporting own pointer
     // semantics inside their pane content. Forward those events after bmux
     // chrome hit-testing so status/tab clicks are never swallowed by pane mouse
@@ -23168,18 +23175,16 @@ pub fn reduce_attach_mouse_floating_drag_event(
                 return AttachUiReduction::ignored();
             };
             view_state.mouse.prepare_pointer_owner_acquisition();
-            let (scene_max_x, scene_max_y) =
-                attach_scene_bounds(view_state).unwrap_or((u16::MAX, u16::MAX));
             view_state.mouse.floating_drag = Some(AttachMouseFloatingDrag {
                 pane_id,
-                start_x: surface.rect.x,
-                start_y: surface.rect.y,
-                width: surface.rect.w,
-                height: surface.rect.h,
-                scene_max_x,
-                scene_max_y,
-                last_x: surface.rect.x,
-                last_y: surface.rect.y,
+                edges: if view_state.mouse.config.resize_borders {
+                    floating_edges_at(surface.rect, mouse_event.col, mouse_event.row)
+                } else {
+                    FloatingEdges::default()
+                },
+                start: surface.rect,
+                last: surface.rect,
+                area: attach_tiled_area(view_state),
                 start_column: mouse_event.col,
                 start_row: mouse_event.row,
             });
@@ -23189,7 +23194,7 @@ pub fn reduce_attach_mouse_floating_drag_event(
             let Some(mut drag) = view_state.mouse.floating_drag.take() else {
                 return AttachUiReduction::ignored();
             };
-            let effect = floating_drag_move_effect(&mut drag, mouse_event.col, mouse_event.row);
+            let effect = floating_drag_effect(&mut drag, mouse_event.col, mouse_event.row);
             view_state.mouse.floating_drag = Some(drag);
             AttachUiReduction {
                 consumed: true,
@@ -23202,7 +23207,7 @@ pub fn reduce_attach_mouse_floating_drag_event(
             };
             AttachUiReduction {
                 consumed: true,
-                effects: floating_drag_move_effect(&mut drag, mouse_event.col, mouse_event.row)
+                effects: floating_drag_effect(&mut drag, mouse_event.col, mouse_event.row)
                     .into_iter()
                     .collect(),
             }
@@ -23217,21 +23222,29 @@ pub fn reduce_attach_mouse_floating_drag_event(
     }
 }
 
-fn floating_drag_move_effect(
+fn floating_drag_effect(
     drag: &mut AttachMouseFloatingDrag,
     column: u16,
     row: u16,
 ) -> Option<AttachUiEffect> {
-    let (x, y) = floating_drag_position(*drag, column, row);
-    if x == drag.last_x && y == drag.last_y {
+    let rect = floating_drag_rect(*drag, column, row);
+    if rect == drag.last {
         return None;
     }
-    drag.last_x = x;
-    drag.last_y = y;
-    Some(AttachUiEffect::MoveFloating {
-        pane_id: drag.pane_id,
-        x,
-        y,
+    drag.last = rect;
+    let pane_id = drag.pane_id;
+    Some(if drag.edges.any() {
+        AttachUiEffect::ResizeFloating {
+            pane_id,
+            horizontal: (drag.edges.left || drag.edges.right).then_some((rect.x, rect.w)),
+            vertical: drag.edges.bottom.then_some((rect.y, rect.h)),
+        }
+    } else {
+        AttachUiEffect::MoveFloating {
+            pane_id,
+            x: rect.x,
+            y: rect.y,
+        }
     })
 }
 
@@ -24008,7 +24021,22 @@ async fn execute_attach_ui_effects(
                 focus_attach_pane(client, view_state, pane_id).await?;
             }
             AttachUiEffect::MoveFloating { pane_id, x, y } => {
-                move_attach_floating_pane(client, view_state, pane_id, x, y).await?;
+                place_attach_floating_pane(
+                    client,
+                    view_state,
+                    pane_id,
+                    [Some(x), Some(y), None, None],
+                )
+                .await;
+            }
+            AttachUiEffect::ResizeFloating {
+                pane_id,
+                horizontal,
+                vertical,
+            } => {
+                let (x, w) = horizontal.unzip();
+                let (y, h) = vertical.unzip();
+                place_attach_floating_pane(client, view_state, pane_id, [x, y, w, h]).await;
             }
         }
     }
@@ -25013,6 +25041,53 @@ pub async fn focus_attach_pane(
         .map_err(tabs_action_error)?
         .map_err(tabs_action_error)?;
 
+    note_attach_pane_focus(view_state, pane_id);
+    Ok(())
+}
+
+/// A click on a floating pane that is behind another, or has no focus, brings it to the front
+/// and focuses it.
+async fn raise_clicked_floating_pane(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    mouse_event: MouseEvent,
+) {
+    if !matches!(mouse_event.kind, MouseEventKind::Down(MouseButton::Left))
+        || view_state.mouse.config.effective_click_propagation()
+            == bmux_config::MouseClickPropagation::ForwardOnly
+        || resolve_mouse_gesture_action(view_state, "click_left").is_some()
+    {
+        return;
+    }
+    let clicked = view_state.cached_layout_state.as_ref().and_then(|layout| {
+        let clicked = floating_surface_at(layout, mouse_event.column, mouse_event.row)?;
+        let behind = layout.scene.surfaces.iter().any(|other| {
+            other.visible
+                && other.kind == AttachSurfaceKind::FloatingPane
+                && other.id != clicked.id
+                && other.layer == clicked.layer
+                && other.z >= clicked.z
+        });
+        clicked.pane_id.map(|pane_id| (pane_id, behind))
+    });
+    let Some((pane_id, behind)) = clicked else {
+        return;
+    };
+    if !behind && view_state.mouse.last_focused_pane_id == Some(pane_id) {
+        return;
+    }
+    match floating_panes::client::activate_pane(client, view_state.attached_id, pane_id).await {
+        Ok(Ok(_)) => {
+            view_state.embed_focus = None;
+            note_attach_pane_focus(view_state, pane_id);
+        }
+        // The click still focuses it where it does so for any pane.
+        failed => switchy_log::warn!(?failed, %pane_id, "attach.mouse_raise.failed"),
+    }
+}
+
+/// The focus went to `pane_id`: show it with the next frame.
+fn note_attach_pane_focus(view_state: &mut AttachViewState, pane_id: Uuid) {
     let previous_focus = focused_attach_pane_id(view_state);
     view_state.mouse.last_focused_pane_id = Some(pane_id);
     if let Some(layout_state) = view_state.cached_layout_state.clone() {
@@ -25034,8 +25109,6 @@ pub async fn focus_attach_pane(
     view_state
         .dirty
         .mark_layout_refresh(AttachDirtySource::FocusChanged);
-
-    Ok(())
 }
 
 async fn resize_attach_pane(
@@ -25064,30 +25137,31 @@ async fn resize_attach_pane(
     Ok(())
 }
 
-async fn move_attach_floating_pane(
+/// Put a floating pane at `x`, `y`, with the size `w` by `h`: what is given of them.
+async fn place_attach_floating_pane(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
     pane_id: Uuid,
-    x: u16,
-    y: u16,
-) -> std::result::Result<(), ClientError> {
-    tabs_commands::client::move_floating_pane(
-        client,
-        Some(ipc_to_windows_selector(attached_session_selector(
-            view_state,
-        ))),
-        pane_id_windows_selector(pane_id),
-        x,
-        y,
-    )
-    .await
-    .map_err(tabs_action_error)?
-    .map_err(tabs_action_error)?;
-
-    view_state
-        .dirty
-        .mark_layout_frame_dirty(AttachDirtySource::LayoutChanged);
-    Ok(())
+    placement: [Option<u16>; 4],
+) {
+    let [x, y, w, h] =
+        placement.map(|cells| cells.map(|count| floating_panes::FloatingLength::Cells { count }));
+    let to = floating_panes::FloatingPlacement { x, y, w, h };
+    let session_id = view_state.attached_id;
+    let mut placed = floating_panes::client::place_pane(client, session_id, pane_id, to).await;
+    if let (Err(error), [Some(x), Some(y), None, None]) = (&placed, placement)
+        && error.is_service_absent()
+    {
+        // An older server only moves them.
+        placed = pane_commands::client::move_floating_pane(client, session_id, pane_id, x, y).await;
+    }
+    match placed {
+        Ok(Ok(_)) => view_state
+            .dirty
+            .mark_layout_frame_dirty(AttachDirtySource::LayoutChanged),
+        // The pane may be gone.
+        failed => switchy_log::warn!(?failed, %pane_id, "attach.mouse_floating.failed"),
+    }
 }
 
 pub fn attach_scene_pane_at(view_state: &AttachViewState, column: u16, row: u16) -> Option<Uuid> {
@@ -25110,25 +25184,59 @@ fn attach_scene_floating_drag_surface_at(
     floating_drag_surface_at(view_state.cached_layout_state.as_ref()?, column, row)
 }
 
+/// The floating pane that shows at a cell: what lies above it counts, too.
+fn floating_surface_at(
+    layout_state: &AttachLayoutState,
+    column: u16,
+    row: u16,
+) -> Option<&AttachSurface> {
+    layout_state
+        .scene
+        .surfaces
+        .iter()
+        .enumerate()
+        .filter(|(_, surface)| surface.visible && attach_rect_contains(surface.rect, column, row))
+        .max_by_key(|(index, surface)| (surface.layer, surface.z, *index))
+        .map(|(_, surface)| surface)
+        .filter(|surface| {
+            surface.accepts_input && matches!(surface.kind, AttachSurfaceKind::FloatingPane)
+        })
+}
+
 fn floating_drag_surface_at(
     layout_state: &AttachLayoutState,
     column: u16,
     row: u16,
 ) -> Option<AttachSurface> {
-    layout_state
-        .scene
-        .surfaces
-        .iter()
-        .filter(|surface| {
-            surface.visible
-                && surface.accepts_input
-                && matches!(surface.kind, AttachSurfaceKind::FloatingPane)
-                && attach_rect_contains(surface.rect, column, row)
-                && !attach_rect_contains(surface.content_rect, column, row)
-        })
-        .enumerate()
-        .max_by_key(|(index, surface)| (surface.layer, surface.z, *index))
-        .map(|(_, surface)| surface.clone())
+    floating_surface_at(layout_state, column, row)
+        .filter(|surface| !attach_rect_contains(surface.content_rect, column, row))
+        .cloned()
+}
+
+/// The edges of a floating pane at `rect` that a press on a cell takes. The top one moves
+/// the pane, so it takes none.
+fn floating_edges_at(rect: AttachRect, column: u16, row: u16) -> FloatingEdges {
+    if row == rect.y {
+        return FloatingEdges::default();
+    }
+    FloatingEdges {
+        left: column == rect.x,
+        right: rect_max_x(rect) == Some(column),
+        bottom: rect_max_y(rect) == Some(row),
+    }
+}
+
+pub(super) const fn floating_resize_shape(
+    edges: FloatingEdges,
+) -> Option<bmux_terminal_protocol::pointer_shape::PointerShape> {
+    use bmux_terminal_protocol::pointer_shape::PointerShape;
+    match (edges.left, edges.right, edges.bottom) {
+        (true, _, true) => Some(PointerShape::NeswResize),
+        (false, true, true) => Some(PointerShape::NwseResize),
+        (true, _, false) | (false, true, false) => Some(PointerShape::EwResize),
+        (false, false, true) => Some(PointerShape::NsResize),
+        (false, false, false) => None,
+    }
 }
 
 /// Hover intent reuses acquisition geometry, but only from successfully
@@ -25164,35 +25272,84 @@ pub(super) fn committed_pointer_border_intent(
             },
         );
     }
-    floating_drag_surface_at(layout, column, row).map(|_| PointerShape::Grab)
+    let surface = floating_drag_surface_at(layout, column, row)?;
+    let edges = floating_edges_at(surface.rect, column, row);
+    floating_resize_shape(edges)
+        .filter(|_| view.mouse.config.resize_borders)
+        .or(Some(PointerShape::Grab))
 }
 
-fn floating_drag_position(drag: AttachMouseFloatingDrag, column: u16, row: u16) -> (u16, u16) {
+/// The smallest floating pane: a border around some content.
+const MIN_FLOATING_SIZE: (u16, u16) = (4, 3);
+
+/// Where a dragged floating pane goes, within the area it began in.
+fn floating_drag_rect(drag: AttachMouseFloatingDrag, column: u16, row: u16) -> AttachRect {
+    let AttachMouseFloatingDrag {
+        edges, start, area, ..
+    } = drag;
+    // `value` moved by `by`, no further than from `low` to `high`.
+    let moved = |value: u16, by: i32, low: u16, high: u16| {
+        let high = i32::from(high.max(low));
+        u16::try_from((i32::from(value) + by).clamp(i32::from(low), high)).unwrap_or(u16::MAX)
+    };
     let dx = i32::from(column) - i32::from(drag.start_column);
     let dy = i32::from(row) - i32::from(drag.start_row);
-    let max_x = drag
-        .scene_max_x
-        .saturating_sub(drag.width.saturating_sub(1));
-    let max_y = drag
-        .scene_max_y
-        .saturating_sub(drag.height.saturating_sub(1));
-    (
-        u16::try_from((i32::from(drag.start_x) + dx).clamp(0, i32::from(max_x)))
-            .unwrap_or(u16::MAX),
-        u16::try_from((i32::from(drag.start_y) + dy).clamp(0, i32::from(max_y)))
-            .unwrap_or(u16::MAX),
-    )
+    let area_right = area.x.saturating_add(area.w);
+    let area_bottom = area.y.saturating_add(area.h);
+    let mut rect = start;
+    if !edges.any() {
+        rect.x = moved(start.x, dx, area.x, area_right.saturating_sub(start.w));
+        rect.y = moved(start.y, dy, area.y, area_bottom.saturating_sub(start.h));
+    }
+    if edges.left {
+        let right = start.x.saturating_add(start.w);
+        rect.x = moved(
+            start.x,
+            dx,
+            area.x,
+            right.saturating_sub(MIN_FLOATING_SIZE.0),
+        );
+        rect.w = right.saturating_sub(rect.x);
+    } else if edges.right {
+        let widest = area_right.saturating_sub(start.x);
+        rect.w = moved(start.w, dx, MIN_FLOATING_SIZE.0, widest);
+    }
+    if edges.bottom {
+        let highest = area_bottom.saturating_sub(start.y);
+        rect.h = moved(start.h, dy, MIN_FLOATING_SIZE.1, highest);
+    }
+    rect
 }
 
-fn attach_scene_bounds(view_state: &AttachViewState) -> Option<(u16, u16)> {
-    let layout_state = view_state.cached_layout_state.as_ref()?;
-    layout_state
-        .scene
-        .surfaces
-        .iter()
-        .filter(|surface| surface.visible)
-        .filter_map(|surface| Some((rect_max_x(surface.rect)?, rect_max_y(surface.rect)?)))
-        .reduce(|(max_x, max_y), (x, y)| (max_x.max(x), max_y.max(y)))
+/// What the tiled panes cover, where floating ones may be. Without a tiled pane, everything:
+/// the session keeps its panes within its area anyway.
+fn attach_tiled_area(view_state: &AttachViewState) -> AttachRect {
+    let tiled = view_state.cached_layout_state.iter().flat_map(|layout| {
+        layout
+            .scene
+            .surfaces
+            .iter()
+            .filter(|surface| surface.visible && surface.kind == AttachSurfaceKind::Pane)
+            .map(|surface| surface.rect)
+    });
+    tiled
+        .reduce(|all, rect| {
+            let (x, y) = (all.x.min(rect.x), all.y.min(rect.y));
+            let right = (all.x + all.w).max(rect.x + rect.w);
+            let bottom = (all.y + all.h).max(rect.y + rect.h);
+            AttachRect {
+                x,
+                y,
+                w: right - x,
+                h: bottom - y,
+            }
+        })
+        .unwrap_or(AttachRect {
+            x: 0,
+            y: 0,
+            w: u16::MAX,
+            h: u16::MAX,
+        })
 }
 
 fn attach_rect_contains(rect: AttachRect, column: u16, row: u16) -> bool {
@@ -25225,6 +25382,9 @@ fn resize_separator_at(
     row: u16,
     last_applied_at: Instant,
 ) -> Option<AttachMouseResizeDrag> {
+    if floating_surface_at(layout_state, column, row).is_some() {
+        return None;
+    }
     let pane_surfaces = layout_state
         .scene
         .surfaces
@@ -34814,24 +34974,21 @@ mod tests {
     }
 
     #[test]
-    fn floating_drag_position_clamps_top_left_and_applies_delta() {
+    fn a_dragged_floating_pane_stays_in_its_area() {
+        let rect = |x, y, w, h| AttachRect { x, y, w, h };
         let drag = AttachMouseFloatingDrag {
             pane_id: Uuid::new_v4(),
-            start_x: 5,
-            start_y: 4,
-            width: 8,
-            height: 5,
-            scene_max_x: 19,
-            scene_max_y: 9,
-            last_x: 5,
-            last_y: 4,
+            edges: FloatingEdges::default(),
+            start: rect(5, 4, 8, 5),
+            last: rect(5, 4, 8, 5),
+            area: rect(2, 1, 18, 9),
             start_column: 10,
-            start_row: 10,
+            start_row: 4,
         };
 
-        assert_eq!(floating_drag_position(drag, 12, 11), (7, 5));
-        assert_eq!(floating_drag_position(drag, 30, 30), (12, 5));
-        assert_eq!(floating_drag_position(drag, 0, 0), (0, 0));
+        assert_eq!(floating_drag_rect(drag, 12, 5), rect(7, 5, 8, 5));
+        assert_eq!(floating_drag_rect(drag, 30, 30), rect(12, 5, 8, 5));
+        assert_eq!(floating_drag_rect(drag, 0, 0), rect(2, 1, 8, 5));
     }
 
     #[test]
