@@ -1,17 +1,26 @@
 //! Mixed Content (W3C Mixed Content Level 2) and `upgrade-insecure-requests` (W3C
 //! Upgrade Insecure Requests).
 
-use switchy_url::{HostRef, Url};
+use switchy_url::{HostRef, Origin, Url};
 
 use crate::request::{Destination, FetchClient, Initiator, Request};
-use crate::site::{is_trustworthy_origin, is_trustworthy_url};
+use crate::site::is_trustworthy_url;
 
-/// "Does settings prohibit mixed security contexts?".
+/// "Does settings prohibit mixed security contexts?", for documents from `https:` and in them.
+///
+/// The standard says so for every potentially trustworthy origin, so also for
+/// `http://localhost`, but browsers let such pages ask `http:`, which who develops relies on.
 #[must_use]
 pub fn prohibits_mixed_content(client: &FetchClient) -> bool {
-    client
-        .prohibits_mixed_content
-        .unwrap_or_else(|| is_trustworthy_origin(&client.origin))
+    client.prohibits_mixed_content.unwrap_or_else(|| {
+        is_https(&client.origin)
+            || client.creation_url.scheme() == "https"
+            || client.ancestor_origins.iter().any(is_https)
+    })
+}
+
+fn is_https(origin: &Origin) -> bool {
+    matches!(origin, Origin::Tuple { scheme, .. } if scheme == "https")
 }
 
 fn host_is_ip(url: &Url) -> bool {
@@ -141,8 +150,31 @@ pub fn upgrade_insecure_request(request: &mut Request) -> bool {
 mod tests {
     use switchy_url::Url;
 
-    use super::{should_block_request, upgrade_mixed_content, upgrade_url};
+    use super::{
+        prohibits_mixed_content, should_block_request, upgrade_mixed_content, upgrade_url,
+    };
     use crate::request::{Destination, FetchClient, Request};
+
+    #[test]
+    fn only_documents_from_https_and_those_in_them_are_kept_from_http() {
+        let client = |url: &str| FetchClient::new(Url::parse(url).unwrap());
+        for (url, prohibits) in [
+            ("https://a.test/", true),
+            ("https://localhost/", true),
+            ("http://a.test/", false),
+            ("http://localhost:3000/", false),
+            ("http://127.0.0.1/", false),
+            ("file:///a.html", false),
+        ] {
+            let client = client(url);
+            assert_eq!(prohibits_mixed_content(&client), prohibits, "{url}");
+            let request = Request::new(Url::parse("http://b.test/").unwrap()).with_client(client);
+            assert_eq!(should_block_request(&request), prohibits, "{url}");
+        }
+        let mut framed = client("http://localhost:3000/");
+        framed.ancestor_origins = vec![client("https://a.test/").origin];
+        assert!(prohibits_mixed_content(&framed));
+    }
 
     #[test]
     fn upgrades_and_blocks() {

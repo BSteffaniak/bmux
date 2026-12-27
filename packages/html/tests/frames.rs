@@ -38,7 +38,13 @@ impl BlockingTransport for FrameServer {
             }
             "none" => headers.append("Content-Security-Policy", "frame-ancestors 'none'"),
             "noeval" => headers.append("Content-Security-Policy", "script-src 'unsafe-inline'"),
+            "plain" => headers.append("Access-Control-Allow-Origin", "*"),
             _ => {}
+        }
+        if name == "asks" {
+            let body = "<script>const tell = (what) => parent.postMessage(what, '*');
+                fetch('http://far.test/plain.html').then(() => tell('got it'), () => tell('refused'));</script>";
+            return Ok(HttpResponse::new(200, headers, body));
         }
         let body = format!(
             "<script>let e; try {{ eval('1'); e = 'eval'; }} catch (x) {{ e = x.name; }} parent.postMessage('{name}:' + e, '*');</script>"
@@ -462,5 +468,37 @@ mod frame_input {
         assert!(after.row > before.row, "{before:?} -> {after:?}");
         // Find reaches the frame's text, even what its root has not scrolled to.
         assert_eq!(document.find_all("tall").unwrap().len(), 1);
+    }
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn frames_in_pages_from_https_are_kept_from_http() {
+    for (base, answer) in [
+        ("https://app.test/", "refused"),
+        ("http://app.test/", "got it"),
+        ("http://localhost:3000/", "got it"),
+    ] {
+        let document = HtmlEngine::native()
+            .with_network(NetworkHooks {
+                transport: Some(Arc::new(FrameServer)),
+                ..NetworkHooks::default()
+            })
+            .load(
+                "<script>window.log = []; onmessage = (e) => log.push(e.data);</script>
+                <iframe src='http://localhost:8080/asks.html'></iframe>",
+                Some(base),
+                PagePolicy {
+                    script: ScriptPolicy::On,
+                    network: NetworkPolicy::Allow {
+                        hosts: std::collections::BTreeSet::new(),
+                    },
+                    ..PagePolicy::default()
+                },
+            )
+            .unwrap();
+        let _ = document.layout(Viewport::new(40, 10));
+        settle(&document);
+        assert_eq!(eval(&document, "log.join()"), answer, "{base}");
     }
 }

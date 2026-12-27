@@ -1083,7 +1083,7 @@ impl AssetLoader {
     /// A loader for the document of a frame at `base`, under the same page policy, resolver
     /// and network. With `inherit` (a `srcdoc` or `about:blank` frame, whose policy container
     /// is its parent's), this document's CSP list governs it too, and it counts as from the same
-    /// address.
+    /// address. What keeps this document from mixed content does so there, too.
     ///
     /// # Errors
     ///
@@ -1102,6 +1102,15 @@ impl AssetLoader {
             response,
             Arc::clone(&self.refused_address),
         )?;
+        if self.prohibits_mixed_content() {
+            let mut fetchers = loader
+                .fetchers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for client in fetchers.clients_mut() {
+                client.prohibits_mixed_content = Some(true);
+            }
+        }
         if inherit {
             let csp = self.csp_list();
             let address = self.address_kind();
@@ -1148,6 +1157,11 @@ impl AssetLoader {
     #[must_use]
     pub fn refused_address(&self) -> Option<AddressRefusal> {
         self.refused_address.get().cloned()
+    }
+
+    fn prohibits_mixed_content(&self) -> bool {
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        bmux_web_fetch::mixed_content::prohibits_mixed_content(fetchers.network.client())
     }
 
     fn address_kind(&self) -> AddressKind {
