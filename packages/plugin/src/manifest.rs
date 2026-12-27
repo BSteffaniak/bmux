@@ -138,6 +138,11 @@ pub struct PluginManifest {
     pub entry_args: Vec<String>,
     #[serde(default)]
     pub process_persistent_worker: bool,
+    /// The version of the process protocol the plugin speaks: 1, or 2, which
+    /// lets it call the host, serve checked contracts and stream. 2 needs
+    /// `process_persistent_worker`.
+    #[serde(default = "default_process_protocol")]
+    pub process_protocol: u16,
     #[serde(default)]
     pub plugin_api: PluginManifestCompatibility,
     #[serde(default)]
@@ -258,6 +263,21 @@ impl PluginManifest {
         Self::from_toml_str(&contents)
     }
 
+    fn validate_process_protocol(&self) -> Result<()> {
+        use bmux_plugin_sdk::{PROCESS_RUNTIME_PROTOCOL_V1, PROCESS_RUNTIME_PROTOCOL_V2};
+        let problem = match self.process_protocol {
+            PROCESS_RUNTIME_PROTOCOL_V1 => return Ok(()),
+            PROCESS_RUNTIME_PROTOCOL_V2 if self.process_persistent_worker => return Ok(()),
+            PROCESS_RUNTIME_PROTOCOL_V2 => {
+                "`process_protocol = 2` needs `process_persistent_worker = true`".to_string()
+            }
+            other => format!("this bmux has no `process_protocol = {other}`; it has 1 and 2"),
+        };
+        Err(PluginError::ServiceProtocol {
+            details: format!("plugin '{}': {problem}", self.id),
+        })
+    }
+
     /// # Errors
     ///
     /// Returns an error when the manifest cannot be converted into a checked
@@ -293,10 +313,12 @@ impl PluginManifest {
                         .ok_or_else(|| PluginError::MissingEntryPath {
                             plugin_id: self.id.clone(),
                         })?;
+                    self.validate_process_protocol()?;
                     PluginEntrypoint::Process {
                         command,
                         args: self.entry_args.clone(),
                         persistent_worker: self.process_persistent_worker,
+                        protocol: self.process_protocol,
                     }
                 }
             },
@@ -373,6 +395,10 @@ fn extension_point_id_is_valid(value: &str) -> bool {
         && version.strip_prefix('v').is_some_and(|digits| {
             !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
         })
+}
+
+const fn default_process_protocol() -> u16 {
+    bmux_plugin_sdk::PROCESS_RUNTIME_PROTOCOL_V1
 }
 
 const fn default_true() -> bool {
@@ -707,8 +733,37 @@ process_persistent_worker = true
                 ref command,
                 ref args,
                 persistent_worker: true,
+                protocol: 1,
             } if command == "python3" && args == &vec!["plugin.py".to_string(), "--stdio".to_string()]
         ));
+    }
+
+    #[test]
+    fn protocol_2_needs_a_persistent_worker_and_later_ones_are_refused() {
+        let declared = |protocol: u16, persistent: bool| {
+            PluginManifest::from_toml_str(&format!(
+                r#"
+id = "test.process"
+name = "Process Runtime"
+version = "0.1.0"
+runtime = "process"
+entry = "python3"
+process_persistent_worker = {persistent}
+process_protocol = {protocol}
+"#
+            ))
+            .expect("manifest should parse")
+            .to_declaration()
+            .map(|declaration| declaration.entrypoint)
+        };
+        assert!(matches!(
+            declared(2, true),
+            Ok(PluginEntrypoint::Process { protocol: 2, .. })
+        ));
+        let error = declared(2, false).expect_err("nothing to call from");
+        assert!(error.to_string().contains("process_persistent_worker"));
+        let error = declared(3, true).expect_err("unknown");
+        assert!(error.to_string().contains("process_protocol = 3"));
     }
 
     #[test]

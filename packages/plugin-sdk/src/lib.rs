@@ -89,6 +89,7 @@ mod host;
 mod host_services;
 mod plugin_support;
 mod process_runtime;
+mod process_runtime_v2;
 pub mod prompt;
 mod ready;
 mod route_access;
@@ -218,6 +219,12 @@ pub use process_runtime::{
     decode_process_invocation_response, decode_process_runtime_frame,
     encode_process_invocation_request, encode_process_invocation_response,
     encode_process_runtime_frame, split_process_runtime_frames,
+};
+pub use process_runtime_v2::{
+    PROCESS_RUNTIME_MAGIC_V2, PROCESS_RUNTIME_MAX_FRAME_BYTES, PROCESS_RUNTIME_MAX_OPEN_CALLS,
+    PROCESS_RUNTIME_PROTOCOL_V2, PROCESS_RUNTIME_STREAM_WINDOW, PROCESS_RUNTIME_TRANSPORT_STDIO_V2,
+    ProcessHostCall, ProcessHostFrame, ProcessPluginFrame, ProcessTurn, decode_process_host_frame,
+    decode_process_plugin_frame, encode_process_host_frame, encode_process_plugin_frame,
 };
 pub use ready::{ReadySignalDecl, ReadyStatus, ReadyTracker};
 pub use route_access::{

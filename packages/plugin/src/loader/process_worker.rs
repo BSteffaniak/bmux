@@ -40,9 +40,9 @@ use switchy_time::Instant;
 /// How often a supervisor looks at a worker that seems to run. A worker's end
 /// is normally seen at once, by the end of its stdout; only one whose own
 /// children keep that open is found this way.
-const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+pub(super) const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// How long the last output of a worker that ended may take to be read.
-const LAST_OUTPUT_WAIT: Duration = Duration::from_millis(200);
+pub(super) const LAST_OUTPUT_WAIT: Duration = Duration::from_millis(200);
 /// A longer line on stderr is logged in parts.
 const STDERR_LINE_BYTES: u64 = 8 * 1024;
 /// How much of the latest stderr is kept for error messages.
@@ -96,6 +96,80 @@ pub(super) struct Program {
     pub current_dir: Option<PathBuf>,
 }
 
+impl Program {
+    /// Start it as a worker that speaks `transport`, with its pipes.
+    pub fn spawn(&self, transport: &str) -> Result<(Child, ChildStdin, ChildStdout, ChildStderr)> {
+        let mut command = Command::new(&self.command);
+        if let Some(current_dir) = &self.current_dir {
+            command.current_dir(current_dir);
+        }
+        let mut child = command
+            .args(&self.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env(PROCESS_RUNTIME_ENV_PROTOCOL, transport)
+            .env(PROCESS_RUNTIME_ENV_PLUGIN_ID, &self.plugin_id)
+            .env(PROCESS_RUNTIME_ENV_PERSISTENT_WORKER, "1")
+            .spawn()
+            .map_err(|error| PluginError::ProcessPluginSpawn {
+                plugin_id: self.plugin_id.clone(),
+                command: self.command.clone(),
+                details: error.to_string(),
+            })?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(PluginError::ServiceProtocol {
+                details: "persistent process pipe missing".to_string(),
+            });
+        };
+        Ok((child, stdin, stdout, stderr))
+    }
+}
+
+/// How often a worker failed in a row, and when the next start may be.
+#[derive(Debug, Default)]
+pub(super) struct Backoff {
+    failures: u32,
+    not_before: Option<Instant>,
+}
+
+impl Backoff {
+    /// How long until the next start.
+    pub fn wait(&self) -> Duration {
+        self.not_before.map_or(Duration::ZERO, |at| {
+            at.saturating_duration_since(Instant::now())
+        })
+    }
+
+    /// Refuse a start before its time.
+    pub fn check(&self) -> Result<()> {
+        let wait = self.wait();
+        if wait.is_zero() {
+            return Ok(());
+        }
+        Err(PluginError::ServiceProtocol {
+            details: format!(
+                "persistent process worker failed {} times in a row; it starts again in {}ms",
+                self.failures,
+                wait.as_millis()
+            ),
+        })
+    }
+
+    pub fn failed(&mut self, had_settled: bool, limits: &Limits) {
+        self.failures = if had_settled {
+            1
+        } else {
+            self.failures.saturating_add(1)
+        };
+        self.not_before = Some(Instant::now() + limits.delay(self.failures));
+    }
+}
+
 /// A plugin's worker, whichever process currently is it.
 #[derive(Debug)]
 pub(super) struct PersistentWorker(Arc<Shared>);
@@ -121,25 +195,23 @@ struct State {
     activation: Option<ProcessInvocationRequest>,
     /// Whether a supervisor thread runs.
     supervised: bool,
-    /// Failures in a row, and when the next start may be.
-    failures: u32,
-    not_before: Option<Instant>,
+    backoff: Backoff,
 }
 
 /// Wakes the supervisor before its next look.
 #[derive(Debug, Default)]
-struct Wake {
+pub(super) struct Wake {
     woken: Mutex<bool>,
     changed: Condvar,
 }
 
 impl Wake {
-    fn signal(&self) {
+    pub fn signal(&self) {
         *lock(&self.woken) = true;
         self.changed.notify_all();
     }
 
-    fn wait(&self, at_most: Duration) {
+    pub fn wait(&self, at_most: Duration) {
         let (mut woken, _) = self
             .changed
             .wait_timeout_while(lock(&self.woken), at_most, |woken| !*woken)
@@ -213,20 +285,20 @@ impl Drop for Interruptible<'_> {
 }
 
 /// Every value kept under these locks is whole after each change.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What a request is to the worker's life.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Purpose {
+pub(super) enum Purpose {
     Activate,
     Deactivate,
     Serve,
 }
 
 impl Purpose {
-    fn of(request: &ProcessInvocationRequest) -> Self {
+    pub fn of(request: &ProcessInvocationRequest) -> Self {
         match request {
             ProcessInvocationRequest::Lifecycle { symbol, .. }
                 if symbol == PROCESS_ACTIVATE_HOOK =>
@@ -397,20 +469,11 @@ impl Shared {
             if state.process.is_some() {
                 let _ = self.fail(state, &Failure::Exited);
             }
-            let wait = state.wait();
-            if !wait.is_zero() {
-                return Err(PluginError::ServiceProtocol {
-                    details: format!(
-                        "persistent process worker failed {} times in a row; it starts again in {}ms",
-                        state.failures,
-                        wait.as_millis()
-                    ),
-                });
-            }
+            state.backoff.check()?;
             match WorkerProcess::start(&self.program, &self.publisher, &self.wake) {
                 Ok(process) => state.process = Some(process),
                 Err(error) => {
-                    state.failed(false, &self.limits);
+                    state.backoff.failed(false, &self.limits);
                     return Err(error);
                 }
             }
@@ -544,7 +607,7 @@ impl Shared {
         }
         // The end of a process found here is not counted yet, so its delay is
         // not known: `running` counts it first.
-        if state.process.is_some() || state.wait().is_zero() {
+        if state.process.is_some() || state.backoff.wait().is_zero() {
             match self.running(&mut state) {
                 Ok(_) => {
                     info!(
@@ -560,7 +623,7 @@ impl Shared {
                 ),
             }
         }
-        Some(state.wait())
+        Some(state.backoff.wait())
     }
 }
 
@@ -570,33 +633,17 @@ impl State {
         self.process.as_mut().is_some_and(WorkerProcess::runs)
     }
 
-    /// How long until the next start.
-    fn wait(&self) -> Duration {
-        self.not_before.map_or(Duration::ZERO, |at| {
-            at.saturating_duration_since(Instant::now())
-        })
-    }
-
-    fn failed(&mut self, had_settled: bool, limits: &Limits) {
-        self.failures = if had_settled {
-            1
-        } else {
-            self.failures.saturating_add(1)
-        };
-        self.not_before = Some(Instant::now() + limits.delay(self.failures));
-    }
-
     fn drop_process(&mut self, limits: &Limits) {
         if let Some(process) = self.process.take() {
             let settled = process.served || process.started.elapsed() >= limits.settled_after;
             drop(process);
-            self.failed(settled, limits);
+            self.backoff.failed(settled, limits);
         }
     }
 }
 
 /// The activation to repeat: its data, without this invocation's authority.
-fn kept_activation(request: &ProcessInvocationRequest) -> ProcessInvocationRequest {
+pub(super) fn kept_activation(request: &ProcessInvocationRequest) -> ProcessInvocationRequest {
     let mut request = request.clone();
     if let ProcessInvocationRequest::Lifecycle { context, .. } = &mut request {
         context.host_kernel_bridge = None;
@@ -606,7 +653,7 @@ fn kept_activation(request: &ProcessInvocationRequest) -> ProcessInvocationReque
 }
 
 /// Why a lifecycle answer is not a success, if it is not.
-fn refused(response: &ProcessInvocationResponse) -> Option<String> {
+pub(super) fn refused(response: &ProcessInvocationResponse) -> Option<String> {
     match response {
         ProcessInvocationResponse::Lifecycle { status: 0, .. }
         | ProcessInvocationResponse::Error {
@@ -618,7 +665,7 @@ fn refused(response: &ProcessInvocationResponse) -> Option<String> {
     }
 }
 
-const fn invocation_id(request: &ProcessInvocationRequest) -> &PluginInvocationId {
+pub(super) const fn invocation_id(request: &ProcessInvocationRequest) -> &PluginInvocationId {
     match request {
         ProcessInvocationRequest::Command { invocation_id, .. }
         | ProcessInvocationRequest::Lifecycle { invocation_id, .. }
@@ -682,37 +729,7 @@ impl WorkerProcess {
         publisher: &Arc<ProcessPublisher>,
         wake: &Arc<Wake>,
     ) -> Result<Self> {
-        let mut command = Command::new(&program.command);
-        if let Some(current_dir) = &program.current_dir {
-            command.current_dir(current_dir);
-        }
-        let mut child = command
-            .args(&program.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env(
-                PROCESS_RUNTIME_ENV_PROTOCOL,
-                PROCESS_RUNTIME_TRANSPORT_STDIO_V1,
-            )
-            .env(PROCESS_RUNTIME_ENV_PLUGIN_ID, &program.plugin_id)
-            .env(PROCESS_RUNTIME_ENV_PERSISTENT_WORKER, "1")
-            .spawn()
-            .map_err(|error| PluginError::ProcessPluginSpawn {
-                plugin_id: program.plugin_id.clone(),
-                command: program.command.clone(),
-                details: error.to_string(),
-            })?;
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(PluginError::ServiceProtocol {
-                details: "persistent process pipe missing".to_string(),
-            });
-        };
-
+        let (child, stdin, stdout, stderr) = program.spawn(PROCESS_RUNTIME_TRANSPORT_STDIO_V1)?;
         let (requests, outgoing) = mpsc::channel();
         thread::spawn(move || write_requests(stdin, &outgoing));
         let answers = Arc::new(Answers::default());
@@ -791,12 +808,7 @@ impl WorkerProcess {
                 .changed
                 .wait_timeout_while(lock(&answers.state), left(), |state| state.ended.is_none()),
         );
-        let stderr = &self.stderr;
-        drop(
-            stderr
-                .changed
-                .wait_timeout_while(lock(&stderr.state), left(), |state| !state.closed),
-        );
+        self.stderr.settle(left());
     }
 }
 
@@ -928,7 +940,7 @@ impl AnswersState {
 
 /// The latest of what a process wrote to stderr.
 #[derive(Debug, Default)]
-struct StderrTail {
+pub(super) struct StderrTail {
     state: Mutex<StderrState>,
     changed: Condvar,
 }
@@ -942,7 +954,7 @@ struct StderrState {
 
 impl StderrTail {
     /// Log every line of `stderr` as it comes.
-    fn follow(&self, stderr: ChildStderr, plugin_id: &str) {
+    pub fn follow(&self, stderr: ChildStderr, plugin_id: &str) {
         let mut reader = BufReader::new(stderr);
         loop {
             let mut line = Vec::new();
@@ -963,7 +975,15 @@ impl StderrTail {
         self.changed.notify_all();
     }
 
-    fn latest(&self) -> String {
+    /// Wait at most `limit` for the end of it.
+    pub fn settle(&self, limit: Duration) {
+        drop(
+            self.changed
+                .wait_timeout_while(lock(&self.state), limit, |state| !state.closed),
+        );
+    }
+
+    pub fn latest(&self) -> String {
         let lines: Vec<String> = lock(&self.state).lines.iter().cloned().collect();
         lines.join("\n")
     }
@@ -999,4 +1019,4 @@ fn read_framed_payload(reader: &mut BufReader<ChildStdout>) -> std::io::Result<V
 
 #[cfg(all(test, unix))]
 #[path = "process_worker_tests.rs"]
-mod tests;
+pub(super) mod tests;

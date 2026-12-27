@@ -4,6 +4,10 @@ pub mod scoped;
 #[path = "loader/process_worker.rs"]
 mod process_worker;
 
+#[path = "loader/process_duplex.rs"]
+mod process_duplex;
+pub use process_duplex::{ProcessHost, ProcessInvocation};
+
 #[path = "executable_identity.rs"]
 mod executable_identity;
 pub use executable_identity::{
@@ -28,10 +32,10 @@ use bmux_plugin_sdk::{
     HostConnectionInfo, HostKernelBridge, HostKernelBridgeRequest, HostKernelBridgeResponse,
     HostMetadata, HostScope, NativeCommandContext, NativeLifecycleContext, NativeServiceContext,
     PROCESS_RUNTIME_ENV_PLUGIN_ID, PROCESS_RUNTIME_ENV_PROTOCOL, PROCESS_RUNTIME_PROTOCOL_V1,
-    PROCESS_RUNTIME_TRANSPORT_STDIO_V1, PluginCliCommandRequest, PluginCliCommandResponse,
-    PluginError, PluginEvent, PluginInvocationId, ProcessInvocationRequest,
-    ProcessInvocationResponse, RegisteredService, Result, ServiceKind, ServiceRequest,
-    ServiceResponse, decode_process_invocation_response, decode_service_message,
+    PROCESS_RUNTIME_PROTOCOL_V2, PROCESS_RUNTIME_TRANSPORT_STDIO_V1, PluginCliCommandRequest,
+    PluginCliCommandResponse, PluginError, PluginEvent, PluginInvocationId,
+    ProcessInvocationRequest, ProcessInvocationResponse, RegisteredService, Result, ServiceKind,
+    ServiceRequest, ServiceResponse, decode_process_invocation_response, decode_service_message,
     encode_host_kernel_bridge_cli_command_payload,
     encode_host_kernel_bridge_plugin_command_payload, encode_process_invocation_request,
     encode_service_message,
@@ -65,10 +69,20 @@ struct ProcessPluginRuntime {
     command: String,
     args: Vec<String>,
     current_dir: Option<PathBuf>,
-    /// The worker that serves every invocation, for a plugin that has one.
-    persistent: Option<Arc<process_worker::PersistentWorker>>,
+    worker: ProcessWorker,
     metrics: Arc<ProcessRuntimeMetrics>,
     publisher: Arc<ProcessPublisher>,
+}
+
+/// What serves a process plugin's invocations.
+#[derive(Debug, Clone)]
+enum ProcessWorker {
+    /// A process for each.
+    OneShot,
+    /// One process, one at a time.
+    Persistent(Arc<process_worker::PersistentWorker>),
+    /// One process, which may also call the host.
+    Duplex(Arc<process_duplex::DuplexWorker>),
 }
 
 /// Where a process plugin's publications go: the host event bus it is bound
@@ -208,23 +222,23 @@ impl ProcessPluginRuntime {
         plugin_id: &str,
         argv: &[String],
         request: &ProcessInvocationRequest,
+        with: &ProcessInvocation,
     ) -> Result<(Option<ProcessInvocationResponse>, std::process::ExitStatus)> {
         let started = Instant::now();
-        let result = self.persistent.as_ref().map_or_else(
-            || self.invoke_one_shot(plugin_id, argv, request),
-            |worker| {
-                let response = worker.invoke(request)?;
-                Ok((response, success_exit_status()))
-            },
-        );
+        let answered = |response| (response, success_exit_status());
+        let result = match &self.worker {
+            ProcessWorker::OneShot => self.invoke_one_shot(plugin_id, argv, request),
+            ProcessWorker::Persistent(worker) => worker.invoke(request).map(answered),
+            ProcessWorker::Duplex(worker) => worker.invoke(request, with).map(answered),
+        };
         let mut payload = PhasePayload::new("plugin.process.invoke")
             .field("plugin_id", plugin_id)
             .field(
                 "runtime",
-                if self.persistent.is_some() {
-                    "persistent"
-                } else {
-                    "one_shot"
+                match &self.worker {
+                    ProcessWorker::OneShot => "one_shot",
+                    ProcessWorker::Persistent(_) => "persistent",
+                    ProcessWorker::Duplex(_) => "duplex",
                 },
             )
             .field("operation", process_request_operation(request))
@@ -1343,8 +1357,27 @@ impl LoadedPlugin {
     ) -> bmux_plugin_sdk::TypedServiceRegistry {
         bmux_plugin_sdk::TypedServiceRegistry::new()
     }
-    fn ensure_process_protocol_version(operation: &str, protocol_version: u16) -> Result<()> {
-        if protocol_version == PROCESS_RUNTIME_PROTOCOL_V1 {
+    /// Whether this plugin calls the host while it serves, and streams
+    /// (`process_protocol = 2`).
+    #[must_use]
+    pub const fn calls_host(&self) -> bool {
+        matches!(self.runtime.worker, ProcessWorker::Duplex(_))
+    }
+
+    const fn process_protocol(&self) -> u16 {
+        if self.calls_host() {
+            PROCESS_RUNTIME_PROTOCOL_V2
+        } else {
+            PROCESS_RUNTIME_PROTOCOL_V1
+        }
+    }
+
+    fn ensure_process_protocol_version(
+        &self,
+        operation: &str,
+        protocol_version: u16,
+    ) -> Result<()> {
+        if protocol_version == self.process_protocol() {
             return Ok(());
         }
         Err(PluginError::ServiceProtocol {
@@ -1366,11 +1399,12 @@ impl LoadedPlugin {
     }
 
     fn process_error_to_result(
+        &self,
         operation: &str,
         protocol_version: u16,
         details: String,
     ) -> Result<()> {
-        Self::ensure_process_protocol_version(operation, protocol_version)?;
+        self.ensure_process_protocol_version(operation, protocol_version)?;
         Err(PluginError::ServiceProtocol { details })
     }
 
@@ -1378,8 +1412,9 @@ impl LoadedPlugin {
         &self,
         argv: &[String],
         request: &ProcessInvocationRequest,
+        with: &ProcessInvocation,
     ) -> Result<(Option<ProcessInvocationResponse>, std::process::ExitStatus)> {
-        // v1's data envelope is preserved, but executable same-address-space
+        // The data envelope is preserved, but executable same-address-space
         // bridge capabilities must never be sent to an external process.
         let mut request = request.clone();
         match &mut request {
@@ -1398,7 +1433,7 @@ impl LoadedPlugin {
             _ => {}
         }
         self.runtime
-            .invoke(self.declaration.id.as_str(), argv, &request)
+            .invoke(self.declaration.id.as_str(), argv, &request, with)
     }
 
     #[must_use]
@@ -1447,13 +1482,34 @@ impl LoadedPlugin {
         arguments: &[String],
         context: Option<&NativeCommandContext>,
     ) -> Result<(i32, bmux_plugin_sdk::PluginCommandOutcome)> {
+        self.run_command_with(
+            command_name,
+            arguments,
+            context,
+            &ProcessInvocation::default(),
+        )
+    }
+
+    /// As [`Self::run_command_with_context_and_outcome`], for a plugin that
+    /// calls its host as `with` says.
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn run_command_with(
+        &self,
+        command_name: &str,
+        arguments: &[String],
+        context: Option<&NativeCommandContext>,
+        with: &ProcessInvocation,
+    ) -> Result<(i32, bmux_plugin_sdk::PluginCommandOutcome)> {
         if !self.supports_command(command_name) {
             return Err(PluginError::UnknownPluginCommand {
                 plugin_id: self.declaration.id.as_str().to_string(),
                 command: command_name.to_string(),
             });
         }
-        self.run_process_command(command_name, arguments, context)
+        self.run_process_command(command_name, arguments, context, with)
     }
 
     /// # Errors
@@ -1462,7 +1518,21 @@ impl LoadedPlugin {
     /// process invocation fails, or the plugin answers with another status
     /// than 0: it is not active then.
     pub fn activate(&self, context: &NativeLifecycleContext) -> Result<i32> {
-        match self.run_lifecycle(PROCESS_ACTIVATE_HOOK, context)? {
+        self.activate_with(context, &ProcessInvocation::default())
+    }
+
+    /// As [`Self::activate`]. The host of `with` also takes the calls the
+    /// plugin makes on its own while it is active.
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn activate_with(
+        &self,
+        context: &NativeLifecycleContext,
+        with: &ProcessInvocation,
+    ) -> Result<i32> {
+        match self.run_lifecycle(PROCESS_ACTIVATE_HOOK, context, with)? {
             0 => Ok(0),
             status => Err(PluginError::ServiceProtocol {
                 details: format!("the plugin did not activate: status {status}"),
@@ -1475,7 +1545,11 @@ impl LoadedPlugin {
     /// Returns an error when the lifecycle payload cannot be encoded or the
     /// process invocation fails.
     pub fn deactivate(&self, context: &NativeLifecycleContext) -> Result<i32> {
-        self.run_lifecycle(PROCESS_DEACTIVATE_HOOK, context)
+        self.run_lifecycle(
+            PROCESS_DEACTIVATE_HOOK,
+            context,
+            &ProcessInvocation::default(),
+        )
     }
 
     #[must_use]
@@ -1498,13 +1572,14 @@ impl LoadedPlugin {
             return Ok(None);
         }
         let request = ProcessInvocationRequest::Event {
-            protocol_version: PROCESS_RUNTIME_PROTOCOL_V1,
+            protocol_version: self.process_protocol(),
             invocation_id: PluginInvocationId::new(),
             plugin_id: self.declaration.id.as_str().to_string(),
             event: event.clone(),
         };
         let empty_argv: Vec<String> = Vec::new();
-        let (response, _) = self.invoke_process(&empty_argv, &request)?;
+        let (response, _) =
+            self.invoke_process(&empty_argv, &request, &ProcessInvocation::default())?;
         match response {
             None => Ok(None),
             Some(ProcessInvocationResponse::Event {
@@ -1512,7 +1587,7 @@ impl LoadedPlugin {
                 status,
                 ..
             }) => {
-                Self::ensure_process_protocol_version("event", protocol_version)?;
+                self.ensure_process_protocol_version("event", protocol_version)?;
                 Ok(status)
             }
             Some(ProcessInvocationResponse::Error {
@@ -1521,7 +1596,7 @@ impl LoadedPlugin {
                 status,
                 ..
             }) => {
-                Self::ensure_process_protocol_version("error", protocol_version)?;
+                self.ensure_process_protocol_version("error", protocol_version)?;
                 match status {
                     Some(0) => Ok(Some(0)),
                     _ => Err(PluginError::ServiceProtocol { details }),
@@ -1533,9 +1608,33 @@ impl LoadedPlugin {
 
     /// # Errors
     ///
-    /// Returns an error when the payload uses checked contracts (unsupported by
-    /// the process protocol) or the process invocation fails.
+    /// Returns an error when the payload uses checked contracts and the plugin
+    /// speaks protocol 1, which has none, or the process invocation fails.
     pub fn invoke_service(&self, context: &NativeServiceContext) -> Result<ServiceResponse> {
+        self.invoke_service_with(context, &ProcessInvocation::default())
+    }
+
+    /// As [`Self::invoke_service`], for a plugin that calls its host, streams
+    /// and is cancelled as `with` says.
+    ///
+    /// # Errors
+    ///
+    /// As there, and when a plugin of protocol 1 shall stream.
+    pub fn invoke_service_with(
+        &self,
+        context: &NativeServiceContext,
+        with: &ProcessInvocation,
+    ) -> Result<ServiceResponse> {
+        if self.calls_host() {
+            // Its worker holds it to the manifest's concurrency: what waits
+            // for the host must not keep out what the host waits for.
+            return self.invoke_process_service(context, with);
+        }
+        if with.events.is_some() {
+            return Err(PluginError::ServiceProtocol {
+                details: "a process plugin needs `process_protocol = 2` to stream".into(),
+            });
+        }
         let _permit =
             self.concurrency_gate
                 .acquire()
@@ -1544,30 +1643,35 @@ impl LoadedPlugin {
                 })?;
         if bmux_plugin_sdk::service_contract::is_checked(&context.request.payload) {
             return Err(PluginError::ServiceProtocol {
-                details: "checked service contracts unsupported by process provider".into(),
+                details: "a process plugin needs `process_protocol = 2` to serve checked contracts"
+                    .into(),
             });
         }
-        self.invoke_process_service(context)
+        self.invoke_process_service(context, with)
     }
 
-    fn invoke_process_service(&self, context: &NativeServiceContext) -> Result<ServiceResponse> {
+    fn invoke_process_service(
+        &self,
+        context: &NativeServiceContext,
+        with: &ProcessInvocation,
+    ) -> Result<ServiceResponse> {
         let invocation_id = context.cancellation.invocation_id.clone();
         let request = ProcessInvocationRequest::Service {
-            protocol_version: PROCESS_RUNTIME_PROTOCOL_V1,
+            protocol_version: self.process_protocol(),
             invocation_id: invocation_id.clone(),
             cancellation: context.cancellation.clone(),
             plugin_id: self.declaration.id.as_str().to_string(),
             context: context.clone(),
         };
         let empty_argv: Vec<String> = Vec::new();
-        let (response, _) = self.invoke_process(&empty_argv, &request)?;
+        let (response, _) = self.invoke_process(&empty_argv, &request, with)?;
         match response {
             Some(ProcessInvocationResponse::Service {
                 protocol_version,
                 invocation_id: response_invocation_id,
                 response,
             }) => {
-                Self::ensure_process_protocol_version("service", protocol_version)?;
+                self.ensure_process_protocol_version("service", protocol_version)?;
                 if response_invocation_id != invocation_id {
                     return Err(PluginError::ServiceProtocol {
                         details: format!(
@@ -1582,7 +1686,7 @@ impl LoadedPlugin {
                 details,
                 ..
             }) => {
-                Self::process_error_to_result("service", protocol_version, details)?;
+                self.process_error_to_result("service", protocol_version, details)?;
                 unreachable!("process_error_to_result always returns Err")
             }
             None => Err(PluginError::UnsupportedPluginRuntime {
@@ -1593,7 +1697,12 @@ impl LoadedPlugin {
         }
     }
 
-    fn run_lifecycle(&self, hook: &str, context: &NativeLifecycleContext) -> Result<i32> {
+    fn run_lifecycle(
+        &self,
+        hook: &str,
+        context: &NativeLifecycleContext,
+        with: &ProcessInvocation,
+    ) -> Result<i32> {
         let total_started = Instant::now();
         let encode_started = Instant::now();
         let context = context.clone();
@@ -1611,21 +1720,21 @@ impl LoadedPlugin {
         let status = {
             let invocation_id = PluginInvocationId::new();
             let request = ProcessInvocationRequest::Lifecycle {
-                protocol_version: PROCESS_RUNTIME_PROTOCOL_V1,
+                protocol_version: self.process_protocol(),
                 invocation_id,
                 plugin_id: self.declaration.id.as_str().to_string(),
                 symbol: hook.to_string(),
                 context,
             };
             let empty_argv: Vec<String> = Vec::new();
-            let (response, status) = self.invoke_process(&empty_argv, &request)?;
+            let (response, status) = self.invoke_process(&empty_argv, &request, with)?;
             match response {
                 Some(ProcessInvocationResponse::Lifecycle {
                     protocol_version,
                     status,
                     ..
                 }) => {
-                    Self::ensure_process_protocol_version("lifecycle", protocol_version)?;
+                    self.ensure_process_protocol_version("lifecycle", protocol_version)?;
                     status
                 }
                 Some(ProcessInvocationResponse::Error {
@@ -1634,7 +1743,7 @@ impl LoadedPlugin {
                     status,
                     ..
                 }) => {
-                    Self::ensure_process_protocol_version("error", protocol_version)?;
+                    self.ensure_process_protocol_version("error", protocol_version)?;
                     match status {
                         // Why it did not activate says more than its status.
                         Some(status) if status == 0 || hook != PROCESS_ACTIVATE_HOOK => status,
@@ -1671,9 +1780,10 @@ impl LoadedPlugin {
         command_name: &str,
         arguments: &[String],
         context: Option<&NativeCommandContext>,
+        with: &ProcessInvocation,
     ) -> Result<(i32, bmux_plugin_sdk::PluginCommandOutcome)> {
         let request = ProcessInvocationRequest::Command {
-            protocol_version: PROCESS_RUNTIME_PROTOCOL_V1,
+            protocol_version: self.process_protocol(),
             invocation_id: PluginInvocationId::new(),
             plugin_id: self.declaration.id.as_str().to_string(),
             command_name: command_name.to_string(),
@@ -1683,7 +1793,7 @@ impl LoadedPlugin {
         let argv = std::iter::once(command_name.to_string())
             .chain(arguments.iter().cloned())
             .collect::<Vec<_>>();
-        let (response, status) = self.invoke_process(&argv, &request)?;
+        let (response, status) = self.invoke_process(&argv, &request, with)?;
 
         if let Some(response) = response {
             return match response {
@@ -1693,7 +1803,7 @@ impl LoadedPlugin {
                     outcome,
                     ..
                 } => {
-                    Self::ensure_process_protocol_version("command", protocol_version)?;
+                    self.ensure_process_protocol_version("command", protocol_version)?;
                     Ok((status, outcome.unwrap_or_default()))
                 }
                 ProcessInvocationResponse::Error {
@@ -1701,7 +1811,7 @@ impl LoadedPlugin {
                     details,
                     ..
                 } => {
-                    Self::process_error_to_result("command", protocol_version, details)?;
+                    self.process_error_to_result("command", protocol_version, details)?;
                     unreachable!("process_error_to_result always returns Err")
                 }
                 other => Err(Self::unexpected_process_response("command", &other)),
@@ -1912,6 +2022,7 @@ impl NativePluginLoader {
             command,
             args,
             persistent_worker,
+            protocol,
         } = &registered_plugin.declaration.entrypoint
         {
             let current_dir = registered_plugin
@@ -1923,19 +2034,29 @@ impl NativePluginLoader {
             let publisher = Arc::new(ProcessPublisher::for_declaration(
                 &registered_plugin.declaration,
             ));
-            let persistent = persistent_worker.then(|| {
-                Arc::new(process_worker::PersistentWorker::new(
-                    process_worker::Program {
-                        plugin_id: registered_plugin.declaration.id.as_str().to_string(),
-                        command: command.clone(),
-                        args: args.clone(),
-                        current_dir: current_dir.clone(),
-                    },
-                    process_worker::Limits::default(),
-                    Arc::clone(&publisher),
-                    Arc::clone(&metrics),
-                ))
-            });
+            let program = process_worker::Program {
+                plugin_id: registered_plugin.declaration.id.as_str().to_string(),
+                command: command.clone(),
+                args: args.clone(),
+                current_dir: current_dir.clone(),
+            };
+            let limits = process_worker::Limits::default();
+            let (publications, counters) = (Arc::clone(&publisher), Arc::clone(&metrics));
+            let worker = match (*persistent_worker, *protocol) {
+                (true, PROCESS_RUNTIME_PROTOCOL_V2) => {
+                    ProcessWorker::Duplex(Arc::new(process_duplex::DuplexWorker::new(
+                        program,
+                        process_duplex::Declared::by(&registered_plugin.declaration),
+                        limits,
+                        publications,
+                        counters,
+                    )))
+                }
+                (true, _) => ProcessWorker::Persistent(Arc::new(
+                    process_worker::PersistentWorker::new(program, limits, publications, counters),
+                )),
+                (false, _) => ProcessWorker::OneShot,
+            };
             return Ok(LoadedPlugin {
                 registered: registered_plugin.clone(),
                 declaration: registered_plugin.declaration.clone(),
@@ -1943,7 +2064,7 @@ impl NativePluginLoader {
                     command: command.clone(),
                     args: args.clone(),
                     current_dir,
-                    persistent,
+                    worker,
                     metrics,
                     publisher,
                 },
@@ -1975,7 +2096,7 @@ fn concurrency_gate_for(declaration: &PluginDeclaration) -> ConcurrencyGate {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConcurrencyGate, LoadedPlugin};
+    use super::{ConcurrencyGate, LoadedPlugin, ProcessWorker};
     use crate::{PluginManifest, PluginRegistry, ServiceCaller};
     use bmux_plugin_sdk::{
         ApiVersion, HostMetadata, NativeLifecycleContext, NativeServiceContext, PluginEvent,
@@ -2142,7 +2263,7 @@ mod tests {
                 command: "unused-test-process".to_string(),
                 args: Vec::new(),
                 current_dir: None,
-                persistent: None,
+                worker: super::ProcessWorker::OneShot,
                 metrics: std::sync::Arc::new(super::ProcessRuntimeMetrics::default()),
                 publisher: std::sync::Arc::default(),
             },
@@ -2618,7 +2739,9 @@ minimum = "1.0"
 
         assert_eq!(run(&["answer-and-leave"]), 0);
         // Observe this exact owned child, not a PID probe or a guessed delay.
-        let worker = loaded.runtime.persistent.as_ref().expect("a worker");
+        let ProcessWorker::Persistent(worker) = &loaded.runtime.worker else {
+            panic!("a persistent worker");
+        };
         bmux_test_support::wait::until("the first worker to exit", || {
             worker
                 .with_child(|child| child.try_wait().expect("poll owned worker").is_some())

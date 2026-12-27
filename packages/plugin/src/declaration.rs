@@ -57,6 +57,8 @@ pub enum PluginEntrypoint {
         command: String,
         args: Vec<String>,
         persistent_worker: bool,
+        /// The version of the process protocol it speaks.
+        protocol: u16,
     },
 }
 

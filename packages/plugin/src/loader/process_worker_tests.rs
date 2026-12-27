@@ -24,6 +24,25 @@ fn limits(answer: Duration) -> Limits {
     }
 }
 
+pub fn lifecycle_context() -> bmux_plugin_sdk::NativeLifecycleContext {
+    serde_json::from_value(serde_json::json!({
+        "plugin_id": "test.worker",
+        "host": {
+            "product_name": "bmux",
+            "product_version": "0.1.0",
+            "plugin_api_version": { "major": 1, "minor": 0 },
+            "plugin_abi_version": { "major": 1, "minor": 0 },
+        },
+        "connection": {
+            "config_dir": "/config",
+            "runtime_dir": "/runtime",
+            "data_dir": "/data",
+            "state_dir": "/state",
+        },
+    }))
+    .expect("a lifecycle context")
+}
+
 impl Fixture {
     fn new(answer: Duration) -> Self {
         Self::with_limits(limits(answer))
@@ -68,29 +87,13 @@ impl Fixture {
     }
 
     fn lifecycle(&self, symbol: &str) -> Option<ProcessInvocationResponse> {
-        let context = serde_json::from_value(serde_json::json!({
-            "plugin_id": "test.worker",
-            "host": {
-                "product_name": "bmux",
-                "product_version": "0.1.0",
-                "plugin_api_version": { "major": 1, "minor": 0 },
-                "plugin_abi_version": { "major": 1, "minor": 0 },
-            },
-            "connection": {
-                "config_dir": "/config",
-                "runtime_dir": "/runtime",
-                "data_dir": "/data",
-                "state_dir": "/state",
-            },
-        }))
-        .expect("a lifecycle context");
         self.worker
             .invoke(&ProcessInvocationRequest::Lifecycle {
                 protocol_version: PROCESS_RUNTIME_PROTOCOL_V1,
                 invocation_id: PluginInvocationId::new(),
                 plugin_id: "test.worker".to_string(),
                 symbol: symbol.to_string(),
-                context,
+                context: lifecycle_context(),
             })
             .expect("the lifecycle request is answered")
     }
