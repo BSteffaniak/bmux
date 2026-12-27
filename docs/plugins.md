@@ -927,8 +927,9 @@ scroll_scrollback = true
 wheel_propagation = "auto"
 scroll_lines_per_tick = 3
 exit_scrollback_on_bottom = true
-# Alternate-screen panes that did not request mouse tracking are ignored by default.
-alternate_screen_wheel = "ignore"
+# Alternate-screen panes that did not request mouse tracking (less, man) get cursor keys,
+# unless they turned mode 1007 off. Alternatives: ignore, forward_only, scrollback_only.
+alternate_screen_wheel = "cursor_keys"
 # Mouse selection release behavior: select, copy, or copy_and_exit.
 selection_release = "select"
 

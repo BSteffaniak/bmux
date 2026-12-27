@@ -3933,6 +3933,63 @@ async fn a_clipboard_that_takes_its_time_holds_up_only_what_follows_the_paste() 
     attachment.end().await;
 }
 
+/// The wheel scrolls a pager: cursor keys go to the program on the alternate screen, as it reads
+/// them, until it takes the mouse or turns mode 1007 off. Nothing goes to a program whose
+/// scrollback shows, or that takes the mouse while the pointer is over the pane's border.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_wheel_sends_cursor_keys_to_a_program_on_the_alternate_screen() {
+    let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+    let mut client = StreamingBmuxClient::from_client(client).unwrap();
+    let mut view = super::tests::attach_view_state_with_scrollback_fixture();
+    let pane = view.focused_pane_id().unwrap();
+    let mut expected = Vec::new();
+    for (output, wheel, sent) in [
+        ("\x1b[?1049h", MouseEventKind::ScrollDown, "\x1b[B"),
+        ("\x1b[?1h", MouseEventKind::ScrollUp, "\x1bOA"),
+        ("\x1b[?1007l", MouseEventKind::ScrollUp, ""),
+        ("\x1b[?1007h", MouseEventKind::ScrollLeft, ""),
+        ("", MouseEventKind::ScrollUp, "\x1bOA"),
+        (
+            "\x1b[?1000h\x1b[?1006h",
+            MouseEventKind::ScrollUp,
+            "\x1b[<64;2;2M",
+        ),
+        ("border", MouseEventKind::ScrollDown, ""),
+        ("scrollback", MouseEventKind::ScrollUp, ""),
+        ("", MouseEventKind::ScrollDown, "\x1b[<65;2;2M"),
+        ("\x1b[?1000l", MouseEventKind::ScrollDown, "\x1bOB"),
+        ("scrollback", MouseEventKind::ScrollUp, ""),
+        ("border", MouseEventKind::ScrollUp, "\x1bOA"),
+    ] {
+        let cell = if output == "border" { 0 } else { 2 };
+        let scrolling = output == "scrollback";
+        view.pane_scrollback.clear();
+        if scrolling {
+            assert!(enter_attach_scrollback(&mut view));
+        } else if output != "border" {
+            let buffer = view.pane_buffers.get_mut(&pane).unwrap();
+            buffer.protocol_tracker.process(output.as_bytes());
+        }
+        let event = MouseEvent {
+            kind: wheel,
+            column: cell,
+            row: cell,
+            modifiers: KeyModifiers::NONE,
+        };
+        let handled =
+            handle_attach_mouse_wheel_auto(&mut client, &mut view, event, Some(pane), true).await;
+        // The scrollback was asked of the server, and this one has none.
+        assert_eq!(handled.is_err(), scrolling, "{output:?} {wheel:?}");
+        match sent {
+            "" => {}
+            mouse if mouse.ends_with('M') => expected.push((pane, mouse.as_bytes().to_vec())),
+            key => expected.push((pane, key.repeat(3).into_bytes())),
+        }
+        eventually("the input", || server.inputs().len() >= expected.len()).await;
+        assert_eq!(server.inputs(), expected, "{output:?} {wheel:?}");
+    }
+}
+
 /// A program told that a button is down hears that it is up before the view leaves it.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_view_that_switches_away_releases_the_button_a_pane_holds() {

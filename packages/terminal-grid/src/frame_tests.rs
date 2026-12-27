@@ -683,17 +683,25 @@ fn keyboard_flags_replicate_and_frames_without_them_keep_the_previous_encoding()
     assert!(replica.grid.protocol_state().keyboard_modes.is_empty());
 }
 
-/// Mode 1004 reaches replicas as a frame flag, in the encoding every replica applies.
+/// Modes 1004 and 1007 reach replicas as frame flags, in the encoding every replica applies.
 #[test]
-fn focus_events_replicate_without_a_new_encoding() {
+fn focus_events_and_alternate_scroll_replicate_without_a_new_encoding() {
     let mut source = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
     let mut replica = Replica::new();
-    for (bytes, wanted) in [(&b"\x1b[?1004h"[..], true), (b"\x1b[?1004l", false)] {
+    for (bytes, modes) in [
+        (&b"\x1b[?1004h"[..], (true, false)),
+        (b"\x1b[?1004l\x1b[?1007l", (false, true)),
+        (b"\x1b[?1007h", (false, false)),
+    ] {
         source.process(bytes);
         let (frame, _) = replica.frame(&mut source, usize::MAX);
         assert_eq!(frame[0], 2);
-        replica.sync(&mut source, "focus events");
-        assert_eq!(replica.grid.protocol_state().focus_events, wanted);
+        replica.sync(&mut source, "modes");
+        let protocol = replica.grid.protocol_state();
+        assert_eq!(
+            (protocol.focus_events, protocol.alternate_scroll_off),
+            modes
+        );
     }
 }
 

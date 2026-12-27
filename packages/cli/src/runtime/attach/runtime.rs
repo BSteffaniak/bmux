@@ -23916,7 +23916,9 @@ pub async fn handle_attach_mouse_wheel_auto(
     focus_target: Option<Uuid>,
     in_focused: bool,
 ) -> std::result::Result<bool, ClientError> {
-    if pane_mouse_protocol_reports_event(view_state, focus_target, mouse_event.kind)
+    // A pane whose scrollback shows is scrolled there: its program is out of sight.
+    if !focus_target.is_some_and(|pane| view_state.scrollback_active_for(pane))
+        && pane_mouse_protocol_reports_event(view_state, focus_target, mouse_event.kind)
         && maybe_forward_attach_mouse_event(
             client,
             view_state,
@@ -23940,6 +23942,9 @@ pub async fn handle_attach_mouse_wheel_auto(
 
     if attach_pane_uses_alternate_screen(view_state, focus_target) {
         return match view_state.mouse.config.alternate_screen_wheel {
+            bmux_config::AlternateScreenWheelBehavior::CursorKeys => {
+                send_wheel_cursor_keys(client, view_state, focus_target, mouse_event.kind).await
+            }
             bmux_config::AlternateScreenWheelBehavior::Ignore => Ok(false),
             bmux_config::AlternateScreenWheelBehavior::ForwardOnly => {
                 maybe_forward_attach_mouse_event(
@@ -23971,6 +23976,64 @@ pub async fn handle_attach_mouse_wheel_auto(
         mouse_event.kind,
     )
     .await
+}
+
+/// Scroll a pane's alternate screen with cursor keys, as xterm and kitty do for a program that
+/// does not take the mouse: `scroll_lines_per_tick` of them for each wheel step. A pane whose
+/// scrollback shows is scrolled there instead: its program is out of sight.
+async fn send_wheel_cursor_keys(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    pane_id: Uuid,
+    kind: MouseEventKind,
+) -> std::result::Result<bool, ClientError> {
+    if view_state.scrollback_active_for(pane_id) {
+        return handle_attach_mouse_scrollback_with_window(client, view_state, Some(pane_id), kind)
+            .await;
+    }
+    let Some(keys) = wheel_cursor_keys(view_state, pane_id, kind) else {
+        return Ok(false);
+    };
+    let session_id = view_state.attached_id;
+    send_pane_input(client, view_state, session_id, pane_id, keys).await?;
+    Ok(true)
+}
+
+/// The cursor keys a wheel step sends to `pane_id`, encoded as its program reads them. None where
+/// it turned them off (mode 1007), while input is suspended, and for a program that takes the
+/// wheel itself: that one is told of steps over its content, and of none over the pane's border.
+fn wheel_cursor_keys(
+    view_state: &AttachViewState,
+    pane_id: Uuid,
+    kind: MouseEventKind,
+) -> Option<Vec<u8>> {
+    let key = match kind {
+        MouseEventKind::ScrollUp => bmux_keyboard::KeyCode::Up,
+        MouseEventKind::ScrollDown => bmux_keyboard::KeyCode::Down,
+        _ => return None,
+    };
+    let protocol = &view_state.pane_buffers.get(&pane_id)?.protocol_tracker;
+    if view_state.input_suspended
+        || protocol.protocol_state().alternate_scroll_off
+        || pane_mouse_protocol_reports_event(view_state, Some(pane_id), kind)
+    {
+        return None;
+    }
+    let mode = attach_pane_input_mode(view_state, pane_id)?;
+    let bytes = bmux_keyboard::encode::encode_key_event(
+        &bmux_keyboard::KeyStroke::simple(key),
+        bmux_keyboard::encode::KeyAlternates::default(),
+        bmux_keyboard::KeyEventKind::Press,
+        false,
+        bmux_keyboard::encode::KeyEncodingModes {
+            application_cursor: mode.application_cursor,
+            application_keypad: mode.application_keypad,
+        },
+        mode.keyboard_flags,
+    )?;
+    Some(bytes.repeat(usize::from(
+        view_state.mouse.config.scroll_lines_per_tick.max(1),
+    )))
 }
 
 pub fn pane_mouse_protocol_reports_event(

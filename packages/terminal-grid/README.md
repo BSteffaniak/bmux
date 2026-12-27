@@ -61,6 +61,13 @@ absent while it is off. Frames carry it as a flag of their header, which replica
 that predate it ignore. The grid only keeps the mode: whoever knows where the
 focus is sends the events (the pane runtime, for panes).
 
+## Alternate scroll
+
+`ProtocolState.alternate_scroll_off` is mode 1007 turned off; the mode is on by
+default. While it is on, the wheel sends cursor keys to a program that shows the
+alternate screen and does not take the mouse (attach clients send them). It is
+carried as focus events are.
+
 ## Saved cursors
 
 Each screen has a saved cursor of its own (DECSC, `CSI s`, mode 1048), with the

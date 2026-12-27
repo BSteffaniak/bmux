@@ -2700,6 +2700,8 @@ pub struct MouseBehaviorConfig {
     /// Exit scrollback mode automatically when wheel scrolling reaches bottom.
     pub exit_scrollback_on_bottom: bool,
     /// How wheel events behave in alternate-screen panes that have not requested mouse tracking.
+    /// `cursor_keys` scrolls programs such as `less` and `man` by `scroll_lines_per_tick` lines,
+    /// unless the program turned that off (mode 1007).
     pub alternate_screen_wheel: AlternateScreenWheelBehavior,
     /// What to do when a bmux-managed mouse selection drag is released.
     pub selection_release: MouseSelectionReleaseBehavior,
@@ -2903,6 +2905,7 @@ pub enum MouseWheelPropagation {
 #[serde(rename_all = "snake_case")]
 pub enum AlternateScreenWheelBehavior {
     #[default]
+    CursorKeys,
     Ignore,
     ForwardOnly,
     ScrollbackOnly,
@@ -5121,7 +5124,7 @@ timeout_profile = "missing"
         assert_eq!(mouse.wheel_propagation, MouseWheelPropagation::Auto);
         assert_eq!(
             mouse.alternate_screen_wheel,
-            AlternateScreenWheelBehavior::Ignore
+            AlternateScreenWheelBehavior::CursorKeys
         );
         assert_eq!(
             mouse.selection_release,

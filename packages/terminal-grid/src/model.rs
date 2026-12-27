@@ -354,6 +354,11 @@ pub struct ProtocolState {
     /// a field of their own ([`crate::GridSnapshot::focus_events`]).
     #[serde(skip)]
     pub focus_events: bool,
+    /// Whether the program turned off mode 1007, which is on by default: while it is on, the
+    /// wheel sends cursor keys to a program on the alternate screen that does not take the mouse.
+    /// Kept as `focus_events` is.
+    #[serde(skip)]
+    pub alternate_scroll_off: bool,
     #[serde(default)]
     pub mouse_x10: bool,
     #[serde(default)]
@@ -2259,6 +2264,13 @@ impl TerminalGrid {
     pub(crate) fn set_focus_events(&mut self, enabled: bool) {
         if self.protocol.focus_events != enabled {
             self.protocol.focus_events = enabled;
+            self.bump_revision();
+        }
+    }
+
+    pub(crate) fn set_alternate_scroll(&mut self, enabled: bool) {
+        if self.protocol.alternate_scroll_off == enabled {
+            self.protocol.alternate_scroll_off = !enabled;
             self.bump_revision();
         }
     }

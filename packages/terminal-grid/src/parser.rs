@@ -893,6 +893,7 @@ impl Perform for ProtocolPerformer<'_> {
                 1004 => self.protocol.focus_events = enabled,
                 1005 => self.set_mouse_encoding(MouseProtocolEncoding::Utf8, enabled),
                 1006 => self.set_mouse_encoding(MouseProtocolEncoding::Sgr, enabled),
+                1007 => self.protocol.alternate_scroll_off = !enabled,
                 1015 => self.protocol.mouse_urxvt = enabled,
                 2004 => self.protocol.bracketed_paste = enabled,
                 2026 => self.set_synchronized_update(enabled),
@@ -1413,6 +1414,7 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
                         1006 => self
                             .grid
                             .set_mouse_encoding(MouseProtocolEncoding::Sgr, enabled),
+                        1007 => self.grid.set_alternate_scroll(enabled),
                         1015 => self.grid.set_mouse_urxvt_encoding(enabled),
                         2004 => self.grid.set_bracketed_paste(enabled),
                         2026 => self.grid.set_synchronized_update(enabled),
@@ -2926,6 +2928,33 @@ mod tests {
             assert!(!tracker.protocol_state().focus_events, "{reset:?}");
             let json = serde_json::to_value(stream.snapshot(0, 2)).unwrap();
             assert!(json.get("focus_events").is_none());
+        }
+    }
+
+    /// Mode 1007 is on until a program turns it off, which snapshots keep; both resets turn it
+    /// on again, in the grid and in the tracker.
+    #[test]
+    fn alternate_scroll_is_on_until_turned_off() {
+        for reset in [&b"\x1b[?1007h"[..], b"\x1b[!p", b"\x1bc"] {
+            let mut stream = TerminalGridStream::new(10, 2, GridLimits::default()).unwrap();
+            let mut tracker = crate::TerminalProtocolTracker::new();
+            assert!(!stream.grid().protocol_state().alternate_scroll_off);
+            stream.process(b"\x1b[?1007l");
+            tracker.process(b"\x1b[?1007l");
+            assert!(tracker.protocol_state().alternate_scroll_off);
+            let json = serde_json::to_value(stream.snapshot(0, 2)).unwrap();
+            assert_eq!(json["alternate_scroll_off"], true);
+            let snapshot = serde_json::from_value(json).unwrap();
+            let restored =
+                TerminalGridStream::from_snapshot(&snapshot, GridLimits::default()).unwrap();
+            assert!(restored.grid().protocol_state().alternate_scroll_off);
+
+            stream.process(reset);
+            tracker.process(reset);
+            assert!(!stream.grid().protocol_state().alternate_scroll_off);
+            assert!(!tracker.protocol_state().alternate_scroll_off);
+            let json = serde_json::to_value(stream.snapshot(0, 2)).unwrap();
+            assert!(json.get("alternate_scroll_off").is_none());
         }
     }
 
