@@ -1140,16 +1140,6 @@ impl VoterChangeFailure {
     }
 }
 
-/// Applies a signed voter transition where Raft requires it: at the leader.
-///
-/// This node applies it when it leads. Otherwise it forwards the transition to
-/// the leader it knows (`cluster-peer-voter-change`, which never forwards
-/// again) as `forwarder`; when it knows none, or the leader it forwarded to no
-/// longer leads, it waits for the next leader and tries again. A transition
-/// refused for want of a leader was not proposed, so trying again is safe.
-/// One a leadership change interrupted after it started is reported as
-/// [`VoterChangeFailure::LeadershipChanged`]: it may have moved the epoch its
-/// authorization was signed for, so only a fresh authorization may finish it.
 /// The committed members a machine asking to join as a voter would join, whose records are kept
 /// here first: it may be one of them already, through another member. None for one that joins
 /// as an observer.
@@ -1187,6 +1177,16 @@ async fn members_for_joiner(
     Ok(Some(committed))
 }
 
+/// Applies a signed voter transition where Raft requires it: at the leader.
+///
+/// This node applies it when it leads. Otherwise it forwards the transition to
+/// the leader it knows (`cluster-peer-voter-change`, which never forwards
+/// again) as `forwarder`; when it knows none, or the leader it forwarded to no
+/// longer leads, it waits for the next leader and tries again. A transition
+/// refused for want of a leader was not proposed, so trying again is safe.
+/// One a leadership change interrupted after it started is reported as
+/// [`VoterChangeFailure::LeadershipChanged`]: it may have moved the epoch its
+/// authorization was signed for, so only a fresh authorization may finish it.
 async fn apply_signed_voter_transition(
     ctx: &NativeServiceContext,
     authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
