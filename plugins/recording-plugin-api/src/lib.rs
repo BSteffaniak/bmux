@@ -317,6 +317,8 @@ pub enum RecordingExportFormat {
     Gif,
     Mp4,
     Webm,
+    /// asciicast v3, the terminal recordings asciinema plays.
+    Asciicast,
 }
 
 /// What a video export favours.

@@ -655,7 +655,13 @@ impl RecordingPlugin {
             return owner.run_recording_cut_command_queued(cx, &context);
         }
         if context.command == "recording-export" {
-            return owner.run_recording_export_command(cx, context).await;
+            let asciicast = commands::exports_asciicast(&context);
+            reject_unsupported_recording_export_args(&context.arguments, asciicast)?;
+            return if asciicast {
+                commands::run_export_asciicast(&owner, cx, &context).await
+            } else {
+                owner.run_recording_export_command(cx, context).await
+            };
         }
         commands::run_recording_command(&owner, cx, &context).await
     }
@@ -2172,7 +2178,6 @@ impl RecordingOwner {
         cx: &Call,
         context: NativeCommandContext,
     ) -> std::result::Result<i32, PluginCommandError> {
-        reject_unsupported_recording_export_args(&context.arguments)?;
         let recording_id = first_positional_argument(&context.arguments).ok_or_else(|| {
             PluginCommandError::failed("recording export requires a recording id")
         })?;
@@ -2282,24 +2287,30 @@ fn parse_export_format(
         "gif" => Ok(RecordingExportFormat::Gif),
         "mp4" => Ok(RecordingExportFormat::Mp4),
         "webm" => Ok(RecordingExportFormat::Webm),
+        "asciicast" => Ok(RecordingExportFormat::Asciicast),
         _ => Err(PluginCommandError::failed(format!(
-            "unsupported recording export format '{format}'; use auto, gif, mp4 or webm"
+            "unsupported recording export format '{format}'; use auto, gif, mp4, webm or asciicast"
         ))),
     }
 }
 
 fn reject_unsupported_recording_export_args(
     arguments: &[String],
+    asciicast: bool,
 ) -> std::result::Result<(), PluginCommandError> {
-    const SUPPORTED_FLAGS: &[&str] = &["format", "output", "fps"];
+    let supported: &[&str] = if asciicast {
+        &["format", "output", "pane", "size", "view-client"]
+    } else {
+        &["format", "output", "fps"]
+    };
     for argument in arguments {
         let Some(flag) = argument.strip_prefix("--") else {
             continue;
         };
         let name = flag.split_once('=').map_or(flag, |(name, _)| name);
-        if !SUPPORTED_FLAGS.contains(&name) {
+        if !supported.contains(&name) {
             return Err(PluginCommandError::failed(format!(
-                "unsupported recording export option '--{name}'; bmux.recording currently supports --format auto|gif|mp4|webm, --output, and --fps"
+                "unsupported recording export option '--{name}'; bmux.recording currently supports --format auto|gif|mp4|webm|asciicast and --output, with --fps for images and video, and --pane, --size and --view-client for asciicast"
             )));
         }
     }

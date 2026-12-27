@@ -268,7 +268,9 @@ impl Player {
 ///   restored first, in every case
 pub(crate) async fn play(mut player: Player, stay: bool) -> Result<()> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        bail!("recording replay needs a terminal");
+        bail!(
+            "recording replay needs a terminal; `recording export --format asciicast` writes a file"
+        );
     }
     let mut stop = crate::platform::StopEvents::new()?;
     let mut terminal = TerminalIo::new(std::io::stdout());

@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use switchy_uuid::Uuid;
 
+pub(crate) mod asciicast;
 #[cfg(test)]
 mod benchmark;
 mod row_renderer;
@@ -197,6 +198,7 @@ pub(crate) fn named_format(output: &str) -> Option<RecordingExportFormat> {
         RecordingExportFormat::Gif,
         RecordingExportFormat::Mp4,
         RecordingExportFormat::Webm,
+        RecordingExportFormat::Asciicast,
     ]
     .into_iter()
     .find(|format| extension.eq_ignore_ascii_case(format_extension(*format)))
@@ -208,6 +210,7 @@ pub(crate) const fn format_extension(format: RecordingExportFormat) -> &'static 
         RecordingExportFormat::Auto | RecordingExportFormat::Gif => "gif",
         RecordingExportFormat::Mp4 => video::Container::Mp4.extension(),
         RecordingExportFormat::Webm => video::Container::WebM.extension(),
+        RecordingExportFormat::Asciicast => "cast",
     }
 }
 
@@ -1383,6 +1386,9 @@ fn export_frames(
     let fps = match format {
         RecordingExportFormat::Mp4 | RecordingExportFormat::Webm => fps.clamp(1, 120),
         RecordingExportFormat::Auto | RecordingExportFormat::Gif => fps.clamp(1, 50),
+        RecordingExportFormat::Asciicast => {
+            bmux_error::bail!("an asciicast has no frames; `recording export` writes it")
+        }
     };
     let frame_interval_ns = (1_000_000_000_f64 / f64::from(fps)) as u64;
     let estimate = estimate_export_progress(events, speed, fps, max_duration, max_frames);

@@ -17869,19 +17869,40 @@ Options:
 
 $ bmux recording export --help
 exit 0 stdout
-Export recording media
+Export recording media.
+
+Options:
+  --output PATH                             The file to write (required)
+  --format auto|gif|mp4|webm|asciicast      auto (default) goes by the file's extension: .gif, .mp4, .webm or .cast
+  --fps N                                   Frames per second of images and video (default 24)
+  --pane, --size, --view-client             For asciicast: what to show, as for recording replay
+
+asciicast is version 3, which asciinema 3 plays. Images are left out.
+
 
 Usage: bmux recording export [OPTIONS] [ARGS]...
 
 Arguments:
-  [ARGS]...  
+  [ARGS]...
+          
 
 Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+
+      --log-level <LOG_LEVEL>
+          Set log level for file logging
+          
+          [possible values: error, warn, info, debug, trace]
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 $ bmux recording export -h
 exit 0 stdout
@@ -17897,23 +17918,44 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
+  -h, --help                        Print help (see more with '--help')
 
 $ bmux help recording export
 exit 0 stdout
-Export recording media
+Export recording media.
+
+Options:
+  --output PATH                             The file to write (required)
+  --format auto|gif|mp4|webm|asciicast      auto (default) goes by the file's extension: .gif, .mp4, .webm or .cast
+  --fps N                                   Frames per second of images and video (default 24)
+  --pane, --size, --view-client             For asciicast: what to show, as for recording replay
+
+asciicast is version 3, which asciinema 3 plays. Images are left out.
+
 
 Usage: bmux recording export [OPTIONS] [ARGS]...
 
 Arguments:
-  [ARGS]...  
+  [ARGS]...
+          
 
 Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+
+      --log-level <LOG_LEVEL>
+          Set log level for file logging
+          
+          [possible values: error, warn, info, debug, trace]
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 $ bmux recording prune --help
 exit 0 stdout

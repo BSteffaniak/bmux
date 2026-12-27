@@ -1,4 +1,4 @@
-//! `bmux recording replay` in a pseudo terminal.
+//! `bmux recording replay` in a pseudo terminal, and the asciicast export.
 #![cfg(all(unix, feature = "bundled-plugin-recording"))]
 
 use bmux_pty::{PtyCommand, PtyEvent, PtyProcess, PtySize};
@@ -333,7 +333,7 @@ fn without_a_display_one_pane_is_shown() {
     replay.press("q");
     replay.assert_restored(0);
 
-    let missing = fixture.run(&["replay", &id, "--pane", "3"]);
+    let missing = fixture.run(&["export", &id, "--output", "x.cast", "--pane", "3"]);
     assert!(!missing.status.success());
     let error = String::from_utf8(missing.stderr).unwrap();
     assert!(error.contains("no single pane matches '3'"), "{error}");
@@ -372,4 +372,27 @@ fn verify_matches_separate_recordings_and_names_the_first_difference() {
         text.contains("at 0:00.900") && text.contains("at 0:01.200"),
         "{text}"
     );
+}
+
+#[test]
+fn an_asciicast_holds_the_display() {
+    let fixture = Fixture::new();
+    let display = hostile_display();
+    fixture.record("demo", &[], &borrowed(&display));
+    let output = fixture.run(&["export", "demo", "--output", "demo.cast"]);
+    assert!(output.status.success(), "{output:?}");
+    let cast = std::fs::read_to_string(fixture.root.join("demo.cast")).unwrap();
+    let mut lines = cast
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+    let header = lines.next().unwrap();
+    assert_eq!(header["version"], 3);
+    assert_eq!(
+        header["term"],
+        serde_json::json!({ "cols": SIZE.0, "rows": SIZE.1 })
+    );
+    let events: Vec<_> = lines.collect();
+    let intervals: f64 = events.iter().map(|event| event[0].as_f64().unwrap()).sum();
+    assert!((intervals - 40.0).abs() < 1e-6);
+    assert!(events[0][2].as_str().unwrap().contains("first screen"));
 }

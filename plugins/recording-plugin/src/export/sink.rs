@@ -29,6 +29,9 @@ impl SinkPlan {
             RecordingExportFormat::Auto | RecordingExportFormat::Gif => return Self::Gif(output),
             RecordingExportFormat::Mp4 => Container::Mp4,
             RecordingExportFormat::Webm => Container::WebM,
+            RecordingExportFormat::Asciicast => {
+                unreachable!("an asciicast has no frames to draw")
+            }
         };
         match select(settings, container, shape, &output) {
             Ok(recipe) => {

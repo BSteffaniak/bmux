@@ -1,7 +1,7 @@
-# Replay and compare recordings
+# Replay, compare and export recordings
 
 Find a recording with `bmux recording list`. The commands below take its id, the
-beginning of the id, or its name.
+beginning of the id, or its name; exports other than asciicast take the id only.
 
 ## Replay
 
@@ -64,4 +64,18 @@ both recordings, and the command exits with 1. `verify-smoke` prints JSON.
 Without `--compare-recording`, only the order of the recording's events is
 checked.
 
-See [Images](images.md) for GIF and video exports, which take the id only.
+## Export to asciicast
+
+```sh
+bmux recording export demo --output demo.cast
+asciinema play demo.cast
+```
+
+The file is [asciicast v3](https://docs.asciinema.org/manual/asciicast/v3/), which
+needs asciinema 3 or later. It holds the recorded screens, resizes included, with
+their real times: limit pauses when playing, with `asciinema play
+--idle-time-limit 2`. Input and images are left out. `--format asciicast` writes
+the format whatever the file is called, and `--pane`, `--size` and
+`--view-client` work as for a replay.
+
+See [Images](images.md) for GIF and video exports.

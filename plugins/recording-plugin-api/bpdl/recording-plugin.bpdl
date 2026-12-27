@@ -523,6 +523,7 @@ cli-command recording-verify-smoke "Emit recording verify smoke report" {
 
 cli-command recording-export "Export recording media" {
     path recording export;
+    description "Export recording media.\n\nOptions:\n  --output PATH                             The file to write (required)\n  --format auto|gif|mp4|webm|asciicast      auto (default) goes by the file's extension: .gif, .mp4, .webm or .cast\n  --fps N                                   Frames per second of images and video (default 24)\n  --pane, --size, --view-client             For asciicast: what to show, as for recording replay\n\nasciicast is version 3, which asciinema 3 plays. Images are left out.\n";
     positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
 }
 

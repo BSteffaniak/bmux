@@ -5,8 +5,8 @@ use bmux_error::{Context, Result};
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError, PluginHostServices, rt};
 use bmux_recording_plugin_api::{
-    recording_commands, recording_failure_events_v1::RecordingFailure, recording_failures_v1,
-    recording_state, recording_types,
+    RecordingExportFormat, recording_commands, recording_failure_events_v1::RecordingFailure,
+    recording_failures_v1, recording_state, recording_types,
 };
 use bmux_recording_protocol::{
     RecordingEventEnvelope as ProtocolRecordingEventEnvelope, RecordingEventKind,
@@ -194,6 +194,8 @@ fn flag_takes_value(name: &str) -> bool {
             | "size"
             | "idle-limit"
             | "view-client"
+            | "format"
+            | "fps"
     )
 }
 
@@ -1220,6 +1222,60 @@ async fn load_timeline(
     }
     let events = load_recording_events(owner, host, context, recording_id).await?;
     replay::Timeline::from_pane(&events, &choice)
+}
+
+/// Whether a `recording export` writes an asciicast: `--format` says so, or
+/// without one the output file's name does.
+pub(crate) fn exports_asciicast(context: &NativeCommandContext) -> bool {
+    let args = ArgCursor::new(&context.arguments);
+    match args.option("format").as_deref() {
+        None | Some("auto") => args
+            .option("output")
+            .and_then(|output| export::named_format(&output))
+            .is_some_and(|format| format == RecordingExportFormat::Asciicast),
+        Some(format) => format == "asciicast",
+    }
+}
+
+pub(crate) async fn run_export_asciicast(
+    owner: &RecordingOwner,
+    cx: &Call,
+    context: &NativeCommandContext,
+) -> std::result::Result<i32, PluginCommandError> {
+    let host = cx.require_host(&context.command)?;
+    let output = export_asciicast(owner, host, context, &ArgCursor::new(&context.arguments))
+        .await
+        .map_err(|error| {
+            PluginCommandError::failed(format!("recording export failed: {error:#}"))
+        })?;
+    cx.set_status_message(format!("recording export complete: {output}"));
+    Ok(0)
+}
+
+async fn export_asciicast(
+    owner: &RecordingOwner,
+    host: &PluginHostServices,
+    context: &NativeCommandContext,
+    args: &ArgCursor<'_>,
+) -> Result<String> {
+    let Some(recording_id) = args.positional().first().copied() else {
+        bmux_error::bail!("recording export requires a recording id/name");
+    };
+    let output = args
+        .option("output")
+        .context("recording export requires --output <PATH>")?;
+    let summary = resolve_recording_summary(owner, host, context, recording_id).await?;
+    let timeline = load_timeline(owner, host, context, args, recording_id).await?;
+    let header = export::asciicast::Header {
+        title: summary.name,
+        started_epoch_ms: Some(summary.started_epoch_ms),
+    };
+    let path = output.clone();
+    author::blocking("recording-export", move || {
+        export::asciicast::export(&timeline, &header, Path::new(&path))
+    })
+    .await??;
+    Ok(output)
 }
 
 async fn run_verify_smoke(

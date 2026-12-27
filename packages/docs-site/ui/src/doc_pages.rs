@@ -222,7 +222,7 @@ pub static DOC_PAGES: &[DocPage] = &[
     docs_markdown_page! {
         source: "docs/recording-replay.md",
         route: "/docs/recording-replay",
-        title: "Replay and Compare Recordings",
+        title: "Replay, Compare and Export Recordings",
         section: USAGE,
         nav_label: "Recording Replay",
     },
