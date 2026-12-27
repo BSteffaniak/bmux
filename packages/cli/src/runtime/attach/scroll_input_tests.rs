@@ -360,6 +360,27 @@ async fn a_wheeled_view_that_keys_scroll_to_the_end_still_holds_input() {
     }
 }
 
+/// So does a view that an action of a plugin or of `bmux` scrolls to its end.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wheeled_view_that_a_dispatched_action_scrolls_to_the_end_still_holds_input() {
+    let mut attached = Attached::new("").await;
+    let pane = attached.pane;
+    let up = MouseEventKind::ScrollUp;
+    attached.mouse(up, KeyModifiers::NONE, (3, 3)).await;
+    let (width, rows) = attach_pane_inner_size(&attached.state, pane).unwrap();
+    publish_scrollback_window(&mut attached.state, pane, history_window(width, rows, 3));
+    attached.state.request_scroll_offset(pane, 3);
+    let request = bmux_plugin_sdk::ActionDispatchRequest::new("scroll_bottom");
+    let Attached { client, state, .. } = &mut attached;
+    handle_attach_action_dispatch(client, request, state, None, true)
+        .await
+        .unwrap();
+    assert_eq!(attached.state.requested_scroll_offset(pane), Some(0));
+    assert!(attached.state.holds_input());
+    attached.take(typed('x')).await;
+    attached.sent_in_all(0).await;
+}
+
 /// A click that a program would take but scroll mode keeps says so. A button held since before
 /// is dragged over history without the program, which still hears of the release.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]

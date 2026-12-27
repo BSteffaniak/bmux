@@ -2537,6 +2537,16 @@ impl AttachViewState {
             .is_some_and(|pane_id| self.holds_input_for(pane_id))
     }
 
+    /// Before an action works in the focused view: if that is in scroll mode, it stays so until
+    /// it is left, also back at the live end of a view the mouse opened.
+    pub(super) fn keep_scroll_mode(&mut self) {
+        if self.holds_input()
+            && let Some(view) = self.focused_scrollback_mut()
+        {
+            view.opened_by_mouse = false;
+        }
+    }
+
     /// What of the focused pane's scrollback the frame around the panes shows.
     pub(super) fn scroll_presentation(&self) -> ScrollPresentation {
         ScrollPresentation {
