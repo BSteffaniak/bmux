@@ -26,7 +26,9 @@ use bmux_tabs_plugin_api::tabs_bells::TabBells;
 use bmux_tabs_plugin_api::tabs_notifications_v1::TabNotifications;
 use bmux_tabs_plugin_api::tabs_status::{AgentActivity, GitStatus, TabAgent, TabApp, TabStatus};
 
-use crate::attention::{AgentSignal, AttentionBook, Exit, FailedClears, Loaded, Observation};
+use crate::attention::{
+    AgentSignal, AttentionBook, Exit, FailedClears, Loaded, Observation, PaneMarks, Signals,
+};
 use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
@@ -142,6 +144,44 @@ struct PaneNotices {
     order: u64,
 }
 
+/// Something each tab counts: how much of it arrived in its panes while they were in it. A
+/// tab's count never falls, and a pane that comes or goes leaves it as it is.
+#[derive(Debug, Default)]
+struct Tally {
+    tabs: BTreeMap<Uuid, u64>,
+    /// How much of each pane's own count has been added to a tab.
+    counted: BTreeMap<Uuid, u64>,
+}
+
+impl Tally {
+    /// Add what `pane`, now in `tab`, has beyond what was added before. Returns whether there
+    /// was any.
+    fn add(&mut self, tab: Uuid, pane: Uuid, count: u64) -> bool {
+        let before = self.counted.insert(pane, count).unwrap_or(0);
+        // A count that went back belongs to a restarted program.
+        let new = count.checked_sub(before).unwrap_or(count);
+        *self.tabs.entry(tab).or_default() += new;
+        new > 0
+    }
+
+    fn of(&self, tab: Uuid) -> u64 {
+        self.tabs.get(&tab).copied().unwrap_or(0)
+    }
+
+    fn retain_tabs(&mut self, tabs: &[TabPanes]) {
+        self.tabs
+            .retain(|tab, _| tabs.iter().any(|live| live.tab_id == *tab));
+    }
+}
+
+/// The tab a pane was last found in, and what was seen of it there.
+#[derive(Debug, Default)]
+struct Placed {
+    /// `None` while no listed tab has it.
+    tab: Option<Uuid>,
+    marks: PaneMarks,
+}
+
 #[derive(Debug, Default)]
 pub struct StatusBoard {
     panes: BTreeMap<Uuid, PaneSignals>,
@@ -163,6 +203,11 @@ pub struct StatusBoard {
     published: Option<Vec<TabStatus>>,
     published_bells: Option<Vec<TabBells>>,
     published_notifications: Option<Vec<TabNotifications>>,
+    bells: Tally,
+    notifications: Tally,
+    /// The text of the last notification each tab counted.
+    last_notifications: BTreeMap<Uuid, Option<String>>,
+    placed: BTreeMap<Uuid, Placed>,
     /// What deserves a look in each tab, and whether anyone has looked.
     attention: AttentionBook,
     /// The attention book changed since it was last taken to be saved.
@@ -189,17 +234,75 @@ pub const SAVE_INTERVAL_MS: u64 = 5_000;
 
 impl StatusBoard {
     /// Record what is new in a tab, mark it seen when looked at, and decide
-    /// its state.
+    /// its state. `moved` are the marks of the panes that left it for another
+    /// tab; `None` when no pane left it.
     fn tab_state(
         &mut self,
-        tab: Uuid,
+        tab: &TabPanes,
         observation: &Observation,
+        moved: Option<&Vec<PaneMarks>>,
         looked_at: bool,
         now_ms: u64,
     ) -> (bmux_tabs_plugin_api::tabs_status::TabState, Option<u64>) {
-        self.attention_changed |= self.attention.observe(tab, observation, looked_at, now_ms);
+        let id = tab.tab_id;
+        let known = tab
+            .panes
+            .iter()
+            .filter_map(|pane| self.placed.get(&pane.id));
+        if moved.is_some() || known.clone().any(|placed| placed.tab != Some(id)) {
+            let marks = known.map(|placed| placed.marks).collect::<Vec<_>>();
+            let moved = moved.map_or(&[][..], Vec::as_slice);
+            let attention = &mut self.attention;
+            self.attention_changed |=
+                attention.panes_changed(id, observation, &marks, moved, now_ms);
+        }
+        self.attention_changed |= self.attention.observe(id, observation, looked_at, now_ms);
+        for pane in &tab.panes {
+            let signals = self.pane_signals(pane.id, now_ms);
+            let placed = self.placed.entry(pane.id).or_default();
+            placed.tab = Some(id);
+            placed.marks.observe(signals, looked_at);
+        }
         self.attention
-            .state(tab, observation, self.failed_clears, now_ms)
+            .state(id, observation, self.failed_clears, now_ms)
+    }
+
+    /// When `pane` last had each kind of event.
+    fn pane_signals(&self, pane: Uuid, now_ms: u64) -> Signals {
+        let signals = self.panes.get(&pane);
+        [
+            self.agents
+                .get(&pane)
+                .and_then(|agent| agent_signal(agent).finish(now_ms)),
+            signals.and_then(|signals| signals.attention_at_ms),
+            signals
+                .and_then(|signals| signals.last_exit)
+                .filter(|(_, status)| *status != 0)
+                .map(|(at, _)| at),
+        ]
+    }
+
+    /// The tabs a pane left since the last look, each with the marks of the
+    /// panes that are elsewhere now: those of closed ones are not among them.
+    fn left_tabs(
+        &mut self,
+        tabs: &[TabPanes],
+        live: &BTreeSet<Uuid>,
+    ) -> BTreeMap<Uuid, Vec<PaneMarks>> {
+        let now_in = tabs
+            .iter()
+            .flat_map(|tab| tab.panes.iter().map(|pane| (pane.id, tab.tab_id)))
+            .collect::<BTreeMap<_, _>>();
+        let mut left = BTreeMap::<_, Vec<_>>::new();
+        for (pane, placed) in &mut self.placed {
+            if let Some(tab) = placed.tab.take_if(|tab| now_in.get(pane) != Some(tab)) {
+                let moved = left.entry(tab).or_default();
+                if live.contains(pane) {
+                    moved.push(placed.marks);
+                }
+            }
+        }
+        left
     }
 
     /// Forget what tabs recorded once they have been missing from the tab
@@ -340,11 +443,7 @@ impl StatusBoard {
             .max_by_key(|(pane, agent)| (urgency(agent.state), pane.focused))
             .map(|(_, agent)| TabAgent {
                 name: agent.agent.clone(),
-                activity: match agent.state {
-                    AgentState::Idle => AgentActivity::Idle,
-                    AgentState::Working => AgentActivity::Working,
-                    AgentState::Blocked => AgentActivity::Blocked,
-                },
+                activity: activity(agent.state),
                 message: agent.message.clone(),
                 changed_at_ms: agent.changed_at_ms,
                 finished_at_ms: agent.finished_at_ms,
@@ -479,6 +578,11 @@ impl StatusBoard {
         self.panes.retain(|pane, _| live.contains(pane));
         self.seen.retain(|pane, _| live.contains(pane));
         self.notices.retain(|pane, _| live.contains(pane));
+        for tally in [&mut self.bells, &mut self.notifications] {
+            tally.counted.retain(|pane, _| live.contains(pane));
+        }
+        let left = self.left_tabs(tabs, &live);
+        self.placed.retain(|pane, _| live.contains(pane));
         self.forget_missing_tabs(tabs, now_ms);
         self.settle(tabs);
         tabs.iter()
@@ -510,7 +614,7 @@ impl StatusBoard {
                     .max();
                 let running_command = focused.and_then(|pane| pane.running_command.clone());
                 let (state, state_since_ms) = self.tab_state(
-                    tab.tab_id,
+                    tab,
                     &Observation {
                         agent: agent.as_ref().map(|agent| AgentSignal {
                             activity: agent.activity,
@@ -522,6 +626,7 @@ impl StatusBoard {
                         attention_at_ms: attention.as_ref().map(|(at, _)| *at),
                         last_exit,
                     },
+                    left.get(&tab.tab_id),
                     looked_at.contains(&tab.tab_id),
                     now_ms,
                 );
@@ -546,19 +651,22 @@ impl StatusBoard {
             .collect()
     }
 
-    /// Each tab's bells, summed over its panes, when they differ from what was
-    /// last published; records them when so.
+    /// Each tab's bells: those its panes rang while they were in it. `None`
+    /// when they are what was last published; records them otherwise.
     pub fn changed_bells(&mut self, tabs: &[TabPanes]) -> Option<Vec<TabBells>> {
+        for tab in tabs {
+            for pane in &tab.panes {
+                if let Some(signals) = self.seen.get(&pane.id) {
+                    self.bells.add(tab.tab_id, pane.id, signals.bells);
+                }
+            }
+        }
+        self.bells.retain_tabs(tabs);
         let bells = tabs
             .iter()
             .map(|tab| TabBells {
                 tab_id: tab.tab_id,
-                bells: tab
-                    .panes
-                    .iter()
-                    .filter_map(|pane| self.seen.get(&pane.id))
-                    .map(|signals| signals.bells)
-                    .sum(),
+                bells: self.bells.of(tab.tab_id),
             })
             .collect::<Vec<_>>();
         if self.published_bells.as_ref() == Some(&bells) {
@@ -568,24 +676,34 @@ impl StatusBoard {
         Some(bells)
     }
 
-    /// Each tab's notifications sent outside an agent, summed over its panes
-    /// with the newest one's text, when they differ from what was last
-    /// published; records them when so.
+    /// Each tab's notifications sent outside an agent, counted as its bells
+    /// are, with the newest one's text. `None` when they are what was last
+    /// published; records them otherwise.
     pub fn changed_notifications(&mut self, tabs: &[TabPanes]) -> Option<Vec<TabNotifications>> {
+        for tab in tabs {
+            let mut newest: Option<&PaneNotices> = None;
+            for pane in &tab.panes {
+                if let Some(notices) = self.notices.get(&pane.id)
+                    && self.notifications.add(tab.tab_id, pane.id, notices.count)
+                    && newest.is_none_or(|newest| newest.order < notices.order)
+                {
+                    newest = Some(notices);
+                }
+            }
+            if let Some(newest) = newest {
+                self.last_notifications
+                    .insert(tab.tab_id, newest.latest.clone());
+            }
+        }
+        self.notifications.retain_tabs(tabs);
+        self.last_notifications
+            .retain(|tab, _| self.notifications.tabs.contains_key(tab));
         let notifications = tabs
             .iter()
-            .map(|tab| {
-                let notices = || {
-                    let panes = tab.panes.iter();
-                    panes.filter_map(|pane| self.notices.get(&pane.id))
-                };
-                TabNotifications {
-                    tab_id: tab.tab_id,
-                    notifications: notices().map(|notices| notices.count).sum(),
-                    last_notification: notices()
-                        .max_by_key(|notices| notices.order)
-                        .and_then(|notices| notices.latest.clone()),
-                }
+            .map(|tab| TabNotifications {
+                tab_id: tab.tab_id,
+                notifications: self.notifications.of(tab.tab_id),
+                last_notification: self.last_notifications.get(&tab.tab_id).cloned().flatten(),
             })
             .collect::<Vec<_>>();
         if self.published_notifications.as_ref() == Some(&notifications) {
@@ -661,6 +779,22 @@ impl StatusBoard {
     #[cfg(test)]
     fn git_cache_len(&self) -> usize {
         self.git.len()
+    }
+}
+
+const fn activity(state: AgentState) -> AgentActivity {
+    match state {
+        AgentState::Idle => AgentActivity::Idle,
+        AgentState::Working => AgentActivity::Working,
+        AgentState::Blocked => AgentActivity::Blocked,
+    }
+}
+
+const fn agent_signal(agent: &PaneAgent) -> AgentSignal {
+    AgentSignal {
+        activity: activity(agent.state),
+        changed_at_ms: agent.changed_at_ms,
+        finished_at_ms: agent.finished_at_ms,
     }
 }
 
@@ -1112,12 +1246,144 @@ mod tests {
         board.apply_signals(&[sent(21, 0), sent(22, 2)], 2);
         states(&mut board, &tabs, 2);
         assert_eq!(counts(&mut board), None, "nothing new");
-        // The pane closed; a later one counts from zero.
+        // The pane closed: what it sent stays counted, and a later one's
+        // first is one more.
         board.apply_signals(&[sent(21, 0)], 3);
         states(&mut board, &[first], 3);
-        assert_eq!(counts(&mut board), Some(vec![0, 0]));
+        assert_eq!(counts(&mut board), None);
         board.apply_signals(&[sent(21, 0), sent(22, 1)], 4);
-        assert_eq!(counts(&mut board), Some(vec![0, 1]));
+        assert_eq!(counts(&mut board), Some(vec![0, 3]));
+    }
+
+    /// Tab 1 (looked at) and tab 2, with pane 13 in the given one.
+    fn with_pane_13_in(place: u128) -> [TabPanes; 2] {
+        let mut tabs = [tab(1, &[(11, true, None)]), tab(2, &[(12, true, None)])];
+        tabs[usize::from(place == 2)]
+            .panes
+            .extend(tab(9, &[(13, false, None)]).panes);
+        tabs
+    }
+
+    /// A pane that moves to another tab brings nothing old there, and what
+    /// arrives from then on counts there.
+    #[test]
+    fn a_moved_panes_old_bells_and_notifications_do_not_alert_again() {
+        let sent = |pane: u128, count: u64| RetainedSignals {
+            notifications: count,
+            last_notification: Some(format!("{pane} sent {count}")),
+            ..rang(pane, count)
+        };
+        let published = |board: &mut StatusBoard, tabs: &[TabPanes]| {
+            let bells = board.changed_bells(tabs)?;
+            let notifications = board.changed_notifications(tabs)?;
+            for (bells, notifications) in bells.iter().zip(&notifications) {
+                assert_eq!(bells.bells, notifications.notifications);
+            }
+            let count = |tab: TabNotifications| (tab.notifications, tab.last_notification);
+            Some(notifications.into_iter().map(count).collect::<Vec<_>>())
+        };
+        let said = |count: u64, text: &str| (count, Some(text.to_string()));
+        let mut board = StatusBoard::default();
+        let before = with_pane_13_in(1);
+        board.apply_signals(&[sent(11, 0), sent(12, 0), sent(13, 0)], 1);
+        states(&mut board, &before, 1);
+        published(&mut board, &before);
+        board.apply_signals(&[sent(11, 0), sent(12, 1), sent(13, 3)], 2);
+        states(&mut board, &before, 2);
+        let counted = vec![said(3, "13 sent 3"), said(1, "12 sent 1")];
+        assert_eq!(published(&mut board, &before), Some(counted));
+
+        let after = with_pane_13_in(2);
+        states(&mut board, &after, 3);
+        assert_eq!(published(&mut board, &after), None, "it only moved");
+        board.apply_signals(&[sent(11, 0), sent(12, 1), sent(13, 4)], 4);
+        states(&mut board, &after, 4);
+        let counted = vec![said(3, "13 sent 3"), said(2, "13 sent 4")];
+        assert_eq!(published(&mut board, &after), Some(counted));
+        // And back.
+        states(&mut board, &before, 5);
+        assert_eq!(published(&mut board, &before), None);
+        // A restarted program counts from the start again.
+        board.apply_signals(&[sent(11, 0), sent(12, 1), sent(13, 1)], 6);
+        let counted = vec![said(4, "13 sent 1"), said(2, "13 sent 4")];
+        assert_eq!(published(&mut board, &before), Some(counted));
+    }
+
+    /// What was seen of a pane in one tab is seen in the next, and what was
+    /// not seen goes along: the tab it left has it no more.
+    #[test]
+    fn what_was_seen_of_a_pane_moves_with_it() {
+        let failed = |pane: u128, bells: u64, status: Option<u32>| RetainedSignals {
+            exit_status: status,
+            ..rang(pane, bells)
+        };
+        let nobody = BTreeSet::new();
+        let states_unseen = |board: &mut StatusBoard, tabs: &[TabPanes], now_ms| {
+            board
+                .build_with(tabs, &nobody, now_ms, &mut |_| None)
+                .iter()
+                .map(|status| status.state)
+                .collect::<Vec<_>>()
+        };
+        for (bells, status, state) in [
+            (1, None, TabState::NeedsInput),
+            (0, Some(1), TabState::Failed),
+        ] {
+            let (first, second) = (with_pane_13_in(1), with_pane_13_in(2));
+            let quiet = [rang(11, 0), rang(12, 0), rang(13, 0)];
+            let calls = [rang(11, 0), rang(12, 0), failed(13, bells, status)];
+            let mut board = StatusBoard::default();
+            board.apply_signals(&quiet, 1);
+            states_unseen(&mut board, &first, 1);
+            board.apply_signals(&calls, 2);
+            assert_eq!(
+                states_unseen(&mut board, &first, 2),
+                [state, TabState::Idle]
+            );
+            // Unseen, it goes along, also when the pane is in no tab for a moment.
+            let between = [first[1].clone(), tab(1, &[(11, true, None)])];
+            assert_eq!(
+                states_unseen(&mut board, &between, 3),
+                [TabState::Idle, TabState::Idle]
+            );
+            assert_eq!(
+                states_unseen(&mut board, &second, 4),
+                [TabState::Idle, state]
+            );
+            // Back in tab 1, which someone looks at; seen there, it is seen
+            // everywhere, also after a move.
+            assert_eq!(
+                states(&mut board, &first, 5),
+                [TabState::Idle, TabState::Idle]
+            );
+            for tabs in [&second, &first] {
+                board.apply_signals(&calls, 6);
+                assert_eq!(
+                    states_unseen(&mut board, tabs, 6),
+                    [TabState::Idle, TabState::Idle]
+                );
+            }
+        }
+    }
+
+    /// An older bell, seen long ago, is not new for being the last one left.
+    #[test]
+    fn the_last_bell_leaving_a_tab_uncovers_no_older_one() {
+        let mut board = StatusBoard::default();
+        let (first, second) = (with_pane_13_in(1), with_pane_13_in(2));
+        board.apply_signals(&[rang(11, 0), rang(12, 0), rang(13, 0)], 1);
+        states(&mut board, &first, 1);
+        board.apply_signals(&[rang(11, 1), rang(12, 0), rang(13, 0)], 2);
+        states(&mut board, &first, 2);
+        board.apply_signals(&[rang(11, 1), rang(12, 0), rang(13, 1)], 3);
+        states(&mut board, &first, 3);
+        for tabs in [&second[..], &first, &[tab(1, &[(11, true, None)])]] {
+            if tabs.len() == 1 {
+                board.apply_signals(&[rang(11, 1)], 4);
+            }
+            let built = board.build_with(tabs, &BTreeSet::new(), 4, &mut |_| None);
+            assert!(built.iter().all(|status| status.state == TabState::Idle));
+        }
     }
 
     /// A tab whose agent finished while nobody looked is published done
