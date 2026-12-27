@@ -33,6 +33,9 @@ pub struct CopyPlace {
     pub ssh: bool,
     /// This machine's clipboard is that of an X11 display elsewhere (`ssh -X`).
     pub forwarded_display: bool,
+    /// The user chose how to copy (`BMUX_CLIPBOARD_BACKEND=command`), perhaps with a command of
+    /// their own that reaches the machine they sit at.
+    pub backend_chosen: bool,
 }
 
 impl CopyPlace {
@@ -54,9 +57,12 @@ impl CopyPlace {
                     Some(display.rsplit_once(':')?.0.to_owned())
                 })
                 .is_some_and(|host| !host.is_empty() && host != "unix");
+        let backend_chosen = variable(bmux_clipboard::BACKEND_ENV)
+            .is_some_and(|backend| backend.as_ref() == bmux_clipboard::COMMAND_BACKEND);
         Self {
             ssh,
             forwarded_display,
+            backend_chosen,
         }
     }
 }
@@ -66,6 +72,7 @@ impl CopyRoute {
         match setting {
             ClipboardCopyToTerminal::Never => Self::Local,
             ClipboardCopyToTerminal::Always => Self::Terminal,
+            ClipboardCopyToTerminal::Auto if place.backend_chosen => Self::LocalElseTerminal,
             ClipboardCopyToTerminal::Auto if place.forwarded_display => Self::Both,
             ClipboardCopyToTerminal::Auto if place.ssh => Self::Terminal,
             ClipboardCopyToTerminal::Auto => Self::LocalElseTerminal,
@@ -178,6 +185,7 @@ mod tests {
     const LOCAL: CopyPlace = CopyPlace {
         ssh: false,
         forwarded_display: false,
+        backend_chosen: false,
     };
 
     fn place(os: &str, variables: &[(&str, &str)]) -> CopyPlace {
@@ -231,8 +239,29 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_backend_is_used_first_also_inside_ssh() {
+        let ssh = ("SSH_CONNECTION", "a 1 b 22");
+        let chosen = ("BMUX_CLIPBOARD_BACKEND", "command");
+        let forwarded = ("DISPLAY", "localhost:10.0");
+        for os in ["linux", "macos", "windows"] {
+            for variables in [&[chosen][..], &[ssh, chosen], &[ssh, forwarded, chosen]] {
+                let route = auto(os, variables);
+                assert_eq!(route, CopyRoute::LocalElseTerminal, "{os} {variables:?}");
+            }
+            // Anything else chooses nothing.
+            let unknown = ("BMUX_CLIPBOARD_BACKEND", "");
+            assert_eq!(auto(os, &[ssh, unknown]), CopyRoute::Terminal, "{os}");
+        }
+    }
+
+    #[test]
     fn always_and_never_ignore_the_place() {
-        for variables in [&[][..], &[("SSH_TTY", "x"), ("DISPLAY", "localhost:10.0")]] {
+        let chosen = ("BMUX_CLIPBOARD_BACKEND", "command");
+        for variables in [
+            &[][..],
+            &[("SSH_TTY", "x"), ("DISPLAY", "localhost:10.0")],
+            &[("SSH_TTY", "x"), chosen],
+        ] {
             let place = place("linux", variables);
             assert_eq!(
                 CopyRoute::new(ClipboardCopyToTerminal::Always, place),
@@ -272,6 +301,7 @@ mod tests {
         let forwarded = CopyPlace {
             ssh: true,
             forwarded_display: true,
+            ..LOCAL
         };
         let unavailable = |_: &str| bmux_error::bail!("unavailable");
         for (place, newer) in [(forwarded, &*long), (LOCAL, &*long), (LOCAL, "b")] {

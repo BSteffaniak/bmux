@@ -352,6 +352,10 @@ impl ServerEnv {
                 command.env_remove(key);
             }
         }
+        // Where copies go depends on these; where the tests are started must not matter.
+        for name in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "DISPLAY"] {
+            command.env_remove(name);
+        }
         if let Some(home) = &self.shell_home {
             command
                 .env("HOME", home)

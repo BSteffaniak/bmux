@@ -17,7 +17,8 @@ Windows, and Wayland or X11 on supported Unix desktops.
 For isolated desktops, `BMUX_CLIPBOARD_BACKEND=command` makes application-level
 text copies use the platform clipboard command (`pbcopy` on macOS) without first
 writing to the native clipboard. Command failure is reported; this selection
-does not redirect reads, image writes, or direct native operations.
+does not redirect reads, image writes, or direct native operations. The command is
+tried without a display too, as it may be one of your own that reaches another machine.
 
 `scripts/clipboard/linux/interop.py` checks both transports, and with `--bmux` that text copied in an attach outlives its detach, on a private Xvfb and a headless sway.
 

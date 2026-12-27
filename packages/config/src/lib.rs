@@ -1367,7 +1367,9 @@ pub struct ClipboardConfig {
     pub osc52: ClipboardOsc52Policy,
     /// When an attach copies through the terminal it runs in (OSC 52) instead of this machine's
     /// clipboard: `auto` (inside an SSH session, and when this machine has no clipboard),
-    /// `always`, or `never`. The terminal has to allow it; tmux needs `set-clipboard on`.
+    /// `always`, or `never`. With `BMUX_CLIPBOARD_BACKEND=command` in the attach's environment,
+    /// `auto` uses this machine's clipboard command first, also inside SSH, and the terminal only
+    /// when that fails. The terminal has to allow it; tmux needs `set-clipboard on`.
     pub copy_to_terminal: ClipboardCopyToTerminal,
 }
 
@@ -1388,7 +1390,8 @@ pub enum ClipboardOsc52Policy {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, ConfigDocEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum ClipboardCopyToTerminal {
-    /// Inside an SSH session, and when this machine has no clipboard.
+    /// Inside an SSH session, unless `BMUX_CLIPBOARD_BACKEND=command` chooses a clipboard
+    /// command, and when copying on this machine fails.
     #[default]
     Auto,
     /// Every copy.

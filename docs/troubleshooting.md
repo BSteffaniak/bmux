@@ -57,3 +57,8 @@ clipboard; whether the terminal took it, it never says:
 
 `copy_to_terminal` in the `[clipboard]` section of the configuration turns this off (`"never"`) or
 on for every copy (`"always"`).
+
+If you have a clipboard command of your own that reaches the machine you sit at, name it `wl-copy`,
+`xclip` or `xsel` (`pbcopy` on macOS), put it first on `PATH`, and set
+`BMUX_CLIPBOARD_BACKEND=command` where you run `bmux attach`. It is then used first, also inside
+SSH, and the terminal only when it fails.

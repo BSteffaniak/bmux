@@ -138,31 +138,34 @@ fn copies_go_to_the_terminal_without_a_local_clipboard() {
 }
 
 #[test]
-fn copies_go_to_the_terminal_only_inside_ssh_where_there_is_a_clipboard() {
+fn copies_go_to_the_terminal_only_inside_ssh_where_no_clipboard_is_chosen() {
     let host = Host::start_with("term-ssh", RemoteSettings::default(), CONFIG);
     host.new_session("work");
 
-    // Inside SSH this machine's clipboard works, but the user sits elsewhere.
-    let ssh = [("SSH_CONNECTION", Some("192.0.2.1 5 192.0.2.2 22".into()))];
-    let mut term = attach(&host, &ssh);
+    // Inside SSH this machine may have a clipboard, but the user sits elsewhere.
+    let ssh = ("SSH_CONNECTION", Some("192.0.2.1 5 192.0.2.2 22".into()));
+    let mut term = attach(&host, &[ssh.clone(), ("BMUX_CLIPBOARD_BACKEND", None)]);
     copy_from_pane(&mut term, "over ssh");
     wait_sent(&mut term, "over ssh");
     assert_eq!(host.clipboard(), None, "copied on the remote machine");
     drop(term);
 
-    // With a clipboard and no SSH, the terminal gets nothing.
-    let mut term = attach(&host, &[]);
-    copy_from_pane(&mut term, "at the desk");
-    let deadline = Instant::now() + STEP;
-    while host.clipboard().as_deref() != Some("at the desk") {
-        assert!(Instant::now() < deadline, "not copied:\n{}", term.text());
-        assert!(!term.has_exited(), "the attach exited");
-        std::thread::sleep(Duration::from_millis(20));
+    // The harness chooses a clipboard command, which may reach the user: with it, inside SSH and
+    // at the desk, the terminal gets nothing.
+    for (text, variables) in [("by a chosen command", &[ssh][..]), ("at the desk", &[])] {
+        let mut term = attach(&host, variables);
+        copy_from_pane(&mut term, text);
+        let deadline = Instant::now() + STEP;
+        while host.clipboard().as_deref() != Some(text) {
+            assert!(Instant::now() < deadline, "not copied:\n{}", term.text());
+            assert!(!term.has_exited(), "the attach exited");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let after = marker("after");
+        term.type_marker(&after);
+        term.wait_text(&after, STEP);
+        assert_eq!(copies(&term), 0, "{text}");
     }
-    let after = marker("after");
-    term.type_marker(&after);
-    term.wait_text(&after, STEP);
-    assert_eq!(copies(&term), 0);
 }
 
 /// The user selects a text and detaches at once: it reaches the terminal all the same.

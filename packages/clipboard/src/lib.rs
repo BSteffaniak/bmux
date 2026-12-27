@@ -156,11 +156,14 @@ fn run_copy_command_within(
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    if command.program == "wl-copy"
-        && let Some(display) = recovered_wayland_display()
-    {
-        // Do not mutate the process environment: plugins and other threads share it.
-        process.env("WAYLAND_DISPLAY", display);
+    if command.program == "wl-copy" && env::var_os("WAYLAND_DISPLAY").is_none() {
+        // Do not mutate the process environment: plugins and other threads share it. Without a
+        // display to name, an empty one keeps the real `wl-copy` from trying `wayland-0`, which
+        // may be somebody's desktop on the far side of an SSH session.
+        process.env(
+            "WAYLAND_DISPLAY",
+            recovered_wayland_display().unwrap_or_default(),
+        );
     }
     let failed = |message| ClipboardError::CommandFailed {
         program: command.program.to_string(),
@@ -330,11 +333,15 @@ const fn unique_wayland_display(_runtime_dir: &Path) -> Option<OsString> {
 /// `command` copies through the platform's clipboard command (`pbcopy`; `wl-copy`, `xclip` or `xsel`; `clip`) instead of
 /// the native clipboard API: for a command on `PATH` that forwards the
 /// clipboard elsewhere, and for isolated environments (test fixtures) that must
-/// never write a real desktop clipboard.
+/// never write a real desktop clipboard. As such a command may need no display, it is tried
+/// without one too.
 pub const BACKEND_ENV: &str = "BMUX_CLIPBOARD_BACKEND";
 
-fn native_copy_disabled() -> bool {
-    env::var_os(BACKEND_ENV).is_some_and(|backend| backend == "command")
+/// The value of [`BACKEND_ENV`] that chooses the clipboard command.
+pub const COMMAND_BACKEND: &str = "command";
+
+fn command_chosen() -> bool {
+    env::var_os(BACKEND_ENV).is_some_and(|backend| backend == COMMAND_BACKEND)
 }
 
 /// Lets [`copy_text`] leave text on the clipboard that outlives this process on X11 and Wayland,
@@ -359,12 +366,13 @@ pub use native::run_or_register_keeper;
 /// is found, or [`ClipboardError::BackendFailed`] / [`ClipboardError::CommandFailed`] if copying fails.
 pub fn copy_text(text: &str) -> Result<(), ClipboardError> {
     let displays = ClipboardDisplays::detect();
-    displays.check_read_available(env::consts::OS)?;
-    let native = if native_copy_disabled() {
+    let command_chosen = command_chosen();
+    let native = if command_chosen {
         Err(format!(
-            "native clipboard disabled by {BACKEND_ENV}=command"
+            "native clipboard disabled by {BACKEND_ENV}={COMMAND_BACKEND}"
         ))
     } else {
+        displays.check_read_available(env::consts::OS)?;
         native::copy_lasting_text(text).map_err(|error| error.to_string())
     };
     match native {
@@ -374,7 +382,7 @@ pub fn copy_text(text: &str) -> Result<(), ClipboardError> {
                 .iter()
                 .copied()
                 .filter(|command| {
-                    displays.supports(env::consts::OS, command.program)
+                    (command_chosen || displays.supports(env::consts::OS, command.program))
                         && command_exists(command.program)
                 }),
             vec![error],
@@ -1244,6 +1252,53 @@ mod tests {
             assert!(child.status().unwrap().success());
             child.env_remove(key);
         }
+    }
+
+    /// A chosen command may reach the user's own machine from a server without any display.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_chosen_command_copies_without_a_display_in_isolated_process() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        const OUTPUT: &str = "BMUX_CLIPBOARD_TEST_OUTPUT";
+        if std::env::var_os(OUTPUT).is_some() {
+            let copied = super::copy_text("text");
+            if std::env::var_os(super::BACKEND_ENV).is_some() {
+                copied.expect("the chosen command");
+            } else {
+                let error = copied.expect_err("no display");
+                assert_eq!(error.kind(), super::ClipboardErrorKind::Unavailable);
+            }
+            return;
+        }
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let command = directory.path().join("wl-copy");
+        std::fs::write(
+            &command,
+            "#!/bin/sh\nread -r text\nprintf '%s,%s' \"${WAYLAND_DISPLAY-unset}\" \"$text\" > \"$BMUX_CLIPBOARD_TEST_OUTPUT\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output = directory.path().join("copied");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "tests::a_chosen_command_copies_without_a_display_in_isolated_process",
+            ])
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .env_remove(super::BACKEND_ENV)
+            .env("SSH_CONNECTION", "192.0.2.1 5 192.0.2.2 22")
+            .env("XDG_RUNTIME_DIR", directory.path())
+            .env("PATH", directory.path())
+            .env(OUTPUT, &output);
+        assert!(child.status().unwrap().success());
+        assert!(!output.exists(), "copied without being chosen");
+        child.env(super::BACKEND_ENV, super::COMMAND_BACKEND);
+        assert!(child.status().unwrap().success());
+        // An empty display: the real `wl-copy` would take a missing one for `wayland-0`.
+        assert_eq!(std::fs::read_to_string(output).unwrap(), ",text");
     }
 
     #[test]
