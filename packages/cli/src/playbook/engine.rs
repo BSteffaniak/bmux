@@ -653,6 +653,7 @@ impl AttachSimulation for CliSimulation {
             AttachUiEffect::Resize { .. } => "resize-pane",
             AttachUiEffect::Focus { .. } => "focus-pane",
             AttachUiEffect::MoveFloating { .. } => "move-floating-pane",
+            AttachUiEffect::ResizeFloating { .. } => "resize-floating-pane",
         });
         Ok(SimulationState {
             rendered: self.0.rendered().to_owned(),
