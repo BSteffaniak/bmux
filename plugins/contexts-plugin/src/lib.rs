@@ -49,10 +49,10 @@ use bmux_contexts_plugin_api::contexts_state::{
     self, ContextQueryError, ContextSelector as StateContextSelector, ContextSummary,
 };
 use bmux_contexts_plugin_api::{
-    contexts_activation_v1, contexts_bindings_v1, contexts_client_selection_v1,
-    contexts_client_view_v1, contexts_creation_order_v1, contexts_selection_record_v1,
-    contexts_selection_state_v1, contexts_session_removal_v1, contexts_spawn_v1,
-    contexts_visits_v1,
+    contexts_activation_v1, contexts_adoption_v1, contexts_bindings_v1,
+    contexts_client_selection_v1, contexts_client_view_v1, contexts_creation_order_v1,
+    contexts_selection_record_v1, contexts_selection_state_v1, contexts_session_removal_v1,
+    contexts_spawn_v1, contexts_visits_v1,
 };
 use bmux_plugin::EventBus;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
@@ -530,6 +530,9 @@ impl ContextsPlugin {
             id if id == contexts_spawn_v1::INTERFACE_ID.as_str() => {
                 contexts_spawn_v1::v1::dispatch(self, call, context).await
             }
+            id if id == contexts_adoption_v1::INTERFACE_ID.as_str() => {
+                contexts_adoption_v1::v1::dispatch(self, call, context).await
+            }
             other => {
                 return ServiceResponse::error(
                     "unsupported_service_interface",
@@ -565,6 +568,7 @@ impl Plugin for ContextsPlugin {
             .provide::<dyn contexts_session_removal_v1::v1::ContextsSessionRemovalV1>()
             .provide::<dyn contexts_selection_state_v1::v1::ContextsSelectionStateV1>()
             .provide::<dyn contexts_spawn_v1::v1::ContextsSpawnV1>()
+            .provide::<dyn contexts_adoption_v1::v1::ContextsAdoptionV1>()
             // The snapshot plugin saves and restores this state through its
             // participant point, in either packaging mode.
             .extend::<participant::Point>()
@@ -719,6 +723,20 @@ impl contexts_spawn_v1::v1::ContextsSpawnV1 for ContextsPlugin {
             Some(options),
         )
         .await)
+    }
+}
+
+impl contexts_adoption_v1::v1::ContextsAdoptionV1 for ContextsPlugin {
+    async fn create_context_for_session(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        name: Option<String>,
+        attributes: BTreeMap<String, String>,
+        select: bool,
+    ) -> author::Result<Result<ContextAck, CreateContextError>> {
+        let session = SessionId(session_id);
+        Ok(adopt_session(&self.events(), cx, session, name, attributes, select).await)
     }
 }
 
@@ -1264,6 +1282,59 @@ fn mutate_state_create(
     let context = guard.create_bound(client_id, name, attributes, session_id);
     drop(guard);
     Ok(context)
+}
+
+/// `contexts-adoption-v1.create-context-for-session`.
+async fn adopt_session(
+    events: &ContextEvents,
+    cx: &Call,
+    session_id: SessionId,
+    name: Option<String>,
+    mut attributes: BTreeMap<String, String>,
+    select: bool,
+) -> Result<ContextAck, CreateContextError> {
+    let failed = |reason: String| CreateContextError::Failed { reason };
+    attributes
+        .entry("workspace".to_string())
+        .or_insert_with(|| "default".to_string());
+    let selected_by = if select {
+        Some(
+            resolve_caller_client_id(cx, cx.caller_client_id())
+                .await
+                .map_err(failed)?,
+        )
+    } else {
+        None
+    };
+    let exists = if select {
+        try_select_session_via_sessions_plugin(cx, session_id).await
+    } else {
+        session_exists_in_sessions_plugin(cx, session_id).await
+    };
+    if !exists.map_err(failed)? {
+        return Err(failed(format!("session {} not found", session_id.0)));
+    }
+    let context = events
+        .local_state()
+        .map_err(failed)?
+        .write()
+        .map_err(|_| failed("context state lock poisoned".into()))?
+        .adopt(selected_by, name.clone(), attributes, session_id)
+        .ok_or_else(|| failed(format!("session {} has a context", session_id.0)))?;
+    let context_id = context.id;
+    events.emit(ContextEvent::Created { context_id, name });
+    if let Some(client_id) = selected_by {
+        events.emit(ContextEvent::Selected { context_id });
+        events.emit(ContextEvent::SessionActiveContextChanged {
+            session_id: session_id.0,
+            context_id,
+            initiator_client_id: Some(client_id.0),
+        });
+    }
+    Ok(ContextAck {
+        id: context_id,
+        session_id: Some(session_id.0),
+    })
 }
 
 async fn activate_context_exact(
@@ -1974,6 +2045,18 @@ async fn try_select_session_via_sessions_plugin(
         Err(SelectSessionError::NotFound) => Ok(false),
         Err(SelectSessionError::Denied { reason }) => Err(reason),
     }
+}
+
+async fn session_exists_in_sessions_plugin(
+    cx: &Call,
+    session_id: SessionId,
+) -> Result<bool, String> {
+    let host = onward_host(cx, "sessions-state/list-sessions")?;
+    let sessions = bmux_sessions_plugin_api::sessions_state::v1::Client::remote(host)
+        .list_sessions()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(sessions.iter().any(|session| session.id == session_id.0))
 }
 
 async fn create_session_for_select_repair(

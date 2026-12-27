@@ -109,6 +109,7 @@ plugins/connections-plugin-api/bpdl/connections-plugin.bpdl share-links 5eed114c
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl share-targets b6e3410c7444f9a361814189ee4d6626ac13e18e596e258e1e4d73bde5da9275
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl share-moves 58c2b56b420b2668242bdaece745cebd930636dcbb6c2ca691e8d95896949dc6
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-spawn-v1 93e07110bc168c8840f70f0fc23c711c50fa05185c659a185146482bdab3e85c
+plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-adoption-v1 1d3c3b969b67b04d3e3dfdb8b6d3c5515c0336b8be4f7362cdea557e354629b4
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-visits-v1 c7c2d63a52098d0b822c8764b3d46de40d8059d45344d208b166992ad3b834ed
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-creation-order-v1 3b128fa065d0ed4a2ffa9bd9498a02a7617093dd6d145ddef63bd9a713958600
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-state fc54b83c834e4dd5c1dc342aa68e13e32138167f9759d1ad03777b4c67787a1a
