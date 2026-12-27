@@ -1247,7 +1247,7 @@ cli-command list-floating-panes "List floating panes" {
 }
 
 @access(input)
-cli-command create-floating-pane "Create a new floating pane" {
+cli-command create-floating-pane "Create a floating pane, sized in cells or percent (60%)" {
     option program: string value-name "PROGRAM";
     option scope: string value-name "SCOPE";
     option layer: string value-name "LAYER";
@@ -1256,47 +1256,61 @@ cli-command create-floating-pane "Create a new floating pane" {
     option y: string value-name "Y";
     option w: string value-name "WIDTH";
     option h: string value-name "HEIGHT";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
 cli-command focus-floating-pane "Focus a floating pane by pane id" {
     option pane-id: string required value-name "PANE_ID";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
 cli-command raise-floating-pane "Raise a floating pane above its peers" {
     option pane-id: string required value-name "PANE_ID";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
 cli-command lower-floating-pane "Lower a floating pane below its peers" {
     option pane-id: string required value-name "PANE_ID";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
-cli-command focus-next-floating-pane "Focus the next visible floating pane";
+cli-command focus-next-floating-pane "Focus the next visible floating pane" {
+    option session: string short "s" value-name "SESSION";
+}
 
 @access(input)
-cli-command raise-active-floating-pane "Raise the active floating pane";
+cli-command raise-active-floating-pane "Raise the active floating pane" {
+    option session: string short "s" value-name "SESSION";
+}
 
 @access(input)
-cli-command lower-active-floating-pane "Lower the active floating pane";
+cli-command lower-active-floating-pane "Lower the active floating pane" {
+    option session: string short "s" value-name "SESSION";
+}
 
 @access(input)
-cli-command close-active-floating-pane "Close the active floating pane";
+cli-command close-active-floating-pane "Close the active floating pane" {
+    option session: string short "s" value-name "SESSION";
+}
 
 @access(input)
-cli-command move-floating-pane "Move a floating pane" {
+cli-command move-floating-pane "Move a floating pane, in cells or percent" {
     option pane-id: string required value-name "PANE_ID";
     option x: string required value-name "X";
     option y: string required value-name "Y";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
-cli-command resize-floating-pane "Resize a floating pane" {
+cli-command resize-floating-pane "Resize a floating pane, in cells or percent" {
     option pane-id: string required value-name "PANE_ID";
     option w: string required value-name "WIDTH";
     option h: string required value-name "HEIGHT";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
@@ -1304,6 +1318,7 @@ cli-command move-active-floating-pane "Move the active floating pane" {
     accepts-repeat;
     option direction: choice required values("left", "right", "up", "down") value-name "DIRECTION";
     option cells: string value-name "CELLS";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
@@ -1313,23 +1328,38 @@ cli-command resize-active-floating-pane "Resize the active floating pane" {
         values("left", "right", "up", "down", "increase", "decrease")
         value-name "DIRECTION";
     option cells: string value-name "CELLS";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
 cli-command set-floating-pane-z "Set a floating pane z-index" {
     option pane-id: string required value-name "PANE_ID";
     option z: string required value-name "Z";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
 cli-command set-floating-pane-layer "Set a floating pane layer bucket" {
     option pane-id: string required value-name "PANE_ID";
     option layer: string required value-name "LAYER";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
 cli-command close-floating-pane "Close a floating pane by pane id" {
     option pane-id: string required value-name "PANE_ID";
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command toggle-floating-panes "Hide or show the tab's floating panes, or open one if it has none" {
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command toggle-pane-floating "Make a tiled pane floating, or put a floating pane back in the layout" {
+    option pane-id: string value-name "PANE_ID";
+    option session: string short "s" value-name "SESSION";
 }
 
 @access(input)
@@ -1376,11 +1406,16 @@ keybinding runtime "shift+j" = resize-pane "--direction down";
 keybinding runtime "shift+k" = resize-pane "--direction up";
 keybinding runtime "shift+l" = resize-pane "--direction right";
 // Pane zoom / close / restart
-keybinding runtime "f" = create-floating-pane;
 keybinding runtime "r" = restart-pane;
-keybinding runtime "shift+f" = focus-next-floating-pane;
 keybinding runtime "x" = close-active-pane;
 keybinding runtime "z" = zoom-pane;
+// Floating panes: hide or show the tab's (or open its first), open another,
+// float or tile the active pane
+keybinding global "ctrl+alt+e" = toggle-pane-floating;
+keybinding global "ctrl+alt+f" = toggle-floating-panes;
+keybinding global "ctrl+alt+n" = create-floating-pane;
+keybinding runtime "e" = toggle-pane-floating;
+keybinding runtime "f" = toggle-floating-panes;
 // Floating pane move/resize (repeat-safe while a floating pane is active)
 keybinding runtime "alt+h" = move-active-floating-pane "--direction left";
 keybinding runtime "alt+j" = move-active-floating-pane "--direction down";

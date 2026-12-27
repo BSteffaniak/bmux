@@ -10,21 +10,19 @@
 //! (`provider_failed`) with their messages.
 
 use super::{
-    ActiveMarking, FloatingPaneCommandOptions, LaunchPaneRequest, PersonalAction, Subject,
-    TabsPlugin, active_tab_panes, close_pane, create_floating_pane, create_tab_with_settings,
-    focus_direction_name, focus_next_floating_pane, focus_pane, kill_all_tabs, kill_tab,
-    launch_pane, list_catalog_with_states, list_floating_panes, list_panes, list_tabs_with_states,
-    move_active_floating_pane, move_floating_pane, move_tab, mutate_active_floating_pane,
-    mutate_floating_pane, parse_selector, personal_views, place_tab, rename_tab, rename_tab_by_id,
-    resize_active_floating_pane, resize_floating_pane, resize_pane, restart_pane, session_scope,
-    set_floating_pane_layer, set_floating_pane_z, split_pane, subject, switch_tab, switch_tab_in,
-    tab_states, zoom_pane, zoomed_pane_id_for_session,
+    ActiveMarking, LaunchPaneRequest, PersonalAction, Subject, TabsPlugin, active_tab_panes,
+    close_pane, create_tab_with_settings, focus_direction_name, focus_pane, kill_all_tabs,
+    kill_tab, launch_pane, list_catalog_with_states, list_panes, list_tabs_with_states, move_tab,
+    parse_selector, personal_views, place_tab, rename_tab, rename_tab_by_id, resize_pane,
+    restart_pane, session_scope, split_pane, subject, switch_tab, switch_tab_in, tab_states,
+    zoom_pane, zoomed_pane_id_for_session,
 };
 use crate::declaration::provides::{
     tabs_catalog_v1, tabs_client_commands, tabs_commands, tabs_personal_actions,
     tabs_personal_attachment, tabs_personal_commands, tabs_personal_labels, tabs_personal_views,
     tabs_placement_v1, tabs_session_commands, tabs_state,
 };
+use crate::floating_panes::{self, Change, Target};
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_tabs_plugin_api::tabs_commands::{
@@ -130,7 +128,7 @@ impl tabs_state::v1::TabsState for TabsPlugin {
         session: Option<Uuid>,
     ) -> author::Result<Vec<FloatingPaneState>> {
         let host = host(cx, "list-floating-panes")?;
-        let panes = list_floating_panes(&host, session)
+        let panes = floating_panes::list(&host, session)
             .await
             .map_err(author::Error::failed)?;
         Ok(panes
@@ -197,6 +195,19 @@ fn floating_acked(
     result: Result<bmux_pane_runtime_plugin_api::pane_runtime_commands::FloatingPaneAck, String>,
 ) -> Result<PaneAck, PaneMutationError> {
     acked(result, |ack| ack.pane_id)
+}
+
+/// Run a command that changes a floating pane.
+async fn change_floating(
+    cx: &Call,
+    operation: &str,
+    session: Option<Selector>,
+    target: Target<'_>,
+    change: Change,
+) -> PaneResult {
+    let host = host(cx, operation)?;
+    let changed = floating_panes::change(&host, session.as_ref(), target, change).await;
+    Ok(floating_acked(changed))
 }
 
 fn pane_acked(
@@ -413,16 +424,13 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
     ) -> PaneResult {
         let host = host(cx, "create-floating-pane")?;
         Ok(floating_acked(
-            create_floating_pane(
+            floating_panes::create(
                 &host,
                 session.as_ref(),
                 target.as_ref(),
-                FloatingPaneCommandOptions {
-                    origin_x: x,
-                    origin_y: y,
-                    width: w,
-                    height: h,
-                    z_index: z,
+                floating_panes::Options {
+                    placement: floating_panes::cells(x, y, w, h),
+                    z,
                     layer,
                     scope,
                     program,
@@ -441,10 +449,14 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         x: u16,
         y: u16,
     ) -> PaneResult {
-        let host = host(cx, "move-floating-pane")?;
-        Ok(floating_acked(
-            move_floating_pane(&host, session.as_ref(), &target, x, y).await,
-        ))
+        change_floating(
+            cx,
+            "move-floating-pane",
+            session,
+            Target::Pane(&target),
+            Change::Place(floating_panes::cells(Some(x), Some(y), None, None)),
+        )
+        .await
     }
 
     async fn resize_floating_pane(
@@ -455,10 +467,14 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         w: u16,
         h: u16,
     ) -> PaneResult {
-        let host = host(cx, "resize-floating-pane")?;
-        Ok(floating_acked(
-            resize_floating_pane(&host, session.as_ref(), &target, w, h).await,
-        ))
+        change_floating(
+            cx,
+            "resize-floating-pane",
+            session,
+            Target::Pane(&target),
+            Change::Place(floating_panes::cells(None, None, Some(w), Some(h))),
+        )
+        .await
     }
 
     async fn move_active_floating_pane(
@@ -468,10 +484,14 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         direction: FloatingPaneMoveDirection,
         cells: u16,
     ) -> PaneResult {
-        let host = host(cx, "move-active-floating-pane")?;
-        Ok(floating_acked(
-            move_active_floating_pane(&host, session.as_ref(), direction, cells).await,
-        ))
+        change_floating(
+            cx,
+            "move-active-floating-pane",
+            session,
+            Target::Active,
+            Change::Move(direction, cells),
+        )
+        .await
     }
 
     async fn resize_active_floating_pane(
@@ -481,10 +501,14 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         direction: PaneResizeDirection,
         cells: u16,
     ) -> PaneResult {
-        let host = host(cx, "resize-active-floating-pane")?;
-        Ok(floating_acked(
-            resize_active_floating_pane(&host, session.as_ref(), direction, cells).await,
-        ))
+        change_floating(
+            cx,
+            "resize-active-floating-pane",
+            session,
+            Target::Active,
+            Change::Resize(direction, cells),
+        )
+        .await
     }
 
     async fn focus_floating_pane(
@@ -493,10 +517,14 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         session: Option<Selector>,
         target: Selector,
     ) -> PaneResult {
-        let host = host(cx, "focus-floating-pane")?;
-        Ok(floating_acked(
-            mutate_floating_pane(&host, session.as_ref(), &target, "focus").await,
-        ))
+        change_floating(
+            cx,
+            "focus-floating-pane",
+            session,
+            Target::Pane(&target),
+            Change::Focus,
+        )
+        .await
     }
 
     async fn raise_floating_pane(
@@ -505,10 +533,14 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         session: Option<Selector>,
         target: Selector,
     ) -> PaneResult {
-        let host = host(cx, "raise-floating-pane")?;
-        Ok(floating_acked(
-            mutate_floating_pane(&host, session.as_ref(), &target, "raise").await,
-        ))
+        change_floating(
+            cx,
+            "raise-floating-pane",
+            session,
+            Target::Pane(&target),
+            Change::Raise,
+        )
+        .await
     }
 
     async fn lower_floating_pane(
@@ -517,10 +549,14 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         session: Option<Selector>,
         target: Selector,
     ) -> PaneResult {
-        let host = host(cx, "lower-floating-pane")?;
-        Ok(floating_acked(
-            mutate_floating_pane(&host, session.as_ref(), &target, "lower").await,
-        ))
+        change_floating(
+            cx,
+            "lower-floating-pane",
+            session,
+            Target::Pane(&target),
+            Change::Lower,
+        )
+        .await
     }
 
     async fn close_floating_pane(
@@ -529,38 +565,58 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         session: Option<Selector>,
         target: Selector,
     ) -> PaneResult {
-        let host = host(cx, "close-floating-pane")?;
-        Ok(floating_acked(
-            mutate_floating_pane(&host, session.as_ref(), &target, "close").await,
-        ))
+        change_floating(
+            cx,
+            "close-floating-pane",
+            session,
+            Target::Pane(&target),
+            Change::Close,
+        )
+        .await
     }
 
     async fn focus_next_floating_pane(&self, cx: &Call, session: Option<Selector>) -> PaneResult {
-        let host = host(cx, "focus-next-floating-pane")?;
-        Ok(floating_acked(
-            focus_next_floating_pane(&host, session.as_ref()).await,
-        ))
+        change_floating(
+            cx,
+            "focus-next-floating-pane",
+            session,
+            Target::Next,
+            Change::Activate,
+        )
+        .await
     }
 
     async fn raise_active_floating_pane(&self, cx: &Call, session: Option<Selector>) -> PaneResult {
-        let host = host(cx, "raise-active-floating-pane")?;
-        Ok(floating_acked(
-            mutate_active_floating_pane(&host, session.as_ref(), "raise").await,
-        ))
+        change_floating(
+            cx,
+            "raise-active-floating-pane",
+            session,
+            Target::Active,
+            Change::Raise,
+        )
+        .await
     }
 
     async fn lower_active_floating_pane(&self, cx: &Call, session: Option<Selector>) -> PaneResult {
-        let host = host(cx, "lower-active-floating-pane")?;
-        Ok(floating_acked(
-            mutate_active_floating_pane(&host, session.as_ref(), "lower").await,
-        ))
+        change_floating(
+            cx,
+            "lower-active-floating-pane",
+            session,
+            Target::Active,
+            Change::Lower,
+        )
+        .await
     }
 
     async fn close_active_floating_pane(&self, cx: &Call, session: Option<Selector>) -> PaneResult {
-        let host = host(cx, "close-active-floating-pane")?;
-        Ok(floating_acked(
-            mutate_active_floating_pane(&host, session.as_ref(), "close").await,
-        ))
+        change_floating(
+            cx,
+            "close-active-floating-pane",
+            session,
+            Target::Active,
+            Change::Close,
+        )
+        .await
     }
 
     async fn set_floating_pane_z(
@@ -570,10 +626,14 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         target: Selector,
         z: i32,
     ) -> PaneResult {
-        let host = host(cx, "set-floating-pane-z")?;
-        Ok(floating_acked(
-            set_floating_pane_z(&host, session.as_ref(), &target, z).await,
-        ))
+        change_floating(
+            cx,
+            "set-floating-pane-z",
+            session,
+            Target::Pane(&target),
+            Change::Z(z),
+        )
+        .await
     }
 
     async fn set_floating_pane_layer(
@@ -583,10 +643,14 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
         target: Selector,
         layer: String,
     ) -> PaneResult {
-        let host = host(cx, "set-floating-pane-layer")?;
-        Ok(floating_acked(
-            set_floating_pane_layer(&host, session.as_ref(), &target, layer).await,
-        ))
+        change_floating(
+            cx,
+            "set-floating-pane-layer",
+            session,
+            Target::Pane(&target),
+            Change::Layer(layer),
+        )
+        .await
     }
 
     async fn new_tab(&self, cx: &Call, name: Option<String>) -> TabResult {

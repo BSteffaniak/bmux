@@ -119,7 +119,7 @@ Commands:
   resize-pane                      Resize the active pane
   zoom-pane                        Toggle fullscreen zoom on the active pane
   list-floating-panes              List floating panes
-  create-floating-pane             Create a new floating pane
+  create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
@@ -128,13 +128,15 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
+  move-floating-pane               Move a floating pane, in cells or percent
+  resize-floating-pane             Resize a floating pane, in cells or percent
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
+  toggle-floating-panes            Hide or show the tab's floating panes, or open one if it has none
+  toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            
@@ -271,7 +273,7 @@ Commands:
   resize-pane                      Resize the active pane
   zoom-pane                        Toggle fullscreen zoom on the active pane
   list-floating-panes              List floating panes
-  create-floating-pane             Create a new floating pane
+  create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
@@ -280,13 +282,15 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
+  move-floating-pane               Move a floating pane, in cells or percent
+  resize-floating-pane             Resize a floating pane, in cells or percent
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
+  toggle-floating-panes            Hide or show the tab's floating panes, or open one if it has none
+  toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            
@@ -423,7 +427,7 @@ Commands:
   resize-pane                      Resize the active pane
   zoom-pane                        Toggle fullscreen zoom on the active pane
   list-floating-panes              List floating panes
-  create-floating-pane             Create a new floating pane
+  create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
@@ -432,13 +436,15 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
+  move-floating-pane               Move a floating pane, in cells or percent
+  resize-floating-pane             Resize a floating pane, in cells or percent
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
+  toggle-floating-panes            Hide or show the tab's floating panes, or open one if it has none
+  toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            
@@ -21724,7 +21730,7 @@ Options:
 
 $ bmux create-floating-pane --help
 exit 0 stdout
-Create a new floating pane
+Create a floating pane, sized in cells or percent (60%)
 
 Usage: bmux create-floating-pane [OPTIONS]
 
@@ -21740,12 +21746,13 @@ Options:
       --y <Y>                       
       --w <WIDTH>                   
       --h <HEIGHT>                  
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux create-floating-pane -h
 exit 0 stdout
-Create a new floating pane
+Create a floating pane, sized in cells or percent (60%)
 
 Usage: bmux create-floating-pane [OPTIONS]
 
@@ -21761,12 +21768,13 @@ Options:
       --y <Y>                       
       --w <WIDTH>                   
       --h <HEIGHT>                  
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux help create-floating-pane
 exit 0 stdout
-Create a new floating pane
+Create a floating pane, sized in cells or percent (60%)
 
 Usage: bmux create-floating-pane [OPTIONS]
 
@@ -21782,6 +21790,7 @@ Options:
       --y <Y>                       
       --w <WIDTH>                   
       --h <HEIGHT>                  
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -21794,6 +21803,7 @@ Usage: bmux focus-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21808,6 +21818,7 @@ Usage: bmux focus-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21822,6 +21833,7 @@ Usage: bmux focus-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21836,6 +21848,7 @@ Usage: bmux raise-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21850,6 +21863,7 @@ Usage: bmux raise-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21864,6 +21878,7 @@ Usage: bmux raise-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21878,6 +21893,7 @@ Usage: bmux lower-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21892,6 +21908,7 @@ Usage: bmux lower-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21906,6 +21923,7 @@ Usage: bmux lower-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21982,6 +22000,7 @@ Usage: bmux focus-next-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -21995,6 +22014,7 @@ Usage: bmux focus-next-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22008,6 +22028,7 @@ Usage: bmux focus-next-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22021,6 +22042,7 @@ Usage: bmux raise-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22034,6 +22056,7 @@ Usage: bmux raise-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22047,6 +22070,7 @@ Usage: bmux raise-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22060,6 +22084,7 @@ Usage: bmux lower-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22073,6 +22098,7 @@ Usage: bmux lower-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22086,6 +22112,7 @@ Usage: bmux lower-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22099,6 +22126,7 @@ Usage: bmux close-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22112,6 +22140,7 @@ Usage: bmux close-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22125,6 +22154,7 @@ Usage: bmux close-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22132,7 +22162,7 @@ Options:
 
 $ bmux move-floating-pane --help
 exit 0 stdout
-Move a floating pane
+Move a floating pane, in cells or percent
 
 Usage: bmux move-floating-pane [OPTIONS] --pane-id <PANE_ID> --x <X> --y <Y>
 
@@ -22143,12 +22173,13 @@ Options:
       --x <X>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --y <Y>                       
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux move-floating-pane -h
 exit 0 stdout
-Move a floating pane
+Move a floating pane, in cells or percent
 
 Usage: bmux move-floating-pane [OPTIONS] --pane-id <PANE_ID> --x <X> --y <Y>
 
@@ -22159,12 +22190,13 @@ Options:
       --x <X>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --y <Y>                       
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux help move-floating-pane
 exit 0 stdout
-Move a floating pane
+Move a floating pane, in cells or percent
 
 Usage: bmux move-floating-pane [OPTIONS] --pane-id <PANE_ID> --x <X> --y <Y>
 
@@ -22175,12 +22207,13 @@ Options:
       --x <X>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --y <Y>                       
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux resize-floating-pane --help
 exit 0 stdout
-Resize a floating pane
+Resize a floating pane, in cells or percent
 
 Usage: bmux resize-floating-pane [OPTIONS] --pane-id <PANE_ID> --w <WIDTH> --h <HEIGHT>
 
@@ -22191,12 +22224,13 @@ Options:
       --w <WIDTH>                   
       --h <HEIGHT>                  
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux resize-floating-pane -h
 exit 0 stdout
-Resize a floating pane
+Resize a floating pane, in cells or percent
 
 Usage: bmux resize-floating-pane [OPTIONS] --pane-id <PANE_ID> --w <WIDTH> --h <HEIGHT>
 
@@ -22207,12 +22241,13 @@ Options:
       --w <WIDTH>                   
       --h <HEIGHT>                  
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux help resize-floating-pane
 exit 0 stdout
-Resize a floating pane
+Resize a floating pane, in cells or percent
 
 Usage: bmux resize-floating-pane [OPTIONS] --pane-id <PANE_ID> --w <WIDTH> --h <HEIGHT>
 
@@ -22223,6 +22258,7 @@ Options:
       --w <WIDTH>                   
       --h <HEIGHT>                  
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22238,6 +22274,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22253,6 +22290,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22268,6 +22306,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22283,6 +22322,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22298,6 +22338,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22313,6 +22354,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22328,6 +22370,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --z <Z>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22343,6 +22386,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --z <Z>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22358,6 +22402,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --z <Z>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22373,6 +22418,7 @@ Options:
       --layer <LAYER>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22388,6 +22434,7 @@ Options:
       --layer <LAYER>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22403,6 +22450,7 @@ Options:
       --layer <LAYER>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22415,6 +22463,7 @@ Usage: bmux close-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22429,6 +22478,7 @@ Usage: bmux close-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22443,6 +22493,94 @@ Usage: bmux close-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux toggle-floating-panes --help
+exit 0 stdout
+Hide or show the tab's floating panes, or open one if it has none
+
+Usage: bmux toggle-floating-panes [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux toggle-floating-panes -h
+exit 0 stdout
+Hide or show the tab's floating panes, or open one if it has none
+
+Usage: bmux toggle-floating-panes [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help toggle-floating-panes
+exit 0 stdout
+Hide or show the tab's floating panes, or open one if it has none
+
+Usage: bmux toggle-floating-panes [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux toggle-pane-floating --help
+exit 0 stdout
+Make a tiled pane floating, or put a floating pane back in the layout
+
+Usage: bmux toggle-pane-floating [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux toggle-pane-floating -h
+exit 0 stdout
+Make a tiled pane floating, or put a floating pane back in the layout
+
+Usage: bmux toggle-pane-floating [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help toggle-pane-floating
+exit 0 stdout
+Make a tiled pane floating, or put a floating pane back in the layout
+
+Usage: bmux toggle-pane-floating [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pane-id <PANE_ID>           
+  -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]

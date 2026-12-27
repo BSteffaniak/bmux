@@ -1485,7 +1485,7 @@ Commands:
   resize-pane                      Resize the active pane
   zoom-pane                        Toggle fullscreen zoom on the active pane
   list-floating-panes              List floating panes
-  create-floating-pane             Create a new floating pane
+  create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
@@ -1494,13 +1494,15 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
+  move-floating-pane               Move a floating pane, in cells or percent
+  resize-floating-pane             Resize a floating pane, in cells or percent
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
+  toggle-floating-panes            Hide or show the tab's floating panes, or open one if it has none
+  toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            
@@ -1725,7 +1727,7 @@ Commands:
   resize-pane                      Resize the active pane
   zoom-pane                        Toggle fullscreen zoom on the active pane
   list-floating-panes              List floating panes
-  create-floating-pane             Create a new floating pane
+  create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
@@ -1734,13 +1736,15 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
+  move-floating-pane               Move a floating pane, in cells or percent
+  resize-floating-pane             Resize a floating pane, in cells or percent
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
+  toggle-floating-panes            Hide or show the tab's floating panes, or open one if it has none
+  toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            
