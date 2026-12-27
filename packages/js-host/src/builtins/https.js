@@ -28,8 +28,8 @@
       this.maxHeadersCount = null;
     };
     inherit(Server, tls.Server);
-    const { closeAllConnections, closeIdleConnections, setTimeout } = http.Server.prototype;
-    Object.assign(Server.prototype, { closeAllConnections, closeIdleConnections, setTimeout });
+    const { setTimeout } = http.Server.prototype;
+    Object.assign(Server.prototype, { closeAllConnections() {}, closeIdleConnections() {}, setTimeout });
     return Server;
   }
 

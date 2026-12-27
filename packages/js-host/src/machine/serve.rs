@@ -1,0 +1,853 @@
+//! Servers of HTTP. Each connection is a task on the network's thread, which speaks HTTP by itself:
+//! the script hears of requests, not of bytes, and a client that is slow or wrong does not wake it.
+//!
+//! What the script answers comes as bytes, head and chunks included. A server's connections share
+//! one queue to the script. Only so many requests wait in it; the clients of others wait.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker, ready};
+use std::time::{Duration, Instant};
+
+use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
+use switchy_async::net::TcpListener;
+use switchy_async::net_runtime::task::{JoinHandle, spawn};
+use switchy_async::net_runtime::time::{Sleep, sleep};
+
+use super::disk;
+use super::exchange::{After, Event, Exchange, PIECE, Rules};
+use super::sockets::{Held, Listening, Sockets, Weighed, pause};
+use super::tasks::Signal;
+
+/// The events that wait for the script; requests beyond them wait with their connections.
+const QUEUE: usize = 128;
+/// How long and for how many bytes a connection is still read after its last answer. A client that
+/// is still sending would otherwise lose the answer when the system resets the connection.
+const LINGER: (Duration, usize) = (Duration::from_secs(1), 1024 * 1024);
+
+thread_local! {
+    /// What a read fills. All connections share it, so that quiet ones take no memory.
+    static ROOM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Takes what is locked. Nothing panics while it holds one of these.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the script hears of a connection.
+#[derive(Debug)]
+pub enum Said {
+    /// It is there: its own address, and the client's.
+    Open([SocketAddr; 2]),
+    Came(Event),
+    /// The system has all that was written.
+    Sent,
+    /// It is closed, by an error or not. This is the last.
+    Closed(Option<io::Error>),
+}
+
+/// What the script and the connections of a server share.
+pub struct Desk {
+    said: Mutex<Queue>,
+    lines: Mutex<Lines>,
+    signal: Signal,
+}
+
+/// The connections that are open, by number.
+#[derive(Default)]
+struct Lines {
+    open: BTreeMap<u64, Arc<Line>>,
+    next: u64,
+    /// Who waits until there are fewer.
+    waiting: Option<Waker>,
+}
+
+#[derive(Default)]
+struct Queue {
+    said: VecDeque<(u64, Said)>,
+    /// Who waits for room.
+    waiting: Vec<Waker>,
+}
+
+impl Desk {
+    pub fn new(signal: Signal) -> Self {
+        Self {
+            said: Mutex::default(),
+            lines: Mutex::default(),
+            signal,
+        }
+    }
+
+    /// The script's end of a connection that is open.
+    pub fn line(&self, id: u64) -> Option<Arc<Line>> {
+        lock(&self.lines).open.get(&id).cloned()
+    }
+
+    fn open(&self) -> (u64, Arc<Line>) {
+        let line = Arc::new(Line::default());
+        let mut lines = lock(&self.lines);
+        let id = lines.next;
+        lines.next += 1;
+        lines.open.insert(id, Arc::clone(&line));
+        drop(lines);
+        (id, line)
+    }
+
+    fn close(&self, id: u64) {
+        let mut lines = lock(&self.lines);
+        let closed = lines.open.remove(&id);
+        let waiting = lines.waiting.take();
+        drop((lines, closed));
+        if let Some(waiting) = waiting {
+            waiting.wake();
+        }
+    }
+
+    /// Whether there are fewer than `most` connections. If not, it wakes `cx` when one closes.
+    fn poll_fewer(&self, most: usize, cx: &Context<'_>) -> Poll<()> {
+        let mut lines = lock(&self.lines);
+        if lines.open.len() < most {
+            return Poll::Ready(());
+        }
+        lines.waiting = Some(cx.waker().clone());
+        Poll::Pending
+    }
+
+    /// What was said first, with the number of its connection.
+    pub fn next(&self) -> Option<(u64, Said)> {
+        let mut queue = lock(&self.said);
+        let first = queue.said.pop_front()?;
+        let waiting = if queue.said.len() < QUEUE {
+            std::mem::take(&mut queue.waiting)
+        } else {
+            Vec::new()
+        };
+        drop(queue);
+        for waker in waiting {
+            waker.wake();
+        }
+        Some(first)
+    }
+
+    fn say(&self, id: u64, said: Said) {
+        lock(&self.said).said.push_back((id, said));
+        self.signal.send();
+    }
+
+    /// Whether there is room for another request. If not, it wakes `cx` when there is.
+    fn poll_room(&self, cx: &Context<'_>) -> Poll<()> {
+        let mut queue = lock(&self.said);
+        if queue.said.len() < QUEUE {
+            return Poll::Ready(());
+        }
+        queue.waiting.push(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+/// What the script asks of a connection.
+#[derive(Default)]
+struct Orders {
+    writes: VecDeque<Weighed>,
+    /// The script wants to hear when all is sent.
+    tells: bool,
+    /// The next piece of the body.
+    reads: bool,
+    /// The answer is complete; whether the connection may stay.
+    answered: Option<bool>,
+    ending: Option<Ending>,
+    /// The task, if it waits.
+    waker: Option<Waker>,
+}
+
+/// How the script ends a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// If it is between two requests.
+    Idle,
+    /// When all is sent.
+    Sent,
+    /// At once.
+    Now,
+}
+
+/// The script's end of a connection.
+#[derive(Default)]
+pub struct Line(Mutex<Orders>);
+
+impl Line {
+    fn order(&self, order: impl FnOnce(&mut Orders)) {
+        let mut orders = lock(&self.0);
+        order(&mut orders);
+        let waker = orders.waker.take();
+        drop(orders);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// Sends `bytes`, which count as held until the system has them, and `tells` when it does.
+    pub fn write(&self, bytes: Vec<u8>, held: &Held, tells: bool) {
+        self.order(|orders| {
+            orders.writes.push_back(Weighed::new(bytes, held));
+            orders.tells |= tells;
+        });
+    }
+
+    /// Asks for one more piece of the body, or its end.
+    pub fn read(&self) {
+        self.order(|orders| orders.reads = true);
+    }
+
+    /// The answer to the last request is complete with what was written.
+    pub fn answered(&self, stays: bool) {
+        self.order(|orders| orders.answered = Some(stays));
+    }
+
+    pub fn end(&self, ending: Ending) {
+        self.order(|orders| {
+            let is_more = |now: Ending| (now as u8) < ending as u8;
+            if orders.ending.is_none_or(is_more) {
+                orders.ending = Some(ending);
+            }
+        });
+    }
+}
+
+/// How far a connection is with closing.
+enum Closing {
+    No,
+    /// Once all is sent.
+    Sent,
+    /// The client still sends: for so many more bytes, and until then.
+    Lingering(usize, Pin<Box<Sleep>>),
+}
+
+/// The task of a connection.
+pub struct Connection<S> {
+    id: u64,
+    stream: S,
+    line: Arc<Line>,
+    desk: Arc<Desk>,
+    exchange: Exchange,
+    start: Instant,
+    /// What is sent, and how much of its first piece is.
+    writes: VecDeque<Weighed>,
+    written: usize,
+    /// The script wants to hear when all is sent.
+    tells: bool,
+    reads: bool,
+    /// The script was told of the end, and has the last word.
+    is_told: bool,
+    /// A request that waits for room.
+    request: Option<Event>,
+    closing: Closing,
+    /// Wakes for the deadline it is set to.
+    timer: Option<(Duration, Pin<Box<Sleep>>)>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
+    pub fn new(id: u64, stream: S, line: Arc<Line>, desk: Arc<Desk>, rules: Rules) -> Self {
+        Self {
+            id,
+            stream,
+            line,
+            desk,
+            exchange: Exchange::new(rules, Duration::ZERO),
+            start: Instant::now(),
+            writes: VecDeque::new(),
+            written: 0,
+            tells: false,
+            reads: false,
+            is_told: false,
+            request: None,
+            closing: Closing::No,
+            timer: None,
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    /// Does what the script asked for. `Ready` if it is to end at once.
+    fn obey(&mut self, cx: &Context<'_>) -> Poll<()> {
+        let mut orders = lock(&self.line.0);
+        orders.waker = Some(cx.waker().clone());
+        let writes = std::mem::take(&mut orders.writes);
+        self.reads |= std::mem::take(&mut orders.reads);
+        let answered = orders.answered.take();
+        self.tells |= std::mem::take(&mut orders.tells);
+        let ending = orders.ending.take();
+        drop(orders);
+        self.writes.extend(writes);
+        if let Some(stays) = answered {
+            // What is left of a body goes without the script.
+            self.reads = false;
+            if self.exchange.answered(stays, self.now()) == After::Close {
+                self.close();
+            }
+        }
+        match ending {
+            // The client had its last answer before: nothing is lost with the connection.
+            Some(Ending::Idle)
+                if self.exchange.is_idle() && self.writes.is_empty() && answered.is_none() =>
+            {
+                return Poll::Ready(());
+            }
+            Some(Ending::Idle) if self.exchange.is_idle() => {
+                self.exchange.leave();
+                self.close();
+            }
+            None | Some(Ending::Idle) => {}
+            Some(Ending::Sent) => {
+                self.exchange.leave();
+                self.close();
+            }
+            Some(Ending::Now) => return Poll::Ready(()),
+        }
+        Poll::Pending
+    }
+
+    fn close(&mut self) {
+        if matches!(self.closing, Closing::No) {
+            self.closing = Closing::Sent;
+        }
+    }
+
+    /// Sends what there is. `Ready` when all is sent.
+    fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        while let Some(first) = self.writes.front() {
+            let rest = first.bytes().get(self.written..).unwrap_or_default();
+            if rest.is_empty() {
+                self.writes.pop_front();
+                self.written = 0;
+                continue;
+            }
+            match ready!(Pin::new(&mut self.stream).poll_write(cx, rest))? {
+                0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+                written => self.written += written,
+            }
+        }
+        if std::mem::take(&mut self.tells) {
+            self.desk.say(self.id, Said::Sent);
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    /// Reads at most `most` bytes for `take`, which are none at the end.
+    fn poll_receive(
+        &mut self,
+        cx: &mut Context<'_>,
+        most: usize,
+        take: impl FnOnce(&mut Self, &[u8]),
+    ) -> Poll<io::Result<()>> {
+        ROOM.with_borrow_mut(|room| {
+            room.resize(PIECE, 0);
+            let most = most.min(PIECE);
+            let mut room = ReadBuf::new(room.get_mut(..most).unwrap_or_default());
+            ready!(Pin::new(&mut self.stream).poll_read(cx, &mut room))?;
+            take(self, room.filled());
+            Poll::Ready(Ok(()))
+        })
+    }
+
+    /// Tells the script what came. Whether anything did.
+    fn hear(&mut self, cx: &Context<'_>) -> bool {
+        let mut heard = false;
+        loop {
+            if self.request.is_some() {
+                if self.desk.poll_room(cx).is_pending() {
+                    return heard;
+                }
+                if let Some(request) = self.request.take() {
+                    self.desk.say(self.id, Said::Came(request));
+                }
+            }
+            let Some(event) = self.exchange.next(self.reads) else {
+                return heard;
+            };
+            heard = true;
+            if matches!(event, Event::Request(_)) {
+                self.request = Some(event);
+                continue;
+            }
+            self.is_told |= matches!(event, Event::Trouble(_) | Event::Left);
+            // (One piece for each time the script asks.)
+            self.reads = false;
+            self.desk.say(self.id, Said::Came(event));
+        }
+    }
+
+    /// Ends what took too long. `Pending` until then; whoever sends something puts it off.
+    fn poll_time(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(deadline) = self.exchange.deadline() else {
+            self.timer = None;
+            return Poll::Pending;
+        };
+        let now = self.now();
+        let (_, timer) = match &mut self.timer {
+            Some(timer) if timer.0 == deadline => timer,
+            timer => timer.insert((deadline, Box::pin(sleep(deadline.saturating_sub(now))))),
+        };
+        ready!(timer.as_mut().poll(cx));
+        self.timer = None;
+        // (A timer may be early by less than the clock shows.)
+        if let Some(event) = self.exchange.late(deadline.max(now)) {
+            self.is_told = true;
+            self.desk.say(self.id, Said::Came(event));
+        }
+        Poll::Ready(())
+    }
+
+    /// `Ready` when the connection is over.
+    fn poll_all(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.obey(cx).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        loop {
+            if let Closing::Lingering(left, timer) = &mut self.closing {
+                let left = *left;
+                if left == 0 || timer.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Ok(()));
+                }
+                let mut got = 0;
+                // (An error after the answer is none of the script's.)
+                let received = self.poll_receive(cx, left, |_, bytes| got = bytes.len());
+                if ready!(received).is_err() || got == 0 {
+                    return Poll::Ready(Ok(()));
+                }
+                if let Closing::Lingering(left, _) = &mut self.closing {
+                    *left -= got;
+                }
+                continue;
+            }
+            let is_sent = self.poll_send(cx)?.is_ready();
+            if matches!(self.closing, Closing::Sent) {
+                if !is_sent {
+                    return Poll::Pending;
+                }
+                ready!(Pin::new(&mut self.stream).poll_shutdown(cx))?;
+                if self.exchange.has_ended() {
+                    return Poll::Ready(Ok(()));
+                }
+                let (time, bytes) = LINGER;
+                self.closing = Closing::Lingering(bytes, Box::pin(sleep(time)));
+                continue;
+            }
+            let mut goes_on = self.hear(cx);
+            if self.exchange.is_over() && self.request.is_none() && !self.is_told {
+                self.close();
+                continue;
+            }
+            let room = self.exchange.room();
+            if room > 0 {
+                let now = self.now();
+                let received = self.poll_receive(cx, room, |this, bytes| {
+                    if bytes.is_empty() {
+                        this.exchange.end();
+                    } else {
+                        this.exchange.take(bytes, now);
+                    }
+                });
+                match received {
+                    Poll::Ready(Ok(())) => goes_on = true,
+                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    Poll::Pending => {}
+                }
+            }
+            if !goes_on && self.poll_time(cx).is_pending() {
+                return Poll::Pending;
+            }
+        }
+    }
+}
+
+/// Speaks HTTP until the connection is closed.
+async fn connection<S: AsyncRead + AsyncWrite + Unpin>(mut connection: Connection<S>) {
+    let result = std::future::poll_fn(|cx| connection.poll_all(cx)).await;
+    let Connection {
+        id,
+        stream,
+        desk,
+        writes,
+        ..
+    } = connection;
+    // What was not sent is no longer held, and the client hears of the end before the script.
+    drop((stream, writes));
+    desk.close(id);
+    desk.say(id, Said::Closed(result.err()));
+}
+
+/// What a server listens with, and the rules of new connections.
+struct Door {
+    /// `None` when it is closed.
+    listener: Option<TcpListener>,
+    rules: Rules,
+}
+
+/// A server of HTTP. It ends with its connections when this goes.
+pub struct Server {
+    address: SocketAddr,
+    door: Arc<Mutex<Door>>,
+    desk: Arc<Desk>,
+    held: Held,
+    task: JoinHandle<()>,
+}
+
+impl Server {
+    /// Listens as [`Sockets::listen`] does; `signal` tells of what is said.
+    pub fn new(
+        sockets: &Sockets,
+        address: Option<IpAddr>,
+        port: u16,
+        options: Listening,
+        rules: Rules,
+        signal: Signal,
+    ) -> io::Result<Self> {
+        let listener = sockets.listener(address, port, options)?;
+        let address = listener.local_addr()?;
+        let door = Arc::new(Mutex::new(Door {
+            listener: Some(listener),
+            rules,
+        }));
+        let desk = Arc::new(Desk::new(signal));
+        let accepting = accept(Arc::clone(&door), Arc::clone(&desk), disk::most_open() / 2);
+        let task = sockets.worker().spawn(accepting);
+        Ok(Self {
+            address,
+            door,
+            desk,
+            held: Arc::clone(sockets.held_bytes()),
+            task,
+        })
+    }
+
+    pub const fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub const fn held(&self) -> &Held {
+        &self.held
+    }
+
+    pub fn next(&self) -> Option<(u64, Said)> {
+        self.desk.next()
+    }
+
+    pub fn line(&self, id: u64) -> Option<Arc<Line>> {
+        self.desk.line(id)
+    }
+
+    /// Sets the rules of connections that come from now on.
+    pub fn set_rules(&self, rules: Rules) {
+        lock(&self.door).rules = rules;
+    }
+
+    /// Takes no more connections. The address is free again.
+    pub fn close(&self) {
+        let listener = lock(&self.door).listener.take();
+        drop(listener);
+        self.task.abort();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.close();
+        let open = std::mem::take(&mut lock(&self.desk.lines).open);
+        for line in open.into_values() {
+            line.end(Ending::Now);
+        }
+    }
+}
+
+/// Starts a task for each connection, for `most` at once.
+async fn accept(door: Arc<Mutex<Door>>, desk: Arc<Desk>, most: usize) {
+    loop {
+        let accepted = std::future::poll_fn(|cx| {
+            ready!(desk.poll_fewer(most, cx));
+            let door = lock(&door);
+            let Some(listener) = &door.listener else {
+                return Poll::Ready(None);
+            };
+            let accepted = ready!(listener.poll_accept(cx));
+            let rules = door.rules;
+            drop(door);
+            Poll::Ready(Some(accepted.map(|(stream, _)| (stream, rules))))
+        });
+        let error = match accepted.await {
+            None => return,
+            Some(Err(error)) => error,
+            Some(Ok((stream, rules))) => match (stream.local_addr(), stream.peer_addr()) {
+                (Ok(own), Ok(peer)) => {
+                    // (Without it, answers are slower, not wrong.)
+                    let _ = stream.set_nodelay(true);
+                    let (id, line) = desk.open();
+                    desk.say(id, Said::Open([own, peer]));
+                    let one = Connection::new(id, stream, line, Arc::clone(&desk), rules);
+                    drop(spawn(connection(one)));
+                    continue;
+                }
+                // It went away before anybody saw it.
+                _ => continue,
+            },
+        };
+        if error.kind() != io::ErrorKind::ConnectionAborted && !pause().await {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_types)] // The clients of tests.
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use switchy_async::net;
+    use switchy_http_wire::Limits;
+
+    use super::super::exchange::{Event, PIECE, Rules, Trouble};
+    use super::super::sockets::Held;
+    use super::super::tasks::Pool;
+    use super::super::worker::Worker;
+    use super::{Connection, Desk, Ending, Line, QUEUE, Said, connection};
+
+    /// Longer than any of it takes.
+    const LONG: Duration = Duration::from_secs(30);
+
+    struct Site {
+        worker: Rc<Worker>,
+        listener: TcpListener,
+        desk: Arc<Desk>,
+        held: Held,
+        rules: Rules,
+    }
+
+    impl Site {
+        fn new() -> Self {
+            let long = Duration::from_secs(60);
+            Self {
+                worker: Rc::new(Worker::new().unwrap()),
+                listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+                desk: Arc::new(Desk::new(Pool::default().signal(1))),
+                held: Held::default(),
+                rules: Rules {
+                    limits: Limits::DEFAULT,
+                    head_time: long,
+                    request_time: long,
+                    idle_time: long,
+                    is_host_optional: false,
+                },
+            }
+        }
+
+        /// A client, and its connection.
+        fn connect(&self, id: u64) -> (TcpStream, Arc<Line>) {
+            let client = TcpStream::connect(self.listener.local_addr().unwrap()).unwrap();
+            client.set_read_timeout(Some(LONG)).unwrap();
+            let (stream, _) = self.listener.accept().unwrap();
+            stream.set_nonblocking(true).unwrap();
+            let line = Arc::new(Line::default());
+            let desk = Arc::clone(&self.desk);
+            self.worker.within(|| {
+                let stream = net::TcpStream::from_std(stream).unwrap();
+                let one = Connection::new(id, stream, Arc::clone(&line), desk, self.rules);
+                self.worker.spawn(connection(one));
+            });
+            (client, line)
+        }
+
+        fn hear(&self) -> (u64, Said) {
+            let start = Instant::now();
+            loop {
+                if let Some(said) = self.desk.next() {
+                    return said;
+                }
+                assert!(start.elapsed() < LONG, "nothing is said");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn target(&self) -> String {
+            match self.hear() {
+                (_, Said::Came(Event::Request(head))) => head.request.target,
+                said => panic!("{said:?}"),
+            }
+        }
+    }
+
+    fn rest(mut client: &TcpStream) -> String {
+        let mut text = String::new();
+        client.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    const GET: &[u8] = b"GET /1 HTTP/1.1\r\nHost: a\r\n\r\nGET /2 HTTP/1.1\r\nHost: a\r\n\r\n";
+
+    #[test]
+    fn requests_are_answered_one_after_the_other() {
+        let site = Site::new();
+        let (mut client, line) = site.connect(7);
+        client.write_all(GET).unwrap();
+        assert_eq!(site.target(), "/1");
+        thread::sleep(Duration::from_millis(20));
+        assert!(site.desk.next().is_none());
+        line.write(b"one".to_vec(), &site.held, true);
+        line.answered(true);
+        assert!(matches!(site.hear(), (7, Said::Sent)));
+        assert_eq!(site.target(), "/2");
+        // It is not idle.
+        line.end(Ending::Idle);
+        line.write(b"two".to_vec(), &site.held, true);
+        line.answered(true);
+        assert!(matches!(site.hear(), (7, Said::Sent)));
+        line.end(Ending::Idle);
+        assert_eq!(rest(&client), "onetwo");
+        drop(client);
+        while !matches!(site.hear(), (7, Said::Closed(None))) {}
+        assert_eq!(site.held.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_body_comes_as_it_is_asked_for() {
+        let site = Site::new();
+        let (client, line) = site.connect(1);
+        let length = 40 * PIECE;
+        let sender = thread::spawn(move || {
+            let mut client = &client;
+            write!(
+                client,
+                "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {length}\r\n\r\n"
+            )
+            .unwrap();
+            client.write_all(&vec![b'x'; length]).unwrap();
+            rest(client)
+        });
+        assert_eq!(site.target(), "/");
+        let mut got = 0;
+        loop {
+            thread::sleep(Duration::from_millis(1));
+            assert!(site.desk.next().is_none(), "it was not asked for");
+            line.read();
+            match site.hear() {
+                (_, Said::Came(Event::Body(piece))) => {
+                    assert!(piece.len() <= PIECE);
+                    got += piece.len();
+                }
+                (_, Said::Came(Event::End(_))) => break,
+                said => panic!("{said:?}"),
+            }
+        }
+        assert_eq!(got, length);
+        line.write(b"ok".to_vec(), &site.held, true);
+        line.answered(false);
+        assert_eq!(sender.join().unwrap(), "ok");
+    }
+
+    #[test]
+    fn an_answer_reaches_a_client_that_still_sends() {
+        let site = Site::new();
+        let (mut client, line) = site.connect(1);
+        client
+            .write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 300000\r\n\r\n")
+            .unwrap();
+        assert_eq!(site.target(), "/");
+        line.write(b"too much".to_vec(), &site.held, true);
+        line.answered(false);
+        client.write_all(&vec![0; 300_000]).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(rest(&client), "too much");
+    }
+
+    #[test]
+    fn who_is_wrong_or_leaves_is_told_apart() {
+        let site = Site::new();
+        let (mut client, line) = site.connect(1);
+        client.write_all(b"nonsense\r\n\r\n").unwrap();
+        let (_, Said::Came(Event::Trouble(trouble))) = site.hear() else {
+            panic!("no trouble");
+        };
+        assert_eq!(trouble.status(), 400);
+        // The script has the last word.
+        line.write(b"no".to_vec(), &site.held, true);
+        line.end(Ending::Sent);
+        assert_eq!(rest(&client), "no");
+        drop(client);
+        while !matches!(site.hear(), (1, Said::Closed(_))) {}
+
+        let (mut client, line) = site.connect(2);
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+            .unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(site.target(), "/");
+        assert!(matches!(site.hear(), (2, Said::Came(Event::Left))));
+        line.write(b"still".to_vec(), &site.held, true);
+        line.end(Ending::Sent);
+        assert_eq!(rest(&client), "still");
+        while !matches!(site.hear(), (2, Said::Closed(None))) {}
+
+        // One that said nothing.
+        let (client, _line) = site.connect(3);
+        drop(client);
+        assert!(matches!(site.hear(), (3, Said::Closed(None))));
+
+        // One that the script does not want.
+        let (client, line) = site.connect(4);
+        line.end(Ending::Now);
+        assert_eq!(rest(&client), "");
+        assert!(matches!(site.hear(), (4, Said::Closed(None))));
+    }
+
+    #[test]
+    fn times_end_connections() {
+        let mut site = Site::new();
+        site.rules.head_time = Duration::from_millis(50);
+        site.rules.idle_time = Duration::from_millis(50);
+        let (mut client, line) = site.connect(1);
+        client.write_all(b"GET / HT").unwrap();
+        let late = Trouble::Late;
+        assert!(matches!(site.hear(), (1, Said::Came(Event::Trouble(trouble))) if trouble == late));
+        line.end(Ending::Now);
+        assert!(matches!(site.hear(), (1, Said::Closed(None))));
+
+        let (mut client, line) = site.connect(2);
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+            .unwrap();
+        assert_eq!(site.target(), "/");
+        // No time runs while the script works.
+        thread::sleep(Duration::from_millis(150));
+        line.answered(true);
+        assert_eq!(rest(&client), "");
+        drop(client);
+        assert!(matches!(site.hear(), (2, Said::Closed(None))));
+    }
+
+    #[test]
+    fn only_so_many_requests_wait_for_the_script() {
+        let site = Site::new();
+        let clients: Vec<_> = (0..QUEUE as u64 + 40).map(|id| site.connect(id)).collect();
+        for (client, _) in &clients {
+            let mut client = client;
+            client.write_all(&GET[..28]).unwrap();
+        }
+        thread::sleep(Duration::from_millis(100));
+        assert!(super::lock(&site.desk.said).said.len() <= QUEUE);
+        for _ in &clients {
+            assert_eq!(site.target(), "/1");
+        }
+    }
+}

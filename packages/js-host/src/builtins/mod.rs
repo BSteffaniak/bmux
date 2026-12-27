@@ -11,6 +11,7 @@ mod files;
 mod natives;
 mod network;
 mod ports;
+mod serve;
 mod sockets;
 pub mod terminals;
 mod zlib;
@@ -81,6 +82,10 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("internal/files", include_str!("internal/files.js")),
     ("internal/glob", include_str!("internal/glob.js")),
+    (
+        "internal/http-server",
+        include_str!("internal/http-server.js"),
+    ),
     ("internal/inspect", include_str!("internal/inspect.js")),
     ("internal/look-up", include_str!("internal/look-up.js")),
     ("internal/messages", include_str!("internal/messages.js")),

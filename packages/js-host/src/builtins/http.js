@@ -1,7 +1,8 @@
-// Node's `http`: its constants, agents that hold no connections, and servers that cannot listen.
+// Node's `http`: its constants, and agents that hold no connections. Its servers are in
+// `internal/http-server.js`.
 (function (natives, require) {
   "use strict";
-  const { fail, wantFunction, wantNumber, wantOneOf } = require("internal/errors");
+  const { fail, wantNumber, wantOneOf } = require("internal/errors");
   const { inherit, lacking, closed, lazily } = require("internal/stand-ins");
   const EventEmitter = require("events");
 
@@ -69,90 +70,20 @@
   };
   lacking(Agent, "http.Agent", "createConnection addRequest createSocket removeSocket keepSocketAlive reuseSocket");
 
-  let Server;
-  function server() {
-    if (Server) return Server;
-    const net = require("net");
-    Server = function Server(options, listener) {
-      if (!(this instanceof Server)) return new Server(options, listener);
-      if (typeof options === "function") [options, listener] = [{}, options];
-      net.Server.call(this, { allowHalfOpen: true, noDelay: true, ...options });
-      if (listener) this.on("request", listener);
-      this.timeout = 0;
-      this.requestTimeout = options?.requestTimeout ?? 300000;
-      this.headersTimeout = options?.headersTimeout ?? Math.min(60000, this.requestTimeout);
-      this.keepAliveTimeout = options?.keepAliveTimeout ?? 5000;
-      this.maxHeadersCount = null;
-      this.maxRequestsPerSocket = 0;
-    };
-    inherit(Server, net.Server);
-    Object.assign(Server.prototype, {
-      closeAllConnections() {},
-      closeIdleConnections() {},
-      setTimeout(milliseconds, callback) {
-        this.timeout = milliseconds;
-        if (callback) {
-          wantFunction(callback, "callback");
-          this.on("timeout", callback);
-        }
-        return this;
-      },
-    });
-    lacking(Server, "http.Server", "listen");
-    return Server;
-  }
-
-  function incoming() {
-    const { Readable } = require("internal/streams");
-    function IncomingMessage(socket) {
-      if (!(this instanceof IncomingMessage)) return new IncomingMessage(socket);
-      Readable.call(this, socket ? { highWaterMark: socket.readableHighWaterMark } : {});
-      this.socket = socket;
-      this.httpVersionMajor = null;
-      this.httpVersionMinor = null;
-      this.httpVersion = null;
-      this.complete = false;
-      this.rawHeaders = [];
-      this.rawTrailers = [];
-      this.aborted = false;
-      this.upgrade = null;
-      this.url = "";
-      this.method = null;
-      this.statusCode = null;
-      this.statusMessage = null;
-      this.client = socket;
-    }
-    inherit(IncomingMessage, Readable);
-    IncomingMessage.prototype._read = function _read() {};
-    for (const name of ["headers", "headersDistinct", "trailers", "trailersDistinct"]) {
-      const kept = Symbol(name);
-      Object.defineProperty(IncomingMessage.prototype, name, {
-        get() { return this[kept] ??= name.endsWith("Distinct") ? { __proto__: null } : {}; },
-        set(value) { this[kept] = value; },
-        configurable: true,
-      });
-    }
-    Object.defineProperty(IncomingMessage.prototype, "connection", {
-      get() { return this.socket; },
-      set(value) { this.socket = value; },
-      configurable: true,
-    });
-    lacking(IncomingMessage, "http.IncomingMessage", "setTimeout");
-    return IncomingMessage;
-  }
+  const servers = () => require("internal/http-server");
 
   const exports = {
     METHODS, STATUS_CODES, Agent,
-    createServer(options, listener) { return new (server())(options, listener); },
+    createServer(options, listener) { return new (servers().Server)(options, listener); },
     validateHeaderName, validateHeaderValue,
     maxHeaderSize: 16384,
   };
   return lazily(exports, {
     globalAgent: () => new Agent({ keepAlive: true, scheduling: "lifo", timeout: 5000, proxyEnv: undefined }),
-    Server: server,
-    IncomingMessage: incoming,
-    OutgoingMessage: () => closed("http.OutgoingMessage", require("internal/streams").Stream, "cork uncork setTimeout destroy setHeader setHeaders appendHeader getHeader getHeaderNames getRawHeaderNames getHeaders hasHeader removeHeader write addTrailers end flushHeaders pipe"),
-    ServerResponse: () => closed("http.ServerResponse", exports.OutgoingMessage, "assignSocket detachSocket writeInformation writeContinue writeProcessing writeEarlyHints writeHead writeHeader"),
+    Server: () => servers().Server,
+    IncomingMessage: () => servers().IncomingMessage,
+    OutgoingMessage: () => servers().OutgoingMessage,
+    ServerResponse: () => servers().ServerResponse,
     ClientRequest: () => closed("http.ClientRequest", exports.OutgoingMessage, "abort destroy onSocket setTimeout setNoDelay setSocketKeepAlive clearTimeout"),
   });
 })

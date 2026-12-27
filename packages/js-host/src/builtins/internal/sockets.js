@@ -18,6 +18,8 @@
   // What is kept here of each socket.
   const kNormalized = Symbol("normalizedArgs");
   const kSent = Symbol("bytes sent"), kReceived = Symbol("bytes received"), kReset = Symbol("reset"), kPeer = Symbol("addresses"), kIdle = Symbol("timeout"), kOptions = Symbol("options");
+  // How a server listens that speaks more than TCP; it then also has `_unlisten`.
+  const kServe = Symbol("serve");
   const { defineProperties, getOwnPropertyDescriptors } = Object;
   // Sockets that are open: one that nobody holds stays open, too.
   const open = new Set();
@@ -528,7 +530,7 @@
     };
     let found;
     try {
-      found = host.listen(tell, address, port, backlog, ipv6Only);
+      found = server[kServe] ? server[kServe](address, port, backlog, ipv6Only) : host.listen(tell, address, port, backlog, ipv6Only);
     } catch (denied) {
       nextTick(() => server.emit("error", denied));
       return;
@@ -617,8 +619,10 @@
         else this.once("close", () => callback(fail(Error, "ERR_SERVER_NOT_RUNNING", "Server is not running.")));
       }
       if (this._handle) {
-        host.unlisten(this._handle.id);
+        const { id } = this._handle;
         this._handle = null;
+        if (this[kServe]) this._unlisten();
+        else host.unlisten(id);
       }
       this._emitCloseIfDrained();
       return this;
@@ -660,5 +664,5 @@
     return connect(socket, options, callback);
   }
 
-  return { Socket, Server, createConnection, normalize };
+  return { Socket, Server, createConnection, normalize, kServe };
 })

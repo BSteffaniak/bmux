@@ -7,6 +7,30 @@ use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// How many files and connections this process may have open. As Node, it first allows itself as
+/// many as the system lets it, within reason.
+#[cfg(unix)]
+pub fn most_open() -> usize {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    const REASON: u64 = 65_536;
+    let limit = getrlimit(Resource::Nofile);
+    let most = limit.maximum.unwrap_or(REASON).min(REASON);
+    let current = limit.current.unwrap_or(REASON);
+    let raised = Rlimit {
+        current: Some(most),
+        maximum: limit.maximum,
+    };
+    let is_raised = current < most && setrlimit(Resource::Nofile, raised).is_ok();
+    usize::try_from(if is_raised { most } else { current }).unwrap_or(usize::MAX)
+}
+
+/// How many files and connections this process may have open. The system has no such number.
+#[cfg(not(unix))]
+pub const fn most_open() -> usize {
+    65_536
+}
+
 /// What is known about a file, in the order of the first fields of Node's `Stats`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stat {

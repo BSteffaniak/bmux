@@ -1,0 +1,419 @@
+### a server that closes waits for the answers it owes
+const server = http.createServer((q, r) => {
+  log(q.url, server.listening);
+  server.close(() => log("closed", server.listening, server.address()));
+  setTimeout(() => { log("answers"); r.end("late"); }, 30);
+}).listen(0, "127.0.0.1", async () => {
+  const idle = net.connect(server.address().port, "127.0.0.1");
+  await events.once(server, "connection");
+  const answer = await fetch(`http://127.0.0.1:${server.address().port}/a`);
+  log(answer.status, answer.headers.get("connection"), await answer.text());
+  idle.end();
+});
+---
+/a true
+answers
+200 keep-alive late
+closed false null
+### connections stay for the next request
+const sockets = new Set();
+const server = http.createServer((q, r) => { sockets.add(q.socket); r.end(q.url); }).listen(0, "127.0.0.1", async () => {
+  const client = net.connect(server.address().port, "127.0.0.1").setEncoding("latin1");
+  for (let i = 0; i < 20; i++) {
+    client.write(`GET /${i} HTTP/1.1\r\nHost: a\r\n\r\n`);
+    await events.once(client, "data");
+  }
+  log(sockets.size);
+  server.getConnections((error, count) => { log(error, count); server.close(() => log("closed")); });
+});
+---
+1
+null 1
+closed
+### all connections can be closed at once
+let come = 0;
+const server = http.createServer((q, r) => {
+  r.on("close", () => log("response closed", r.writableFinished));
+  if (++come === 3) server.closeAllConnections();
+}).listen(0, "127.0.0.1", () => {
+  let left = 3;
+  for (let i = 0; i < 3; i++) {
+    const client = net.connect(server.address().port, "127.0.0.1", () => client.write(`GET /${i} HTTP/1.1\r\nHost: a\r\n\r\n`));
+    client.on("error", () => {}).on("close", () => { if (--left === 0) server.close(() => log("closed")); });
+  }
+});
+---
+response closed false
+response closed false
+response closed false
+closed
+### large answers wait for the client
+const crypto = require("crypto");
+const sent = crypto.createHash("sha256"), got = crypto.createHash("sha256");
+let drains = 0;
+const server = http.createServer((q, r) => {
+  r.setHeader("Content-Length", 40 * 300000);
+  let left = 40;
+  const more = () => {
+    while (left-- > 0) {
+      const piece = Buffer.alloc(300000, String(left));
+      sent.update(piece);
+      if (!r.write(piece)) { log.once ??= log("full", r.writableNeedDrain, r.writableLength > 65536) ?? 1; drains++; return r.once("drain", more); }
+    }
+    r.end();
+  };
+  more();
+}).listen(0, "127.0.0.1", async () => {
+  const answer = await fetch(`http://127.0.0.1:${server.address().port}/`);
+  for await (const piece of answer.body) got.update(piece);
+  log(drains, sent.digest("hex") === got.digest("hex"));
+  server.close();
+});
+---
+full true true
+40 true
+### large requests wait for the script
+const server = http.createServer(async (q, r) => {
+  let size = 0, most = 0;
+  for await (const piece of q) {
+    size += piece.length;
+    most = Math.max(most, q.readableLength);
+    if (size % 7 === 0) await new Promise((done) => setTimeout(done, 1));
+  }
+  r.end(`${size} ${most <= 200000}`);
+}).listen(0, "127.0.0.1", async () => {
+  const answer = await fetch(`http://127.0.0.1:${server.address().port}/`, { method: "POST", body: new Uint8Array(5000000) });
+  log(await answer.text());
+  server.close();
+});
+---
+5000000 true
+### only so many connections
+const server = http.createServer((q, r) => r.end("x"));
+server.maxConnections = 1;
+server.on("drop", (from) => { log("drop", Object.keys(from), from.remoteFamily); });
+server.on("connection", (socket) => log("connection", socket === undefined, socket.remotePort > 0));
+server.listen(0, "127.0.0.1", async () => {
+  const one = net.connect(server.address().port, "127.0.0.1");
+  await events.once(server, "connection");
+  const two = net.connect(server.address().port, "127.0.0.1").on("error", () => {});
+  await events.once(two, "close");
+  one.destroy();
+  server.close(() => log("closed"));
+});
+---
+connection false true
+drop [
+  'localAddress',
+  'localPort',
+  'localFamily',
+  'remoteAddress',
+  'remotePort',
+  'remoteFamily'
+] IPv4
+closed
+### only so many requests of one connection
+const server = http.createServer((q, r) => r.end(q.url));
+server.maxRequestsPerSocket = 1;
+server.on("dropRequest", (q, socket) => log("dropped", q.url, socket === q.socket));
+server.listen(0, "127.0.0.1", async () => {
+  const client = net.connect(server.address().port, "127.0.0.1").setEncoding("latin1");
+  let text = "";
+  client.on("data", (piece) => { text += piece; });
+  client.write("GET /1 HTTP/1.1\r\nHost: a\r\n\r\n");
+  await events.once(client, "close");
+  log(text.split("\r\n").filter((line) => !line.startsWith("Date")));
+  server.close();
+});
+---
+[
+  'HTTP/1.1 200 OK',
+  'Connection: close',
+  'Content-Length: 2',
+  '',
+  '/1'
+]
+### classes of the script's own
+class Request extends http.IncomingMessage { get path() { return this.url.split("?")[0]; } }
+class Response extends http.ServerResponse { json(value) { this.setHeader("Content-Type", "application/json"); this.end(JSON.stringify(value)); } }
+class Server extends http.Server { constructor(...all) { super(...all); this.name = "mine"; } }
+const server = new Server({ IncomingMessage: Request, ServerResponse: Response }, function (q, r) {
+  log(this === server, this.name, q instanceof http.IncomingMessage, r instanceof http.OutgoingMessage, r.req === q);
+  r.json({ path: q.path });
+}).listen(0, "127.0.0.1", async () => {
+  const answer = await fetch(`http://127.0.0.1:${server.address().port}/a?b`);
+  log(answer.headers.get("content-type"), answer.headers.get("content-length"), await answer.json());
+  server.close();
+});
+---
+true mine true true true
+application/json 13 { path: '/a' }
+### prototypes put under requests and responses
+const request = Object.create(http.IncomingMessage.prototype, { host: { get() { return this.headers.host; } } });
+const response = Object.create(http.ServerResponse.prototype);
+response.send = function (text) { this.setHeader("ETag", "x"); return this.end(text); };
+const writeHead = http.ServerResponse.prototype.writeHead;
+const server = http.createServer((q, r) => {
+  Object.setPrototypeOf(q, request);
+  Object.setPrototypeOf(r, response);
+  r.writeHead = function (...all) { log("head", all); this.setHeader("X-Late", "1"); return writeHead.apply(this, all); };
+  r.send(typeof q.host);
+}).listen(0, "127.0.0.1", async () => {
+  const answer = await fetch(`http://127.0.0.1:${server.address().port}/`);
+  log(answer.headers.get("etag"), answer.headers.get("x-late"), await answer.text());
+  server.close();
+});
+---
+head [ 200 ]
+x 1 string
+### responses to a stream of the script's own
+const { Writable } = require("stream");
+const request = new http.IncomingMessage(new net.Socket());
+request.method = "GET"; request.url = "/x"; request.httpVersionMajor = request.httpVersionMinor = 1;
+const response = new http.ServerResponse(request);
+let text = "";
+const out = new Writable({ write(piece, encoding, done) { text += piece; done(); } });
+response.write("a");
+log(response.writableLength > 0, response.writableFinished, response.socket);
+response.assignSocket(out);
+response.sendDate = false;
+response.on("finish", () => { log(text.replace(/Date: .*GMT/, "Date").split("\r\n"), response.writableFinished); response.detachSocket(out); log(response.socket); });
+response.end("bc");
+---
+true false null
+[
+  'HTTP/1.1 200 OK',
+  'Date',
+  'Connection: keep-alive',
+  'Transfer-Encoding: chunked',
+  '',
+  '1',
+  'a',
+  '2',
+  'bc',
+  '0',
+  '',
+  ''
+] true
+null
+### files and pipes
+const { pipeline } = require("stream/promises"), fs = require("fs"), path = require("path"), zlib = require("zlib");
+const server = http.createServer(async (q, r) => {
+  if (q.url === "/zip") { r.setHeader("Content-Encoding", "gzip"); await pipeline([Buffer.from("zipped ".repeat(1000))], zlib.createGzip(), r); log("sent", r.writableFinished); }
+  else await pipeline(q, async function* (all) { for await (const piece of all) yield String(piece).toUpperCase(); }, r);
+}).listen(0, "127.0.0.1", async () => {
+  const at = `http://127.0.0.1:${server.address().port}`;
+  const zipped = await fetch(`${at}/zip`);
+  log((await zipped.text()).length);
+  log(await (await fetch(at, { method: "POST", body: "abc" })).text());
+  server.close();
+});
+---
+sent true
+7000
+ABC
+### a request that is destroyed ends its connection
+const server = http.createServer((q, r) => {
+  q.on("error", (error) => log("error", error.message)).on("close", () => log("close", q.destroyed, q.errored?.message));
+  r.on("close", () => { log("response closed", r.destroyed); server.close(() => log("closed")); });
+  q.destroy(new Error("enough"));
+}).listen(0, "127.0.0.1", () => {
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.write("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\n\r\nab"));
+  client.on("error", () => {}).on("close", () => log("client closed"));
+});
+---
+error enough
+close true enough
+response closed true
+closed
+client closed
+### the socket of a response can be destroyed
+const server = http.createServer((q, r) => {
+  r.write("a");
+  r.on("close", () => log("response closed", r.destroyed, q.destroyed));
+  q.socket.on("close", () => log("socket closed", q.socket.destroyed, q.socket.writable));
+  q.socket.destroy();
+}).listen(0, "127.0.0.1", () => {
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.write("GET / HTTP/1.1\r\nHost: a\r\n\r\n"));
+  client.on("error", () => {}).on("data", () => {}).on("close", () => server.close(() => log("closed")));
+});
+---
+response closed true true
+socket closed true false
+closed
+### options that are wrong
+for (const options of [5, { headersTimeout: -1 }, { requestTimeout: "a" }, { headersTimeout: 5, requestTimeout: 1 }, { requireHostHeader: 1 }, { joinDuplicateHeaders: 1 }, { maxHeaderSize: -1 }, { keepAliveTimeout: 1.5 }]) {
+  try { http.createServer(options); log("fine"); } catch (error) { log(error.name, error.code, error.message); }
+}
+const server = http.createServer();
+log(server.timeout, server.keepAliveTimeout, server.headersTimeout, server.requestTimeout, server.maxHeadersCount, server.maxRequestsPerSocket, server.listening, server instanceof net.Server);
+log(http.createServer({ requestTimeout: 1000 }).headersTimeout);
+---
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+RangeError ERR_OUT_OF_RANGE The value of "headersTimeout" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "requestTimeout" argument must be of type number. Received type string ('a')
+RangeError ERR_OUT_OF_RANGE The value of "headersTimeout" is out of range. It must be <= requestTimeout. Received 5
+TypeError ERR_INVALID_ARG_TYPE The "options.requireHostHeader" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.joinDuplicateHeaders" property must be of type boolean. Received type number (1)
+RangeError ERR_OUT_OF_RANGE The value of "maxHeaderSize" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+RangeError ERR_OUT_OF_RANGE The value of "keepAliveTimeout" is out of range. It must be an integer. Received 1.5
+0 5000 60000 300000 null 0 false true
+1000
+### nothing is sent where it may not be
+const server = http.createServer({ rejectNonStandardBodyWrites: true }, (q, r) => {
+  r.statusCode = 204;
+  try { r.write("x"); } catch (error) { log(error.code, error.message); }
+  try { r.end("x"); } catch (error) { log(error.code); }
+  r.end();
+}).listen(0, "127.0.0.1", async () => { log((await fetch(`http://127.0.0.1:${server.address().port}/`)).status); server.close(); });
+---
+ERR_HTTP_BODY_NOT_ALLOWED Adding content for this request method or response status is not allowed.
+ERR_HTTP_BODY_NOT_ALLOWED
+204
+### lengths that are held to
+const server = http.createServer((q, r) => {
+  r.strictContentLength = true;
+  r.setHeader("Content-Length", 3);
+  for (const act of [() => r.write("a"), () => r.write("bcd"), () => r.end("b"), () => r.end("bc")]) try { act(); log("fine"); } catch (error) { log(error.code, error.message); }
+}).listen(0, "127.0.0.1", async () => {
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.write("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"));
+  client.resume().on("close", () => server.close());
+});
+---
+fine
+ERR_HTTP_CONTENT_LENGTH_MISMATCH Response body's content-length of 4 byte(s) does not match the content-length of 3 byte(s) set in header
+ERR_HTTP_CONTENT_LENGTH_MISMATCH Response body's content-length of 2 byte(s) does not match the content-length of 3 byte(s) set in header
+fine
+### a server listens again
+const server = http.createServer((q, r) => r.end("x"));
+let round = 0;
+server.on("listening", async () => {
+  log(await (await fetch(`http://127.0.0.1:${server.address().port}/`)).text());
+  server.close();
+}).on("close", () => { if (++round < 3) server.listen(0, "127.0.0.1"); else log("done"); });
+server.listen(0, "127.0.0.1");
+---
+x
+x
+x
+done
+### a server alone does not hold the program if it need not
+const server = http.createServer(() => {}).listen(0, "127.0.0.1", () => { log("listens"); server.unref(); });
+---
+listens
+### a port that is taken
+const one = http.createServer().listen(0, "127.0.0.1", () => {
+  http.createServer().on("error", (error) => { log(error.code, error.syscall, error.address); one.close(); }).listen(one.address().port, "127.0.0.1");
+});
+---
+EADDRINUSE listen 127.0.0.1
+### requests asked for many at once
+const server = http.createServer((q, r) => { setTimeout(() => r.end(q.url), 1); }).listen(0, "127.0.0.1", async () => {
+  const at = `http://127.0.0.1:${server.address().port}/`;
+  const all = await Promise.all(Array.from({ length: 200 }, async (_, i) => (await (await fetch(at + i)).text()) === `/${i}`));
+  log(all.length, all.every(Boolean));
+  server.close(() => log("closed"));
+});
+---
+200 true
+closed
+### what does not speak HTTP
+const all = {
+  "chunked twice": "Transfer-Encoding: chunked, chunked", "not chunked last": "Transfer-Encoding: chunked, gzip",
+  "both": "Content-Length: 3\r\nTransfer-Encoding: chunked",
+  "a sign": "Content-Length: +3", "a minus": "Content-Length: -1", "huge": "Content-Length: 99999999999999999999",
+  "folded": "X: a\r\n b", "no colon": "abc", "a null": "X: a\0b", "an empty name": ": a", "a space": "Content-Length : 3",
+};
+const server = http.createServer((q, r) => { q.on("error", () => {}); r.end(); log("CAME"); });
+server.on("clientError", (error, socket) => { log(error.code); socket.destroy(); });
+server.listen(0, "127.0.0.1", async () => {
+  for (const [name, line] of Object.entries(all)) {
+    log(name);
+    const client = net.connect(server.address().port, "127.0.0.1", () => client.end(`POST / HTTP/1.1\r\nHost: a\r\n${line}\r\n\r\nabc`));
+    await events.once(client.resume(), "close");
+  }
+  log("a bad chunk");
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.end("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"));
+  await events.once(client.resume(), "close");
+  server.close();
+});
+---
+chunked twice
+HPE_INVALID_TRANSFER_ENCODING
+not chunked last
+HPE_INVALID_TRANSFER_ENCODING
+both
+HPE_INVALID_TRANSFER_ENCODING
+a sign
+HPE_INVALID_CONTENT_LENGTH
+a minus
+HPE_INVALID_CONTENT_LENGTH
+huge
+HPE_INVALID_CONTENT_LENGTH
+folded
+HPE_INVALID_HEADER_TOKEN
+no colon
+HPE_INVALID_HEADER_TOKEN
+a null
+HPE_INVALID_HEADER_TOKEN
+an empty name
+HPE_INVALID_HEADER_TOKEN
+a space
+HPE_INVALID_HEADER_TOKEN
+a bad chunk
+CAME
+HPE_INVALID_CHUNK_SIZE
+### bytes and times that a request may take
+const ask = (server, pieces) => new Promise((done) => {
+  const client = net.connect(server.address().port, "127.0.0.1", async () => { for (const piece of pieces) { if (client.destroyed) break; client.write(piece); await new Promise((next) => setTimeout(next, 20)); } });
+  let text = "";
+  client.on("error", () => {}).on("data", (piece) => { text += piece; }).on("close", () => done(text.split("\r\n")[0]));
+});
+const server = http.createServer({ headersTimeout: 150, requestTimeout: 300, connectionsCheckingInterval: 10, maxHeaderSize: 1000 }, (q, r) => { q.on("error", () => {}); q.resume().on("end", () => r.end("x")); });
+server.listen(0, "127.0.0.1", async () => {
+  log("nothing at all", await ask(server, []));
+  log("a head in drops", await ask(server, Array(60).fill("X: a\r\n").with(0, "GET / HTTP/1.1\r\nHost: a\r\n")));
+  log("a body in drops", await ask(server, Array(60).fill("a").with(0, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100\r\n\r\n")));
+  log("a head without an end", await ask(server, Array(60).fill("X: " + "a".repeat(300) + "\r\n").with(0, "GET / HTTP/1.1\r\nHost: a\r\n")));
+  log("an address too long", await ask(server, ["GET /" + "a".repeat(2000) + " HTTP/1.1\r\nHost: a\r\n\r\n"]));
+  server.close();
+});
+---
+nothing at all HTTP/1.1 408 Request Timeout
+a head in drops HTTP/1.1 408 Request Timeout
+a body in drops HTTP/1.1 408 Request Timeout
+a head without an end HTTP/1.1 431 Request Header Fields Too Large
+an address too long HTTP/1.1 431 Request Header Fields Too Large
+### what a script throws while it answers ends it
+process.on("uncaughtException", (error) => { log(error.message); process.exit(3); });
+const server = http.createServer(() => { throw new Error("mine"); }).listen(0, "127.0.0.1", () => fetch(`http://127.0.0.1:${server.address().port}/`).catch(() => {}));
+---
+mine
+### listeners of connections and sockets
+const server = http.createServer((q, r) => {
+  const { socket } = q;
+  log(socket.address().address, socket.localPort === server.address().port, socket.localFamily, socket.server === server, socket._httpMessage === r, socket.bytesRead > 0, socket.readyState);
+  log(socket.setNoDelay() === socket, socket.setKeepAlive() === socket, socket.setTimeout(0) === socket, socket.ref() === socket);
+  r.end("x");
+  r.on("close", () => log(socket._httpMessage, r.socket, q.socket === socket, socket.destroyed));
+});
+server.on("connection", (socket) => { socket.on("close", () => log("close", socket.remoteAddress, socket.destroyed)); });
+server.listen(0, "127.0.0.1", () => {
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.write("GET / HTTP/1.1\r\nHost: a\r\n\r\n"));
+  client.once("data", () => { client.end(); server.close(); });
+});
+---
+127.0.0.1 true IPv4 true true true open
+true true true true
+null null true false
+close undefined true
+### times that change while a server listens
+const server = http.createServer((q, r) => r.end("x")).listen(0, "127.0.0.1", async () => {
+  server.keepAliveTimeout = 3000;
+  server.headersTimeout = 1;
+  server.keepAliveTimeout = 7000;
+  log(server.headersTimeout, (await fetch(`http://127.0.0.1:${server.address().port}/`)).headers.get("keep-alive"));
+  server.close();
+});
+---
+1 timeout=7

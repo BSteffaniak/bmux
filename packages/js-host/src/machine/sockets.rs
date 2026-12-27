@@ -60,7 +60,7 @@ pub fn addresses(host: &str) -> io::Result<Vec<IpAddr>> {
 pub struct Sockets {
     worker: Rc<Worker>,
     /// The bytes that wait to be sent.
-    held: Arc<AtomicUsize>,
+    held: Held,
 }
 
 impl Sockets {
@@ -89,14 +89,20 @@ impl Sockets {
         }
     }
 
-    /// Listens on `address`, or on all if there is none; `signal` tells of each connection.
-    pub fn listen(
+    pub fn worker(&self) -> &Worker {
+        &self.worker
+    }
+
+    pub const fn held_bytes(&self) -> &Held {
+        &self.held
+    }
+
+    pub fn listener(
         &self,
         address: Option<IpAddr>,
         port: u16,
         options: Listening,
-        signal: Signal,
-    ) -> io::Result<Listener> {
+    ) -> io::Result<TcpListener> {
         let listen = |address: IpAddr| listener(SocketAddr::new(address, port), options);
         let socket = match address {
             Some(address) => listen(address)?,
@@ -108,9 +114,18 @@ impl Sockets {
                 listener => listener?,
             },
         };
-        let listener = self
-            .worker
-            .within(|| TcpListener::from_std(socket.into()))?;
+        self.worker.within(|| TcpListener::from_std(socket.into()))
+    }
+
+    /// Listens on `address`, or on all if there is none; `signal` tells of each connection.
+    pub fn listen(
+        &self,
+        address: Option<IpAddr>,
+        port: u16,
+        options: Listening,
+        signal: Signal,
+    ) -> io::Result<Listener> {
+        let listener = self.listener(address, port, options)?;
         let address = listener.local_addr()?;
         let waiting = Arc::new(Mutex::new(Waiting {
             listener: Some(listener),
@@ -183,16 +198,20 @@ async fn accept(waiting: Arc<Mutex<Waiting>>, signal: Signal) {
             // It went away before anybody saw it.
             Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}
             Err(_) => {
-                let start = Instant::now();
-                sleep(PAUSE).await;
-                if start.elapsed() < PAUSE / 2 {
-                    // The thread ends: nothing can be accepted or waited for any more. It would wait
-                    // for this task in turn.
+                if !pause().await {
                     return;
                 }
             }
         }
     }
+}
+
+/// Waits until the system may have room for a connection again. `false` if the thread ends:
+/// nothing can be accepted or waited for any more then, and it would wait for who goes on.
+pub async fn pause() -> bool {
+    let start = Instant::now();
+    sleep(PAUSE).await;
+    start.elapsed() >= PAUSE / 2
 }
 
 /// A server. It ends when this goes.
@@ -379,19 +398,26 @@ impl Drop for Socket {
     }
 }
 
+/// How many bytes wait to be sent.
+pub type Held = Arc<AtomicUsize>;
+
 /// Bytes that count as held.
-struct Weighed {
+pub struct Weighed {
     bytes: Vec<u8>,
-    held: Arc<AtomicUsize>,
+    held: Held,
 }
 
 impl Weighed {
-    fn new(bytes: Vec<u8>, held: &Arc<AtomicUsize>) -> Self {
+    pub fn new(bytes: Vec<u8>, held: &Held) -> Self {
         held.fetch_add(bytes.len(), Ordering::Relaxed);
         Self {
             bytes,
             held: Arc::clone(held),
         }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
