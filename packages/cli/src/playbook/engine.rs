@@ -1,6 +1,8 @@
 //! Application adapters for the single reusable playbook executor.
 use crate::runtime::attach::runtime::{
-    AttachTerminal, AttachTerminalEventFuture, HeadlessAttachTerminal, HeadlessAttachTerminalHandle,
+    AttachTerminal, AttachTerminalEventFuture, HeadlessAttachTerminal,
+    HeadlessAttachTerminalHandle, filtered_attach_keybindings_from_registry,
+    try_attach_keymap_from_bindings,
 };
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
@@ -125,30 +127,10 @@ impl HostAdapter for CliHost {
         crate::input::parse_key_chord(chord)
     }
     fn key_processor(&self, config: &BmuxConfig) -> Result<Box<dyn KeyProcessor>> {
-        let modes = config
-            .keybindings
-            .modes
-            .iter()
-            .map(|(id, mode)| {
-                (
-                    id.clone(),
-                    crate::input::ModalModeConfig {
-                        label: mode.label.clone(),
-                        passthrough: mode.passthrough,
-                        bindings: mode.bindings.clone(),
-                    },
-                )
-            })
-            .collect();
-        let keymap = crate::input::Keymap::from_modal_parts_with_scroll(
-            config
-                .keybindings
-                .resolve_timeout()
-                .map_or(None, |timeout| timeout.timeout_ms()),
-            &config.keybindings.initial_mode,
-            &modes,
-            &config.keybindings.global,
-            &config.keybindings.scroll,
+        // Without the plugins' proposals: the simulation runs none.
+        let keymap = try_attach_keymap_from_bindings(
+            config,
+            &filtered_attach_keybindings_from_registry(config, None),
         )
         .unwrap_or_else(|_| crate::input::Keymap::default_runtime());
         Ok(Box::new(CliKeyProcessor(

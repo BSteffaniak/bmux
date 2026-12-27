@@ -6,11 +6,12 @@ use bmux_config::{
 };
 use bmux_config_composition::{Reload, dotted, keys};
 use bmux_error::{Context, Result};
-use bmux_keybind::{RuntimeAction, parse_action};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::input::{ModalModeConfig, canonical_chord_key};
-use crate::runtime::attach::runtime::filtered_attach_keybindings;
+use crate::input::{Keymap, canonical_chord_key};
+use crate::runtime::attach::runtime::{
+    filtered_attach_keybindings, try_attach_keymap_from_bindings,
+};
 use crate::runtime::scan_available_plugins;
 use crate::runtime::slot::active_config;
 
@@ -694,41 +695,15 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
     let (config, resolution) = load_with_profile(None)?;
 
     let mut warnings = Vec::new();
-    warnings.extend(unreachable_mode_warnings(&config));
-    warnings.extend(global_vs_mode_conflict_warnings(&config));
-
-    let timeout_ms = config
+    config
         .keybindings
         .resolve_timeout()
         .map_err(bmux_error::Error::msg)
-        .context("failed resolving keymap timeout")?
-        .timeout_ms();
-    let (_runtime_bindings, global_bindings, scroll_bindings) =
-        filtered_attach_keybindings(&config);
-    let modal_modes = config
-        .keybindings
-        .modes
-        .iter()
-        .map(|(mode_id, mode)| {
-            (
-                mode_id.clone(),
-                ModalModeConfig {
-                    label: mode.label.clone(),
-                    passthrough: mode.passthrough,
-                    bindings: mode.bindings.clone(),
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-
-    let keymap = crate::input::Keymap::from_modal_parts_with_scroll(
-        timeout_ms,
-        &config.keybindings.initial_mode,
-        &modal_modes,
-        &global_bindings,
-        &scroll_bindings,
-    )
-    .context("failed compiling modal keymap for lint")?;
+        .context("failed resolving keymap timeout")?;
+    let keymap = try_attach_keymap_from_bindings(&config, &filtered_attach_keybindings(&config))
+        .context("failed compiling modal keymap for lint")?;
+    warnings.extend(unreachable_mode_warnings(&config, &keymap));
+    warnings.extend(global_vs_mode_conflict_warnings(&config));
     warnings.extend(keymap.overlap_warnings());
 
     if as_json {
@@ -1056,44 +1031,14 @@ fn summarize_top_level_changes(changed_paths: &[String]) -> Vec<(String, usize)>
     counts.into_iter().collect()
 }
 
-fn unreachable_mode_warnings(config: &BmuxConfig) -> Vec<String> {
-    let known_modes = config
+fn unreachable_mode_warnings(config: &BmuxConfig, keymap: &Keymap) -> Vec<String> {
+    let reachable = keymap.reachable_modes();
+    config
         .keybindings
         .modes
         .keys()
-        .map(|id| id.to_ascii_lowercase())
-        .collect::<BTreeSet<_>>();
-    let mode_lookup = config
-        .keybindings
-        .modes
-        .iter()
-        .map(|(id, mode)| (id.to_ascii_lowercase(), mode))
-        .collect::<BTreeMap<_, _>>();
-
-    let mut visited = BTreeSet::new();
-    let mut queue = VecDeque::new();
-    let initial = config.keybindings.initial_mode.to_ascii_lowercase();
-    queue.push_back(initial.clone());
-    visited.insert(initial);
-
-    while let Some(mode_id) = queue.pop_front() {
-        let Some(mode) = mode_lookup.get(&mode_id) else {
-            continue;
-        };
-        for action_name in mode.bindings.values() {
-            if let Ok(RuntimeAction::EnterMode(target_mode)) = parse_action(action_name) {
-                let canonical = target_mode.to_ascii_lowercase();
-                if known_modes.contains(&canonical) && !visited.contains(&canonical) {
-                    visited.insert(canonical.clone());
-                    queue.push_back(canonical);
-                }
-            }
-        }
-    }
-
-    known_modes
-        .iter()
-        .filter(|mode_id| !visited.contains(*mode_id))
+        .map(|mode_id| bmux_config::KeyBindingConfig::canonical_mode_id(mode_id))
+        .filter(|mode_id| !reachable.contains(mode_id))
         .map(|mode_id| {
             format!(
                 "mode '{mode_id}' is unreachable from initial_mode '{}'",

@@ -519,6 +519,7 @@ impl<'a> NestedBmux<'a> {
             .env
             .iter()
             .map(|(name, value)| format!("{name}={value}"))
+            .chain(["SHELL=/bin/sh".to_owned()])
             .collect();
         for pair in &pairs {
             args.extend(["--env", pair]);
@@ -562,6 +563,25 @@ impl Drop for NestedBmux<'_> {
     }
 }
 
+/// A new user, with an empty configuration, leaves with the documented key.
+#[test]
+fn the_prefix_detaches_with_an_empty_configuration() {
+    let home = Home::new();
+    let ui = NestedBmux::start(&home, "");
+    // The help names the key.
+    ui.act(&["press", "C-a", "?"]);
+    ui.act(&["wait", "--text", "Ctrl-A d to detach", "--timeout", "60"]);
+    ui.act(&["press", "Escape"]);
+    ui.act(&["wait", "--gone", "Attach Help", "--timeout", "60"]);
+    // Pressed twice, it reaches the program once: `od` prints the byte.
+    ui.act(&["type", "head -n1 | od -An -tx1", "--enter"]);
+    ui.act(&["press", "C-a", "C-a", "x", "Enter"]);
+    ui.act(&["wait", "--text", "01 78 0a", "--timeout", "60"]);
+    ui.act(&["press", "C-a", "d"]);
+    ui.act(&["wait", "--exit", "--timeout", "60"]);
+    ui.act(&["expect", "--exit-code", "0"]);
+}
+
 /// A is on the left, B is above C on the right, and the tmux profile's arrow keys go
 /// where they point.
 #[test]
@@ -575,10 +595,9 @@ fn arrow_keys_focus_the_pane_on_that_side() {
     // Each pane's shell knows the pane's name; what it prints says who had focus. The
     // name is not in the typed line, so the line itself never matches.
     ui.run("P=A; echo is-$P", "is-A");
-    // The profile stays in its prefix mode after a command, until Escape.
-    ui.act(&["press", "C-b", "%", "Esc"]);
+    ui.act(&["press", "C-b", "%"]);
     ui.run("P=B; echo is-$P", "is-B");
-    ui.act(&["press", "C-b", "\"", "Esc"]);
+    ui.act(&["press", "C-b", "\""]);
     ui.run("P=C; echo is-$P", "is-C");
 
     for (step, (key, pane)) in [
@@ -597,7 +616,7 @@ fn arrow_keys_focus_the_pane_on_that_side() {
     .into_iter()
     .enumerate()
     {
-        ui.act(&["press", "C-b", key, "Esc"]);
+        ui.act(&["press", "C-b", key]);
         ui.run(&format!("echo {step}-$P"), &format!("{step}-{pane}"));
     }
 }

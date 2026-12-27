@@ -12,6 +12,10 @@ use std::collections::BTreeMap;
 pub const MIN_TIMEOUT_MS: u64 = 50;
 pub const MAX_TIMEOUT_MS: u64 = 5_000;
 
+/// The prefix key of a configuration that sets none; `""` is no prefix. It is taken from the
+/// program in the pane, which gets it when it is pressed twice.
+pub const DEFAULT_PREFIX: &str = "ctrl+a";
+
 const PROFILE_FAST: &str = "fast";
 const PROFILE_TRADITIONAL: &str = "traditional";
 const PROFILE_SLOW: &str = "slow";
@@ -28,8 +32,9 @@ pub struct KeyBindingConfig {
     pub initial_mode: String,
     /// First-class modal keymap definitions keyed by mode id.
     pub modes: BTreeMap<String, ModeBindingConfig>,
-    /// Prefix key for runtime key chords (e.g. "ctrl+a"). All runtime
-    /// bindings require pressing this key first. Legacy path only.
+    /// Prefix key (e.g. "ctrl+a"). In a passthrough mode, this key and then
+    /// a chord of `runtime` run one command, and keys go to the pane again.
+    /// Pressed twice, it goes to the pane once. Empty turns the prefix off.
     pub prefix: String,
     /// Exact timeout in milliseconds for multi-stroke chord resolution.
     /// Takes precedence over `timeout_profile`. Valid range: 50-5000.
@@ -42,7 +47,8 @@ pub struct KeyBindingConfig {
     /// Keys are profile names, values are timeout in milliseconds.
     pub timeout_profiles: BTreeMap<String, u64>,
     /// Key bindings triggered after pressing the prefix key. Maps key
-    /// chords to runtime action names.
+    /// chords, written without the prefix, to runtime action names. Mode
+    /// `normal` has those it does not bind itself, without the prefix.
     pub runtime: BTreeMap<String, String>,
     /// Key bindings that trigger without the prefix key. Use sparingly to
     /// avoid conflicts with pane input.
@@ -78,7 +84,7 @@ impl Default for KeyBindingConfig {
         Self {
             initial_mode: "insert".to_string(),
             modes: default_modal_modes(),
-            prefix: "ctrl+a".to_string(),
+            prefix: DEFAULT_PREFIX.to_string(),
             timeout_ms: None,
             timeout_profile: None,
             timeout_profiles: BTreeMap::new(),
@@ -188,6 +194,8 @@ fn default_runtime_bindings() -> BTreeMap<String, String> {
         ("v", RuntimeAction::BeginSelection),
         ("d", RuntimeAction::Detach),
         ("q", RuntimeAction::Quit),
+        // Takes back a prefix pressed by mistake.
+        ("escape", RuntimeAction::NoOp),
     ]);
     map.insert("%".to_string(), tabs_split_command("vertical"));
     map.insert("\"".to_string(), tabs_split_command("horizontal"));
@@ -254,7 +262,6 @@ fn default_scroll_bindings() -> BTreeMap<String, String> {
     action_bindings(&[
         ("escape", RuntimeAction::ExitScrollMode),
         ("ctrl+c", RuntimeAction::ExitScrollMode),
-        ("ctrl+a ]", RuntimeAction::ExitScrollMode),
         ("enter", RuntimeAction::ConfirmScrollback),
         ("arrow_left", RuntimeAction::MoveCursorLeft),
         ("arrow_right", RuntimeAction::MoveCursorRight),

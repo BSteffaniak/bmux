@@ -1,6 +1,9 @@
 # Supported equivalents of Zellij's canonical pane, tab, resize, and scroll
 # keybindings. Bmux represents Zellij's temporary modes as multi-key chords so
 # terminal input remains in the passthrough insert mode between commands.
+[keybindings]
+prefix = "" # Zellij has none: ctrl+a belongs to the program in the pane.
+
 [keybindings.modes.insert.bindings]
 # Pane mode (Ctrl+p)
 "ctrl+p down"  = "focus_down_pane"

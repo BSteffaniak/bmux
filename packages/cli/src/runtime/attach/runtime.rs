@@ -14943,16 +14943,19 @@ fn build_attach_local_presentation_snapshot(
         .flatten()
         .and_then(|view| view.pin.map(|_| "FROZEN".to_string()));
     let hint = view_state.transient_status.clone().unwrap_or_else(|| {
-        let help =
-            key_hint_or_unbound(keymap, &view_state.active_mode_id, &RuntimeAction::ShowHelp);
-        let detach =
-            key_hint_or_unbound(keymap, &view_state.active_mode_id, &RuntimeAction::Detach);
+        let key = |action, does| {
+            keymap
+                .primary_binding_for_action_in_mode(&view_state.active_mode_id, action)
+                .map(|key| format!("{key} {does}"))
+        };
+        let help = key(&RuntimeAction::ShowHelp, "help");
         let claim = claim_viewport_key(keymap, &view_state.active_mode_id);
         let area = super::viewport_owner::content_area(view_state, geometry);
-        super::viewport_owner::hint(view_state, area, claim.as_deref()).map_or_else(
-            || format!("{help} help | {detach} detach"),
-            |sized| format!("{sized} | {help} help"),
-        )
+        let parts = super::viewport_owner::hint(view_state, area, claim.as_deref()).map_or_else(
+            || [help.clone(), key(&RuntimeAction::Detach, "detach")],
+            |sized| [Some(sized), help.clone()],
+        );
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" | ")
     });
     let resolved_appearance = runtime_appearance.for_mode(&snapshot_mode_id(view_state, zoomed));
     AttachLocalPresentationSnapshot {
@@ -15202,21 +15205,15 @@ fn claim_viewport_key(keymap: &Keymap, mode_id: &str) -> Option<String> {
         command_name: "claim-viewport".to_string(),
         args: Vec::new(),
     };
-    // Bound in another mode only (the default binds it in NORMAL): say which.
+    // Bound in NORMAL only, and a key enters that: say which mode.
     keymap
         .primary_binding_for_action_in_mode(mode_id, &action)
         .or_else(|| {
-            (mode_id != "normal")
+            (mode_id != "normal" && keymap.reachable_modes().contains("normal"))
                 .then(|| keymap.primary_binding_for_action_in_mode("normal", &action))
                 .flatten()
                 .map(|key| format!("NORMAL {key}"))
         })
-}
-
-pub fn key_hint_or_unbound(keymap: &Keymap, mode_id: &str, action: &RuntimeAction) -> String {
-    keymap
-        .primary_binding_for_action_in_mode(mode_id, action)
-        .unwrap_or_else(|| "unbound".to_string())
 }
 
 pub fn sync_attach_active_mode_from_processor(
@@ -17741,17 +17738,17 @@ pub fn attach_keymap_from_bindings(
     })
 }
 
-/// As [`attach_keymap_from_bindings`], refusing bindings that make no keymap.
-fn try_attach_keymap_from_bindings(
+/// As [`attach_keymap_from_bindings`], refusing bindings that make no keymap: a chord, action,
+/// mode or prefix key that is not valid.
+pub fn try_attach_keymap_from_bindings(
     config: &BmuxConfig,
-    bindings: &AttachKeybindingSets,
+    (runtime_bindings, global_bindings, scroll_bindings): &AttachKeybindingSets,
 ) -> Result<crate::input::Keymap> {
-    let (_runtime_bindings, global_bindings, scroll_bindings) = bindings;
     let timeout_ms = config
         .keybindings
         .resolve_timeout()
         .map_or(None, |timeout| timeout.timeout_ms());
-    let modal_modes = config
+    let mut modal_modes: BTreeMap<_, _> = config
         .keybindings
         .modes
         .iter()
@@ -17766,13 +17763,86 @@ fn try_attach_keymap_from_bindings(
             )
         })
         .collect();
+    let mut runtime_bindings = runtime_bindings.clone();
+    settle_normal_mode(
+        &config.keybindings,
+        &mut modal_modes,
+        &mut runtime_bindings,
+        [global_bindings, scroll_bindings],
+    );
     crate::input::Keymap::from_modal_parts_with_scroll(
         timeout_ms,
         &config.keybindings.initial_mode,
         &modal_modes,
         global_bindings,
         scroll_bindings,
-    )
+    )?
+    .with_prefix(&config.keybindings.prefix, &runtime_bindings)
+}
+
+/// Mode `normal` beside the `runtime` table, by which of its bindings are the user's own (or a
+/// profile's), and not the defaults:
+/// - A default one gives way to the runtime keys that are not defaults.
+/// - Where no key enters the mode, its own ones run after the prefix, before the runtime table:
+///   `tmux_compat` once entered it with the prefix, and users added their keys there.
+fn settle_normal_mode(
+    keybindings: &bmux_config::KeyBindingConfig,
+    modes: &mut BTreeMap<String, crate::input::ModalModeConfig>,
+    runtime: &mut BTreeMap<String, String>,
+    others: [&BTreeMap<String, String>; 2],
+) {
+    let binding = |(chord, action): (&String, &String)| {
+        Some((
+            crate::input::parse_key_chord(chord).ok()?,
+            crate::input::parse_runtime_action_name(action).ok()?,
+        ))
+    };
+    let own = |bindings: &BTreeMap<String, String>, defaults: &BTreeMap<String, String>| {
+        let defaults: Vec<_> = defaults.iter().filter_map(binding).collect();
+        let mut own = bindings.clone();
+        own.retain(|chord, action| {
+            binding((chord, action)).is_none_or(|binding| !defaults.contains(&binding))
+        });
+        own
+    };
+    let give_way = |bindings: &mut BTreeMap<String, String>, to: &BTreeMap<String, String>| {
+        let taken: Vec<_> = to.iter().filter_map(binding).collect();
+        bindings.retain(|chord, action| {
+            binding((chord, action)).is_none_or(|(chord, _)| {
+                taken
+                    .iter()
+                    .all(|(own, _)| !own.starts_with(&chord) && !chord.starts_with(own))
+            })
+        });
+    };
+    let is_normal = |id: &str| bmux_config::KeyBindingConfig::canonical_mode_id(id) == "normal";
+    let enters_normal = is_normal(&keybindings.initial_mode)
+        || modes
+            .values()
+            .map(|mode| &mode.bindings)
+            .chain(others)
+            .chain([&*runtime])
+            .flat_map(BTreeMap::iter)
+            .filter_map(binding)
+            .any(
+                |(_, action)| matches!(action, RuntimeAction::EnterMode(mode) if is_normal(&mode)),
+            );
+
+    let defaults = BmuxConfig::default().keybindings;
+    let Some((_, normal)) = modes.iter_mut().find(|(id, _)| is_normal(id)) else {
+        return;
+    };
+    let own_normal = own(&normal.bindings, &defaults.modes["normal"].bindings);
+    if enters_normal {
+        let prefix = crate::input::canonical_chord_key(keybindings.prefix.trim());
+        let runtime =
+            super::super::terminal_doctor::without_prefix(&prefix, keybindings.runtime.clone());
+        give_way(&mut normal.bindings, &own(&runtime, &defaults.runtime));
+        normal.bindings.extend(own_normal);
+    } else {
+        give_way(runtime, &own_normal);
+        runtime.extend(own_normal);
+    }
 }
 
 /// The attach keybindings, with plugin proposals from this attachment's own
@@ -17800,7 +17870,15 @@ pub fn filtered_attach_keybindings_from_registry(
 pub fn normalize_attach_keybinding_sets(
     (runtime, global, scroll): AttachKeybindingSets,
 ) -> AttachKeybindingSets {
-    let runtime = normalize_attach_keybindings(runtime, "runtime");
+    let mut runtime = normalize_attach_keybindings(runtime, "runtime");
+    // One bad key, perhaps a plugin's, does not cost the user every other one.
+    runtime.retain(|chord, _| {
+        crate::input::parse_key_chord(chord)
+            .inspect_err(|error| {
+                eprintln!("bmux warning: dropping invalid runtime key '{chord}' ({error})");
+            })
+            .is_ok()
+    });
     let mut global = normalize_attach_keybindings(global, "global");
     let scroll = normalize_attach_keybindings(scroll, "scroll");
 
@@ -17808,66 +17886,31 @@ pub fn normalize_attach_keybinding_sets(
     (runtime, global, scroll)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachKeybindingScope {
-    Runtime,
-    Global,
-}
-
-impl AttachKeybindingScope {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Runtime => "runtime",
-            Self::Global => "global",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachKeybindingEntry {
-    pub scope: AttachKeybindingScope,
+    /// `global`, or the id of the mode that has the binding.
+    pub scope: String,
+    /// All keys to press, the prefix included.
     pub chord: String,
     pub action: RuntimeAction,
     pub action_name: String,
 }
 
-#[cfg(test)]
-pub fn effective_attach_keybindings(config: &BmuxConfig) -> Vec<AttachKeybindingEntry> {
-    effective_attach_keybindings_from(&filtered_attach_keybindings(config))
-}
-
-/// As [`effective_attach_keybindings`], from bindings already merged.
-pub fn effective_attach_keybindings_from(
-    bindings: &AttachKeybindingSets,
-) -> Vec<AttachKeybindingEntry> {
-    let (runtime, global, _) = bindings.clone();
-    let mut entries = Vec::new();
-
-    for (chord, action_name) in runtime {
-        if let Ok(action) = crate::input::parse_runtime_action_name(&action_name) {
-            entries.push(AttachKeybindingEntry {
-                scope: AttachKeybindingScope::Runtime,
-                chord,
-                action,
-                action_name,
-            });
-        }
-    }
-    for (chord, action_name) in global {
-        if let Ok(action) = crate::input::parse_runtime_action_name(&action_name) {
-            entries.push(AttachKeybindingEntry {
-                scope: AttachKeybindingScope::Global,
-                chord,
-                action,
-                action_name,
-            });
-        }
-    }
-
+/// The keybindings that work in the initial mode of `keymap`, by scope and chord.
+pub fn effective_attach_keybindings(keymap: &Keymap) -> Vec<AttachKeybindingEntry> {
+    let mut entries: Vec<_> = keymap
+        .bindings_in_mode(keymap.initial_mode_id().unwrap_or("normal"))
+        .into_iter()
+        .map(|(scope, binding)| AttachKeybindingEntry {
+            scope,
+            chord: crate::input::chord_to_string(&binding.chord),
+            action: binding.action.clone(),
+            action_name: action_to_config_name(&binding.action),
+        })
+        .collect();
     entries.sort_by(|left, right| {
         left.scope
-            .as_str()
-            .cmp(right.scope.as_str())
+            .cmp(&right.scope)
             .then_with(|| left.chord.cmp(&right.chord))
     });
     entries
@@ -17887,19 +17930,13 @@ pub fn build_attach_help_lines_from(
 ) -> Vec<String> {
     let keymap = attach_keymap_from_bindings(config, bindings);
     let active_mode_id = keymap.initial_mode_id().unwrap_or("normal");
-    let help = key_hint_or_unbound(&keymap, active_mode_id, &RuntimeAction::ShowHelp);
-    let detach = key_hint_or_unbound(&keymap, active_mode_id, &RuntimeAction::Detach);
-    let scroll = key_hint_or_unbound(&keymap, active_mode_id, &RuntimeAction::EnterScrollMode);
-    let close = key_hint_or_unbound(&keymap, active_mode_id, &windows_close_active_pane_action());
-    let restart = key_hint_or_unbound(
-        &keymap,
-        active_mode_id,
-        &RuntimeAction::PluginCommand {
-            plugin_id: "bmux.tabs".to_string(),
-            command_name: "restart-pane".to_string(),
-            args: Vec::new(),
-        },
-    );
+    let key = |action| keymap.primary_binding_for_action_in_mode(active_mode_id, &action);
+    let close = key(windows_close_active_pane_action());
+    let restart = key(RuntimeAction::PluginCommand {
+        plugin_id: "bmux.tabs".to_string(),
+        command_name: "restart-pane".to_string(),
+        args: Vec::new(),
+    });
     let mut groups: Vec<(&str, Vec<AttachKeybindingEntry>)> = vec![
         ("Session", Vec::new()),
         ("Pane", Vec::new()),
@@ -17907,7 +17944,7 @@ pub fn build_attach_help_lines_from(
         ("Other", Vec::new()),
     ];
 
-    for entry in effective_attach_keybindings_from(bindings) {
+    for entry in effective_attach_keybindings(&keymap) {
         let category = match &entry.action {
             RuntimeAction::Detach | RuntimeAction::Quit => "Session",
             RuntimeAction::PluginCommand {
@@ -17961,12 +17998,45 @@ pub fn build_attach_help_lines_from(
 
     let mut lines = Vec::new();
     lines.push("Attach Help".to_string());
-    lines.push(format!(
-        "Modal keybindings are active. Use {scroll} for scrollback, {detach} to detach, and {help} to toggle help."
-    ));
-    lines.push(format!(
-        "Pane recovery: use {restart} to restart an exited pane in place; {close} opens a confirmation prompt before closing."
-    ));
+    // Only what has a key: a key that is not bound helps nobody.
+    let sentences = |keys: &[(Option<String>, &str)]| {
+        keys.iter()
+            .filter_map(|(key, does)| Some(format!("{} {does}", key.as_ref()?)))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    if let Some(prefix) = keymap.mode_prefix(active_mode_id) {
+        let prefix = crate::input::display_stroke(&prefix);
+        let twice = if keymap.doubled_prefix_is_sent(active_mode_id) {
+            format!(" {prefix} twice sends it to the pane.")
+        } else {
+            String::new()
+        };
+        lines.push(format!(
+            "{prefix} is the prefix: press it, then one key.{twice}"
+        ));
+    }
+    for (about, keys) in [
+        (
+            "Keys",
+            sentences(&[
+                (key(RuntimeAction::EnterScrollMode), "for scrollback"),
+                (key(RuntimeAction::Detach), "to detach"),
+                (key(RuntimeAction::ShowHelp), "to toggle help"),
+            ]),
+        ),
+        (
+            "Pane recovery",
+            sentences(&[
+                (restart, "restarts an exited pane in place"),
+                (close, "asks, then closes the pane"),
+            ]),
+        ),
+    ] {
+        if !keys.is_empty() {
+            lines.push(format!("{about}: {keys}."));
+        }
+    }
     lines.push(String::new());
     for (category, mut entries) in groups {
         if entries.is_empty() {
@@ -17974,16 +18044,16 @@ pub fn build_attach_help_lines_from(
         }
         entries.sort_by(|left, right| {
             left.scope
-                .as_str()
-                .cmp(right.scope.as_str())
+                .cmp(&right.scope)
                 .then_with(|| left.chord.cmp(&right.chord))
         });
         lines.push(format!("-- {category} --"));
         for entry in entries {
             lines.push(format!(
                 "[{:<7}] {:<20} {}",
-                entry.scope.as_str(),
-                entry.chord,
+                entry.scope,
+                crate::input::parse_key_chord(&entry.chord)
+                    .map_or(entry.chord, |chord| crate::input::display_chord(&chord)),
                 entry.action_name
             ));
         }
@@ -18058,36 +18128,8 @@ pub const fn is_attach_runtime_action(action: &RuntimeAction) -> bool {
 
 pub fn default_attach_keymap() -> crate::input::Keymap {
     let defaults = BmuxConfig::default();
-    let (_runtime_bindings, global_bindings, scroll_bindings) =
-        filtered_attach_keybindings(&defaults);
-    let timeout_ms = defaults
-        .keybindings
-        .resolve_timeout()
-        .expect("default timeout config must be valid")
-        .timeout_ms();
-    let modal_modes = defaults
-        .keybindings
-        .modes
-        .iter()
-        .map(|(mode_id, mode)| {
-            (
-                mode_id.clone(),
-                crate::input::ModalModeConfig {
-                    label: mode.label.clone(),
-                    passthrough: mode.passthrough,
-                    bindings: mode.bindings.clone(),
-                },
-            )
-        })
-        .collect();
-    crate::input::Keymap::from_modal_parts_with_scroll(
-        timeout_ms,
-        &defaults.keybindings.initial_mode,
-        &modal_modes,
-        &global_bindings,
-        &scroll_bindings,
-    )
-    .expect("default attach keymap must be valid")
+    try_attach_keymap_from_bindings(&defaults, &filtered_attach_keybindings(&defaults))
+        .expect("default attach keymap must be valid")
 }
 
 pub fn describe_timeout(timeout: &ResolvedTimeout) -> String {
@@ -29162,6 +29204,152 @@ mod tests {
         assert_eq!(insets, AttachViewportInsets::default());
     }
 
+    /// The keymap of an attachment whose configuration file is `source`, with one plugin
+    /// proposing keys, and what `bytes` typed in it do.
+    fn typed_with_config(source: &str, bytes: &[u8]) -> Vec<String> {
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let file = dir.path().join("bmux.toml");
+        std::fs::write(&file, source).unwrap();
+        let config = BmuxConfig::load_from_path(&file).unwrap();
+        let runtime = [
+            ("n", "plugin:bmux.tabs:next-tab"),
+            ("c", "plugin:bmux.tabs:new-tab"),
+        ]
+        .map(|(chord, action)| (chord.to_owned(), action.to_owned()));
+        let bindings = normalize_attach_keybinding_sets(
+            super::super::super::terminal_doctor::merged_keybindings_with_proposals(
+                &config,
+                (runtime.into(), BTreeMap::new(), BTreeMap::new()),
+            ),
+        );
+        let keymap = try_attach_keymap_from_bindings(&config, &bindings).unwrap();
+        let mut processor = InputProcessor::new(keymap, false);
+        // Key by key: a mode counts from the next input on.
+        bytes
+            .chunks(1)
+            .flat_map(|key| processor.process_chunk(key))
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|action| match action {
+                RuntimeAction::ForwardToPane(bytes) => String::from_utf8(bytes.clone()).unwrap(),
+                action => action_to_config_name(action),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_default_configuration_has_a_prefix() {
+        assert_eq!(typed_with_config("", b"d\x01dd"), ["d", "detach", "d"]);
+        assert_eq!(typed_with_config("", b"\x01["), ["enter_scroll_mode"]);
+        assert_eq!(typed_with_config("", b"\x01?"), ["show_help"]);
+        assert_eq!(
+            typed_with_config("", b"\x01x"),
+            ["plugin:bmux.tabs:close-active-pane"]
+        );
+        assert_eq!(typed_with_config("", b"\x01\x01d"), ["\x01", "d"]);
+        assert_eq!(typed_with_config("", b"\x01\x1b"), ["no_op"]);
+        let off = "[keybindings]\nprefix = \"\"\n";
+        assert_eq!(typed_with_config(off, b"\x01d"), ["\x01", "d"]);
+    }
+
+    #[test]
+    fn a_plugins_key_works_after_the_prefix_and_in_normal_mode() {
+        let next = ["plugin:bmux.tabs:next-tab"];
+        let normal = "[keybindings]\ninitial_mode = \"normal\"\n";
+        assert_eq!(typed_with_config("", b"\x01n"), next);
+        assert_eq!(typed_with_config(normal, b"n"), next);
+        let own = "[keybindings.runtime]\nn = \"detach\"\n";
+        assert_eq!(typed_with_config(own, b"\x01n"), ["detach"]);
+        let own = format!("{normal}[keybindings.modes.normal.bindings]\nn = \"detach\"\n");
+        assert_eq!(typed_with_config(&own, b"n"), ["detach"]);
+    }
+
+    #[test]
+    fn the_compatibility_profiles_keep_their_own_prefix() {
+        let tmux = "[composition]\nactive_profile = \"tmux_compat\"\n";
+        assert_eq!(
+            typed_with_config(tmux, b"\x02ccd"),
+            ["plugin:bmux.tabs:new-tab", "c", "d"]
+        );
+        assert_eq!(typed_with_config(tmux, b"\x02d"), ["detach"]);
+        assert_eq!(typed_with_config(tmux, b"\x02\x02"), ["\x02"]);
+        assert_eq!(typed_with_config(tmux, b"\x01d"), ["\x01", "d"]);
+        let zellij = "[composition]\nactive_profile = \"zellij_compat\"\n";
+        assert_eq!(typed_with_config(zellij, b"\x01d"), ["\x01", "d"]);
+        assert_eq!(
+            typed_with_config(zellij, b"\x14n"),
+            ["plugin:bmux.tabs:new-tab"]
+        );
+    }
+
+    #[test]
+    fn a_users_normal_bindings_work_after_the_prefix_of_tmux_compat() {
+        let tmux = "[composition]\nactive_profile = \"tmux_compat\"\n";
+        let own =
+            format!("{tmux}[keybindings.modes.normal.bindings]\ny = \"show_help\"\nn = \"quit\"\n");
+        assert_eq!(typed_with_config(&own, b"\x02yy"), ["show_help", "y"]);
+        assert_eq!(typed_with_config(&own, b"\x02n"), ["quit"]);
+        assert_eq!(typed_with_config(&own, b"\x02d"), ["detach"]);
+        // Who enters the mode has them there, and Escape leaves it.
+        let enters = format!(
+            "{own}[keybindings.modes.insert.bindings]\n\"ctrl+g\" = \"enter_mode normal\"\n"
+        );
+        assert_eq!(
+            typed_with_config(&enters, b"\x07y\x1b"),
+            ["enter_mode normal", "show_help", "enter_mode insert"]
+        );
+        assert_eq!(
+            typed_with_config(&enters, b"\x02n"),
+            ["plugin:bmux.tabs:next-tab"]
+        );
+    }
+
+    #[test]
+    fn a_runtime_key_may_be_written_with_the_prefix() {
+        let own = "[keybindings.runtime]\n\"Ctrl+A N\" = \"show_help\"\n";
+        assert_eq!(typed_with_config(own, b"\x01n"), ["show_help"]);
+        let own = "[keybindings.runtime]\n\"ctrl+a ctrl+a\" = \"show_help\"\n";
+        assert_eq!(typed_with_config(own, b"\x01\x01"), ["show_help"]);
+    }
+
+    #[test]
+    fn in_normal_mode_only_own_bindings_win_over_own_runtime_keys() {
+        let normal = "[keybindings]\ninitial_mode = \"normal\"\n";
+        let runtime = "[keybindings.runtime]\nd = \"show_help\"\n";
+        let own = format!("{normal}{runtime}");
+        assert_eq!(typed_with_config(&own, b"d"), ["show_help"]);
+        assert_eq!(typed_with_config(&own, b"q"), ["quit"]);
+        let own = format!("{own}[keybindings.modes.normal.bindings]\nd = \"quit\"\n");
+        assert_eq!(typed_with_config(&own, b"d"), ["quit"]);
+    }
+
+    #[test]
+    fn help_says_what_the_prefix_twice_does() {
+        let mut config = BmuxConfig::default();
+        let twice = "Ctrl-A twice sends it to the pane";
+        assert!(build_attach_help_lines(&config)[1].contains(twice));
+        let show_help = "show_help".to_owned();
+        config
+            .keybindings
+            .runtime
+            .insert("ctrl+a".to_owned(), show_help);
+        assert!(!build_attach_help_lines(&config)[1].contains(twice));
+    }
+
+    #[test]
+    fn help_names_only_keys_that_work() {
+        let mut config = BmuxConfig::default();
+        let help = build_attach_help_lines(&config).join("\n");
+        assert!(help.contains("Ctrl-A d to detach"), "{help}");
+        assert!(help.contains("[insert ] Ctrl-A d "), "{help}");
+        config.keybindings.prefix.clear();
+        let help = build_attach_help_lines(&config).join("\n");
+        assert!(
+            !help.contains("detach") && !help.contains("unbound"),
+            "{help}"
+        );
+    }
+
     fn normal_mode_input_processor() -> InputProcessor {
         let mut config = BmuxConfig::default();
         config.keybindings.initial_mode = "normal".to_owned();
@@ -35613,12 +35801,12 @@ mod tests {
     }
 
     #[test]
-    fn attach_key_event_action_routes_n_to_pane_in_normal_mode() {
+    fn attach_key_event_action_ignores_an_unbound_key_in_normal_mode() {
         let mut processor = normal_mode_input_processor();
 
         let normal_actions = attach_key_event_actions(
             &TermKeyEvent::new_with_kind(
-                TermKeyCode::Char('n'),
+                TermKeyCode::Char('e'),
                 KeyModifiers::NONE,
                 TermKeyEventKind::Press,
             ),
@@ -36585,15 +36773,16 @@ mod tests {
 
     #[test]
     fn effective_attach_keybindings_include_scope_and_canonical_action_names() {
-        let entries = effective_attach_keybindings(&BmuxConfig::default());
+        let entries =
+            effective_attach_keybindings(&attach_keymap_from_config(&BmuxConfig::default()));
         assert!(entries.iter().any(|entry| {
-            entry.scope == AttachKeybindingScope::Runtime
-                && entry.chord == "o"
+            entry.scope == "insert"
+                && entry.chord == "ctrl+a o"
                 && entry.action_name == "plugin:bmux.tabs:focus-pane-in-direction --direction next"
                 && entry.action == focus_action("next")
         }));
         assert!(entries.iter().any(|entry| {
-            entry.scope == AttachKeybindingScope::Global
+            entry.scope == "global"
                 && entry.chord == "alt+h"
                 && entry.action_name == "plugin:bmux.tabs:focus-pane-in-direction --direction left"
                 && entry.action == focus_action("left")
@@ -36864,16 +37053,16 @@ mod tests {
     fn build_attach_help_lines_groups_entries_by_category() {
         let lines = build_attach_help_lines(&BmuxConfig::default());
         assert_eq!(lines.first().map(String::as_str), Some("Attach Help"));
-        assert!(lines[1].contains("Modal keybindings are active"));
+        assert!(lines[1].contains("is the prefix"));
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("restart an exited pane in place"))
+                .any(|line| line.contains("restarts an exited pane in place"))
         );
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("opens a confirmation prompt before closing"))
+                .any(|line| line.contains("asks, then closes the pane"))
         );
         assert!(lines.iter().any(|line| line == "-- Session --"));
         assert!(lines.iter().any(|line| line == "-- Pane --"));

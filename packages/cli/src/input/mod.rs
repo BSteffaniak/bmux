@@ -49,7 +49,10 @@ pub struct ModalModeConfig {
 struct ModalMode {
     label: String,
     passthrough: bool,
+    /// The mode's own bindings, then what [`Keymap::with_prefix`] added.
     bindings: Vec<KeyBinding>,
+    /// The prefix key, where pressing it twice sends it to the pane.
+    prefix: Option<KeyStroke>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +73,8 @@ pub struct ActiveKeyBinding {
 pub struct KeymapDoctorReport {
     pub global: Vec<DoctorBinding>,
     pub runtime: Vec<DoctorBinding>,
+    /// What else the modes bind that a key can enter.
+    pub modes: BTreeMap<String, Vec<DoctorBinding>>,
     pub scroll: Vec<DoctorBinding>,
     pub overlaps: Vec<String>,
     /// Bindings that a terminal without the kitty keyboard protocol cannot fire.
@@ -289,6 +294,7 @@ impl Keymap {
         )
     }
 
+    #[cfg(any(test, feature = "playbook-host"))]
     pub(crate) fn from_parts_with_scroll(
         prefix: &str,
         timeout_ms: Option<u64>,
@@ -382,6 +388,7 @@ impl Keymap {
                     label: mode_config.label.clone(),
                     passthrough: mode_config.passthrough,
                     bindings: mode_bindings,
+                    prefix: None,
                 },
             );
         }
@@ -432,6 +439,147 @@ impl Keymap {
             modal_modes,
             initial_mode: Some(initial_mode),
         })
+    }
+
+    /// Adds the `runtime` table: after `prefix` in passthrough modes (nowhere when it is
+    /// empty), and without it in mode `normal`. A chord gives way to the global bindings and
+    /// the mode's own ones: to the same chord, to one it starts with, and to one that starts
+    /// with it.
+    pub(crate) fn with_prefix(
+        mut self,
+        prefix: &str,
+        runtime: &BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let prefix = match prefix.trim() {
+            "" => None,
+            prefix => Some(
+                parse_stroke(prefix)
+                    .map_err(|error| bmux_error::err!("keybindings.prefix: {error}"))?,
+            ),
+        };
+        let mut table = Vec::new();
+        for (binding, action_name) in runtime {
+            let action = parse_action(action_name)?;
+            if let RuntimeAction::EnterMode(target_mode) = &action
+                && !self.modal_modes.contains_key(target_mode)
+            {
+                bail!("keybindings.runtime references undefined enter_mode target '{target_mode}'");
+            }
+            table.push(KeyBinding {
+                chord: parse_chord(binding)?,
+                action,
+            });
+        }
+        validate_no_duplicate_chords(&table, "runtime")?;
+
+        for (mode_id, mode) in &mut self.modal_modes {
+            let before = match prefix {
+                Some(prefix) if mode.passthrough => vec![prefix],
+                None if mode.passthrough => continue,
+                _ if mode_id == "normal" => Vec::new(),
+                _ => continue,
+            };
+            let taken: Vec<_> = self.global_bindings.iter().chain(&mode.bindings).collect();
+            if taken.iter().all(|own| own.chord != before) {
+                mode.prefix = before.first().copied();
+            }
+            let added: Vec<_> = table
+                .iter()
+                .map(|binding| KeyBinding {
+                    chord: [before.as_slice(), &binding.chord].concat(),
+                    action: binding.action.clone(),
+                })
+                .filter(|binding| {
+                    taken.iter().all(|own| {
+                        !own.chord.starts_with(&binding.chord)
+                            && !binding.chord.starts_with(&own.chord)
+                    })
+                })
+                .collect();
+            mode.bindings.extend(added);
+        }
+
+        // For the doctor: the chords after the prefix, wherever they work.
+        for mode_id in self.reachable_modes() {
+            let mode = &self.modal_modes[&mode_id];
+            let Some(prefix) = mode.prefix else { continue };
+            for binding in &table {
+                let chord = [&[prefix], binding.chord.as_slice()].concat();
+                if mode
+                    .bindings
+                    .iter()
+                    .any(|own| own.chord == chord && own.action == binding.action)
+                    && self.runtime_bindings.iter().all(|own| own.chord != chord)
+                {
+                    self.runtime_bindings.push(KeyBinding {
+                        chord,
+                        action: binding.action.clone(),
+                    });
+                }
+            }
+        }
+        Ok(self)
+    }
+
+    /// The initial mode and those that some binding enters.
+    pub(crate) fn reachable_modes(&self) -> BTreeSet<String> {
+        let mut reachable = BTreeSet::new();
+        let mut next: Vec<&str> = self.initial_mode.as_deref().into_iter().collect();
+        while let Some(mode_id) = next.pop() {
+            let Some(mode) = self.modal_modes.get(mode_id) else {
+                continue;
+            };
+            if !reachable.insert(mode_id.to_owned()) {
+                continue;
+            }
+            for binding in self
+                .global_bindings
+                .iter()
+                .chain(&self.scroll_bindings)
+                .chain(&mode.bindings)
+            {
+                if let RuntimeAction::EnterMode(target) = &binding.action {
+                    next.push(target);
+                }
+            }
+        }
+        reachable
+    }
+
+    /// The prefix key in `mode_id`, unless it is off or bound to something itself.
+    pub(crate) fn mode_prefix(&self, mode_id: &str) -> Option<KeyStroke> {
+        self.modal_mode(mode_id)?.prefix
+    }
+
+    /// Whether pressing the prefix key of `mode_id` twice sends it to the pane, and runs nothing.
+    pub(crate) fn doubled_prefix_is_sent(&self, mode_id: &str) -> bool {
+        self.mode_prefix(mode_id)
+            .is_some_and(|prefix| !self.has_any_prefix_for_mode(mode_id, &[prefix, prefix]))
+    }
+
+    /// Whether `strokes` are the prefix key of `mode_id` pressed twice.
+    pub(crate) fn is_doubled_prefix(&self, mode_id: &str, strokes: &[KeyStroke]) -> bool {
+        self.mode_prefix(mode_id)
+            .is_some_and(|prefix| binding_notation(strokes) == [prefix, prefix])
+    }
+
+    /// The bindings that work in `mode_id`, each with its scope: `global` or the mode's id.
+    pub(crate) fn bindings_in_mode(&self, mode_id: &str) -> Vec<(String, &KeyBinding)> {
+        let own = self
+            .modal_mode(mode_id)
+            .into_iter()
+            .flat_map(|mode| &mode.bindings)
+            .filter(|binding| {
+                self.global_bindings
+                    .iter()
+                    .all(|global| global.chord != binding.chord)
+            })
+            .map(|binding| (canonical_mode_id(mode_id), binding));
+        self.global_bindings
+            .iter()
+            .map(|binding| ("global".to_owned(), binding))
+            .chain(own)
+            .collect()
     }
 
     fn exact_action(&self, strokes: &[KeyStroke]) -> Option<RuntimeAction> {
@@ -542,6 +690,13 @@ impl Keymap {
             }
         }
 
+        for (mode_id, bindings) in &report.modes {
+            lines.push(format!("Mode {mode_id} bindings:"));
+            for binding in bindings {
+                lines.push(format!("  {} -> {}", binding.chord, binding.action));
+            }
+        }
+
         lines.push("Scroll bindings:".to_string());
         if report.scroll.is_empty() {
             lines.push("  (none)".to_string());
@@ -599,9 +754,33 @@ impl Keymap {
             })
             .collect();
 
+        let modes = self
+            .reachable_modes()
+            .into_iter()
+            .map(|mode_id| {
+                let bindings = self
+                    .bindings_in_mode(&mode_id)
+                    .into_iter()
+                    .filter(|(scope, binding)| {
+                        *scope == mode_id
+                            && !self.runtime_bindings.iter().any(|runtime| {
+                                runtime.chord == binding.chord && runtime.action == binding.action
+                            })
+                    })
+                    .map(|(_, binding)| DoctorBinding {
+                        chord: chord_to_string(&binding.chord),
+                        action: action_to_config_name(&binding.action),
+                    })
+                    .collect::<Vec<_>>();
+                (mode_id, bindings)
+            })
+            .filter(|(_, bindings)| !bindings.is_empty())
+            .collect();
+
         KeymapDoctorReport {
             global,
             runtime,
+            modes,
             scroll,
             overlaps: self.overlap_warnings(),
             kitty_only: self.kitty_only_bindings(),
@@ -616,6 +795,12 @@ impl Keymap {
             .modal_modes
             .iter()
             .map(|(id, mode)| (format!("mode {id}"), &mode.bindings));
+        // The bindings behind the prefix are in the runtime scope and in each passthrough mode.
+        let runtime = |binding: &KeyBinding| {
+            self.runtime_bindings
+                .iter()
+                .any(|runtime| runtime.chord == binding.chord && runtime.action == binding.action)
+        };
         for (scope, bindings) in [
             ("global".to_owned(), &self.global_bindings),
             ("runtime".to_owned(), &self.runtime_bindings),
@@ -625,6 +810,9 @@ impl Keymap {
         .chain(modes)
         {
             for binding in bindings {
+                if scope.starts_with("mode ") && runtime(binding) {
+                    continue;
+                }
                 for stroke in &binding.chord {
                     if let Some(arrives) = legacy_alias(*stroke) {
                         notes.push(format!(
@@ -977,6 +1165,9 @@ impl InputProcessor {
         for event in events {
             match event {
                 InputEvent::Key(decoded) => {
+                    if self.repeats_prefix(&decoded) {
+                        continue;
+                    }
                     if self.pending.is_none() {
                         self.pending = Some(PendingChord {
                             started_at: (self.now)(),
@@ -998,6 +1189,20 @@ impl InputProcessor {
 
         self.sync_scroll_mode(&actions);
         actions
+    }
+
+    /// Whether `decoded` only says that the prefix key, the one key pending, is still held: no
+    /// second press of it.
+    fn repeats_prefix(&self, decoded: &DecodedStroke) -> bool {
+        decoded.kind == bmux_terminal::event::KeyEventKind::Repeat
+            && self.active_mode.as_deref().is_some_and(|mode_id| {
+                matches!(
+                    self.pending.as_ref().map(|pending| pending.decoded.as_slice()),
+                    Some([first]) if self
+                        .keymap
+                        .is_doubled_prefix(mode_id, &[first.bound_as(), decoded.bound_as()])
+                )
+            })
     }
 
     fn pending_timed_out(&self) -> bool {
@@ -1062,6 +1267,16 @@ impl InputProcessor {
                 break;
             }
 
+            let doubled_prefix =
+                active_mode.is_some_and(|mode_id| self.keymap.is_doubled_prefix(mode_id, &strokes));
+            if doubled_prefix && let Some(mut pending) = self.pending.take() {
+                // The pane gets the second press, as if the first had never been.
+                pending.decoded.remove(0);
+                pending.released = releases_after(pending.released, 1);
+                self.forward_pending(pending, actions);
+                break;
+            }
+
             let pending_len = strokes.len();
             if let Some((matched_len, action)) =
                 self.best_exact_prefix_len(active_mode, pending_len.saturating_sub(1))
@@ -1072,16 +1287,10 @@ impl InputProcessor {
                     self.pending = None;
                     continue;
                 }
-                // Releases of the keys the binding took are dropped; the rest stay with the
-                // keys still pending, counted from them.
-                let released = self.pending.take().map_or_default(|pending| {
-                    pending
-                        .released
-                        .into_iter()
-                        .filter(|(after, _)| *after > matched_len)
-                        .map(|(after, release)| (after - matched_len, release))
-                        .collect()
-                });
+                let released = self
+                    .pending
+                    .take()
+                    .map_or_default(|pending| releases_after(pending.released, matched_len));
                 self.pending = Some(PendingChord {
                     started_at: (self.now)(),
                     decoded: remainder,
@@ -1218,6 +1427,19 @@ pub fn parse_key_chord(value: &str) -> Result<Vec<KeyStroke>> {
 // ============================================================================
 // Internal helpers
 // ============================================================================
+
+/// The releases left when a chord's first `taken` keys are gone: theirs are dropped, the rest
+/// stay with the keys still pending, counted from them.
+fn releases_after(
+    released: Vec<(usize, DecodedStroke)>,
+    taken: usize,
+) -> Vec<(usize, DecodedStroke)> {
+    released
+        .into_iter()
+        .filter(|(after, _)| *after > taken)
+        .map(|(after, release)| (after - taken, release))
+        .collect()
+}
 
 fn validate_no_duplicate_chords(bindings: &[KeyBinding], scope: &str) -> Result<()> {
     for i in 0..bindings.len() {
@@ -2548,6 +2770,149 @@ mod tests {
         assert_eq!(processor.active_mode_id(), Some("insert"));
     }
 
+    /// A passthrough mode with `own` bindings, mode `normal`, and the runtime table `runtime`.
+    fn prefix_keymap(
+        prefix: &str,
+        timeout_ms: Option<u64>,
+        own: &[(&str, RuntimeAction)],
+        runtime: &[(&str, RuntimeAction)],
+    ) -> Keymap {
+        let modes = BTreeMap::from([
+            (
+                "normal".to_string(),
+                modal_mode("NORMAL", false, &[("g", RuntimeAction::ScrollTop)]),
+            ),
+            ("insert".to_string(), modal_mode("INSERT", true, own)),
+        ]);
+        let none = BTreeMap::new();
+        Keymap::from_modal_parts_with_scroll(timeout_ms, "insert", &modes, &none, &none)
+            .and_then(|keymap| keymap.with_prefix(prefix, &runtime_bindings(runtime)))
+            .expect("valid keymap")
+    }
+
+    #[test]
+    fn the_prefix_runs_one_command_and_twice_is_sent_once() {
+        let keymap = prefix_keymap("ctrl+a", None, &[], &[("d", RuntimeAction::Detach)]);
+        let mut processor = new_processor(keymap);
+        assert_eq!(processor.process_chunk(b"\x01"), []);
+        assert_eq!(processor.process_chunk(b"d"), [RuntimeAction::Detach]);
+        assert_eq!(forwarded(processor.process_chunk(b"d")), b"d");
+        assert_eq!(forwarded(processor.process_chunk(b"\x01\x01")), b"\x01");
+        assert_eq!(forwarded(processor.process_chunk(b"d")), b"d");
+        // Not bound after the prefix: the pane gets both, as for every unfinished chord.
+        assert_eq!(forwarded(processor.process_chunk(b"\x01x")), b"\x01x");
+    }
+
+    /// Held down, the prefix key is pressed once, however often the terminal repeats it.
+    #[test]
+    fn a_repeat_of_the_prefix_is_no_second_press() {
+        let keymap = prefix_keymap("ctrl+a", None, &[], &[("d", RuntimeAction::Detach)]);
+        let mut processor = new_processor(keymap);
+        let prefix = |kind| {
+            Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Char('a'),
+                KeyModifiers::CONTROL,
+                kind,
+            ))
+        };
+        for kind in [
+            KeyEventKind::Press,
+            KeyEventKind::Repeat,
+            KeyEventKind::Repeat,
+        ] {
+            assert_eq!(processor.process_terminal_event(prefix(kind)), []);
+        }
+        assert_eq!(processor.process_chunk(b"d"), [RuntimeAction::Detach]);
+        assert_eq!(
+            processor.process_terminal_event(prefix(KeyEventKind::Press)),
+            []
+        );
+        assert_eq!(
+            forwarded(processor.process_terminal_event(prefix(KeyEventKind::Press))),
+            b"\x01"
+        );
+    }
+
+    #[test]
+    fn an_empty_prefix_is_no_prefix() {
+        let keymap = prefix_keymap("", None, &[], &[("d", RuntimeAction::Detach)]);
+        let mut processor = new_processor(keymap);
+        assert_eq!(forwarded(processor.process_chunk(b"\x01")), b"\x01");
+        assert_eq!(forwarded(processor.process_chunk(b"d")), b"d");
+    }
+
+    #[test]
+    fn a_prefix_waits_as_long_as_the_timeout_says() {
+        let detach = [("d", RuntimeAction::Detach)];
+        let mut patient = new_processor(prefix_keymap("ctrl+a", None, &[], &detach));
+        let mut hasty = new_processor(prefix_keymap("ctrl+a", Some(400), &[], &detach));
+        for processor in [&mut patient, &mut hasty] {
+            assert_eq!(processor.process_chunk(b"\x01"), []);
+        }
+        advance_clock(Duration::from_millis(399));
+        for processor in [&mut patient, &mut hasty] {
+            assert_eq!(processor.process_chunk(b"d"), [RuntimeAction::Detach]);
+            assert_eq!(processor.process_chunk(b"\x01"), []);
+        }
+        advance_clock(Duration::from_millis(400));
+        assert_eq!(patient.process_chunk(b"d"), [RuntimeAction::Detach]);
+        assert_eq!(forwarded(hasty.process_chunk(b"d")), b"\x01d");
+        // Two presses further apart than that are not one prefix pressed twice.
+        assert_eq!(hasty.process_chunk(b"\x01"), []);
+        advance_clock(Duration::from_millis(400));
+        assert_eq!(forwarded(hasty.process_chunk(b"\x01")), b"\x01");
+        assert_eq!(hasty.process_chunk(b"d"), [RuntimeAction::Detach]);
+    }
+
+    #[test]
+    fn a_modes_own_bindings_win_over_the_runtime_table() {
+        let own = [
+            ("ctrl+a d", RuntimeAction::Quit),
+            ("ctrl+a g x", RuntimeAction::ShowHelp),
+        ];
+        let runtime = [
+            ("d", RuntimeAction::Detach),
+            ("g", RuntimeAction::ScrollBottom),
+            ("z", RuntimeAction::EnterMode("normal".to_string())),
+            ("y", RuntimeAction::CopyScrollback),
+        ];
+        let mut processor = new_processor(prefix_keymap("ctrl+a", None, &own, &runtime));
+        assert_eq!(processor.process_chunk(b"\x01d"), [RuntimeAction::Quit]);
+        assert_eq!(
+            processor.process_chunk(b"\x01gx"),
+            [RuntimeAction::ShowHelp]
+        );
+        // Mode `normal` has the table without the prefix, below its own bindings.
+        processor.process_chunk(b"\x01z");
+        assert_eq!(processor.active_mode_id(), Some("normal"));
+        assert_eq!(processor.process_chunk(b"g"), [RuntimeAction::ScrollTop]);
+        assert_eq!(
+            processor.process_chunk(b"y"),
+            [RuntimeAction::CopyScrollback]
+        );
+
+        // The prefix key itself bound in the mode: that binding runs at once.
+        let own = [("ctrl+a", RuntimeAction::ShowHelp)];
+        let mut processor = new_processor(prefix_keymap("ctrl+a", None, &own, &runtime));
+        assert_eq!(processor.process_chunk(b"\x01"), [RuntimeAction::ShowHelp]);
+        assert_eq!(forwarded(processor.process_chunk(b"d")), b"d");
+    }
+
+    #[test]
+    fn the_doctor_lists_modes_a_key_can_enter() {
+        let runtime = [("d", RuntimeAction::Detach)];
+        let report = prefix_keymap("ctrl+a", None, &[], &runtime).doctor_report();
+        assert_eq!(report.runtime.len(), 1);
+        assert_eq!(report.runtime[0].chord, "ctrl+a d");
+        assert!(report.modes.is_empty(), "{:?}", report.modes);
+
+        let own = [("ctrl+n", RuntimeAction::EnterMode("normal".to_string()))];
+        let report = prefix_keymap("", None, &own, &runtime).doctor_report();
+        assert!(report.runtime.is_empty());
+        let normal: Vec<_> = report.modes["normal"].iter().map(|b| &b.chord).collect();
+        assert_eq!(normal, ["g", "d"]);
+    }
+
     fn key_with_kind(code: KeyCode, kind: KeyEventKind) -> Event {
         Event::Key(KeyEvent {
             code,
@@ -2574,6 +2939,36 @@ mod tests {
         let mut processor = new_processor(keymap);
         processor.set_pane_input_mode(false, false, flags);
         processor
+    }
+
+    /// A pane that asked for releases gets one press and one release of a doubled prefix.
+    #[test]
+    fn a_doubled_prefix_is_one_press_and_one_release() {
+        let keymap = prefix_keymap("ctrl+a", None, &[], &[("d", RuntimeAction::Detach)]);
+        let flags = bmux_keyboard::encode::flags::DISAMBIGUATE_ESCAPE_CODES
+            | bmux_keyboard::encode::flags::REPORT_EVENT_TYPES;
+        let key = |kind| {
+            let mut event = key_event(KeyCode::Char('a'), KeyModifiers::CONTROL);
+            if let Event::Key(key) = &mut event {
+                key.kind = kind;
+            }
+            event
+        };
+        let sent = |kinds: &[KeyEventKind]| {
+            let mut processor = InputProcessor::new(keymap.clone(), true).with_clock(manual_now);
+            processor.set_pane_input_mode(false, false, flags);
+            let sent: Vec<_> = kinds
+                .iter()
+                .flat_map(|kind| forwarded(processor.process_terminal_event(key(*kind))))
+                .collect();
+            String::from_utf8(sent).unwrap()
+        };
+        let (press, release) = (KeyEventKind::Press, KeyEventKind::Release);
+        assert_eq!(sent(&[press, release]), "");
+        assert_eq!(
+            sent(&[press, release, press, release]),
+            "\x1b[97;5u\x1b[97;5:3u"
+        );
     }
 
     /// Keypad keys type their characters, in application keypad mode (`DECKPAM`) too, or send

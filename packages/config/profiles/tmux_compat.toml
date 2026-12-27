@@ -2,10 +2,12 @@
 initial_mode = "insert"
 prefix       = "ctrl+b"
 
-[keybindings.modes.insert.bindings]
-"ctrl+b" = "enter_mode normal"
-
+# For who enters this mode with a key of their own.
 [keybindings.modes.normal.bindings]
+escape = "enter_mode insert"
+
+# After the prefix.
+[keybindings.runtime]
 "%"         = "split_focused_vertical"
 "?"         = "show_help"
 "\""        = "split_focused_horizontal"
@@ -15,7 +17,6 @@ arrow_right = "focus_right_pane"
 arrow_up    = "focus_up_pane"
 c           = "plugin:bmux.tabs:new-tab"
 d           = "detach"
-escape      = "enter_mode insert"
 f           = "plugin:bmux.finder:show"
 l           = "plugin:bmux.workspaces:last-workspace"
 n           = "plugin:bmux.tabs:next-tab"

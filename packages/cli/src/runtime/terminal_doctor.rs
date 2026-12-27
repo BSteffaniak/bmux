@@ -5,8 +5,8 @@ use std::io::{self, IsTerminal};
 use std::process::Command as ProcessCommand;
 
 use super::attach::runtime::{
-    describe_timeout, effective_attach_keybindings_from, normalize_attach_keybinding_sets,
-    outer_paste_capture_enabled,
+    describe_timeout, effective_attach_keybindings, filtered_attach_keybindings,
+    normalize_attach_keybinding_sets, outer_paste_capture_enabled, try_attach_keymap_from_bindings,
 };
 use super::{
     ProtocolDirection, ProtocolProfile, ProtocolTraceEvent, TerminalProfile,
@@ -437,6 +437,31 @@ fn canonicalize_keybindings(
         .collect()
 }
 
+/// The canonical chords of a runtime table. They follow the prefix, so one written with it
+/// (`ctrl+a p`) means the rest of it, and wins over a default on that.
+pub(super) fn without_prefix(
+    prefix: &str,
+    runtime: std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let (with, mut without): (
+        std::collections::BTreeMap<_, _>,
+        std::collections::BTreeMap<_, _>,
+    ) = canonicalize_keybindings(runtime)
+        .into_iter()
+        .partition(|(chord, _)| after_prefix(prefix, chord).is_some());
+    without.extend(with.into_iter().filter_map(|(chord, action)| {
+        after_prefix(prefix, &chord).map(|rest| (rest.to_owned(), action))
+    }));
+    without
+}
+
+/// What follows `prefix` in `chord`, both canonical; `None` if it does not start with it.
+fn after_prefix<'c>(prefix: &str, chord: &'c str) -> Option<&'c str> {
+    (!prefix.is_empty())
+        .then(|| chord.strip_prefix(prefix)?.strip_prefix(' '))
+        .flatten()
+}
+
 pub(super) fn merged_runtime_keybindings(
     config: &BmuxConfig,
     paths: &ConfigPaths,
@@ -477,9 +502,10 @@ pub(super) fn merged_keybindings_with_proposals(
     let defaults = BmuxConfig::default();
     let (plugin_runtime, plugin_global, plugin_scroll) = proposals;
 
+    let prefix = canonical_chord_key(config.keybindings.prefix.trim());
     let mut runtime = canonicalize_keybindings(defaults.keybindings.runtime);
-    runtime.extend(canonicalize_keybindings(plugin_runtime));
-    runtime.extend(canonicalize_keybindings(config.keybindings.runtime.clone()));
+    runtime.extend(without_prefix(&prefix, plugin_runtime));
+    runtime.extend(without_prefix(&prefix, config.keybindings.runtime.clone()));
 
     let mut global = canonicalize_keybindings(defaults.keybindings.global);
     global.extend(canonicalize_keybindings(plugin_global));
@@ -488,6 +514,21 @@ pub(super) fn merged_keybindings_with_proposals(
     let mut scroll = canonicalize_keybindings(defaults.keybindings.scroll);
     scroll.extend(canonicalize_keybindings(plugin_scroll));
     scroll.extend(canonicalize_keybindings(config.keybindings.scroll.clone()));
+
+    // The prefix key is the configuration's choice: on it, a default or a proposal gives way.
+    let defaults = BmuxConfig::default().keybindings;
+    for (merged, default, configured) in [
+        (&mut global, defaults.global, &config.keybindings.global),
+        (&mut scroll, defaults.scroll, &config.keybindings.scroll),
+    ] {
+        let action = |bindings: std::collections::BTreeMap<String, String>| {
+            canonicalize_keybindings(bindings).remove(&prefix)
+        };
+        let own = action(configured.clone());
+        if own.is_none() || own == action(default) {
+            merged.remove(&prefix);
+        }
+    }
 
     (runtime, global, scroll)
 }
@@ -764,29 +805,19 @@ fn run_keymap_doctor_with_config(
     config: &BmuxConfig,
     registry: Option<&bmux_plugin::PluginRegistry>,
 ) -> Result<u8> {
-    let (runtime_bindings, global_bindings, scroll_bindings) =
-        merged_keybindings_from_registry(config, registry);
+    let bindings =
+        normalize_attach_keybinding_sets(merged_keybindings_from_registry(config, registry));
     let resolved_timeout = config
         .keybindings
         .resolve_timeout()
         .map_err(bmux_error::Error::msg)
         .context("failed resolving keymap timeout")?;
-    let keymap = crate::input::Keymap::from_parts_with_scroll(
-        &config.keybindings.prefix,
-        resolved_timeout.timeout_ms(),
-        &runtime_bindings,
-        &global_bindings,
-        &scroll_bindings,
-    )
-    .context("failed to compile keymap")?;
+    // The keymap an attachment uses, so that what is listed works.
+    let keymap =
+        try_attach_keymap_from_bindings(config, &bindings).context("failed to compile keymap")?;
 
     let report = keymap.doctor_report();
-    // The bindings merged above, not a second scan of other roots.
-    let attach_effective = effective_attach_keybindings_from(&normalize_attach_keybinding_sets((
-        runtime_bindings,
-        global_bindings,
-        scroll_bindings,
-    )));
+    let attach_effective = effective_attach_keybindings(&keymap);
 
     if as_json {
         let payload = serde_json::json!({
@@ -824,12 +855,23 @@ fn run_keymap_doctor_with_config(
                     "action": binding.action,
                 }))
                 .collect::<Vec<_>>(),
+            "modes": report
+                .modes
+                .iter()
+                .map(|(mode_id, bindings)| (mode_id.clone(), bindings
+                    .iter()
+                    .map(|binding| serde_json::json!({
+                        "chord": binding.chord,
+                        "action": binding.action,
+                    }))
+                    .collect::<serde_json::Value>()))
+                .collect::<serde_json::Map<_, _>>(),
             "overlaps": report.overlaps,
             "kitty_only": report.kitty_only,
             "attach_effective": attach_effective
                 .iter()
                 .map(|entry| serde_json::json!({
-                    "scope": entry.scope.as_str(),
+                    "scope": entry.scope,
                     "chord": entry.chord,
                     "action": entry.action_name,
                 }))
@@ -844,7 +886,13 @@ fn run_keymap_doctor_with_config(
     }
 
     println!("bmux keymap doctor");
-    println!("prefix: {}", config.keybindings.prefix);
+    println!(
+        "prefix: {}",
+        match config.keybindings.prefix.trim() {
+            "" => "(off)",
+            prefix => prefix,
+        }
+    );
     println!("timeout: {}", describe_timeout(&resolved_timeout));
     for line in keymap.doctor_lines() {
         println!("{line}");
@@ -854,9 +902,7 @@ fn run_keymap_doctor_with_config(
     for entry in attach_effective {
         println!(
             "  [{}] {} -> {}",
-            entry.scope.as_str(),
-            entry.chord,
-            entry.action_name
+            entry.scope, entry.chord, entry.action_name
         );
     }
 
@@ -865,48 +911,16 @@ fn run_keymap_doctor_with_config(
 
 pub(super) fn run_keymap_explain(key: &str, mode: Option<&str>, as_json: bool) -> Result<u8> {
     let config = BmuxConfig::load().map_err(|error| bmux_error::err!("{error}"))?;
-    let (_runtime_bindings, global_bindings, _scroll_bindings) =
-        crate::runtime::attach::runtime::filtered_attach_keybindings(&config);
-    let canonical = canonical_chord_key(key);
-
-    let global_action = global_bindings.get(&canonical).cloned();
-    let requested_mode = mode.map_or_else(
-        || config.keybindings.initial_mode.clone(),
-        std::string::ToString::to_string,
-    );
-    let mode_action = config
-        .keybindings
-        .modes
-        .iter()
-        .find(|(mode_id, _)| mode_id.eq_ignore_ascii_case(&requested_mode))
-        .and_then(|(_, mode_cfg)| {
-            mode_cfg.bindings.iter().find_map(|(raw, action)| {
-                (canonical_chord_key(raw) == canonical).then(|| action.clone())
-            })
-        });
-
-    let runtime_action = if mode.is_none() && config.keybindings.modes.is_empty() {
-        let prefix = canonical_chord_key(&config.keybindings.prefix);
-        canonical
-            .strip_prefix(&format!("{prefix} "))
-            .and_then(|suffix| {
-                config.keybindings.runtime.iter().find_map(|(raw, action)| {
-                    (canonical_chord_key(raw) == suffix).then(|| action.clone())
-                })
-            })
-    } else {
-        None
-    };
-
-    let selected = global_action
-        .as_ref()
-        .map(|action| ("global", action.clone()))
-        .or_else(|| mode_action.as_ref().map(|action| ("mode", action.clone())))
-        .or_else(|| {
-            runtime_action
-                .as_ref()
-                .map(|action| ("runtime", action.clone()))
-        });
+    let explained = explain_key(&config, &filtered_attach_keybindings(&config), key, mode)?;
+    let KeyExplanation {
+        canonical,
+        mode: requested_mode,
+        global_action,
+        mode_action,
+        runtime_action,
+        prefix_use,
+    } = &explained;
+    let selected = explained.selected();
 
     if as_json {
         println!(
@@ -918,7 +932,8 @@ pub(super) fn run_keymap_explain(key: &str, mode: Option<&str>, as_json: bool) -
                 "global_action": global_action,
                 "mode_action": mode_action,
                 "runtime_action": runtime_action,
-                "selected": selected.as_ref().map(|(source, action)| serde_json::json!({
+                "prefix_use": prefix_use,
+                "selected": selected.map(|(source, action)| serde_json::json!({
                     "source": source,
                     "action": action,
                 })),
@@ -931,22 +946,100 @@ pub(super) fn run_keymap_explain(key: &str, mode: Option<&str>, as_json: bool) -
     println!("input: {key}");
     println!("canonical: {canonical}");
     println!("mode: {requested_mode}");
-    if let Some(action) = &global_action {
+    if let Some(action) = global_action {
         println!("global match: {action}");
     }
-    if let Some(action) = &mode_action {
+    if let Some(action) = mode_action {
         println!("mode match: {action}");
     }
-    if let Some(action) = &runtime_action {
+    if let Some(action) = runtime_action {
         println!("runtime match: {action}");
     }
     match selected {
         Some((source, action)) => println!("effective: {action} ({source})"),
-        None => println!("effective: <unbound>"),
+        None => println!("effective: {}", prefix_use.unwrap_or("<unbound>")),
     }
 
     Ok(0)
 }
+
+/// What a key chord does in one mode. At most one of the actions is set: the one that runs.
+#[derive(Debug, Default)]
+struct KeyExplanation {
+    canonical: String,
+    mode: String,
+    global_action: Option<String>,
+    /// Bound by the mode itself.
+    mode_action: Option<String>,
+    /// From the runtime table, after the prefix or in mode `normal`.
+    runtime_action: Option<String>,
+    prefix_use: Option<&'static str>,
+}
+
+impl KeyExplanation {
+    fn selected(&self) -> Option<(&'static str, &str)> {
+        [
+            ("global", &self.global_action),
+            ("mode", &self.mode_action),
+            ("runtime", &self.runtime_action),
+        ]
+        .into_iter()
+        .find_map(|(source, action)| Some((source, action.as_deref()?)))
+    }
+}
+
+/// Look `key` up in the keymap an attachment uses.
+fn explain_key(
+    config: &BmuxConfig,
+    bindings: &KeybindingProposals,
+    key: &str,
+    mode: Option<&str>,
+) -> Result<KeyExplanation> {
+    let keymap =
+        try_attach_keymap_from_bindings(config, bindings).context("failed to compile keymap")?;
+    let mode = mode.unwrap_or(&config.keybindings.initial_mode).to_owned();
+    let mut explained = KeyExplanation {
+        canonical: canonical_chord_key(key),
+        ..KeyExplanation::default()
+    };
+    if let Some((scope, binding)) = keymap
+        .bindings_in_mode(&mode)
+        .into_iter()
+        .find(|(_, binding)| crate::input::chord_to_string(&binding.chord) == explained.canonical)
+    {
+        let action = Some(bmux_keybind::action_to_config_name(&binding.action));
+        let own = || {
+            config.keybindings.mode_config(&mode).is_some_and(|mode| {
+                mode.bindings.iter().any(|(chord, action)| {
+                    canonical_chord_key(chord) == explained.canonical
+                        && crate::input::parse_runtime_action_name(action)
+                            .is_ok_and(|action| action == binding.action)
+                })
+            })
+        };
+        if scope == "global" {
+            explained.global_action = action;
+        } else if own() {
+            explained.mode_action = action;
+        } else {
+            explained.runtime_action = action;
+        }
+    } else if let Ok(strokes) = crate::input::parse_key_chord(key) {
+        explained.prefix_use = if keymap.is_doubled_prefix(&mode, &strokes) {
+            Some("sends the prefix key to the pane")
+        } else if keymap
+            .mode_prefix(&mode)
+            .is_some_and(|prefix| strokes == [prefix])
+        {
+            Some("the prefix: the next key runs a command")
+        } else {
+            None
+        };
+    }
+    explained.mode = mode;
+    Ok(explained)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1020,6 +1113,82 @@ mod tests {
             Some("plugin:example.isolated_keys:noop"),
             "proposals from the supplied plugin root: {runtime:?}"
         );
+    }
+
+    fn explained(config: &BmuxConfig, key: &str, mode: Option<&str>) -> Option<String> {
+        let none = std::collections::BTreeMap::new;
+        let proposals = (
+            std::collections::BTreeMap::from([("n".to_owned(), "plugin:a.b:next".to_owned())]),
+            none(),
+            none(),
+        );
+        let bindings =
+            normalize_attach_keybinding_sets(merged_keybindings_with_proposals(config, proposals));
+        let explained = explain_key(config, &bindings, key, mode).unwrap();
+        explained
+            .selected()
+            .map(|(source, action)| format!("{source}: {action}"))
+            .or_else(|| explained.prefix_use.map(str::to_owned))
+    }
+
+    #[test]
+    fn explain_says_what_a_key_does_in_an_attachment() {
+        let mut config = BmuxConfig::default();
+        let in_insert = |config: &BmuxConfig, key| explained(config, key, None);
+        assert_eq!(
+            in_insert(&config, "ctrl+a d").as_deref(),
+            Some("runtime: detach")
+        );
+        assert_eq!(
+            in_insert(&config, "ctrl+a n").as_deref(),
+            Some("runtime: plugin:a.b:next")
+        );
+        assert_eq!(in_insert(&config, "d"), None);
+        assert!(in_insert(&config, "ctrl+a").unwrap().contains("the prefix"));
+        assert!(
+            in_insert(&config, "ctrl+a ctrl+a")
+                .unwrap()
+                .contains("to the pane")
+        );
+        assert_eq!(
+            explained(&config, "n", Some("normal")).as_deref(),
+            Some("runtime: plugin:a.b:next")
+        );
+        assert_eq!(
+            explained(&config, "d", Some("normal")).as_deref(),
+            Some("mode: detach")
+        );
+
+        config.keybindings.prefix.clear();
+        for key in ["ctrl+a", "ctrl+a d", "ctrl+a ctrl+a"] {
+            assert_eq!(in_insert(&config, key), None, "{key}");
+        }
+    }
+
+    /// `ctrl+s` is a default global key: as the prefix it is the prefix, unless the
+    /// configuration binds it to something of its own.
+    #[test]
+    fn defaults_give_way_to_the_prefix_key() {
+        let mut config = BmuxConfig::default();
+        config.keybindings.prefix = "ctrl+s".to_owned();
+        assert_eq!(
+            explained(&config, "ctrl+s d", None).as_deref(),
+            Some("runtime: detach")
+        );
+        assert!(
+            explained(&config, "ctrl+s", None)
+                .unwrap()
+                .contains("the prefix")
+        );
+        config
+            .keybindings
+            .global
+            .insert("ctrl+s".to_owned(), "show_help".to_owned());
+        assert_eq!(
+            explained(&config, "ctrl+s", None).as_deref(),
+            Some("global: show_help")
+        );
+        assert_eq!(explained(&config, "ctrl+s d", None), None);
     }
 
     #[test]

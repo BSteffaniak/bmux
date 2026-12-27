@@ -4609,7 +4609,7 @@ active_profile = "vim"
 active_profile = "team"
 
 [composition.profiles.team]
-extends = ["tmux_compat", "zellij_compat"]
+extends = ["zellij_compat", "tmux_compat"]
 "#,
         )
         .expect("write temp config");
@@ -4618,12 +4618,8 @@ extends = ["tmux_compat", "zellij_compat"]
         assert_eq!(config.keybindings.initial_mode, "insert");
         assert_eq!(config.keybindings.prefix, "ctrl+b");
         assert_eq!(
-            config
-                .keybindings
-                .modes
-                .get("insert")
-                .and_then(|mode| mode.bindings.get("ctrl+b")),
-            Some(&"enter_mode normal".to_string())
+            config.keybindings.runtime.get("n"),
+            Some(&"plugin:bmux.tabs:next-tab".to_string())
         );
         assert_eq!(
             config.keybindings.global.get("alt+n"),
@@ -4660,6 +4656,7 @@ active_profile = "zellij_compat"
             .get("insert")
             .expect("insert mode should exist")
             .bindings;
+        assert_eq!(config.keybindings.prefix, "");
         assert!(insert_bindings.keys().all(|key| !key.starts_with("ctrl+a")));
         assert_eq!(
             insert_bindings.get("ctrl+p h"),
