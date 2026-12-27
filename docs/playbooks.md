@@ -1614,7 +1614,9 @@ Edit such patterns by hand.
   is missing.
 - Everything else that was typed is in the playbook, including a password typed
   where a program did not show it. A warning names the lines that type what no
-  pane showed. Read the playbook before you share it.
+  pane showed: each field of a form, text given up with Ctrl+C, and text of four
+  characters or more that was never entered. It cannot tell a password that the
+  output around it shows too. Read the playbook before you share it.
 - A pane that was restarted after its program ended is not restarted. The
   playbook warns of it.
 - A recording that lacks a part, or ends in the middle of one, is converted as far

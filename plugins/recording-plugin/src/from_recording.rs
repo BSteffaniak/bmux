@@ -335,6 +335,9 @@ struct Screen {
     /// When it was typed into, or else when it began: its output is an answer
     /// to that.
     since_ns: u64,
+    /// What was typed since then and not shown yet, without spaces. `None` once
+    /// it showed something that was not just typed.
+    unanswered: Option<String>,
     echo: Echo,
     /// Its first output may be missing: it was there when its session's part
     /// of the recording began, and may show more in the playbook.
@@ -361,6 +364,8 @@ impl Screen {
             changed: false,
             last_output_ns: 0,
             since_ns: now,
+            // One that was there before is mostly idle.
+            unanswered: (!begun_before).then(String::new),
             echo: Echo::default(),
             begun_before,
             awaited: false,
@@ -398,6 +403,39 @@ impl Screen {
             .collect()
     }
 
+    /// `data` was typed at `now`. While the pane has not answered what was typed
+    /// before, it is still busy with that, so its time goes on.
+    fn typed(&mut self, data: &[u8], now: u64) {
+        if self.unanswered.is_none() {
+            self.since_ns = now;
+        }
+        self.unanswered
+            .get_or_insert_default()
+            .push_str(&visible(data));
+    }
+
+    /// It showed `data` at `now`. Returns the typed lines that it did not show.
+    fn show(&mut self, data: &[u8], now: u64) -> Vec<usize> {
+        let mode = self.stream.grid().mode();
+        self.stream.process(data);
+        let switched = self.stream.grid().mode() != mode;
+        self.changed = true;
+        self.last_output_ns = now;
+        self.unanswered = self
+            .unanswered
+            .take()
+            .and_then(|typed| Some(typed.strip_prefix(&visible(data))?.to_string()));
+        let mut echo = std::mem::take(&mut self.echo);
+        let unshown = echo.output(data, switched, |length| self.near_cursor(length));
+        self.echo = echo;
+        unshown
+    }
+
+    /// Nothing more comes. Returns the typed lines that it did not show.
+    fn end(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.echo).end(|length| self.near_cursor(length))
+    }
+
     /// Its lines, without the blank ones at the end.
     fn lines(&self) -> Vec<String> {
         let mut lines = bmux_terminal_grid::visible_text_lines(
@@ -413,6 +451,13 @@ impl Screen {
         }
         lines
     }
+}
+
+/// The characters of `data` that take a place on the screen, without spaces.
+fn visible(data: &[u8]) -> String {
+    echo::plain(&String::from_utf8_lossy(data))
+        .split_whitespace()
+        .collect()
 }
 
 /// Bytes typed into one pane, not yet written as a step.
@@ -566,7 +611,7 @@ impl Converter {
             self.finish_step(*end);
         }
         for screen in self.screens.values_mut() {
-            self.unshown.extend(screen.echo.end());
+            self.unshown.extend(screen.end());
         }
         if left_out > 0 {
             warn(
@@ -614,10 +659,7 @@ impl Converter {
             .screens
             .entry(pane_id)
             .or_insert_with(|| Screen::new(&size_of(session, pane_id), false, now));
-        screen.stream.process(data);
-        self.unshown.extend(screen.echo.output(data));
-        screen.changed = true;
-        screen.last_output_ns = now;
+        self.unshown.extend(screen.show(data, now));
         self.last_output_ns = now;
         if let Some(typing) = &mut self.typing
             && typing.pane_id == pane_id
@@ -714,7 +756,7 @@ impl Converter {
         self.screens.retain(|pane_id, screen| {
             let stays = layout.panes.iter().any(|pane| pane.pane_id == *pane_id);
             if !stays {
-                unshown.extend(screen.echo.end());
+                unshown.extend(screen.end());
             }
             stays
         });
@@ -791,7 +833,7 @@ impl Converter {
         let Some(screen) = self.screens.get_mut(&pane_id) else {
             return Vec::new();
         };
-        screen.since_ns = now;
+        screen.typed(data, now);
         let mut echo = std::mem::take(&mut screen.echo);
         let typed_lines = &mut self.typed_lines;
         let lines = echo.typed(

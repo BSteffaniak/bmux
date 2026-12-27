@@ -472,6 +472,37 @@ fn a_wait_has_the_time_since_its_own_pane_was_typed_into() {
     );
 }
 
+/// What is typed ahead does not make the pane any faster.
+#[test]
+fn typing_ahead_keeps_the_time_of_what_the_pane_is_busy_with() {
+    let recording = Recording::default()
+        .layout(0, one_pane())
+        .shown(10, A, "$ ")
+        .typed(1000, A, "make\r")
+        .shown(1005, A, "make\r\n")
+        .typed(39_000, A, "l")
+        .shown(39_005, A, "l")
+        .typed(39_500, A, "s\r")
+        .shown(39_505, A, "s\r\n")
+        .shown(41_000, A, "built\r\n$ ls\r\nfile\r\n$ ")
+        // Answered, so the next command has a time of its own.
+        .typed(90_000, A, "id\r")
+        .shown(90_005, A, "id\r\nme\r\n$ ");
+    let playbook = recording.convert().playbook;
+    let timeouts: Vec<&str> = playbook
+        .lines()
+        .filter_map(|line| Some(line.split_once(" timeout=")?.1))
+        .collect();
+    assert_eq!(timeouts.last(), Some(&"120000"), "{playbook}");
+    assert!(
+        playbook
+            .trim_end()
+            .lines()
+            .any(|line| line.ends_with("me\\n\\$$'") || line.ends_with("me\\n\\$'")),
+        "{playbook}"
+    );
+}
+
 #[test]
 fn a_shell_that_starts_slowly_is_waited_for() {
     let recording = Recording::default()
@@ -551,6 +582,122 @@ fn a_password_gets_a_warning_that_does_not_say_it() {
             ["send-keys keys='hunter2\\r'"]
         );
     }
+}
+
+/// A recording at a prompt for a password.
+fn asked_for_a_password() -> Recording {
+    Recording::default()
+        .layout(0, one_pane())
+        .shown(10, A, "$ ")
+        .typed(1000, A, "sudo ls\r")
+        .shown(1005, A, "sudo ls\r\nPassword: ")
+}
+
+#[test]
+fn a_password_given_up_is_not_hidden_by_what_follows() {
+    for (key, answer) in [
+        ("\x03", "^C\r\n$ "),
+        ("\x04", "\r\nSorry\r\n$ "),
+        ("\x15", ""),
+        ("\x1a", "^Z\r\n$ "),
+    ] {
+        // As keys, and all at once.
+        let typed = asked_for_a_password()
+            .typed(2000, A, "hunter2")
+            .typed(2200, A, key)
+            .shown(2205, A, answer)
+            .typed(4000, A, "ls\r")
+            .shown(4005, A, "ls\r\n$ ");
+        let pasted = asked_for_a_password()
+            .typed(2000, A, &format!("hunter2{key}ls\r"))
+            .shown(2005, A, &format!("{answer}ls\r\n$ "));
+        for recording in [typed, pasted] {
+            let conversion = recording.convert();
+            let named = named_lines(&conversion);
+            assert_eq!(named.len(), 1, "{key:?}: {named:?}");
+            assert!(named[0].contains("hunter2"), "{key:?}: {named:?}");
+        }
+    }
+}
+
+#[test]
+fn a_password_in_a_form_is_not_hidden_by_the_other_fields() {
+    // Tab, Down, and Shift+Tab from the field below.
+    for key in ["\t", "\x1b[B", "\x1bOB", "\x1b[Z"] {
+        for answer in ["\x1b[4;1HWelcome", "\r\nWelcome\r\n"] {
+            let conversion = Recording::default()
+                .layout(0, one_pane())
+                .shown(10, A, "Name:\r\nPassword:\x1b[1;7H")
+                .typed(1000, A, "alice")
+                .shown(1005, A, "alice")
+                .typed(2000, A, key)
+                .shown(2005, A, "\x1b[2;11H")
+                .typed(3000, A, "hunter2")
+                .shown(3005, A, "*******")
+                .typed(3300, A, "\r")
+                .shown(3305, A, answer)
+                .convert();
+            let named = named_lines(&conversion);
+            assert!(
+                named.iter().any(|line| line.contains("hunter2")),
+                "{key:?}: {named:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_secret_without_enter_gets_a_warning() {
+    // The recording stops, or the prompt takes a PIN of its length by itself.
+    let stopped = asked_for_a_password().typed(2000, A, "hunter2");
+    assert_eq!(
+        named_lines(&stopped.convert()),
+        ["send-keys keys='hunter2'"]
+    );
+    let taken = asked_for_a_password()
+        .typed(2000, A, "1234")
+        .shown(2005, A, "\r\n$ ");
+    assert_eq!(named_lines(&taken.convert()), ["send-keys keys='1234'"]);
+    let gone_on = asked_for_a_password()
+        .typed(2000, A, "1234")
+        .shown(2005, A, "\r\n$ ")
+        .typed(4000, A, "sl\x7f\x7fls\r")
+        .shown(4005, A, "ls\r\n$ ");
+    assert_eq!(named_lines(&gone_on.convert()), ["send-keys keys='1234'"]);
+}
+
+#[test]
+fn keys_and_text_that_go_on_get_no_warning() {
+    let recording = Recording::default()
+        .layout(0, one_pane())
+        .shown(10, A, "$ ")
+        // Completed twice, once with another case.
+        .typed(1000, A, "cd doc")
+        .shown(1005, A, "cd doc")
+        .typed(1100, A, "\tPr\t")
+        .shown(1105, A, "\x08\x08\x08Documents/Projects/")
+        .typed(1200, A, "\r")
+        .shown(1205, A, "\r\n$ ")
+        // Moved in, and dropped.
+        .typed(2000, A, "echo ac\x1b[Db")
+        .shown(2005, A, "echo ac\x08bc\x08")
+        .typed(2100, A, "\x15")
+        .shown(2105, A, "\r$ \x1b[K")
+        // Keys of a program.
+        .typed(3000, A, "less f\r")
+        .shown(3005, A, "less f\r\n\x1b[?1049h1\r\n2")
+        .typed(4000, A, "jj\x04")
+        .shown(4005, A, "\r\n3")
+        .typed(5000, A, "k\x15")
+        .shown(5005, A, "\r\n4")
+        .typed(6000, A, "q")
+        .shown(6005, A, "\x1b[?1049l$ ")
+        // Not entered when the recording stops.
+        .typed(7000, A, "echo later")
+        .shown(7005, A, "echo later");
+    let conversion = recording.convert();
+    let named = named_lines(&conversion);
+    assert!(named.is_empty(), "{named:?}");
 }
 
 #[test]
