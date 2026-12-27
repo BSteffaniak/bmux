@@ -31,7 +31,7 @@ recorded time, and at which step and speed.
 
 A pause of the recording is waited for 2 seconds of recorded time at most, and
 the position line says when one is shortened. `--idle-limit 0.5` sets another
-limit, and `--idle-limit none` keeps every pause.
+limit, more than 0, and `--idle-limit none` keeps every pause.
 
 A terminal smaller than the recorded one shows the upper left part. Images are not
 shown.
@@ -59,10 +59,18 @@ bmux recording verify-smoke first --compare-recording second
 This compares what the panes wrote, pane by pane in the order of their first
 output. Times, ids and how the output was split into events are not compared: they
 differ between any two recordings. The first difference is shown with its time in
-both recordings, and the command exits with 1. `verify-smoke` prints JSON.
+both recordings. `verify-smoke` prints JSON.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The panes wrote the same |
+| 1 | They differ |
+| 2 | An error, or nothing to tell by: neither recording has pane output, or no difference was found and one was interrupted |
+
+A recording that was interrupted, or that failed, ends early. A warning says so.
 
 Without `--compare-recording`, only the order of the recording's events is
-checked.
+checked, and the command exits with 1 when it is wrong.
 
 ## Export to asciicast
 
@@ -74,7 +82,8 @@ asciinema play demo.cast
 The file is [asciicast v3](https://docs.asciinema.org/manual/asciicast/v3/), which
 needs asciinema 3 or later. It holds the recorded screens, resizes included, with
 their real times: limit pauses when playing, with `asciinema play
---idle-time-limit 2`. Input and images are left out. `--format asciicast` writes
+--idle-time-limit 2`. Input and images are left out. Only you can read the file:
+it holds everything that was on the screen. `--format asciicast` writes
 the format whatever the file is called, and `--pane`, `--size` and
 `--view-client` work as for a replay.
 

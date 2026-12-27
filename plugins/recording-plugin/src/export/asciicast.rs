@@ -52,7 +52,8 @@ pub(crate) fn export(timeline: &Timeline, header: &Header, output: &Path) -> Res
         ".asciicast-{}.partial",
         switchy_uuid::Uuid::new_v4()
     ));
-    let written = std::fs::File::create_new(&partial)
+    // Only the user may read what was on the screen.
+    let written = crate::platform::create_new(&partial)
         .map_err(bmux_error::Error::from)
         .and_then(|file| {
             let mut writer = std::io::BufWriter::new(file);
@@ -123,8 +124,12 @@ fn write(timeline: &Timeline, header: &Header, writer: &mut impl Write) -> Resul
         draw(&mut events, &screen, step.ns)?;
     }
     // The last screen stays until the recording's end.
-    events.write(timeline.duration_ns, 'o', "")
+    events.write(timeline.duration_ns, 'o', RESET)
 }
+
+/// Leaves the style, and the cursor's shape, color and visibility, as a terminal
+/// has them: a player stops where the file does.
+const RESET: &str = "\x1b[0m\x1b[0 q\x1b]112\x1b\\\x1b[?25h";
 
 struct Events<'a, W> {
     writer: &'a mut W,
@@ -176,7 +181,7 @@ mod tests {
                     1000,
                     bytes(b"\x1b[c\x1b[6n\x1b]11;?\x07\x1b[?1000h\x1b[?1049h\x1b[H\xe7\x95"),
                 ),
-                event(1500, bytes(b"\x8c\x1b[31mred")),
+                event(1500, bytes(b"\x8c\x1b[31mred\x1b[?25l\x1b[5 q")),
                 event(2000, DisplayTrackEvent::Resize { cols: 20, rows: 4 }),
                 event(2000, bytes(b"\x1b[2J\x1b[4;1Hlast row, \"quoted\"")),
                 event(9001, DisplayTrackEvent::StreamClosed),
@@ -248,6 +253,8 @@ mod tests {
         assert_eq!(at(1500.0)[0], "\u{754c}red");
         assert_eq!(at(2000.0)[3], "last row, \"quoted\"");
         assert_eq!(played.last().unwrap().0, 9001.0);
+        assert!(terminal.grid().cursor().visible);
+        assert_eq!(terminal.grid().cursor_appearance().shape, 0);
     }
 
     #[test]

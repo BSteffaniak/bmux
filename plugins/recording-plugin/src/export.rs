@@ -497,6 +497,7 @@ pub(crate) fn display_timeline(
     recording_dir: &Path,
     view_client: Option<Uuid>,
 ) -> Result<Option<Timeline>> {
+    ensure_supported_manifest(recording_dir)?;
     let Some(client) = select_display_client(recording_dir, view_client)? else {
         return Ok(None);
     };
@@ -561,7 +562,7 @@ fn load_display_track_events(
     // A recording that failed or was interrupted ends wherever its writers stopped.
     if result.bytes_remaining > 0 && recording_outcome(recording_dir).is_none() {
         bmux_error::bail!(
-            "display track {} is incomplete: {} trailing bytes; refusing partial export",
+            "display track {} is incomplete: its last {} bytes are part of a frame. If the recording still runs, stop it first; otherwise the file is damaged",
             path.display(),
             result.bytes_remaining
         );
@@ -3891,7 +3892,7 @@ mod tests {
                 10,
             )
             .expect_err("partial prefix or payload must reject GIF export");
-            assert!(error.to_string().contains("refusing partial export"));
+            assert!(error.to_string().contains("is incomplete"));
             assert!(!output.exists(), "rejected export must not create a GIF");
         }
         // What an interrupted recording kept is exported: its writers stopped mid-frame.

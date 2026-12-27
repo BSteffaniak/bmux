@@ -207,7 +207,24 @@ pub(crate) async fn run_recording_command(
     let host = cx.require_host(&context.command)?;
     run_recording_command_inner(owner, host, context)
         .await
-        .map_err(|error| PluginCommandError::failed(error.to_string()))
+        .map_err(|error| {
+            let code = if verifies(context) {
+                EXIT_VERIFY_UNDECIDED
+            } else {
+                bmux_plugin_sdk::EXIT_ERROR
+            };
+            PluginCommandError::new(code, error.to_string())
+        })
+}
+
+/// Verifying exits as `diff` does: 0 for the same, 1 for a difference, and this
+/// when it could not tell.
+const EXIT_VERIFY_UNDECIDED: i32 = 2;
+
+fn verifies(context: &NativeCommandContext) -> bool {
+    let mode = || ArgCursor::new(&context.arguments).option("mode");
+    context.command == "recording-verify-smoke"
+        || (context.command == "recording-replay" && mode().as_deref() == Some("verify"))
 }
 
 async fn run_recording_command_inner(
@@ -1167,19 +1184,26 @@ async fn run_replay(
         .transpose()?
         .unwrap_or(ReplayMode::Watch);
     if mode == ReplayMode::Verify {
-        let events = load_recording_events(owner, host, context, recording_id).await?;
         let report = verify_recording_report(
             owner,
             host,
             context,
-            &events,
+            recording_id,
             args.option("compare-recording").as_deref(),
             args.option("ignore").as_deref(),
         )
         .await?;
-        let result = if report.pass { "PASS" } else { "FAIL" };
+        for warning in &report.warnings {
+            eprintln!("warning: {warning}");
+        }
+        let code = report.exit_code();
+        let result = match code {
+            0 => "PASS",
+            1 => "FAIL",
+            _ => "UNDECIDED",
+        };
         println!("verify {result}: {}", report.reason);
-        return Ok(i32::from(!report.pass));
+        return Ok(code);
     }
     let speed = replay::parse_speed(args.f64_option("speed")?)?;
     let idle_limit = replay::IdleLimit::parse(args.option("idle-limit").as_deref())?;
@@ -1287,18 +1311,17 @@ async fn run_verify_smoke(
     let Some(recording_id) = args.positional().first().copied() else {
         bmux_error::bail!("recording verify-smoke requires a recording id/name");
     };
-    let events = load_recording_events(owner, host, context, recording_id).await?;
     let report = verify_recording_report(
         owner,
         host,
         context,
-        &events,
+        recording_id,
         args.option("compare-recording").as_deref(),
         args.option("ignore").as_deref(),
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(i32::from(!report.pass))
+    Ok(report.exit_code())
 }
 
 fn recording_plugin_error(error: recording_types::RecordingError) -> bmux_error::Error {
@@ -1860,31 +1883,59 @@ struct VerifySmokeReport {
     actual_output_len: Option<usize>,
     monotonic_timeline: bool,
     first_difference: Option<replay::Difference>,
+    /// Compared recordings that end before their writer finished them.
+    warnings: Vec<String>,
+}
+
+impl VerifySmokeReport {
+    const fn exit_code(&self) -> i32 {
+        if self.pass {
+            0
+        } else if self.compare_recording.is_some() && self.first_difference.is_none() {
+            EXIT_VERIFY_UNDECIDED
+        } else {
+            1
+        }
+    }
 }
 
 async fn verify_recording_report(
     owner: &RecordingOwner,
     host: &PluginHostServices,
     context: &NativeCommandContext,
-    baseline: &[RecordingEventEnvelope],
+    recording_id: &str,
     compare_recording: Option<&str>,
     ignore: Option<&str>,
 ) -> Result<VerifySmokeReport> {
     let ignore_rules = parse_ignore_rules(ignore);
-    let baseline_filtered = apply_ignore_rules(baseline, &ignore_rules);
+    let baseline = load_recording_events(owner, host, context, recording_id).await?;
+    let baseline_filtered = apply_ignore_rules(&baseline, &ignore_rules);
     if let Some(other_id) = compare_recording {
         let other = Box::pin(load_recording_events(owner, host, context, other_id)).await?;
         let other_filtered = apply_ignore_rules(&other, &ignore_rules);
+        let failures = current_failures(host).await;
+        let mut warnings = Vec::new();
+        for id in [recording_id, other_id] {
+            let recording = resolve_recording_summary(owner, host, context, id).await?;
+            if let Some(outcome) = outcome_of(&recording, &failures) {
+                warnings.push(format!(
+                    "recording '{id}' is not complete: {}",
+                    outcome.reason
+                ));
+            }
+        }
         let compared = replay::compare_output(&baseline_filtered, &other_filtered);
         let reason = if let Some(difference) = &compared.difference {
             difference.to_string()
         } else if compared.output_len == 0 {
             "neither recording has pane output to compare".to_string()
+        } else if !warnings.is_empty() {
+            "what was recorded is the same, but a recording is not complete".to_string()
         } else {
             "the panes wrote the same output".to_string()
         };
         return Ok(VerifySmokeReport {
-            pass: compared.difference.is_none() && compared.output_len > 0,
+            pass: compared.difference.is_none() && compared.output_len > 0 && warnings.is_empty(),
             reason,
             compare_recording: Some(other_id.to_string()),
             ignored_kinds: ignore_rules,
@@ -1892,6 +1943,7 @@ async fn verify_recording_report(
             actual_output_len: Some(compared.other_output_len),
             monotonic_timeline: is_monotonic(&baseline_filtered) && is_monotonic(&other_filtered),
             first_difference: compared.difference,
+            warnings,
         });
     }
     let monotonic = is_monotonic(&baseline_filtered);
@@ -1908,6 +1960,7 @@ async fn verify_recording_report(
         actual_output_len: None,
         monotonic_timeline: monotonic,
         first_difference: None,
+        warnings: Vec::new(),
     })
 }
 

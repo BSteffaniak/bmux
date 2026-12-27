@@ -951,7 +951,7 @@ mod tests {
             fs::write(&track_path, truncated)?;
             let error = export_process_artifacts(&source.path, &output, &options, None)
                 .expect_err("incomplete display track must reject the entire artifact export");
-            assert!(error.to_string().contains("refusing partial export"));
+            assert!(error.to_string().contains("is incomplete"));
             assert!(!output.exists());
             assert_eq!(fs::read(&segment_path)?, canonical);
             assert_eq!(fs::read(source.path.join("manifest.json"))?, manifest);

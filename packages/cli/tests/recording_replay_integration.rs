@@ -7,6 +7,7 @@ use bmux_recording_protocol::{
     RecordingEventKind, RecordingPayload, write_frame,
 };
 use bmux_terminal_grid::{GridLimits, GridMode, ProtocolState, TerminalGridStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -111,6 +112,15 @@ impl Fixture {
         }});
         std::fs::write(directory.join("manifest.json"), manifest.to_string()).unwrap();
         id
+    }
+
+    /// Make a recording one whose writer was gone before it was finished.
+    fn interrupt(&self, id: Uuid) {
+        let manifest = self.root.join(format!("recordings/{id}/manifest.json"));
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        value["outcome"] = serde_json::json!({ "state": "interrupted", "reason": "a power cut" });
+        std::fs::write(manifest, value.to_string()).unwrap();
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -372,6 +382,13 @@ fn verify_matches_separate_recordings_and_names_the_first_difference() {
         text.contains("at 0:00.900") && text.contains("at 0:01.200"),
         "{text}"
     );
+    let (code, _) = verify(Uuid::new_v4());
+    assert_eq!(code, Some(2), "an error is no difference");
+
+    fixture.interrupt(same);
+    let (code, text) = verify(same);
+    assert_eq!(code, Some(2));
+    assert!(!text.contains("PASS"), "{text}");
 }
 
 #[test]
@@ -381,7 +398,14 @@ fn an_asciicast_holds_the_display() {
     fixture.record("demo", &[], &borrowed(&display));
     let output = fixture.run(&["export", "demo", "--output", "demo.cast"]);
     assert!(output.status.success(), "{output:?}");
-    let cast = std::fs::read_to_string(fixture.root.join("demo.cast")).unwrap();
+    let cast = fixture.root.join("demo.cast");
+    let mode = std::fs::metadata(&cast).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o777,
+        0o600,
+        "only the user reads the screen's contents"
+    );
+    let cast = std::fs::read_to_string(cast).unwrap();
     let mut lines = cast
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
