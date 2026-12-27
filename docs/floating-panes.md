@@ -12,8 +12,9 @@ other pane. Hiding it does not stop its program.
 | `ctrl+alt+e` | Float the active tiled pane, or put a floating one back         |
 
 The keys for every pane work on floating ones, too: `alt+t` goes to the next pane
-and `alt+plus` and `alt+minus` resize the active one. In normal mode `f` and `e`
-do what `ctrl+alt+f` and `ctrl+alt+e` do.
+and `alt+plus` and `alt+minus` resize the active one. After the prefix (`ctrl+a f`
+and `ctrl+a e` by default), and without it in normal mode, `f` and `e` do what
+`ctrl+alt+f` and `ctrl+alt+e` do.
 
 The `tmux_compat` profile adds `ctrl+b *` to open, hide and show and `ctrl+b @` to
 float or tile; `zellij_compat` adds `ctrl+p w` and `alt+f`, and `ctrl+p e`. Bind
