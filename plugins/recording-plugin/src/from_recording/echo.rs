@@ -248,6 +248,12 @@ impl Line {
     }
 }
 
+/// Whether `byte` may give a program something to do that takes time: it ends a
+/// line, and does not just drop it as Ctrl+U does.
+pub(super) const fn gives_work(byte: u8) -> bool {
+    byte != 0x15 && end_of(byte).is_some()
+}
+
 /// How `byte` ends a line, if it does.
 const fn end_of(byte: u8) -> Option<End> {
     match byte {

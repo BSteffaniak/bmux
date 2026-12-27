@@ -517,6 +517,30 @@ fn typing_ahead_keeps_the_time_of_what_the_pane_is_busy_with() {
     );
 }
 
+/// Only a command that runs takes time, not one that is being written.
+#[test]
+fn a_pause_within_a_command_is_not_the_time_it_takes() {
+    // Dropping a line gives the pane nothing to do either.
+    for (begun, shown) in [("mak", "mak"), ("\x15", "")] {
+        let playbook = Recording::default()
+            .layout(0, one_pane())
+            .shown(10, A, "$ ")
+            .typed(1000, A, begun)
+            .shown(1005, A, shown)
+            .typed(601_000, A, "e\r")
+            .shown(601_005, A, "e\r\n")
+            .shown(641_000, A, "built\r\n$ ")
+            .typed(642_000, A, "x")
+            .convert()
+            .playbook;
+        let timeouts: Vec<&str> = playbook
+            .lines()
+            .filter_map(|line| Some(line.split_once(" timeout=")?.1))
+            .collect();
+        assert_eq!(timeouts, ["120000"], "{playbook}");
+    }
+}
+
 #[test]
 fn a_shell_that_starts_slowly_is_waited_for() {
     let recording = Recording::default()

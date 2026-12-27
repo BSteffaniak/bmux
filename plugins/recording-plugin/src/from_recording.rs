@@ -342,6 +342,15 @@ impl Session {
 // Following the recording
 // ---------------------------------------------------------------------------
 
+/// What a pane has not answered yet.
+#[derive(Default)]
+struct Unanswered {
+    /// What was typed and not shown yet, without spaces.
+    typed: String,
+    /// It has something to do: it was started, or a line was entered.
+    busy: bool,
+}
+
 /// A pane's screen as the recording shows it.
 struct Screen {
     stream: bmux_terminal_grid::TerminalGridStream,
@@ -354,9 +363,9 @@ struct Screen {
     /// When it was typed into, or else when it began: its output is an answer
     /// to that.
     since_ns: u64,
-    /// What was typed since then and not shown yet, without spaces. `None` once
-    /// it showed something that was not just typed.
-    unanswered: Option<String>,
+    /// What it has not answered yet. `None` once it showed something that was not
+    /// just typed.
+    unanswered: Option<Unanswered>,
     echo: Echo,
     /// Its first output may be missing: it was there when its session's part
     /// of the recording began, and may show more in the playbook.
@@ -384,7 +393,10 @@ impl Screen {
             last_output_ns: 0,
             since_ns: now,
             // One that was there before is mostly idle.
-            unanswered: (!begun_before).then(String::new),
+            unanswered: (!begun_before).then(|| Unanswered {
+                typed: String::new(),
+                busy: true,
+            }),
             echo: Echo::default(),
             begun_before,
             awaited: false,
@@ -422,15 +434,16 @@ impl Screen {
             .collect()
     }
 
-    /// `data` was typed at `now`. While the pane has not answered what was typed
-    /// before, it is still busy with that, so its time goes on.
+    /// `data` was typed at `now`. While the pane has not answered a line entered
+    /// before, it is still busy with that, so its time goes on. A line that is not
+    /// entered yet keeps it waiting instead, however long that takes.
     fn typed(&mut self, data: &[u8], now: u64) {
-        if self.unanswered.is_none() {
+        let unanswered = self.unanswered.get_or_insert_default();
+        if !unanswered.busy {
             self.since_ns = now;
         }
-        self.unanswered
-            .get_or_insert_default()
-            .push_str(&visible(data));
+        unanswered.busy |= data.iter().any(|byte| echo::gives_work(*byte));
+        unanswered.typed.push_str(&visible(data));
     }
 
     /// It showed `data` at `now`. Returns the typed lines that it did not show.
@@ -440,10 +453,12 @@ impl Screen {
         let switched = self.stream.grid().mode() != mode;
         self.changed = true;
         self.last_output_ns = now;
-        self.unanswered = self
-            .unanswered
-            .take()
-            .and_then(|typed| Some(typed.strip_prefix(&visible(data))?.to_string()));
+        self.unanswered = self.unanswered.take().and_then(|unanswered| {
+            Some(Unanswered {
+                typed: unanswered.typed.strip_prefix(&visible(data))?.to_string(),
+                ..unanswered
+            })
+        });
         let mut echo = std::mem::take(&mut self.echo);
         let unshown = echo.output(data, switched, |length| self.near_cursor(length));
         self.echo = echo;
