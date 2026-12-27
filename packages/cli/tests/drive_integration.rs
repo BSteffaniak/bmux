@@ -35,7 +35,12 @@ impl Home {
     }
 
     fn drive(&self, args: &[&str]) -> Output {
-        Command::new(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")))
+        // macOS makes a pipe and keeps it from other programs in two steps, so a program started
+        // between them by another thread keeps this one's output open. A drive session's server
+        // would for as long as it runs. Programs start one at a time, and run together.
+        static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let mut command = Command::new(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")));
+        command
             .arg("drive")
             .args(args)
             .current_dir(&self.root)
@@ -46,8 +51,15 @@ impl Home {
             .env("BMUX_LOG_DIR", self.root.join("logs"))
             .env("BMUX_DRIVE_HOME", self.root.join("drive"))
             .env("BMUX_LOG_LEVEL", "error")
-            .output()
-            .expect("run bmux drive")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let starting = STARTING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let child = command.spawn().expect("run bmux drive");
+        drop(starting);
+        child.wait_with_output().expect("run bmux drive")
     }
 
     fn json(&self, args: &[&str]) -> serde_json::Value {
@@ -984,12 +996,47 @@ fn stop_keeps_the_directory_when_it_cannot_end_the_server() {
     assert!(!alive(session.program), "the program ended");
 }
 
+/// Runs `work` and keeps the session with this lease in use until it is done, or, with
+/// `a_command_takes_over`, until a drive command renews the lease. A busy machine can take longer
+/// than the idle limit to start a program.
+fn in_use_during<T>(lease: &Path, a_command_takes_over: bool, work: impl FnOnce() -> T + Send) -> T
+where
+    T: Send,
+{
+    std::thread::scope(|scope| {
+        let work = scope.spawn(work);
+        // Times long past, so that one set by a drive command is told from these.
+        let mut ours = std::time::SystemTime::UNIX_EPOCH;
+        let mut held = false;
+        loop {
+            let modified = lease.metadata().and_then(|file| file.modified()).ok();
+            let renewed = held && modified.is_some_and(|modified| modified != ours);
+            if work.is_finished() || (a_command_takes_over && renewed) {
+                break;
+            }
+            if let Ok(file) = std::fs::File::options().write(true).open(lease) {
+                ours += Duration::from_secs(1);
+                file.set_modified(ours).expect("hold the lease");
+                held = true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        work.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 #[test]
 fn a_session_nobody_uses_ends_at_its_idle_limit() {
     let home = Home::new();
-    let session = Stubborn::start(&home, &["--idle-limit", "4"]);
+    let lease = home.path().join("drive/stubborn/sb/r/lease");
+    let session = in_use_during(&lease, false, || {
+        Stubborn::start(&home, &["--idle-limit", "4"])
+    });
     // One command longer than the limit is use all along.
-    let waited = home.json(&["wait", "--text", "never", "--timeout", "9"]);
+    let waited = in_use_during(&lease, true, || {
+        home.json(&["wait", "--text", "never", "--timeout", "9"])
+    });
     assert_eq!(waited["ok"], false, "{waited:#}");
     assert!(alive(session.server), "the session was in use");
     bmux_test_support::wait::until("the server to end", || !alive(session.server));
