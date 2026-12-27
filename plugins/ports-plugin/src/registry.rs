@@ -27,12 +27,8 @@ use switchy_uuid::Uuid;
 enum Key {
     /// A port named by hand, under that name.
     Exposed(Label),
-    /// A port found listening in a pane.
-    Found {
-        session: Uuid,
-        pane: Uuid,
-        port: u16,
-    },
+    /// A port found listening in a pane, whichever session that is in.
+    Found { pane: Uuid, port: u16 },
 }
 
 /// A port found listening in a pane, and the name it would like.
@@ -130,18 +126,25 @@ impl Registry {
     }
 
     /// Replace the ports found in the panes a lookup covered (`None`: every
-    /// pane) with what it found there. Returns the app names when they
-    /// changed.
+    /// pane) with what it found there. A pane keeps its id in another
+    /// session, so its ports are not kept in the one it left. Returns the app
+    /// names when they changed.
     pub fn set_found(
         &self,
         panes: Option<&HashSet<(Uuid, Uuid)>>,
         found: Vec<Found>,
     ) -> Option<Vec<String>> {
+        let covered: Option<HashSet<Uuid>> =
+            panes.map(|panes| panes.iter().map(|(_, pane)| *pane).collect());
         let mut inner = self.write();
         let mut next: Vec<Found> = inner
             .found
             .iter()
-            .filter(|kept| panes.is_some_and(|panes| !panes.contains(&(kept.session, kept.pane))))
+            .filter(|kept| {
+                covered
+                    .as_ref()
+                    .is_some_and(|panes| !panes.contains(&kept.pane))
+            })
             .cloned()
             .chain(found)
             .collect();
@@ -315,7 +318,6 @@ impl Inner {
         for found in &found {
             requests.entry(self.workspace(found)).or_default().push((
                 Key::Found {
-                    session: found.session,
                     pane: found.pane,
                     port: found.address.port(),
                 },
@@ -352,7 +354,6 @@ impl Inner {
         }
         for found in found {
             let key = Key::Found {
-                session: found.session,
                 pane: found.pane,
                 port: found.address.port(),
             };
@@ -540,6 +541,35 @@ mod tests {
         assert_eq!(
             names(&registry),
             [("docs".into(), 8000), ("web".into(), 3000)]
+        );
+    }
+
+    /// A pane that moved to another session has its ports there only, under the names they had.
+    #[test]
+    fn a_moved_panes_ports_are_not_kept_where_it_was() {
+        let registry = Registry::default();
+        registry.set_found(
+            None,
+            vec![
+                in_session(1, 1, 3000, "web"),
+                in_session(1, 2, 5173, "web"),
+                in_session(2, 3, 8000, "docs"),
+            ],
+        );
+        let moved = HashSet::from([(Uuid::from_u128(2), Uuid::from_u128(2))]);
+        registry.set_found(Some(&moved), vec![in_session(2, 2, 5173, "web")]);
+        assert_eq!(
+            names(&registry),
+            [
+                ("docs".into(), 8000),
+                ("web".into(), 3000),
+                ("web-2".into(), 5173)
+            ]
+        );
+        let origin = registry.get(&AppName::bare(label("web-2"))).unwrap().origin;
+        assert!(
+            matches!(origin, Origin::Pane { session, .. } if session == Uuid::from_u128(2)),
+            "{origin:?}"
         );
     }
 
