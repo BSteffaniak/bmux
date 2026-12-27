@@ -127,6 +127,11 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained — via zbus (atspi accessibility in bterm's native platform layer)" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained — via zbus / atspi-common (bterm accessibility)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained — via zvariant (bterm accessibility)" },
+    # Triaged 2026-12-27: fixed only in zbus 6.9.0, and accesskit_unix 0.24.2 and atspi 0.30 need 5.x.
+    # Only programs of the same user reach bterm on the session and accessibility buses. Cut off there,
+    # it loses one notification and connects again for the next, but screen readers lose the window
+    # until bterm starts again.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 stops reading at an unknown header field — via accesskit_unix, atspi and bterm's notifications; fixed in 6.9.0, needs an AccessKit release on zbus 6" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
