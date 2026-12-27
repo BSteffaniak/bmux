@@ -85,13 +85,13 @@ Start local bmux server
 | `--no-rolling-recording` | Disable hidden rolling recording on server boot for this run | `true`, `false` |  |
 | `--rolling-window-secs` | Override rolling recording window in seconds for this run |  |  |
 | `--rolling-event-kind-all` | Enable all supported rolling event kinds | `true`, `false` |  |
-| `--rolling-event-kind` | Explicit rolling event kind allowlist (repeatable) | `pane-input-raw`, `pane-output-raw`, `protocol-reply-raw`, `pane-image`, `server-event`, `request-start`, `request-done`, `request-error`, `custom`, repeatable |  |
+| `--rolling-event-kind` | Explicit rolling event kind allowlist (repeatable) | `pane-input-raw`, `pane-output-raw`, `protocol-reply-raw`, `pane-image`, `server-event`, `custom`, repeatable |  |
 | `--rolling-capture-input` | Override rolling capture of pane input bytes for this run | `true`, `false` |  |
 | `--no-rolling-capture-input` | Disable rolling capture of pane input bytes for this run | `true`, `false` |  |
 | `--rolling-capture-output` | Override rolling capture of pane output bytes for this run | `true`, `false` |  |
 | `--no-rolling-capture-output` | Disable rolling capture of pane output bytes for this run | `true`, `false` |  |
-| `--rolling-capture-events` | Override rolling capture of lifecycle/request/custom events for this run | `true`, `false` |  |
-| `--no-rolling-capture-events` | Disable rolling capture of lifecycle/request/custom events for this run | `true`, `false` |  |
+| `--rolling-capture-events` | Override rolling capture of lifecycle/custom events for this run | `true`, `false` |  |
+| `--no-rolling-capture-events` | Disable rolling capture of lifecycle/custom events for this run | `true`, `false` |  |
 | `--rolling-capture-protocol-replies` | Override rolling capture of protocol reply bytes for this run | `true`, `false` |  |
 | `--no-rolling-capture-protocol-replies` | Disable rolling capture of protocol reply bytes for this run | `true`, `false` |  |
 | `--rolling-capture-images` | Override rolling capture of extracted pane images for this run | `true`, `false` |  |

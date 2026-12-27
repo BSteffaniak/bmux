@@ -1159,17 +1159,7 @@ const fn sandbox_source_filter(source: SandboxSourceArg) -> Option<&'static str>
 }
 
 fn all_recording_event_kinds() -> Vec<RecordingEventKind> {
-    vec![
-        RecordingEventKind::PaneInputRaw,
-        RecordingEventKind::PaneOutputRaw,
-        RecordingEventKind::ProtocolReplyRaw,
-        RecordingEventKind::PaneImage,
-        RecordingEventKind::ServerEvent,
-        RecordingEventKind::RequestStart,
-        RecordingEventKind::RequestDone,
-        RecordingEventKind::RequestError,
-        RecordingEventKind::Custom,
-    ]
+    RecordingEventKind::RECORDED.to_vec()
 }
 
 const fn recording_event_kind_arg_to_ipc(kind: RecordingEventKindArg) -> RecordingEventKind {
@@ -1179,9 +1169,6 @@ const fn recording_event_kind_arg_to_ipc(kind: RecordingEventKindArg) -> Recordi
         RecordingEventKindArg::ProtocolReplyRaw => RecordingEventKind::ProtocolReplyRaw,
         RecordingEventKindArg::PaneImage => RecordingEventKind::PaneImage,
         RecordingEventKindArg::ServerEvent => RecordingEventKind::ServerEvent,
-        RecordingEventKindArg::RequestStart => RecordingEventKind::RequestStart,
-        RecordingEventKindArg::RequestDone => RecordingEventKind::RequestDone,
-        RecordingEventKindArg::RequestError => RecordingEventKind::RequestError,
         RecordingEventKindArg::Custom => RecordingEventKind::Custom,
     }
 }

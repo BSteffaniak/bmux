@@ -3324,9 +3324,6 @@ fn playbook_recording_event_kinds() -> Vec<RecordingEventKind> {
         RecordingEventKind::ProtocolReplyRaw,
         RecordingEventKind::PaneImage,
         RecordingEventKind::ServerEvent,
-        RecordingEventKind::RequestStart,
-        RecordingEventKind::RequestDone,
-        RecordingEventKind::RequestError,
         RecordingEventKind::Custom,
     ]
 }
