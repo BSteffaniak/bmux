@@ -984,8 +984,9 @@ interface tabs-bells {
     @state events tab-bells-snapshot;
 }
 
-// How many desktop notifications (OSC 9, 777, 99) each tab's panes have sent,
-// with the latest one's text, so a client notices those it missed seeing
+// How many desktop notifications (OSC 9, 777, 99) each tab's panes have sent
+// while they were in it (a count never falls, and a pane that moves to another
+// tab takes none along), with the latest one's text, so a client notices those it missed seeing
 // happen. Panes a coding agent runs in are left out: the agents plugin alerts
 // for those.
 @interface-version(1)
@@ -1045,7 +1046,7 @@ world tabs {
     // What each tab is doing (running command, directory, git status, last
     // exit status, output and attention times), forwarded for status views.
     publish "bmux.tabs/tabs-status" state forward;
-    // How many bells each tab's panes have rung, forwarded so each attach client
+    // How many bells each tab's panes have rung while they were in it, forwarded so each attach client
     // rings its own terminal by `behavior.bell_action`.
     publish "bmux.tabs/tabs-bells" state forward;
     // How many notifications each tab's panes have sent, forwarded so each

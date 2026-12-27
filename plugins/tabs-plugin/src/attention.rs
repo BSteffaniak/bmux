@@ -186,6 +186,38 @@ impl TabAttention {
             .max()
             .unwrap_or(0)
     }
+
+    /// Its events, in the order of [`Signals`].
+    const fn events_mut(&mut self) -> [&mut Option<Event>; 3] {
+        [&mut self.finished, &mut self.attention, &mut self.failed]
+    }
+}
+
+/// When a pane, or a tab, last had each kind of event: finished, attention, failed.
+pub type Signals = [Option<u64>; 3];
+/// The place of attention in [`Signals`].
+const ATTENTION: usize = 1;
+
+/// The last signals of one pane, and whether each was seen in the tab the pane was in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneMarks([Option<Mark>; 3]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mark {
+    at_ms: u64,
+    seen: bool,
+}
+
+impl PaneMarks {
+    /// Take the pane's `signals`; all of them are seen when its tab is `looked_at`.
+    pub fn observe(&mut self, signals: Signals, looked_at: bool) {
+        for (mark, at) in self.0.iter_mut().zip(signals) {
+            *mark = at.map(|at_ms| Mark {
+                at_ms,
+                seen: looked_at || mark.is_some_and(|mark| mark.at_ms == at_ms && mark.seen),
+            });
+        }
+    }
 }
 
 /// A tab's agent as the board sees it.
@@ -194,6 +226,16 @@ pub struct AgentSignal {
     pub activity: AgentActivity,
     pub changed_at_ms: u64,
     pub finished_at_ms: Option<u64>,
+}
+
+impl AgentSignal {
+    /// When it finished, once it has stayed idle for [`FINISH_SETTLE_MS`].
+    pub fn finish(&self, now_ms: u64) -> Option<u64> {
+        self.finished_at_ms.filter(|finished| {
+            self.activity == AgentActivity::Idle
+                && now_ms.saturating_sub(*finished) >= FINISH_SETTLE_MS
+        })
+    }
 }
 
 /// What the board knows about a tab on one refresh.
@@ -208,6 +250,18 @@ pub struct Observation {
     pub attention_at_ms: Option<u64>,
     /// The most recent command's exit in any of its panes, when it is known.
     pub last_exit: Option<Exit>,
+}
+
+impl Observation {
+    fn signals(&self, now_ms: u64) -> Signals {
+        [
+            self.agent.and_then(|agent| agent.finish(now_ms)),
+            self.attention_at_ms,
+            self.last_exit
+                .filter(|exit| exit.status != 0)
+                .map(|exit| exit.at_ms),
+        ]
+    }
 }
 
 /// Every tab's events and seen marks: what the tabs plugin keeps, and saves.
@@ -255,27 +309,69 @@ impl AttentionBook {
     ) -> bool {
         let before = self.tabs.get(&tab).copied().unwrap_or_default();
         let mut record = before;
-        if let Some(agent) = observation.agent
-            && agent.activity == AgentActivity::Idle
-            && let Some(finished) = agent.finished_at_ms
-            && now_ms.saturating_sub(finished) >= FINISH_SETTLE_MS
-            && record.finished.is_none_or(|event| event.at_ms != finished)
+        for (event, at) in record
+            .events_mut()
+            .into_iter()
+            .zip(observation.signals(now_ms))
         {
-            record.finished = Some(self.next(finished));
-        }
-        if let Some(at) = observation.attention_at_ms
-            && record.attention.is_none_or(|event| event.at_ms != at)
-        {
-            record.attention = Some(self.next(at));
-        }
-        if let Some(exit) = observation.last_exit
-            && exit.status != 0
-            && record.failed.is_none_or(|event| event.at_ms != exit.at_ms)
-        {
-            record.failed = Some(self.next(exit.at_ms));
+            if let Some(at) = at
+                && event.is_none_or(|event| event.at_ms != at)
+            {
+                *event = Some(self.next(at));
+            }
         }
         if looked_at {
             record.seen_through = record.latest();
+        }
+        let changed = record != before;
+        if changed {
+            self.tabs.insert(tab, record);
+        }
+        changed
+    }
+
+    /// Panes came to `tab` or left it: what a pane signalled before is no new event for having
+    /// another tab around it, and stays seen or unseen. `panes` are the marks of the panes in
+    /// the tab now, `moved` those of the panes that are in another one. Returns whether
+    /// anything a view shows changed.
+    pub fn panes_changed(
+        &mut self,
+        tab: Uuid,
+        observation: &Observation,
+        panes: &[PaneMarks],
+        moved: &[PaneMarks],
+        now_ms: u64,
+    ) -> bool {
+        let before = self.tabs.get(&tab).copied().unwrap_or_default();
+        let mut record = before;
+        let signals = observation.signals(now_ms);
+        for (kind, (event, at)) in record.events_mut().into_iter().zip(signals).enumerate() {
+            let marks = |of: &[PaneMarks]| {
+                of.iter()
+                    .filter_map(|marks| marks.0[kind])
+                    .collect::<Vec<_>>()
+            };
+            // What a pane that is elsewhere now signalled went along with it.
+            if event.is_some_and(|event| marks(moved).iter().any(|mark| mark.at_ms == event.at_ms))
+            {
+                *event = None;
+            }
+            let panes = marks(panes);
+            let Some(at) = at.filter(|at| panes.iter().any(|mark| mark.at_ms == *at)) else {
+                // None, or a new one, which `observe` records.
+                continue;
+            };
+            // Any bell nobody saw asks for a look; of finishes and failures, the last counts.
+            let unseen = panes
+                .iter()
+                .any(|mark| !mark.seen && (kind == ATTENTION || mark.at_ms == at));
+            let standing = before.unseen(*event);
+            let seq = match standing {
+                Some(event) if unseen || kind == ATTENTION => event.seq,
+                _ if unseen => self.next(at).seq,
+                _ => event.map_or(0, |event| event.seq).min(before.seen_through),
+            };
+            *event = Some(Event { seq, at_ms: at });
         }
         let changed = record != before;
         if changed {
