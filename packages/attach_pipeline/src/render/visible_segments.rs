@@ -74,12 +74,18 @@ struct RenderVisibleLayerKey {
 struct RenderLayeredVisibleCell {
     layer: RenderVisibleLayerKey,
     origin: (u16, u16),
-    cell: RenderVisibleCell,
+    ch: char,
+    /// Where the cell's style is in the plan's `styles`.
+    style: u32,
 }
 
+/// The cells operations paint. It is built for every animated frame with a cell for each one
+/// painted, so a cell names its style instead of holding it: styles are few, and large.
 #[derive(Default)]
 pub(super) struct RenderVisibleCellPlan {
     cells: BTreeMap<(u16, u16), RenderLayeredVisibleCell>,
+    /// The styles painted with, in order; one repeated in a row is held once.
+    styles: Vec<RenderStyle>,
     order: u64,
 }
 
@@ -97,11 +103,24 @@ impl RenderVisibleCellPlan {
     ) -> BTreeMap<(u16, u16), RenderVisibleCell> {
         self.cells
             .iter()
-            .filter_map(|(pos, layered)| {
-                render_damage_contains_cell(damage, surface_rect, *pos)
-                    .then_some((layered.origin, layered.cell))
-            })
+            .filter(|(pos, _)| render_damage_contains_cell(damage, surface_rect, **pos))
+            .map(|(_, layered)| (layered.origin, self.visible_cell(layered)))
             .collect()
+    }
+
+    fn visible_cell(&self, layered: &RenderLayeredVisibleCell) -> RenderVisibleCell {
+        RenderVisibleCell {
+            ch: layered.ch,
+            style: self.styles[layered.style as usize],
+        }
+    }
+
+    /// Where `style` is in `styles`, adding it unless it is the last one.
+    fn style_index(&mut self, style: RenderStyle) -> u32 {
+        if self.styles.last() != Some(&style) {
+            self.styles.push(style);
+        }
+        u32::try_from(self.styles.len() - 1).expect("fewer styles than cells of a surface")
     }
 
     fn paint_op(&mut self, surface_rect: ExtensionRect, z: i16, op: &RenderOp) {
@@ -327,29 +346,27 @@ impl RenderVisibleCellPlan {
         if width == 0 {
             return;
         }
+        let style = self.style_index(cell.style);
         for offset in 0..width {
             let span_pos = (pos.0.saturating_add(offset), pos.1);
             if !rect_contains_cell(surface_rect, span_pos) {
                 continue;
             }
-            self.paint_layered_cell(layer, span_pos, pos, cell);
+            self.paint_layered_cell(
+                span_pos,
+                RenderLayeredVisibleCell {
+                    layer,
+                    origin: pos,
+                    ch: cell.ch,
+                    style,
+                },
+            );
         }
     }
 
-    fn paint_layered_cell(
-        &mut self,
-        layer: RenderVisibleLayerKey,
-        pos: (u16, u16),
-        origin: (u16, u16),
-        cell: RenderVisibleCell,
-    ) {
-        let candidate = RenderLayeredVisibleCell {
-            layer,
-            origin,
-            cell,
-        };
+    fn paint_layered_cell(&mut self, pos: (u16, u16), candidate: RenderLayeredVisibleCell) {
         let previous = self.cells.get(&pos);
-        if previous.is_none_or(|previous| previous.layer <= layer) {
+        if previous.is_none_or(|previous| previous.layer <= candidate.layer) {
             self.cells.insert(pos, candidate);
         }
     }
