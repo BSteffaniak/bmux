@@ -24499,7 +24499,28 @@ fn pointer_input_closes_selection(
             MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
         )
         && !shift_overrides_pane_mouse(mouse_event)
-        && pane_mouse_protocol_reports_event(view_state, Some(pane), mouse_event.kind)
+        && (pane_mouse_protocol_reports_event(view_state, Some(pane), mouse_event.kind)
+            || wheel_scrolls_with_cursor_keys(view_state, pane, mouse_event.kind))
+}
+
+/// Whether [`handle_attach_mouse_wheel_auto`] would scroll `pane`'s program (`less`, `man`) with
+/// cursor keys, were no scrollback shown over it, and no gesture takes the step before.
+fn wheel_scrolls_with_cursor_keys(
+    view_state: &AttachViewState,
+    pane: Uuid,
+    kind: MouseEventKind,
+) -> bool {
+    let config = &view_state.mouse.config;
+    let gesture = if matches!(kind, MouseEventKind::ScrollUp) {
+        "scroll_up"
+    } else {
+        "scroll_down"
+    };
+    config.effective_wheel_propagation() == bmux_config::MouseWheelPropagation::Auto
+        && config.alternate_screen_wheel == bmux_config::AlternateScreenWheelBehavior::CursorKeys
+        && !config.gesture_actions.contains_key(gesture)
+        && attach_pane_uses_alternate_screen(view_state, pane)
+        && wheel_cursor_keys(view_state, pane, kind).is_some()
 }
 
 /// The pane a middle click pastes the primary selection into: the one under the pointer, unless
