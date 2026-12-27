@@ -60,6 +60,7 @@ use bmux_plugin_sdk::{
 use bmux_recording_plugin_api::recording_state;
 use bmux_recording_protocol::{DisplayActivityKind, RecordingCaptureTarget};
 use bmux_session_models::SessionSelector;
+use bmux_tabs_plugin_api::attach_actions;
 use bmux_terminal::cursor::{MoveTo, Show};
 use bmux_terminal::event::{
     DisableBracketedPaste, DisableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -6889,9 +6890,9 @@ fn native_provider_plugin_action(
                 ],
             ),
             "zoom-pane" => ("zoom", vec![focused()?]),
-            "prev-tab" => ("window-prev", Vec::new()),
-            "next-tab" => ("window-next", Vec::new()),
-            "goto-tab" => ("window-goto", args.to_vec()),
+            "prev-tab" => (attach_actions::PREV_TAB, Vec::new()),
+            "next-tab" => (attach_actions::NEXT_TAB, Vec::new()),
+            "goto-tab" => (attach_actions::GOTO_TAB, args.to_vec()),
             "rename-tab" => ("rename-tab", args.to_vec()),
             _ => bmux_error::bail!("unsupported logical provider command '{command_name}'"),
         };
@@ -30163,6 +30164,16 @@ mod tests {
         assert_eq!(split.action, "split");
         assert_eq!(split.arguments[0], focused.surface_id.to_string());
         assert_eq!(split.arguments[1], "vertical");
+        for (command, arguments, action) in [
+            ("next-tab", vec![], attach_actions::NEXT_TAB),
+            ("prev-tab", vec![], attach_actions::PREV_TAB),
+            ("goto-tab", vec!["2".to_string()], attach_actions::GOTO_TAB),
+        ] {
+            let tab = native_provider_plugin_action(9, None, "bmux.tabs", command, &arguments);
+            let tab = tab.unwrap();
+            assert_eq!(tab.action, action);
+            assert_eq!(tab.arguments, arguments);
+        }
         assert!(
             native_provider_plugin_action(9, Some(&focused), "bmux.sessions", "new-session", &[],)
                 .is_err()

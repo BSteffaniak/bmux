@@ -40,6 +40,7 @@ use bmux_cluster_plugin_api::cluster_types::{
 use bmux_cluster_plugin_api::{
     cluster_attach_command, cluster_attach_state, cluster_control_state, cluster_control_watch,
 };
+use bmux_tabs_plugin_api::attach_actions::{GOTO_TAB, NEXT_TAB, PREV_TAB};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -2123,7 +2124,7 @@ impl AttachSession for ClusterAttachSession {
                 })
             });
         }
-        if matches!(action.action.as_str(), "tab-next" | "tab-prev" | "tab-goto") {
+        if matches!(action.action.as_str(), NEXT_TAB | PREV_TAB | GOTO_TAB) {
             return Box::pin(async move {
                 let changed = self.select_tab(&action.action, &action.arguments).await?;
                 Ok(AttachProviderAck {
@@ -2197,13 +2198,13 @@ fn select_cluster_tab<'a>(
         .position(|tab| tab.tab_id == *current)
         .ok_or_else(|| provider_reason("current logical tab no longer exists".to_string()))?;
     match action {
-        "tab-next" => Ok(tabs[(current_index + 1) % tabs.len()]),
-        "tab-prev" => Ok(tabs[(current_index + tabs.len() - 1) % tabs.len()]),
-        "tab-goto" => {
+        NEXT_TAB => Ok(tabs[(current_index + 1) % tabs.len()]),
+        PREV_TAB => Ok(tabs[(current_index + tabs.len() - 1) % tabs.len()]),
+        GOTO_TAB => {
             let target = arguments
                 .iter()
                 .find(|argument| !argument.starts_with('-'))
-                .ok_or_else(|| provider_reason("tab-goto requires a target".to_string()))?;
+                .ok_or_else(|| provider_reason(format!("{GOTO_TAB} requires a target")))?;
             if let Ok(index) = target.parse::<usize>() {
                 return index
                     .checked_sub(1)
@@ -3669,26 +3670,25 @@ mod tests {
         let third = tab(3, "duplicate");
         let tabs = vec![&first, &second, &third];
         assert_eq!(
-            select_cluster_tab(&tabs, &first.tab_id, "tab-next", &[])
+            select_cluster_tab(&tabs, &first.tab_id, NEXT_TAB, &[])
                 .unwrap()
                 .tab_id,
             second.tab_id
         );
         assert_eq!(
-            select_cluster_tab(&tabs, &first.tab_id, "tab-prev", &[])
+            select_cluster_tab(&tabs, &first.tab_id, PREV_TAB, &[])
                 .unwrap()
                 .tab_id,
             third.tab_id
         );
         assert_eq!(
-            select_cluster_tab(&tabs, &first.tab_id, "tab-goto", &["2".to_string()])
+            select_cluster_tab(&tabs, &first.tab_id, GOTO_TAB, &["2".to_string()])
                 .unwrap()
                 .tab_id,
             second.tab_id
         );
         assert!(
-            select_cluster_tab(&tabs, &first.tab_id, "tab-goto", &["duplicate".to_string()])
-                .is_err()
+            select_cluster_tab(&tabs, &first.tab_id, GOTO_TAB, &["duplicate".to_string()]).is_err()
         );
     }
 
