@@ -877,11 +877,6 @@ impl LayoutTree {
                     })
                     .unwrap_or(from)
                     .clamp(0.0, laid.end);
-                let at = if going_on == fragmentation::Carry::NONE {
-                    resumed.above_all(&laid.items, &info, at).max(0.0)
-                } else {
-                    at
-                };
                 // Unless the places found would skip text: the page goes on with the layout
                 // there is instead.
                 let whole = resumed.is_all_left(&laid.items, &info, &going_on, at);
