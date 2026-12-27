@@ -32,7 +32,8 @@ mod personal_views;
 mod providers;
 mod session_scope;
 mod status;
-mod storage_migration;
+#[doc(hidden)] // For the server simulation, which cuts the power during it.
+pub mod storage_migration;
 mod subject;
 
 pub use bells::BellAlerts;

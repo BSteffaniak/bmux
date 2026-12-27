@@ -36,10 +36,10 @@ fn migrate_inner(data_dir: &Path) -> std::io::Result<()> {
         }
         bmux_plugin::filesystem::rename_new(&entry.path(), &destination)?;
     }
-    // A rename and its flush are separate operations: complete a flush interrupted on an
-    // earlier activation even if no legacy names remain.
-    bmux_plugin::filesystem::sync_directory(&new)?;
-    bmux_plugin::filesystem::sync_directory(&root)
+    // Each rename was flushed. One that an earlier activation was stopped before flushing needs
+    // nothing here, at every start: storing a value flushes the names on the way to it, and a
+    // power cut before that brings back the old name, with all files, to be renamed again.
+    Ok(())
 }
 
 /// Whether `path` exists; an error when that cannot be told, which is never taken for "no".
