@@ -747,12 +747,24 @@ struct ClusterAttachSession {
     /// The layout must be taken even if it did not change: the viewport did.
     relayout: bool,
     layout_read: Option<LayoutRead>,
+    /// Inputs that were given up while the ingress still had them: until it answers, each may
+    /// yet arrive, and later input to its stream would overtake it.
+    open_inputs: BTreeMap<AttachStreamId, SendingInput>,
     /// How many resizes of workers' panes this attach asked for: each has an id of its own.
     resizes: u64,
     resized_tx: mpsc::UnboundedSender<Resized>,
     resized: mpsc::UnboundedReceiver<Resized>,
     detached: bool,
 }
+
+/// An input on its way to its worker, and the answer to it.
+type SendingInput =
+    std::pin::Pin<Box<dyn Future<Output = Result<InputAnswer, ClientError>> + Send>>;
+
+type InputAnswer = Result<
+    bmux_cluster_plugin_api::cluster_types::WorkerMutationAck,
+    bmux_cluster_plugin_api::cluster_types::WorkerServiceError,
+>;
 
 /// A layout being read, so that waiting for it holds up no pane.
 struct LayoutRead {
@@ -920,6 +932,7 @@ impl ClusterAttachSession {
             layout_at: None,
             relayout: false,
             layout_read: None,
+            open_inputs: BTreeMap::new(),
             resizes: 0,
             resized_tx,
             resized,
@@ -991,7 +1004,8 @@ impl ClusterAttachSession {
     /// can pass (a lease overtaken or expired, the reply lost) is retried with the same command,
     /// which the worker applies at most once. Input that is given up is never dropped silently:
     /// its pane shows it. Input for a worker that is down is refused, also when it goes down
-    /// meanwhile: it is never kept for when the worker is back.
+    /// meanwhile: it is never kept for when the worker is back. A request that is given up
+    /// unanswered stays in `open_inputs`.
     ///
     /// # Errors
     /// The ingress connection is lost: no retry on it can succeed, and the write may have been
@@ -1014,7 +1028,7 @@ impl ClusterAttachSession {
             let principal_id = self.principal_id.clone();
             let (command_id, execution_id) = (command_id.clone(), execution_id.clone());
             let (generation, data) = (batch.generation, batch.data.clone());
-            let sending = async move {
+            let mut sending: SendingInput = Box::pin(async move {
                 cluster_attach_command::client::input(
                     &mut ingress,
                     workspace,
@@ -1026,14 +1040,21 @@ impl ClusterAttachSession {
                 )
                 .await
                 .map_err(|error| ClientError::from_typed_service_error("worker input", &error))
-            };
-            let sent = match self
-                .while_followed(&batch.stream_id, deadline, sending)
+            });
+            let given_up = match self
+                .while_followed(&batch.stream_id, deadline, &mut sending)
                 .await
             {
-                Waited::Done(sent) => sent,
-                Waited::WorkerDown => return Ok(Delivery::WorkerDown),
-                Waited::Late => return Ok(Delivery::Unconfirmed(failed)),
+                Waited::Done(sent) => Ok(sent),
+                Waited::WorkerDown => Err(Delivery::WorkerDown),
+                Waited::Late => Err(Delivery::Unconfirmed(failed)),
+            };
+            let sent = match given_up {
+                Ok(sent) => sent,
+                Err(delivery) => {
+                    self.open_inputs.insert(batch.stream_id, sending);
+                    return Ok(delivery);
+                }
             };
             failed = match input_outcome(sent) {
                 Ok(_) => return Ok(Delivery::Sent),
@@ -1056,6 +1077,20 @@ impl ClusterAttachSession {
                 Waited::Late => return Ok(Delivery::Unconfirmed(failed)),
             }
         }
+    }
+
+    /// Whether an input for `stream_id` that was given up may still arrive.
+    fn input_is_open(&mut self, stream_id: &AttachStreamId) -> bool {
+        let Some(sending) = self.open_inputs.get_mut(stream_id) else {
+            return false;
+        };
+        let mut now = std::task::Context::from_waker(std::task::Waker::noop());
+        if sending.as_mut().poll(&mut now).is_pending() {
+            return true;
+        }
+        // However it ended, nothing of it is on its way any more.
+        self.open_inputs.remove(stream_id);
+        false
     }
 
     /// Does `work` for `stream_id` until `deadline`, or until the stream's worker is down.
@@ -2008,6 +2043,15 @@ impl AttachSession for ClusterAttachSession {
                 if given_up.contains(&stream_id) {
                     refusal =
                         Some(self.refuse_input(&stream_id, Some("the one before did not arrive")));
+                    continue;
+                }
+                // Nor does what is typed while that one may still arrive.
+                if self.input_is_open(&stream_id) {
+                    refusal =
+                        Some(self.refuse_input(
+                            &stream_id,
+                            Some("the one before may still be on its way"),
+                        ));
                     continue;
                 }
                 refusal = Some(match self.deliver_input(batch).await? {
@@ -3211,6 +3255,7 @@ mod tests {
             layout_at: None,
             relayout: false,
             layout_read: None,
+            open_inputs: BTreeMap::new(),
             resizes: 0,
             resized_tx,
             resized,
@@ -3305,10 +3350,31 @@ mod tests {
         assert!(text.contains("program"), "its screen is there: {text}");
         assert_eq!(at, cursor, "the program's cursor stays");
         assert!(shown(&mut session).is_none(), "nothing new to show");
+
+        // It may still arrive, so nothing typed after it is sent: that would overtake it.
+        let open = asked.try_recv().expect("the input was sent");
         let began = Instant::now();
         let ack = session.send_input(input(b"b")).await.unwrap();
         assert!(!ack.accepted);
+        assert!(began.elapsed().is_zero(), "it is refused at once");
+        assert!(asked.try_recv().is_err(), "it is not sent");
+        let (text, _) = shown(&mut session).expect("the pane is marked again");
+        assert!(text.contains("Input refused: 1"), "{text}");
+
+        // Once that one is answered, input is sent again, and holds up the view for less long.
+        let unavailable = Err::<WorkerMutationAck, _>(WorkerServiceError::Unavailable {
+            reason: "no quorum".to_string(),
+        });
+        answer(open, encode_service_message(&unavailable));
+        switchy_async::task::yield_now().await;
+        let began = Instant::now();
+        let ack = session.send_input(input(b"b")).await.unwrap();
+        assert!(!ack.accepted);
+        assert!(!began.elapsed().is_zero(), "it is waited for");
         assert!(began.elapsed() < INPUT_LIMIT / 2, "the next one waits less");
+        let open = asked.try_recv().expect("it is sent");
+        assert_eq!(operation(&open), "input");
+        answer(open, encode_service_message(&unavailable));
         shown(&mut session).expect("the pane is marked again");
 
         // The mark goes after a while.
@@ -3333,7 +3399,7 @@ mod tests {
         assert!(!ack.unwrap().accepted);
         assert!(asked.try_recv().is_err(), "the second is not sent");
         let (text, _) = shown(&mut session).expect("the pane is marked");
-        assert!(text.contains("Input refused: 2"), "{text}");
+        assert!(text.contains("Input refused: 3"), "{text}");
 
         // Input that arrives takes the mark away at once.
         let accepted = Ok::<_, WorkerServiceError>(accepted_input());

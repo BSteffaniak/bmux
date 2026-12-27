@@ -572,6 +572,8 @@ fn a_healthy_pane_says_that_input_did_not_reach_it() {
         attached.wait(&right, "ready:right").await;
         while !attached.try_line(left.execution, "after").await {
             assert!(Instant::now() < deadline + PUSH_DEADLINE, "input arrives");
+            // It is refused at once while an earlier one may still arrive.
+            switchy_async::time::sleep(Duration::from_millis(200)).await;
         }
         attached.wait(&left, "SEEN:AFTER").await;
         let screen = attached.screen(&left);
