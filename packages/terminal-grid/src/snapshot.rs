@@ -239,6 +239,10 @@ pub struct GridSnapshot {
         skip_serializing_if = "bmux_terminal_protocol::keyboard_mode::KeyboardModeState::is_empty"
     )]
     pub keyboard_modes: bmux_terminal_protocol::keyboard_mode::KeyboardModeState,
+    /// Whether the program asked for focus events (`protocol` leaves it out). Absent while it did
+    /// not, and in snapshots taken before the mode was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focus_events: bool,
     /// The cursor's shape and color. Absent while default and in
     /// snapshots taken before cursor styles, which restore the terminal's cursor.
     #[serde(default, skip_serializing_if = "crate::CursorAppearance::is_default")]
@@ -302,10 +306,11 @@ pub(crate) fn validate_retained_alternate(
 }
 
 impl GridSnapshot {
-    /// The protocol state, with the keyboard modes snapshots keep in a field of their own.
+    /// The protocol state, with the modes snapshots keep in fields of their own.
     pub(crate) const fn protocol_state(&self) -> ProtocolState {
         ProtocolState {
             keyboard_modes: self.keyboard_modes,
+            focus_events: self.focus_events,
             ..self.protocol
         }
     }
@@ -448,6 +453,7 @@ impl GridSnapshot {
             scroll_region: grid.scroll_region().map(scroll_region_snapshot),
             protocol: grid.protocol_state(),
             keyboard_modes: grid.protocol_state().keyboard_modes,
+            focus_events: grid.protocol_state().focus_events,
             cursor_appearance: grid.cursor_appearance(),
             program_colors: grid.program_colors().cloned().unwrap_or_default(),
             synchronized_update: grid.synchronized_update(),

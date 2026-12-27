@@ -485,8 +485,6 @@ impl TerminalProtocolEngine {
     fn dec_mode_status(&self, mode: u16, terminal: &impl QueriedTerminal) -> u8 {
         match mode {
             2004 if !self.bracketed_paste_supported => 0,
-            // Focus reports: the terminal does not follow the mode yet.
-            1004 if matches!(self.profile, ProtocolProfile::Bmux | ProtocolProfile::Xterm) => 2,
             _ => mode_status(terminal.dec_mode(mode)),
         }
     }

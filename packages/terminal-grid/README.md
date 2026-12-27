@@ -53,6 +53,14 @@ while a stack is non-empty: every other frame stays version 2, which replicas
 from before the keyboard protocol still apply, and a version 2 frame clears a
 replica's stacks. Attach clients encode keys from the replica's flags.
 
+## Focus events
+
+`ProtocolState.focus_events` is mode 1004, by which a program asks to be told
+when it gains and loses focus. Snapshots carry it as `GridSnapshot.focus_events`,
+absent while it is off. Frames carry it as a flag of their header, which replicas
+that predate it ignore. The grid only keeps the mode: whoever knows where the
+focus is sends the events (the pane runtime, for panes).
+
 ## Saved cursors
 
 Each screen has a saved cursor of its own (DECSC, `CSI s`, mode 1048), with the

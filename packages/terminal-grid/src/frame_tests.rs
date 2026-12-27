@@ -683,6 +683,20 @@ fn keyboard_flags_replicate_and_frames_without_them_keep_the_previous_encoding()
     assert!(replica.grid.protocol_state().keyboard_modes.is_empty());
 }
 
+/// Mode 1004 reaches replicas as a frame flag, in the encoding every replica applies.
+#[test]
+fn focus_events_replicate_without_a_new_encoding() {
+    let mut source = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
+    let mut replica = Replica::new();
+    for (bytes, wanted) in [(&b"\x1b[?1004h"[..], true), (b"\x1b[?1004l", false)] {
+        source.process(bytes);
+        let (frame, _) = replica.frame(&mut source, usize::MAX);
+        assert_eq!(frame[0], 2);
+        replica.sync(&mut source, "focus events");
+        assert_eq!(replica.grid.protocol_state().focus_events, wanted);
+    }
+}
+
 /// The cursor's shape (`DECSCUSR`) and color (`OSC 12`) reach replicas in a frame section of
 /// their own, present only while a program set them; a full reset clears both.
 #[test]

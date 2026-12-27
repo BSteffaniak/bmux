@@ -483,10 +483,7 @@ impl TerminalProtocolTracker {
     /// for the tracker, a synchronized update it left open included.
     pub fn restore_snapshot(&mut self, snapshot: &crate::GridSnapshot) {
         self.restore(
-            ProtocolState {
-                keyboard_modes: snapshot.keyboard_modes,
-                ..snapshot.protocol
-            },
+            snapshot.protocol_state(),
             snapshot.mode == "alternate",
             &snapshot.pending_bytes,
         );
@@ -893,6 +890,7 @@ impl Perform for ProtocolPerformer<'_> {
                 1000 => self.set_mouse_tracking_mode(MouseProtocolMode::PressRelease, enabled),
                 1002 => self.set_mouse_tracking_mode(MouseProtocolMode::ButtonMotion, enabled),
                 1003 => self.set_mouse_tracking_mode(MouseProtocolMode::AnyMotion, enabled),
+                1004 => self.protocol.focus_events = enabled,
                 1005 => self.set_mouse_encoding(MouseProtocolEncoding::Utf8, enabled),
                 1006 => self.set_mouse_encoding(MouseProtocolEncoding::Sgr, enabled),
                 1015 => self.protocol.mouse_urxvt = enabled,
@@ -1408,6 +1406,7 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
                         1003 => self
                             .grid
                             .set_mouse_tracking_mode(MouseProtocolMode::AnyMotion, enabled),
+                        1004 => self.grid.set_focus_events(enabled),
                         1005 => self
                             .grid
                             .set_mouse_encoding(MouseProtocolEncoding::Utf8, enabled),
@@ -2898,6 +2897,36 @@ mod tests {
         assert!(!protocol.application_cursor);
         assert!(!protocol.application_keypad);
         assert!(!protocol.bracketed_paste);
+    }
+
+    /// Mode 1004 is kept, survives snapshots (which leave it out while unset, as older ones do)
+    /// and is reset by both resets, in the grid and in the tracker.
+    #[test]
+    fn focus_events_are_kept_saved_and_reset() {
+        for reset in [&b"\x1b[?1004l"[..], b"\x1b[!p", b"\x1bc"] {
+            let mut stream = TerminalGridStream::new(10, 2, GridLimits::default()).unwrap();
+            let mut tracker = crate::TerminalProtocolTracker::new();
+            stream.process(b"\x1b[?1004h");
+            tracker.process(b"\x1b[?1004h");
+            assert!(tracker.protocol_state().focus_events);
+            let json = serde_json::to_value(stream.snapshot(0, 2)).unwrap();
+            assert_eq!(json["focus_events"], true);
+            assert!(json["protocol"].get("focus_events").is_none());
+            let snapshot = serde_json::from_value(json).unwrap();
+            let restored =
+                TerminalGridStream::from_snapshot(&snapshot, GridLimits::default()).unwrap();
+            assert!(restored.grid().protocol_state().focus_events);
+            let mut hydrated = crate::TerminalProtocolTracker::new();
+            hydrated.restore_snapshot(&snapshot);
+            assert!(hydrated.protocol_state().focus_events);
+
+            stream.process(reset);
+            tracker.process(reset);
+            assert!(!stream.grid().protocol_state().focus_events, "{reset:?}");
+            assert!(!tracker.protocol_state().focus_events, "{reset:?}");
+            let json = serde_json::to_value(stream.snapshot(0, 2)).unwrap();
+            assert!(json.get("focus_events").is_none());
+        }
     }
 
     /// The grid follows synchronized updates (DEC mode 2026) as it parses: opened, closed, closed

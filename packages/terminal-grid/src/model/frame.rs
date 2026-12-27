@@ -57,6 +57,9 @@ const FLAG_HISTORY_CLEARED: u8 = 2;
 const FLAG_PENDING_HISTORY: u8 = 4;
 /// The frame's new styles name hyperlinks, sent after them.
 const FLAG_LINKS: u8 = 8;
+/// The program asked for focus events (mode 1004). A flag, not a section: replicas that predate it
+/// ignore flags they do not know.
+const FLAG_FOCUS_EVENTS: u8 = 16;
 
 const LINE_COMPACT: u8 = 0;
 const LINE_CELLS: u8 = 1;
@@ -431,7 +434,8 @@ impl TerminalGrid {
             (u8::from(reset) * FLAG_RESET)
                 | (u8::from(history_cleared) * FLAG_HISTORY_CLEARED)
                 | (u8::from(pending) * FLAG_PENDING_HISTORY)
-                | (u8::from(!links.is_empty()) * FLAG_LINKS),
+                | (u8::from(!links.is_empty()) * FLAG_LINKS)
+                | (u8::from(self.protocol.focus_events) * FLAG_FOCUS_EVENTS),
         );
         for cursor in [base, next] {
             put_cursor(out, cursor);
@@ -719,6 +723,7 @@ impl TerminalGrid {
         self.apply_history(&mut input, flags, base, next, palette, reset)?;
         let state: FrameState = input.blob()?;
         self.apply_state(state)?;
+        self.protocol.focus_events = flags & FLAG_FOCUS_EVENTS != 0;
         self.protocol.keyboard_modes = if version >= FRAME_VERSION_KEYBOARD_MODES {
             input.blob()?
         } else {

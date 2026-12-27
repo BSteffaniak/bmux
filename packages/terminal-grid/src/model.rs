@@ -349,6 +349,11 @@ pub struct ProtocolState {
     /// ([`crate::GridSnapshot::keyboard_modes`]), both absent while it is empty.
     #[serde(skip)]
     pub keyboard_modes: bmux_terminal_protocol::keyboard_mode::KeyboardModeState,
+    /// Whether the program asked to be told when it gains and loses focus (mode 1004). Not
+    /// serialized with the rest, as `keyboard_modes`: frames carry it as a flag, and snapshots in
+    /// a field of their own ([`crate::GridSnapshot::focus_events`]).
+    #[serde(skip)]
+    pub focus_events: bool,
     #[serde(default)]
     pub mouse_x10: bool,
     #[serde(default)]
@@ -2247,6 +2252,13 @@ impl TerminalGrid {
     pub(crate) fn set_bracketed_paste(&mut self, enabled: bool) {
         if self.protocol.bracketed_paste != enabled {
             self.protocol.bracketed_paste = enabled;
+            self.bump_revision();
+        }
+    }
+
+    pub(crate) fn set_focus_events(&mut self, enabled: bool) {
+        if self.protocol.focus_events != enabled {
+            self.protocol.focus_events = enabled;
             self.bump_revision();
         }
     }
