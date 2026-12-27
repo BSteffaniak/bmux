@@ -2779,7 +2779,7 @@ use bmux_control_catalog_plugin_api::control_catalog_state::{
     self, ContextRow, ContextSessionBinding, SessionRow,
 };
 use bmux_performance_plugin_api::performance_state;
-use bmux_plugin_sdk::TypedServiceClientError;
+use bmux_plugin_sdk::{TypedDispatchClientError, TypedServiceClientError};
 use bmux_sessions_plugin_api::{sessions_commands, sessions_state};
 use bmux_tabs_plugin_api::{tabs_commands, tabs_state};
 
@@ -7311,17 +7311,35 @@ fn refused_settings_notice(
 }
 
 /// Ask which plugins the server runs with their previous settings, and say so when one is new.
+/// Returns whether asking again may help.
 async fn follow_refused_settings(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
-) {
-    use bmux_plugin_sdk::host_points::host_plugin_settings;
-    let refused = match host_plugin_settings::client::refused(client).await {
+) -> bool {
+    let answer = bmux_plugin_sdk::host_points::host_plugin_settings::client::refused(client).await;
+    take_refused_settings(answer, view_state)
+}
+
+/// Go on with the refusals in the server's `answer`. An error that may pass says nothing about
+/// them, so those known stay: without them the plugins here would start again with settings that
+/// their server part refused. Returns whether it was such an error.
+fn take_refused_settings(
+    answer: std::result::Result<
+        Vec<bmux_plugin_sdk::host_points::host_plugin_settings::RefusedSettings>,
+        TypedServiceClientError,
+    >,
+    view_state: &mut AttachViewState,
+) -> bool {
+    let refused = match answer {
         Ok(refused) => refused,
-        Err(error) => {
-            // A server from before this question, or one that this client is no local one of.
+        // A server from before this question, or one that this client is no local one of.
+        Err(error) if never_answers(&error) => {
             switchy_log::debug!(%error, "the server does not say which settings plugins refused");
             Vec::new()
+        }
+        Err(error) => {
+            switchy_log::warn!(%error, "asking which settings plugins refused; keeping those known");
+            return true;
         }
     };
     let refused = refused
@@ -7337,6 +7355,22 @@ async fn follow_refused_settings(
     if let Some(notice) = notice {
         view_state.set_transient_status(notice, Instant::now(), super::live_config::NOTICE_TTL);
     }
+    false
+}
+
+/// Whether the server does not support the question, or denies this client the answer.
+fn never_answers(error: &TypedServiceClientError) -> bool {
+    use bmux_ipc::ErrorCode;
+    error.is_service_absent()
+        || matches!(
+            error,
+            TypedServiceClientError::Dispatch(TypedDispatchClientError::Server {
+                code: ErrorCode::PermissionDenied
+                    | ErrorCode::ServiceIncompatible
+                    | ErrorCode::UnsupportedRepresentation,
+                ..
+            })
+        )
 }
 
 fn profile_switch_failed(error: &bmux_error::Error, view_state: &mut AttachViewState) {
@@ -9412,8 +9446,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     )
                     .await;
                 }
-                if matches!(step, super::attach_plugins::Step::Announced(_)) {
-                    follow_refused_settings(&mut client, &mut view_state).await;
+                if matches!(
+                    step,
+                    super::attach_plugins::Step::Announced(_)
+                        | super::attach_plugins::Step::AskAgain
+                ) {
+                    let may_pass = follow_refused_settings(&mut client, &mut view_state).await;
+                    attach_plugins.answered(&step, may_pass);
                     let kept = super::attach_plugins::kept_by_server(
                         view_state.refused_settings.values(),
                     );
@@ -26070,6 +26109,62 @@ mod tests {
         assert!(survivor.transient_status.is_none());
         server.await.unwrap();
     }
+
+    #[test]
+    fn refused_settings_stay_known_through_a_passing_error() {
+        use bmux_ipc::ErrorCode;
+        use bmux_plugin_sdk::host_points::host_plugin_settings::RefusedSettings;
+        use bmux_plugin_sdk::{
+            TransportFailure, TypedDispatchClientError, TypedServiceClientError,
+        };
+        let refused = RefusedSettings {
+            id: "a.live".to_owned(),
+            reason: "no such theme".to_owned(),
+            runs: true,
+            kept: Some(String::new()),
+        };
+        let server = |code, details: &str| {
+            TypedServiceClientError::Dispatch(TypedDispatchClientError::Server {
+                interface: "host-plugin-settings".to_owned(),
+                operation: "refused".to_owned(),
+                code,
+                details: details.to_owned(),
+            })
+        };
+        let lost = TypedDispatchClientError::transport_failure(
+            "host-plugin-settings",
+            "refused",
+            TransportFailure::Timeout { after: None },
+            "timed out",
+        );
+        for (error, stays) in [
+            (lost.into(), true),
+            (server(ErrorCode::Unavailable, "busy"), true),
+            (server(ErrorCode::Internal, "failed"), true),
+            (server(ErrorCode::NotFound, "something else"), true),
+            (
+                server(ErrorCode::NotFound, "no provider for service refused"),
+                false,
+            ),
+            (server(ErrorCode::PermissionDenied, "owner only"), false),
+            (server(ErrorCode::ServiceIncompatible, "older"), false),
+        ] {
+            let mut state = attach_view_state_with_scrollback_fixture();
+            assert!(!super::take_refused_settings(
+                Ok(vec![refused.clone()]),
+                &mut state
+            ));
+            let notice = state.transient_status.take();
+            assert!(notice.is_some_and(|notice| notice.contains("no such theme")));
+            let said = error.to_string();
+            let may_pass = super::take_refused_settings(Err(error), &mut state);
+            assert_eq!(may_pass, stays, "{said}");
+            let known = state.refused_settings.get("a.live");
+            assert_eq!(known, stays.then_some(&refused), "{said}");
+            assert_eq!(state.transient_status, None, "{said}");
+        }
+    }
+
     #[cfg(feature = "bundled-plugin-tab-bar")]
     #[switchy_async::test]
     async fn inline_rename_uses_attachment_local_output_and_input() {

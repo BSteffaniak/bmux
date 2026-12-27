@@ -205,6 +205,28 @@ async fn scrollback_freezes_once_the_changed_configuration_says_so() {
     client.attach.abort();
 }
 
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_settings_are_asked_for_once_more_after_a_passing_error() {
+    use bmux_plugin_sdk::host_points::host_plugins_events::{self, PluginSet};
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let paths = runtime_paths(root.path());
+    let client = Attached::start(&paths).await;
+    client.server.answer("refused", FakeAnswer::Unavailable);
+    let set = PluginSet {
+        revision: 1,
+        plugins: Vec::new(),
+    };
+    let kind = host_plugins_events::STATE_KIND;
+    let payload = serde_json::to_vec(&set).unwrap();
+    client.server.publish(kind.as_str(), payload).await;
+    let asked = || client.server.served("refused");
+    eventually("the second question", || asked() == 2).await;
+    // The second error is not asked about again.
+    switchy_async::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(asked(), 2);
+    client.attach.abort();
+}
+
 #[test]
 fn only_a_configuration_from_the_files_follows_them() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();

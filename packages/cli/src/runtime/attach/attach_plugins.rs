@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use bmux_config::live::LiveSettings;
 use bmux_config::{BmuxConfig, ConfigPaths};
@@ -43,6 +44,9 @@ use crate::runtime::plugin_runtime::{
     AttachPresentationPlugins, attach_presentations_for_registry,
 };
 
+/// When the server is asked again which settings plugins refused, after an error that may pass.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(2);
+
 /// What one plugin shows here. Dropping it takes that down.
 #[derive(Default)]
 struct Shown {
@@ -56,6 +60,8 @@ struct Shown {
 pub enum Step {
     /// The server announced its plugins.
     Announced(Arc<PluginSet>),
+    /// It is time to ask again which settings plugins refused.
+    AskAgain,
     /// A plugin changed what is installed on this machine.
     Installed,
     /// This machine's plugins were scanned; `None` when that failed.
@@ -116,6 +122,8 @@ pub struct AttachPlugins {
     /// The settings that the server's parts of some plugins go on with, because they refused the
     /// ones in the files. Their parts here have the same.
     held: PluginSettings,
+    /// When to ask the server again for what `held` is made from.
+    ask_again: Option<Instant>,
     resetting: Option<Resetting>,
     /// The settings that plugins here did not start with. They are tried again when they are
     /// different, not with every change of something else.
@@ -173,6 +181,7 @@ impl AttachPlugins {
             wanted: config.clone(),
             stale: false,
             held: PluginSettings::new(),
+            ask_again: None,
             resetting: None,
             refused: PluginSettings::new(),
         };
@@ -226,6 +235,13 @@ impl AttachPlugins {
             self.held = held;
             self.renew(view);
         }
+    }
+
+    /// The server's answer to `step` about refused settings is in, or with `may_pass` an error is
+    /// that may pass. That is asked about once more and not for ever: the next change asks too.
+    pub fn answered(&mut self, step: &Step, may_pass: bool) {
+        self.ask_again = (may_pass && matches!(step, Step::Announced(_)))
+            .then(|| Instant::now() + ASK_AGAIN_AFTER);
     }
 
     fn renew(&mut self, view: &mut AttachViewState) {
@@ -390,8 +406,21 @@ impl AttachPlugins {
             }
             std::future::pending::<()>().await;
         };
+        let ask_again = self.ask_again;
+        let asking = async {
+            match ask_again {
+                Some(at) => {
+                    switchy_async::time::sleep(at.saturating_duration_since(Instant::now())).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
         let done = switchy_async::select! {
             done = running => done,
+            () = asking => {
+                self.ask_again = None;
+                return Step::AskAgain;
+            }
             set = announced => return Step::Announced(set),
             () = installed => return Step::Installed,
         };
@@ -404,6 +433,7 @@ impl AttachPlugins {
     pub fn advance(&mut self, step: Step, view: &mut AttachViewState) -> Option<Changed> {
         match step {
             Step::Announced(set) => self.announced(set),
+            Step::AskAgain => {}
             Step::Installed => self.follow(),
             Step::Scanned(None) => self.finish(view),
             Step::Scanned(Some(scanned)) => {
