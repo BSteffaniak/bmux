@@ -27,7 +27,8 @@ use switchy_thread::sync::{
 use crate::participant::Participant;
 use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
 use bmux_snapshot_plugin_api::session_sections::{
-    Torn, all_sessions, remove_sessions, remove_unreadable_sessions, whole_sessions,
+    Torn, all_sessions, remove_sessions, remove_unreadable_sessions, saved_sessions,
+    saved_workspaces, whole_sessions,
 };
 
 /// How often a save captures the sections before it mends what they disagree
@@ -120,6 +121,44 @@ struct Applied {
     failures: Vec<String>,
     /// Sections no loaded plugin takes.
     without_plugin: Vec<String>,
+}
+
+/// What a restore into the running server came to.
+#[derive(Debug, Default)]
+pub struct LiveRestore {
+    pub summary: RestoreSummary,
+    /// `None` when the sections could not be compared.
+    pub changes: Option<LiveChanges>,
+}
+
+/// The sessions and workspaces of a server around a restore into it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LiveChanges {
+    /// Those that were missing, and are there again.
+    pub brought_back: Vec<String>,
+    /// Those that were there, and stayed as they were.
+    pub left: Vec<String>,
+}
+
+/// The sessions and workspaces in `sections`, in words. Those of a section
+/// that does not decode are left out.
+fn entries(sections: &[SectionV1]) -> BTreeMap<(&'static str, switchy_uuid::Uuid), String> {
+    let sessions = saved_sessions(sections).ok().flatten().unwrap_or_default();
+    let workspaces = saved_workspaces(sections)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let sessions = sessions.into_iter().map(|(id, name)| {
+        let session = name.map_or_else(
+            || format!("session {id}"),
+            |name| format!("session '{name}'"),
+        );
+        (("session", id), session)
+    });
+    let workspaces = workspaces
+        .into_iter()
+        .map(|(id, name)| (("workspace", id), format!("workspace '{name}'")));
+    sessions.chain(workspaces).collect()
 }
 
 /// `error` for the middle of a sentence.
@@ -984,7 +1023,7 @@ impl BmuxSnapshotOrchestrator {
     /// # Errors
     /// Persistence is disabled, the final save was already made, the restore
     /// was refused, the file cannot be read, or some of it was not restored.
-    pub async fn restore_apply(&self) -> SnapshotOrchestratorResult<RestoreSummary> {
+    pub async fn restore_apply(&self) -> SnapshotOrchestratorResult<LiveRestore> {
         if self.path.is_none() {
             return Err(SnapshotOrchestratorError::Disabled);
         }
@@ -996,9 +1035,28 @@ impl BmuxSnapshotOrchestrator {
         }
         // What runs now can be saved again, whatever comes of this.
         let reopened = self.reopen_writes(false).await;
-        let restored = self.restore_locked(reopened.is_ok()).await;
+        let before = self.collect_sections().await;
+        let saved = self.read_envelope().await;
+        let summary = self.restore_locked(reopened.is_ok()).await?;
+        let after = self.collect_sections().await;
         drop(finalized);
-        restored
+        let changes = match (before, saved, after) {
+            (Ok(before), Ok(Some(saved)), Ok(after)) => {
+                let (before, saved) = (entries(&before), entries(&saved.sections));
+                // One that was made meanwhile was not brought back.
+                let brought_back = entries(&after)
+                    .into_iter()
+                    .filter(|(id, _)| saved.contains_key(id) && !before.contains_key(id))
+                    .map(|(_, entry)| entry)
+                    .collect();
+                Some(LiveChanges {
+                    brought_back,
+                    left: before.into_values().collect(),
+                })
+            }
+            _ => None,
+        };
+        Ok(LiveRestore { summary, changes })
     }
 
     // Caller holds the lifecycle lock until every participant has restored.
@@ -2678,9 +2736,15 @@ mod tests {
             bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope::build(source.sections)
                 .unwrap();
         std::fs::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
+        let restored = orchestrator.restore_apply().await.unwrap();
+        assert_eq!(restored.summary.failed_plugins, 0);
+        // The fake participants bring nothing back.
         assert_eq!(
-            orchestrator.restore_apply().await.unwrap().failed_plugins,
-            0
+            restored.changes,
+            Some(super::LiveChanges {
+                brought_back: Vec::new(),
+                left: vec![format!("session {}", switchy_uuid::Uuid::from_u128(1))],
+            })
         );
         assert!(orchestrator.writes_allowed().unwrap());
     }

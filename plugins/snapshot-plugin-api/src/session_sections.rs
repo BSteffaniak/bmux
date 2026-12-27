@@ -21,6 +21,8 @@ use crate::envelope::SectionV1;
 /// Section id for the sessions plugin's snapshot payload. Must match
 /// `plugins/sessions-plugin`'s `SESSIONS_STATEFUL_ID`.
 pub const SESSIONS_SECTION_ID: &str = "bmux.sessions/session-manager";
+/// Section id of the workspace catalog.
+pub const WORKSPACES_SECTION_ID: &str = "bmux.workspaces/catalog";
 /// Section id for the contexts plugin's snapshot payload.
 pub const CONTEXTS_SECTION_ID: &str = "bmux.contexts/context-state";
 /// Section id for the clients plugin's snapshot payload.
@@ -96,6 +98,26 @@ pub fn saved_sessions(sections: &[SectionV1]) -> bmux_error::Result<Option<Saved
             .0
             .into_iter()
             .map(|session| (session.id.0, session.name))
+            .collect()
+    }))
+}
+
+/// The saved workspaces' ids and names, when there is a section of them.
+///
+/// # Errors
+///
+/// * If the section does not decode
+pub fn saved_workspaces(sections: &[SectionV1]) -> bmux_error::Result<Option<Vec<(Uuid, String)>>> {
+    #[derive(Deserialize)]
+    struct Workspace {
+        id: Uuid,
+        name: String,
+    }
+    let workspaces = decode_section::<Vec<Workspace>>(sections, WORKSPACES_SECTION_ID)?;
+    Ok(workspaces.map(|workspaces| {
+        workspaces
+            .into_iter()
+            .map(|workspace| (workspace.id, workspace.name))
             .collect()
     }))
 }

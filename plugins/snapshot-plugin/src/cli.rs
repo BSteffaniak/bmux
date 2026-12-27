@@ -14,6 +14,12 @@ fn domain_error(error: SnapshotError) -> author::Error {
         }
     }
 }
+fn listed(entries: &[String]) -> String {
+    if entries.is_empty() {
+        return "nothing".into();
+    }
+    entries.join(", ")
+}
 bmux_cli_args::subcommands! {
 enum Action {
     Save [],
@@ -111,6 +117,10 @@ pub(super) async fn run(
                 "restore applied: restored_plugins={}, failed_plugins={}",
                 summary.restored_plugins, summary.failed_plugins
             );
+            if let (Some(brought_back), Some(left)) = (summary.brought_back, summary.left) {
+                println!("brought back: {}", listed(&brought_back));
+                println!("left as it was: {}", listed(&left));
+            }
         }
     }
     Ok(0)

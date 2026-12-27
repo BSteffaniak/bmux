@@ -708,10 +708,14 @@ async fn a_restore_leaves_running_sessions_and_attached_clients_as_they_are() {
     assert_eq!(before.1.as_ref().expect("a workspace").name, "work");
     assert_eq!(before.2, [shown]);
 
-    support::assert_success(
-        &env.run(&["server", "restore", "--yes"]),
-        "restore into the running server",
-    );
+    let restored = env.run(&["server", "restore", "--yes"]);
+    support::assert_success(&restored, "restore into the running server");
+    let told = String::from_utf8_lossy(&restored.stdout).into_owned();
+    let (brought_back, left) = told.split_once("left as it was: ").expect("both lists");
+    assert_eq!(brought_back.matches("session ").count(), 1, "{told}");
+    assert!(!brought_back.contains("workspace"), "{told}");
+    assert_eq!(left.matches("session ").count(), running.len(), "{told}");
+    assert!(left.contains("workspace 'work'"), "{told}");
     let after = (
         current_client(&mut client).await.expect("identity"),
         current_workspace(&mut client).await.expect("workspace"),
@@ -815,11 +819,15 @@ async fn a_restore_keeps_running_workspaces_and_the_places_of_tabs() {
     };
     assert_eq!(places(&expected), [Some(0), Some(1)], "{expected:?}");
 
-    for _ in 0..2 {
-        support::assert_success(
-            &env.run(&["server", "restore", "--yes"]),
-            "restore into the running server",
-        );
+    for (time, tells) in ["workspace 'closed-2'", "brought back: nothing"]
+        .into_iter()
+        .enumerate()
+    {
+        let restored = env.run(&["server", "restore", "--yes"]);
+        support::assert_success(&restored, "restore into the running server");
+        let told = String::from_utf8_lossy(&restored.stdout);
+        assert!(told.contains(tells), "restore {time}: {told}");
+        assert!(told.contains("workspace 'renamed'"), "{told}");
     }
     // What was missing comes last, and once.
     expected[0].1.push("ended".to_owned());
