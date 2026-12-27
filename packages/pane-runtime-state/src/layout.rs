@@ -5,6 +5,9 @@ use bmux_session_models::ClientId;
 use serde::{Deserialize, Serialize};
 use switchy_uuid::Uuid;
 
+mod moves;
+pub use moves::NamedPaneLayout;
+
 /// Integer rectangle describing a pane or floating surface bounds in
 /// cell coordinates within an attach viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +90,7 @@ pub struct FloatingSurfaceRuntime {
 
 /// Layout tree for a session. Leaves are pane ids; splits carry a
 /// direction + ratio (0.1..=0.9) and two child subtrees.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PaneLayoutNode {
     Leaf {
         pane_id: Uuid,

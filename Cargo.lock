@@ -6950,6 +6950,7 @@ dependencies = [
  "bmux_error",
  "bmux_ipc",
  "bmux_session_models",
+ "proptest",
  "serde",
  "serde_json",
  "switchy_error_derive",

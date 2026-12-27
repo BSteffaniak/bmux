@@ -37,8 +37,8 @@ pub use floating::{
     FloatingPanesToggled, FloatingPlacement,
 };
 pub use layout::{
-    FloatingPaneLayer, FloatingPaneScope, FloatingSurfaceRuntime, LayoutRect, PaneLayoutNode,
-    PaneResizeDirection, contains_pane,
+    FloatingPaneLayer, FloatingPaneScope, FloatingSurfaceRuntime, LayoutRect, NamedPaneLayout,
+    PaneLayoutNode, PaneResizeDirection, contains_pane,
 };
 pub use manager_handle::{
     AttachGridSnapshotState, AttachGridWindowState, AttachLayoutState, AttachPaneFrame,
