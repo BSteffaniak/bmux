@@ -359,6 +359,42 @@ async fn a_reported_change_is_saved_after_the_debounce_window_in_both_modes() {
     both_modes(debounced_save).await.unwrap();
 }
 
+/// Whoever stops the server is told that what changed is not saved, when the
+/// saved file could not be kept.
+#[cfg(unix)]
+async fn a_stop_that_loses_changes_fails(mode: Mode) -> author::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = data_dir();
+    let path = snapshot_path(dir.path());
+    let runtime = path.parent().unwrap();
+    std::fs::create_dir_all(runtime).unwrap();
+    let unreadable = CombinedSnapshotEnvelope::build(vec![SectionV1 {
+        id: "bmux.workspaces/catalog".into(),
+        version: 1,
+        bytes: b"bad".to_vec(),
+    }])
+    .unwrap();
+    std::fs::write(&path, serde_json::to_vec(&unreadable).unwrap()).unwrap();
+    let rights = |mode| {
+        std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    rights(0o500);
+    let stopped = match host(mode, dir.path()).await {
+        Ok(host) => host.shutdown().await,
+        Err(error) => Err(error),
+    };
+    rights(0o700);
+    let error = stopped.expect_err("a stop that loses changes").to_string();
+    assert!(error.contains("are not saved"), "{mode:?}: {error}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_loses_changes_fails_in_both_modes() {
+    both_modes(a_stop_that_loses_changes_fails).await.unwrap();
+}
+
 /// Whether the status item was there, after each time it was set or cleared.
 #[derive(Clone, Default)]
 struct Shown(Arc<Mutex<Vec<bool>>>);

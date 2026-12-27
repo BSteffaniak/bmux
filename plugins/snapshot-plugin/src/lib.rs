@@ -333,15 +333,17 @@ impl lifecycle::Behavior for SnapshotPlugin {
             .await
             .map_err(author::Error::failed)?;
         let finalized = admitted(&self.quiesce_admitted, orchestrator.finalize()).await;
-        let writes_allowed = orchestrator.writes_allowed().unwrap_or(false);
         match finalized {
             Ok(_) => Ok(()),
-            // The saved file cannot be read, or copied, and stays as it is.
-            Err(error) if !writes_allowed => {
-                warn!(%error, "final snapshot not written: writes are blocked");
+            // The start failed before there was anything to save.
+            Err(error) if !orchestrator.restore_started() => {
+                warn!(%error, "no final snapshot");
                 Ok(())
             }
-            Err(error) => Err(author::Error::failed(error.to_string())),
+            // The host tells whoever stopped it.
+            Err(error) => Err(author::Error::failed(format!(
+                "changes since the last save are not saved: {error}"
+            ))),
         }
     }
 }

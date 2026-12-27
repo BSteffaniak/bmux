@@ -491,6 +491,12 @@ impl BmuxSnapshotOrchestrator {
         })
     }
 
+    /// Whether the startup restore was begun: before that nothing is saved.
+    pub(crate) fn restore_started(&self) -> bool {
+        self.lock_status()
+            .is_ok_and(|status| status.restore_started)
+    }
+
     fn begin_restore(&self) -> SnapshotOrchestratorResult<()> {
         let mut status = self.lock_status()?;
         if status.restore_started {
