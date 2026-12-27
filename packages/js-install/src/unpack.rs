@@ -220,7 +220,9 @@ mod tests {
             file("package/n/.npmignore"),
             file("top"),
         ];
-        let expected = [".npmignore", "a", "b/", "b/c*", "n/", "n/.npmignore"];
+        // Windows has no mark for what can be run.
+        let program = if cfg!(windows) { "b/c" } else { "b/c*" };
+        let expected = [".npmignore", "a", "b/", program, "n/", "n/.npmignore"];
         assert_eq!(
             unpacked(&entries, Bounds::default(), RULES).unwrap(),
             expected

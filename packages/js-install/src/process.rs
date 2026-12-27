@@ -302,7 +302,7 @@ mod group {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{End, Say, Script, run};
+    use super::{End, Say, Script, group, run, shell};
     use crate::testing::{Directory, runs};
     use std::collections::BTreeMap;
     use std::fs::{self, File};
@@ -386,11 +386,30 @@ mod tests {
         assert_eq!(run_in(&directory, deaf).0, End::Interrupted);
     }
 
+    /// As if this process were killed: its own handle is closed while the script runs.
     #[test]
     fn a_script_holds_the_lock() {
         let directory = Directory::new();
-        let command = "for f in /dev/fd/*; do [ \"$f\" -ef lock ] && echo held; done; :";
-        let (end, lines) = run_in(&directory, command);
-        assert_eq!((end, lines), (End::Well, vec!["p@1|held".to_string()]));
+        let path = directory.path("lock");
+        let lock = File::create(&path).unwrap();
+        lock.lock().unwrap();
+        let is_free = || File::open(&path).unwrap().try_lock().is_ok();
+        // The shell ends at once, and what it started goes on.
+        let mut command = shell(&Script {
+            label: "p@1",
+            command: "sleep 60 &",
+            directory: &directory.path(""),
+            environment: &BTreeMap::new(),
+        });
+        let (mut child, group) = group::spawn(&mut command, &lock).unwrap();
+        drop(lock);
+        assert!(child.wait().unwrap().success());
+        assert!(!is_free());
+        group.kill();
+        let begin = Instant::now();
+        while !is_free() {
+            assert!(begin.elapsed() < Duration::from_secs(30), "still locked");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

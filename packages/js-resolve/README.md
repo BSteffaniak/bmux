@@ -42,6 +42,9 @@ What differs from Node:
   does not use, and escapes in keys.
 - The condition `node-addons` does not hold, since native code cannot be loaded.
 - `NODE_PATH` and `~/.node_modules` are not searched.
+- Where `a.js` and `A.js` are one file, as mostly on macOS and Windows, a module
+  has the name on the disk. In Node it has the one it was asked for, so the file
+  can be loaded twice.
 - `export * from` in compiled CommonJS is followed for any number of modules. Node
   stops after 255, so it misses names of a file such as `date-fns/fp`.
 

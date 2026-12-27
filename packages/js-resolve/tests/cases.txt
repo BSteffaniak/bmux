@@ -620,7 +620,7 @@ file node_modules/module/a.json {}
 file node_modules/module/bare
 file node_modules/module/.hidden
 file node_modules/module/a.b.js
-file node_modules/module/a.JS
+file node_modules/module/upper.JS
 file node_modules/module/sub/a.js
 file node_modules/module/cjs/package.json {"type": "commonjs"}
 file node_modules/module/cjs/a.js
@@ -651,7 +651,7 @@ import main.js module/a.json => node_modules/module/a.json json
 import main.js module/bare => node_modules/module/bare module
 import main.js module/.hidden => node_modules/module/.hidden module
 import main.js module/a.b.js => node_modules/module/a.b.js module
-import main.js module/a.JS => node_modules/module/a.JS unsaid
+import main.js module/upper.JS => node_modules/module/upper.JS unsaid
 import main.js module/sub/a.js => node_modules/module/sub/a.js module
 import main.js module/cjs/a.js => node_modules/module/cjs/a.js commonjs
 import main.js module/cjs/deep/a.js => node_modules/module/cjs/deep/a.js commonjs

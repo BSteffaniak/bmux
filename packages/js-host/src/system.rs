@@ -190,12 +190,19 @@ impl System for NativeSystem {
 
 /// [`System::canonicalize`] of the process's own system, from any thread.
 pub fn real_path(path: &Path) -> io::Result<PathBuf> {
-    let path = std::fs::canonicalize(path)?;
+    std::fs::canonicalize(path).map(usual_path)
+}
+
+/// `path` as people, URLs and Node write it: on Windows without `\\?\`, if that names the same. A
+/// process can get such a path as its working directory from the one that started it.
+#[must_use]
+#[cfg_attr(not(windows), allow(clippy::missing_const_for_fn))] // There it changes nothing.
+pub fn usual_path(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     if let Some(path) = path.to_str().and_then(as_usual) {
-        return Ok(path.into());
+        return path.into();
     }
-    Ok(path)
+    path
 }
 
 /// The verbatim path of Windows (`\\?\C:\...`, `\\?\UNC\server\...`), which is what that calls the

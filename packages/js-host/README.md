@@ -363,8 +363,9 @@ model.
   the link. A script may make links to anywhere, but not use them to get there.
 - Hard links to a file cannot be told from the file: one that is in an open
   directory opens it. So making one needs both permissions for the file.
-- On Windows, names that not every kind of path takes for the same file are
-  refused where no file is: `nul`, `a.`, `a:b`, or `in/../out` after `\\?\`.
+- On Windows, paths with a name that not every kind of path takes for the same
+  file are refused: `nul`, `a:b`, `in/../out` after `\\?\`, and every name with a
+  point or blank at its end (`a.`, but not `.` and `..`).
   A drive's share (`\\localhost\C$`) is another place than the drive.
 - `process.permission.has(scope, reference)` answers as Node's; without a
   restriction there is no `process.permission`.

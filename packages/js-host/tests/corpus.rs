@@ -40,7 +40,7 @@ fn check(file: &Path) -> Result<(), String> {
 
 /// Whether `script` prints what differs between systems, and this is not one like the recorded.
 fn is_of_other_systems(script: &Path) -> bool {
-    // Links, rights, users, null devices and what comes with them.
+    // Links, rights, users, null devices and what comes with them, and the colors of terminals.
     let of_unix = [
         "node-fs.js",
         "node-fs-later.js",
@@ -48,6 +48,7 @@ fn is_of_other_systems(script: &Path) -> bool {
         "node-fs-trees.js",
         "node-os.js",
         "node-process.js",
+        "node-tty-colors.js",
     ];
     // The numbers and names of errors and signals, and what is told of changes.
     let of_linux = ["node-fs-watch.js", "node-util-system.js"];

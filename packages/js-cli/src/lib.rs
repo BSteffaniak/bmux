@@ -21,7 +21,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use args::{Cli, Program};
-use bmux_js_host::{Access, Host, HostOptions, Limits, NativeSystem, Stop, on_script_thread};
+use bmux_js_host::{
+    Access, Host, HostOptions, Limits, NativeSystem, Stop, on_script_thread, usual_path,
+};
 use settings::Around;
 
 /// Exit code for wrong arguments.
@@ -84,7 +86,7 @@ pub fn run_with(
 }
 
 fn directory() -> PathBuf {
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+    std::env::current_dir().map_or_else(|_| PathBuf::from("/"), usual_path)
 }
 
 fn run(
@@ -139,7 +141,7 @@ fn gc_interval() -> Option<usize> {
 
 /// `process.argv`: this program, the script's absolute path if there is one, its arguments.
 fn script_arguments(program: &Program) -> Vec<String> {
-    let executable = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bmux"));
+    let executable = std::env::current_exe().map_or_else(|_| PathBuf::from("bmux"), usual_path);
     let mut argv = vec![lossy(executable.into_os_string())];
     let arguments = match program {
         Program::File { path, arguments } => {

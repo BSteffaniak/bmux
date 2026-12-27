@@ -34,4 +34,4 @@ mod works;
 pub use access::{Access, Permissions, Place};
 pub use bmux_js_resolve::FileKind;
 pub use host::{Host, HostOptions, Limits, SCRIPT_STACK_BYTES, Stop, on_script_thread};
-pub use system::{NativeSystem, Stream, System};
+pub use system::{NativeSystem, Stream, System, usual_path};

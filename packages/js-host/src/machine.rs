@@ -457,11 +457,12 @@ fn package_of(path: &Path) -> Option<&Path> {
 }
 
 /// Where `path` leads without links: the file, or for one that is not there where it would be
-/// created. `None` if that cannot be told, as for a circle of links.
+/// created. `None` if that cannot be told, as for a circle of links, or if a name in it means
+/// something else to Windows.
 ///
 /// (Another process can change a link after this.)
 fn leads_to(system: &dyn System, path: &Path) -> Option<PathBuf> {
-    if path.as_os_str().len() > MAX_PATH {
+    if path.as_os_str().len() > MAX_PATH || !has_plain_names(path) {
         return None;
     }
     let mut path = path.to_path_buf();
@@ -483,10 +484,13 @@ fn leads_to(system: &dyn System, path: &Path) -> Option<PathBuf> {
             let above = path.parent()?;
             let above = system.canonicalize(above).unwrap_or_else(|_| above.into());
             path = above.join(target);
+            if !has_plain_names(&path) {
+                return None;
+            }
             continue;
         }
         // None for `..`: the parent of what is not there.
-        rest.push(name_in(&path)?.into());
+        rest.push(path.file_name()?.into());
         path = path.parent()?.to_path_buf();
     }
 }
@@ -505,16 +509,26 @@ fn entry(system: &dyn System, path: &Path) -> Option<PathBuf> {
     if is_unnamed || path.file_name().is_none() {
         return leads_to(system, path);
     }
-    let name = name_in(path)?;
+    if !has_plain_names(path) {
+        return None;
+    }
+    let name = path.file_name()?;
     leads_to(system, path.parent()?).map(|above| above.join(name))
 }
 
-/// The last name of `path`, unless it is one that would mean something else after another
-/// directory. On Windows, `\\?\C:\in/../out` has such a one: there `in/../out` is the name of a file,
-/// but `C:\in/../out` is `C:\out`.
-fn name_in(path: &Path) -> Option<&OsStr> {
-    path.file_name()
-        .filter(|name| !cfg!(windows) || is_plain_name(name))
+/// Whether every name in `path` means itself wherever it stands. On Windows, two kinds do not:
+///
+/// * `\\?\C:\in/../out` has `in/../out` as the name of a file, but `C:\in/../out` is `C:\out`.
+/// * Blanks and points at the end count or not, depending on what follows: `in\.. ` is `in`, but
+///   `in\.. \out` is no `in\out`.
+///
+/// So the parts of such a path say nothing about the whole.
+fn has_plain_names(path: &Path) -> bool {
+    !cfg!(windows)
+        || path.components().all(|part| match part {
+            Component::Normal(name) => is_plain_name(name),
+            _ => true,
+        })
 }
 
 #[cfg(test)]

@@ -479,6 +479,13 @@ fn no_spelling_of_a_path_gets_out_on_windows() {
     let (drive, rest) = base.split_at(2);
     assert!(drive.ends_with(':'), "{base}");
     let machine = tree.restricted("in");
+    // All of them, so that one run on Windows tells everything.
+    let mut wrong = Vec::new();
+    let mut check = |path: &str, what: &str, found: String, expected: &str| {
+        if found != expected {
+            wrong.push(format!("{path}: {what} is {found}, not {expected}"));
+        }
+    };
     for path in [
         format!(r"{base}\in\a.txt"),
         format!(r"{base}\in/deep\../a.txt"),
@@ -488,9 +495,10 @@ fn no_spelling_of_a_path_gets_out_on_windows() {
         format!(r"{base}\out\..\in\a.txt"),
         format!(r"{base}\in\none\..\a.txt"),
     ] {
-        assert_eq!(read(&machine, &path), "inside", "{path}");
+        check(&path, "reading", read(&machine, &path), "inside");
     }
-    assert_eq!(read(&machine, &format!(r"{base}\in\none")), "missing");
+    let none = format!(r"{base}\in\none");
+    check(&none, "reading", read(&machine, &none), "missing");
     // Through the server that shares the drive, it is another place.
     let share = format!(r"\\localhost\{}$", &drive[..1]);
     for path in [
@@ -499,6 +507,18 @@ fn no_spelling_of_a_path_gets_out_on_windows() {
         format!(r"{base}\in/../out/secret.txt"),
         format!(r"{base}\in\none\..\..\out\secret.txt"),
         format!(r"{base}\in\.. \out\secret.txt"),
+        format!(r"{base}\in\..  \out\secret.txt"),
+        format!(r"{base}\in\.. .\out\secret.txt"),
+        format!(r"{base}\in\...\out\secret.txt"),
+        format!(r"{base}\in\ \..\..\out\secret.txt"),
+        format!(r"{base}\in\deep.\..\..\out\secret.txt"),
+        format!(r"{base}\in\deep \..\..\out\secret.txt"),
+        format!(r"{base}\in\.. "),
+        format!(r"{base}\in\a.txt "),
+        format!(r"{base}\in\a.txt."),
+        format!(r"{base}\in\a.txt::$DATA"),
+        format!(r"\\?\{base}\in\a.txt "),
+        format!(r"\\?\{base}\in\.. \out\secret.txt"),
         format!(r"{base}\inside"),
         format!(r"\\?\{base}\out\secret.txt"),
         // In these, `in/../out` is a name.
@@ -523,11 +543,20 @@ fn no_spelling_of_a_path_gets_out_on_windows() {
         "nul".to_string(),
     ] {
         let file = Path::new(&path);
-        assert_eq!(read(&machine, &path), "denied", "{path}");
-        assert!(!machine.permits(Need::Write, Some(file)), "{path}");
-        let removed = machine.remove_all(file);
-        assert!(matches!(removed, Err(Failure::Denied(_))), "{path}");
+        check(&path, "reading", read(&machine, &path), "denied");
+        if machine.permits(Need::Write, Some(file)) {
+            // Not to be tried then.
+            check(&path, "writing", "allowed".to_string(), "denied");
+            continue;
+        }
+        let removed = match machine.remove_all(file) {
+            Err(Failure::Denied(_)) => "denied",
+            Err(Failure::System(_)) => "refused by the system",
+            Ok(_) => "allowed",
+        };
+        check(&path, "removing", removed.to_string(), "denied");
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     let secret = std::fs::read_to_string(root.join("out/secret.txt"));
     assert_eq!(secret.unwrap(), "outside");
 
@@ -546,8 +575,15 @@ fn links_do_not_get_out_on_windows() {
     let (root, base) = (&tree.0, tree.base());
     let (_, rest) = base.split_at(2);
     let machine = tree.restricted("in");
-    if symlink_file(r"..\out\secret.txt", root.join("in/link")).is_err() {
-        // Not everyone may make them.
+    if let Err(error) = symlink_file(r"..\out\secret.txt", root.join("in/link")) {
+        // Not everyone may make them. On CI, somebody can, and a pass has to mean something.
+        assert!(std::env::var_os("CI").is_none(), "no links: {error}");
+        // Past what the test runner keeps to itself.
+        let mut log = std::io::stderr();
+        let _ = std::io::Write::write_fmt(
+            &mut log,
+            format_args!("NOT TESTED, links cannot be made here: {error}\n"),
+        );
         return;
     }
     symlink_dir(root.join("out"), root.join("in/up")).unwrap();
@@ -579,6 +615,9 @@ fn links_do_not_get_out_on_windows() {
     let times = machine.change(Subject::Link(&link), Change::Times(1.0, 1.0));
     times.unwrap().now().unwrap();
     assert_eq!(modified(), before);
+    let changed = std::fs::symlink_metadata(&link).unwrap().modified();
+    let second = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    assert_eq!(changed.unwrap(), second);
     // `O_WRONLY | O_CREAT | O_EXCL`
     let new = machine.open(&root.join("in/new"), Flags(1 | 256 | 1024), 0);
     assert!(new.unwrap().now().is_err());

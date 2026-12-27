@@ -46,11 +46,11 @@ win32 ["\\",";"]
 . [ '.', '.', '.', '', false ]
   {"root":"","dir":"","base":".","ext":"","name":"."} . 
 / [ '\\', '/', '', '', true ]
-  {"root":"/","dir":"/","base":"","ext":"","name":""} / /
+  {"root":"/","dir":"/","base":"","ext":"","name":""} / 
 a [ 'a', '.', 'a', '', false ]
   {"root":"","dir":"","base":"a","ext":"","name":"a"} a 
 /a/b.c [ '\\a\\b.c', '/a', 'b.c', '.c', true ]
-  {"root":"/","dir":"/a","base":"b.c","ext":".c","name":"b"} /a\b.c \a\b.c
+  {"root":"/","dir":"/a","base":"b.c","ext":".c","name":"b"} /a\b.c 
 a/../b/ [ 'b\\', 'a/..', 'b', '', false ]
   {"root":"","dir":"a/..","base":"b","ext":"","name":"b"} a/..\b 
 //a//b [ '\\\\a\\b\\', '//a//b', 'b', '', true ]

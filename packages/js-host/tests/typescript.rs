@@ -1,16 +1,20 @@
 //! TypeScript files, and TypeScript where no file says so. (`corpus/typescript.ts` compares a
 //! program with Node.)
+#![allow(clippy::disallowed_methods)] // The files of tests.
 
 mod support;
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use bmux_js_host::{Host, Limits, Stop};
 use support::{Run, run, run_with};
 
 fn file(name: &str) -> PathBuf {
+    // One by one: a `/` between them would stay on Windows, where no printed path has it.
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/typescript")
+        .join("tests")
+        .join("typescript")
         .join(name)
 }
 
@@ -79,6 +83,42 @@ fn errors_name_the_place_in_the_source() {
         assert_eq!((run.code, run.out.as_str()), (1, ""), "{name}");
         assert!(run.err.starts_with(report), "{name}:\n{}", run.err);
     }
+}
+
+/// Sources with the line ends of Windows, on every system.
+#[test]
+fn line_ends_of_windows_move_no_place() {
+    let directory = bmux_test_tmp::root().join(format!("bmux-js-crlf-{}", std::process::id()));
+    fs::create_dir_all(&directory).unwrap();
+    let run = |name: &str, source: &str| {
+        let file = directory.join(name);
+        fs::write(&file, source.replace('\n', "\r\n")).unwrap();
+        let start = directory.canonicalize().unwrap().join("");
+        let start = start.to_string_lossy().replace(r"\\?\", "");
+        let mut run = support::run(&file, &[]);
+        run.err = support::relative(&run.err, &start).replace("file://", "");
+        run
+    };
+    let broken = run("broken.ts", include_str!("typescript/broken.ts"));
+    let report = "broken.ts:2:10\nconst x: = 1;\n         ^\nUncaught SyntaxError: expected a type";
+    assert!(broken.err.starts_with(report), "{}", broken.err);
+    let throws = run("throws.ts", include_str!("typescript/throws.ts"));
+    let report = "Uncaught TypeError: where\n    at fail (throws.ts:3:41)\n    at throws.ts:5:1\n";
+    assert!(throws.err.starts_with(report), "{}", throws.err);
+    let syntax = run("syntax.js", "const a = 1;\n\nlet b = ;\n");
+    let report = "syntax.js:3:9\nlet b = ;\n        ^\nUncaught SyntaxError: ";
+    assert!(syntax.err.starts_with(report), "{}", syntax.err);
+    // `getPosition` counts what is in the file, as in Node: two for each end of a line.
+    let position = run(
+        "position.js",
+        "Error.prepareStackTrace = (_, [site]) => site;\n// \u{e9}\nconst { stack } = new Error();\n\
+         console.log(stack.getLineNumber(), stack.getColumnNumber(), stack.getPosition());\n",
+    );
+    assert_eq!(
+        (position.out.as_str(), position.err.as_str()),
+        ("3 19 72\n", "")
+    );
+    fs::remove_dir_all(&directory).unwrap();
 }
 
 #[test]

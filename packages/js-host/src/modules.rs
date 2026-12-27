@@ -273,6 +273,13 @@ impl State {
         } else {
             Url::parse(referrer).ok()
         };
+        // Node's modules are the same from everywhere, also where there is no working directory.
+        if base.is_none()
+            && let Ok(found @ Resolved::Builtin(_)) =
+                self.resolver.require(specifier, &self.directory)
+        {
+            return Ok(found);
+        }
         let base = base.ok_or_else(|| Error {
             code: ErrorCode::ModuleNotFound,
             message: format!("Cannot resolve '{specifier}' from '{referrer}'"),
