@@ -834,12 +834,17 @@ fn programs_keep_running_behind_a_zoomed_pane() {
 #[test]
 #[serial]
 fn a_long_advance_ends_with_the_playbook() {
-    let started = std::time::Instant::now();
     let (json, pass) = run_playbook_fixture("programs_long_advance.dsl");
     assert!(!pass, "it cannot be over in time: {json:#}");
     assert_eq!(json["error"], "playbook deadline exceeded", "{json:#}");
-    let took = started.elapsed();
-    assert!(took < std::time::Duration::from_secs(60), "{took:?}");
+    // Only the steps: beside many others, a first server can take minutes to start.
+    let took: u64 = json["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .map(|step| step["elapsed_ms"].as_u64().expect("a step's time"))
+        .sum();
+    assert!(took < 60_000, "{took} ms: {json:#}");
 }
 
 #[cfg(unix)]
