@@ -20,7 +20,9 @@ use bmux_web_fetch::csp_report::{
     ReportContext, ReportDelivery, ReportingEndpoints, ViolationEvent, report_requests,
 };
 use bmux_web_fetch::headers::HeaderList;
-use bmux_web_fetch::page::{EventsRefused, PageFetcher, ScriptRequest};
+#[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+use bmux_web_fetch::page::EventsRefused;
+use bmux_web_fetch::page::{PageFetcher, ScriptRequest};
 use bmux_web_fetch::transport::Streaming;
 use bmux_web_fetch::{
     BlobEntry, BlockingTransport, Destination, FetchClient, FetchConfig, FetchHost, Fetcher,
