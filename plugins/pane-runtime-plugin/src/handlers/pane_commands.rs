@@ -1048,6 +1048,9 @@ pub(super) async fn mutating<T: Send + 'static>(
     + 'static,
 ) -> Answer<T> {
     let (host, ctx) = plugin.admitted(cx).await?;
+    if let Some(client) = ctx.caller_client_id {
+        super::output_push::client_input(&host, client);
+    }
     if let Err(denied) = ensure_session_mutation_allowed(&ctx, SessionId(session_id), action).await
     {
         return Ok(Err(denied));
@@ -1069,6 +1072,7 @@ async fn direct_input(
         return Err(author::Error::failed("pane direct input cancelled"));
     }
     if let Some(client) = ctx.caller_client_id {
+        super::output_push::client_input(&host, client);
         match super::attach_commands::fast_local_attach_input_check(
             &host,
             ClientId(client),

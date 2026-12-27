@@ -20,11 +20,15 @@
 //! input waits on) queues behind them. Paced, a client that falls behind is sent nothing until it
 //! reports a push applied, and then frames built from the grids as they are then.
 //!
+//! Paced pushes also keep a small gap while output keeps coming ([`PushSpacing`]). It is counted from the last push sent, so it never adds to a wait for
+//! window: behind a slow route the reports are further apart than the gap.
+//!
 //! The same mechanism tells a client that its input producer barriers changed, so it reads them
 //! when they do instead of polling.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+use std::time::Duration;
 use switchy_thread::sync::MutexGuard;
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
@@ -38,6 +42,9 @@ use bmux_pane_runtime_plugin_api::{
     FRAME_PUSH_KIND, OUTPUT_PUSH_KIND, PACED_FRAME_PUSH_KIND, PRODUCER_BARRIERS_CHANGED_KIND,
 };
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_time::Instant;
+
+use super::push_spacing::PushSpacing;
 
 struct Subscription {
     session_id: Uuid,
@@ -53,6 +60,8 @@ struct FrameSubscription {
     max_history_lines: usize,
     observer: bool,
     pacing: Option<FramePacing>,
+    /// How far apart its paced pushes are (unpaced ones are not spaced).
+    spacing: PushSpacing,
     /// The client has frames waiting it has no window for: the host was told it holds data
     /// back for the client (see [`report_held_back`]).
     held_back: bool,
@@ -378,6 +387,7 @@ pub fn subscribe_frames(
             max_history_lines,
             observer: false,
             pacing: None,
+            spacing: PushSpacing::default(),
             held_back: false,
         }),
     );
@@ -422,6 +432,7 @@ pub fn subscribe_paced_frames(
             max_history_lines,
             observer: false,
             pacing: Some(pacing),
+            spacing: PushSpacing::default(),
             held_back: false,
         }),
     );
@@ -451,9 +462,44 @@ pub fn paced_frames_applied(
 /// `client`'s replicas were started over: if its frames are pushed, push the reset frames now
 /// (its panes may have no new output to wake it).
 pub fn frames_reset(host: &crate::runtime::PaneRuntimeHost, client: Uuid) {
-    if frame_subscriptions(host).contains_key(&client) {
+    let pushed = frame_subscriptions(host)
+        .get_mut(&client)
+        .map(|subscription| subscription.spacing.end())
+        .is_some();
+    if pushed {
         wake(host, client);
     }
+}
+
+/// `client` sent input (keys, a paste, the mouse, a new size, a pane command): its next push
+/// goes at once, also one that waits for its gap now, and those after it follow closer.
+pub fn client_input(host: &crate::runtime::PaneRuntimeHost, client: Uuid) {
+    let waiting = frame_subscriptions(host)
+        .get_mut(&client)
+        .is_some_and(|subscription| subscription.spacing.input(Instant::now()));
+    if waiting {
+        wake(host, client);
+    }
+}
+
+/// Wake `client` when the gap its next push waits for ends, in `wait`. Returns whether it will be;
+/// off the host runtime nothing can wait.
+fn wake_after(host: &crate::runtime::PaneRuntimeHost, client: Uuid, wait: Duration) -> bool {
+    let Some(runtime) = bmux_plugin_sdk::rt::RuntimeContext::capture() else {
+        return false;
+    };
+    let host = host.clone();
+    drop(crate::runtime::spawn_on(&runtime, async move {
+        bmux_plugin_sdk::rt::time::sleep(wait).await;
+        let subscribed = frame_subscriptions(&host)
+            .get_mut(&client)
+            .map(|subscription| subscription.spacing.woken())
+            .is_some();
+        if subscribed {
+            wake(&host, client);
+        }
+    }));
+    true
 }
 
 /// `client` disconnected: forget everything pushed to it.
@@ -486,6 +532,7 @@ pub fn observe_frames(
             max_history_lines,
             observer: true,
             pacing: None,
+            spacing: PushSpacing::default(),
             held_back: false,
         }),
     );
@@ -626,14 +673,51 @@ fn pull_frames(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<V
 /// The host can send to `client`: frames for its panes that changed, encoded as the next push of
 /// its paced stream, if it has window for one.
 fn pull_paced_frames(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<Vec<u8>> {
-    let (frames, still_pending) = build_frames(host, client, true)?;
+    bmux_ipc::encode(&next_paced_push(host, client, || {
+        build_frames(host, client, true)
+    })?)
+    .ok()
+}
+
+/// `client`'s next paced push of the frames `build` makes, unless its gap has yet to end.
+fn next_paced_push(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: Uuid,
+    build: impl FnOnce() -> Option<(Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool)>,
+) -> Option<PacedFrames> {
+    if waits_for_gap(host, client) {
+        return None;
+    }
+    let (frames, still_pending) = build()?;
     let (stream, sequence) = count_paced_push(host, client);
-    bmux_ipc::encode(&PacedFrames {
+    Some(PacedFrames {
         stream,
         sequence,
         frames: super::attach_state::frames_record(frames, still_pending),
     })
-    .ok()
+}
+
+/// Whether `client`'s next paced push has to wait for its gap to end; it is woken then.
+fn waits_for_gap(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> bool {
+    let mut subscriptions = frame_subscriptions(host);
+    let Some(subscription) = subscriptions.get_mut(&client) else {
+        return false;
+    };
+    // Without window it is the client's report that wakes it (see `build_frames_with`).
+    let Some(pacing) = subscription.pacing.filter(FramePacing::has_credit) else {
+        return false;
+    };
+    let Some(wait) = subscription
+        .spacing
+        .wait(Instant::now(), pacing.in_flight())
+    else {
+        return false;
+    };
+    if !subscription.spacing.start_waking() || wake_after(host, client, wait) {
+        return true;
+    }
+    subscription.spacing.woken();
+    false
 }
 
 /// Count a paced push to `client`: its stream and sequence. Frames already built are sent even
@@ -642,8 +726,12 @@ fn pull_paced_frames(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Op
 fn count_paced_push(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> (u64, u64) {
     frame_subscriptions(host)
         .get_mut(&client)
-        .and_then(|subscription| subscription.pacing.as_mut())
-        .map_or((0, 0), |pacing| (pacing.stream(), pacing.send()))
+        .and_then(|subscription| {
+            let pacing = subscription.pacing.as_mut()?;
+            subscription.spacing.sent(Instant::now());
+            Some((pacing.stream(), pacing.send()))
+        })
+        .unwrap_or((0, 0))
 }
 
 /// Frames for `client`'s panes that changed, and whether more are pending, for a subscription
@@ -1046,6 +1134,79 @@ mod tests {
         sink.disconnected.lock().unwrap().insert(client);
         assert!(subscribe_paced_frames(&host, client, session, vec![pane], 0, 2).is_none());
         assert!(frame_subscriptions(&host).is_empty());
+    }
+
+    /// Paced pushes to `client` until one has to keep its gap.
+    fn push_until_gapped(host: &crate::runtime::PaneRuntimeHost, client: Uuid, stream: u64) {
+        for _ in 0..100 {
+            if waits_for_gap(host, client) {
+                assert!(next_paced_push(host, client, || panic!("built early")).is_none());
+                return;
+            }
+            // More output arrived while the frame was built, as in a flood it always has.
+            let build = || Some((vec![dummy_frame(Uuid::from_u128(5))], true));
+            let push = next_paced_push(host, client, build).expect("a push");
+            paced_frames_applied(host, client, stream, push.sequence).unwrap();
+        }
+        panic!("pushes never kept a gap");
+    }
+
+    #[switchy_async::test]
+    async fn a_push_held_for_its_gap_is_woken_when_it_ends_or_input_arrives() {
+        let (host, sink) = host();
+        let (client, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let session = Uuid::from_u128(9);
+        let pane = Uuid::from_u128(5);
+        let subscribed = |client| {
+            subscribe_paced_frames(&host, client, session, vec![pane], 0, 8)
+                .unwrap()
+                .stream()
+        };
+        let stream = subscribed(client);
+        subscribed(other);
+        push_until_gapped(&host, client, stream);
+        // One client's gap is not another's.
+        assert!(!waits_for_gap(&host, other));
+        sink.take_wakes();
+
+        // Nothing more happens, and it is woken for the last state.
+        while !sink.take_wakes().contains(&client) {
+            bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        push_until_gapped(&host, client, stream);
+        sink.take_wakes();
+        client_input(&host, client);
+        assert_eq!(sink.take_wakes(), vec![client]);
+        assert!(!waits_for_gap(&host, client));
+
+        // The push after it goes as soon as the client has applied that one.
+        let build = || Some((vec![dummy_frame(pane)], true));
+        let push = next_paced_push(&host, client, build).expect("a push");
+        assert!(waits_for_gap(&host, client));
+        sink.take_wakes();
+        paced_frames_applied(&host, client, stream, push.sequence).unwrap();
+        assert_eq!(sink.take_wakes(), vec![client]);
+        assert!(!waits_for_gap(&host, client));
+    }
+
+    #[test]
+    fn off_the_host_runtime_no_push_waits() {
+        let (host, _sink) = host();
+        let client = Uuid::from_u128(1);
+        subscribe_paced_frames(
+            &host,
+            client,
+            Uuid::from_u128(9),
+            vec![Uuid::from_u128(5)],
+            0,
+            8,
+        )
+        .unwrap();
+        for _ in 0..7 {
+            assert!(!waits_for_gap(&host, client));
+            count_paced_push(&host, client);
+        }
     }
 
     fn dummy_frame(pane_id: Uuid) -> bmux_pane_runtime_state::AttachPaneFrame {

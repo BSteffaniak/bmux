@@ -1479,6 +1479,7 @@ pub async fn attach_set_viewport(
     ctx: &Arc<NativeServiceContext>,
 ) -> Result<AttachViewportSet, AttachCommandError> {
     let client_id = caller_client_id(ctx)?;
+    super::output_push::client_input(host, client_id.0);
     let session_id = SessionId(req.session_id);
     // Sizing the session's panes is input; an attached caller the session
     // policy does not let resize (a view-only device) observes the shared
@@ -1940,6 +1941,7 @@ pub async fn claim_viewport(
         Ok(client_id) => client_id,
         Err(error) => return Ok(Err(error)),
     };
+    super::output_push::client_input(host, client_id.0);
     let session_id = SessionId(req.session_id);
     // Sizing the session's panes is input, as for `attach-set-viewport`.
     match session_action_allowed(host, ctx, session_id, client_id, "pane.resize").await {
@@ -2267,6 +2269,7 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
             return Err(author::Error::failed("attach input cancelled"));
         }
         if let Some(client) = ctx.caller_client_id {
+            super::output_push::client_input(&host, client);
             match fast_local_attach_input_check(&host, ClientId(client), SessionId(session_id)) {
                 Some(FastInputDecision::Allow) => {
                     let target = InputTarget {

@@ -28,6 +28,7 @@ pub mod pane_commands;
 pub mod pane_state;
 mod pointer_grid;
 mod providers;
+mod push_spacing;
 mod spawn;
 
 /// Publish the current per-session focus snapshot on the
