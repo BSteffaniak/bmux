@@ -10,10 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::input::{Keymap, canonical_chord_key};
 use crate::runtime::attach::runtime::{
-    filtered_attach_keybindings, try_attach_keymap_from_bindings,
+    chords_overlap, filtered_attach_keybindings, own_normal_bindings, own_runtime_bindings,
+    try_attach_keymap_from_bindings,
 };
 use crate::runtime::scan_available_plugins;
 use crate::runtime::slot::active_config;
+use crate::runtime::terminal_doctor::without_prefix;
 
 pub(super) fn run_config_path(as_json: bool) -> Result<u8> {
     let paths = active_config().paths;
@@ -711,6 +713,8 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
     }
     warnings.extend(unreachable_mode_warnings(&config, &keymap));
     warnings.extend(global_vs_mode_conflict_warnings(&config));
+    warnings.extend(global_vs_runtime_conflict_warnings(&config, &keymap));
+    warnings.extend(normal_vs_runtime_conflict_warnings(&config));
     warnings.extend(keymap.overlap_warnings());
 
     if as_json {
@@ -1076,6 +1080,47 @@ fn global_vs_mode_conflict_warnings(config: &BmuxConfig) -> Vec<String> {
     warnings
 }
 
+/// Runtime chords that a global one covers: after the prefix, or bare in mode `normal`.
+fn global_vs_runtime_conflict_warnings(config: &BmuxConfig, keymap: &Keymap) -> Vec<String> {
+    let keys = &config.keybindings;
+    let prefix = keys.prefix.trim();
+    let normal = keymap.reachable_modes().contains("normal");
+    let mut warnings = Vec::new();
+    for global in keys.global.keys().map(|key| canonical_chord_key(key)) {
+        for runtime in without_prefix(&canonical_chord_key(prefix), keys.runtime.clone()).keys() {
+            if normal && global == *runtime {
+                warnings.push(format!(
+                    "global chord '{global}' overrides keybindings.runtime chord '{runtime}' in mode 'normal'"
+                ));
+            }
+            if !prefix.is_empty() && global == canonical_chord_key(&format!("{prefix} {runtime}")) {
+                warnings.push(format!(
+                    "global chord '{global}' overrides keybindings.runtime chord '{runtime}' after the prefix"
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+/// Keys of mode `normal` and of the runtime table, neither of them defaults, that cannot both
+/// work: the mode's win, there and, where no key enters it, after the prefix.
+fn normal_vs_runtime_conflict_warnings(config: &BmuxConfig) -> Vec<String> {
+    let runtime = own_runtime_bindings(&config.keybindings);
+    let mut warnings = Vec::new();
+    for (normal, does) in own_normal_bindings(&config.keybindings) {
+        for (chord, action) in &runtime {
+            let same = canonical_chord_key(&normal) == *chord && does == *action;
+            if !same && chords_overlap(&normal, chord) {
+                warnings.push(format!(
+                    "mode 'normal' chord '{normal}' overrides keybindings.runtime chord '{chord}'"
+                ));
+            }
+        }
+    }
+    warnings
+}
+
 /// A value as TOML writes it. What TOML has no value for is a string, unless it starts like
 /// a list, table or quoted string, where that would hide a mistake.
 fn parse_cli_value(raw: &str) -> Result<bmux_toml::edit::Value> {
@@ -1126,6 +1171,52 @@ fn set_key(
 mod tests {
     #[allow(clippy::wildcard_imports)]
     use super::*;
+
+    #[test]
+    fn lint_names_runtime_keys_that_another_table_covers() {
+        let warnings = |source: &str| {
+            let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let file = dir.path().join("bmux.toml");
+            std::fs::write(&file, source).unwrap();
+            let config = BmuxConfig::load_from_path(&file).unwrap();
+            let bindings =
+                crate::runtime::attach::runtime::filtered_attach_keybindings_from_registry(
+                    &config, None,
+                );
+            let keymap = try_attach_keymap_from_bindings(&config, &bindings).unwrap();
+            let mut warnings = global_vs_runtime_conflict_warnings(&config, &keymap);
+            warnings.extend(normal_vs_runtime_conflict_warnings(&config));
+            warnings
+        };
+        assert_eq!(warnings(""), [""; 0]);
+        let tmux = "[composition]\nactive_profile = \"tmux_compat\"\n";
+        assert_eq!(warnings(tmux), [""; 0]);
+        assert_eq!(
+            warnings(
+                "[keybindings.runtime]\ny = \"quit\"\ne = \"quit\"\nw = \"quit\"\n\
+                 [keybindings.modes.normal.bindings]\n\
+                 y = \"detach\"\n\"e x\" = \"detach\"\nw = \"quit\"\n"
+            ),
+            [
+                "mode 'normal' chord 'e x' overrides keybindings.runtime chord 'e'",
+                "mode 'normal' chord 'y' overrides keybindings.runtime chord 'y'",
+            ]
+        );
+        let global = "[keybindings.global]\n\"ctrl+a d\" = \"quit\"\nd = \"quit\"\n";
+        let after =
+            "global chord 'ctrl+a d' overrides keybindings.runtime chord 'd' after the prefix";
+        assert_eq!(warnings(global), [after]);
+        assert_eq!(
+            warnings(&format!(
+                "[keybindings]\ninitial_mode = \"normal\"\n{global}"
+            )),
+            [
+                after,
+                "global chord 'd' overrides keybindings.runtime chord 'd' in mode 'normal'",
+            ]
+        );
+    }
+
     #[test]
     fn resolve_dotted_key_traverses_nested_tables() {
         let input: bmux_toml::Value = bmux_toml::from_str(

@@ -181,6 +181,9 @@ passthrough mode, and without the prefix in mode `normal`, together with the
 keys that plugins propose. A mode's own bindings and `keybindings.global` win
 over them; in mode `normal`, your runtime keys win over its default bindings.
 Write the keys without the prefix (one written with it means the same).
+Where your own keys in mode `normal` and in `keybindings.runtime` are the same,
+or one starts with the other, those of the mode win, after the prefix too as
+long as no key enters the mode; `bmux config profiles lint` names them.
 
 `enter_mode <mode_id>` targets are validated at startup. Invalid targets fail
 startup with a configuration error.

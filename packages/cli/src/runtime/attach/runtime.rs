@@ -17763,21 +17763,27 @@ pub fn try_attach_keymap_from_bindings(
             )
         })
         .collect();
+    let keymap = |modes: &BTreeMap<_, _>, runtime: &BTreeMap<_, _>| {
+        crate::input::Keymap::from_modal_parts_with_scroll(
+            timeout_ms,
+            &config.keybindings.initial_mode,
+            modes,
+            global_bindings,
+            scroll_bindings,
+        )?
+        .with_prefix(&config.keybindings.prefix, runtime)
+    };
+    let enters_normal = keymap(&modal_modes, runtime_bindings)?
+        .reachable_modes()
+        .contains("normal");
     let mut runtime_bindings = runtime_bindings.clone();
     settle_normal_mode(
         &config.keybindings,
         &mut modal_modes,
         &mut runtime_bindings,
-        [global_bindings, scroll_bindings],
+        enters_normal,
     );
-    crate::input::Keymap::from_modal_parts_with_scroll(
-        timeout_ms,
-        &config.keybindings.initial_mode,
-        &modal_modes,
-        global_bindings,
-        scroll_bindings,
-    )?
-    .with_prefix(&config.keybindings.prefix, &runtime_bindings)
+    keymap(&modal_modes, &runtime_bindings)
 }
 
 /// Mode `normal` beside the `runtime` table, by which of its bindings are the user's own (or a
@@ -17789,59 +17795,71 @@ fn settle_normal_mode(
     keybindings: &bmux_config::KeyBindingConfig,
     modes: &mut BTreeMap<String, crate::input::ModalModeConfig>,
     runtime: &mut BTreeMap<String, String>,
-    others: [&BTreeMap<String, String>; 2],
+    enters_normal: bool,
 ) {
+    let give_way = |bindings: &mut BTreeMap<String, String>, to: &BTreeMap<String, String>| {
+        bindings.retain(|chord, _| to.keys().all(|own| !chords_overlap(own, chord)));
+    };
+    let is_normal = |id: &str| bmux_config::KeyBindingConfig::canonical_mode_id(id) == "normal";
+    let Some((_, normal)) = modes.iter_mut().find(|(id, _)| is_normal(id)) else {
+        return;
+    };
+    let own_normal = own_normal_bindings(keybindings);
+    give_way(&mut normal.bindings, &own_runtime_bindings(keybindings));
+    normal.bindings.extend(own_normal.clone());
+    if !enters_normal {
+        give_way(runtime, &own_normal);
+        runtime.extend(own_normal);
+    }
+}
+
+/// The bindings of mode `normal` that are not the defaults.
+pub fn own_normal_bindings(
+    keybindings: &bmux_config::KeyBindingConfig,
+) -> BTreeMap<String, String> {
+    let defaults = BmuxConfig::default().keybindings;
+    keybindings
+        .mode_config("normal")
+        .map_or_default(|mode| not_in(mode.bindings.clone(), &defaults.modes["normal"].bindings))
+}
+
+/// The runtime bindings that are not the defaults, without the prefix.
+pub fn own_runtime_bindings(
+    keybindings: &bmux_config::KeyBindingConfig,
+) -> BTreeMap<String, String> {
+    let prefix = crate::input::canonical_chord_key(keybindings.prefix.trim());
+    not_in(
+        super::super::terminal_doctor::without_prefix(&prefix, keybindings.runtime.clone()),
+        &BmuxConfig::default().keybindings.runtime,
+    )
+}
+
+/// `bindings` without those that `defaults` has too, however they are written there.
+fn not_in(
+    mut bindings: BTreeMap<String, String>,
+    defaults: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
     let binding = |(chord, action): (&String, &String)| {
         Some((
             crate::input::parse_key_chord(chord).ok()?,
             crate::input::parse_runtime_action_name(action).ok()?,
         ))
     };
-    let own = |bindings: &BTreeMap<String, String>, defaults: &BTreeMap<String, String>| {
-        let defaults: Vec<_> = defaults.iter().filter_map(binding).collect();
-        let mut own = bindings.clone();
-        own.retain(|chord, action| {
-            binding((chord, action)).is_none_or(|binding| !defaults.contains(&binding))
-        });
-        own
-    };
-    let give_way = |bindings: &mut BTreeMap<String, String>, to: &BTreeMap<String, String>| {
-        let taken: Vec<_> = to.iter().filter_map(binding).collect();
-        bindings.retain(|chord, action| {
-            binding((chord, action)).is_none_or(|(chord, _)| {
-                taken
-                    .iter()
-                    .all(|(own, _)| !own.starts_with(&chord) && !chord.starts_with(own))
-            })
-        });
-    };
-    let is_normal = |id: &str| bmux_config::KeyBindingConfig::canonical_mode_id(id) == "normal";
-    let enters_normal = is_normal(&keybindings.initial_mode)
-        || modes
-            .values()
-            .map(|mode| &mode.bindings)
-            .chain(others)
-            .chain([&*runtime])
-            .flat_map(BTreeMap::iter)
-            .filter_map(binding)
-            .any(
-                |(_, action)| matches!(action, RuntimeAction::EnterMode(mode) if is_normal(&mode)),
-            );
+    let defaults: Vec<_> = defaults.iter().filter_map(binding).collect();
+    bindings.retain(|chord, action| {
+        binding((chord, action)).is_none_or(|binding| !defaults.contains(&binding))
+    });
+    bindings
+}
 
-    let defaults = BmuxConfig::default().keybindings;
-    let Some((_, normal)) = modes.iter_mut().find(|(id, _)| is_normal(id)) else {
-        return;
-    };
-    let own_normal = own(&normal.bindings, &defaults.modes["normal"].bindings);
-    if enters_normal {
-        let prefix = crate::input::canonical_chord_key(keybindings.prefix.trim());
-        let runtime =
-            super::super::terminal_doctor::without_prefix(&prefix, keybindings.runtime.clone());
-        give_way(&mut normal.bindings, &own(&runtime, &defaults.runtime));
-        normal.bindings.extend(own_normal);
-    } else {
-        give_way(runtime, &own_normal);
-        runtime.extend(own_normal);
+/// Whether both are the same keys, or one starts with the other.
+pub fn chords_overlap(one: &str, other: &str) -> bool {
+    match (
+        crate::input::parse_key_chord(one),
+        crate::input::parse_key_chord(other),
+    ) {
+        (Ok(one), Ok(other)) => one.starts_with(&other) || other.starts_with(&one),
+        _ => false,
     }
 }
 
@@ -29301,6 +29319,21 @@ mod tests {
         assert_eq!(
             typed_with_config(&enters, b"\x02n"),
             ["plugin:bmux.tabs:next-tab"]
+        );
+    }
+
+    /// Only a mode that the prefix's own keys lead to enters `normal`: no key does without them.
+    #[test]
+    fn normal_keys_work_after_the_prefix_until_a_key_leads_to_the_mode() {
+        let own = "[composition]\nactive_profile = \"tmux_compat\"\n\
+                   [keybindings.modes.normal.bindings]\n\
+                   r = \"enter_mode resize\"\ny = \"show_help\"\n\
+                   [keybindings.modes.resize]\nlabel = \"RESIZE\"\npassthrough = false\n\
+                   [keybindings.modes.resize.bindings]\nescape = \"enter_mode normal\"\n";
+        assert_eq!(typed_with_config(own, b"\x02y"), ["show_help"]);
+        assert_eq!(
+            typed_with_config(own, b"\x02r\x1b"),
+            ["enter_mode resize", "enter_mode normal"]
         );
     }
 

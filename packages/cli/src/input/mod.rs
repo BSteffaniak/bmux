@@ -1165,7 +1165,8 @@ impl InputProcessor {
         for event in events {
             match event {
                 InputEvent::Key(decoded) => {
-                    if self.repeats_prefix(&decoded) {
+                    if self.is_prefix_repeat(&decoded) {
+                        self.repeat_prefix(decoded, &mut actions);
                         continue;
                     }
                     if self.pending.is_none() {
@@ -1191,18 +1192,38 @@ impl InputProcessor {
         actions
     }
 
-    /// Whether `decoded` only says that the prefix key, the one key pending, is still held: no
-    /// second press of it.
-    fn repeats_prefix(&self, decoded: &DecodedStroke) -> bool {
+    /// Whether `decoded` only says that the prefix key is still held: no press of it, so it
+    /// neither starts a chord nor goes on with one.
+    fn is_prefix_repeat(&self, decoded: &DecodedStroke) -> bool {
+        let stroke = decoded.bound_as();
+        let is_prefix = |stroke| {
+            self.active_mode
+                .as_deref()
+                .is_some_and(|mode_id| self.keymap.is_doubled_prefix(mode_id, &[stroke, stroke]))
+        };
         decoded.kind == bmux_terminal::event::KeyEventKind::Repeat
-            && self.active_mode.as_deref().is_some_and(|mode_id| {
-                matches!(
-                    self.pending.as_ref().map(|pending| pending.decoded.as_slice()),
-                    Some([first]) if self
-                        .keymap
-                        .is_doubled_prefix(mode_id, &[first.bound_as(), decoded.bound_as()])
-                )
-            })
+            && is_prefix(stroke)
+            && self.pending.as_ref().map_or_else(
+                || !self.scroll_mode || self.keymap.exact_scroll_action(&[stroke]).is_none(),
+                |pending| pending.decoded.iter().all(|key| is_prefix(key.bound_as())),
+            )
+    }
+
+    /// The pane gets the repeats of a prefix key whose press it got: the second one, or one that
+    /// timed out.
+    fn repeat_prefix(&mut self, decoded: DecodedStroke, actions: &mut Vec<RuntimeAction>) {
+        let sent = self
+            .active_mode
+            .as_deref()
+            .is_some_and(|mode_id| self.keymap.doubled_prefix_is_sent(mode_id));
+        if self.pending.is_none() && sent {
+            let pending = PendingChord {
+                started_at: (self.now)(),
+                decoded: vec![decoded],
+                released: Vec::new(),
+            };
+            self.forward_pending(pending, actions);
+        }
     }
 
     fn pending_timed_out(&self) -> bool {
@@ -2831,6 +2852,26 @@ mod tests {
             forwarded(processor.process_terminal_event(prefix(KeyEventKind::Press))),
             b"\x01"
         );
+        // The second press held: the pane has the key, and no new chord starts.
+        assert_eq!(
+            forwarded(processor.process_terminal_event(prefix(KeyEventKind::Repeat))),
+            b"\x01"
+        );
+        assert_eq!(forwarded(processor.process_chunk(b"d")), b"d");
+
+        // Two presses that run a command: their repeats go nowhere.
+        let twice = [("ctrl+a", RuntimeAction::ShowHelp)];
+        let mut processor = new_processor(prefix_keymap("ctrl+a", None, &[], &twice));
+        processor.process_terminal_event(prefix(KeyEventKind::Press));
+        assert_eq!(
+            processor.process_terminal_event(prefix(KeyEventKind::Press)),
+            [RuntimeAction::ShowHelp]
+        );
+        assert_eq!(
+            processor.process_terminal_event(prefix(KeyEventKind::Repeat)),
+            []
+        );
+        assert_eq!(forwarded(processor.process_chunk(b"d")), b"d");
     }
 
     #[test]
