@@ -1494,6 +1494,12 @@ impl FrameDamage {
             || self.content_surface_rects.contains_key(&pane_id)
     }
 
+    /// Whether the extensions are asked for their changes to this surface.
+    #[must_use]
+    pub fn extension_surface_queried(&self, surface_id: Uuid) -> bool {
+        self.extension_query || self.extension_query_surfaces.contains(&surface_id)
+    }
+
     #[must_use]
     pub fn extension_query_requested(&self) -> bool {
         self.extension_query || !self.extension_query_surfaces.is_empty()
@@ -5945,9 +5951,10 @@ mod tests {
         )));
     }
 
-    /// A layer replays (paints its items again) when the pane's content is damaged, and only then.
+    /// A layer replays (paints its items again) where the pane's content or its border is damaged, and only
+    /// there.
     #[test]
-    fn extension_layer_snapshot_replays_only_on_content_damage() {
+    fn extension_layer_snapshot_replays_what_was_painted_over() {
         struct Quiet;
 
         impl bmux_plugin::AttachRenderExtension for Quiet {
@@ -5975,6 +5982,13 @@ mod tests {
             std::sync::Arc::new(Quiet);
         let mut content_damage = FrameDamage::default();
         content_damage.mark_content_surface(pane_id);
+        let mut border_damage = FrameDamage::default();
+        border_damage.mark_extension_surface_rect(
+            surface_id,
+            DamageRect::new(0, 0, 4, 1),
+            (10, 4),
+            DamageCoalescingPolicy::default(),
+        );
         for (content, damage, replay) in [
             (
                 full_content,
@@ -5987,6 +6001,11 @@ mod tests {
                 RenderDamage::Regions(vec![ExtensionRect::new(1, 1, 8, 2)]),
             ),
             (full_content, FrameDamage::default(), RenderDamage::None),
+            (
+                inset_content,
+                border_damage,
+                RenderDamage::Regions(vec![ExtensionRect::new(0, 0, 4, 1)]),
+            ),
         ] {
             let snapshot = ExtensionLayerSnapshot::build(
                 &extension,
