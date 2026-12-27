@@ -417,3 +417,72 @@ const server = http.createServer((q, r) => r.end("x")).listen(0, "127.0.0.1", as
 });
 ---
 1 timeout=7
+### nothing that is sent can add lines
+const server = http.createServer((q, r) => {
+  const attempt = (act) => { try { act(); log("let through"); } catch (error) { log(error.code, JSON.stringify(error.message)); } };
+  for (const link of ["</a>;\r\nX-Evil:1", "</a\r\nX-Evil: 1>", ["</b>", "</a>;\nX-Evil:1"], "</a>;\u010aX-Evil:1"]) attempt(() => r.writeEarlyHints({ link }));
+  attempt(() => r.writeEarlyHints({ link: "</a>", "X-A": "1\r\nX-Evil: 1" }));
+  attempt(() => r.writeEarlyHints({ link: "</a>", "X-A: 1\r\nX-Evil": "1" }));
+  for (const value of ["1\r\nX-Evil: 1", "1\u010d\u010aX-Evil: 1", ["1", "2\nX-Evil: 1"]]) {
+    attempt(() => r.setHeader("X-A", value));
+    attempt(() => r.appendHeader("X-A", value));
+    attempt(() => r.setHeaders(new Map([["X-A", value]])));
+    attempt(() => r.writeHead(200, { "X-A": value }));
+    attempt(() => r.writeHead(200, ["X-A", value]));
+    attempt(() => r.addTrailers({ "X-A": value }));
+  }
+  attempt(() => r.setHeader("X-A: 1\r\nX-Evil", "1"));
+  attempt(() => r.addTrailers({ "X-A: 1\r\nX-Evil": "1" }));
+  attempt(() => r.writeHead(200, "fine\r\nX-Evil: 1"));
+  r.statusMessage = "";
+  r.end();
+}).listen(0, "127.0.0.1", () => {
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.write("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"));
+  let text = "";
+  client.on("data", (piece) => { text += piece; }).on("close", () => { log(/evil/i.test(text), text.replace(/Date: .*GMT/, "Date").split("\r\n")); server.close(); });
+});
+---
+ERR_INVALID_CHAR "Invalid character in header content [\"Link\"]"
+ERR_INVALID_ARG_VALUE "The argument 'hints' must be an array or string of format \"</styles.css>; rel=preload; as=style\". Received '</a\\r\\nX-Evil: 1>'"
+ERR_INVALID_CHAR "Invalid character in header content [\"Link\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"Link\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_HTTP_TOKEN "Header name must be a valid HTTP token [\"X-A: 1\r\nX-Evil\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in trailer content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in trailer content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in header content [\"X-A\"]"
+ERR_INVALID_CHAR "Invalid character in trailer content [\"X-A\"]"
+ERR_INVALID_HTTP_TOKEN "Header name must be a valid HTTP token [\"X-A: 1\r\nX-Evil\"]"
+ERR_INVALID_HTTP_TOKEN "Trailer name must be a valid HTTP token [\"X-A: 1\r\nX-Evil\"]"
+ERR_INVALID_CHAR "Invalid character in statusMessage"
+false [
+  'HTTP/1.1 200 OK',
+  'Date',
+  'Connection: close',
+  'Content-Length: 0',
+  '',
+  ''
+]
+### a head may take less time than a request
+const server = http.createServer({ headersTimeout: 100, requestTimeout: 30000, connectionsCheckingInterval: 10 }, (q, r) => { q.resume().on("end", () => r.end("x")); });
+server.listen(0, "127.0.0.1", () => {
+  const timer = setTimeout(() => log("too late"), 15000);
+  const client = net.connect(server.address().port, "127.0.0.1", () => client.write("GET / HTTP/1.1\r\n")).setEncoding("latin1");
+  client.on("data", (piece) => log(piece.split("\r\n")[0])).on("close", () => { clearTimeout(timer); server.close(); });
+});
+---
+HTTP/1.1 408 Request Timeout

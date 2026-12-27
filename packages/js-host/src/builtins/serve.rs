@@ -40,13 +40,16 @@ fn rules(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Rules> {
     })
 }
 
-/// Bytes of a text whose characters are all bytes.
+/// Bytes of a text whose characters are all bytes. Others become `?`, and never by chance the end
+/// of a line.
 fn narrow(rt: &mut Runtime, value: &Value) -> JsResult<Vec<u8>> {
     let string = rt.to_string(value)?;
     Ok(match rt.string_parts(string) {
         StrUnits::Latin1(bytes) => bytes.to_vec(),
-        #[allow(clippy::cast_possible_truncation)] // As Node writes such text.
-        StrUnits::Utf16(units) => units.iter().map(|unit| *unit as u8).collect(),
+        StrUnits::Utf16(units) => {
+            let narrow = |unit: &u16| u8::try_from(*unit).unwrap_or(b'?');
+            units.iter().map(narrow).collect()
+        }
     })
 }
 

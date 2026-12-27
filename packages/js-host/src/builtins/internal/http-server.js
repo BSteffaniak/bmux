@@ -577,11 +577,12 @@
       if (hints.link === null || hints.link === undefined) return;
       const links = [hints.link].flat();
       for (const link of links) {
-        if (typeof link !== "string" || !/^(?:<[^>]*>)(?:\s*;\s*[^;"\s]+(?:=(")?[^;"\s]*\1)?)*$/.test(link)) {
+        if (typeof link !== "string" || !/^(?:<[^>\r\n]*>)(?:\s*;\s*[^;"\s]+(?:=(")?[^;"\s]*\1)?)*$/.test(link)) {
           throw fail(TypeError, "ERR_INVALID_ARG_VALUE", `The argument 'hints' must be an array or string of format "</styles.css>; rel=preload; as=style". Received ${require("util").inspect(link)}`);
         }
       }
       if (links.length === 0) return;
+      validateHeaderValue("Link", links.join(", "));
       let text = `HTTP/1.1 103 Early Hints\r\nLink: ${links.join(", ")}\r\n`;
       for (const name of Object.keys(hints)) {
         if (name === "link") continue;
