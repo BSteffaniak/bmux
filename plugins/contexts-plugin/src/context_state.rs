@@ -179,6 +179,16 @@ impl ContextState {
         self.contexts.get(&selected).map(Self::to_summary)
     }
 
+    /// The live context the client selected itself, without the fallback of
+    /// [`Self::current_for_client`].
+    #[must_use]
+    pub fn selected_by(&self, client_id: ClientId) -> Option<Uuid> {
+        self.selected_by_client
+            .get(&client_id)
+            .copied()
+            .filter(|id| self.contexts.contains_key(id))
+    }
+
     /// Session bound to the client's currently selected context.
     #[must_use]
     pub fn current_session_for_client(&self, client_id: ClientId) -> Option<SessionId> {

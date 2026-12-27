@@ -373,8 +373,17 @@ async fn prompt_for_bindable_action_argument(
     }
 }
 
+/// Commands that run at once: their arguments are for a command line.
 fn uses_default_palette_arguments(plugin_id: &str, command_name: &str) -> bool {
-    plugin_id == "bmux.pane_runtime" && command_name == "pane-padding-configure"
+    matches!(
+        (plugin_id, command_name),
+        ("bmux.pane_runtime", "pane-padding-configure")
+            | (
+                "bmux.tabs",
+                "next-tab" | "prev-tab" | "last-tab" | "close-current-tab"
+            )
+            | ("bmux.sessions", "detach")
+    )
 }
 
 /// Collect every argument of `command` with one form.
@@ -852,7 +861,11 @@ mod tests {
     }
 
     #[test]
-    fn pane_padding_configurator_uses_default_palette_arguments() {
+    fn some_commands_run_without_asking_for_arguments() {
+        for command in ["next-tab", "prev-tab", "last-tab", "close-current-tab"] {
+            assert!(uses_default_palette_arguments("bmux.tabs", command));
+        }
+        assert!(!uses_default_palette_arguments("bmux.tabs", "goto-tab"));
         assert!(uses_default_palette_arguments(
             "bmux.pane_runtime",
             "pane-padding-configure"

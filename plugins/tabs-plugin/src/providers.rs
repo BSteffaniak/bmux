@@ -10,20 +10,20 @@
 //! (`provider_failed`) with their messages.
 
 use super::{
-    ActiveMarking, FloatingPaneCommandOptions, LaunchPaneRequest, PersonalAction, TabsPlugin,
-    active_tab_panes, close_pane, create_floating_pane, create_tab_with_settings,
+    ActiveMarking, FloatingPaneCommandOptions, LaunchPaneRequest, PersonalAction, Subject,
+    TabsPlugin, active_tab_panes, close_pane, create_floating_pane, create_tab_with_settings,
     focus_direction_name, focus_next_floating_pane, focus_pane, kill_all_tabs, kill_tab,
     launch_pane, list_catalog_with_states, list_floating_panes, list_panes, list_tabs_with_states,
     move_active_floating_pane, move_floating_pane, move_tab, mutate_active_floating_pane,
     mutate_floating_pane, parse_selector, personal_views, place_tab, rename_tab, rename_tab_by_id,
     resize_active_floating_pane, resize_floating_pane, resize_pane, restart_pane, session_scope,
-    set_floating_pane_layer, set_floating_pane_z, split_pane, switch_tab, switch_tab_in,
+    set_floating_pane_layer, set_floating_pane_z, split_pane, subject, switch_tab, switch_tab_in,
     tab_states, zoom_pane, zoomed_pane_id_for_session,
 };
 use crate::declaration::provides::{
-    tabs_catalog_v1, tabs_commands, tabs_personal_actions, tabs_personal_attachment,
-    tabs_personal_commands, tabs_personal_labels, tabs_personal_views, tabs_placement_v1,
-    tabs_session_commands, tabs_state,
+    tabs_catalog_v1, tabs_client_commands, tabs_commands, tabs_personal_actions,
+    tabs_personal_attachment, tabs_personal_commands, tabs_personal_labels, tabs_personal_views,
+    tabs_placement_v1, tabs_session_commands, tabs_state,
 };
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::author::{self, Call};
@@ -697,7 +697,7 @@ impl tabs_session_commands::v1::TabsSessionCommands for TabsPlugin {
         let host = host(cx, "kill-tab")?;
         let killed = async {
             let session = session_scope::resolve(&host, &session).await?;
-            let tab = session_scope::target(&host, Some(session), &target).await?;
+            let tab = session_scope::target(&host, Subject::Caller, Some(session), &target).await?;
             kill_tab(&host, &self.runtime_state, tab, force_local).await
         };
         Ok(killed.await.map_err(tab_failed))
@@ -716,9 +716,29 @@ impl tabs_session_commands::v1::TabsSessionCommands for TabsPlugin {
         let host = host(cx, "switch-tab")?;
         let switched = async {
             let session = session_scope::resolve(&host, &session).await?;
-            switch_tab_in(&host, &self.runtime_state, Some(session), &target).await
+            switch_tab_in(
+                &host,
+                Subject::Caller,
+                &self.runtime_state,
+                Some(session),
+                &target,
+            )
+            .await
         };
         Ok(switched.await.map_err(tab_failed))
+    }
+}
+
+impl tabs_client_commands::v1::TabsClientCommands for TabsPlugin {
+    async fn act(
+        &self,
+        cx: &Call,
+        client_id: Option<Uuid>,
+        pane_id: Option<Uuid>,
+        action: tabs_client_commands::ClientTabAction,
+    ) -> author::Result<Result<tabs_client_commands::ClientTabAck, String>> {
+        let host = host(cx, "act")?;
+        Ok(subject::act(self, &host, client_id, pane_id, action).await)
     }
 }
 

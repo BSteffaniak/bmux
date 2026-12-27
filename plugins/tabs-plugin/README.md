@@ -32,7 +32,10 @@ switches, CLI) feeds the same history.
   workspace). Callers without one (no principal, or acting for no client) walk
   the shared order. `close-current-tab` closes the tab for everyone, without
   asking (it has no default key binding; the tab bar's Close for everyone…
-  asks first).
+  asks first). Run in a shell, these and `switch-tab` act on an attached client
+  of the caller's principal (`tabs-client-commands`): the one named with
+  `--client <id>`, else the one that shows the calling pane, else the only one.
+  With none or several they fail and change nothing.
 - `tab remove-from-view` (prefix `X`) -- remove the current tab from this
   attachment's view; it keeps running and stays discoverable. Every attachment
   bound to the same view that showed the tab moves to its neighbour (next,
@@ -156,4 +159,5 @@ failed_clears = "when_seen" # or "on_next_command"
 - **`tabs-state`** -- `list-tabs` (query)
 - **`tabs-commands`** -- `new-tab` / `rename-tab` / `kill-tab` / `kill-all-tabs` / `switch-tab` (command)
 - **`tabs-session-commands`** (v1) -- `new-tab` / `kill-tab` / `kill-all-tabs` / `switch-tab` within one session (command)
+- **`tabs-client-commands`** (v1) -- `act`: tab navigation from a shell, on an attached client of the caller's principal (command)
 - **`tabs-events`** -- pane-event stream

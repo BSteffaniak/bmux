@@ -52,6 +52,7 @@ fn assert_no_domain_markers(source: &str, context: &str) {
         "tabs-state",
         "tabs-commands",
         "tabs-session-commands",
+        "tabs-client-commands",
         "tabs-events",
         "Request::NewWindow",
         "Request::ListWindows",

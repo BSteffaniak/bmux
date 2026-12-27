@@ -19385,6 +19385,7 @@ Arguments:
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -s, --session <SESSION>           
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -19402,6 +19403,7 @@ Arguments:
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -s, --session <SESSION>           
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -19419,6 +19421,7 @@ Arguments:
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -s, --session <SESSION>           
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -19485,6 +19488,7 @@ Switch to the next workspace tab
 Usage: bmux tab next [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19498,6 +19502,7 @@ Switch to the next workspace tab
 Usage: bmux tab next [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19511,6 +19516,7 @@ Switch to the next workspace tab
 Usage: bmux tab next [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19524,6 +19530,7 @@ Switch to the previous workspace tab
 Usage: bmux tab prev [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19537,6 +19544,7 @@ Switch to the previous workspace tab
 Usage: bmux tab prev [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19550,6 +19558,7 @@ Switch to the previous workspace tab
 Usage: bmux tab prev [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19563,6 +19572,7 @@ Switch to the previously active workspace tab
 Usage: bmux tab last [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19576,6 +19586,7 @@ Switch to the previously active workspace tab
 Usage: bmux tab last [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19589,6 +19600,7 @@ Switch to the previously active workspace tab
 Usage: bmux tab last [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19605,6 +19617,7 @@ Arguments:
   <INDEX>  
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19621,6 +19634,7 @@ Arguments:
   <INDEX>  
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19637,6 +19651,7 @@ Arguments:
   <INDEX>  
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19650,6 +19665,7 @@ Close the current workspace tab
 Usage: bmux tab close-current [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19663,6 +19679,7 @@ Close the current workspace tab
 Usage: bmux tab close-current [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -19676,6 +19693,7 @@ Close the current workspace tab
 Usage: bmux tab close-current [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20573,6 +20591,7 @@ Arguments:
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -s, --session <SESSION>           
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -20590,6 +20609,7 @@ Arguments:
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -s, --session <SESSION>           
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -20607,6 +20627,7 @@ Arguments:
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -s, --session <SESSION>           
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -20673,6 +20694,7 @@ Switch to the next workspace tab
 Usage: bmux next-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20686,6 +20708,7 @@ Switch to the next workspace tab
 Usage: bmux next-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20699,6 +20722,7 @@ Switch to the next workspace tab
 Usage: bmux next-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20712,6 +20736,7 @@ Switch to the previous workspace tab
 Usage: bmux prev-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20725,6 +20750,7 @@ Switch to the previous workspace tab
 Usage: bmux prev-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20738,6 +20764,7 @@ Switch to the previous workspace tab
 Usage: bmux prev-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20751,6 +20778,7 @@ Switch to the previously active workspace tab
 Usage: bmux last-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20764,6 +20792,7 @@ Switch to the previously active workspace tab
 Usage: bmux last-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20777,6 +20806,7 @@ Switch to the previously active workspace tab
 Usage: bmux last-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20793,6 +20823,7 @@ Arguments:
   <INDEX>  
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20809,6 +20840,7 @@ Arguments:
   <INDEX>  
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20825,6 +20857,7 @@ Arguments:
   <INDEX>  
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20838,6 +20871,7 @@ Close the current workspace tab
 Usage: bmux close-current-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20851,6 +20885,7 @@ Close the current workspace tab
 Usage: bmux close-current-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20864,6 +20899,7 @@ Close the current workspace tab
 Usage: bmux close-current-tab [OPTIONS]
 
 Options:
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)

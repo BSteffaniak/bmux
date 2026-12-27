@@ -7,8 +7,9 @@
 //! some commands act on every tab.
 
 use super::{
-    Host, Selector, context_selector_by_id, dispatch_client, list_contexts, parse_selector,
-    resolve_session_id, selector_by_id, selector_matches_context, typed_service_error,
+    Host, Selector, Subject, context_selector_by_id, dispatch_client, list_contexts,
+    parse_selector, resolve_session_id, selector_by_id, selector_matches_context,
+    typed_service_error,
 };
 use bmux_contexts_plugin_api::contexts_bindings_v1;
 use bmux_contexts_plugin_api::contexts_state::{ContextSelector, ContextSummary};
@@ -19,26 +20,36 @@ use switchy_uuid::Uuid;
 /// The target word for the active tab of the session a command acts in.
 const ACTIVE: &str = "active";
 
-/// Split `--session VALUE` (or `-s VALUE`) off a command's arguments, so its
-/// value is never read as a positional argument. The host separates inline
-/// `--session=VALUE` forms before a command runs.
+/// Split `--session VALUE` (or `-s VALUE`) off a command's arguments.
 pub fn split_argument(arguments: &[String]) -> Result<(Option<String>, Vec<String>), String> {
-    let mut session = None;
+    split_option(arguments, &["--session", "-s"])
+        .map_err(|error| format!("{error} (a session name or id)"))
+}
+
+/// Split an option (by its spellings, the long one first) and its value off a
+/// command's arguments, so its value is never read as a positional argument.
+/// The host separates inline `--session=VALUE` forms before a command runs.
+pub fn split_option(
+    arguments: &[String],
+    spellings: &[&str],
+) -> Result<(Option<String>, Vec<String>), String> {
+    let name = spellings[0];
+    let mut value = None;
     let mut rest = Vec::with_capacity(arguments.len());
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
-        if argument != "--session" && argument != "-s" {
+        if !spellings.contains(&argument.as_str()) {
             rest.push(argument.clone());
             continue;
         }
-        let value = arguments
+        let given = arguments
             .next()
-            .ok_or_else(|| "--session requires a session name or id".to_string())?;
-        if session.replace(value.clone()).is_some() {
-            return Err("--session was given more than once".to_string());
+            .ok_or_else(|| format!("{name} requires a value"))?;
+        if value.replace(given.clone()).is_some() {
+            return Err(format!("{name} was given more than once"));
         }
     }
-    Ok((session, rest))
+    Ok((value, rest))
 }
 
 /// The session a command's `--session` names, if it was given.
@@ -108,6 +119,15 @@ async fn bindings(
         .map_err(|error| typed_service_error("contexts-bindings-v1/list-session-bindings", error))
 }
 
+/// The session `tab` runs in.
+pub async fn of_tab(caller: &impl Host, tab: Uuid) -> Result<Option<Uuid>, String> {
+    let bindings = bindings(caller).await?;
+    Ok(bindings
+        .iter()
+        .find(|binding| binding.context_id == tab)
+        .map(|binding| binding.session_id))
+}
+
 /// Every session a tab runs in.
 pub async fn with_tabs(caller: &impl Host) -> Result<BTreeSet<Uuid>, String> {
     let bindings = bindings(caller).await?;
@@ -158,15 +178,22 @@ pub async fn active_tab(caller: &impl Host, session: Uuid) -> Result<ContextSumm
 /// The tab a command's TARGET (a name, an id or `active`) means.
 ///
 /// With a session only its tabs can match. Without one, `active` is the tab
-/// of the session the caller has selected; a caller that selected none (a
+/// the subject has selected; one that selected none (a caller that is a
 /// command run from a shell) has no active tab, and gets an error rather than
 /// some other client's tab.
 pub async fn target(
     caller: &impl Host,
+    subject: Subject,
     session: Option<Uuid>,
     target: &str,
 ) -> Result<ContextSelector, String> {
     if target == ACTIVE {
+        if let (None, Subject::Client(client)) = (session, subject) {
+            let tab = subject.current_tab(caller).await?;
+            return tab
+                .map(|tab| context_selector_by_id(tab.id))
+                .ok_or_else(|| format!("client {client} has no tab selected"));
+        }
         let session = match session {
             Some(session) => session,
             None => resolve_session_id(caller, None)

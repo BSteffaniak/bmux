@@ -50,8 +50,9 @@ use bmux_contexts_plugin_api::contexts_state::{
 };
 use bmux_contexts_plugin_api::{
     contexts_activation_v1, contexts_bindings_v1, contexts_client_selection_v1,
-    contexts_creation_order_v1, contexts_selection_record_v1, contexts_selection_state_v1,
-    contexts_session_removal_v1, contexts_spawn_v1, contexts_visits_v1,
+    contexts_client_view_v1, contexts_creation_order_v1, contexts_selection_record_v1,
+    contexts_selection_state_v1, contexts_session_removal_v1, contexts_spawn_v1,
+    contexts_visits_v1,
 };
 use bmux_plugin::EventBus;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
@@ -559,6 +560,7 @@ impl Plugin for ContextsPlugin {
             .provide::<dyn contexts_activation_v1::v1::ContextsActivationV1>()
             .provide::<dyn contexts_client_selection_v1::v1::ContextsClientSelectionV1>()
             .provide::<dyn contexts_selection_record_v1::v1::ContextsSelectionRecordV1>()
+            .provide::<dyn contexts_client_view_v1::v1::ContextsClientViewV1>()
             .provide::<dyn contexts_bindings_v1::v1::ContextsBindingsV1>()
             .provide::<dyn contexts_session_removal_v1::v1::ContextsSessionRemovalV1>()
             .provide::<dyn contexts_selection_state_v1::v1::ContextsSelectionStateV1>()
@@ -906,6 +908,26 @@ impl contexts_selection_record_v1::v1::ContextsSelectionRecordV1 for ContextsPlu
     }
 }
 
+impl contexts_client_view_v1::v1::ContextsClientViewV1 for ContextsPlugin {
+    fn view_of(
+        &self,
+        _cx: &Call,
+        client_id: Uuid,
+    ) -> impl Future<Output = author::Result<contexts_client_view_v1::ClientView>> + Send {
+        let client = ClientId(client_id);
+        let view = self.events().local_state().and_then(|state| {
+            let state = state
+                .read()
+                .map_err(|_| "context state lock poisoned".to_string())?;
+            Ok(contexts_client_view_v1::ClientView {
+                selected: state.selected_by(client),
+                visits: visits_of(&state, client),
+            })
+        });
+        std::future::ready(view.map_err(author::Error::failed))
+    }
+}
+
 // ── Onward calls ─────────────────────────────────────────────────────
 
 /// Host services for onward calls, or why the call carries none.
@@ -1035,10 +1057,14 @@ async fn list_visits_local(
     let client = resolve_caller_client_id(cx, caller_client_id).await?;
     let state = events.local_state()?;
     let guard = state.read().map_err(|_| "context state lock poisoned")?;
-    Ok(guard
+    Ok(visits_of(&guard, client))
+}
+
+fn visits_of(state: &ContextState, client: ClientId) -> Vec<Uuid> {
+    state
         .visited_by_client
         .get(&client)
-        .map_or_else(Vec::new, |history| history.iter().copied().collect()))
+        .map_or_else(Vec::new, |history| history.iter().copied().collect())
 }
 
 // ── Write handlers (state-local + cross-plugin orchestration) ────────

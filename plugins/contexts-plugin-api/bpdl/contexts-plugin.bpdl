@@ -191,6 +191,22 @@ interface contexts-selection-record-v1 {
     command record-for-client(client-id: uuid, context-id: uuid) -> bool;
 }
 
+// What a client selected and visited, for a plugin that acts on that client's
+// behalf. Gated like `contexts-client-selection-v1`.
+@capability(CONTEXTS_CLIENT_SELECTION_V1)
+@access(manage)
+interface contexts-client-view-v1 {
+    record client-view {
+        // The context the client selected itself. Absent when it selected
+        // none: never a context of another client.
+        selected: uuid?,
+        // Its visits, newest first (see `contexts-visits-v1`).
+        visits: list<uuid>,
+    }
+
+    query view-of(client-id: uuid) -> client-view;
+}
+
 // Which session each context runs, and which context each client selected:
 // what other plugins read of context state (in either packaging mode)
 // without calling back into a context mutation.
@@ -309,6 +325,7 @@ world contexts {
     provide contexts-session-removal-v1;
     provide contexts-client-selection-v1;
     provide contexts-selection-record-v1;
+    provide contexts-client-view-v1;
     provide contexts-bindings-v1;
     provide contexts-selection-state-v1;
     provide contexts-events capability bmux.contexts.read;

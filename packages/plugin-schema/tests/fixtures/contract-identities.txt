@@ -115,6 +115,7 @@ plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-state fc54b83c834
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-commands f6213903d68430094dc3fa032b6cada4dddb79ff476f526338c26ab4f05d55fc
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-client-selection-v1 61ccb15dbf4b580b4bea5f1c05039a9077fcc8b7eb22e9a950187ba54b4c3459
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-selection-record-v1 262bdfddb63f71bf4df7e3c72d70e339220667c146f9a2cbe21c0199f723a13a
+plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-client-view-v1 0067e86a4f19147efa373e39944a71d9f892798634d48c57da4017ce48d1ab7f
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-bindings-v1 ef856236b9bdaf6ad8dad57b20570a367162027762207e931fcc3994c7f5617d
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-selection-state-v1 b2793baf679e45a9d04dea19281972829ceefd37d76ad2e0a4ed5b69643cb746
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-cleared-selections-v1/v1 7c4593c456cc34f9c21d5d74197f7da33e440d073b50be6394a314b4e8ca88de
@@ -234,6 +235,7 @@ plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-state e9b26caf259c622daf33aa4
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-catalog-v1 26c142fcf66cf9572b423be0ec7eab149886a0dfdca9b76f34a7f82ccb7e17e0
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-commands ad11e259a779db9c5f501bb4cf0942008c73bf0f1889154f0221a0342679f181
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-session-commands/v1 35bccede06e7abb75c417e5aa387f19eccf63ed3b82bc51a2f49e3a75f7240e7
+plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-client-commands/v1 958bbab000e76d7fc2aed12cdc9a455d46276ae615c502855c88c52fe8a12a94
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-views/v1 dd19049b366017339a7118f4eccac3cf8a7a23b8c50619d5d16cb41a715f9168
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-commands/v1 8990c3704bbf35432d7fc9478a92c601aebe28075b9ad5dca2c5e31b62b7fbe4
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-attachment/v1 1527f11bbd9472ab6f6a74393662cf741a06703bccc6c488a379287ddf9b7df7

@@ -32,6 +32,7 @@ mod providers;
 mod session_scope;
 mod status;
 mod storage_migration;
+mod subject;
 
 pub use bells::BellAlerts;
 
@@ -55,6 +56,7 @@ use bmux_plugin_sdk::{
     perf_telemetry::{PhaseChannel, emit as emit_phase_timing},
 };
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
+use bmux_tabs_plugin_api::tabs_client_commands::ClientTabAck;
 use bmux_tabs_plugin_api::tabs_commands::{
     FloatingPaneMoveDirection, PaneDirection, PaneResizeDirection, PaneZoomAck, Selector, TabAck,
     TabMovePlacement,
@@ -64,6 +66,7 @@ use bmux_tabs_plugin_api::tabs_personal_attachment as personal_attachment;
 use bmux_tabs_plugin_api::tabs_personal_views;
 use bmux_tabs_plugin_api::tabs_state::{ActiveTabPaneQueryError, ActiveTabPaneSet, TabEntry};
 use std::collections::{BTreeMap, BTreeSet};
+use subject::Subject;
 use switchy_thread::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -1524,6 +1527,7 @@ impl Plugin for TabsPlugin {
             .provide::<dyn declaration::provides::tabs_personal_actions::v1::TabsPersonalActions>()
             .provide::<dyn declaration::provides::tabs_personal_labels::v1::TabsPersonalLabels>()
             .provide::<dyn declaration::provides::tabs_session_commands::v1::TabsSessionCommands>()
+            .provide::<dyn declaration::provides::tabs_client_commands::v1::TabsClientCommands>()
             .commands::<dyn declaration::Commands>()
             // `git status` and `hostname`, for each tab's status.
             .host_io(HostIo::Process)
@@ -2776,6 +2780,24 @@ async fn handle_command(
     let emit_to_stdout = context.invocation_source.is_cli();
     // Navigation walks the caller's personal view when it has one.
     let navigation = plugin.personal_navigation(context.caller_client_id);
+    if let Some(ack) = subject::command(plugin, caller, context).await? {
+        let ClientTabAck { client_id, tab_id } = ack;
+        let command = context.command.as_str();
+        if command != "close-current-tab" && context.caller_client_id == Some(client_id) {
+            cx.record_outcome(
+                COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
+                serde_json::json!(tab_id),
+            );
+        }
+        if emit_to_stdout {
+            match command {
+                "close-current-tab" => println!("closed current tab context {tab_id}"),
+                "switch-tab" => println!("active tab context: {tab_id}"),
+                _ => println!("{command} selected context {tab_id}"),
+            }
+        }
+        return Ok(());
+    }
     match context.command.as_str() {
         "explain-spawn-directory" => {
             let operation = option_value(&context.arguments, "operation")
@@ -2927,7 +2949,7 @@ async fn handle_command(
             let (_, arguments) = session_scope::split_argument(&context.arguments)?;
             let target = positional_value(&arguments)
                 .ok_or_else(|| "missing required TARGET argument".to_string())?;
-            let selector = session_scope::target(caller, session, &target).await?;
+            let selector = session_scope::target(caller, Subject::Caller, session, &target).await?;
             let force_local = has_flag(&context.arguments, "force-local");
             let closed_id = close_context(caller, selector, force_local).await?;
             if emit_to_stdout {
@@ -2963,7 +2985,14 @@ async fn handle_command(
             let (_, arguments) = session_scope::split_argument(&context.arguments)?;
             let target = positional_value(&arguments)
                 .ok_or_else(|| "missing required TARGET argument".to_string())?;
-            let ack = switch_tab_in(caller, &plugin.runtime_state, session, &target).await?;
+            let ack = switch_tab_in(
+                caller,
+                Subject::Caller,
+                &plugin.runtime_state,
+                session,
+                &target,
+            )
+            .await?;
             let context_id = ack
                 .id
                 .ok_or_else(|| "switch-tab did not return selected context id".to_string())?;
@@ -2971,9 +3000,6 @@ async fn handle_command(
                 COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
                 serde_json::json!(context_id),
             );
-            if emit_to_stdout {
-                println!("active tab context: {context_id}");
-            }
             Ok(())
         }
         "move-tab" => {
@@ -3004,6 +3030,7 @@ async fn handle_command(
         "next-tab" => {
             let ack = cycle_tab_in_order(
                 caller,
+                Subject::Caller,
                 &plugin.runtime_state,
                 TabCycleDirection::Next,
                 context.caller_client_id,
@@ -3011,14 +3038,12 @@ async fn handle_command(
             )
             .await?;
             record_selected_context_outcome(cx, &ack);
-            if emit_to_stdout && let Some(id) = ack.id {
-                println!("next-tab selected context {id}");
-            }
             Ok(())
         }
         "prev-tab" => {
             let ack = cycle_tab_in_order(
                 caller,
+                Subject::Caller,
                 &plugin.runtime_state,
                 TabCycleDirection::Previous,
                 context.caller_client_id,
@@ -3026,14 +3051,12 @@ async fn handle_command(
             )
             .await?;
             record_selected_context_outcome(cx, &ack);
-            if emit_to_stdout && let Some(id) = ack.id {
-                println!("prev-tab selected context {id}");
-            }
             Ok(())
         }
         "last-tab" => {
             let ack = cycle_tab_in_order(
                 caller,
+                Subject::Caller,
                 &plugin.runtime_state,
                 TabCycleDirection::Last,
                 context.caller_client_id,
@@ -3041,39 +3064,30 @@ async fn handle_command(
             )
             .await?;
             record_selected_context_outcome(cx, &ack);
-            if emit_to_stdout && let Some(id) = ack.id {
-                println!("last-tab selected context {id}");
-            }
             Ok(())
         }
         "goto-tab" => {
-            let index_str = positional_value(&context.arguments)
-                .ok_or_else(|| "missing required INDEX argument".to_string())?;
-            let index: usize = index_str.parse().map_err(|_| {
-                format!("invalid tab index '{index_str}' (expected 1-based number)")
-            })?;
-            if index == 0 {
-                return Err("tab index must be 1 or greater".to_string());
-            }
-            let ack =
-                goto_tab_in_order(caller, &plugin.runtime_state, index, Some(&navigation)).await?;
+            let index = tab_index(&context.arguments)?;
+            let ack = goto_tab_in_order(
+                caller,
+                Subject::Caller,
+                &plugin.runtime_state,
+                index,
+                Some(&navigation),
+            )
+            .await?;
             record_selected_context_outcome(cx, &ack);
-            if emit_to_stdout && let Some(id) = ack.id {
-                println!("goto-tab {index} selected context {id}");
-            }
             Ok(())
         }
         "close-current-tab" => {
-            let ack = close_current_tab_in_order(
+            close_current_tab_in_order(
                 caller,
+                Subject::Caller,
                 &plugin.runtime_state,
                 context.settings.as_ref(),
                 Some(&navigation),
             )
             .await?;
-            if emit_to_stdout && let Some(id) = ack.id {
-                println!("closed current tab context {id}");
-            }
             Ok(())
         }
         "remove-from-view" => {
@@ -3374,6 +3388,19 @@ fn record_selected_context_outcome(cx: &author::Call, ack: &TabAck) {
             COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
             serde_json::json!(context_id),
         );
+    }
+}
+
+/// `goto-tab`'s INDEX: a position counted from 1.
+fn tab_index(arguments: &[String]) -> Result<usize, String> {
+    let value =
+        positional_value(arguments).ok_or_else(|| "missing required INDEX argument".to_string())?;
+    match value.parse() {
+        Ok(0) => Err("tab index must be 1 or greater".to_string()),
+        Ok(index) => Ok(index),
+        Err(_) => Err(format!(
+            "invalid tab index '{value}' (expected 1-based number)"
+        )),
     }
 }
 
@@ -4620,29 +4647,38 @@ async fn kill_all_tabs(
 
 /// Switch to the tab `target` means ([`session_scope::target`]). A session's
 /// tab is reached in whatever workspace it is; without a session only the
-/// caller's workspace is searched.
+/// subject's workspace is searched.
 async fn switch_tab_in(
     caller: &impl Host,
+    subject: Subject,
     runtime_state: &TabRuntimeStateHandle,
     session: Option<Uuid>,
     target: &str,
 ) -> Result<TabAck, String> {
-    let selector = session_scope::target(caller, session, target).await?;
+    let selector = session_scope::target(caller, subject, session, target).await?;
     if session.is_some()
         && let Some(id) = selector.id
-        && !list_contexts_in_active_workspace(caller)
-            .await?
-            .iter()
-            .any(|context| context.id == id)
+        && !subject_tabs(caller, subject)
+            .await
+            .is_ok_and(|tabs| tabs.iter().any(|tab| tab.id == id))
     {
-        activate_tab_anywhere(caller, id).await?;
+        subject.select_anywhere(caller, id).await?;
         publish_tab_list_snapshot(caller, runtime_state).await;
         return Ok(TabAck {
             ok: true,
             id: Some(id.to_string()),
         });
     }
-    switch_tab(caller, runtime_state, selector).await
+    switch_tab_of(caller, subject, runtime_state, &selector).await
+}
+
+/// The tabs of the workspace the subject is in.
+async fn subject_tabs(caller: &impl Host, subject: Subject) -> Result<Vec<ContextSummary>, String> {
+    let workspace = subject.workspace(caller).await?;
+    Ok(filter_contexts_for_workspace(
+        list_contexts(caller).await?,
+        workspace,
+    ))
 }
 
 #[allow(clippy::needless_pass_by_value)] // Plugin command dispatch passes owned selector from deserialized request
@@ -4651,17 +4687,27 @@ async fn switch_tab(
     runtime_state: &TabRuntimeStateHandle,
     selector: ContextSelector,
 ) -> Result<TabAck, String> {
+    switch_tab_of(caller, Subject::Caller, runtime_state, &selector).await
+}
+
+async fn switch_tab_of(
+    caller: &impl Host,
+    subject: Subject,
+    runtime_state: &TabRuntimeStateHandle,
+    selector: &ContextSelector,
+) -> Result<TabAck, String> {
     let total_started = Instant::now();
     let list_started = Instant::now();
-    let contexts = list_contexts_in_active_workspace(caller).await?;
+    let contexts = subject_tabs(caller, subject).await?;
     let context_list_us = list_started.elapsed().as_micros();
     let states = tab_states(runtime_state);
     let contexts =
         order_contexts_for_navigation_with_states(caller, Some(&states), contexts).await?;
     switch_tab_with_contexts(
         caller,
+        subject,
         runtime_state,
-        &selector,
+        selector,
         &contexts,
         SwitchTabTiming {
             context_list_us,
@@ -4673,17 +4719,18 @@ async fn switch_tab(
 
 async fn switch_tab_with_contexts(
     caller: &impl Host,
+    subject: Subject,
     runtime_state: &TabRuntimeStateHandle,
     selector: &ContextSelector,
     contexts: &[ContextSummary],
     timing: SwitchTabTiming,
 ) -> Result<TabAck, String> {
     let resolve_started = Instant::now();
-    let previous_context = caller_current_tab(caller, contexts).await?;
+    let previous_context = current_tab_among(caller, subject, contexts).await?;
     let context_id = resolve_context_id_from_contexts(contexts, selector)?;
     let resolve_us = resolve_started.elapsed().as_micros();
     let select_started = Instant::now();
-    select_context(caller, context_selector_by_id(context_id)).await?;
+    subject.select(caller, context_id).await?;
     let context_select_us = select_started.elapsed().as_micros();
     let publish_started = Instant::now();
     publish_tab_list_snapshot(caller, runtime_state).await;
@@ -4784,10 +4831,11 @@ type PersonalOrder<'a> = Option<&'a PersonalNavigation<'a>>;
 /// canonical order.
 async fn navigation_contexts(
     caller: &impl Host,
+    subject: Subject,
     runtime_state: &TabRuntimeStateHandle,
     personal: PersonalOrder<'_>,
 ) -> Result<Vec<ContextSummary>, String> {
-    let workspace = active_workspace_id(caller).await;
+    let workspace = subject.workspace(caller).await?;
     let contexts = filter_contexts_for_workspace(list_contexts(caller).await?, workspace);
     let order = match personal {
         Some(navigation) => navigation.order(caller, workspace).await?,
@@ -4814,7 +4862,15 @@ async fn cycle_tab(
     direction: TabCycleDirection,
     caller_client_id: Option<Uuid>,
 ) -> Result<TabAck, String> {
-    cycle_tab_in_order(caller, runtime_state, direction, caller_client_id, None).await
+    cycle_tab_in_order(
+        caller,
+        Subject::Caller,
+        runtime_state,
+        direction,
+        caller_client_id,
+        None,
+    )
+    .await
 }
 
 /// `next-tab`, `prev-tab` and `last-tab` over the caller's navigation order
@@ -4824,6 +4880,7 @@ async fn cycle_tab(
 #[allow(clippy::needless_pass_by_value)] // Plugin command dispatch passes owned direction from deserialized request
 async fn cycle_tab_in_order(
     caller: &impl Host,
+    subject: Subject,
     runtime_state: &TabRuntimeStateHandle,
     direction: TabCycleDirection,
     caller_client_id: Option<Uuid>,
@@ -4831,10 +4888,10 @@ async fn cycle_tab_in_order(
 ) -> Result<TabAck, String> {
     let total_started = Instant::now();
     let list_started = Instant::now();
-    let contexts = navigation_contexts(caller, runtime_state, personal).await?;
+    let contexts = navigation_contexts(caller, subject, runtime_state, personal).await?;
     let context_list_us = list_started.elapsed().as_micros();
     let resolve_started = Instant::now();
-    let selected = current_context(caller).await?.map(|context| context.id);
+    let selected = subject.current_tab(caller).await?.map(|tab| tab.id);
     let current_index =
         selected.and_then(|current| contexts.iter().position(|context| context.id == current));
     // The caller's tab is outside the order (not in its view): next and
@@ -4857,7 +4914,7 @@ async fn cycle_tab_in_order(
             if outside {
                 return Err("no previously active tab available".to_string());
             }
-            let visits = caller_visits(caller).await?;
+            let visits = subject.visits(caller).await?;
             previous_tab_in_workspace(&visits, &contexts, &contexts[index])
                 .ok_or_else(|| "no previously active tab available".to_string())?
         }
@@ -4875,6 +4932,7 @@ async fn cycle_tab_in_order(
     }));
     switch_tab_with_contexts(
         caller,
+        subject,
         runtime_state,
         &context_selector_by_id(target_id),
         &contexts,
@@ -4892,13 +4950,14 @@ async fn goto_tab_by_index(
     runtime_state: &TabRuntimeStateHandle,
     index: usize,
 ) -> Result<TabAck, String> {
-    goto_tab_in_order(caller, runtime_state, index, None).await
+    goto_tab_in_order(caller, Subject::Caller, runtime_state, index, None).await
 }
 
 /// `goto-tab N`: the Nth tab (1-based) of the caller's navigation order
 /// ([`navigation_contexts`]).
 async fn goto_tab_in_order(
     caller: &impl Host,
+    subject: Subject,
     runtime_state: &TabRuntimeStateHandle,
     index: usize,
     personal: PersonalOrder<'_>,
@@ -4908,7 +4967,7 @@ async fn goto_tab_in_order(
         return Err("tab index must be 1 or greater".to_string());
     }
     let list_started = Instant::now();
-    let contexts = navigation_contexts(caller, runtime_state, personal).await?;
+    let contexts = navigation_contexts(caller, subject, runtime_state, personal).await?;
     let context_list_us = list_started.elapsed().as_micros();
     if contexts.is_empty() {
         return Err("no tabs available".to_string());
@@ -4924,6 +4983,7 @@ async fn goto_tab_in_order(
     let target_id = contexts[zero_based].id;
     switch_tab_with_contexts(
         caller,
+        subject,
         runtime_state,
         &context_selector_by_id(target_id),
         &contexts,
@@ -4971,7 +5031,7 @@ async fn close_current_tab(
     runtime_state: &TabRuntimeStateHandle,
     settings: Option<&bmux_toml::Value>,
 ) -> Result<TabAck, String> {
-    close_current_tab_in_order(caller, runtime_state, settings, None).await
+    close_current_tab_in_order(caller, Subject::Caller, runtime_state, settings, None).await
 }
 
 /// `close-current-tab`: close the caller's tab for everyone, first moving the
@@ -4986,18 +5046,24 @@ async fn close_current_tab(
 /// `"keep_empty"` keeps it.
 async fn close_current_tab_in_order(
     caller: &impl Host,
+    subject: Subject,
     runtime_state: &TabRuntimeStateHandle,
     settings: Option<&bmux_toml::Value>,
     personal: PersonalOrder<'_>,
 ) -> Result<TabAck, String> {
     // Asked before the close: a client without a tab left is in no particular
     // workspace.
-    let workspace_id = active_workspace_id(caller).await;
+    let workspace_id = subject.workspace(caller).await?;
     let workspace_tabs = filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id);
-    let current_id = caller_current_tab(caller, &workspace_tabs)
+    let current_id = current_tab_among(caller, subject, &workspace_tabs)
         .await?
         .ok_or_else(|| "no current tab to close".to_string())?;
-    let contexts = navigation_contexts(caller, runtime_state, personal).await?;
+    // The selected tab of a client that did not follow its selection is not the
+    // one its person looks at.
+    let not_closed = |why| format!("{why}; no tab was closed");
+    let shown = subject.must_show(caller, current_id).await;
+    shown.map_err(not_closed)?;
+    let contexts = navigation_contexts(caller, subject, runtime_state, personal).await?;
     let fallback_id = contexts
         .iter()
         .position(|context| context.id == current_id)
@@ -5010,11 +5076,12 @@ async fn close_current_tab_in_order(
                     .map(|context| context.id)
             },
         );
-    // Move to the neighbour before closing, so the caller never lands on an
+    // Move to the neighbour before closing, so the subject never lands on an
     // arbitrary replacement.
     if let Some(fallback_id) = fallback_id {
-        let _ = switch_tab_with_contexts(
+        let moved = switch_tab_with_contexts(
             caller,
+            subject,
             runtime_state,
             &context_selector_by_id(fallback_id),
             &contexts,
@@ -5024,6 +5091,10 @@ async fn close_current_tab_in_order(
             },
         )
         .await;
+        if moved.is_ok() {
+            let shown = subject.must_show(caller, fallback_id).await;
+            shown.map_err(not_closed)?;
+        }
     }
 
     close_context(caller, context_selector_by_id(current_id), false).await?;
@@ -5063,7 +5134,17 @@ async fn caller_current_tab(
     caller: &impl Host,
     contexts: &[ContextSummary],
 ) -> Result<Option<Uuid>, String> {
-    Ok(current_context(caller)
+    current_tab_among(caller, Subject::Caller, contexts).await
+}
+
+/// The subject's current tab, when it is one of `contexts`.
+async fn current_tab_among(
+    caller: &impl Host,
+    subject: Subject,
+    contexts: &[ContextSummary],
+) -> Result<Option<Uuid>, String> {
+    Ok(subject
+        .current_tab(caller)
         .await?
         .map(|context| context.id)
         .filter(|id| contexts.iter().any(|context| context.id == *id)))
@@ -8634,9 +8715,16 @@ mod tests {
         let runtime = runtime_state();
         let cycle = async |direction, order: &PersonalNavigation<'_>| {
             selected(
-                cycle_tab_in_order(&fresh(), &runtime, direction, None, Some(order))
-                    .await
-                    .unwrap(),
+                cycle_tab_in_order(
+                    &fresh(),
+                    Subject::Caller,
+                    &runtime,
+                    direction,
+                    None,
+                    Some(order),
+                )
+                .await
+                .unwrap(),
             )
         };
         assert_eq!(
@@ -8651,7 +8739,7 @@ mod tests {
             "shared order"
         );
         let goto = async |index, order: &PersonalNavigation<'_>| {
-            goto_tab_in_order(&fresh(), &runtime, index, Some(order)).await
+            goto_tab_in_order(&fresh(), Subject::Caller, &runtime, index, Some(order)).await
         };
         assert_eq!(selected(goto(1, &view).await.unwrap()), gamma);
         assert_eq!(selected(goto(2, &view).await.unwrap()), alpha);
@@ -8666,6 +8754,7 @@ mod tests {
         assert!(
             cycle_tab_in_order(
                 &host,
+                Subject::Caller,
                 &runtime,
                 TabCycleDirection::Last,
                 Some(Uuid::from_u128(1)),
@@ -8678,9 +8767,10 @@ mod tests {
         // Closing moves to the view neighbour (alpha is last: the previous
         // member), and the workspace survives because other tabs remain.
         let host = fresh();
-        let closed = close_current_tab_in_order(&host, &runtime, None, Some(&view))
-            .await
-            .unwrap();
+        let closed =
+            close_current_tab_in_order(&host, Subject::Caller, &runtime, None, Some(&view))
+                .await
+                .unwrap();
         assert_eq!(selected(closed), alpha);
         assert_eq!(*host.selected_session_id.lock().unwrap(), Some(gamma));
         let kills = host.kills.lock().unwrap();

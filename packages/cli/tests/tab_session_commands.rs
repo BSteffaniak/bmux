@@ -167,7 +167,26 @@ struct Observer {
 
 impl Observer {
     async fn attach(server: &support::ServerEnv, session: Uuid) -> Self {
-        let mut client = connect(server).await;
+        Self::attach_with(connect(server).await, session).await
+    }
+
+    /// Attach as the person whose command lines the fixture runs.
+    async fn attach_mine(server: &support::ServerEnv, session: Uuid) -> Self {
+        let id = std::fs::read_to_string(server.data_dir.join("runtime/principal-id")).unwrap();
+        let principal = id.trim().parse().unwrap();
+        let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+        let client = BmuxClient::connect_with_principal(
+            &endpoint,
+            support::HANG_GUARD,
+            "tab-session-commands",
+            principal,
+        )
+        .await
+        .unwrap();
+        Self::attach_with(client, session).await
+    }
+
+    async fn attach_with(mut client: BmuxClient, session: Uuid) -> Self {
         let selector = attach_runtime_commands::SessionSelector {
             id: Some(session),
             name: None,
@@ -318,10 +337,14 @@ async fn tab_commands_find_the_sessions_tab_and_workspace() {
         .await
         .unwrap()
         .unwrap();
+    // `switch-tab` acts on an attached terminal. This one follows no selection,
+    // so it already shows the tab.
+    let view = Observer::attach_mine(&fixture.server, dev).await;
     let switched = fixture.ok(&["switch-tab", "active", "--session", "dev"]);
     assert!(switched.contains(&tab), "{switched}");
     let switched = fixture.ok(&["switch-tab", "dev", "--session", "dev"]);
     assert!(switched.contains(&tab), "{switched}");
+    drop(view);
     fixture.ok(&["new-tab", "--session", "dev", "--name", "editor"]);
     let listed = fixture.ok(&["list-tabs", "--json", "--session", "editor"]);
     let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();

@@ -369,6 +369,42 @@ interface tabs-session-commands {
         -> result<tabs-commands.tab-ack, tabs-commands.tab-error>;
 }
 
+// The tab navigation of `bmux next-tab` and the like, run in a shell: it acts on
+// an attached client of the caller's principal, as that client's own key
+// binding would, and never on the caller's short-lived connection.
+@capability(TABS_WRITE)
+@interface-version(1)
+@access(input)
+interface tabs-client-commands {
+    variant client-tab-action {
+        next,
+        previous,
+        last,
+        // The tab at this position, counted from 1.
+        goto { index: u32 },
+        // `target` is as for `tabs-session-commands`; without a session (a
+        // name or id), `active` is the client's own tab.
+        switch { target: string, session: string? },
+        // Close the client's tab for everyone.
+        close-current,
+    }
+
+    record client-tab-ack {
+        client-id: uuid,
+        // The tab selected, or closed.
+        tab-id: uuid,
+    }
+
+    // Act on `client-id`, or without it on the client that shows `pane-id`
+    // (the pane the command runs in), or else on the principal's only
+    // attached client. With none or several, or when only another
+    // principal's client shows the pane, it is an error and nothing changes.
+    // It is also one when the client does not move to the tab in time (it may
+    // be bound to its tab), and then no tab is closed.
+    command act(client-id: uuid?, pane-id: uuid?, action: client-tab-action)
+        -> result<client-tab-ack, string>;
+}
+
 // Durable personal tab views: per-owner arrangements of references to shared
 // tabs. A view never owns a tab's lifetime; removing a reference leaves the
 // tab running and discoverable through `tabs-catalog-v1.list-tabs`.
@@ -909,6 +945,7 @@ world tabs {
     provide tabs-events capability bmux.tabs.read;
     provide tabs-placement-v1;
     provide tabs-session-commands;
+    provide tabs-client-commands;
     provide tabs-personal-views;
     provide tabs-personal-commands;
     provide tabs-personal-attachment;
@@ -1025,6 +1062,9 @@ cli-command switch-tab "Switch active workspace tab" {
     alias tab switch;
     positional 0 target: string required value-name "TARGET";
     option session: string short "s" value-name "SESSION";
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
 }
 
 @access(input)
@@ -1038,29 +1078,44 @@ cli-command move-tab "Move a workspace tab before or after another tab" {
 @access(input)
 cli-command next-tab "Switch to the next workspace tab" {
     alias tab next;
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
     accepts-repeat;
 }
 
 @access(input)
 cli-command prev-tab "Switch to the previous workspace tab" {
     alias tab prev;
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
     accepts-repeat;
 }
 
 @access(input)
 cli-command last-tab "Switch to the previously active workspace tab" {
     alias tab last;
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
 }
 
 @access(input)
 cli-command goto-tab "Switch to a workspace tab by 1-based index" {
     alias tab goto;
     positional 0 index: string required value-name "INDEX";
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
 }
 
 @access(input)
 cli-command close-current-tab "Close the current workspace tab" {
     alias tab close-current;
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
 }
 
 @access(input)

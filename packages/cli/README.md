@@ -414,6 +414,9 @@ bmux new-tab --session dev --name editor
 bmux list-tabs --session dev
 bmux list-tabs --session dev --json
 bmux switch-tab active --session dev
+bmux next-tab
+bmux goto-tab 2 --client 550e8400-e29b-41d4-a716-446655440000
+bmux close-current-tab
 bmux kill-tab active --session dev
 bmux kill-tab active --session dev --force-local
 bmux kill-all-tabs --session dev
@@ -430,13 +433,21 @@ bmux tab kill-all --session dev
 bmux tab kill-all --session dev --force-local
 ```
 
+`detach`, `switch-tab`, `next-tab`, `prev-tab`, `last-tab`, `goto-tab` and
+`close-current-tab` run in a shell act on an attached client of yours, as its own
+key binding would. That is the client named with `--client` (see
+`bmux list-clients`), or else the one that shows the pane the command runs in
+(`BMUX_PANE_ID`), or else your only attached client. With none, or with several to
+choose from, the command fails and changes nothing. `detach --others` detaches
+your other attached clients and leaves that one attached.
+
 Tab target values for `switch`/`kill` support:
 
 - tab name
 - tab UUID
 - `active`: the tab of `--session`, or without it of the session the calling
-  client has selected (a command run from a shell has none, so it needs
-  `--session`)
+  client has selected (`kill-tab` run from a shell has none, so it needs
+  `--session`; `switch-tab` takes that of the client it acts on)
 
 `--session` takes a session name or UUID, and the command then acts on that
 session only. An unknown session, or a name several sessions share, is an error
