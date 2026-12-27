@@ -22985,6 +22985,11 @@ async fn handle_attach_mouse_event_at(
     if view_state.can_write {
         let target_context =
             attach_mouse_target_context(view_state, mouse_event.column, mouse_event.row);
+        if let Some(pane) = target_context.focus_target
+            && pointer_input_closes_selection(view_state, pane, mouse_event)
+        {
+            close_scrollback(client, view_state, pane).await;
+        }
         if !target_context
             .focus_target
             .is_some_and(|pane_id| view_state.scrollback_active_for(pane_id))
@@ -23915,6 +23920,10 @@ pub async fn maybe_forward_attach_mouse_event(
     } else if !in_focused {
         return Ok(false);
     }
+    // The pointer is over history, not over the program's screen.
+    if view_state.scrollback_active_for(focus_target) {
+        return Ok(false);
+    }
 
     let Some(bytes) = attach_mouse_forward_bytes_for_target(
         view_state,
@@ -24449,6 +24458,24 @@ const fn shift_overrides_pane_mouse(mouse_event: MouseEvent) -> bool {
                 | MouseEventKind::Drag(MouseButton::Left | MouseButton::Middle)
                 | MouseEventKind::Up(MouseButton::Left | MouseButton::Middle)
         )
+}
+
+/// Whether a click or the wheel is input for `pane`'s program, which a view that the mouse opened
+/// on its live screen does not hold: the view is closed for it, as for a key.
+fn pointer_input_closes_selection(
+    view_state: &AttachViewState,
+    pane: Uuid,
+    mouse_event: MouseEvent,
+) -> bool {
+    view_state.scrollback_active_for(pane)
+        && !view_state.holds_input_for(pane)
+        && !view_state.input_suspended
+        && matches!(
+            mouse_event.kind,
+            MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        )
+        && !shift_overrides_pane_mouse(mouse_event)
+        && pane_mouse_protocol_reports_event(view_state, Some(pane), mouse_event.kind)
 }
 
 /// The pane a middle click pastes the primary selection into: the one under the pointer, unless
