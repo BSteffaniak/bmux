@@ -37,7 +37,10 @@ impl Dir {
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
+    /// Write a file at a time of its own: filesystems count time in steps, of up to 16 ms, and
+    /// a write in the step of the last look goes unseen until the confirming reading.
     fn write(&self, name: &str, text: &str) {
+        std::thread::sleep(Duration::from_millis(20));
         fs::write(self.file(name), text).unwrap();
     }
 }
@@ -425,9 +428,16 @@ fn fragments_come_and_go_with_their_directory_entries() {
     dir.write("conf.d/1.toml", "size = 1\n");
     bench.settle();
     assert_eq!(live.current().size, 1);
-    dir.write("conf.d/2.toml", "size = 2\n");
+    // Written right after the reading, the directory can still have the same time, as on ext4.
+    // Then only the confirming reading finds the file.
+    fs::write(dir.file("conf.d/2.toml"), "size = 2\n").unwrap();
     bench.settle();
+    bench.pass(2000);
     assert_eq!(live.current().size, 2);
+    // Later it has another time, and the next look is enough.
+    dir.write("conf.d/3.toml", "size = 3\n");
+    bench.settle();
+    assert_eq!(live.current().size, 3);
 }
 
 #[cfg(unix)]
