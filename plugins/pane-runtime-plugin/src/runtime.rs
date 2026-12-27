@@ -29424,7 +29424,7 @@ exit 7"#
             })
         );
         assert!(adapter.starts.lock().unwrap().contains_key(&session));
-        assert!(!adapter.session_exists(session));
+        assert!(!held.runtimes.contains_key(&session));
         assert!(
             adapter.host.session_runs_or_starts(session),
             "its caller is gone, but it starts"
