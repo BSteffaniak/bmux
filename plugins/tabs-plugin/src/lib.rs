@@ -28,6 +28,7 @@ mod bells;
 mod cwd;
 mod durable_storage;
 mod floating_panes;
+mod pane_moves;
 mod personal_views;
 mod providers;
 mod session_scope;
@@ -2159,6 +2160,9 @@ tabs_command_handlers!(
     split_pane,
     resize_pane,
     zoom_pane,
+    swap_pane,
+    rotate_panes,
+    select_layout,
     list_floating_panes,
     create_floating_pane,
     focus_floating_pane,
@@ -2675,6 +2679,9 @@ async fn handle_command(
             let session = command_session(caller, context).await?;
             resize_pane(caller, session.as_ref(), None, direction, 1).await?;
             Ok(())
+        }
+        "swap-pane" | "rotate-panes" | "select-layout" => {
+            pane_moves::arrange_command(caller, context).await
         }
         "zoom-pane" => {
             let session = command_session(caller, context).await?;

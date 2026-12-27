@@ -459,8 +459,10 @@ session's tab; the new tab runs a session of its own. A session started with
 end it with `kill-session`.
 
 The pane commands `focus-pane-in-direction`, `split-pane`, `resize-pane`,
-`zoom-pane`, `close-active-pane`, `restart-pane` and those for
-[floating panes](../../docs/floating-panes.md) take `--session` too.
+`zoom-pane`, `close-active-pane`, `restart-pane`, those for
+[floating panes](../../docs/floating-panes.md) and those that
+[move panes](../../docs/concepts.md#moving-panes) (`swap-pane`, `rotate-panes`,
+`select-layout`) take `--session` too.
 
 When `--session` is omitted, `list-tabs` and `list-floating-panes` list those of
 every session and **`kill-all-tabs` closes every tab**. The other pane commands

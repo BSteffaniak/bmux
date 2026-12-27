@@ -118,12 +118,15 @@ Commands:
   split-pane                       Split the active pane
   resize-pane                      Resize the active pane
   zoom-pane                        Toggle fullscreen zoom on the active pane
+  swap-pane                        Exchange the active pane with the one beside it
+  rotate-panes                     Move every pane of the tab to the next place
+  select-layout                    Make the panes equally large, or arrange them in a named layout
+  connect                          Attach to a saved host, or pair this device with a host
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  connect                          Attach to a saved host, or pair this device with a host
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
@@ -272,12 +275,15 @@ Commands:
   split-pane                       Split the active pane
   resize-pane                      Resize the active pane
   zoom-pane                        Toggle fullscreen zoom on the active pane
+  swap-pane                        Exchange the active pane with the one beside it
+  rotate-panes                     Move every pane of the tab to the next place
+  select-layout                    Make the panes equally large, or arrange them in a named layout
+  connect                          Attach to a saved host, or pair this device with a host
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  connect                          Attach to a saved host, or pair this device with a host
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
@@ -426,12 +432,15 @@ Commands:
   split-pane                       Split the active pane
   resize-pane                      Resize the active pane
   zoom-pane                        Toggle fullscreen zoom on the active pane
+  swap-pane                        Exchange the active pane with the one beside it
+  rotate-panes                     Move every pane of the tab to the next place
+  select-layout                    Make the panes equally large, or arrange them in a named layout
+  connect                          Attach to a saved host, or pair this device with a host
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  connect                          Attach to a saved host, or pair this device with a host
   focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
@@ -21686,6 +21695,213 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux swap-pane --help
+exit 0 stdout
+Exchange the active pane with the one beside it
+
+Usage: bmux swap-pane [OPTIONS] --direction <DIRECTION>
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --direction <DIRECTION>       [possible values: next, prev, left, right, up, down]
+      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux swap-pane -h
+exit 0 stdout
+Exchange the active pane with the one beside it
+
+Usage: bmux swap-pane [OPTIONS] --direction <DIRECTION>
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --direction <DIRECTION>       [possible values: next, prev, left, right, up, down]
+      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help swap-pane
+exit 0 stdout
+Exchange the active pane with the one beside it
+
+Usage: bmux swap-pane [OPTIONS] --direction <DIRECTION>
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --direction <DIRECTION>       [possible values: next, prev, left, right, up, down]
+      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -s, --session <SESSION>           
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux rotate-panes --help
+exit 0 stdout
+Move every pane of the tab to the next place
+
+Usage: bmux rotate-panes [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --direction <DIRECTION>       Which place is next (default: next) [possible values: next, prev]
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux rotate-panes -h
+exit 0 stdout
+Move every pane of the tab to the next place
+
+Usage: bmux rotate-panes [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --direction <DIRECTION>       Which place is next (default: next) [possible values: next, prev]
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help rotate-panes
+exit 0 stdout
+Move every pane of the tab to the next place
+
+Usage: bmux rotate-panes [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --direction <DIRECTION>       Which place is next (default: next) [possible values: next, prev]
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux select-layout --help
+exit 0 stdout
+Make the panes equally large, or arrange them in a named layout
+
+Usage: bmux select-layout [OPTIONS] <LAYOUT>
+
+Arguments:
+  <LAYOUT>  'equal' keeps the arrangement; 'next' and 'prev' go through the others [possible values: equal, columns, rows, main-left, main-top, grid, next, prev]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux select-layout -h
+exit 0 stdout
+Make the panes equally large, or arrange them in a named layout
+
+Usage: bmux select-layout [OPTIONS] <LAYOUT>
+
+Arguments:
+  <LAYOUT>  'equal' keeps the arrangement; 'next' and 'prev' go through the others [possible values: equal, columns, rows, main-left, main-top, grid, next, prev]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help select-layout
+exit 0 stdout
+Make the panes equally large, or arrange them in a named layout
+
+Usage: bmux select-layout [OPTIONS] <LAYOUT>
+
+Arguments:
+  <LAYOUT>  'equal' keeps the arrangement; 'next' and 'prev' go through the others [possible values: equal, columns, rows, main-left, main-top, grid, next, prev]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -s, --session <SESSION>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux connect --help
+exit 0 stdout
+Attach to a saved host, or pair this device with a host
+
+Usage: bmux connect [OPTIONS] [HOST] [SESSION]
+
+Arguments:
+  [HOST]     Saved host (see `bmux remote hosts`)
+  [SESSION]  Session to attach to
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
+      --name <ALIAS>                Name to save the host as (with --pair)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux connect -h
+exit 0 stdout
+Attach to a saved host, or pair this device with a host
+
+Usage: bmux connect [OPTIONS] [HOST] [SESSION]
+
+Arguments:
+  [HOST]     Saved host (see `bmux remote hosts`)
+  [SESSION]  Session to attach to
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
+      --name <ALIAS>                Name to save the host as (with --pair)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help connect
+exit 0 stdout
+Attach to a saved host, or pair this device with a host
+
+Usage: bmux connect [OPTIONS] [HOST] [SESSION]
+
+Arguments:
+  [HOST]     Saved host (see `bmux remote hosts`)
+  [SESSION]  Session to attach to
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
+      --name <ALIAS>                Name to save the host as (with --pair)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux list-floating-panes --help
 exit 0 stdout
 List floating panes
@@ -21926,69 +22142,6 @@ Options:
   -s, --session <SESSION>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux connect --help
-exit 0 stdout
-Attach to a saved host, or pair this device with a host
-
-Usage: bmux connect [OPTIONS] [HOST] [SESSION]
-
-Arguments:
-  [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
-      --name <ALIAS>                Name to save the host as (with --pair)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --device-name <NAME>          Name this device shows to the host owner (with --pair)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux connect -h
-exit 0 stdout
-Attach to a saved host, or pair this device with a host
-
-Usage: bmux connect [OPTIONS] [HOST] [SESSION]
-
-Arguments:
-  [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
-      --name <ALIAS>                Name to save the host as (with --pair)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --device-name <NAME>          Name this device shows to the host owner (with --pair)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help connect
-exit 0 stdout
-Attach to a saved host, or pair this device with a host
-
-Usage: bmux connect [OPTIONS] [HOST] [SESSION]
-
-Arguments:
-  [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
-      --name <ALIAS>                Name to save the host as (with --pair)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --device-name <NAME>          Name this device shows to the host owner (with --pair)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
