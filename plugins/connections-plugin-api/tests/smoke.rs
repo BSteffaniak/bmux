@@ -2,7 +2,7 @@ use bmux_connections_plugin_api::{
     connection_types::{ConnectionError, InvocationOptions, ServiceInvocation, ServiceInvokeKind},
     connections_commands, hosting_admin_state, hosting_commands, hosting_observe, hosting_state,
     hosting_types::{Device, DeviceRole, DeviceState, PairingSession},
-    saved_hosts_state,
+    hosts_state, saved_hosts_state,
 };
 
 #[test]
@@ -43,6 +43,7 @@ fn hosting_interfaces_are_distinct_and_devices_round_trip() {
         hosting_observe::INTERFACE_ID.to_string(),
         hosting_state::INTERFACE_ID.to_string(),
         saved_hosts_state::INTERFACE_ID.to_string(),
+        hosts_state::INTERFACE_ID.to_string(),
     ];
     for (index, id) in ids.iter().enumerate() {
         assert!(!ids[index + 1..].contains(id));

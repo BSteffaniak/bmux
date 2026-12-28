@@ -213,25 +213,6 @@ async fn pair_interactively(
     Ok(saved.alias)
 }
 
-pub fn hosts(context: &NativeCommandContext) -> Result<i32> {
-    let paths = super::paths(context);
-    let hosts = KnownHosts::open(&paths.state_dir, CLIENT_PROFILE)?.list()?;
-    if hosts.is_empty() {
-        switchy_process::println!("No saved hosts. Pair one with `bmux connect --pair`.");
-        return Ok(0);
-    }
-    switchy_process::println!("{:<20} {:<13} {:<10} LAST PATH", "HOST", "HOST KEY", "ROLE");
-    for (alias, host) in hosts {
-        switchy_process::println!(
-            "{alias:<20} {:<13} {:<10} {}",
-            &host.host_key[..host.host_key.len().min(12)],
-            host.role.map_or("-", crate::host::role_name),
-            host.last_path.as_deref().unwrap_or("-")
-        );
-    }
-    Ok(0)
-}
-
 pub fn rename(context: &NativeCommandContext) -> Result<i32> {
     let paths = super::paths(context);
     let [old, new] = positional(&context.arguments, &[])

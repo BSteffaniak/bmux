@@ -25,6 +25,9 @@ pub struct RemoteSettings {
     /// Extra addresses the host advertises in pairing links (for example a port forward).
     pub external_addrs: Vec<std::net::SocketAddr>,
     pub auto_start: bool,
+    /// Whether devices with the full role may run commands here without a
+    /// terminal (`bmux remote exec`). They can type into a shell either way.
+    pub commands: bool,
     /// Links (`switchy_connect`): a connection to a host over every route
     /// the relay policy homes (see `RelayPolicy::homes`), moving between
     /// them without breaking session streams. Off, this side dials and
@@ -99,6 +102,7 @@ impl Default for RemoteSettings {
             bind_addr: None,
             external_addrs: Vec::new(),
             auto_start: false,
+            commands: true,
             links: true,
             link_tuning: RoutePolicyOverrides::default(),
         }
@@ -224,6 +228,11 @@ mod tests {
             load("[remote.relay]\nmode = 'custom'\nurls = ['https://a.example']\nstandby = ['https://b.example']")
                 .is_ok()
         );
+        assert!(
+            defaults.commands,
+            "full devices run commands unless told not to"
+        );
+        assert!(!load("[remote]\ncommands = false").unwrap().commands);
         assert!(defaults.links, "links are on unless turned off");
         assert!(!load("[remote]\nlinks = false").unwrap().links);
         assert!(

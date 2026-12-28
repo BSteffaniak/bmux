@@ -82,6 +82,90 @@ interface saved-hosts-state {
     query list-saved-hosts() -> list<saved-host-types.saved-host>;
 }
 
+interface host-types {
+    // A host that commands can run on (`bmux remote exec`).
+    record host {
+        // What every command calls it: its own name, or `source:name` while
+        // another host has that name too.
+        name: string,
+        // Who knows it: `saved` for this machine's paired hosts, or the id of
+        // the plugin's `host-source`.
+        source: string,
+        // For people: `paired`, or what the source says.
+        how: string,
+        // `direct` or `relay`, from the last connection to a paired host.
+        last_path: string?,
+        // Whether it can be reached now, as far as that is known without
+        // asking it.
+        online: bool?,
+        // The pinned public key of a paired host.
+        host_key: string?,
+    }
+
+    // A host another plugin knows.
+    record known-host {
+        name: string,
+        // Whether it can be reached now, if that is known without waiting.
+        online: bool?,
+    }
+
+    // How to reach a host that is not paired: a program that, given one more
+    // argument, a POSIX shell command line, runs that there with its own
+    // standard streams.
+    record host-program {
+        program: string,
+        args: list<string>,
+    }
+
+    variant host-reach {
+        // A saved host of this machine.
+        saved { alias: string },
+        // `name` is its full one, `source:name`.
+        through { name: string, program: host-program },
+    }
+
+    variant host-error {
+        not-found,
+        // Several sources have a host of that name: these are their full names.
+        several { names: list<string> },
+        // Its source could not say.
+        failed { reason: string },
+    }
+}
+
+// Hosts another plugin can reach, besides the paired ones: computers the user
+// has SSH access to, say. Answers come from what the plugin has at hand; it
+// asks no host and no service.
+extension-point host-source version 1 {
+    data {
+        // Short name, before the colon in `source:name`: lowercase letters,
+        // digits and dashes, and not `saved`.
+        id: string,
+        // How its hosts are reached, for people: `SSH`.
+        name: string,
+    }
+    interface {
+        query list-hosts() -> result<list<host-types.known-host>, string>;
+        // None when it knows no host of that name.
+        query reach(name: string) -> result<host-types.host-program?, string>;
+    }
+}
+
+// Every host this machine can run commands on, whichever plugin knows it.
+// Owner-local: where this machine connects is nobody else's business.
+@capability(CONNECTIONS_INVOKE)
+@access(owner-local)
+interface hosts-state {
+    record hosts {
+        hosts: list<host-types.host>,
+        // Sources that could not say, a line each.
+        problems: list<string>,
+    }
+
+    query list-hosts() -> hosts;
+    query reach(name: string) -> result<host-types.host-reach, host-types.host-error>;
+}
+
 interface hosting-types {
     enum device-role {
         full,
@@ -534,6 +618,7 @@ interface share-moves {
 world connections {
     provide connections-commands;
     provide saved-hosts-state;
+    provide hosts-state;
     provide hosting-commands;
     provide hosting-admin-state;
     provide hosting-observe;
@@ -640,7 +725,7 @@ cli-command remote-status "Show remote access, paired devices, live connections 
     option json: boolean summary "Print output as JSON";
 }
 
-cli-command remote-log "Show the remote access audit log: pairings, revocations, connections (host)" {
+cli-command remote-log "Show the remote access audit log: pairings, connections, commands (host)" {
     path remote log;
     option limit: integer value-name "N" summary "Newest events to show (default 50, at most 1000)";
     option json: boolean summary "Print output as JSON";
@@ -656,8 +741,43 @@ cli-command remote-doctor "Diagnose the connection to a saved host step by step"
     option json: boolean summary "Print output as JSON";
 }
 
-cli-command remote-hosts "List hosts saved on this device" {
+cli-command remote-hosts "List the hosts this device can reach" {
     path remote hosts;
+    option check: boolean summary "Ask each host now whether it is online and takes commands";
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command remote-exec "Run a command on a host, with its input, output and exit code" {
+    path remote exec;
+    positional 0 host: string required value-name "HOST" summary "Host (see `bmux remote hosts`)";
+    positional 1 command: string
+        multiple
+        required
+        trailing-var-arg
+        allow-hyphen-values
+        value-name "COMMAND"
+        summary "The program and its arguments, as they are: no shell reads them";
+    option dir: string value-name "DIR" summary "Where to run it (default: the home directory there)";
+    option env: string multiple value-name "NAME[=VALUE]" summary "Set a variable for it, or pass on this one's (repeatable)";
+    option id: string
+        value-name "ID"
+        summary "Name this run, to ask for its result later (default: a new one)";
+    option result: string
+        value-name "FILE"
+        summary "Write how it ended to FILE as JSON, also when bmux itself failed";
+}
+
+cli-command remote-result "Ask a host what became of a command run there" {
+    path remote result;
+    positional 0 host: string required value-name "HOST" summary "Host (see `bmux remote hosts`)";
+    positional 1 id: string required value-name "ID" summary "The run's id (see `bmux remote exec --id`)";
+    option json: boolean summary "Print output as JSON";
+}
+
+// The host's side for hosts reached by a program (`host-source`): one request
+// on standard input and output.
+cli-command remote-serve-command "Answer a `remote exec` that reached this host over SSH (host)" {
+    path remote serve-command;
 }
 
 cli-command remote-rename "Rename a saved host on this device" {
@@ -744,6 +864,7 @@ cli-help "remote" { summary "Remote access: pairing, devices and saved hosts"; o
 cli-help "remote disable" { order 1; }
 cli-help "remote doctor" { order 12; }
 cli-help "remote enable" { order 0; }
+cli-help "remote exec" { order 14; }
 cli-help "remote forget" { order 10; }
 cli-help "remote hosts" { order 8; }
 cli-help "remote list" { order 3; }
@@ -751,6 +872,8 @@ cli-help "remote log" { order 11; }
 cli-help "remote pair" { order 2; }
 cli-help "remote rename" { order 9; }
 cli-help "remote reset" { order 13; }
+cli-help "remote result" { order 15; }
 cli-help "remote revoke" { order 5; }
 cli-help "remote role" { order 6; }
+cli-help "remote serve-command" { order 16; }
 cli-help "remote status" { order 7; }

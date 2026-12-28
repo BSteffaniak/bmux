@@ -23,7 +23,9 @@ use bmux_connections_plugin_api::hosting_commands;
 use bmux_connections_plugin_api::hosting_types::{DeviceRole, PairingEventKind};
 use bmux_ipc::transport::ErasedIpcStream;
 use bmux_permissions_plugin_api::remote_role_types::{RemoteRole, RemoteRoleAck};
-use bmux_permissions_plugin_api::{peer_role_commands, remote_role_commands, remote_role_state};
+use bmux_permissions_plugin_api::{
+    peer_role_commands, remote_rights, remote_role_commands, remote_role_state,
+};
 use bmux_plugin::stream_admission::{
     StreamAdmissionBinding, StreamIngress, StreamIngressError, StreamIngressHandle,
 };
@@ -116,6 +118,12 @@ impl remote_role_state::v1::RemoteRoleState for FakeRoles {
     }
 }
 
+impl remote_rights::v1::RemoteRights for FakeRoles {
+    async fn may_run_commands(&self, _cx: &Call, principal_id: Uuid) -> author::Result<bool> {
+        Ok(self.get(principal_id) == Some(RemoteRole::Full))
+    }
+}
+
 type Accepted = (ErasedIpcStream, Arc<StreamAdmissionBinding>);
 
 /// The server's side of admitted streams: the test receives each one.
@@ -167,6 +175,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
         .fake::<dyn remote_role_commands::v1::RemoteRoleCommands, _>(roles.clone())?
         .fake::<dyn peer_role_commands::v1::PeerRoleCommands, _>(roles.clone())?
         .fake::<dyn remote_role_state::v1::RemoteRoleState, _>(roles.clone())?
+        .fake::<dyn remote_rights::v1::RemoteRights, _>(roles.clone())?
         .load(bmux_connections_plugin::plugin_crate())
         .await?;
     let hosting = host.remote::<hosting_commands::v1::Client>();

@@ -7,10 +7,10 @@ use crate::roles::{PermissionsGrants, RoleGrants};
 use crate::trust::{Device, DeviceState, Role};
 use bmux_connections_plugin_api::hosting_types::{self as api, DeviceRole, PairingEventKind};
 use bmux_connections_plugin_api::{
-    connection_types, connections_commands, forward_tunnels, hosting_admin_state, hosting_commands,
-    hosting_identity, hosting_links, hosting_observe, hosting_state, pairing_client_commands,
-    peer_pairing_commands, peer_trust_commands, peer_trust_state, peer_trust_types,
-    saved_host_types, saved_hosts_state, share_links,
+    connection_types, connections_commands, forward_tunnels, host_types, hosting_admin_state,
+    hosting_commands, hosting_identity, hosting_links, hosting_observe, hosting_state, hosts_state,
+    pairing_client_commands, peer_pairing_commands, peer_trust_commands, peer_trust_state,
+    peer_trust_types, saved_host_types, saved_hosts_state, share_links,
 };
 use bmux_plugin_sdk::author::{self, Call};
 use std::time::Duration;
@@ -643,6 +643,24 @@ impl connections_commands::v1::ConnectionsCommands for ConnectionsInstance {
             .cloned()
             .unwrap_or_else(bmux_plugin_sdk::ServiceCancellation::none);
         Ok(crate::invoke::invoke(&paths, &cancellation, invocation).await)
+    }
+}
+
+impl hosts_state::v1::HostsState for ConnectionsInstance {
+    async fn list_hosts(&self, cx: &Call) -> author::Result<hosts_state::Hosts> {
+        require_local_or_internal(cx).await?;
+        let paths = self.config_paths()?;
+        self.sources().all(&paths).await.map_err(failed)
+    }
+
+    async fn reach(
+        &self,
+        cx: &Call,
+        name: String,
+    ) -> author::Result<Result<host_types::HostReach, host_types::HostError>> {
+        require_local_or_internal(cx).await?;
+        let paths = self.config_paths()?;
+        self.sources().reach(&paths, &name).await.map_err(failed)
     }
 }
 
