@@ -135,7 +135,7 @@ impl PlaybookConfig {
         }
         for (name, path) in &self.resources {
             bmux_error::ensure!(
-                path.is_absolute(),
+                switchy_fs::is_absolute(path),
                 "resource requires file-based resolution"
             );
             environment.insert(

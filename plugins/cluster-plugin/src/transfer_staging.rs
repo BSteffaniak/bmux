@@ -294,7 +294,7 @@ const fn trusted_owner(metadata: &Metadata, uid: u32) -> bool {
 // world-writable.
 fn open_trusted_path(path: &Path) -> io::Result<Dir> {
     use std::path::Component;
-    if !path.is_absolute() {
+    if !switchy_fs::is_absolute(path) {
         return Err(io::Error::other("staging path must be absolute"));
     }
     let uid = switchy_fs::sync::current_uid()?;

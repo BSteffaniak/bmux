@@ -37,7 +37,7 @@ pub fn exists(path: &Path) -> bool {
 /// Fails when `state_dir` is not absolute, can't be created or resolved, or
 /// when `connections` can't be created or isn't an owner-only directory.
 pub fn connections_dir(state_dir: &Path) -> Result<PathBuf> {
-    if !state_dir.is_absolute() {
+    if !switchy_fs::is_absolute(state_dir) {
         bail!("connections storage requires an absolute state directory");
     }
     create_dir_all_durably(state_dir).context("create state directory")?;

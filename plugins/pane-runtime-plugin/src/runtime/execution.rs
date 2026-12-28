@@ -868,7 +868,7 @@ pub(crate) fn validate_options(options: &ProgramOptions) -> Result<(), Execution
     }
     if let Some(cwd) = &options.cwd {
         let path = std::path::Path::new(cwd);
-        if cwd.contains('\0') || !path.is_absolute() || !crate::files::is_dir(path) {
+        if cwd.contains('\0') || !switchy_fs::is_absolute(path) || !crate::files::is_dir(path) {
             return Err(invalid(
                 "cwd must be an existing absolute execution-host directory",
             ));

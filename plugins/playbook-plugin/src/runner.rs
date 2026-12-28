@@ -163,7 +163,7 @@ impl Owner {
         }
         let allowed = canonical(&spec.allowed_root)?;
         let source_path = Path::new(&spec.source);
-        if !source_path.is_absolute() {
+        if !switchy_fs::is_absolute(source_path) {
             return Err("source path must be absolute".into());
         }
         let source = source_path.to_path_buf();
@@ -802,7 +802,7 @@ impl Drop for Run {
 
 fn canonical(path: &str) -> Result<PathBuf> {
     let path = Path::new(path);
-    if !path.is_absolute() {
+    if !switchy_fs::is_absolute(path) {
         return Err("paths must be explicit and absolute".into());
     }
     fs::canonicalize(path).map_err(message)

@@ -7,6 +7,11 @@ use std::path::Path;
 pub use switchy_fs::simulator::sync::DirEntry;
 pub use switchy_fs::sync::{File, Metadata, canonicalize, metadata, symlink_metadata};
 
+/// Whether `path` is absolute.
+pub fn is_absolute(path: &Path) -> bool {
+    switchy_fs::is_absolute(path)
+}
+
 /// The entries of `directory`.
 pub fn read_dir(directory: &Path) -> io::Result<impl Iterator<Item = io::Result<DirEntry>>> {
     Ok(switchy_fs::sync::read_dir_sorted(directory)?

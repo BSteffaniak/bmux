@@ -100,7 +100,7 @@ pub(crate) fn retain_executable(
     if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("invalid executable SHA-256 identity".into());
     }
-    if !directory.is_absolute() {
+    if !switchy_fs::is_absolute(directory) {
         return Err("executable image root must be absolute".into());
     }
     let retained = directory.join(format!("{owner}-{hash}"));

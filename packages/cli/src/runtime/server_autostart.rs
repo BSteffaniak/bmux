@@ -557,7 +557,7 @@ fn resolve_executable(explicit: Option<&str>) -> Result<PathBuf> {
 }
 
 fn absolutize(path: PathBuf) -> Result<PathBuf> {
-    if path.is_absolute() {
+    if switchy_fs::is_absolute(&path) {
         Ok(path)
     } else {
         Ok(std::env::current_dir()

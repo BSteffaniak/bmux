@@ -15,7 +15,6 @@
 //! ever runs in a trusted directory.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use bmux_agents_plugin_api::agent_states::{AgentSnapshot, AgentState, PaneAgent};
@@ -903,7 +902,7 @@ pub async fn hostname() -> Option<String> {
 /// unavailable, or when it takes longer than [`PROCESS_TIMEOUT`].
 pub async fn git_status(directory: &str) -> Option<GitStatus> {
     // Git takes a relative one from the server's own directory.
-    if !Path::new(directory).is_absolute() {
+    if !switchy_fs::is_absolute(directory) {
         return None;
     }
     // Repository configuration can name commands git runs during `status`

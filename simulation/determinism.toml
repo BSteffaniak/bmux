@@ -42,6 +42,10 @@ forbid = [
     "redb::backends::FileBackend",
     "Url::socket_addrs",
     ".socket_addrs(",
+    # The host's answer, which on Windows wants a drive: a simulated path has none, on any
+    # host. `switchy_fs::is_absolute` knows both.
+    ".is_absolute(",
+    "Path::is_absolute",
 ]
 
 # What `cargo sim --status` measures, and the committed record its `--check` holds it to.
