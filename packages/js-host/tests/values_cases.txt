@@ -404,3 +404,41 @@ nested arrays error
 nested maps error
 nested sets error
 nested errors error
+### tags that V8 skips, orders it wants, lengths it rounds
+const v8=require("v8"),util=require("util");const t=(h)=>{try{const v=v8.deserialize(Buffer.from("ff0f"+h,"hex"));console.log(h,v instanceof Error?[v.name,Object.prototype.hasOwnProperty.call(v,"message")&&v.message,typeof v.stack==="string"&&v.stack.slice(0,4),v.cause]:v)}catch(e){console.log(h,e.message)}};
+for(const h of ["725245522e","7252522e","726d22016152522e","726d2201615273220162522e","7273220162522e","7273220162 6d220161 2e".replaceAll(" ",""),"726d2201616d2201622e","725273220162 2e".replace(" ",""),"7273220162 632a 2e".replaceAll(" ",""),"7263302e","726330730162","7273220162 7322 0163 2e".replaceAll(" ",""),"3f024902","3f053f064902","6f22016 13f0349027b01".replaceAll(" ",""),"5e3f00","5222016155","5222016140","5222016101","3f0000490a","726330732201622e","726d2201616330732201622e","727322016263302e","6330","4400","6f3f0222016149027b01","6f2201613f0249027b01","41013f02490224 0001".replace(" ",""),"5c0303010203","5c03020102","5c07050102030405","5c0a03010203","3f","723f022e"])t(h);
+---
+725245522e Unable to deserialize cloned data.
+7252522e Unable to deserialize cloned data.
+726d22016152522e Unable to deserialize cloned data.
+726d2201615273220162522e Unable to deserialize cloned data.
+7273220162522e Unable to deserialize cloned data.
+72732201626d2201612e Unable to deserialize cloned data.
+726d2201616d2201622e Unable to deserialize cloned data.
+7252732201622e [ 'RangeError', false, 'b', undefined ]
+7273220162632a2e Unable to deserialize cloned data.
+7263302e [ 'Error', false, false, null ]
+726330730162 Unable to deserialize cloned data.
+7273220162732201632e Unable to deserialize cloned data.
+3f024902 1
+3f053f064902 1
+6f2201613f0349027b01 { a: 1 }
+5e3f00 Unable to deserialize cloned data.
+5222016155 Unable to deserialize cloned data.
+5222016140 Unable to deserialize cloned data.
+5222016101 /a/g
+3f0000490a 5
+726330732201622e Unable to deserialize cloned data.
+726d2201616330732201622e Unable to deserialize cloned data.
+727322016263302e [ 'Error', false, 'b', null ]
+6330 Unable to deserialize cloned data.
+4400 Unable to deserialize cloned data.
+6f3f0222016149027b01 { a: 1 }
+6f2201613f0249027b01 { a: 1 }
+41013f024902240001 [ 1 ]
+5c0303010203 Int16Array(1) [ 513 ]
+5c03020102 Int16Array(1) [ 513 ]
+5c07050102030405 Float32Array(1) [ 1.539989614439558e-36 ]
+5c0a03010203 <Buffer 01 02 03>
+3f Unable to deserialize cloned data.
+723f022e Unable to deserialize cloned data.

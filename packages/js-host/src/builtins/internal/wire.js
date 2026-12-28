@@ -356,9 +356,16 @@
       return this.#bytes.toString(encoding, at, at + length);
     }
     // The next tag. Zeros are there to fill.
+    // The next tag, after what V8 only pads with or has for checks of its own.
     #peek() {
-      while (this.#bytes[this.#at] === 0) this.#at++;
-      return this.#bytes[this.#at];
+      for (;; this.#at++) {
+        const tag = this.#bytes[this.#at];
+        if (tag === code("?")) {
+          this.#at++;
+          this.#varint();
+          this.#at--;
+        } else if (tag !== 0) return tag;
+      }
     }
     #string() {
       const value = this.#any();
@@ -439,8 +446,8 @@
           const id = this.#objects.push(undefined) - 1;
           const source = this.#string();
           const bits = this.#varint();
-          if (bits >= 1 << FLAGS.length) throw damaged();
-          const flags = Array.from(FLAGS).filter((flag, i) => bits & 1 << i && flag !== "l").join("");
+          if (bits >= 1 << FLAGS.length || bits & 1 << FLAGS.indexOf("l")) throw damaged();
+          const flags = Array.from(FLAGS).filter((flag, i) => bits & 1 << i).join("");
           return this.#objects[id] = new RegExp(source, flags);
         }
         case ";": {
@@ -539,16 +546,22 @@
     }
     #error() {
       const id = this.#objects.push(undefined) - 1;
-      let Class = Error;
+      // Each part is there or not, but in this order. V8 reads these tags as numbers.
+      const next = () => this.#varint() & 255;
+      let tag = next();
+      const Class = ERROR_OF_TAG.get(tag);
+      if (Class) tag = next();
       const own = {};
-      for (let tag; (tag = this.#byte()) !== code(".");) {
-        if (tag === code("m")) own.message = this.#string();
-        else if (tag === code("s")) own.stack = this.#string();
-        else if (tag === code("c")) own.cause = this.#any();
-        else if (ERROR_OF_TAG.has(tag)) Class = ERROR_OF_TAG.get(tag);
-        else throw damaged();
-      }
-      const error = new Class();
+      const part = (name, wanted, read) => {
+        if (tag !== code(wanted)) return;
+        own[name] = read();
+        tag = next();
+      };
+      part("message", "m", () => this.#string());
+      part("stack", "s", () => this.#string());
+      part("cause", "c", () => this.#any());
+      if (tag !== code(".")) throw damaged();
+      const error = new (Class ?? Error)();
       own.stack ??= undefined;
       for (const name of keys(own)) defineProperty(error, name, { value: own[name], writable: true, enumerable: false, configurable: true });
       return this.#objects[id] = error;
@@ -617,9 +630,10 @@
       if (kind === BUFFER) return bytes;
       const View = globalThis[KINDS[kind]];
       const each = View?.BYTES_PER_ELEMENT ?? 1;
-      if (!View || bytes.length % each) throw damaged();
-      const { buffer, byteOffset, length } = bytes;
-      return byteOffset % each === 0 ? new View(buffer, byteOffset, length / each) : new View(buffer.slice(byteOffset, byteOffset + length));
+      if (!View) throw damaged();
+      const { buffer, byteOffset } = bytes;
+      const length = Math.floor(bytes.length / each);
+      return byteOffset % each === 0 ? new View(buffer, byteOffset, length) : new View(buffer.slice(byteOffset, byteOffset + length * each));
     }
   }
 
