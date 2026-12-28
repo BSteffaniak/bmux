@@ -42,6 +42,22 @@ impl TerminalColorsHandle {
     }
 }
 
+/// Has a [`RawReader`] end once it delivered what it read already.
+#[cfg(unix)]
+#[derive(Clone)]
+struct Finisher {
+    asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    waker: InputWaker,
+}
+
+#[cfg(unix)]
+impl Finisher {
+    fn finish(&self) {
+        self.asked.store(true, std::sync::atomic::Ordering::Release);
+        self.waker.wake();
+    }
+}
+
 /// A [`RawInput`] on its own thread, blocked in [`RawInput::wait`] and handing
 /// each packet to a delivery callback. Stopping wakes the wait, so shutdown is
 /// prompt without any polling; dropping stops and joins the thread, releasing
@@ -49,7 +65,7 @@ impl TerminalColorsHandle {
 #[cfg(unix)]
 struct RawReader {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    waker: InputWaker,
+    finisher: Finisher,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -67,18 +83,29 @@ impl RawReader {
     ) -> Self {
         use std::sync::atomic::Ordering;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let waker = reader.waker();
+        let finisher = Finisher {
+            asked: std::sync::Arc::default(),
+            waker: reader.waker(),
+        };
         let stopped = std::sync::Arc::clone(&stop);
+        let finishing = std::sync::Arc::clone(&finisher.asked);
         let thread = std::thread::Builder::new()
             .name("bmux-terminal-input".to_owned())
             .spawn(move || {
                 while !stopped.load(Ordering::Acquire) {
-                    match reader.wait() {
+                    let finishing = finishing.load(Ordering::Acquire);
+                    let packet = if finishing {
+                        reader.next_read()
+                    } else {
+                        reader.wait()
+                    };
+                    match packet {
                         Ok(Some(packet)) => {
                             if !deliver(Ok(packet)) {
                                 break;
                             }
                         }
+                        Ok(None) if finishing => break,
                         // Woken: check whether to stop.
                         Ok(None) => {}
                         Err(error) => {
@@ -91,14 +118,14 @@ impl RawReader {
             .expect("spawn terminal input thread");
         Self {
             stop,
-            waker,
+            finisher,
             thread: Some(thread),
         }
     }
 
     fn request_stop(&self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
-        self.waker.wake();
+        self.finisher.waker.wake();
     }
 
     /// Stop and await the thread without blocking the async runtime.
@@ -124,7 +151,7 @@ impl Drop for RawReader {
 #[cfg(unix)]
 struct RawEventStream {
     receiver: mpsc::BoundedReceiver<Result<Event, std::io::Error>>,
-    _reader: Option<RawReader>,
+    reader: Option<RawReader>,
 }
 
 #[cfg(unix)]
@@ -135,40 +162,49 @@ impl RawEventStream {
     /// [`TERMINAL_COLORS_EVENT`] notification; without it they are discarded
     /// like other opaque input.
     fn open(capacity: usize, colors: Option<TerminalColorState>) -> Self {
-        let (sender, receiver) = mpsc::channel(capacity.max(1));
         match RawInput::open_stdout_tty() {
-            Ok(reader) => {
-                let reader = RawReader::spawn(reader, move |packet| match packet {
-                    Ok(RawInputPacket::Opaque(frame))
-                        if colors
-                            .as_ref()
-                            .is_some_and(|colors| observe_colors(colors, &frame)) =>
-                    {
-                        sender
-                            .blocking_send(Ok(Event::User(TERMINAL_COLORS_EVENT.to_owned())))
-                            .is_ok()
-                    }
-                    Ok(packet) => packet
-                        .into_event()
-                        .is_none_or(|event| sender.blocking_send(Ok(event)).is_ok()),
-                    Err(error) => {
-                        let _ = sender.blocking_send(Err(error));
-                        false
-                    }
-                });
-                Self {
-                    receiver,
-                    _reader: Some(reader),
-                }
-            }
+            Ok(reader) => Self::from_reader(reader, capacity, colors),
             Err(error) => {
+                let (sender, receiver) = mpsc::channel(1);
                 let _ = sender.try_send(Err(error));
                 Self {
                     receiver,
-                    _reader: None,
+                    reader: None,
                 }
             }
         }
+    }
+
+    /// Decoded events of `reader`.
+    fn from_reader(reader: RawInput, capacity: usize, colors: Option<TerminalColorState>) -> Self {
+        let (sender, receiver) = mpsc::channel(capacity.max(1));
+        let reader = RawReader::spawn(reader, move |packet| match packet {
+            Ok(RawInputPacket::Opaque(frame))
+                if colors
+                    .as_ref()
+                    .is_some_and(|colors| observe_colors(colors, &frame)) =>
+            {
+                sender
+                    .blocking_send(Ok(Event::User(TERMINAL_COLORS_EVENT.to_owned())))
+                    .is_ok()
+            }
+            Ok(packet) => packet
+                .into_event()
+                .is_none_or(|event| sender.blocking_send(Ok(event)).is_ok()),
+            Err(error) => {
+                let _ = sender.blocking_send(Err(error));
+                false
+            }
+        });
+        Self {
+            receiver,
+            reader: Some(reader),
+        }
+    }
+
+    /// What ends this stream after everything that was read, if it reads at all.
+    fn finisher(&self) -> Option<Finisher> {
+        self.reader.as_ref().map(|reader| reader.finisher.clone())
     }
 }
 
@@ -476,6 +512,8 @@ impl Drop for ManagedTerminalInput {
 /// Managed terminal input reader forwarding events directly into a runtime.
 pub struct TerminalInput {
     shutdown: watch::Sender<bool>,
+    #[cfg(unix)]
+    finisher: Option<Finisher>,
     task: Option<JoinHandle<()>>,
     colors: TerminalColorsHandle,
 }
@@ -517,11 +555,26 @@ impl TerminalInput {
     {
         // Bounded like runtime admission: the reader waits rather than buffering.
         #[cfg(unix)]
-        let events = RawEventStream::open(64, Some(std::sync::Arc::clone(&colors.0)));
+        let mut input = Self::start_raw::<P>(
+            handle,
+            map_error,
+            RawEventStream::open(64, Some(std::sync::Arc::clone(&colors.0))),
+        );
         #[cfg(not(unix))]
-        let events = TerminalEventStream::new();
-        let mut input = Self::start_stream::<P, _>(handle, map_error, events);
+        let mut input = Self::start_stream::<P, _>(handle, map_error, TerminalEventStream::new());
         input.colors = colors;
+        input
+    }
+
+    #[cfg(unix)]
+    fn start_raw<P: Program>(
+        handle: RuntimeHandle<P::Message>,
+        map_error: impl Fn(std::io::Error) -> P::Message + Send + 'static,
+        events: RawEventStream,
+    ) -> Self {
+        let finisher = events.finisher();
+        let mut input = Self::start_stream::<P, _>(handle, map_error, events);
+        input.finisher = finisher;
         input
     }
 
@@ -645,6 +698,8 @@ impl TerminalInput {
         });
         Self {
             shutdown,
+            #[cfg(unix)]
+            finisher: None,
             task: Some(task),
             colors: TerminalColorsHandle::default(),
         }
@@ -655,12 +710,38 @@ impl TerminalInput {
         let _ = self.shutdown.send(true);
     }
 
-    /// Request shutdown and await complete event-reader cancellation.
+    /// Request shutdown and await complete event-reader cancellation. What was read and is not yet
+    /// admitted is dropped; [`Self::finish`] keeps it.
     pub async fn shutdown(&mut self) {
         self.request_shutdown();
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
+    }
+
+    /// Stop reading, and return once the runtime has admitted everything that was read. What is
+    /// typed from then on stays in the terminal for its next reader.
+    ///
+    /// For a runtime that hands its terminal over. It must go on running meanwhile, as admission
+    /// is bounded; once it has ended, use [`Self::shutdown`].
+    ///
+    /// Admitted keys may still wait for the program. [`RuntimeHandle::send_terminal`] comes after
+    /// them, so an [`Event::User`] sent that way tells the program that it has them all;
+    /// [`RuntimeHandle::send`] has a queue of its own and may overtake them.
+    ///
+    /// Outside Unix this is [`Self::shutdown`]: the reader and what it decoded are shared with the
+    /// next one, and only an event on its way to the runtime is dropped.
+    pub async fn finish(&mut self) {
+        #[cfg(unix)]
+        if let Some(finisher) = &self.finisher {
+            finisher.finish();
+            if let Some(task) = self.task.as_mut() {
+                let _ = task.await;
+                self.task = None;
+            }
+            return;
+        }
+        self.shutdown().await;
     }
 }
 
@@ -746,6 +827,130 @@ mod tests {
         input.shutdown().await;
 
         assert!(output.stats.updates_completed >= 1);
+    }
+
+    /// Keeps the typed characters, more slowly than they are read.
+    #[cfg(target_os = "linux")]
+    #[derive(Default)]
+    struct SlowTypist(String);
+
+    #[cfg(target_os = "linux")]
+    impl Program for SlowTypist {
+        type Message = ();
+        type Error = std::convert::Infallible;
+
+        fn update(
+            &mut self,
+            event: RuntimeEvent<Self::Message>,
+        ) -> Result<Update<Self::Message>, Self::Error> {
+            match event {
+                RuntimeEvent::Terminal(Event::Key(stroke)) => {
+                    if let KeyCode::Char(typed) = stroke.key {
+                        std::thread::sleep(Duration::from_micros(200));
+                        self.0.push(typed);
+                    }
+                }
+                // Sent once the reading has finished.
+                RuntimeEvent::Terminal(Event::User(_)) => return Ok(Update::exit()),
+                RuntimeEvent::Terminal(_) | RuntimeEvent::Message(()) | RuntimeEvent::Timer(_) => {}
+            }
+            Ok(Update::none())
+        }
+    }
+
+    /// A raw nonblocking terminal: what types into it, and the terminal itself.
+    #[cfg(target_os = "linux")]
+    fn terminal() -> (std::fs::File, std::fs::File) {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _};
+        #[link(name = "util")]
+        unsafe extern "C" {
+            fn openpty(
+                master: *mut i32,
+                slave: *mut i32,
+                name: *mut u8,
+                termios: *const std::ffi::c_void,
+                size: *const std::ffi::c_void,
+            ) -> i32;
+            fn fcntl(fd: i32, command: i32, ...) -> i32;
+        }
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: valid descriptor outputs; optional configuration is omitted.
+        let opened = unsafe {
+            openpty(
+                &raw mut master,
+                &raw mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(opened, 0);
+        // SAFETY: openpty returned distinct owned descriptors.
+        let (master, slave) = unsafe {
+            (
+                std::fs::File::from_raw_fd(master),
+                std::fs::File::from_raw_fd(slave),
+            )
+        };
+        let path = format!("/proc/{}/fd/{}", std::process::id(), slave.as_raw_fd());
+        let raw = std::process::Command::new("stty")
+            .args(["-F", &path, "raw", "-echo"])
+            .status();
+        assert!(raw.unwrap().success());
+        // SAFETY: a live Linux descriptor; F_SETFL=4, O_NONBLOCK=2048.
+        assert_eq!(unsafe { fcntl(slave.as_raw_fd(), 4, 2048) }, 0);
+        (master, slave)
+    }
+
+    /// The only reader of `terminal`, once another test has let go of the process's input.
+    #[cfg(target_os = "linux")]
+    async fn reader(terminal: &std::fs::File) -> super::RawInput {
+        loop {
+            if let Ok(reader) = super::RawInput::from_owned_tty(terminal.try_clone().unwrap()) {
+                return reader;
+            }
+            switchy_async::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[switchy_async::test]
+    async fn a_finished_reader_loses_nothing_that_was_typed() {
+        use std::io::Write as _;
+        for finish_after in [0, 1, 5, 20, 60] {
+            let (mut keyboard, terminal) = terminal();
+            let typed: String = ('a'..='z').cycle().take(1500).collect();
+            keyboard.write_all(typed.as_bytes()).unwrap();
+            let (runtime, handle) = Runtime::new(
+                SlowTypist::default(),
+                HeadlessPresenter::default(),
+                RuntimeConfig::default(),
+            );
+            let events = super::RawEventStream::from_reader(reader(&terminal).await, 64, None);
+            let mut input = TerminalInput::start_raw::<SlowTypist>(handle.clone(), |_| (), events);
+            let hand_over = async {
+                switchy_async::time::sleep(Duration::from_millis(finish_after)).await;
+                input.finish().await;
+                let last = Event::User("finished".to_owned());
+                handle.send_terminal(last).await.unwrap();
+            };
+            let (output, ()) = switchy_async::join!(runtime.run(), hand_over);
+            let mut seen = output
+                .unwrap_or_else(|_| panic!("the runtime failed"))
+                .program
+                .0;
+
+            keyboard.write_all(b"!").unwrap();
+            let mut next = reader(&terminal).await;
+            while !seen.ends_with('!') {
+                if let Some(super::RawInputPacket::Event(Event::Key(stroke))) = next.wait().unwrap()
+                    && let KeyCode::Char(typed) = stroke.key
+                {
+                    seen.push(typed);
+                }
+            }
+            assert_eq!(seen, typed + "!", "finished after {finish_after} ms");
+        }
     }
 
     #[switchy_async::test]
