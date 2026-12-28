@@ -115,6 +115,7 @@ mod gates {
         "fetch-pages",
         "stream-pages",
         "event-pages",
+        "socket-pages",
     ];
 
     fn open(name: &'static str, source: &str) -> frameworks::App<'static> {
@@ -257,6 +258,9 @@ mod gates {
             ),
             "event-pages" => request_pages(
                 "new EventSource('https://pages.local/').onerror = () => { window.x = 'hi'; };",
+            ),
+            "socket-pages" => request_pages(
+                "new WebSocket('wss://pages.local/').onclose = () => { window.x = 'hi'; };",
             ),
             "chart.js" => {
                 let document = library(libraries::CHART);

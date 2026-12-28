@@ -11,6 +11,7 @@ use std::task::{Poll, Waker};
 use crate::body::{Body, BodyStream, BoxFuture};
 use crate::error::{NetworkError, NetworkErrorKind};
 use crate::headers::HeaderList;
+use crate::socket::{NetworkEnd, SocketAnswer, SocketRequest, SocketTransport, pair};
 use crate::transport::{HttpRequest, HttpResponse, StreamingTransport};
 
 /// What comes next in an exchange.
@@ -24,6 +25,13 @@ struct Exchange {
     pieces: Pieces,
     waker: Option<Waker>,
     is_open: bool,
+}
+
+fn fields(headers: &[(&str, &str)]) -> HeaderList {
+    headers
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.as_bytes().to_vec()))
+        .collect()
 }
 
 /// A [`StreamingTransport`] for tests. Clones are the same transport; exchanges are numbered in
@@ -92,10 +100,7 @@ impl ScriptedTransport {
 
     /// The head of exchange `index` comes.
     pub fn head(&self, index: usize, status: u16, headers: &[(&str, &str)]) {
-        let headers = headers
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.as_bytes().to_vec()))
-            .collect();
+        let headers = fields(headers);
         self.go_on(index, |exchange| {
             exchange.head = Some(Ok((status, headers)));
             exchange.has_head = true;
@@ -197,5 +202,148 @@ impl StreamingTransport for ScriptedTransport {
                 ..HttpResponse::new(status, headers, Vec::new())
             })
         })
+    }
+}
+
+struct Handshake {
+    request: SocketRequest,
+    answer: Option<Result<SocketAnswer, NetworkError>>,
+    waker: Option<Waker>,
+    is_open: bool,
+}
+
+/// A [`SocketTransport`] for tests. Clones are the same transport; handshakes are numbered in the
+/// order they came, from 0.
+#[derive(Clone, Default)]
+pub struct ScriptedSockets {
+    handshakes: Arc<Mutex<Vec<Handshake>>>,
+}
+
+impl std::fmt::Debug for ScriptedSockets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptedSockets")
+            .field("requests", &self.requests().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScriptedSockets {
+    /// A transport that was asked for nothing.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn all(&self) -> MutexGuard<'_, Vec<Handshake>> {
+        self.handshakes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every handshake so far.
+    #[must_use]
+    pub fn requests(&self) -> Vec<SocketRequest> {
+        let all = self.all();
+        all.iter().map(|one| one.request.clone()).collect()
+    }
+
+    /// Whether somebody waits for the answer to handshake `index`.
+    #[must_use]
+    pub fn is_open(&self, index: usize) -> bool {
+        self.all().get(index).is_some_and(|one| one.is_open)
+    }
+
+    fn answer(&self, index: usize, answer: Result<SocketAnswer, NetworkError>) {
+        let waker = self.all().get_mut(index).and_then(|one| {
+            one.answer = Some(answer);
+            one.waker.take()
+        });
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// The server agrees to handshake `index`, with these fields, and chooses `protocol`. Gives
+    /// its end of the connection.
+    #[must_use]
+    pub fn accept(
+        &self,
+        index: usize,
+        protocol: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> NetworkEnd {
+        let (socket, end) = pair();
+        self.answer(
+            index,
+            Ok(SocketAnswer {
+                head: HttpResponse::new(101, fields(headers), Vec::new()),
+                socket: Some(socket),
+                protocol: protocol.map(ToOwned::to_owned),
+            }),
+        );
+        end
+    }
+
+    /// The server answers handshake `index` with another status.
+    pub fn refuse(&self, index: usize, status: u16, headers: &[(&str, &str)]) {
+        self.answer(
+            index,
+            Ok(SocketAnswer {
+                head: HttpResponse::new(status, fields(headers), Vec::new()),
+                socket: None,
+                protocol: None,
+            }),
+        );
+    }
+
+    /// Handshake `index` fails.
+    pub fn fail(&self, index: usize, error: NetworkError) {
+        self.answer(index, Err(error));
+    }
+}
+
+/// The wait for the answer to one handshake.
+struct Waiting {
+    transport: ScriptedSockets,
+    index: usize,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(one) = self.transport.all().get_mut(self.index) {
+            one.is_open = false;
+        }
+    }
+}
+
+impl SocketTransport for ScriptedSockets {
+    fn connect(
+        &self,
+        request: SocketRequest,
+    ) -> BoxFuture<'static, Result<SocketAnswer, NetworkError>> {
+        let mut all = self.all();
+        let index = all.len();
+        all.push(Handshake {
+            request,
+            answer: None,
+            waker: None,
+            is_open: true,
+        });
+        drop(all);
+        let waiting = Waiting {
+            transport: self.clone(),
+            index,
+        };
+        Box::pin(poll_fn(move |cx| {
+            let mut all = waiting.transport.all();
+            // (Handshakes are never removed.)
+            let one = &mut all[waiting.index];
+            if let Some(answer) = one.answer.take() {
+                return Poll::Ready(answer);
+            }
+            one.waker = Some(cx.waker().clone());
+            drop(all);
+            Poll::Pending
+        }))
     }
 }

@@ -10,11 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
-use bmux_web_api::{BodyRead, FetchAnswer, FetchResponse, ServerEvent, ServerEvents};
+use bmux_web_api::{
+    BodyRead, FetchAnswer, FetchResponse, ServerEvent, ServerEvents, SocketMessage,
+};
 use bmux_web_fetch::event_stream::EventStream;
 use bmux_web_fetch::page::{EventsRefused, ScriptResponse};
 use bmux_web_fetch::{Body, NetworkError};
 
+use super::sockets::{self, MAX_SOCKETS, PageSocket};
 use crate::assets::MAX_OPEN_BODIES;
 
 /// How much of a body waits here for a script at most, besides the piece that filled it. Bodies
@@ -58,15 +61,16 @@ impl Ready {
     }
 }
 
-struct RequestWaker {
+/// Queues one request or socket when something came for it.
+pub struct RequestWaker {
     id: u32,
-    is_queued: AtomicBool,
+    pub is_queued: AtomicBool,
     ready: Arc<Ready>,
 }
 
 impl RequestWaker {
     /// Has the request polled. Whether it was not going to be anyway.
-    fn queue(&self) -> bool {
+    pub fn queue(&self) -> bool {
         let is_new = !self.is_queued.swap(true, Ordering::AcqRel);
         if is_new {
             self.ready.ids().push_back(self.id);
@@ -323,6 +327,7 @@ const fn is_last(answer: &FetchAnswer) -> bool {
             | FetchAnswer::End
             | FetchAnswer::Failed(_)
             | FetchAnswer::Refused(_)
+            | FetchAnswer::SocketEnd(_)
             | FetchAnswer::Head(_, false)
     )
 }
@@ -331,6 +336,8 @@ const fn is_last(answer: &FetchAnswer) -> bool {
 pub struct Requests {
     ready: Arc<Ready>,
     open: RefCell<BTreeMap<u32, Request>>,
+    /// The sockets, and what of `bytes` is theirs.
+    sockets: RefCell<BTreeMap<u32, (PageSocket, usize)>>,
     answer: RefCell<Option<(u32, FetchAnswer)>>,
     last_id: Cell<u32>,
     limit: u64,
@@ -353,6 +360,7 @@ impl Requests {
                 wake,
             }),
             open: RefCell::default(),
+            sockets: RefCell::default(),
             answer: RefCell::default(),
             last_id: Cell::new(0),
             limit,
@@ -398,15 +406,69 @@ impl Requests {
         self.add(opening, sent, Some(EventStream::new(limit, last_event_id)))
     }
 
-    fn add(&self, opening: Opening, sent: usize, events: Option<EventStream>) -> u32 {
+    /// The waker of a new request or socket, with its number.
+    fn new_waker(&self) -> Arc<RequestWaker> {
         let id = self.last_id.get().wrapping_add(1);
         self.last_id.set(id);
+        Arc::new(RequestWaker {
+            id,
+            is_queued: AtomicBool::new(false),
+            ready: Arc::clone(&self.ready),
+        })
+    }
+
+    /// Whether there may be another socket.
+    ///
+    /// # Errors
+    ///
+    /// * There are too many.
+    pub fn admit_socket(&self) -> Result<(), String> {
+        if self.sockets.borrow().len() < MAX_SOCKETS {
+            return Ok(());
+        }
+        Err(format!("the document has {MAX_SOCKETS} sockets already"))
+    }
+
+    /// Adds a socket.
+    pub fn open_socket(&self, opening: sockets::Opening) -> u32 {
+        let waker = self.new_waker();
+        let id = waker.id;
+        waker.queue();
+        let socket = PageSocket::new(waker, opening);
+        self.sockets.borrow_mut().insert(id, (socket, 0));
+        self.on_socket(id, |_| ());
+        id
+    }
+
+    /// Does something with socket `id`, if there is one, and counts what it holds then.
+    fn on_socket<T>(&self, id: u32, work: impl FnOnce(&mut PageSocket) -> T) -> Option<T> {
+        let mut sockets = self.sockets.borrow_mut();
+        let (socket, counted) = sockets.get_mut(&id)?;
+        let result = work(socket);
+        let before = std::mem::replace(counted, socket.bytes());
+        self.bytes.set(self.bytes.get() - before + *counted);
+        drop(sockets);
+        Some(result)
+    }
+
+    pub fn send_message(&self, id: u32, message: SocketMessage) {
+        self.on_socket(id, |socket| socket.send(message));
+    }
+
+    pub fn close_socket(&self, id: u32, reason: Option<(u16, String)>) {
+        self.on_socket(id, |socket| socket.close(reason));
+    }
+
+    pub fn unsent(&self, id: u32) -> usize {
+        let sockets = self.sockets.borrow();
+        sockets.get(&id).map_or(0, |(socket, _)| socket.unsent())
+    }
+
+    fn add(&self, opening: Opening, sent: usize, events: Option<EventStream>) -> u32 {
+        let waker = self.new_waker();
+        let id = waker.id;
         let request = Request {
-            waker: Arc::new(RequestWaker {
-                id,
-                is_queued: AtomicBool::new(false),
-                ready: Arc::clone(&self.ready),
-            }),
+            waker,
             state: State::Head(opening),
             held: VecDeque::new(),
             held_bytes: 0,
@@ -452,10 +514,16 @@ impl Requests {
         if let Some(request) = closed {
             self.bytes.set(self.bytes.get() - request.bytes());
         }
+        let closed = self.sockets.borrow_mut().remove(&id);
+        if let Some((_, counted)) = closed {
+            self.bytes.set(self.bytes.get() - counted);
+        }
     }
 
     pub fn close_all(&self) {
         let closed = std::mem::take(&mut *self.open.borrow_mut());
+        drop(closed);
+        let closed = std::mem::take(&mut *self.sockets.borrow_mut());
         drop(closed);
         self.answer.take();
         self.bytes.set(0);
@@ -474,6 +542,16 @@ impl Requests {
             };
             let mut open = self.open.borrow_mut();
             let Some(request) = open.get_mut(&id) else {
+                drop(open);
+                // (Counted before a message goes to the page, too: many may have come.)
+                self.on_socket(id, |_| ());
+                if let Some(answer) = self.on_socket(id, PageSocket::poll).flatten() {
+                    if is_last(&answer) {
+                        self.close(id);
+                    }
+                    *self.answer.borrow_mut() = Some((id, answer));
+                    return true;
+                }
                 continue;
             };
             request.waker.is_queued.store(false, Ordering::Release);
@@ -508,6 +586,6 @@ impl Requests {
     }
 
     pub fn is_receiving(&self) -> bool {
-        self.open.borrow().values().any(Request::is_receiving)
+        self.open.borrow().values().any(Request::is_receiving) || !self.sockets.borrow().is_empty()
     }
 }

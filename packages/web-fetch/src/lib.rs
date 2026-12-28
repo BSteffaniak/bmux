@@ -54,8 +54,19 @@ pub mod response;
 pub mod scripted;
 pub mod sha512;
 pub mod site;
+pub mod socket;
 pub mod sri;
-#[cfg(any(feature = "switchy-http", feature = "switchy-http-simulator"))]
+#[cfg(any(
+    feature = "switchy-http",
+    feature = "switchy-http-simulator",
+    feature = "switchy-http-tokio"
+))]
+pub mod switchy_socket;
+#[cfg(any(
+    feature = "switchy-http",
+    feature = "switchy-http-simulator",
+    feature = "switchy-http-tokio"
+))]
 pub mod switchy_transport;
 pub mod transport;
 
@@ -74,6 +85,7 @@ pub use request::{
     Priority, RedirectMode, Referrer, Request, RequestOrigin,
 };
 pub use response::{Response, ResponseType};
+pub use socket::{Socket, SocketTransport};
 pub use transport::{BlockingTransport, HttpRequest, HttpResponse, StreamingTransport, Transport};
 
 /// Re-exported so hosts can build URLs without naming `switchy_url` themselves.

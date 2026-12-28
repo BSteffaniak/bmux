@@ -4264,6 +4264,12 @@
     EventTarget, Event, MessageEvent, DOMException, URL, fire, baseHref, later,
     clearLater: clearTimer, clock: () => now, network,
   }));
+  let socketModule = null;
+  const sockets = () => socketModule || (socketModule = H.module("web_socket")(H, {
+    EventTarget, Event, MessageEvent, DOMException, URL, Blob, BYTES, TOKEN, fire, baseHref, later, viewBytes, makeBlob, network,
+  }));
+  lazyGlobal("WebSocket", () => sockets().WebSocket);
+  lazyGlobal("CloseEvent", () => sockets().CloseEvent);
   const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
   class Headers {
     constructor(init) {

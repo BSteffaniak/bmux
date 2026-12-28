@@ -4,7 +4,7 @@
 //! `bmux_html`'s `AssetLoader` and `bmux_web_api`'s `WebHost::fetch` can adopt it
 //! without depending on anything else here: see the crate README.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use switchy_url::Url;
 
@@ -16,8 +16,11 @@ use crate::fetch::{FetchConfig, Fetcher};
 use crate::headers::{HeaderList, isomorphic_decode};
 use crate::host::FetchHost;
 use crate::mime::{MimeType, SniffContext, SniffInput, sniff_in_context};
-use crate::request::{CacheMode, CredentialsMode, Destination, FetchClient, Mode, Request};
+use crate::request::{
+    CacheMode, CredentialsMode, Destination, FetchClient, Mode, RedirectMode, Referrer, Request,
+};
 use crate::response::{Response, ResponseType};
+use crate::socket::{Handshake, Opened, Socket, Sockets};
 use crate::transport::{BlockingTransport, Transport};
 
 /// A loaded subresource.
@@ -375,6 +378,64 @@ impl<B: BlockingTransport> PageFetcher<B> {
             }
             let body = response.body.take();
             Ok(script_response(&response, body))
+        }
+    }
+
+    /// Opens a connection for a `WebSocket` with `sockets` (`WebSockets` standard, "establish a
+    /// WebSocket connection"), over the caches and with the checks of this document's fetches.
+    ///
+    /// `url` has the scheme `ws` or `wss`.
+    ///
+    /// # Errors
+    ///
+    /// * The network error, also if the server refused the connection or chose none of
+    ///   `protocols`, in the future.
+    pub fn open_socket(
+        &self,
+        sockets: &Arc<Sockets>,
+        url: &str,
+        protocols: Vec<String>,
+    ) -> impl Future<Output = Result<(Socket, String), NetworkError>> + Send + use<B> {
+        let request = (url.strip_prefix("ws"))
+            .and_then(|rest| Url::parse(&format!("http{rest}")).ok())
+            .ok_or_else(|| {
+                let message = format!("{url} is not a URL for a socket");
+                NetworkError::new(NetworkErrorKind::Scheme, message)
+            })
+            .map(|url| {
+                let mut request = Request::new(url)
+                    .with_mode(Mode::WebSocket)
+                    .with_credentials(CredentialsMode::Include)
+                    .with_client(self.client.clone());
+                request.referrer = Referrer::NoReferrer;
+                request.cache_mode = CacheMode::NoStore;
+                request.redirect_mode = RedirectMode::Error;
+                request.use_url_credentials = true;
+                request.is_by_script = true;
+                request
+            });
+        let has_protocols = !protocols.is_empty();
+        let opened = Opened::default();
+        let handshake = Handshake {
+            sockets: Arc::clone(sockets),
+            protocols,
+            opened: Arc::clone(&opened),
+        };
+        let fetcher = self.fetcher.as_async().streaming(handshake, 1);
+        async move {
+            let mut response = fetcher.fetch(request?).await;
+            if let Some(error) = response.error.take() {
+                return Err(error);
+            }
+            let refused = |message| Err(NetworkError::new(NetworkErrorKind::Transport, message));
+            let opened = opened.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let Some((socket, protocol)) = opened.filter(|_| response.status == 101) else {
+                return refused(format!("the server answered with {}", response.status));
+            };
+            if has_protocols && protocol.is_none() {
+                return refused("the server chose none of the protocols".to_owned());
+            }
+            Ok((socket, protocol.unwrap_or_default()))
         }
     }
 

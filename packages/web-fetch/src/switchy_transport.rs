@@ -42,7 +42,7 @@ impl SwitchyTransport {
     }
 }
 
-fn map_error(error: &Error) -> NetworkError {
+pub(crate) fn map_error(error: &Error) -> NetworkError {
     let kind = match error {
         Error::Timeout => NetworkErrorKind::Timeout,
         Error::Address(address) => NetworkErrorKind::Address(AddressKind::of(*address)),

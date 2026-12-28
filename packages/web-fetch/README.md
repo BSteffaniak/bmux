@@ -23,7 +23,8 @@ CSP, CORS and the rest are implemented here.
 | `orb` | Fetch ORB | Opaque response blocking for `no-cors` responses (safelist, never-sniffed list, media sniffing, `nosniff`, JSON / HTML / XML detection). |
 | `cookies` | RFC 6265bis 5.2 | `CookieStore` over the switchy jar; the cookie `Context` (schemeful same-site across the redirect chain against the client's site for cookies, top-level navigation, safe method). |
 | `policy` | | `ResourcePolicy`: network access from `bmux_html`'s `NetworkPolicy`, trowser-style `ResourceBlocking` (images, media, fonts, stylesheets, scripts, frames, third parties), `FetchLimits` (body bytes, per-exchange timeout, concurrent exchanges, redirects) and a `RequestFilter` hook. |
-| `transport`, `loopback`, `switchy_transport` | | The I/O seam (`Transport`, `BlockingTransport`), an in-process `LoopbackNetwork`, and a transport over `switchy_http`'s native client (feature `switchy-http`, or `switchy-http-simulator` for the simulator's TCP). |
+| `transport`, `loopback`, `switchy_transport` | | The I/O seam (`Transport`, `BlockingTransport`), an in-process `LoopbackNetwork`, and a transport over `switchy_http`'s native client (feature `switchy-http`, `switchy-http-tokio` for Tokio's sockets, or `switchy-http-simulator` for the simulator's TCP). |
+| `socket`, `switchy_socket` | WebSockets | A page's `WebSocket` between page and network with its limits, the seam that opens it (`SocketTransport`), and one over `switchy_http`'s client (the same features). |
 | `blocking`, `page` | | `BlockingFetcher` / `block_on`, and `PageFetcher`, the adapter for page engines. |
 
 Fetch reads no clock of its own (`FetchHost::now`) and does no I/O outside the transport,

@@ -77,6 +77,11 @@ backends all run the same bindings.
   URL store: `fetch` and XHR read it directly, and the host gets each entry
   (`WebHost::register_blob`) for the document's own loads, which bmux_html
   feeds to `bmux_web_fetch`'s blob hook.
+- `EventSource`, and `WebSocket` with `CloseEvent`, where the host can keep connections open
+  (`PageRequests::open_events`, `open_socket`), compiled when a script first asks for one. What
+  waits for the page or the network counts as the page's memory, and a server that sends faster
+  than the page reads is held back. A document has at most 32 event streams and 64 sockets. A
+  socket that scripts forget without closing it stays open until its document ends.
 - `navigator.sendBeacon`: a keepalive `POST` with credentials queued through
   fetch (and so the page policy, CORS and CSP), `true` when queued, with 64 KiB
   of bodies in flight at most.

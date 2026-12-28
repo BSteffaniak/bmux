@@ -33,6 +33,9 @@ pub const REQUESTS: &str = include_str!("requests.js");
 /// `EventSource`, which the prelude compiles the first time a page uses it.
 pub const EVENT_SOURCE: &str = include_str!("event_source.js");
 
+/// `WebSocket` and `CloseEvent`, which the prelude compiles the first time a page uses one.
+pub const WEB_SOCKET: &str = include_str!("web_socket.js");
+
 /// The source of the platform's part `name`, which the prelude runs the first time a page needs
 /// it (the `module` native).
 #[must_use]
@@ -43,6 +46,7 @@ pub fn module_source(name: &str) -> Option<&'static str> {
         "streaming" => STREAMING,
         "streams" => bmux_web_scripts::STREAMS,
         "trusted_types" => TRUSTED_TYPES,
+        "web_socket" => WEB_SOCKET,
         "windows" => WINDOWS,
         _ => return None,
     })

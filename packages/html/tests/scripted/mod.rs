@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bmux_html::fetch::headers::HeaderList;
-use bmux_html::fetch::scripted::ScriptedTransport;
+use bmux_html::fetch::scripted::{ScriptedSockets, ScriptedTransport};
 use bmux_html::fetch::{BlockingTransport, FetchConfig, HttpRequest, HttpResponse, NetworkError};
 use bmux_html::models::{NetworkPolicy, PagePolicy, ResourceLimits, ScriptPolicy};
 use bmux_html::{Document, DocumentResponse, HtmlEngine, NetworkHooks};
@@ -24,6 +24,7 @@ impl BlockingTransport for Whole {
 
 pub struct Page {
     pub net: ScriptedTransport,
+    pub sockets: ScriptedSockets,
     pub document: Document,
     pub woken: Arc<AtomicUsize>,
     now: Cell<u64>,
@@ -59,12 +60,14 @@ impl Page {
         response: &DocumentResponse,
     ) -> Self {
         let net = ScriptedTransport::new();
+        let sockets = ScriptedSockets::new();
         let woken = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&woken);
         let document = engine
             .with_network(NetworkHooks {
                 transport: Some(Arc::new(Whole)),
                 streaming: Some(Arc::new(net.clone())),
+                sockets: Some(Arc::new(sockets.clone())),
                 wake: Some(Arc::new(move || {
                     count.fetch_add(1, Ordering::Relaxed);
                 })),
@@ -86,6 +89,7 @@ impl Page {
             .unwrap();
         Self {
             net,
+            sockets,
             document,
             woken,
             now: Cell::new(0),

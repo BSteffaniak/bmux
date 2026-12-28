@@ -77,6 +77,9 @@ Every subresource and script request goes through `bmux_web_fetch` (`assets.rs`)
   (`HtmlEngine::with_network(NetworkHooks { transport, host, config })`, for
   example `bmux_web_fetch`'s `SwitchyTransport`), or without one to the
   `AssetResolver`, whose responses are treated as CORS-permitted.
+  `NetworkHooks::streaming` gives scripts responses while they come, `EventSource` included, and
+  `NetworkHooks::sockets` opens `WebSocket`s; without them a script waits for whole responses, and
+  sockets and event streams fail.
 * Elements fetch with their destination (images, stylesheets, scripts) and
   their `crossorigin` attribute (`cors` mode, with credentials only for
   `use-credentials`), so CSP (response headers, and `<meta http-equiv>` in

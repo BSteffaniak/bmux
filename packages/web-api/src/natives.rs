@@ -12,7 +12,7 @@ use bmux_html_models::{
 use crate::compression::Failure;
 use crate::host::UrlChange;
 use crate::platform::{self, State};
-use crate::requests::{BodyRead, FetchAnswer};
+use crate::requests::{BodyRead, FetchAnswer, SocketMessage};
 use crate::runtime::{Call, JsResult, JsRuntime, ValueKind};
 
 /// A node id as a script number. Ids are below 2^53 for every backend.
@@ -277,6 +277,19 @@ fn events_fields(news: crate::ServerEvents) -> Vec<Field> {
     out
 }
 
+/// `[code, reason, "1" if it was clean, unsent bytes]`, and what went wrong if something did.
+fn socket_end_fields(end: crate::SocketEnd) -> Vec<Field> {
+    let was_clean = if end.was_clean { "1" } else { "" };
+    let mut out = vec![
+        Field::Text(end.code.to_string()),
+        Field::Text(end.reason),
+        Field::Text(was_clean.to_string()),
+        Field::Text(end.unsent.to_string()),
+    ];
+    out.extend(end.error.map(Field::Text));
+    out
+}
+
 /// `[id, kind, ...]`: a head goes on as a response does.
 fn answer_fields(id: u32, answer: FetchAnswer) -> Vec<Field> {
     let (kind, rest) = match answer {
@@ -285,6 +298,10 @@ fn answer_fields(id: u32, answer: FetchAnswer) -> Vec<Field> {
         FetchAnswer::Piece(bytes) => ("piece", vec![Field::Bytes(bytes)]),
         FetchAnswer::Whole(bytes) => ("whole", vec![Field::Bytes(bytes)]),
         FetchAnswer::Events(news) => ("events", events_fields(news)),
+        FetchAnswer::SocketOpen(protocol) => ("socket", vec![Field::Text(protocol)]),
+        FetchAnswer::Message(SocketMessage::Text(text)) => ("text", vec![Field::Text(text)]),
+        FetchAnswer::Message(SocketMessage::Binary(data)) => ("binary", vec![Field::Bytes(data)]),
+        FetchAnswer::SocketEnd(end) => ("closed", socket_end_fields(end)),
         FetchAnswer::End => ("end", Vec::new()),
         FetchAnswer::Failed(message) => ("failed", vec![Field::Text(message)]),
         FetchAnswer::Refused(message) => ("refused", vec![Field::Text(message)]),
@@ -298,6 +315,21 @@ fn answer_fields(id: u32, answer: FetchAnswer) -> Vec<Field> {
 // Numbers that `fetchOpen` gave.
 const fn request_id(number: f64) -> u32 {
     number as u32
+}
+
+/// The number of what `open` opened, or `""` and why it did not.
+fn opened(
+    s: &State,
+    open: impl FnOnce(&dyn crate::PageRequests) -> Result<u32, String>,
+) -> Vec<String> {
+    let opened = s
+        .host
+        .requests()
+        .map_or_else(|| Err("this host has no network".to_string()), open);
+    match opened {
+        Ok(id) => vec![id.to_string()],
+        Err(message) => vec![String::new(), message],
+    }
 }
 
 /// Argument readers for natives.
@@ -1208,14 +1240,46 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             with_credentials: a.boolean(1),
             last_event_id: a.string(2)?,
         };
-        let opened = s.host.requests().map_or_else(
-            || Err("this host has no network".to_string()),
-            |all| all.open_events(&request),
-        );
-        JsResult::Ok(match opened {
-            Ok(id) => vec![id.to_string()],
-            Err(message) => vec![String::new(), message],
-        })
+        JsResult::Ok(opened(s, |all| all.open_events(&request)))
+    });
+    // socketOpen(url, protocols) -> as eventsOpen
+    native!("socketOpen", |s, rt, a| {
+        let request = crate::SocketRequest {
+            url: a.string(0)?,
+            protocols: a.strings(1)?,
+        };
+        JsResult::Ok(opened(s, |all| all.open_socket(&request)))
+    });
+    // socketSend(id, text) or socketSend(id, null, bytes)
+    native!("socketSend", |s, rt, a| {
+        let id = request_id(a.number(0)?);
+        let message = match a.opt_string(1)? {
+            Some(text) => SocketMessage::Text(text),
+            None => SocketMessage::Binary(a.bytes(2)?),
+        };
+        if let Some(requests) = s.host.requests() {
+            requests.send_message(id, message);
+        }
+        JsResult::Ok(())
+    });
+    // socketClose(id, code, reason), with the code 0 for none
+    native!("socketClose", |s, rt, a| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // One of the codes that scripts may send, or 0.
+        let code = a.number(1)? as u16;
+        let reason = a.string(2)?;
+        if let Some(requests) = s.host.requests() {
+            let reason = (code != 0).then_some((code, reason));
+            requests.close_socket(request_id(a.number(0)?), reason);
+        }
+        JsResult::Ok(())
+    });
+    // socketUnsent(id) -> bytes
+    native!("socketUnsent", |s, rt, a| {
+        let id = request_id(a.number(0)?);
+        let unsent = s.host.requests().map_or(0, |all| all.unsent(id));
+        #[allow(clippy::cast_precision_loss)] // Bounded far below 2^53.
+        JsResult::Ok(unsent as f64)
     });
     // fetchRead(id, "piece" | "kept" | "whole" | "events"): asks for a body (see `BodyRead`).
     native!("fetchRead", |s, rt, a| {

@@ -11,6 +11,7 @@
 //! access beyond what the page policy lets the host's asset resolver answer.
 
 pub mod requests;
+pub mod sockets;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -1430,6 +1431,31 @@ impl PageRequests for PageHost {
             self.network.close_all();
         }
         Ok(id)
+    }
+
+    fn open_socket(&self, request: &bmux_web_api::SocketRequest) -> Result<u32, String> {
+        self.network.admit_socket()?;
+        let opening = self.assets.open_socket(request.clone())?;
+        let id = self.network.open_socket(opening);
+        if !self.may_grow(0) {
+            self.network.close_all();
+        }
+        Ok(id)
+    }
+
+    fn send_message(&self, id: u32, message: bmux_web_api::SocketMessage) {
+        self.network.send_message(id, message);
+        if !self.may_grow(0) {
+            self.network.close_all();
+        }
+    }
+
+    fn close_socket(&self, id: u32, reason: Option<(u16, String)>) {
+        self.network.close_socket(id, reason);
+    }
+
+    fn unsent(&self, id: u32) -> usize {
+        self.network.unsent(id)
     }
 
     fn read(&self, id: u32, how: BodyRead) {

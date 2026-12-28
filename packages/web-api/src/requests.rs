@@ -53,6 +53,39 @@ pub struct ServerEvents {
     pub retry: Option<u64>,
 }
 
+/// A `WebSocket` that a script opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocketRequest {
+    /// The URL (`ws` or `wss`).
+    pub url: String,
+    /// The subprotocols it offers.
+    pub protocols: Vec<String>,
+}
+
+/// A message of a `WebSocket`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SocketMessage {
+    /// Text.
+    Text(String),
+    /// Bytes.
+    Binary(Vec<u8>),
+}
+
+/// How a `WebSocket` ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocketEnd {
+    /// Both sides closed it.
+    pub was_clean: bool,
+    /// The close code.
+    pub code: u16,
+    /// The reason that the server gave.
+    pub reason: String,
+    /// What went wrong, for the console.
+    pub error: Option<String>,
+    /// How many bytes of messages were never sent.
+    pub unsent: usize,
+}
+
 /// What came for a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchAnswer {
@@ -64,6 +97,12 @@ pub enum FetchAnswer {
     Whole(Vec<u8>),
     /// The next events.
     Events(ServerEvents),
+    /// A `WebSocket` is open, with this subprotocol.
+    SocketOpen(String),
+    /// A message for a `WebSocket`.
+    Message(SocketMessage),
+    /// A `WebSocket` is over.
+    SocketEnd(SocketEnd),
     /// The body has no more pieces. The request is over.
     End,
     /// The network failed. The request is over.
@@ -87,6 +126,27 @@ pub trait PageRequests {
     /// * This host cannot do it, or the document has too many. The message is for the console.
     fn open_events(&self, request: &EventsRequest) -> Result<u32, String> {
         Err(format!("no way to get the events of {}", request.url))
+    }
+
+    /// Opens a `WebSocket`: [`FetchAnswer::SocketOpen`] or [`FetchAnswer::Failed`], then what
+    /// comes without being asked for, up to [`FetchAnswer::SocketEnd`].
+    ///
+    /// # Errors
+    ///
+    /// * This host cannot do it, or the document has too many. The message is for the console.
+    fn open_socket(&self, request: &SocketRequest) -> Result<u32, String> {
+        Err(format!("no way to connect to {}", request.url))
+    }
+
+    /// Sends `message` over socket `id`.
+    fn send_message(&self, _id: u32, _message: SocketMessage) {}
+
+    /// Closes socket `id` with a code and a reason or without them, once all is sent.
+    fn close_socket(&self, _id: u32, _reason: Option<(u16, String)>) {}
+
+    /// How many bytes of messages socket `id` did not send yet.
+    fn unsent(&self, _id: u32) -> usize {
+        0
     }
 
     /// Asks for the body of request `id`, once its head came: one answer for one call.

@@ -23,12 +23,13 @@ use bmux_web_fetch::headers::HeaderList;
 #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 use bmux_web_fetch::page::EventsRefused;
 use bmux_web_fetch::page::{PageFetcher, ScriptRequest};
+use bmux_web_fetch::socket::Sockets;
 use bmux_web_fetch::transport::Streaming;
 use bmux_web_fetch::{
     AddressKind, AddressRefusal, BlobEntry, BlockingTransport, Destination, FetchClient,
     FetchConfig, FetchHost, Fetcher, FileData, HttpRequest, HttpResponse, MimeType, NetworkError,
-    NetworkErrorKind, ReferrerPolicy, Request, ResourcePolicy, Response, StaticHost,
-    StreamingTransport, Url,
+    NetworkErrorKind, ReferrerPolicy, Request, ResourcePolicy, Response, SocketTransport,
+    StaticHost, StreamingTransport, Url,
 };
 
 use crate::models::{ErrorKind, HtmlError, PagePolicy, ViolationDetail};
@@ -89,6 +90,9 @@ pub struct NetworkHooks {
     /// then get while they come. Without it a script's request holds the page until its whole
     /// response is there.
     pub streaming: Option<Arc<dyn StreamingTransport>>,
+    /// Opens the connections of scripts' `WebSocket`s. Without it each of them fails, as with a
+    /// server that cannot be reached.
+    pub sockets: Option<Arc<dyn SocketTransport>>,
     /// Called when something came for a script: `Document::next_wake` is due then. It may be
     /// called on any thread, also while the document works, so it must not call the document.
     pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -107,6 +111,7 @@ impl std::fmt::Debug for NetworkHooks {
         f.debug_struct("NetworkHooks")
             .field("transport", &self.transport.is_some())
             .field("streaming", &self.streaming.is_some())
+            .field("sockets", &self.sockets.is_some())
             .field("wake", &self.wake.is_some())
             .field("host", &self.host.is_some())
             .field("config", &self.config.is_some())
@@ -527,6 +532,8 @@ struct Fetchers {
     // (Only scripts open requests.)
     #[cfg_attr(not(any(feature = "bmux_js", feature = "quickjs")), allow(dead_code))]
     streaming: Option<Fetcher<Streaming>>,
+    #[cfg_attr(not(any(feature = "bmux_js", feature = "quickjs")), allow(dead_code))]
+    sockets: Option<Arc<Sockets>>,
 }
 
 impl Fetchers {
@@ -543,6 +550,10 @@ impl Fetchers {
             network,
             local,
             streaming,
+            sockets: hooks
+                .sockets
+                .clone()
+                .map(|hook| Arc::new(Sockets::new(hook))),
         }
     }
 
@@ -1337,6 +1348,26 @@ impl AssetLoader {
                 ..refused
             })
         }))
+    }
+
+    /// Opens a `WebSocket` beside the page, if the host can.
+    ///
+    /// # Errors
+    ///
+    /// * Why this one cannot be opened; refusals of the network and of the policies come later.
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    pub fn open_socket(
+        &self,
+        request: bmux_web_api::SocketRequest,
+    ) -> Result<crate::quickjs::sockets::Opening, String> {
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sockets) = &fetchers.sockets else {
+            return Err("this host has no sockets".to_string());
+        };
+        let network = &fetchers.network;
+        let opening = network.open_socket(sockets, &request.url, request.protocols);
+        drop(fetchers);
+        Ok(Box::pin(opening))
     }
 
     /// What the host wants called when something came for a script.

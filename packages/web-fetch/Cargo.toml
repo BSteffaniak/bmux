@@ -48,6 +48,9 @@ psl = ["switchy_http_cookie/psl"]
 # content decoding) on switchy's own sockets.
 switchy-http = ["switchy_http/http2", "switchy_http/native", "switchy_http/net-switchy"]
 
+# The same transport on Tokio's sockets, for hosts whose `switchy_http` has those.
+switchy-http-tokio = ["switchy_http/native", "switchy_http/net-tokio"]
+
 # The same transport over the switchy simulator's simulated TCP, for deterministic
 # tests. Build it in a cargo invocation of its own (it selects the simulator backend).
 switchy-http-simulator = ["switchy_http/native", "switchy_http/net-simulator"]
