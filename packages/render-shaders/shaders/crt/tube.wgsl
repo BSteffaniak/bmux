@@ -27,15 +27,21 @@ fn channel(uv: vec2<f32>, spread: vec2<f32>) -> vec3<f32> {
     return fx_to_linear(textureSampleLevel(picture, picture_sampler, uv + spread, 0.0).rgb);
 }
 
-fn read_picture(uv: vec2<f32>) -> vec3<f32> {
+/// The picture's light, and how opaque the window is there.
+fn read_picture(uv: vec2<f32>) -> vec4<f32> {
     let from_middle = uv * 2.0 - 1.0;
     let spread = (from_middle * params.aberration * dot(from_middle, from_middle) * 0.5
         + vec2<f32>(params.rgb_shift, 0.0)) * frame.scale_factor / frame.target_size;
     let at = dot_uv(uv);
-    if all(spread == vec2<f32>(0.0)) {
-        return channel(at, spread);
+    if all(spread == vec2<f32>(0.0)) && params.low_resolution == 0 {
+        let one = textureSampleLevel(picture, picture_sampler, uv, 0.0);
+        return vec4<f32>(fx_to_linear(one.rgb), one.a);
     }
-    return vec3<f32>(channel(at, spread).r, channel(at, vec2<f32>(0.0)).g, channel(at, -spread).b);
+    let alpha = textureSampleLevel(picture, picture_sampler, uv, 0.0).a;
+    if all(spread == vec2<f32>(0.0)) {
+        return vec4<f32>(channel(at, spread), alpha);
+    }
+    return vec4<f32>(channel(at, spread).r, channel(at, vec2<f32>(0.0)).g, channel(at, -spread).b, alpha);
 }
 
 /// What the beam leaves dark between lines and dots. A bright line is wider than a dim one.
@@ -120,7 +126,13 @@ fn effect(pixel: FxPixel) -> vec4<f32> {
         && params.offset_x == 0.0 && params.offset_y == 0.0;
     let inside = select(clamp(min(edge.x, edge.y) + 0.5, 0.0, 1.0), 1.0, flat);
 
-    var color = read_picture(uv);
+    // Beside the glass there is only the case.
+    if inside == 0.0 {
+        return vec4<f32>(fx_to_srgb(clamp(case_color(glass, pixel.position), vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
+    }
+
+    let read = read_picture(uv);
+    var color = read.rgb;
     if params.burn_in > 0.0 {
         let ghost = fx_to_linear(textureSampleLevel(burned, burned_sampler, uv, 0.0).rgb);
         color = max(color, ghost * params.burn_in * 0.35);
@@ -133,10 +145,14 @@ fn effect(pixel: FxPixel) -> vec4<f32> {
     // One phosphor shows only how bright a colour is. Its hottest spots come close to white.
     let grey = fx_luma(color);
     color = mix(vec3<f32>(grey), color, params.saturation);
-    let tint = fx_to_linear(params.phosphor_color.rgb);
-    let single = mix(tint * grey * 1.25, vec3<f32>(grey), smoothstep(0.7, 2.5, grey) * 0.5);
-    color = mix(max(color, vec3<f32>(0.0)), single, params.monochrome);
-    color += mix(vec3<f32>(0.5), tint, params.monochrome) * params.background_glow * 0.25;
+    if params.monochrome > 0.0 {
+        let tint = fx_to_linear(params.phosphor_color.rgb);
+        let single = mix(tint * grey * 1.25, vec3<f32>(grey), smoothstep(0.7, 2.5, grey) * 0.5);
+        color = mix(max(color, vec3<f32>(0.0)), single, params.monochrome);
+        color += mix(vec3<f32>(0.5), tint, params.monochrome) * params.background_glow * 0.25;
+    } else {
+        color += params.background_glow * 0.125;
+    }
 
     if params.sweep > 0.0 {
         let band = fract(uv.y - frame.time * 0.12);
@@ -151,19 +167,29 @@ fn effect(pixel: FxPixel) -> vec4<f32> {
         let grit = textureSampleLevel(grain, grain_sampler, place, 0.0).r - 0.5;
         color += phosphor_tint(1.0) * grit * params.noise * (0.05 + 0.35 * grey);
     }
-    color *= 1.0 + fx_flicker(3.0) * params.flicker * 0.5;
+    if params.flicker > 0.0 {
+        color *= 1.0 + fx_flicker(3.0) * params.flicker * 0.5;
+    }
     color *= mask(pixel.position);
 
-    color = pow(max(color, vec3<f32>(0.0)) * params.brightness, vec3<f32>(params.contrast));
-    let corners = glass * (1.0 - glass);
-    color *= mix(1.0, pow(clamp(corners.x * corners.y * 16.0, 0.0, 1.0), 0.35), params.vignette);
+    color = max(color, vec3<f32>(0.0)) * params.brightness;
+    if params.contrast != 1.0 {
+        color = pow(color, vec3<f32>(params.contrast));
+    }
+    if params.vignette > 0.0 {
+        let corners = glass * (1.0 - glass);
+        color *= mix(1.0, pow(clamp(corners.x * corners.y * 16.0, 0.0, 1.0), 0.35), params.vignette);
+    }
 
-    color = mix(case_color(glass, pixel.position), color, inside);
+    if inside < 1.0 {
+        color = mix(case_color(glass, pixel.position), color, inside);
+    }
     // A window behind the viewer: a soft patch of light at the upper left.
-    let patch_distance = length((pixel.uv - vec2<f32>(0.28, 0.2)) * vec2<f32>(1.0, 1.4));
-    color += vec3<f32>(0.9, 0.95, 1.0) * params.ambient * 0.05
-        * (0.4 + 0.6 * smoothstep(0.6, 0.0, patch_distance)) * inside;
+    if params.ambient > 0.0 {
+        let patch_distance = length((pixel.uv - vec2<f32>(0.28, 0.2)) * vec2<f32>(1.0, 1.4));
+        color += vec3<f32>(0.9, 0.95, 1.0) * params.ambient * 0.05
+            * (0.4 + 0.6 * smoothstep(0.6, 0.0, patch_distance)) * inside;
+    }
 
-    let alpha = textureSampleLevel(picture, picture_sampler, uv, 0.0).a;
-    return vec4<f32>(fx_to_srgb(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), mix(1.0, alpha, inside));
+    return vec4<f32>(fx_to_srgb(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), mix(1.0, read.a, inside));
 }
