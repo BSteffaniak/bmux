@@ -450,6 +450,57 @@ async fn a_running_server_replaces_and_restores_a_plugin() {
     fixture.server.finish();
 }
 
+/// A plugin that gains an event handler in a running server gets events from
+/// then on, and only plugins with a handler do: what an event costs does not
+/// grow with the number of plugins.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_plugins_that_handle_events_get_them() {
+    let mut fixture = Fixture::new("live-plugin-events");
+    fixture.server.isolate_shell_config();
+    let one = package("one", &fixture.editions);
+    let listening = package("listening", &fixture.editions);
+    fixture.install(&one);
+    fixture.server.start_with(|command| {
+        command.env("BMUX_LOG_LEVEL", "debug");
+    });
+    let mut client = fixture.connect("live-plugin-test").await;
+    support::assert_success(
+        &fixture.server.run(&["session", "new", "before"]),
+        "create session",
+    );
+
+    fixture.install(&listening);
+    assert_eq!(sync(&mut client, false).await, Change::Replaced);
+    support::assert_success(
+        &fixture.server.run(&["session", "new", "after"]),
+        "create session",
+    );
+    for event in ["server_starting", "server_started", "session_created"] {
+        let heard = format!("live: listening heard bmux.core/{event}");
+        switchy_async::time::timeout(support::HANG_GUARD, async {
+            while !fixture.server.server_output().contains(&heard) {
+                switchy_async::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("not seen: {heard}"));
+    }
+
+    let log = fixture.server.server_output_and_logs();
+    let deliveries: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("plugin event dispatch started"))
+        .collect();
+    assert!(!deliveries.is_empty(), "the log names every delivery");
+    let needless: Vec<_> = deliveries
+        .iter()
+        .filter(|line| !line.contains("bmux.pane_runtime") && !line.contains(PLUGIN))
+        .collect();
+    assert!(needless.is_empty(), "{needless:#?}");
+    drop(client);
+    fixture.server.finish();
+}
+
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_that_does_not_stop_is_not_replaced() {
     let mut fixture = Fixture::new("live-plugin-stuck");

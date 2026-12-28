@@ -17,7 +17,8 @@
 //!
 //! `BMUX_LIVE_PLUGIN_EDITION`, read when the crate is built, names the
 //! library, so tests can tell one build from another. Two names misbehave on
-//! purpose: `broken` fails to activate and `stuck` never lets go.
+//! purpose: `broken` fails to activate and `stuck` never lets go. Only
+//! `listening` handles the host's events, and names each on standard error.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
 /// Plugin declaration and manifest generated from the BPDL package.
@@ -39,6 +40,7 @@ use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationC
 use bmux_plugin::RenderStyle;
 use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
 use bmux_plugin::surface::PluginSurfaceTarget;
+use bmux_plugin_sdk::PluginEvent;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_ui::{Effects, Element, Mount, MountedUi, PluginUi, ViewCx};
 use declaration::commands::{EDITION as EDITION_COMMAND, EditionArgs};
@@ -116,6 +118,12 @@ impl Live {
     }
 
     #[allow(clippy::unused_async)] // As handlers are written.
+    async fn heard(&self, event: PluginEvent) -> author::Result<()> {
+        eprintln!("live: {EDITION} heard {}", event.kind);
+        Ok(())
+    }
+
+    #[allow(clippy::unused_async)] // As handlers are written.
     async fn settings_changed(&self, settings: Option<bmux_toml::Value>) -> author::Result<()> {
         let label = label(settings.as_ref())?;
         if label == "unwanted" {
@@ -181,6 +189,9 @@ impl Plugin for Live {
             .command(EDITION_COMMAND, edition)
             .extend::<presentation_v1::Point>()
             .on_settings(Self::settings_changed);
+        if EDITION == "listening" {
+            d.on_event(Self::heard);
+        }
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
