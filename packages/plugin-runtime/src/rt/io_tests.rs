@@ -359,9 +359,10 @@ async fn group_contract(spawn: &impl Fn(&mut Command) -> io::Result<super::proce
     assert_eq!(output.read(&mut [0; 8]).await.unwrap(), 0, "all ended");
 
     // One that ends while it is signalled still says how. (macOS refuses to
-    // signal a group of which only zombies are left.)
+    // signal a group of which only zombies are left: here its children, which
+    // nobody has reaped yet when the leader is.)
     for _ in 0..100 {
-        let mut child = spawn(&mut group("echo up")).unwrap();
+        let mut child = spawn(&mut group("sleep 30 & sleep 30 & echo up; wait")).unwrap();
         let mut output = child.stdout.take().unwrap();
         started(&mut output).await;
         let _ = child.signal_group(Signal::Terminate);
