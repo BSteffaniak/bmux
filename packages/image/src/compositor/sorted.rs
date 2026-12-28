@@ -4,6 +4,8 @@
 //! A `BTreeMap` copies whole nodes, each with room for eleven entries; this copies what is there.
 //! The records are few (at most 128 images, 1024 owners), and walks have the same order in every
 //! process, as simulations need.
+//!
+//! This order says nothing about what lies over what: see `bmux_tui`'s `ImageScene::placements`.
 
 /// Values by key, sorted.
 #[derive(Clone, Debug)]
