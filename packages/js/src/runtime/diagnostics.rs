@@ -501,6 +501,13 @@ impl Runtime {
         Ok(())
     }
 
+    /// Whether a script that assigns `stack` of an error replaces what was captured, with any
+    /// value, as in V8 (off by default). The proposal for the accessor, which test262 checks, asks
+    /// for an own enumerable property and a string.
+    pub const fn set_stacks_replaced(&mut self, replaced: bool) {
+        self.traces.are_replaced = replaced;
+    }
+
     /// The `Error.prototype.stack` setter (`SetterThatIgnoresPrototypeProperties` of the
     /// error stack accessor proposal): an own data property on the receiver.
     ///
@@ -508,11 +515,21 @@ impl Runtime {
     ///
     /// * The receiver is not an object or is `Error.prototype`, the value is not a string, or
     ///   the property cannot be created or set.
+    ///
+    /// See [`Self::set_stacks_replaced`] for hosts that want what V8 does.
     pub(crate) fn set_error_stack(&mut self, this: &Value, v: Value) -> JsResult<()> {
         let Value::Object(o) = this else {
             return self.type_error("Error.prototype.stack setter called on non-object");
         };
         let o = *o;
+        if self.traces.are_replaced
+            && let ObjectKind::Error(slot) = &mut self.heap.obj_mut(o).kind
+        {
+            let stack = ErrorStack::Made(v);
+            crate::heap::external::note(stack.heap_bytes());
+            *slot = Some(Box::new(stack));
+            return Ok(());
+        }
         if !matches!(v, Value::String(_)) {
             return self.type_error("Error.prototype.stack must be set to a string");
         }

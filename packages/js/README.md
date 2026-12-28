@@ -177,7 +177,10 @@ Error: boom
 
 The header is `Error.prototype.toString` at that first read; the text then
 replaces the frames.
-Assigning `stack` makes an own data property. `Error.captureStackTrace(target,
+Assigning `stack` makes an own data property: an enumerable one, and only of a string, as the
+proposal for this accessor (and test262) asks for. For a host that calls
+`Runtime::set_stacks_replaced`, as `bmux js` does, it replaces what was captured, with any value,
+as in V8, and the error gets no property. `Error.captureStackTrace(target,
 fn)` works as in
 V8 (frames above and including the topmost call of `fn` are left out). Native
 frames (builtins)

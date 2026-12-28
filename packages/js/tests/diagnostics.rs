@@ -242,3 +242,25 @@ fn call_sites_and_what_was_made_of_them_stay_alive() {
         .collect();
     assert_eq!(names, expected.join(","));
 }
+
+#[test]
+fn hosts_choose_what_an_assigned_stack_is() {
+    let src = "const told = (e, v) => { try { e.stack = v; } catch (x) { return x.name; } \
+                   return Object.keys(e) + ':' + e.stack; };\n\
+               const caught = new Error('c'); caught.stack; const own = new Error('o'); \
+               Object.defineProperty(own, 'stack', { value: 1, enumerable: true, writable: true });\n\
+               [told(new Error('a'), 's'), told(new Error('a'), 5), told(caught, 's'), told(own, 's'), \
+                told(Object.create(Error.prototype), 's'), told(Object.freeze(new Error('f')), 's'), \
+                JSON.stringify({ ...Object.assign(new Error('a'), { stack: 's', code: 1 }) })].join()";
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    assert_eq!(
+        eval_in(&mut rt, src),
+        "stack:s,TypeError,stack:s,stack:s,stack:s,TypeError,{\"stack\":\"s\",\"code\":1}"
+    );
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.set_stacks_replaced(true);
+    assert_eq!(
+        eval_in(&mut rt, src),
+        ":s,:5,:s,stack:s,stack:s,:s,{\"code\":1}"
+    );
+}

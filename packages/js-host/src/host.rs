@@ -366,6 +366,7 @@ impl Host {
         }
         rt.set_random_seed(machine.random_seed());
         rt.set_rejection_tracking(true);
+        rt.set_stacks_replaced(true);
         let state = Rc::new_cyclic(|me| State {
             me: Weak::clone(me),
             listeners_of: RefCell::default(),

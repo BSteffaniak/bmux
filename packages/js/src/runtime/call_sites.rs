@@ -66,6 +66,8 @@ pub struct StackTraces {
     slots: Cell<ErrorSlots>,
     /// `Error.prepareStackTrace` is running.
     preparing: bool,
+    /// See [`Runtime::set_stacks_replaced`].
+    pub(crate) are_replaced: bool,
     /// The prototype of call sites, once there are any.
     pub(crate) prototype: Option<Gc>,
 }

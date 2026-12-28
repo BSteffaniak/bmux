@@ -1,0 +1,8 @@
+[] text {} {}
+[] 5 {} {}
+[] undefined {} {}
+[] after reading {} {}
+[ 'code' ] from the constructor
+[ 'code' ] with a code {"code":1} { code: 1 }
+more
+true
