@@ -263,7 +263,7 @@ fn a_plan() -> super::children::Plan {
         user: None,
         group: None,
         streams: [super::children::Leads::Nowhere; 3],
-        has_channel: false,
+        channel: None,
     }
 }
 

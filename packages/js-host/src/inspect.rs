@@ -10,6 +10,7 @@
 //! (`Symbol.toStringTag`, an error's `stack`, `name` and `message`); exceptions there are
 //! ignored, but a script being stopped is not.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use bmux_js::host::{Rooted, SettledState};
@@ -939,6 +940,9 @@ impl Inspector<'_> {
             ObjectView::RegExp { source, flags } => {
                 let own = prefix("");
                 let own = if own == "RegExp " { "" } else { &own };
+                // In the order of `flags`, whatever that of the source was.
+                let flags: BTreeSet<char> = flags.chars().collect();
+                let flags = String::from_iter(flags);
                 let text = format!("{own}/{}/{flags}", escape_controls(source, false));
                 frame.base = self.style(Style::RegExp, &text);
                 if bare || too_deep {

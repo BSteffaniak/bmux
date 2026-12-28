@@ -223,6 +223,76 @@ next(Object.keys(cases));
     );
 }
 
+/// So can what is said to be a value: lengths are not believed, and memory is not reserved for them.
+#[test]
+fn rubbish_for_a_value_ends_the_channel() {
+    let directory = Directory::new("fork-values");
+    let code = r#"
+const v8 = require("v8");
+const good = (value) => framed(v8.serialize(value));
+const framed = (bytes, length = bytes.length) => {
+  const size = Buffer.alloc(4);
+  size.writeUInt32BE(length);
+  return Buffer.concat([size, bytes]);
+};
+const hex = (text) => framed(Buffer.from(text, "hex"));
+const deep = (open) => framed(Buffer.concat([Buffer.from("ff0f", "hex"), Buffer.alloc(200000 * open.length / 2, open, "hex")]));
+const cases = {
+  "no version": hex("41"),
+  "nothing": framed(Buffer.alloc(0)),
+  "a longer text than there is": hex("ff0f22ffffffff0f61"),
+  "a longer array than there is": hex("ff0f41ffffffff0f"),
+  "a longer buffer than there is": hex("ff0f42feffffff07aabb"),
+  "a longer view than there is": hex("ff0f5c0001ffffffff0f"),
+  "a view without its kind": hex("ff0f5c0063026869"),
+  "no such object": hex("ff0f5e05"),
+  "deep objects": deep("6f220161"),
+  "deep arrays": deep("4101"),
+  "deep maps": deep("3b"),
+  "a message above the limit": framed(Buffer.from("x"), 0xffffffff),
+  "half a message": framed(Buffer.from("ff0f22", "hex"), 0x10000000),
+  "half a length": Buffer.alloc(3),
+};
+const file = "bytes";
+const next = ([name, ...rest]) => {
+  if (!name) return;
+  require("fs").writeFileSync(file, Buffer.concat([good(new Map([["good", 1]])), cases[name]]));
+  const c = cp.spawn("sh", ["-c", `eval "exec 9>&$NODE_CHANNEL_FD"; cat bytes >&9; ${name.startsWith("half") ? "" : "exec sleep 20"}`], { stdio: ["ignore", "inherit", "inherit", "ipc"], serialization: "advanced" });
+  const heard = [];
+  c.on("message", (m) => heard.push(m.get("good"))).on("error", (e) => heard.push(e instanceof RangeError ? "RangeError" : e.name));
+  c.on("disconnect", () => { heard.push("disconnect"); c.kill("SIGKILL"); });
+  c.on("close", () => { log(name, heard.join()); next(rest); });
+};
+next(Object.keys(cases));
+"#;
+    let file = directory.file("values.js", code);
+    let mut command = Command::new(OWN);
+    let output = command
+        .args(["--max-heap", "64"])
+        .arg(&file)
+        .current_dir(file.parent().unwrap())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        printed(&output),
+        "no version 1,Error,disconnect\n\
+         nothing 1,Error,disconnect\n\
+         a longer text than there is 1,Error,disconnect\n\
+         a longer array than there is 1,Error,disconnect\n\
+         a longer buffer than there is 1,Error,disconnect\n\
+         a longer view than there is 1,Error,disconnect\n\
+         a view without its kind 1,Error,disconnect\n\
+         no such object 1,Error,disconnect\n\
+         deep objects 1,RangeError,disconnect\n\
+         deep arrays 1,RangeError,disconnect\n\
+         deep maps 1,RangeError,disconnect\n\
+         a message above the limit 1,RangeError,disconnect\n\
+         half a message 1,disconnect\n\
+         half a length 1,disconnect\n"
+    );
+}
+
 /// A message without an end is memory of the script, which has a bound.
 #[test]
 fn an_endless_message_has_a_bound() {

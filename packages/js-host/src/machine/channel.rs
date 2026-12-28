@@ -8,12 +8,35 @@ const NUMBER: &str = "NODE_CHANNEL_FD";
 /// Has the name of how messages are written.
 const MODE: &str = "NODE_CHANNEL_SERIALIZATION_MODE";
 
-/// How messages are written here: as JSON, one a line.
-const JSON: &str = "json";
+/// How messages are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Messages {
+    /// As JSON, one a line.
+    Json,
+    /// In the format of `v8.serialize`, each after its length.
+    Advanced,
+}
+
+impl Messages {
+    /// Those of Node's option `serialization`.
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Json, Self::Advanced]
+            .into_iter()
+            .find(|one| one.name() == name)
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Advanced => "advanced",
+        }
+    }
+}
 
 /// The channel to the program that started this one.
 #[derive(Debug)]
 pub struct Channel {
+    pub(crate) messages: Messages,
     #[cfg(unix)]
     pub(super) socket: std::os::unix::net::UnixStream,
     /// There is none yet.
@@ -28,7 +51,7 @@ impl Channel {
     /// # Errors
     ///
     /// When there should be one, but its number leads to no socket that this process inherited, or
-    /// its messages are not JSON.
+    /// its messages are written in no known way.
     pub fn inherited(env: &mut Vec<(String, String)>) -> Result<Option<Self>, String> {
         let mut take = |name: &str| {
             let at = env.iter().position(|(one, _)| one == name)?;
@@ -43,18 +66,17 @@ impl Channel {
                 "there is no channel to the program that started this one: {why}"
             ))
         };
-        if let Some(mode) = mode.filter(|mode| mode != JSON) {
-            return wrong(&format!(
-                "it wants the serialization '{mode}', which is not available in bmux js"
-            ));
-        }
-        Self::of(&number)
+        let mode = mode.as_deref().unwrap_or("json");
+        let Some(messages) = Messages::named(mode) else {
+            return wrong(&format!("there is no serialization '{mode}'"));
+        };
+        Self::of(&number, messages)
             .map(Some)
             .or_else(|why| wrong(&format!("{NUMBER} is '{number}', which {why}")))
     }
 
     #[cfg(not(unix))]
-    fn of(_number: &str) -> Result<Self, String> {
+    fn of(_number: &str, _messages: Messages) -> Result<Self, String> {
         Err("is not available in bmux js on Windows".to_string())
     }
 }
@@ -68,11 +90,11 @@ mod unix {
     use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
     use switchy_process::Command;
 
-    use super::{Channel, JSON, MODE, NUMBER};
+    use super::{Channel, MODE, Messages, NUMBER};
 
     impl Channel {
         #[allow(unsafe_code)] // A number is all there is of it.
-        pub(super) fn of(number: &str) -> Result<Self, String> {
+        pub(super) fn of(number: &str, messages: Messages) -> Result<Self, String> {
             // The first three are the standard streams.
             let number: i32 = number.parse().ok().filter(|n| *n > 2).ok_or("cannot be")?;
             if rustix::fs::stat(format!("/dev/fd/{number}")).is_err() {
@@ -97,7 +119,7 @@ mod unix {
             ready
                 .and_then(|()| socket.set_nonblocking(true))
                 .map_err(|error| error.to_string())?;
-            Ok(Self { socket })
+            Ok(Self { messages, socket })
         }
     }
 
@@ -108,14 +130,17 @@ mod unix {
     /// of scripts. Another part of the process (a plugin of bmux) may still start one meanwhile.
     /// It then holds the other end without knowing, so that the script hears of the end of the
     /// channel only when that program is over as well.
-    pub(in crate::machine) fn open(command: &mut Command) -> io::Result<(Channel, UnixStream)> {
+    pub(in crate::machine) fn open(
+        command: &mut Command,
+        messages: Messages,
+    ) -> io::Result<(Channel, UnixStream)> {
         let (socket, theirs) = UnixStream::pair()?;
         socket.set_nonblocking(true)?;
         fcntl_setfd(&theirs, FdFlags::empty())?;
         command
             .env(NUMBER, theirs.as_raw_fd().to_string())
-            .env(MODE, JSON);
-        Ok((Channel { socket }, theirs))
+            .env(MODE, messages.name());
+        Ok((Channel { messages, socket }, theirs))
     }
 }
 
@@ -174,10 +199,12 @@ mod tests {
         let (theirs, mut ours) = std::os::unix::net::UnixStream::pair().unwrap();
         rustix::io::fcntl_setfd(&theirs, rustix::io::FdFlags::empty()).unwrap();
         let number = theirs.as_raw_fd().to_string();
-        let error = Channel::inherited(&mut env(&number, Some("advanced"))).unwrap_err();
-        assert!(error.contains("'advanced'"), "{error}");
-        let channel = Channel::inherited(&mut env(&number, Some(JSON))).unwrap();
-        (&channel.unwrap().socket).write_all(b"1").unwrap();
+        let error = Channel::inherited(&mut env(&number, Some("other"))).unwrap_err();
+        assert!(error.contains("'other'"), "{error}");
+        let channel = Channel::inherited(&mut env(&number, Some("advanced"))).unwrap();
+        let channel = channel.unwrap();
+        assert_eq!(channel.messages, Messages::Advanced);
+        (&channel.socket).write_all(b"1").unwrap();
         let mut read = [0];
         ours.read_exact(&mut read).unwrap();
         assert_eq!(read, *b"1");

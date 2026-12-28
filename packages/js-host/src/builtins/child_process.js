@@ -165,7 +165,7 @@
 
   // The arguments of the host for what to start.
   const joined = (texts) => texts.map((text) => `${text}\0`).join("");
-  function planOf({ file, args, envPairs, cwd, detached, windowsHide, windowsVerbatimArguments, uid, gid }, streams) {
+  function planOf({ file, args, envPairs, cwd, detached, windowsHide, windowsVerbatimArguments, uid, gid, serialization }, streams) {
     if (isWindows) {
       if (uid != null || gid != null) throw systemError(numberOf("ENOTSUP"), "spawn");
       // Those are for `cmd.exe`, which reads arguments its own way.
@@ -175,7 +175,7 @@
     const command = natives.commandOf(file);
     if (command) rest.unshift(command);
     const how = (detached ? 1 : 0) | (windowsHide ? 2 : 0) | (windowsVerbatimArguments ? 4 : 0);
-    return [file, `${name}`, joined(rest), joined(isArray(envPairs) ? envPairs : pairsOf(process.env)), cwd ?? "", how, uid ?? undefined, gid ?? undefined, joined(streams.slice(0, 3).map((to) => (to === CHANNEL ? NOWHERE : to))), streams.includes(CHANNEL)];
+    return [file, `${name}`, joined(rest), joined(isArray(envPairs) ? envPairs : pairsOf(process.env)), cwd ?? "", how, uid ?? undefined, gid ?? undefined, joined(streams.slice(0, 3).map((to) => (to === CHANNEL ? NOWHERE : to))), streams.includes(CHANNEL) ? serialization || "json" : ""];
   }
 
   // The restriction of the run does not know what was to be started.
@@ -347,7 +347,6 @@
       wantOneOf(options.serialization, "options.serialization", [undefined, "json", "advanced"]);
       const streams = streamsOf(options.stdio || "pipe", false);
       const hasChannel = streams.includes(CHANNEL);
-      if (hasChannel && options.serialization === "advanced") throw unavailable("child_process.fork", " with the serialization 'advanced'");
       wantString(options.file, "options.file");
       const { args } = options;
       if (args != null && !isArray(args)) throw invalidType("options.args", "Array", args);

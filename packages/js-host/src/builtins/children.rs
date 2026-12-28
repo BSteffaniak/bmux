@@ -11,7 +11,7 @@ use bmux_js::{JsResult, Runtime, Value};
 use super::files::{Define, bits, done, flag, given, nothing, number_of, stop_if_asked};
 use super::{copied, text};
 use crate::host::State;
-use crate::machine::channel::Channel;
+use crate::machine::channel::{Channel, Messages};
 use crate::machine::children::{Bounds, Broken, Child, End, KILL, Leads, Pipe, Plan, Started};
 use crate::machine::files::error_number;
 use crate::machine::tasks::Reply;
@@ -56,7 +56,7 @@ fn plan(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Plan> {
         user: owner(rt, args, 6)?,
         group: owner(rt, args, 7)?,
         streams: leads,
-        has_channel: flag(args, 9),
+        channel: Messages::named(&text(rt, args, 9)?),
     })
 }
 
@@ -78,12 +78,14 @@ fn end(rt: &mut Runtime, end: End) -> Value {
     Value::Object(rt.new_array(vec![code, signal]))
 }
 
-/// `[what reads, what writes]`, which are pipes.
+/// `[what reads, what writes, whether messages are "advanced"]`: the first two are pipes.
 fn both(rt: &mut Runtime, state: &State, channel: Channel) -> Value {
     let roots = rt.root_table();
+    let is_advanced = channel.messages == Messages::Advanced;
     let ends = Pipe::both(channel).map(|end| roots.root(state.held.add(rt, Rc::new(end))));
-    let ends = ends.iter().map(bmux_js::host::Rooted::value).collect();
-    Value::Object(rt.new_array(ends))
+    let ends = ends.iter().map(bmux_js::host::Rooted::value);
+    let all = ends.chain([Value::Bool(is_advanced)]).collect();
+    Value::Object(rt.new_array(all))
 }
 
 /// What starts something with the pipe that is the first argument. A closed one only gives an

@@ -1,8 +1,9 @@
 // The channel between a script and a program that one of them started, at either end: `send`,
 // `disconnect` and the rest that `fork` gives a ChildProcess, and the other end its `process`.
 //
-// A message is a line of JSON. What came is read on only while little of it waits for a listener,
-// and what is sent waits here, in the script's memory, until there is room in the socket.
+// A message is a line of JSON or, if the program was started so, a value as `v8.serialize` writes
+// it, after its length. What came is read on only while little of it waits for a listener, and what
+// is sent waits here, in the script's memory, until there is room in the socket.
 (function (natives, require, process) {
   "use strict";
   const { fail, invalidType } = require("internal/errors");
@@ -53,17 +54,103 @@
     }
   }
 
+  const tooLong = () => new RangeError("A message of the channel is longer than 512 MB");
+
+  // The two ways to write messages. `take` calls `hear` with the bytes of each message that `piece`
+  // completes, until that returns false, and keeps the rest.
+  class Lines {
+    #pieces = [];
+    #size = 0;
+    write(message) { return Buffer.from(`${JSON.stringify(message)}\n`); }
+    read(line) { return JSON.parse(line.toString()); }
+    take(piece, hear) {
+      let from = 0;
+      for (let at; (at = piece.indexOf(LINE, from)) >= 0; from = at + 1) {
+        let line = piece.subarray(from, at);
+        if (this.#pieces.length > 0) {
+          line = Buffer.concat([...this.#pieces, line]);
+          this.#pieces = [];
+          this.#size = 0;
+        }
+        if (!hear(line)) return;
+      }
+      if (from === piece.length) return;
+      this.#pieces.push(piece.subarray(from));
+      this.#size += piece.length - from;
+      if (this.#size > MOST) throw tooLong();
+    }
+  }
+  // The length of a value has four bytes, the highest first.
+  const LENGTH = 4;
+  // What Node writes before a view. Before other objects of its own, of which it sends copies, it
+  // has another number.
+  const VIEW = 0;
+  function formatOf() {
+    const { DefaultSerializer, DefaultDeserializer } = require("internal/wire");
+    return {
+      Serializer: class extends DefaultSerializer {
+        _writeHostObject(object) {
+          this.writeUint32(VIEW);
+          super._writeHostObject(object);
+        }
+      },
+      Deserializer: class extends DefaultDeserializer {
+        _readHostObject() { return this.readUint32() === VIEW ? super._readHostObject() : this.readValue(); }
+      },
+    };
+  }
+  class Values {
+    #format = formatOf();
+    #pieces = [];
+    #size = 0;
+    // How much there has to be for the next message, as far as that is known.
+    #wanted = LENGTH;
+    write(message) {
+      const serializer = new this.#format.Serializer();
+      serializer.writeHeader();
+      serializer.writeValue(message);
+      const value = serializer.releaseBuffer();
+      const length = Buffer.allocUnsafe(LENGTH);
+      length.writeUInt32BE(value.length);
+      return Buffer.concat([length, value]);
+    }
+    read(bytes) {
+      const deserializer = new this.#format.Deserializer(bytes);
+      deserializer.readHeader();
+      return deserializer.readValue();
+    }
+    take(piece, hear) {
+      this.#pieces.push(piece);
+      this.#size += piece.length;
+      if (this.#size < this.#wanted) return;
+      const all = this.#pieces.length > 1 ? Buffer.concat(this.#pieces) : piece;
+      let from = 0;
+      this.#wanted = LENGTH;
+      while (all.length - from >= this.#wanted) {
+        const length = LENGTH + all.readUInt32BE(from);
+        if (length > MOST) throw tooLong();
+        if (length > all.length - from) {
+          this.#wanted = length;
+          break;
+        }
+        if (!hear(all.subarray(from + LENGTH, from + length))) return;
+        from += length;
+      }
+      this.#pieces = from < all.length ? [all.subarray(from)] : [];
+      this.#size = all.length - from;
+    }
+  }
+
   // Connects `target` with the ends `[reader, writer]` of a channel, that the program goes on for if
   // it `keeps` it. `closed` is called after the event `disconnect`.
-  function connect(target, [reader, writer], keeps, closed) {
+  function connect(target, [reader, writer, isAdvanced], keeps, closed) {
+    const messages = isAdvanced ? new Values() : new Lines();
     let isOpen = true;
     // The number of the work that reads.
     let reading = null;
     let isEnding = false;
     // Who waits for the end.
     let ending = null;
-    // The start of a line.
-    let pieces = [], size = 0;
     // The messages that were read and not told yet, from `first` on: `{ message, weight }`, and
     // how much that is.
     let unheard = [], first = 0, kept = 0;
@@ -80,31 +167,20 @@
           close();
           return;
         }
-        take(piece);
+        try {
+          messages.take(Buffer.from(piece.buffer, piece.byteOffset, piece.length), hear);
+        } catch (error) {
+          breakOff(error);
+        }
         read();
       }, reader);
       if (!keeps) host.keep(reading, false);
     }
-    function take(piece) {
-      let from = 0;
-      for (let at; (at = piece.indexOf(LINE, from)) >= 0; from = at + 1) {
-        let line = piece.subarray(from, at);
-        if (pieces.length > 0) {
-          line = Buffer.concat([...pieces, line]);
-          pieces = [];
-          size = 0;
-        }
-        if (!hear(line)) return;
-      }
-      if (from === piece.length) return;
-      pieces.push(piece.subarray(from));
-      size += piece.length - from;
-      if (size > MOST) breakOff(new RangeError("A message of the channel is longer than 512 MB"));
-    }
-    function hear(line) {
+    // Whether there may be more.
+    function hear(bytes) {
       let message;
       try {
-        message = JSON.parse(Buffer.from(line.buffer, line.byteOffset, line.length).toString());
+        message = messages.read(bytes);
       } catch (error) {
         breakOff(error);
         return false;
@@ -115,7 +191,7 @@
         else nextTick(() => target.emit("internalMessage", message, undefined));
         return true;
       }
-      const weight = line.length + EACH;
+      const weight = bytes.length + EACH;
       kept += weight;
       unheard.push({ message, weight });
       nextTick(tell);
@@ -145,7 +221,7 @@
     };
     // Whether there is room for more.
     function write(message, callback) {
-      let bytes = Buffer.from(`${JSON.stringify(message)}\n`);
+      let bytes = messages.write(message);
       if (next === queue.length) {
         const written = host.writeNow(writer, bytes);
         if (written === bytes.length) {
@@ -186,7 +262,6 @@
       const unsent = queue.slice(next);
       queue = [];
       next = 0;
-      pieces = [];
       target.connected = false;
       target.channel = null;
       nextTick(() => {

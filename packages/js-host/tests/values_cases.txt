@@ -1,0 +1,406 @@
+### values as bytes
+const v8 = require("v8");
+const cyc = { a: 1 }; cyc.self = cyc;
+const shared = { x: 1 };
+const E = (e, stack = "s") => Object.defineProperty(e, "stack", { value: stack ?? undefined, writable: true, configurable: true });
+const cases = {
+  undefined: undefined, null: null, true: true, false: false, zero: 0, neg0: -0, one: 1, minus: -1, big31: 2 ** 30, max31: 2 ** 31 - 1, min32: -(2 ** 31), u32: 2 ** 31, u32max: 2 ** 32 - 1, half: 0.5, nan: NaN, inf: -Infinity,
+  empty: "", ascii: "abc", latin: "é", wide: "€", wide2: "a€", lone: "\ud800", emoji: "😀x",
+  big0: 0n, big1: 1n, bigm: -1n, big64: 2n ** 64n, big63: -(2n ** 63n),
+  obj: {}, props: { a: 1, "b c": "x" }, index: { 1: 2, a: 3, 0: 4 }, bigindex: { 4294967295: 1, 4294967294: 2 }, nested: { a: { b: [1] } }, cyc, twice: [shared, shared], undef: { a: undefined },
+  nullproto: Object.assign(Object.create(null), { q: 1 }), klass: new (class A { constructor() { this.z = 1; } })(), getter: { get g() { return 7; } }, symkey: { [Symbol("s")]: 1, k: 2 }, protokey: JSON.parse('{"__proto__":1}'),
+  arr: [], arr3: [1, "a", null], hole: [1, , 2], hole2: [, ], arrprop: Object.assign([1], { x: 2 }), long: new Array(3), sparse: (() => { const a = []; a[100] = 1; return a; })(), undefs: [undefined],
+  date: new Date(5), baddate: new Date(NaN), bools: [Object(true), Object(false)], num: Object(1.5), str: Object("hi"), bigo: Object(5n), re: /a\/b/giu, res: /x/dgimsuy,
+  map: new Map([[1, "a"], [{}, 2]]), set: new Set([1, "b"]), mapcyc: (() => { const m = new Map(); m.set(m, m); return m; })(),
+  ab: new Uint8Array([1, 2, 3]).buffer, abr: new ArrayBuffer(2, { maxByteLength: 5 }),
+  i8: new Int8Array([1, -1]), u8: new Uint8Array([1, 2]), u8c: new Uint8ClampedArray([1]), i16: new Int16Array([1]), u16: new Uint16Array([1]), i32: new Int32Array([1]), u32a: new Uint32Array([1]), f32: new Float32Array([1]), f64: new Float64Array([1]), dv: new DataView(new ArrayBuffer(3), 1), buf: Buffer.from("hi"), bi64: new BigInt64Array([1n]), bu64: new BigUint64Array([1n]), f16: globalThis.Float16Array && new Float16Array([1]), sub: new Uint8Array(new ArrayBuffer(8), 2, 3), subbuf: Buffer.from("hello").subarray(1, 3),
+  err: E(new Error("m")), type: E(new TypeError("m")), evale: E(new EvalError("")), range: E(new RangeError("m")), refe: E(new ReferenceError("m")), syn: E(new SyntaxError("m")), uri: E(new URIError("m")), cause: E(new Error("m", { cause: { c: 1 } })), nomsg: E(new Error()), errprop: E(Object.assign(new Error("m"), { code: "X" })), errname: E(Object.assign(new Error("m"), { name: "RangeError" })), errname2: E(Object.assign(new Error("m"), { name: "Foo" })), agg: E(new AggregateError([1], "m")), nostack: E(new Error("m"), null), errsub: E(new (class Q extends TypeError {})("m")), errmsgnum: E(Object.assign(new Error("m"), { message: 5 })), dom: undefined,
+  args: (function () { return arguments; })(1, 2),
+};
+for (const [name, value] of Object.entries(cases)) { try { console.log(name + " " + v8.serialize(value).toString("hex")); } catch (e) { console.log(`${name} ! ${e.name} ${e.message}`); } }
+---
+undefined ff0f5f
+null ff0f30
+true ff0f54
+false ff0f46
+zero ff0f4900
+neg0 ff0f4e0000000000000080
+one ff0f4902
+minus ff0f4901
+big31 ff0f498080808008
+max31 ff0f49feffffff0f
+min32 ff0f49ffffffff0f
+u32 ff0f4e000000000000e041
+u32max ff0f4e0000e0ffffffef41
+half ff0f4e000000000000e03f
+nan ff0f4e000000000000f87f
+inf ff0f4e000000000000f0ff
+empty ff0f2200
+ascii ff0f2203616263
+latin ff0f2201e9
+wide ff0f6302ac20
+wide2 ff0f63046100ac20
+lone ff0f630200d8
+emoji ff0f63063dd800de7800
+big0 ff0f5a00
+big1 ff0f5a100100000000000000
+bigm ff0f5a110100000000000000
+big64 ff0f5a2000000000000000000100000000000000
+big63 ff0f5a110000000000000080
+obj ff0f6f7b00
+props ff0f6f220161490222036220632201787b02
+index ff0f6f490049084902490422016149067b03
+bigindex ff0f6f4e0000c0ffffffef414904220a3432393439363732393549027b02
+nested ff0f6f2201616f220162410149022400017b017b01
+cyc ff0f6f2201614902220473656c665e007b02
+twice ff0f41026f22017849027b015e01240002
+undef ff0f6f2201615f7b01
+nullproto ff0f6f22017149027b01
+klass ff0f6f22017a49027b01
+getter ff0f6f220167490e7b01
+symkey ff0f6f22016b49047b01
+protokey ff0f6f22095f5f70726f746f5f5f49027b01
+arr ff0f4100240000
+arr3 ff0f4103490222016130240003
+hole ff0f61034900490249044904400203
+hole2 ff0f6101400001
+arrprop ff0f410149022201784904240101
+long ff0f6103400003
+sparse ff0f616549c8014902400165
+undefs ff0f41015f240001
+date ff0f440000000000001440
+baddate ff0f44000000000000f87f
+bools ff0f41027978240002
+num ff0f6e000000000000f83f
+str ff0f7322026869
+bigo ff0f7a100500000000000000
+re ff0f522204615c2f6213
+res ff0f52220178bf01
+map ff0f3b49022201616f7b0049043a04
+set ff0f2749022201622c02
+mapcyc ff0f3b5e005e003a02
+ab ff0f4203010203
+abr ff0f7e02050000
+i8 ff0f5c000201ff
+u8 ff0f5c01020102
+u8c ff0f5c020101
+i16 ff0f5c03020100
+u16 ff0f5c04020100
+i32 ff0f5c050401000000
+u32a ff0f5c060401000000
+f32 ff0f5c07040000803f
+f64 ff0f5c0808000000000000f03f
+dv ff0f5c09020000
+buf ff0f5c0a026869
+bi64 ff0f5c0b080100000000000000
+bu64 ff0f5c0c080100000000000000
+f16 ff0f5c0d02003c
+sub ff0f5c0103000000
+subbuf ff0f5c0a02656c
+err ff0f726d22016d732201732e
+type ff0f72546d22016d732201732e
+evale ff0f72456d2200732201732e
+range ff0f72526d22016d732201732e
+refe ff0f72466d22016d732201732e
+syn ff0f72536d22016d732201732e
+uri ff0f72556d22016d732201732e
+cause ff0f726d22016d73220173636f22016349027b012e
+nomsg ff0f72732201732e
+errprop ff0f726d22016d732201732e
+errname ff0f72526d22016d732201732e
+errname2 ff0f726d22016d732201732e
+agg ff0f726d22016d732201732e
+nostack ff0f726d22016d2e
+errsub ff0f72546d22016d732201732e
+errmsgnum ff0f726d220135732201732e
+dom ff0f5f
+args ! Error #<Object> could not be cloned.
+### values that cannot be written
+const v8 = require("v8");
+const bad = { fn: () => 1, sym: Symbol("d"), inobj: { f() {} }, prom: Promise.resolve(), wm: new WeakMap(), ws: new WeakSet(), wr: new WeakRef({}), gen: (function* () {})(), proxy: new Proxy({}, {}), sab: new SharedArrayBuffer(1), throwing: { get a() { throw new Error("mine"); } }, symo: Object(Symbol("e")), klass: class Foo { x = 1 }, it: [][Symbol.iterator](), native: Math.max, url: new URL("http://a/"), it2: new Map().keys(), mod: Math, json: JSON, det: (() => { const b = new ArrayBuffer(4); structuredClone(b, { transfer: [b] }); return b; })(), intl: new Intl.NumberFormat() };
+for (const [name, value] of Object.entries(bad)) { try { console.log(name + " " + v8.serialize(value).toString("hex")); } catch (e) { console.log(`${name} ! ${e.name} ${e.constructor.name} ${e.code} ${e.message}`); } }
+---
+fn ! Error Error undefined () => 1 could not be cloned.
+sym ! Error Error undefined Symbol(d) could not be cloned.
+inobj ! Error Error undefined f() {} could not be cloned.
+prom ! Error Error undefined #<Promise> could not be cloned.
+wm ! Error Error undefined #<WeakMap> could not be cloned.
+ws ! Error Error undefined #<WeakSet> could not be cloned.
+wr ! Error Error undefined #<WeakRef> could not be cloned.
+gen ! Error Error undefined [object Generator] could not be cloned.
+proxy ! Error Error undefined #<Object> could not be cloned.
+sab ! Error Error undefined #<SharedArrayBuffer> could not be cloned.
+throwing ! Error Error undefined mine
+symo ! Error Error undefined [object Symbol] could not be cloned.
+klass ! Error Error undefined class Foo { x = 1 } could not be cloned.
+it ! Error Error undefined [object Array Iterator] could not be cloned.
+native ! Error Error undefined function max() { [native code] } could not be cloned.
+url ff0f6f7b00
+it2 ! Error Error undefined [object Map Iterator] could not be cloned.
+mod ff0f6f7b00
+json ff0f6f7b00
+det ! Error Error undefined An ArrayBuffer is detached and could not be cloned.
+intl ! Error Error undefined #<NumberFormat> could not be cloned.
+### bytes that are read
+const v8 = require("v8");
+const back = { empty: "", short: "ff", nover: "ff10", old: "ff0d4906", v15: "ff0f", trunc: "ff0f22ff", nohdr: "4906", utf8: "ff0f5302c3a9", unk: "ff0f71", ref: "ff0f5e00", badlen: "ff0f41ffffffff0f", sparse: "ff0f61ffffffff0f4000ffffffff0f", pad: "ff0f000000490a", dupe: "ff0f6f22016149022201614904" + "7b02", wrongcount: "ff0f6f220161490" + "27b05", u: "ff0f5505", i8: "ff0f49ffffffff0f", rest: "ff0f49024904", mapodd: "ff0f3b49023a01", verylong: "ff0f22ffffffffff0f", host: "ff0f5c0b00", dvb: "ff0f4204000000005642000400", bigz: "ff0f5a00", bigneg0: "ff0f5a01", bignorm: "ff0f5a100000000000000000", trail: "ff0f3049" };
+for (const [name, hex] of Object.entries(back)) { try { console.log(name + " " + require("util").inspect(v8.deserialize(Buffer.from(hex, "hex")))); } catch (e) { console.log(`${name} ! ${e.name} ${e.code} ${e.message}`); } }
+---
+empty ! Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+short ! Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+nover ! Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+old 3
+v15 ! Error undefined Unable to deserialize cloned data.
+trunc ! Error undefined Unable to deserialize cloned data.
+nohdr ! Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+utf8 'é'
+unk ! Error undefined Unable to deserialize cloned data.
+ref ! Error undefined Unable to deserialize cloned data.
+badlen ! Error undefined Unable to deserialize cloned data.
+sparse [ <4294967295 empty items> ]
+pad 5
+dupe ! Error undefined Unable to deserialize cloned data.
+wrongcount ! Error undefined Unable to deserialize cloned data.
+u 5
+i8 -2147483648
+rest 1
+mapodd ! Error undefined Unable to deserialize cloned data.
+verylong ! Error undefined Unable to deserialize cloned data.
+host BigInt64Array(0) []
+dvb Uint8Array(4) [ 0, 0, 0, 0 ]
+bigz 0n
+bigneg0 ! Error undefined Unable to deserialize cloned data.
+bignorm 0n
+trail null
+### values there and back
+const v8 = require("v8");
+const cyc = { a: 1 }; cyc.self = cyc;
+const shared = { x: 1 };
+const E = (e, stack = "s") => Object.defineProperty(e, "stack", { value: stack ?? undefined, writable: true, configurable: true });
+const cases = {
+  undefined: undefined, null: null, true: true, false: false, zero: 0, neg0: -0, one: 1, minus: -1, big31: 2 ** 30, max31: 2 ** 31 - 1, min32: -(2 ** 31), u32: 2 ** 31, u32max: 2 ** 32 - 1, half: 0.5, nan: NaN, inf: -Infinity,
+  empty: "", ascii: "abc", latin: "é", wide: "€", wide2: "a€", lone: "\ud800", emoji: "😀x",
+  big0: 0n, big1: 1n, bigm: -1n, big64: 2n ** 64n, big63: -(2n ** 63n),
+  obj: {}, props: { a: 1, "b c": "x" }, index: { 1: 2, a: 3, 0: 4 }, bigindex: { 4294967295: 1, 4294967294: 2 }, nested: { a: { b: [1] } }, cyc, twice: [shared, shared], undef: { a: undefined },
+  nullproto: Object.assign(Object.create(null), { q: 1 }), klass: new (class A { constructor() { this.z = 1; } })(), getter: { get g() { return 7; } }, symkey: { [Symbol("s")]: 1, k: 2 }, protokey: JSON.parse('{"__proto__":1}'),
+  arr: [], arr3: [1, "a", null], hole: [1, , 2], hole2: [, ], arrprop: Object.assign([1], { x: 2 }), long: new Array(3), sparse: (() => { const a = []; a[100] = 1; return a; })(), undefs: [undefined],
+  date: new Date(5), baddate: new Date(NaN), bools: [Object(true), Object(false)], num: Object(1.5), str: Object("hi"), bigo: Object(5n), re: /a\/b/giu, res: /x/dgimsuy,
+  map: new Map([[1, "a"], [{}, 2]]), set: new Set([1, "b"]), mapcyc: (() => { const m = new Map(); m.set(m, m); return m; })(),
+  ab: new Uint8Array([1, 2, 3]).buffer, abr: new ArrayBuffer(2, { maxByteLength: 5 }),
+  i8: new Int8Array([1, -1]), u8: new Uint8Array([1, 2]), u8c: new Uint8ClampedArray([1]), i16: new Int16Array([1]), u16: new Uint16Array([1]), i32: new Int32Array([1]), u32a: new Uint32Array([1]), f32: new Float32Array([1]), f64: new Float64Array([1]), dv: new DataView(new ArrayBuffer(3), 1), buf: Buffer.from("hi"), bi64: new BigInt64Array([1n]), bu64: new BigUint64Array([1n]), f16: globalThis.Float16Array && new Float16Array([1]), sub: new Uint8Array(new ArrayBuffer(8), 2, 3), subbuf: Buffer.from("hello").subarray(1, 3),
+  err: E(new Error("m")), type: E(new TypeError("m")), evale: E(new EvalError("")), range: E(new RangeError("m")), refe: E(new ReferenceError("m")), syn: E(new SyntaxError("m")), uri: E(new URIError("m")), cause: E(new Error("m", { cause: { c: 1 } })), nomsg: E(new Error()), errprop: E(Object.assign(new Error("m"), { code: "X" })), errname: E(Object.assign(new Error("m"), { name: "RangeError" })), errname2: E(Object.assign(new Error("m"), { name: "Foo" })), agg: E(new AggregateError([1], "m")), nostack: E(new Error("m"), null), errsub: E(new (class Q extends TypeError {})("m")), errmsgnum: E(Object.assign(new Error("m"), { message: 5 })), dom: undefined,
+  args: (function () { return arguments; })(1, 2),
+};
+const util = require("util");
+for (const [name, value] of Object.entries(cases)) if (name !== "args") {
+  const back = v8.deserialize(v8.serialize(value));
+  console.log(name, util.isDeepStrictEqual(back, value), util.inspect(back));
+}
+---
+undefined true undefined
+null true null
+true true true
+false true false
+zero true 0
+neg0 true -0
+one true 1
+minus true -1
+big31 true 1073741824
+max31 true 2147483647
+min32 true -2147483648
+u32 true 2147483648
+u32max true 4294967295
+half true 0.5
+nan true NaN
+inf true -Infinity
+empty true ''
+ascii true 'abc'
+latin true 'é'
+wide true '€'
+wide2 true 'a€'
+lone true '\ud800'
+emoji true '😀x'
+big0 true 0n
+big1 true 1n
+bigm true -1n
+big64 true 18446744073709551616n
+big63 true -9223372036854775808n
+obj true {}
+props true { a: 1, 'b c': 'x' }
+index true { '0': 4, '1': 2, a: 3 }
+bigindex true { '4294967294': 2, '4294967295': 1 }
+nested true { a: { b: [ 1 ] } }
+cyc true <ref *1> { a: 1, self: [Circular *1] }
+twice true [ { x: 1 }, { x: 1 } ]
+undef true { a: undefined }
+nullproto false { q: 1 }
+klass false { z: 1 }
+getter true { g: 7 }
+symkey false { k: 2 }
+protokey true { ['__proto__']: 1 }
+arr true []
+arr3 true [ 1, 'a', null ]
+hole true [ 1, <1 empty item>, 2 ]
+hole2 true [ <1 empty item> ]
+arrprop true [ 1, x: 2 ]
+long true [ <3 empty items> ]
+sparse true [ <100 empty items>, 1 ]
+undefs true [ undefined ]
+date true 1970-01-01T00:00:00.005Z
+baddate true Invalid Date
+bools true [ [Boolean: true], [Boolean: false] ]
+num true [Number: 1.5]
+str true [String: 'hi']
+bigo true [BigInt: 5n]
+re true /a\/b/giu
+res true /x/dgimsuy
+map true Map(2) { 1 => 'a', {} => 2 }
+set true Set(2) { 1, 'b' }
+mapcyc true <ref *1> Map(1) { [Circular *1] => [Circular *1] }
+ab true ArrayBuffer { [Uint8Contents]: <01 02 03>, [byteLength]: 3 }
+abr true ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 }
+i8 true Int8Array(2) [ 1, -1 ]
+u8 true Uint8Array(2) [ 1, 2 ]
+u8c true Uint8ClampedArray(1) [ 1 ]
+i16 true Int16Array(1) [ 1 ]
+u16 true Uint16Array(1) [ 1 ]
+i32 true Int32Array(1) [ 1 ]
+u32a true Uint32Array(1) [ 1 ]
+f32 true Float32Array(1) [ 1 ]
+f64 true Float64Array(1) [ 1 ]
+dv true DataView {
+  [byteLength]: 2,
+  [byteOffset]: 5,
+  [buffer]: ArrayBuffer {
+    [Uint8Contents]: <ff 0f 5c 09 02 00 00>,
+    [byteLength]: 7
+  }
+}
+buf true <Buffer 68 69>
+bi64 true BigInt64Array(1) [ 1n ]
+bu64 true BigUint64Array(1) [ 1n ]
+f16 true Float16Array(1) [ 1 ]
+sub true Uint8Array(3) [ 0, 0, 0 ]
+subbuf true <Buffer 65 6c>
+err true [s]
+type true [s]
+evale true [s]
+range true [s]
+refe true [s]
+syn true [s]
+uri true [s]
+cause true [s] { [cause]: { c: 1 } }
+nomsg true [s]
+errprop false [s]
+errname false [s]
+errname2 false [s]
+agg false [s]
+nostack true [Error: m]
+errsub false [s]
+errmsgnum false [s]
+dom true undefined
+### the classes
+const v8 = require("v8"), { Serializer, Deserializer, DefaultSerializer, DefaultDeserializer } = v8;
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+const s = new Serializer();
+console.log(s.writeHeader(), s.writeValue({ a: new Uint16Array([1, 2]) }), s.writeUint32(300), s.writeUint64(1, 2), s.writeDouble(0.5), s.writeRawBytes(Buffer.from("raw")));
+const bytes = s.releaseBuffer();
+console.log(bytes.toString("hex"), Buffer.isBuffer(bytes), s.releaseBuffer().length);
+const d = new Deserializer(bytes);
+console.log(d.buffer === bytes, d.getWireFormatVersion(), d.readHeader(), d.getWireFormatVersion(), d.readValue(), d.readUint32(), d.readUint64(), d.readDouble(), d.readRawBytes(3));
+told(() => d.readRawBytes(1));
+told(() => d.readUint32());
+told(() => d.readDouble());
+told(() => new Deserializer("x"));
+told(() => v8.deserialize("x"));
+told(() => new Serializer().writeRawBytes("x"));
+told(() => { const w = new Serializer(); w._setTreatArrayBufferViewsAsHostObjects(true); w.writeValue(new Uint8Array(1)); });
+told(() => { const r = new Deserializer(Buffer.from("5c", "hex")); r.readValue(); });
+const given = new Uint8Array([1, 2]).buffer;
+const t = new Serializer(); t.transferArrayBuffer(7, given); t.writeValue([given, new Uint8Array(given, 1)]);
+const moved = t.releaseBuffer(); console.log(moved.toString("hex"));
+const u = new Deserializer(moved); u.transferArrayBuffer(7, new Uint8Array([8, 9]).buffer); console.log(u.readValue());
+class Mine extends DefaultSerializer { _getDataCloneError = class extends Error { name = "Own"; }; }
+told(() => new Mine().writeValue(() => 1));
+console.log(new DefaultDeserializer(Buffer.from("4902", "hex")).readValue(), new DefaultSerializer() instanceof Serializer);
+---
+undefined true undefined undefined undefined undefined
+ff0f6f22016142040100020056570004007b01ac028280808010000000000000e03f726177 true 0
+true 0 true 15 { a: Uint16Array(2) [ 1, 2 ] } 300 [ 1, 2 ] 0.5 <Buffer 72 61 77>
+Error undefined ReadRawBytes() failed
+Error undefined ReadUint32() failed
+Error undefined ReadDouble() failed
+TypeError ERR_INVALID_ARG_TYPE buffer must be a TypedArray or a DataView
+TypeError ERR_INVALID_ARG_TYPE buffer must be a TypedArray or a DataView
+TypeError ERR_INVALID_ARG_TYPE source must be a TypedArray or a DataView
+Error undefined [object Uint8Array] could not be cloned.
+Error undefined Unable to deserialize cloned data.
+410274075e015642010100240002
+[
+  ArrayBuffer { [Uint8Contents]: <08 09>, [byteLength]: 2 },
+  Uint8Array(1) [ 9 ]
+]
+TypeError undefined Class constructor _getDataCloneError cannot be invoked without 'new'
+1 true
+### lengths, counts and references that are wrong
+const v8 = require("v8");
+const told = (name, hex) => { try { v8.deserialize(Buffer.from("ff0f" + hex, "hex")); console.log(name, "read"); } catch (e) { console.log(name, e.name, e.message); } };
+const HUGE = "ffffffff0f";
+const huge = { "one-byte text": "22", "two-byte text": "63", "UTF-8 text": "53", "big integer": "5a", "dense array": "41", "buffer": "42", "host view": "5c00", "regular expression": "5222", "object name": "6f22", "error message": "726d22" };
+for (const [name, start] of Object.entries(huge)) { told(name + ", huge", start + HUGE + "00"); told(name + ", one more", start + "0261"); }
+told("two-byte text of odd length", "6303616161");
+told("resizable buffer above its maximum", "7e0201aabb");
+told("reference to nothing", "5e00"); told("reference ahead", "6f2201615e017b01"); told("huge reference", "5e" + HUGE);
+told("counts of an object", "6f220161490249007b05"); told("counts of a map", "3b490249023a04"); told("counts of a set", "2749022c05"); told("counts of a dense array", "41014902240005"); told("counts of a sparse array", "610149004902400105");
+told("view beyond its buffer", "4202aabb5642010500"); told("view of odd offset", "4204aabbccdd5677010200"); told("view of nothing", "5642000100"); told("unknown view", "4202aabb567a000200");
+told("transferred buffer that was not", "7400"); told("shared buffer", "7500"); told("unknown flags", "52220161" + HUGE);
+told("missing end", "6f"); told("missing value", "6f220161"); told("missing double", "4e0000"); told("missing date", "44");
+const deep = (open, times) => { try { v8.deserialize(Buffer.concat([Buffer.from("ff0f", "hex"), Buffer.alloc(open.length / 2 * times, open, "hex")])); return "read"; } catch (e) { return e instanceof RangeError || /deserialize/.test(e.message) ? "error" : e.message; } };
+for (const [name, open] of [["objects", "6f220161"], ["arrays", "4101"], ["maps", "3b"], ["sets", "27"], ["errors", "7263"]]) console.log("nested", name, deep(open, 200000));
+---
+one-byte text, huge Error Unable to deserialize cloned data.
+one-byte text, one more Error Unable to deserialize cloned data.
+two-byte text, huge Error Unable to deserialize cloned data.
+two-byte text, one more Error Unable to deserialize cloned data.
+UTF-8 text, huge Error Unable to deserialize cloned data.
+UTF-8 text, one more Error Unable to deserialize cloned data.
+big integer, huge Error Unable to deserialize cloned data.
+big integer, one more read
+dense array, huge Error Unable to deserialize cloned data.
+dense array, one more Error Unable to deserialize cloned data.
+buffer, huge Error Unable to deserialize cloned data.
+buffer, one more Error Unable to deserialize cloned data.
+host view, huge Error ReadRawBytes() failed
+host view, one more Error ReadRawBytes() failed
+regular expression, huge Error Unable to deserialize cloned data.
+regular expression, one more Error Unable to deserialize cloned data.
+object name, huge Error Unable to deserialize cloned data.
+object name, one more Error Unable to deserialize cloned data.
+error message, huge Error Unable to deserialize cloned data.
+error message, one more Error Unable to deserialize cloned data.
+two-byte text of odd length Error Unable to deserialize cloned data.
+resizable buffer above its maximum Error Unable to deserialize cloned data.
+reference to nothing Error Unable to deserialize cloned data.
+reference ahead Error Unable to deserialize cloned data.
+huge reference Error Unable to deserialize cloned data.
+counts of an object Error Unable to deserialize cloned data.
+counts of a map Error Unable to deserialize cloned data.
+counts of a set Error Unable to deserialize cloned data.
+counts of a dense array Error Unable to deserialize cloned data.
+counts of a sparse array Error Unable to deserialize cloned data.
+view beyond its buffer Error Unable to deserialize cloned data.
+view of odd offset Error Unable to deserialize cloned data.
+view of nothing Error Unable to deserialize cloned data.
+unknown view Error Unable to deserialize cloned data.
+transferred buffer that was not Error Unable to deserialize cloned data.
+shared buffer Error Unable to deserialize cloned data.
+unknown flags Error Unable to deserialize cloned data.
+missing end Error Unable to deserialize cloned data.
+missing value Error Unable to deserialize cloned data.
+missing double Error Unable to deserialize cloned data.
+missing date Error Unable to deserialize cloned data.
+nested objects error
+nested arrays error
+nested maps error
+nested sets error
+nested errors error

@@ -259,3 +259,104 @@ time null SIGTERM
 import("node:child_process").then(({ fork, default: all }) => log(fork === all.fork, fork.length, fork.name));
 ---
 true 1 fork
+### values in both directions
+const cyclic = { name: "c" }; cyclic.self = cyclic;
+const all = [1, "text \u{1F600}\n\u2028", null, true, [1, , 2], { a: undefined, n: NaN, z: -0 }, new Date(5), /x/gi, new Map([[1, { a: 1 }]]), new Set(["s"]), Buffer.from("bytes"), new Uint16Array([1, 2]), new Uint8Array(3).buffer, { big: 5n }, cyclic, Object(false), new RangeError("far"), new Error("why", { cause: 1 }), "x".repeat(200000)];
+for (const one of all) if (one instanceof Error) one.stack = "somewhere";
+if (process.send) {
+  process.on("message", (m) => { process.send(m); });
+} else {
+  const c = fork(__filename, { serialization: "advanced" });
+  c.on("message", (m) => { log(m?.length === 200000 ? m.length : m); if (m?.length === 200000) c.disconnect(); }).on("disconnect", () => log("disconnect")).on("exit", (...a) => log("exit", ...a));
+  for (const one of all) log(c.send(one));
+}
+---
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+1
+text 😀
+ 
+null
+true
+[ 1, <1 empty item>, 2 ]
+{ a: undefined, n: NaN, z: -0 }
+1970-01-01T00:00:00.005Z
+/x/gi
+Map(1) { 1 => { a: 1 } }
+Set(1) { 's' }
+<Buffer 62 79 74 65 73>
+Uint16Array(2) [ 1, 2 ]
+ArrayBuffer { [Uint8Contents]: <00 00 00>, [byteLength]: 3 }
+{ big: 5n }
+<ref *1> { name: 'c', self: [Circular *1] }
+[Boolean: false]
+[somewhere]
+[somewhere] { [cause]: 1 }
+200000
+disconnect
+exit 0 null
+### what cannot be sent as a value
+if (process.send) {
+  log(process.env.NODE_CHANNEL_SERIALIZATION_MODE);
+  try { process.send({ f() {} }); } catch (e) { log(e.name, e.message); }
+  try { process.send({ s: Symbol("s") }); } catch (e) { log(e.name, e.message); }
+  process.send({ after: true });
+} else {
+  const c = fork(__filename, { serialization: "advanced" });
+  try { c.send([new WeakMap()]); } catch (e) { log(e.name, e.message); }
+  try { c.send({ get a() { throw new Error("mine"); } }); } catch (e) { log(e.name, e.message); }
+  for (const one of [undefined, 5n, () => 1, Symbol("x")]) try { c.send(one); } catch (e) { log(e.name, e.code); }
+  c.on("message", log).on("exit", (...a) => log("exit", ...a));
+}
+---
+Error #<WeakMap> could not be cloned.
+Error mine
+TypeError ERR_MISSING_ARGS
+TypeError ERR_INVALID_ARG_TYPE
+TypeError ERR_INVALID_ARG_TYPE
+TypeError ERR_INVALID_ARG_TYPE
+undefined
+Error f() {} could not be cloned.
+Error Symbol(s) could not be cloned.
+{ after: true } undefined
+exit 0 null
+### values with spawn, and a program of its own
+if (process.send) process.on("message", (m) => { m.set("child", process.pid > 0); process.send(m); process.disconnect(); });
+else {
+  const c = cp.spawn(process.execPath, [__filename], { stdio: ["inherit", "inherit", "inherit", "ipc"], serialization: "advanced" });
+  c.on("message", log).on("close", (...a) => log("close", ...a));
+  c.send(new Map([["parent", [1]]]));
+}
+---
+Map(2) { 'parent' => [ 1 ], 'child' => true } undefined
+close 0 null
+### many values
+if (process.send) {
+  let sum = 0;
+  process.on("message", (m) => { if (m.last) { process.send(sum); process.disconnect(); } else sum += m.data.length; });
+} else {
+  const c = fork(__filename, { serialization: "advanced" });
+  c.on("message", log).on("exit", (...a) => log("exit", ...a));
+  for (let i = 0; i < 3000; i++) c.send({ i, data: Buffer.alloc(i % 700) });
+  c.send({ last: true });
+}
+---
+998500 undefined
+exit 0 null

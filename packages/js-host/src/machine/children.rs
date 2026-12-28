@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use switchy_process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 
-use super::channel::Channel;
+use super::channel::{Channel, Messages};
 use super::disk::Handle;
 use super::tasks::Reply;
 
@@ -75,8 +75,8 @@ pub struct Plan {
     #[cfg_attr(not(unix), expect(dead_code, reason = "only Unix has these"))]
     pub group: Option<u32>,
     pub streams: [Leads; 3],
-    /// With a channel to the script.
-    pub has_channel: bool,
+    /// How the messages of its channel to the script are written, if it has one.
+    pub channel: Option<Messages>,
 }
 
 /// How a program ended.
@@ -536,8 +536,8 @@ pub(super) fn start(plan: &Plan, file: impl Fn(i32) -> io::Result<Handle>) -> io
 
 #[cfg(unix)]
 fn open_channel(command: &mut Command, plan: &Plan) -> io::Result<Option<(Channel, UnixStream)>> {
-    let open = || super::channel::open(command);
-    plan.has_channel.then(open).transpose()
+    let open = |messages| super::channel::open(command, messages);
+    plan.channel.map(open).transpose()
 }
 
 #[cfg(not(unix))]
@@ -545,7 +545,7 @@ fn open_channel(
     _command: &mut Command,
     plan: &Plan,
 ) -> io::Result<Option<(Channel, std::fs::File)>> {
-    if plan.has_channel {
+    if plan.channel.is_some() {
         return Err(io::ErrorKind::Unsupported.into());
     }
     Ok(None)
