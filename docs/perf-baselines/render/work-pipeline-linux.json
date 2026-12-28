@@ -2901,11 +2901,11 @@
     {
       "name": "idle/decorated",
       "frames": 301,
-      "units_per_frame": 20914.23,
+      "units_per_frame": 20968.5,
       "functions": [
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
-          "units_per_frame": 11690.13,
+          "units_per_frame": 11690.12,
           "entries_per_frame": 5845.06
         },
         {
@@ -2915,13 +2915,13 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 894.27,
-          "entries_per_frame": 894.27
+          "units_per_frame": 894.33,
+          "entries_per_frame": 894.33
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 894.26,
-          "entries_per_frame": 894.26
+          "units_per_frame": 894.33,
+          "entries_per_frame": 894.33
         },
         {
           "name": "<bmux_tui::buffer::Buffer>::index",
@@ -3108,11 +3108,11 @@
     {
       "name": "animated/decorated",
       "frames": 301,
-      "units_per_frame": 43880.21,
+      "units_per_frame": 43971.35,
       "functions": [
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::realloc",
-          "units_per_frame": 11724.17,
+          "units_per_frame": 11724.16,
           "entries_per_frame": 5862.08
         },
         {
@@ -3132,13 +3132,13 @@
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::dealloc",
-          "units_per_frame": 1043.92,
-          "entries_per_frame": 1043.92
+          "units_per_frame": 1044.98,
+          "entries_per_frame": 1044.98
         },
         {
           "name": "<bmux_bench::allocations::CountingAllocator as core::alloc::global::GlobalAlloc>::alloc",
-          "units_per_frame": 1043.91,
-          "entries_per_frame": 1043.91
+          "units_per_frame": 1044.98,
+          "entries_per_frame": 1044.98
         },
         {
           "name": "<bmux_tui::geometry::Rect>::contains",
