@@ -36,6 +36,7 @@ forbid = [
     "objc2_core_foundation",
     "objc2_security",
     "objc2_system_configuration",
+    "wayland_sys",
     "SecretKey::generate",
     "redb::Database::create",
     "redb::Database::open",
@@ -430,6 +431,12 @@ verdict = "restricted"
 reason = "macOS's Grand Central Dispatch, reached only through ctrlc's handler (a semaphore). Forbidden in scanned crates (`dispatch2`)."
 
 [[audit]]
+name = "downcast-rs"
+version = "=1.2.1"
+verdict = "not-run"
+reason = "Linked through wayland-backend on Linux, with which bmux_clipboard reads and writes the clipboard of the host's desktop; none of it runs in a run: no line ran in 20 runs of bmux on Linux (2026-12-28), and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
 name = "ecdsa"
 version = "=0.17.1"
 verdict = "not-run"
@@ -662,6 +669,12 @@ name = "generic-array"
 version = "=0.14.7"
 verdict = "not-run"
 reason = "Linked through aead, crypto-common, inout; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "gethostname"
+version = "=1.1.0"
+verdict = "not-run"
+reason = "Linked through x11rb on Linux, with which bmux_clipboard reads and writes the clipboard of the host's desktop; none of it runs in a run: no line ran in 20 runs of bmux on Linux (2026-12-28), and `cargo sim bmux --coverage` checks that."
 
 [[audit]]
 name = "getrandom"
@@ -2470,6 +2483,36 @@ verdict = "not-run"
 reason = "Linked through hyper; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "wayland-backend"
+version = "=0.3.17"
+verdict = "not-run"
+reason = "Linked through wayland-client on Linux, with which bmux_clipboard reads and writes the clipboard of the host's desktop; none of it runs in a run: no line ran in 20 runs of bmux on Linux (2026-12-28), and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
+name = "wayland-client"
+version = "=0.31.15"
+verdict = "not-run"
+reason = "Linked on Linux: with it bmux_clipboard reads and writes the clipboard of the host's desktop; none of it runs in a run: no line ran in 20 runs of bmux on Linux (2026-12-28), and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
+name = "wayland-protocols"
+version = "=0.32.13"
+verdict = "not-run"
+reason = "Linked through wayland-client on Linux, with which bmux_clipboard reads and writes the clipboard of the host's desktop; none of it runs in a run: no line ran in 20 runs of bmux on Linux (2026-12-28), and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
+name = "wayland-protocols-wlr"
+version = "=0.3.12"
+verdict = "not-run"
+reason = "Linked through wayland-client on Linux, with which bmux_clipboard reads and writes the clipboard of the host's desktop; none of it runs in a run: no line ran in 20 runs of bmux on Linux (2026-12-28), and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
+name = "wayland-sys"
+version = "=0.31.11"
+verdict = "restricted"
+reason = "FFI declarations for the system's libwayland (coverage cannot see calls into them), reached on Linux only through wayland-backend, which never runs. Forbidden in scanned crates (`wayland_sys`)."
+
+[[audit]]
 name = "webpki-roots"
 version = "=1.0.12"
 verdict = "not-run"
@@ -2498,6 +2541,18 @@ name = "writeable"
 version = "^0.6"
 verdict = "not-run"
 reason = "Linked through icu_locale_core, icu_provider; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "x11rb"
+version = "=0.14.0"
+verdict = "not-run"
+reason = "Linked on Linux: with it bmux_clipboard reads and writes the clipboard of the host's desktop; none of it runs in a run: no line ran in 20 runs of bmux on Linux (2026-12-28), and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
+name = "x11rb-protocol"
+version = "=0.14.0"
+verdict = "not-run"
+reason = "Linked through x11rb on Linux, with which bmux_clipboard reads and writes the clipboard of the host's desktop; none of it runs in a run: no line ran in 20 runs of bmux on Linux (2026-12-28), and `cargo sim bmux --coverage` checks that."
 
 [[audit]]
 name = "xml"
