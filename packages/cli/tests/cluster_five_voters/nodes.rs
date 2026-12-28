@@ -397,8 +397,21 @@ impl Cluster {
         } else {
             let voter = self.nodes.iter().find(|node| node.id == another);
             let voter = voter.expect("another voter");
-            let revoked = voter.host.run(&["cluster", "member", "revoke", &old.id]);
+            let revoke = || voter.host.run(&["cluster", "member", "revoke", &old.id]);
+            let deadline = Instant::now() + HANG_GUARD;
+            let mut revoked = revoke();
+            // Leaders that lost their terms, one after another, leave that to whoever asked.
+            while String::from_utf8_lossy(&revoked.stderr).contains("run the revoke again")
+                && Instant::now() < deadline
+            {
+                eprintln!(
+                    "revoking again: {}",
+                    String::from_utf8_lossy(&revoked.stderr)
+                );
+                revoked = revoke();
+            }
             assert_success(&revoked, "revoke the dead voter");
+            assert_success(&revoke(), "revoke it once more, which changes nothing");
         }
         drop(old);
         let taken = |number: &u8| !self.nodes.iter().any(|node| node.number == *number);

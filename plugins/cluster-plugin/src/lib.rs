@@ -1641,7 +1641,10 @@ async fn revoke_member(
         if let Some(reason) = unfinished.take()
             && bmux_plugin_sdk::rt::time::Instant::now() >= deadline
         {
-            return Err(format!("the member is not revoked yet: {reason}"));
+            // Each try begins with what is committed, so another one is harmless.
+            return Err(format!(
+                "the member is not revoked yet, run the revoke again: {reason}"
+            ));
         }
         let proposed = consensus_membership::removal_plan(&committed.members, &target, &local)?;
         let authorization = consensus_membership::authorize_voter_change(
