@@ -610,13 +610,13 @@ server.on("connection", (socket) => { socket.on("timeout", () => log("timeout"))
 server.on("upgrade", (q, socket) => {
   log(socket.listenerCount("timeout"), socket.bytesRead > 0);
   socket.write("ready");
-  socket.setTimeout(20);
-  socket.once("timeout", () => socket.end("late"));
+  socket.once("data", () => socket.setTimeout(20));
+  socket.once("timeout", () => socket.setTimeout(0).end("late"));
 });
 server.on("connect", (q, socket) => socket.destroy(new Error("no")));
 server.listen(0, "127.0.0.1", () => {
   const client = net.connect(server.address().port, "127.0.0.1", () => client.write("GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n"));
-  client.on("data", (piece) => log("client", String(piece))).on("end", () => log("end")).on("close", () => server.close());
+  client.on("data", (piece) => log("client", String(piece))).once("data", () => client.write("x")).on("end", () => log("end")).on("close", () => server.close());
 });
 ---
 1 true

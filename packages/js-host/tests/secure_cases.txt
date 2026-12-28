@@ -210,19 +210,21 @@ for (const [to, act] of [[server, (socket) => socket.write("GET / HTTP/1.1\r\n\r
 server.close();
 hasty.close();
 const plain = net.createServer((socket) => socket.on("error", () => {}).once("data", () => socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"))).listen(0, "127.0.0.1", () => {
-  tls.connect(plain.address().port, "127.0.0.1").on("error", (error) => { log("error", error.code); plain.close(); });
+  tls.connect(plain.address().port, "127.0.0.1").on("error", (error) => { log("error", error.code); plain.close(next); });
 });
+const next = () => {
 const closing = net.createServer((socket) => socket.resume().end()).listen(0, "127.0.0.1", () => {
   tls.connect(closing.address().port, "127.0.0.1").on("error", (error) => { log("error", error.code, error.message); closing.close(); });
 });
+};
 })();
 ---
 tlsClientError ERR_SSL_HTTP_REQUEST true false
 tlsClientError ECONNRESET true false
 tlsClientError ECONNRESET true false
 tlsClientError ERR_TLS_HANDSHAKE_TIMEOUT false true
-error ECONNRESET Client network socket disconnected before secure TLS connection was established
 error ERR_SSL_WRONG_VERSION_NUMBER
+error ECONNRESET Client network socket disconnected before secure TLS connection was established
 ### over another stream
 const { Duplex } = require("stream");
 const pair = () => { const all = [0, 1].map((at) => new Duplex({ read() {}, write(piece, encoding, done) { setImmediate(() => all[1 - at].push(piece)); done(); }, final(done) { setImmediate(() => all[1 - at].push(null)); done(); } })); return all; };
