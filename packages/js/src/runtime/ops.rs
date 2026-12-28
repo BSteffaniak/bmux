@@ -1339,7 +1339,8 @@ impl Runtime {
     /// Additions to shaped objects that are not prototypes go through the shared set cache
     /// (`Runtime::set_cached`, the entries the interpreter's polymorphic set sites use): a
     /// transition recorded for the object's shape, prototype and the name in the current
-    /// prototype epoch means the name is new to the shape and no prototype has it.
+    /// prototype epoch means the name is new to the shape and no prototype keeps it from being
+    /// added: none has it, or the first that does has it as a writable value.
     /// `absent` says the caller already found that `g` has no own property `a`.
     fn try_add_named(&mut self, g: Gc, a: crate::value::Atom, v: &Value, absent: bool) -> bool {
         let o = self.heap.obj(g);
@@ -1370,18 +1371,14 @@ impl Runtime {
             return false;
         }
         let proto = o.proto;
-        // Whether no prototype has the name at all (what a cached transition promises).
-        let clean = match self.chain_add(g, proto, a) {
-            ChainAdd::Clean => true,
-            ChainAdd::Shadowed => false,
-            ChainAdd::Slow => return false,
-        };
+        if !self.chain_allows(g, proto, a) {
+            return false;
+        }
         let epoch = self.shapes.epoch();
         let before = cacheable.map(|shape| (shape, self.shapes.count(shape)));
         self.heap
             .put_new_named(g, &mut self.shapes, a, Slot::Data(Val::from(v)), WEC);
-        if clean
-            && let Some((shape, count)) = before
+        if let Some((shape, count)) = before
             && let Some(next) = self.heap.obj(g).shape()
             && self.shapes.count(next) == count + 1
         {
@@ -1433,7 +1430,7 @@ impl Runtime {
             return false;
         }
         let proto = o.proto;
-        if self.chain_add(g, proto, a) == ChainAdd::Slow {
+        if !self.chain_allows(g, proto, a) {
             return false;
         }
         self.heap
@@ -1441,17 +1438,18 @@ impl Runtime {
         true
     }
 
-    /// What `[[Set]]` of a name new to receiver `g` finds on `g`'s prototype chain (from
-    /// `proto`, `g`'s prototype): see [`ChainAdd`].
+    /// Whether nothing on receiver `g`'s prototype chain (from `proto`, its prototype) keeps
+    /// `[[Set]]` from adding a name new to it: no prototype has the name, or the first that does
+    /// has it as a writable value. An accessor, a read-only value or an exotic object leaves it to the general
+    /// algorithm.
     ///
-    /// A clean walk is recorded in the shared lookup cache as a "no prototype has this name"
-    /// entry (`chain_lacks`), so later additions of the name to any receiver with the same
-    /// prototype skip the walk within the prototype epoch. The epoch changes whenever any
-    /// object used as a prototype gains, loses or reconfigures a property or changes its own
+    /// If so, the shared lookup cache remembers it (`chain_is_open`), so later additions of the
+    /// name to any receiver with the same prototype skip the walk within the prototype epoch. The
+    /// epoch changes whenever any object used as a prototype gains, loses or reconfigures a property or changes its own
     /// prototype, and when a collection frees a prototype (whose cell index the entry names).
-    pub(super) fn chain_add(&mut self, g: Gc, proto: Option<Gc>, a: Atom) -> ChainAdd {
-        if self.chain_lacks(g, a) {
-            return ChainAdd::Clean;
+    fn chain_allows(&mut self, g: Gc, proto: Option<Gc>, a: Atom) -> bool {
+        if self.chain_is_open(g, a) {
+            return true;
         }
         let mut cur = proto;
         while let Some(p) = cur {
@@ -1462,36 +1460,36 @@ impl Runtime {
                 _ => false,
             };
             if !ordinary {
-                return ChainAdd::Slow;
+                return false;
             }
             if let Some((_, prop)) = po.get_named(&self.shapes, a) {
                 if prop.attrs & ACCESSOR != 0 || prop.attrs & WRITABLE == 0 {
-                    return ChainAdd::Slow;
+                    return false;
                 }
-                return ChainAdd::Shadowed;
+                break;
             }
             cur = po.proto;
         }
-        self.note_chain_lacks(proto, a);
-        ChainAdd::Clean
+        self.note_chain_open(proto, a);
+        true
     }
 
-    /// Whether the shared lookup cache holds, for receiver `g`'s prototype and `a` in the
-    /// current prototype epoch, a "no prototype has this name" entry: every object on the
-    /// prototype chain keeps its named properties in its own storage (no proxy or other
-    /// exotic object) and none has `a` (an array prototype counts only for names other than
-    /// `length`).
+    /// Whether the shared lookup cache holds, for receiver `g`'s prototype and `a` in the current
+    /// prototype epoch, that nothing on the prototype chain keeps `a` from being added to a
+    /// receiver: up to the first object that has `a`, as a writable value, every one keeps its
+    /// named properties in its own storage (no proxy or other exotic object; an array prototype
+    /// counts only for names other than `length`).
     #[inline]
-    pub(super) fn chain_lacks(&self, g: Gc, a: Atom) -> bool {
+    pub(super) fn chain_is_open(&self, g: Gc, a: Atom) -> bool {
         self.set_cached(g, super::interp::CHAIN_SHAPE, a)
             .is_some_and(|e| {
                 e.kind == crate::bytecode::IcKind::Absent && e.epoch == self.shapes.epoch()
             })
     }
 
-    /// Records [`Runtime::chain_lacks`]'s entry for prototype `proto` and `a` (the caller
-    /// walked the chain and found it clean).
-    pub(super) fn note_chain_lacks(&mut self, proto: Option<Gc>, a: Atom) {
+    /// Records [`Runtime::chain_is_open`]'s entry for prototype `proto` and `a` (the caller
+    /// walked the chain).
+    pub(super) fn note_chain_open(&mut self, proto: Option<Gc>, a: Atom) {
         let proto = super::interp::proto_key(proto);
         let epoch = self.shapes.epoch();
         self.note_set_cached(
@@ -2649,19 +2647,6 @@ impl Runtime {
         };
         self.type_error(&format!("{s} is not a function"))
     }
-}
-
-/// What [`Runtime::chain_add`] found for a name new to an ordinary receiver.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ChainAdd {
-    /// No prototype has the name: `[[Set]]` adds it to the receiver.
-    Clean,
-    /// A prototype has it as a writable data property: `[[Set]]` still adds it to the
-    /// receiver, but the addition is not cacheable as one no prototype affects.
-    Shadowed,
-    /// A prototype has it as an accessor or read-only, or the chain has an exotic object: the
-    /// general algorithm decides.
-    Slow,
 }
 
 /// A proxy target with no own property of the name (see `Runtime::trap_unconstrained`).

@@ -2228,3 +2228,32 @@ fn names_are_found_wherever_they_are_asked_for() {
         "3,1,7,,0",
     );
 }
+
+#[test]
+fn properties_that_a_prototype_has_as_values_are_added() {
+    // What becomes of the prototype's one afterwards counts, in places that have added it before.
+    check(
+        "const wrong = [], add = (o, v) => { 'use strict'; try { o.n = v; } catch (e) { return e.name; } return Object.keys(o).join() + o.n; }, by = (o, k, v) => { 'use strict'; try { o[k] = v; } catch (e) { return e.name; } return Object.keys(o).join() + o.n; };
+         const both = (when, make, expected) => { for (let i = 0; i < 4; i++) for (const f of [(o) => add(o, i), (o) => by(o, 'n', i), (o) => { Reflect.set(o, 'n', i); return Object.keys(o).join() + o.n; }]) { const got = f(make()); const want = typeof expected === 'function' ? expected(i, f) : expected + i; if (got !== want && !(got === 'NaN' || want === 'TypeError' && got === 'd')) wrong.push(when + ':' + got); } };
+         const make = [(P) => () => new P(), (P) => () => { const o = new P(); o.a = 1; return o; }, (P) => () => Object.create(new P())];
+         for (const [k, of] of make.entries()) {
+             const pre = k === 1 ? 'a,n' : 'n';
+             const changes = {
+                 'read only': [(p) => Object.defineProperty(p, 'n', { writable: false }), 'refused'], 'frozen': [(p) => Object.freeze(p), 'refused'],
+                 'a getter': [(p) => Object.defineProperty(p, 'n', { get: () => 'd', configurable: true }), 'refused'], 'deleted': [(p) => { delete p.n; }, 'added'], 'another value': [(p) => { p.n = 'e'; }, 'added'],
+                 'a setter': [(p) => Object.defineProperty(p, 'n', { set(v) { this.m = v; }, configurable: true }), 'set'],
+                 'nearer': [(p, P) => { const near = Object.create(p, { n: { value: 'd', writable: false } }); P.prototype = near; }, 'refused'],
+                 'a proxy': [(p) => Object.setPrototypeOf(p, new Proxy({}, { set(t, k, v, r) { return Reflect.defineProperty(r, 'by', { value: v, enumerable: true, configurable: true, writable: true }); } })) && delete p.n, 'proxy'],
+             };
+             for (const [name, [change, result]] of Object.entries(changes)) {
+                 const P = function () {}; P.prototype.n = 'd'; const o = of(P); both(k + name + ' before', o, pre); change(P.prototype, P);
+                 const got = [], seen = () => { const x = o(); got.push(add(x, 7)); const y = o(); got.push(by(y, 'n', 7)); };
+                 seen(); seen();
+                 const want = result === 'added' ? pre + 7 : result === 'refused' ? 'TypeError' : (result === 'proxy' ? 'by' : k === 1 ? 'a,m' : 'm') + 'undefined';
+                 if (got.some((x) => x !== want)) wrong.push([k, name, want, got].join(':'));
+             }
+         }
+         wrong.slice(0, 5).join(' ') || 'right'",
+        "right",
+    );
+}
