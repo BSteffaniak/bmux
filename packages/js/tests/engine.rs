@@ -2051,3 +2051,60 @@ fn properties_are_added_in_a_loop() {
         "right",
     );
 }
+
+#[test]
+fn arrays_and_the_like_keep_their_own_names() {
+    // They can have the shape of an ordinary object, for which the caches know something else.
+    check(
+        "const wrong = [], P = {}, own = (o) => Object.getOwnPropertyNames(o).join();
+         const put = (o) => { o.a = 1; o.length = 1; }, other = (o) => { o.a = 1; o.length = 1; }, by = (o, k) => { o.a = 1; o[k] = 1; };
+         class Q {}
+         for (const proto of [Array.prototype, P, null, Q.prototype, Object.prototype]) for (const [n, site] of [put, other, by].entries()) for (let i = 0; i < 6; i++) {
+             if (n !== 1) site(Object.create(proto), 'length');
+             const list = Object.setPrototypeOf([1, 2, 3], proto); site(list, 'length');
+             if (list.length !== 1 || own(list) !== '0,length,a') wrong.push('added ' + n);
+         }
+         // Accessors that a prototype has, as names that some kinds of objects have or refuse themselves.
+         let asked = []; const kind = (o) => Array.isArray(o) ? 'array' : typeof o?.valueOf?.() === 'string' ? 'string' : ArrayBuffer.isView(o) ? 'typed' : 'object';
+         const accessors = { get length() { asked.push(kind(this)); return 'get'; }, set length(v) { asked.push(kind(this)); }, get NaN() { asked.push(kind(this)); return 'get'; }, set NaN(v) { asked.push(kind(this)); }, valueOf: Object.prototype.valueOf };
+         const length = (o) => { o.length = 1; return o.length; }, nan = (o) => { o.NaN = 1; return o.NaN; }, only = (o) => o.length, ask = (o) => o.NaN;
+         for (let i = 0; i < 6; i++) for (const [use, make, value, calls] of [[length, () => ({}), 'get', 2], [length, () => [1, 2, 3], 1, 0], [length, () => new String('abc'), 3, 0], [only, () => ({}), 'get', 1], [only, () => [1, 2], 2, 0], [only, () => new String('ab'), 2, 0],
+             [nan, () => ({}), 'get', 2], [nan, () => [1], 'get', 2], [nan, () => new Uint8Array(1), undefined, 0], [ask, () => ({}), 'get', 1], [ask, () => new Uint8Array(1), undefined, 0]]) {
+             const o = Object.setPrototypeOf(make(), accessors); o.a = 1; asked = [];
+             const got = use(o); if (got !== value || asked.length !== calls) wrong.push([kind(o), use.name, got, asked.join()].join(':'));
+         }
+         // Fields of classes.
+         class Base { constructor(o) { return o; } }
+         class Field extends Base { a = 1; length = 1; }
+         for (let i = 0; i < 6; i++) {
+             const plain = {}, list = Object.setPrototypeOf([1, 2, 3], Object.prototype); new Field(plain);
+             try { new Field(list); wrong.push('no error'); } catch (e) { if (e.name !== 'TypeError') wrong.push(e.name); }
+             if (own(plain) !== 'a,length' || own(list) !== '0,1,2,length,a') wrong.push('fields ' + own(list));
+         }
+         [...new Set(wrong)].join(' ') || 'right'",
+        "right",
+    );
+    // Values that a prototype has as such names.
+    check(
+        "const seen = [], values = { length: 5, NaN: 7 }, calls = { NaN: () => 'called' }, by = (o, k) => o[k];
+         const len = (o) => o.length, nan = (o) => o.NaN, call = (o) => { try { return o.NaN(); } catch (e) { return e.name; } };
+         function self() { return this.length; } function selfNaN() { return this.NaN; }
+         const make = [() => ({}), () => new String('abc'), () => new Uint8Array(2), () => [1, 2, 3]];
+         for (let i = 0; i < 6; i++) for (const m of make) {
+             const o = Object.setPrototypeOf(m(), values); o.a = 1;
+             seen.push([len(o), nan(o), self.call(o), selfNaN.call(o), by(o, 'length'), by(o, 'NaN'), call(Object.setPrototypeOf(m(), calls))].join());
+         }
+         [...new Set(seen)].join(' ')",
+        "5,7,5,7,5,7,called 3,7,3,7,3,7,called 5,,5,,5,,TypeError",
+    );
+    check(
+        "const seen = [], len = (o) => o.length; function self() { return this.length; }
+         const make = [() => ({}), () => [1, 2], () => new String('abc'), () => (function () { return arguments; })(1), () => function (a, b, c, d) {}, () => new Uint8Array(3)];
+         for (const proto of [{}, { get length() { return 'g'; } }, { length: 9 }]) for (let i = 0; i < 6; i++) seen.push(make.map((m) => {
+             const o = Object.setPrototypeOf(m(), proto); o.a = 1;
+             const all = [self.call(o), len(o), Reflect.get(o, 'length')]; return all.every((x) => x === all[0]) ? String(all[0]) : 'not one: ' + all;
+         }).join());
+         [...new Set(seen)].join(' ')",
+        "undefined,2,3,1,4,undefined g,2,3,1,4,g 9,2,3,1,4,9",
+    );
+}

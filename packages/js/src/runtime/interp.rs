@@ -2879,7 +2879,11 @@ impl Runtime {
             // An exotic receiver (a proxy, a module namespace) can have the shape and
             // prototype of an ordinary object the entry was recorded for, yet answer for
             // itself, so entries made from a prototype walk apply to ordinary receivers only.
-            IcKind::Absent if protos_ok() && self.may_cache_get(&recv.kind, name) => {
+            IcKind::Absent
+                if protos_ok()
+                    && self.may_cache_get(&recv.kind, name)
+                    && !has_own_length(&recv.kind, name) =>
+            {
                 return Some(Ok(Value::Undefined));
             }
             IcKind::Proto if protos_ok() && self.may_cache_get(&recv.kind, name) => {
@@ -2891,7 +2895,9 @@ impl Runtime {
                     return Some(Ok(v.get()));
                 }
             }
-            IcKind::Getter if entry.holder == 0 || protos_ok() => {
+            IcKind::Getter
+                if (entry.holder == 0 || protos_ok()) && !has_own_length(&recv.kind, name) =>
+            {
                 let holder = if entry.holder == 0 {
                     recv
                 } else {
@@ -2915,6 +2921,10 @@ impl Runtime {
         let Some(shape) = recv.shape() else {
             return;
         };
+        // Typed arrays ignore these, see `get_named_miss`.
+        if self.numeric_key(PropertyKey::Atom(name)).is_some() {
+            return;
+        }
         let proto = proto_key(recv.proto);
         let mut cur = g;
         for _ in 0..16 {
@@ -2950,7 +2960,10 @@ impl Runtime {
     /// [`Runtime::cached_bytecode_getter`]).
     fn cached_bytecode_setter(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Gc> {
         let recv = self.heap.obj(g);
-        if e.kind != IcKind::Setter || recv.shape().map(|s| s + 1) != Some(e.shape) {
+        if e.kind != IcKind::Setter
+            || recv.shape().map(|s| s + 1) != Some(e.shape)
+            || has_own_length(&recv.kind, name)
+        {
             return None;
         }
         let holder = if e.holder == 0 {
@@ -3002,7 +3015,10 @@ impl Runtime {
     #[inline(always)]
     fn cached_getter(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Gc> {
         let recv = self.heap.obj(g);
-        if e.kind != IcKind::Getter || recv.shape().map(|s| s + 1) != Some(e.shape) {
+        if e.kind != IcKind::Getter
+            || recv.shape().map(|s| s + 1) != Some(e.shape)
+            || has_own_length(&recv.kind, name)
+        {
             return None;
         }
         let holder = if e.holder == 0 {
@@ -3112,9 +3128,11 @@ impl Runtime {
                 if let Some((slot, p)) = o.get_named(&self.shapes, name) {
                     let holder = if cur == g { 0 } else { cur.index() + 1 };
                     // A typed array can have the same shape and prototype, but does not
-                    // inherit names that are numbers.
-                    let is_cached =
-                        holder == 0 || self.numeric_key(PropertyKey::Atom(name)).is_none();
+                    // inherit names that are numbers, and arrays and strings no `length`. (Who
+                    // finds an accessor in the cache asks for that.)
+                    let is_cached = holder == 0
+                        || self.numeric_key(PropertyKey::Atom(name)).is_none()
+                            && !(name == names::LENGTH && matches!(p.slot, Slot::Data(_)));
                     let entry = |kind| IcEntry {
                         kind,
                         shape: shape + 1,
@@ -5622,6 +5640,13 @@ fn bigint_lt_number(b: &BigInt, n: f64, reversed: bool) -> Option<bool> {
             std::cmp::Ordering::Greater => false,
         }
     })
+}
+
+/// Whether `name` is the `length` that objects of this kind have beside their shape. That may be
+/// the one of an ordinary object, for which a cache knows something else.
+#[inline]
+fn has_own_length(kind: &ObjectKind, name: Atom) -> bool {
+    name == names::LENGTH && matches!(kind, ObjectKind::Array { .. } | ObjectKind::String(_))
 }
 
 /// Object kinds whose named properties live entirely in their shape or dictionary, so a named
