@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 pub fn cleanup_short_tmp(root: &Path, wait: Duration) -> std::io::Result<()> {
     let deadline = Instant::now() + wait;
     loop {
-        match try_cleanup(root) {
+        match try_cleanup(root, deadline) {
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
             {
@@ -22,7 +22,7 @@ pub fn cleanup_short_tmp(root: &Path, wait: Duration) -> std::io::Result<()> {
     }
 }
 
-fn try_cleanup(root: &Path) -> std::io::Result<()> {
+fn try_cleanup(root: &Path, deadline: Instant) -> std::io::Result<()> {
     let mut fences = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -88,5 +88,16 @@ fn try_cleanup(root: &Path) -> std::io::Result<()> {
     }
     // The fixture owns this exclusive parent; no new launches occur during Drop.
     // Keep all fences held until the directory and executable copies are gone.
-    fs::remove_dir_all(root)
+    loop {
+        match fs::remove_dir_all(root) {
+            // A server that has confirmed its shutdown may still write a last file.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
