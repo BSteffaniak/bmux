@@ -64,7 +64,7 @@ impl World {
     }
 
     async fn outcome(&self, id: &str) -> Option<Outcome> {
-        client::outcome(self.stream(), id).await.unwrap()
+        client::outcome(self.stream(), id).await.unwrap().unwrap()
     }
 
     /// The outcome of `id` once it ended.
@@ -305,8 +305,8 @@ async fn a_host_that_can_keep_no_record_says_so() {
         let refused = world.run("one", &["true"]).await.err().unwrap();
         assert_eq!(refused.why, Why::Unavailable);
         assert!(refused.message.contains("unreadable"), "{refused}");
-        let unknown = client::outcome(world.stream(), "one").await.unwrap_err();
-        assert!(unknown.to_string().contains("unreadable"), "{unknown}");
+        let unknown = client::outcome(world.stream(), "one").await.unwrap();
+        assert!(unknown.unwrap_err().message.contains("unreadable"));
         // Another reason comes first.
         let mut world = world;
         world.allowed = Err(Refused::new(Why::NotAllowed, "no"));

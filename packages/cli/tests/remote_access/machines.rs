@@ -282,6 +282,11 @@ fn an_added_computer_keeps_its_identity_and_is_only_forgotten() {
         "{}",
         combined_output(&run)
     );
+    let run = client.run(&["remote", "result", "desk.local", "one"]);
+    assert_eq!(run.status.code(), Some(255));
+    let said = combined_output(&run);
+    assert!(said.contains("can't keep its record"), "{said}");
+    assert!(!said.contains("lost the connection"), "{said}");
     std::fs::write(&records, kept).expect("mend the record");
     // Commands run there also when the PATH leads to no shell, as a service's may.
     let profile = host.env.root().join("home/.profile");

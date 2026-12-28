@@ -19,6 +19,8 @@ use switchy_async::sync::mpsc;
 const FAILED: i32 = 255;
 const NOT_EXECUTABLE: i32 = 126;
 const NOT_FOUND: i32 = 127;
+/// What [`Ending::Unknown`] means. Nobody may take it for an end.
+const UNSEEN: &str = "nobody saw how it ended, and it may still run there";
 /// Added to the signal that ended a command, as shells do.
 const SIGNALLED: i32 = 128;
 
@@ -104,7 +106,9 @@ struct Said {
     message: Option<String>,
 }
 
+/// `message` may hold a host's words: they never reach the terminal as they are.
 fn said(state: &str, code: i32, message: Option<String>) -> Said {
+    let message = message.map(|message| printable_line(&message).into_owned());
     let mut result = json!({ "state": state });
     if let Some(message) = &message {
         result["message"] = json!(message);
@@ -128,7 +132,7 @@ fn ended(ending: Ending) -> Said {
             said.result["signal"] = json!(signal);
             said
         }
-        Ending::Unknown => said("unknown", FAILED, None),
+        Ending::Unknown => said("unknown", FAILED, Some(UNSEEN.to_owned())),
     }
 }
 
@@ -138,8 +142,7 @@ fn refused(refused: &Refused) -> Said {
         Why::NotStarted => NOT_EXECUTABLE,
         _ => FAILED,
     };
-    let message = printable_line(&refused.message).into_owned();
-    let mut said = said("not-started", code, Some(message));
+    let mut said = said("not-started", code, Some(refused.message.clone()));
     said.result["why"] = json!(refused.why);
     said
 }
@@ -320,14 +323,12 @@ pub async fn result(context: &NativeCommandContext) -> Result<i32> {
             .open(&paths)
             .await
             .map_err(|error| format!("{host}: {error}"))?;
-        client::outcome(stream, id)
-            .await
-            .map_err(|error| format!("lost the connection to {host}: {error}"))
+        told(host, client::outcome(stream, id).await)
     };
     let outcome = match asked.await {
         Ok(outcome) => outcome,
         Err(error) => {
-            switchy_process::eprintln!("bmux: {error}");
+            switchy_process::eprintln!("{}", no_answer(&error));
             return Ok(FAILED);
         }
     };
@@ -337,6 +338,23 @@ pub async fn result(context: &NativeCommandContext) -> Result<i32> {
         switchy_process::println!("{}", outcome_line(outcome.as_ref()));
     }
     Ok(i32::from(outcome.is_none()))
+}
+
+/// `error` may hold the host's words.
+fn no_answer(error: &str) -> String {
+    format!("bmux: {}", printable_line(error))
+}
+
+/// A host that can't tell answered: no connection was lost.
+fn told(
+    host: &str,
+    answer: std::io::Result<std::result::Result<Option<Outcome>, Refused>>,
+) -> std::result::Result<Option<Outcome>, String> {
+    match answer {
+        Ok(Ok(outcome)) => Ok(outcome),
+        Ok(Err(refused)) => Err(format!("{host}: {refused}")),
+        Err(error) => Err(format!("lost the connection to {host}: {error}")),
+    }
 }
 
 fn known_json(outcome: &Outcome) -> Value {
@@ -368,9 +386,7 @@ fn outcome_line(outcome: Option<&Outcome>) -> String {
     let ended = match ending {
         Ending::Exited { code } => format!("exited with {code}"),
         Ending::Signalled { signal } => format!("ended by signal {signal}"),
-        Ending::Unknown => {
-            "nobody knows how it ended: bmux was killed there while it ran".to_owned()
-        }
+        Ending::Unknown => UNSEEN.to_owned(),
     };
     let why = match outcome.stopped {
         Some(Stopped::Asked) => ", after it was asked to end",
@@ -510,5 +526,41 @@ mod tests {
             // A host's words never reach the terminal as they are.
             assert!(!said.message.unwrap().contains('\u{1b}'));
         }
+    }
+
+    #[switchy_async::test]
+    async fn a_host_that_can_not_tell_is_no_lost_connection() {
+        let refused = Refused {
+            why: Why::Unavailable,
+            message: "no\u{1b}[2Jrecord\r".to_owned(),
+        };
+        let (near, far) = switchy_async::io::duplex(4096);
+        let (answer, ()) = switchy_async::join!(
+            client::outcome(near, "one"),
+            command::host::unavailable(far, refused)
+        );
+        let error = told("desk", answer).unwrap_err();
+        assert!(!error.contains("lost the connection"), "{error}");
+        let line = no_answer(&error);
+        assert!(line.starts_with("bmux: desk: no"), "{line}");
+        assert!(!line.contains(char::is_control), "{line:?}");
+
+        let gone = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        let error = told("desk", Err(gone)).unwrap_err();
+        assert!(error.contains("lost the connection to desk"), "{error}");
+    }
+
+    #[test]
+    fn what_nobody_saw_end_may_still_run() {
+        let unknown = Outcome {
+            started_at: 1,
+            ended_at: None,
+            ending: Some(Ending::Unknown),
+            stopped: None,
+        };
+        assert!(outcome_line(Some(&unknown)).contains("may still run"));
+        let told = outcome_json("desk", "one", Some(&unknown));
+        assert_eq!(told["state"], "unknown");
+        assert!(told["message"].as_str().unwrap().contains("may still run"));
     }
 }

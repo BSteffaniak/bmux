@@ -262,7 +262,8 @@ impl Device {
                     let stream = open(&manager, &route).await?;
                     command::client::outcome(stream, &id)
                         .await
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| error.to_string())?
+                        .map_err(|refused| refused.to_string())
                 })
                 .await
                 .map_err(|error| error.to_string())?

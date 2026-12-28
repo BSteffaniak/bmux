@@ -43,15 +43,18 @@ pub async fn about(stream: impl Duplex) -> io::Result<About> {
 }
 
 /// What became of the command this device ran as `id`; `None` when the host
-/// ran none, or forgot it.
+/// ran none, or forgot it. The inner error is the host's: it can't tell.
 ///
 /// # Errors
 ///
-/// * As [`about`], or the host's words when it can't tell
-pub async fn outcome(stream: impl Duplex, id: &str) -> io::Result<Option<Outcome>> {
+/// * As [`about`]
+pub async fn outcome(
+    stream: impl Duplex,
+    id: &str,
+) -> io::Result<Result<Option<Outcome>, Refused>> {
     match ask(stream, &Ask::Outcome { id: id.to_owned() }).await?.0 {
-        Answer::Outcome { outcome } => Ok(outcome),
-        Answer::Refused(refused) => Err(io::Error::other(refused.message)),
+        Answer::Outcome { outcome } => Ok(Ok(outcome)),
+        Answer::Refused(refused) => Ok(Err(refused)),
         _ => Err(unexpected()),
     }
 }

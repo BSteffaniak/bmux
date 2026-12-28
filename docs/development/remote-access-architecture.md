@@ -381,7 +381,8 @@ Lane G state:
 - **Records** (`connections/commands/commands.json`) are written before a command starts and
   before its device is told how it ended. They hold the program's file name, never its
   arguments, variables, directory or data. A lock file per bmux says which running ones
-  belonged to one that was killed (`unknown`). An ending that can't be written is told from memory, and written with
+  belonged to one that was killed (`unknown`: they may still run, since no guard ends what
+  runs as another user). An ending that can't be written is told from memory, and written with
   the next change or look. Without a record that can be written nothing
   runs, and the device is told why (`unavailable`).
 - **Permission** is `remote-rights.may-run-commands` of the permissions plugin, asked per
@@ -665,7 +666,8 @@ of permission hid the command that later ran by it.
 
 A second review found, and tests now cover: the last output lost when a command ended while
 input still came; `unknown` for a cancelled command on macOS; commands that outlived a killed
-bmux; `none` for an id that was then refused as used.
+bmux; `none` for an id that was then refused as used; a host's words shown as they came by
+`bmux remote result`.
 
 Fixed:
 
