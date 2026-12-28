@@ -1433,15 +1433,36 @@ impl RetainedFocusState {
         self.focused.as_ref()
     }
 
+    /// Give the keyboard to what was hit: the region itself, or if it takes none, the one
+    /// around it on the same surface, unless the surface has the keyboard already.
     pub fn focus_hit(&mut self, compositor: &RetainedCompositor, hit: &RetainedSurfaceHit) -> bool {
-        let Some(region) = compositor
-            .surfaces()
-            .get(&hit.surface_id)
-            .and_then(|surface| surface.interactive_regions.get(hit.region_index))
-        else {
+        let Some(surface) = compositor.surfaces().get(&hit.surface_id) else {
             return false;
         };
-        let Some(id) = region.id.as_ref().filter(|_| region.focusable) else {
+        let Some(region) = surface.interactive_regions.get(hit.region_index) else {
+            return false;
+        };
+        let has_it = || {
+            surface
+                .interactive_regions
+                .iter()
+                .any(|region| region.id.is_some() && region.id == self.focused)
+        };
+        let region = if region.focusable {
+            region
+        } else if has_it() {
+            return false;
+        } else {
+            let behind = surface.interactive_regions[..hit.region_index].iter().rev();
+            let mut behind = behind.filter(|region| {
+                region.focusable && rect_contains_point(region.rect, hit.absolute_x, hit.absolute_y)
+            });
+            let Some(region) = behind.next() else {
+                return false;
+            };
+            region
+        };
+        let Some(id) = region.id.as_ref() else {
             return false;
         };
         self.focused = Some(id.clone());
@@ -1929,6 +1950,34 @@ impl RetainedCompositor {
                         .paint_rect()
                         .is_some_and(|rect| rect_contains_point(rect, x, y))
             })
+    }
+
+    /// The parts of `area` that a surface shows and nothing opaque above it covers, at most
+    /// `limit` of them.
+    #[must_use]
+    pub fn uncovered(&self, source: Uuid, area: DamageRect, limit: usize) -> Vec<DamageRect> {
+        let Some(source) = self.surfaces.get(&source) else {
+            return Vec::new();
+        };
+        let mut parts: Vec<DamageRect> = source
+            .paint_rect()
+            .and_then(|painted| intersect_rects(area, painted))
+            .into_iter()
+            .collect();
+        for above in self.surfaces.values() {
+            if above.opaque
+                && above.z_key() > source.z_key()
+                && let Some(covered) = above.paint_rect()
+            {
+                parts = parts
+                    .into_iter()
+                    .flat_map(|part| crate::reconcile::subtract_damage_rect(part, covered))
+                    .flatten()
+                    .collect();
+                parts.truncate(limit);
+            }
+        }
+        parts
     }
 
     /// Clipped opaque overlays above runtime content, in paint order. This is
@@ -3487,6 +3536,64 @@ mod tests {
     }
 
     #[test]
+    fn a_control_gives_the_keyboard_to_the_panel_it_is_on() {
+        let region = |local_id: &str, x: u16, width: u16, focusable: bool| PluginSurfaceRegion {
+            key: None,
+            interaction: None,
+            local_id: local_id.to_owned(),
+            rect: ExtensionRect::new(x, 0, width, 4),
+            focusable,
+            cursor: bmux_plugin::surface::PluginSurfaceCursor::Pointer,
+            endpoint: None,
+            focus_on_hover: false,
+            states: bmux_plugin::surface::PluginSurfaceRegionStates::default(),
+        };
+        let surface = PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
+            text_cursor: None,
+            items: Vec::new(),
+            id: PluginSurfaceId::new("example.focus", "surface", Uuid::from_u128(616)),
+            revision: 1,
+            target: PluginSurfaceTarget::Explicit(ExtensionRect::new(2, 2, 12, 4)),
+            clip_rect: None,
+            metadata: None,
+            interactive_regions: vec![
+                region("panel", 0, 8, true),
+                region("button", 2, 2, false),
+                region("field", 4, 2, true),
+                region("alone", 9, 2, false),
+            ],
+            accepts_input: true,
+            layer: 0,
+            z: 0,
+            opaque: false,
+            modal: false,
+            visible: true,
+            ops: Vec::new(),
+        };
+        let viewport = DamageRect::new(0, 0, 80, 24);
+        let mut compositor = RetainedCompositor::new();
+        compositor.replace_surfaces(
+            retained_surfaces_from_plugin_surfaces(&[surface], &BTreeMap::new(), viewport),
+            viewport,
+            DamageCoalescingPolicy::default(),
+        );
+        let mut focus = RetainedFocusState::default();
+        let mut click = |x| {
+            focus.focus_hit(&compositor, &compositor.hit_test(x, 3).unwrap());
+            focus.focused().map(|id| id.region_local_id.clone())
+        };
+        assert_eq!(click(11), None, "nothing around it takes keys");
+        assert_eq!(click(4).as_deref(), Some("panel"));
+        assert_eq!(click(6).as_deref(), Some("field"));
+        assert_eq!(
+            click(4).as_deref(),
+            Some("field"),
+            "a control leaves it there"
+        );
+    }
+
+    #[test]
     fn retained_focus_accepts_only_focusable_semantic_regions_and_cleans_up() {
         let owner = "example.focus";
         let mut compositor = RetainedCompositor::new();
@@ -4420,6 +4527,31 @@ mod tests {
                 style: RenderStyle::default(),
             }],
         )
+    }
+
+    #[test]
+    fn what_opaque_surfaces_above_cover_is_not_uncovered() {
+        let mut compositor = RetainedCompositor::new();
+        compositor.replace_surfaces(
+            vec![
+                surface(1, 0, 0, 0, 0, true),
+                // Over its right half, over its left cell but see-through, and below it.
+                surface(2, 2, 0, 1, 0, true),
+                surface(3, 0, 0, 2, 0, false),
+                surface(4, 0, 0, -1, 0, true),
+            ],
+            DamageRect::new(0, 0, 80, 24),
+            DamageCoalescingPolicy::default(),
+        );
+        let whole = DamageRect::new(0, 0, 4, 2);
+        let left = |id, area| compositor.uncovered(Uuid::from_u128(id), area, 8);
+        assert_eq!(left(1, whole), [DamageRect::new(0, 0, 2, 2)]);
+        assert_eq!(
+            left(1, DamageRect::new(0, 1, 80, 1)),
+            [DamageRect::new(0, 1, 2, 1)]
+        );
+        assert_eq!(left(4, whole), []);
+        assert_eq!(left(9, whole), []);
     }
 
     #[test]

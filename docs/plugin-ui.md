@@ -236,7 +236,7 @@ Give an element handlers and it takes input over its cells:
 - `.on_scroll(|delta| msg)`: wheel steps.
 - `.on_key(|key| Option<Msg>)`, `.on_paste(|text| msg)`, `.on_focus_lost(msg)`:
   keyboard focus is given on click. `.focusable()` takes focus without a key
-  handler of its own, and `.focus_on_hover()` takes it on hover where the user
+  handler of its own, also for a click on what is in it, and `.focus_on_hover()` takes it on hover where the user
   has that configured.
 - `.id(name)` names the element's region (otherwise its key path names it).
 
