@@ -151,12 +151,12 @@ impl Host {
             .await
             .unwrap_or_else(|error| Err(no_record(&error)))?;
         let started = async {
-            let mut guard = Guard::new().map_err(|error| not_started(&error))?;
+            let mut guard = Guard::new(SHELL)?;
             let child = self.spawn(program, arguments, run)?;
             guard
                 .watch(&child)
                 .await
-                .map_err(|error| not_started(&error))?;
+                .map_err(|error| unguarded(&error))?;
             Ok::<_, Refused>(Started { child, guard })
         };
         match started.await {
@@ -328,6 +328,14 @@ fn not_started(error: &io::Error) -> Refused {
     )
 }
 
+/// Said apart from [`not_started`]: the command's own program is not at fault.
+fn unguarded(error: &io::Error) -> Refused {
+    Refused::new(
+        Why::NotStarted,
+        format!("the host could not start {SHELL}, which guards the command: {error}"),
+    )
+}
+
 /// A command that runs.
 struct Started {
     child: Child,
@@ -342,9 +350,12 @@ struct Started {
 /// ran goes on.
 struct Guard(Option<Child>);
 
+/// Where every Unix has it: a service's `PATH` may name no directory with it.
+const SHELL: &str = "/bin/sh";
 /// Reads the group, then waits. Asked to end and after [`GRACE`] killed, as by a
 /// lost connection; it stops looking as soon as nobody is left.
 const GUARD: &str = r#"trap '' HUP INT TERM
+PATH="$PATH:/usr/bin:/bin"
 read -r group || exit 0
 read -r _ && exit 0
 kill -s TERM -- "-$group" || exit 0
@@ -356,13 +367,13 @@ kill -s KILL -- "-$group""#;
 
 impl Guard {
     /// Started before the command, which never runs without it.
-    fn new() -> io::Result<Self> {
+    fn new(shell: &str) -> std::result::Result<Self, Refused> {
         if !switchy_pty::behavior().process_groups {
             return Ok(Self(None));
         }
         // Of its own group, so that nothing meant for the command or for this
         // process reaches it.
-        Command::new("sh")
+        Command::new(shell)
             .args(["-c", GUARD])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -370,6 +381,7 @@ impl Guard {
             .process_group(true)
             .spawn()
             .map(|guard| Self(Some(guard)))
+            .map_err(|error| unguarded(&error))
     }
 
     /// Guard the group that `child` leads.
@@ -723,7 +735,7 @@ mod tests {
 
     /// A command that does nothing, guarded, and what tells that it ended.
     async fn guarded(script: &str) -> (Child, Guard) {
-        let mut guard = Guard::new().unwrap();
+        let mut guard = Guard::new(SHELL).unwrap();
         let child = Command::new("sh")
             .args(["-c", script])
             .stdout(Stdio::piped())
@@ -732,6 +744,18 @@ mod tests {
             .unwrap();
         guard.watch(&child).await.unwrap();
         (child, guard)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_missing_guard_is_not_a_missing_program() {
+        BackgroundTasks::new()
+            .with_host_io(std::iter::once(&HostIo::Process).collect())
+            .scoped(async {
+                let refused = Guard::new("/nowhere/sh").err().unwrap();
+                assert_eq!(refused.why, Why::NotStarted);
+                assert!(refused.message.contains("guards"), "{refused}");
+            })
+            .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

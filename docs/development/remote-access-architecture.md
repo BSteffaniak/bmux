@@ -372,8 +372,8 @@ Lane G state:
   holds open. However bmux goes (SIGKILL, out of memory, a forced exit), the input ends, and
   the guard ends the group as a stop does. So nothing has to remember process ids and tell
   whether they are still the same process. The guard starts first; a command never runs
-  without one. It is killed, before its input closes, when the command ended. Windows has no
-  groups and no guard.
+  without one. It is `/bin/sh`, whatever the `PATH`. It is killed, before its input closes,
+  when the command ended. Windows has no groups and no guard.
 - **The end is read to the end.** What joins a stream to its server
   (`switchy_connect::forward`, in the host and in a tunnel) drops the output with the input
   when one of them fails. So after `END` the host reads on and drops the input still coming,
