@@ -45,6 +45,9 @@ switchy_async = { workspace = true, optional = true, features = [
 [dev-dependencies]
 bmux_test_tmp = { workspace = true }
 
+[target.'cfg(unix)'.dev-dependencies]
+signal-hook = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["process", "pty", "termios"] }
 

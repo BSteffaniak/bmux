@@ -39,7 +39,20 @@ impl Drop for Directory {
     }
 }
 
+/// Scripts and the shells they start have to notice SIGINT and SIGQUIT, also if the tests ignore
+/// them, as all that a shell starts with `&` does: programs inherit that, but not a handler.
+fn hear_signals() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for signal in [2, 3] {
+            let is_on = std::sync::Arc::new(true.into());
+            signal_hook::flag::register_conditional_default(signal, is_on).unwrap();
+        }
+    });
+}
+
 fn program() -> Command {
+    hear_signals();
     let mut program = Command::new(env!("CARGO_BIN_EXE_bmux-js"));
     program.env("NO_COLOR", "1");
     program
@@ -57,8 +70,6 @@ fn ended(status: ExitStatus) -> String {
     )
 }
 
-/// Fails where SIGINT is ignored from the start, as for what a shell starts with `&`: a shell of
-/// the cases then ignores it too. (`cargo nextest` is not affected.)
 #[test]
 fn listeners_are_called_as_by_node() {
     let directory = Directory::new("signals");
