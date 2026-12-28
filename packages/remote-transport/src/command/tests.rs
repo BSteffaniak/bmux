@@ -505,6 +505,48 @@ fn a_command_whose_bmux_ended_has_an_unknown_ending() {
     assert_eq!(locks(root.path()), 0, "locks go with who held them");
 }
 
+/// A full disk, as far as the records can tell.
+#[cfg(unix)]
+#[test]
+fn an_ending_that_could_not_be_written_is_told_and_written_later() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempdir().unwrap();
+    let directory = root.path().join("connections/commands");
+    let writable = |mode| {
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let who = caller(1);
+    let first = Records::open(root.path()).unwrap();
+    let second = Records::open(root.path()).unwrap();
+    let ending = |records: &Records, id| {
+        let outcome = records.outcome(&who.key, id).unwrap();
+        outcome.unwrap().ending
+    };
+    let fails = |id| {
+        first.begin(&who, id, "sleep").unwrap().unwrap();
+        writable(0o500);
+        first.end(&who, id, exited(3), None).unwrap_err();
+        assert_eq!(ending(&first, id), Some(exited(3)));
+        assert_eq!(first.newest(1).unwrap()[0].ending, Some(exited(3)));
+        writable(0o700);
+        assert_eq!(ending(&second, id), None, "it is not written yet");
+    };
+    // With the next change,
+    fails("one");
+    first.begin(&who, "next", "sleep").unwrap().unwrap();
+    assert_eq!(ending(&second, "one"), Some(exited(3)));
+    // the next look,
+    fails("two");
+    assert_eq!(ending(&first, "two"), Some(exited(3)));
+    assert_eq!(ending(&second, "two"), Some(exited(3)));
+    fails("three");
+    // or at the latest when that bmux ends.
+    drop(first);
+    assert_eq!(ending(&second, "three"), Some(exited(3)));
+    assert_eq!(ending(&second, "next"), Some(Ending::Unknown));
+}
+
 #[test]
 fn the_oldest_that_ended_are_forgotten() {
     let root = tempdir().unwrap();

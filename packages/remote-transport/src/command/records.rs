@@ -16,7 +16,7 @@ use bmux_error::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use std::path::Path;
-use switchy_thread::sync::{Mutex, PoisonError};
+use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 use switchy_uuid::Uuid;
 
 /// Most commands remembered; the oldest that ended are forgotten first.
@@ -106,6 +106,29 @@ pub struct Records {
     /// This bmux, and the lock that says it is there (once it runs something).
     runner: Uuid,
     lock: Mutex<Option<HeldLock>>,
+    /// Endings that could not be written yet (a full disk): the next change or
+    /// look writes them, and until then this bmux tells them itself.
+    unwritten: Mutex<Vec<Ended>>,
+}
+
+/// How a command ended.
+#[derive(Clone, PartialEq, Eq)]
+struct Ended {
+    key: String,
+    id: String,
+    at: u64,
+    ending: Ending,
+    stopped: Option<Stopped>,
+}
+
+impl Ended {
+    fn write(&self, records: &mut [Record]) {
+        if let Some(record) = find(records, &self.key, &self.id).filter(|record| record.open()) {
+            record.ended_at = Some(self.at);
+            record.ending = Some(self.ending);
+            record.stopped = self.stopped;
+        }
+    }
 }
 
 impl Records {
@@ -127,6 +150,7 @@ impl Records {
             store: RecordStore::new(directory, RECORD)?,
             runner: Uuid::new_v4(),
             lock: Mutex::new(None),
+            unwritten: Mutex::default(),
         })
     }
 
@@ -159,13 +183,25 @@ impl Records {
         Ok(true)
     }
 
+    fn unwritten(&self) -> MutexGuard<'_, Vec<Ended>> {
+        self.unwritten
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn change<T>(&self, change: impl FnOnce(&mut Vec<Record>) -> Result<T>) -> Result<T> {
-        self.store.transaction(|bytes| {
+        let ended = self.unwritten().clone();
+        let result = self.store.transaction(|bytes| {
             let mut records = parse(bytes.as_deref())?;
+            for ended in &ended {
+                ended.write(&mut records);
+            }
             let result = change(&mut records)?;
             *bytes = Some(serde_json::to_vec(&records)?);
             Ok(result)
-        })
+        })?;
+        self.unwritten().retain(|other| !ended.contains(other));
+        Ok(result)
     }
 
     /// Mark what a bmux that ended left running.
@@ -253,7 +289,8 @@ impl Records {
     ///
     /// # Errors
     ///
-    /// Fails when the records can't be read or written.
+    /// Fails when the records can't be read or written. These records know the
+    /// ending all the same, and write it as soon as they can.
     pub fn end(
         &self,
         caller: &Caller,
@@ -261,14 +298,14 @@ impl Records {
         ending: Ending,
         stopped: Option<Stopped>,
     ) -> Result<()> {
-        self.change(|records| {
-            if let Some(record) = find(records, &caller.key, id) {
-                record.ended_at = Some(crate::trust::now_secs());
-                record.ending = Some(ending);
-                record.stopped = stopped;
-            }
-            Ok(())
-        })
+        self.unwritten().push(Ended {
+            key: caller.key.clone(),
+            id: id.to_owned(),
+            at: crate::trust::now_secs(),
+            ending,
+            stopped,
+        });
+        self.change(|_| Ok(()))
     }
 
     /// What became of the command that the device of `key` ran as `id`, also under
@@ -300,7 +337,15 @@ impl Records {
     }
 
     fn settled(&self) -> Result<Vec<Record>> {
-        let records = parse(self.store.read()?.as_deref())?;
+        // Before the read: what another thread writes meanwhile is in either.
+        let ended = self.unwritten().clone();
+        if !ended.is_empty() {
+            let _ = self.change(|_| Ok(()));
+        }
+        let mut records = parse(self.store.read()?.as_deref())?;
+        for ended in &ended {
+            ended.write(&mut records);
+        }
         if !records
             .iter()
             .any(|record| record.open() && record.runner != self.runner)
@@ -319,6 +364,11 @@ impl Drop for Records {
     /// A command still running here ends with this bmux; the lock's file goes
     /// with the first look at its record.
     fn drop(&mut self) {
+        // Not in one condition: the change takes this lock too.
+        let unwritten = !self.unwritten().is_empty();
+        if unwritten && let Err(error) = self.change(|_| Ok(())) {
+            switchy_log::warn!(error = %error, "remote.command.not_recorded");
+        }
         let lock = self.lock.get_mut().unwrap_or_else(PoisonError::into_inner);
         let Some(held) = lock.take() else {
             return;
