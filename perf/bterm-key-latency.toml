@@ -18,8 +18,8 @@
 # no window, so its reports are empty here.
 #
 # SLOs (release): key -> PTY write p99 < 1 ms, key -> accepted frame p99 < 3 ms. The
-# `normal` profile reports them without failing (report-only until the latency work
-# lands); `enforce` fails the run when a p99 is over.
+# `normal` profile reports them without failing, as a loaded machine misses them;
+# `enforce` fails the run when a p99 is over.
 
 [benchmark]
 name = "bterm-key-latency"

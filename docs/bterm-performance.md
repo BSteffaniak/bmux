@@ -93,9 +93,8 @@ nix develop --command cargo run --release -p bmux_perf_tools -- \
 
 The SLOs (release: key to PTY write p99 < 1 ms, key to accepted frame p99 < 3
 ms) are
-report-only in the `normal` profile until the latency work lands; `--profile
-enforce` fails
-on them, `--profile diagnostic` adds every stage.
+report-only in the `normal` profile, as a loaded machine misses them (a quiet one meets
+them since 2026-12-28); `--profile enforce` fails on them, `--profile diagnostic` adds every stage.
 
 ### Idle counters
 
@@ -275,6 +274,34 @@ fail with
 `persistent atlas full`: 3 of 60 at 80x24, half at 240x80 and every frame at
 400x120. An
 unchanged frame costs 58 µs to 1 ms (its damage is empty).
+
+### Before and after the bterm work (2026-12-28)
+
+`970f0207e` against the W0 baseline's product code (`0a4cb851b` with the harness on top),
+both built in release and run in turn on the same quiet machine (load average 1 to 4), as
+the W0 numbers above were taken under heavy load. Software rendering (lavapipe), so the
+window's times are for comparing the two columns only. Medians of three rounds; the animated
+border, the sleeping panes and the server's memory were measured once. Raw results:
+[`perf-baselines/bterm/final-2026-12-28.json`](perf-baselines/bterm/final-2026-12-28.json).
+
+| Measure                                               | before         | after          |
+| ----------------------------------------------------- | -------------- | -------------- |
+| Echo: key to accepted frame, p50 / p99                | 0.61 / 0.68 ms | 0.38 / 0.45 ms |
+| ... beside a pane that floods output                  | 1.95 / 2.86 ms | 0.56 / 0.72 ms |
+| ... while another client asks for full grid snapshots | 0.88 / 1.02 ms | 0.43 / 0.56 ms |
+| Echo: key to PTY write beside a flood, p99            | 1.66 ms        | 0.31 ms        |
+| Window: key to present, p50 / p95                     | 2.53 / 3.20 ms | 2.13 / 2.89 ms |
+| ... beside a pane that floods output                  | 4.06 / 5.39 ms | 2.22 / 3.13 ms |
+| Idle: server CPU, wakeups per second                  | 7.4 %, 127     | 0.23 %, 45     |
+| Idle: window wakeups per second, RSS                  | 23.6, 380 MiB  | 2.0, 217 MiB   |
+| Ten panes running `sleep`: server CPU                 | 15.7 %         | 1.6 %          |
+| Animated border: window CPU, server CPU               | 72 %, 9.6 %    | 29 %, 0.5 %    |
+| Server RSS, no panes                                  | 115 MiB        | 150 MiB        |
+| Server RSS after 50 closed sessions of 4 panes        | 158 MiB        | 294 MiB        |
+
+The server's memory went up; the cause was not known when this was recorded. Beside a new
+4096x4096 picture every second (60 keys, one run each) the median fell from 2.65 to 2.17 ms,
+but the p99 rose from 3.8 to 12.9 ms, which was a single key.
 
 ### Renderer CPU after the glyph, instance and scroll rewrite (2026-12-24)
 
