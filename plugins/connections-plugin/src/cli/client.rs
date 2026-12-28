@@ -10,7 +10,7 @@ use bmux_connections_plugin_api::pair_json::DeviceLine;
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin::{HostRuntimeApi, TypedServiceCaller};
 use bmux_plugin_sdk::{CoreCliCommandRequest, NativeCommandContext};
-use std::io::IsTerminal;
+use switchy_process::IsTerminal;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,7 +71,7 @@ pub async fn connect(context: &NativeCommandContext) -> Result<i32> {
         if saved.is_empty() {
             bail!("no saved hosts; pair one with `bmux connect --pair`");
         }
-        if !std::io::stdin().is_terminal() {
+        if !switchy_process::stdin().is_terminal() {
             bail!(
                 "choose a host: bmux connect <host> [session]\nSaved hosts: {}",
                 saved.keys().cloned().collect::<Vec<_>>().join(", ")
@@ -128,7 +128,7 @@ async fn pick_host(
     let device = DeviceKey::load_or_create(&paths.state_dir, CLIENT_PROFILE)?;
     let manager =
         ConnectionManager::shared(device.secret(), &crate::connector::client_transport(paths)?);
-    println!("Checking {} saved host(s)...", saved.len());
+    switchy_process::println!("Checking {} saved host(s)...", saved.len());
     let probes: Vec<_> = saved
         .iter()
         .map(|(alias, host)| {
@@ -142,10 +142,10 @@ async fn pick_host(
         })
         .collect();
     let mut aliases = Vec::with_capacity(probes.len());
-    println!("Saved hosts:");
+    switchy_process::println!("Saved hosts:");
     for (index, (alias, probe)) in probes.into_iter().enumerate() {
         let state = probe.await.unwrap_or_else(|_| "unknown".to_owned());
-        println!("  {}) {alias:<20} {state}", index + 1);
+        switchy_process::println!("  {}) {alias:<20} {state}", index + 1);
         aliases.push(alias);
     }
     let count = aliases.len();
@@ -192,8 +192,8 @@ async fn pair_interactively(
                 });
                 return;
             }
-            println!("Verify on the host: {phrase}");
-            println!("Waiting for the host owner to approve...");
+            switchy_process::println!("Verify on the host: {phrase}");
+            switchy_process::println!("Waiting for the host owner to approve...");
         })
         .await?;
     if json {
@@ -204,12 +204,12 @@ async fn pair_interactively(
         return Ok(saved.alias);
     }
     if let Some(failure) = &route.primary_failure {
-        println!(
+        switchy_process::println!(
             "Paired through {} (the primary route failed: {failure}).",
             route.describe()
         );
     }
-    println!("Paired. Saved host: {}", saved.alias);
+    switchy_process::println!("Paired. Saved host: {}", saved.alias);
     Ok(saved.alias)
 }
 
@@ -217,12 +217,12 @@ pub fn hosts(context: &NativeCommandContext) -> Result<i32> {
     let paths = super::paths(context);
     let hosts = KnownHosts::open(&paths.state_dir, CLIENT_PROFILE)?.list()?;
     if hosts.is_empty() {
-        println!("No saved hosts. Pair one with `bmux connect --pair`.");
+        switchy_process::println!("No saved hosts. Pair one with `bmux connect --pair`.");
         return Ok(0);
     }
-    println!("{:<20} {:<13} {:<10} LAST PATH", "HOST", "HOST KEY", "ROLE");
+    switchy_process::println!("{:<20} {:<13} {:<10} LAST PATH", "HOST", "HOST KEY", "ROLE");
     for (alias, host) in hosts {
-        println!(
+        switchy_process::println!(
             "{alias:<20} {:<13} {:<10} {}",
             &host.host_key[..host.host_key.len().min(12)],
             host.role.map_or("-", crate::host::role_name),
@@ -238,7 +238,7 @@ pub fn rename(context: &NativeCommandContext) -> Result<i32> {
         .try_into()
         .map_err(|_| bmux_error::err!("usage: bmux remote rename <old> <new>"))?;
     KnownHosts::open(&paths.state_dir, CLIENT_PROFILE)?.rename(&old, &new)?;
-    println!("Renamed saved host {old} to {new}.");
+    switchy_process::println!("Renamed saved host {old} to {new}.");
     Ok(0)
 }
 
@@ -248,7 +248,7 @@ pub fn forget(context: &NativeCommandContext) -> Result<i32> {
         .try_into()
         .map_err(|_| bmux_error::err!("usage: bmux remote forget <host>"))?;
     KnownHosts::open(&paths.state_dir, CLIENT_PROFILE)?.forget(&alias)?;
-    println!(
+    switchy_process::println!(
         "Forgot {alias} on this device. The host still lists this device until its owner runs `bmux remote revoke`."
     );
     Ok(0)

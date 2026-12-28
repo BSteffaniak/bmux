@@ -56,13 +56,16 @@ pub(in crate::runtime) struct ProductionPlugin {
     /// The capabilities it provides, likewise.
     pub provided_capabilities: Arc<[String]>,
     backend: Backend,
-    active: Arc<std::sync::atomic::AtomicBool>,
+    active: Arc<switchy_thread::sync::atomic::AtomicBool>,
     kernel_grant: Option<super::kernel_policy::InstanceKernelGrant>,
-    lifecycle_authority:
-        Arc<std::sync::OnceLock<crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>>,
-    builtins: Arc<std::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
+    lifecycle_authority: Arc<
+        switchy_thread::sync::OnceLock<
+            crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+        >,
+    >,
+    builtins: Arc<switchy_thread::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
     /// What the host advertises to this instance, once it is bound.
-    services: Arc<std::sync::OnceLock<bmux_plugin::AdvertisedServices>>,
+    services: Arc<switchy_thread::sync::OnceLock<bmux_plugin::AdvertisedServices>>,
     /// Shared by this instance's handles; each running call holds one more
     /// reference to the token inside.
     calls: Arc<CallToken>,
@@ -164,7 +167,7 @@ pub(super) struct KernelServices {
     instance: bmux_plugin_runtime::PluginInstanceId,
     authority: Option<crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>,
     services: bmux_plugin::AdvertisedServices,
-    builtins: Arc<std::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
+    builtins: Arc<switchy_thread::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
     command_route: Option<crate::runtime::plugin_kernel::CommandDispatch>,
     /// The instance's selected host reactor, never the polling thread's.
     runtime: switchy_async::runtime::Handle,
@@ -668,7 +671,7 @@ impl ProductionPlugin {
     ) -> bmux_plugin_sdk::Result<Self> {
         let mut kernel_grant = None;
         let process_runtime = owner.process_runtime();
-        let builtins = Arc::new(std::sync::OnceLock::new());
+        let builtins = Arc::new(switchy_thread::sync::OnceLock::new());
         let backend = if plugin.manifest.runtime == PluginRuntime::Process {
             Backend::Process(Arc::new(load_process_plugin(plugin, host, capabilities)?))
         } else {
@@ -759,11 +762,11 @@ impl ProductionPlugin {
             ),
             provided_capabilities: names(&plugin.declaration.provided_capabilities),
             backend,
-            active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            active: Arc::new(switchy_thread::sync::atomic::AtomicBool::new(false)),
             kernel_grant,
-            lifecycle_authority: Arc::new(std::sync::OnceLock::new()),
+            lifecycle_authority: Arc::new(switchy_thread::sync::OnceLock::new()),
             builtins,
-            services: Arc::new(std::sync::OnceLock::new()),
+            services: Arc::new(switchy_thread::sync::OnceLock::new()),
             calls: Arc::default(),
             events: Arc::default(),
             own_calls: Arc::default(),
@@ -1115,7 +1118,10 @@ impl ProductionPlugin {
         let Backend::Scoped(execution) = &self.backend else {
             return Err(failure("host-owned activation requires a scoped instance"));
         };
-        if self.active.load(std::sync::atomic::Ordering::Acquire) {
+        if self
+            .active
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
+        {
             return Ok(());
         }
         let mut context = context.clone();
@@ -1207,7 +1213,7 @@ impl ProductionPlugin {
                 match Self::observe(execution, id).await? {
                     NativeOutcome::Unit => {
                         self.active
-                            .store(true, std::sync::atomic::Ordering::Release);
+                            .store(true, switchy_thread::sync::atomic::Ordering::Release);
                         Ok(0)
                     }
                     _ => Err(failure("unexpected activation outcome")),
@@ -1419,7 +1425,7 @@ impl ProductionPlugin {
         // observe_sync acknowledges the lifecycle operation before
         // command admission on this same scoped implementation.
         self.active
-            .store(true, std::sync::atomic::Ordering::Release);
+            .store(true, switchy_thread::sync::atomic::Ordering::Release);
         Ok(())
     }
 
@@ -1493,7 +1499,10 @@ impl ProductionPlugin {
                     &context.plugin_settings_map,
                 )?;
                 context.host_kernel_bridge = None;
-                if !self.active.load(std::sync::atomic::Ordering::Acquire) {
+                if !self
+                    .active
+                    .load(switchy_thread::sync::atomic::Ordering::Acquire)
+                {
                     self.activate_scoped_command(execution, &context, command_route)?;
                 }
                 // A server-authenticated command inherits that invocation's

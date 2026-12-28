@@ -2,7 +2,8 @@
 //!
 //! Registries and counters behind a `static` are per process. Simulated runs share a process,
 //! where one run must not see another's: with the `simulator` feature, each run has its own, or
-//! each [`SimulatedProcess`] of a run that has several.
+//! each process of a run that has several: a [`SimulatedProcess`], or a whole program
+//! (`switchy_process::simulator::run_program`).
 
 /// A process-wide value, made on first use; in simulation, one per run
 /// or simulated process.
@@ -17,7 +18,7 @@ pub struct RunShared<T: 'static> {
 pub type Shared<T> = &'static T;
 /// Access to a [`RunShared`] value.
 #[cfg(feature = "simulator")]
-pub type Shared<T> = switchy_thread::sync::Arc<T>;
+pub type Shared<T> = std::sync::Arc<T>;
 
 impl<T: Send + Sync + 'static> RunShared<T> {
     /// A value `init` makes when first needed.
@@ -52,8 +53,12 @@ impl<T: Send + Sync + 'static> RunShared<T> {
     pub fn get(&'static self) -> Shared<T> {
         use std::sync::{Arc, PoisonError}; // simulation-safe: held for one lookup
 
-        let values = switchy_simulation::inherited::<simulated::Values>()
-            .unwrap_or_else(switchy_simulation::state::<simulated::Values>);
+        let values = if switchy_simulation::process::current().is_some() {
+            switchy_simulation::process::state::<simulated::Values>()
+        } else {
+            switchy_simulation::inherited::<simulated::Values>()
+                .unwrap_or_else(switchy_simulation::state::<simulated::Values>)
+        };
         let mut values = values.0.lock().unwrap_or_else(PoisonError::into_inner);
         let value = Arc::clone(
             values

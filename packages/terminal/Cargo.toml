@@ -12,6 +12,10 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_keyboard = { workspace = true }
+switchy_process = { workspace = true }
+switchy_simulation = { workspace = true, optional = true }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
@@ -43,13 +47,37 @@ windows-sys = { workspace = true, features = [
 [features]
 default          = []
 fail-on-warnings = ["bmux_keyboard/fail-on-warnings"]
+# The terminal, threads and clock of a simulated process, in place of the system's.
+simulator = [
+    "dep:switchy_simulation",
+    "switchy_async/thread-simulator",
+    "switchy_process/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+]
 # `event::decode_input`, for tests of what a terminal's bytes become.
 test-input = []
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-reason = "Terminal control of the user's own terminal, client side; never inside a run."
-runs   = false
+# The terminals of each system; `sys/simulated.rs` and `event/simulated_source.rs` stand in.
+native = [
+    "event/unix_source.rs",
+    "event/windows_source.rs",
+    "sys/unix.rs",
+    "sys/windows.rs",
+    "unix.rs",
+]
+# Commands to a Windows console, which are not escape sequences there.
+os-named-in = [
+    "command.rs",
+    "event.rs",
+    "event/reader.rs",
+    "lib.rs",
+    "style.rs",
+    "sys/mod.rs",
+    "terminal.rs",
+]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

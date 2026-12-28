@@ -74,6 +74,7 @@ proptest                = { workspace = true }
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
+# The systems whose peers have a user id.
 os-named-in = ["security_policy.rs"]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

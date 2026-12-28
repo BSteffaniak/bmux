@@ -1,7 +1,8 @@
 use super::{BmuxConfig, Context, Instant, Result, Uuid, active_runtime_name};
 use bmux_performance_state::{PERF_RECORDING_SCHEMA_VERSION, PERF_RECORDING_SOURCE};
 use bmux_recording_plugin_api::{recording_commands, recording_types};
-use std::time::{SystemTime, UNIX_EPOCH};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum PerfCaptureLevel {
@@ -329,7 +330,7 @@ fn recording_plugin_error(error: recording_types::RecordingError) -> bmux_error:
 
 #[allow(clippy::cast_possible_truncation)]
 fn epoch_millis_now() -> u64 {
-    SystemTime::now()
+    switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
 }

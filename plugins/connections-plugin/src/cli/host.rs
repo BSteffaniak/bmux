@@ -69,15 +69,15 @@ pub(super) fn ago(timestamp: Option<u64>) -> String {
 /// shows `connected` rather than when it was last seen.
 pub(super) fn print_devices(devices: &[Device], live_keys: &[&str]) {
     if devices.is_empty() {
-        println!("No paired devices. Pair one with `bmux remote pair`.");
+        switchy_process::println!("No paired devices. Pair one with `bmux remote pair`.");
         return;
     }
-    println!(
+    switchy_process::println!(
         "{:<20} {:<8} {:<10} {:<13} LAST SEEN",
         "NAME", "STATE", "ROLE", "KEY"
     );
     for device in devices {
-        println!(
+        switchy_process::println!(
             "{:<20} {:<8} {:<10} {:<13} {}",
             device.name,
             state_name(device.state),
@@ -108,13 +108,13 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
                 bail!("cancelled");
             }
             let status = hosting_commands::client::set_enabled(&mut client, true).await?;
-            println!("Remote access enabled.");
-            println!("Host key: {}", status.endpoint_id);
-            println!("Pair a device with: bmux remote pair");
+            switchy_process::println!("Remote access enabled.");
+            switchy_process::println!("Host key: {}", status.endpoint_id);
+            switchy_process::println!("Pair a device with: bmux remote pair");
         }
         "remote-disable" => {
             hosting_commands::client::set_enabled(&mut client, false).await?;
-            println!("Remote access disabled. Remote connections were closed.");
+            switchy_process::println!("Remote access disabled. Remote connections were closed.");
         }
         "remote-reset" => {
             if !flag(args, "--yes")
@@ -128,7 +128,7 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
                 bail!("cancelled");
             }
             let status = hosting_identity::client::reset(&mut client).await?;
-            println!("This machine has a new host key: {}", status.endpoint_id);
+            switchy_process::println!("This machine has a new host key: {}", status.endpoint_id);
         }
         "remote-pair" => pair(&mut client, args).await?,
         "remote-list" => {
@@ -142,7 +142,7 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
                 .try_into()
                 .map_err(|_| bmux_error::err!("usage: bmux remote revoke <device>"))?;
             let device = hosting_commands::client::revoke_device(&mut client, device).await?;
-            println!(
+            switchy_process::println!(
                 "Revoked {} ({}). Its connections were closed.",
                 device.name,
                 short(&device.device_key)
@@ -150,7 +150,7 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
             // A device admitted as a peer is a cluster member's: it stays
             // revoked here, but the cluster still lists the member.
             if device.principal == crate::peer_trust::peer_principal(&device.device_key) {
-                println!(
+                switchy_process::println!(
                     "It belongs to a cluster member, which stays revoked here; to remove it from the cluster too, run `bmux cluster member revoke <node-id>` (see `bmux cluster members`)."
                 );
             }
@@ -162,7 +162,7 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
             let device =
                 hosting_commands::client::set_device_role(&mut client, device, parse_role(&role)?)
                     .await?;
-            println!("{} is now {}.", device.name, role_name(device.role));
+            switchy_process::println!("{} is now {}.", device.name, role_name(device.role));
         }
         _ => bail!("unknown remote command"),
     }
@@ -171,26 +171,26 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
 
 /// Show the link to a person, with a code for phones.
 fn print_invitation(link: &str) {
-    println!("Pairing link: {link}");
+    switchy_process::println!("Pairing link: {link}");
     // Phones get the https form: the bmux app opens it as a verified App
     // Link (no app chooser another app could claim), and its code works in
     // the app's own scanner too. The secret stays in the URL's fragment, which
     // never reaches a server.
     let phone_link = crate::link::web_link(link);
-    println!("Phone link: {phone_link}");
+    switchy_process::println!("Phone link: {phone_link}");
     if let Some(code) = qr(&phone_link) {
-        println!("{code}");
+        switchy_process::println!("{code}");
     }
     if let Ok(link) = crate::link::PairingLink::decode(link) {
-        println!(
+        switchy_process::println!(
             "Host key: {} (the phone shows it before pairing; check that it matches)",
             short(&link.host_key.to_string())
         );
     }
-    println!(
+    switchy_process::println!(
         "On the other device run: bmux connect --pair; on a phone, scan the code (or use Scan QR in the bmux app)"
     );
-    println!(
+    switchy_process::println!(
         "The link works once and expires in {} minutes. Waiting for a device (Ctrl-C to stop)...",
         PAIR_TTL_SECS / 60
     );
@@ -235,7 +235,7 @@ async fn pair(client: &mut BmuxClient, args: &[String]) -> Result<()> {
             } else {
                 let _ =
                     hosting_commands::client::end_pairing(client, session.session_id.clone()).await;
-                eprintln!("\nPairing cancelled; the link no longer works.");
+                switchy_process::eprintln!("\nPairing cancelled; the link no longer works.");
                 // A y/N prompt may be blocked reading the terminal, which no
                 // future can cancel: end the process as Ctrl-C always did.
                 std::process::exit(130);
@@ -290,7 +290,7 @@ async fn wait_for_requests(
         match event.kind {
             PairingEventKind::Idle => {}
             PairingEventKind::Withdrawn if json => {}
-            PairingEventKind::Withdrawn => println!("The waiting device disconnected."),
+            PairingEventKind::Withdrawn => switchy_process::println!("The waiting device disconnected."),
             PairingEventKind::Ended => {
                 if event.reason.as_deref() == Some("contested") {
                     bail!(
@@ -316,9 +316,9 @@ async fn wait_for_requests(
                     .await;
                 }
                 let key = event.device_key.unwrap_or_default();
-                println!();
-                println!("Device requesting access: {name} ({})", short(&key));
-                println!(
+                switchy_process::println!();
+                switchy_process::println!("Device requesting access: {name} ({})", short(&key));
+                switchy_process::println!(
                     "Compare this phrase on the other device: {}",
                     event.phrase.unwrap_or_default()
                 );
@@ -335,7 +335,7 @@ async fn wait_for_requests(
                 )
                 .await?;
                 if let Some(device) = device {
-                    println!(
+                    switchy_process::println!(
                         "Paired {} with {} access. Revoke it with `bmux remote revoke {}`.",
                         device.name,
                         role_name(device.role),
@@ -343,7 +343,7 @@ async fn wait_for_requests(
                     );
                     return Ok(());
                 }
-                println!("Rejected. Still waiting for a device...");
+                switchy_process::println!("Rejected. Still waiting for a device...");
             }
         }
     }

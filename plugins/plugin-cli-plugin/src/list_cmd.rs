@@ -17,11 +17,11 @@ pub fn run_list_command(context: &NativeCommandContext) -> Result<i32, String> {
     if as_json {
         let output = serde_json::to_string_pretty(&entries)
             .map_err(|error| format!("failed encoding plugin list json: {error}"))?;
-        println!("{output}");
+        switchy_process::println!("{output}");
         return Ok(EXIT_OK);
     }
 
-    print!("{}", render_list_text(&entries, compact));
+    switchy_process::print!("{}", render_list_text(&entries, compact));
 
     Ok(EXIT_OK)
 }

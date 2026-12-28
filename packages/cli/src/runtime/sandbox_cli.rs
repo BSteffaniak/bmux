@@ -488,7 +488,7 @@ async fn run_sandbox_at(
     write_manifest(&sandbox.root_dir, &manifest)?;
     crate::application_execution::write_sandbox_handoff(&sandbox.root_dir)?;
     if !options.json {
-        eprintln!(
+        switchy_process::eprintln!(
             "Bterm attach-only handoff: bterm --execution-context {}",
             shell_quote(
                 &crate::application_execution::handoff_path(&sandbox.root_dir).to_string_lossy()
@@ -501,7 +501,7 @@ async fn run_sandbox_at(
 
     if options.print_env {
         let env = collect_effective_sandbox_env(&sandbox, options.env_mode);
-        println!("{}", serde_json::to_string_pretty(&env)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&env)?);
     }
 
     let (status, timed_out, duration_ms) = match spawn_and_wait(
@@ -675,21 +675,21 @@ fn emit_run_output(
             exit_code: outcome.raw_exit_code,
             duration_ms: outcome.duration_ms,
         };
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         if outcome.keep_on_failure {
-            eprintln!(
+            switchy_process::eprintln!(
                 "sandbox command exited with {}; keeping sandbox at {}",
                 outcome.raw_exit_code,
                 sandbox.root_dir.display()
             );
-            eprintln!("repro: {repro}");
+            switchy_process::eprintln!("repro: {repro}");
         } else if outcome.kept {
-            println!("kept sandbox at {}", sandbox.root_dir.display());
+            switchy_process::println!("kept sandbox at {}", sandbox.root_dir.display());
         }
 
         if outcome.kept {
-            eprintln!("sandbox logs: {}", sandbox.log_dir.display());
+            switchy_process::eprintln!("sandbox logs: {}", sandbox.log_dir.display());
         }
     }
     Ok(())
@@ -726,15 +726,15 @@ pub(super) fn run_sandbox_list(
             "reconcile": collection.reconcile,
             "sandboxes": entries,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
     } else if entries.is_empty() {
-        println!("no sandboxes found");
+        switchy_process::println!("no sandboxes found");
     } else {
-        println!(
+        switchy_process::println!(
             "ID                               SOURCE            STATUS   AGE   EXIT  KEPT  ROOT"
         );
         for entry in entries {
-            println!(
+            switchy_process::println!(
                 "{:<32} {:<17} {:<8} {:>4}s {:>5} {:>5}  {}",
                 entry.id,
                 entry.source,
@@ -767,11 +767,11 @@ pub(super) fn run_sandbox_status(json: bool) -> Result<u8> {
             "health": snapshot.health,
             "reconcile": snapshot.reconcile,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
         print_sandbox_status_text(&snapshot);
         if let Some(error) = snapshot.health.index_read_error.as_deref() {
-            println!("health: index_read_error={error}");
+            switchy_process::println!("health: index_read_error={error}");
         }
     }
 
@@ -881,7 +881,7 @@ fn summarize_sandbox_health(candidates: &[SandboxCandidate]) -> SandboxStatusHea
 }
 
 fn print_sandbox_status_text(snapshot: &SandboxStatusSnapshot) {
-    println!(
+    switchy_process::println!(
         "sandboxes: total={} running={} failed={} stopped={}",
         snapshot.totals.total,
         snapshot.totals.running,
@@ -889,17 +889,17 @@ fn print_sandbox_status_text(snapshot: &SandboxStatusSnapshot) {
         snapshot.totals.stopped
     );
     if snapshot.by_source.is_empty() {
-        println!("by source: (none)");
+        switchy_process::println!("by source: (none)");
     } else {
-        println!("by source:");
+        switchy_process::println!("by source:");
         for source in &snapshot.by_source {
-            println!(
+            switchy_process::println!(
                 "  {:<17} total={} running={} failed={} stopped={}",
                 source.source, source.total, source.running, source.failed, source.stopped
             );
         }
     }
-    println!(
+    switchy_process::println!(
         "health: stale_locks={} missing_manifest={} index_exists={} index_entries={} index_missing_roots={}",
         snapshot.health.stale_lock_count,
         snapshot.health.missing_manifest_count,
@@ -912,7 +912,7 @@ fn print_sandbox_status_text(snapshot: &SandboxStatusSnapshot) {
 
 fn print_reconcile_report_text(reconcile: &ReconcileReport) {
     if reconcile.healed_entries > 0 {
-        println!(
+        switchy_process::println!(
             "reconcile: healed={} (rebuilt={}, pruned={}, normalized_running={}, cleared_stale_locks={}, fallback={})",
             reconcile.healed_entries,
             reconcile.rebuilt_entries,
@@ -958,34 +958,34 @@ pub(super) fn run_sandbox_inspect(
             "running": running,
             "log_tail": log_tail,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
-        println!("id: {}", manifest.id);
-        println!("source: {}", manifest.source);
-        println!("status: {}", manifest.status);
-        println!("running: {running}");
-        println!(
+        switchy_process::println!("id: {}", manifest.id);
+        switchy_process::println!("source: {}", manifest.source);
+        switchy_process::println!("status: {}", manifest.status);
+        switchy_process::println!("running: {running}");
+        switchy_process::println!(
             "exit_code: {}",
             manifest
                 .exit_code
                 .map_or_else(|| "-".to_string(), |value| value.to_string())
         );
-        println!("kept: {}", if manifest.kept { "yes" } else { "no" });
-        println!("env_mode: {}", manifest.env_mode);
-        println!("root: {}", root.display());
-        println!("log_dir: {}", log_dir.display());
-        println!(
+        switchy_process::println!("kept: {}", if manifest.kept { "yes" } else { "no" });
+        switchy_process::println!("env_mode: {}", manifest.env_mode);
+        switchy_process::println!("root: {}", root.display());
+        switchy_process::println!("log_dir: {}", log_dir.display());
+        switchy_process::println!(
             "latest_log: {}",
             latest_log
                 .as_ref()
                 .map_or_else(|| "(none)".to_string(), |path| path.display().to_string())
         );
-        println!("bmux_bin: {}", manifest.bmux_bin);
-        println!("command: {}", manifest.command.join(" "));
-        println!("repro: {}", format_repro_command_from_manifest(&manifest));
-        println!("logs:");
+        switchy_process::println!("bmux_bin: {}", manifest.bmux_bin);
+        switchy_process::println!("command: {}", manifest.command.join(" "));
+        switchy_process::println!("repro: {}", format_repro_command_from_manifest(&manifest));
+        switchy_process::println!("logs:");
         for line in log_tail {
-            println!("  {line}");
+            switchy_process::println!("  {line}");
         }
         print_reconcile_report_text(&collection.reconcile);
     }
@@ -1027,20 +1027,20 @@ pub(super) fn run_sandbox_tail(
             "latest_log": latest_log.as_ref().map(|path| path.to_string_lossy().to_string()),
             "log_tail": log_tail,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
-        println!("id: {}", manifest.id);
-        println!("source: {}", manifest.source);
-        println!("status: {}", manifest.status);
-        println!("logs: {}", log_dir.display());
-        println!(
+        switchy_process::println!("id: {}", manifest.id);
+        switchy_process::println!("source: {}", manifest.source);
+        switchy_process::println!("status: {}", manifest.status);
+        switchy_process::println!("logs: {}", log_dir.display());
+        switchy_process::println!(
             "latest_log: {}",
             latest_log
                 .as_ref()
                 .map_or_else(|| "(none)".to_string(), |path| path.display().to_string())
         );
         for line in log_tail {
-            println!("{line}");
+            switchy_process::println!("{line}");
         }
     }
 
@@ -1080,20 +1080,20 @@ pub(super) fn run_sandbox_open(
             "latest_log": latest_log.as_ref().map(|path| path.to_string_lossy().to_string()),
             "repro": repro,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
-        println!("id: {}", manifest.id);
-        println!("source: {}", manifest.source);
-        println!("status: {}", manifest.status);
-        println!("root: {}", root.display());
-        println!("logs: {}", log_dir.display());
-        println!(
+        switchy_process::println!("id: {}", manifest.id);
+        switchy_process::println!("source: {}", manifest.source);
+        switchy_process::println!("status: {}", manifest.status);
+        switchy_process::println!("root: {}", root.display());
+        switchy_process::println!("logs: {}", log_dir.display());
+        switchy_process::println!(
             "latest_log: {}",
             latest_log
                 .as_ref()
                 .map_or_else(|| "(none)".to_string(), |path| path.display().to_string())
         );
-        println!("repro: {repro}");
+        switchy_process::println!("repro: {repro}");
     }
 
     Ok(0)
@@ -1123,7 +1123,7 @@ pub(super) async fn run_sandbox_triage(options: TriageSandboxOptions<'_>) -> Res
 
     if options.json {
         let payload = triage_json_payload(&snapshot, &bundle_snapshot);
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(bundle_exit_code);
     }
 
@@ -1131,7 +1131,7 @@ pub(super) async fn run_sandbox_triage(options: TriageSandboxOptions<'_>) -> Res
     print_triage_bundle_text(&bundle_snapshot);
 
     if options.rerun {
-        println!("rerun: executing manifest command");
+        switchy_process::println!("rerun: executing manifest command");
         let target = snapshot.target.root.clone();
         let rerun_code = run_sandbox_rerun(RerunSandboxOptions {
             inspect: InspectTargetOptions {
@@ -1153,7 +1153,7 @@ pub(super) async fn run_sandbox_triage(options: TriageSandboxOptions<'_>) -> Res
             env_mode_override: options.env_mode_override,
         })
         .await?;
-        println!("rerun_exit_code: {rerun_code}");
+        switchy_process::println!("rerun_exit_code: {rerun_code}");
         return Ok(std::cmp::max(bundle_exit_code, rerun_code));
     }
 
@@ -1251,7 +1251,7 @@ fn print_triage_bundle_text(bundle: &TriageBundleSnapshot) {
         return;
     }
 
-    println!(
+    switchy_process::println!(
         "bundle: {}",
         bundle.bundle_dir.as_deref().unwrap_or("(none)")
     );
@@ -1304,30 +1304,30 @@ fn triage_json_payload(
 }
 
 fn print_triage_text(snapshot: &TriageSnapshot) {
-    println!(
+    switchy_process::println!(
         "sandboxes: total={} running={} failed={} stopped={}",
         snapshot.totals.total,
         snapshot.totals.running,
         snapshot.totals.failed,
         snapshot.totals.stopped
     );
-    println!(
+    switchy_process::println!(
         "triage_target: {} source={} status={} running={}",
         snapshot.target.id, snapshot.target.source, snapshot.target.status, snapshot.target.running
     );
     if snapshot.selection.defaulted_to_latest_failed {
-        println!("selection: defaulted to --latest-failed");
+        switchy_process::println!("selection: defaulted to --latest-failed");
     }
-    println!("root: {}", snapshot.target.root);
-    println!("log_dir: {}", snapshot.target.log_dir);
-    println!(
+    switchy_process::println!("root: {}", snapshot.target.root);
+    switchy_process::println!("log_dir: {}", snapshot.target.log_dir);
+    switchy_process::println!(
         "latest_log: {}",
         snapshot.target.latest_log.as_deref().unwrap_or("(none)")
     );
-    println!("repro: {}", snapshot.target.repro);
-    println!("logs:");
+    switchy_process::println!("repro: {}", snapshot.target.repro);
+    switchy_process::println!("logs:");
     for line in &snapshot.target.log_tail {
-        println!("  {line}");
+        switchy_process::println!("  {line}");
     }
     print_reconcile_report_text(&snapshot.reconcile);
 }
@@ -1516,11 +1516,11 @@ pub(super) fn run_sandbox_doctor(
             "checks": checks,
             "fix": fix_report,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
-        println!("sandbox doctor: {}", if ok { "ok" } else { "issues found" });
+        switchy_process::println!("sandbox doctor: {}", if ok { "ok" } else { "issues found" });
         for check in checks {
-            println!(
+            switchy_process::println!(
                 "  {} {} ({})",
                 if check.ok { "OK" } else { "FAIL" },
                 check.name,
@@ -1528,7 +1528,7 @@ pub(super) fn run_sandbox_doctor(
             );
         }
         if let Some(report) = fix_report {
-            println!(
+            switchy_process::println!(
                 "doctor fix: applied={} dry_run={} scanned={} normalized_running={} cleared_stale_locks={} index_rebuilt={} rebuilt={} pruned={} missing_manifest={}",
                 report.applied,
                 report.dry_run,
@@ -1652,9 +1652,9 @@ pub(super) fn run_sandbox_bundle(options: &BundleSandboxOptions<'_>) -> Result<u
             "bundle_manifest": created.bundle_manifest,
             "verify": created.verify,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
-        println!("sandbox bundle created: {}", created.bundle_dir);
+        switchy_process::println!("sandbox bundle created: {}", created.bundle_dir);
         if let Some(report) = &created.verify {
             print_bundle_verify_text(report);
         }
@@ -1756,7 +1756,7 @@ pub(super) fn run_sandbox_verify_bundle(bundle_dir: &str, strict: bool, json: bo
             "issue_count": report.issue_count,
             "issues": report.issues,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
         print_bundle_verify_text(&report);
     }
@@ -1921,21 +1921,21 @@ fn bundle_unexpected_artifacts(bundle_root: &Path, expected: &[String]) -> Resul
 }
 
 fn print_bundle_verify_text(report: &BundleVerifyReport) {
-    println!(
+    switchy_process::println!(
         "bundle verify: {}",
         if report.ok { "ok" } else { "drift detected" }
     );
-    println!("mode: {}", report.mode);
-    println!("strict: {}", report.strict);
-    println!("checked_artifacts: {}", report.checked_artifacts);
+    switchy_process::println!("mode: {}", report.mode);
+    switchy_process::println!("strict: {}", report.strict);
+    switchy_process::println!("checked_artifacts: {}", report.checked_artifacts);
     if !report.unexpected_artifacts.is_empty() {
-        println!("unexpected_artifacts:");
+        switchy_process::println!("unexpected_artifacts:");
         for artifact in &report.unexpected_artifacts {
-            println!("  {artifact}");
+            switchy_process::println!("  {artifact}");
         }
     }
     if !report.version_check.ok {
-        println!(
+        switchy_process::println!(
             "version_check: unsupported ({})",
             report
                 .version_check
@@ -1945,9 +1945,9 @@ fn print_bundle_verify_text(report: &BundleVerifyReport) {
         );
     }
     if !report.issues.is_empty() {
-        println!("issues:");
+        switchy_process::println!("issues:");
         for issue in &report.issues {
-            println!(
+            switchy_process::println!(
                 "  path={} field={} expected={} actual={}",
                 issue.path, issue.field, issue.expected, issue.actual
             );
@@ -2498,25 +2498,25 @@ pub(super) fn run_sandbox_cleanup(
             "delete_failed": scan.skipped.delete_failed,
             "entries": scan.entries,
         });
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&report)?);
     } else if !scan.entries.is_empty() {
         for entry in &scan.entries {
             let status = if entry.removed { "removed" } else { "kept" };
-            println!(
+            switchy_process::println!(
                 "  {status}: {} (source: {}, status: {}, age: {}s, reason: {})",
                 entry.path, entry.source, entry.status, entry.age_secs, entry.reason
             );
         }
         if dry_run {
-            println!("{orphaned} orphaned sandbox(es) found (dry run, not removed)");
+            switchy_process::println!("{orphaned} orphaned sandbox(es) found (dry run, not removed)");
         } else {
             let removed = scan.entries.iter().filter(|entry| entry.removed).count();
-            println!(
+            switchy_process::println!(
                 "{removed} orphaned sandbox(es) removed ({} failed removals)",
                 scan.skipped.delete_failed
             );
         }
-        println!(
+        switchy_process::println!(
             "reasons: source_mismatch={}, running={}, recent={}, not_failed={}, missing_manifest={}, delete_failed={}",
             scan.skipped.source_mismatch,
             scan.skipped.running,
@@ -2527,7 +2527,7 @@ pub(super) fn run_sandbox_cleanup(
         );
         print_reconcile_report_text(&collection.reconcile);
     } else {
-        println!(
+        switchy_process::println!(
             "no orphaned sandboxes found ({} scanned; reasons source_mismatch={}, running={}, recent={}, not_failed={}, missing_manifest={}, delete_failed={})",
             scan.scanned,
             scan.skipped.source_mismatch,
@@ -2556,9 +2556,9 @@ pub(super) fn run_sandbox_rebuild_index(json: bool) -> Result<u8> {
             "missing_manifest": report.missing_manifest,
             "scan_fallback_used": report.scan_fallback_used,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
-        println!(
+        switchy_process::println!(
             "sandbox index rebuilt: scanned={}, rebuilt={}, pruned={}, missing_manifest={}, fallback={}",
             report.scanned,
             report.rebuilt_count,

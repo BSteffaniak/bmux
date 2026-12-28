@@ -62,18 +62,32 @@ pub trait FencedTerminalInput: Send {
     fn resume(&mut self) -> io::Result<()>;
 }
 
+/// Whether the terminal's input is read by a thread of its own ([`RawFencedInput`]).
+#[cfg(not(feature = "simulator"))]
+const fn has_input_thread() -> bool {
+    cfg!(target_os = "linux")
+}
+
+/// Whether the simulated system is one where a thread of its own reads the terminal's input.
+#[cfg(feature = "simulator")]
+fn has_input_thread() -> bool {
+    use switchy_process::simulator::host::{Personality, personality};
+
+    personality() == Personality::Linux
+}
+
 /// Maximum decoded events queued between the dedicated TTY reader thread and
 /// the async consumer before backpressure pauses further reads.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 const RAW_INPUT_QUEUE_CAPACITY: usize = 256;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 enum ReaderCommand {
     DrainAndReset,
     Resume,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 struct RawInputState {
     queue: std::collections::VecDeque<io::Result<Event>>,
     task_waker: Option<std::task::Waker>,
@@ -84,18 +98,18 @@ struct RawInputState {
     closed: bool,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 struct RawInputShared {
-    state: std::sync::Mutex<RawInputState>,
-    reader_cv: std::sync::Condvar,
-    caller_cv: std::sync::Condvar,
+    state: switchy_thread::sync::Mutex<RawInputState>,
+    reader_cv: switchy_thread::sync::Condvar,
+    caller_cv: switchy_thread::sync::Condvar,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 impl RawInputShared {
     fn new() -> Self {
         Self {
-            state: std::sync::Mutex::new(RawInputState {
+            state: switchy_thread::sync::Mutex::new(RawInputState {
                 queue: std::collections::VecDeque::with_capacity(32),
                 task_waker: None,
                 reader_paused: false,
@@ -104,40 +118,40 @@ impl RawInputShared {
                 stop: false,
                 closed: false,
             }),
-            reader_cv: std::sync::Condvar::new(),
-            caller_cv: std::sync::Condvar::new(),
+            reader_cv: switchy_thread::sync::Condvar::new(),
+            caller_cv: switchy_thread::sync::Condvar::new(),
         }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, RawInputState> {
+    fn state(&self) -> switchy_thread::sync::MutexGuard<'_, RawInputState> {
         self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 
     fn wait_reader<'a>(
         &self,
-        guard: std::sync::MutexGuard<'a, RawInputState>,
-    ) -> std::sync::MutexGuard<'a, RawInputState> {
+        guard: switchy_thread::sync::MutexGuard<'a, RawInputState>,
+    ) -> switchy_thread::sync::MutexGuard<'a, RawInputState> {
         self.reader_cv
             .wait(guard)
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 
     fn wait_caller<'a>(
         &self,
-        guard: std::sync::MutexGuard<'a, RawInputState>,
-    ) -> std::sync::MutexGuard<'a, RawInputState> {
+        guard: switchy_thread::sync::MutexGuard<'a, RawInputState>,
+    ) -> switchy_thread::sync::MutexGuard<'a, RawInputState> {
         self.caller_cv
             .wait(guard)
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 struct ReaderExitGuard<'a>(&'a RawInputShared);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 impl Drop for ReaderExitGuard<'_> {
     fn drop(&mut self) {
         let mut state = self.0.state();
@@ -151,7 +165,7 @@ impl Drop for ReaderExitGuard<'_> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 fn wait_until_active(
     reader: &mut bmux_tui::terminal_io::input::RawInput,
     shared: &RawInputShared,
@@ -194,7 +208,7 @@ fn wait_until_active(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 fn run_raw_input_reader(
     mut reader: bmux_tui::terminal_io::input::RawInput,
     shared: &RawInputShared,
@@ -248,15 +262,15 @@ fn run_raw_input_reader(
 
 /// Event-driven Linux [`FencedTerminalInput`] backed by a dedicated
 /// `bmux-tty-input` OS thread blocked in `poll(2)` on the TTY and wake pipe.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 pub struct RawFencedInput {
     paused: bool,
     waker: bmux_tui::terminal_io::input::InputWaker,
-    shared: std::sync::Arc<RawInputShared>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    shared: switchy_thread::sync::Arc<RawInputShared>,
+    thread: Option<switchy_thread::thread::JoinHandle<()>>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 impl RawFencedInput {
     /// Open the stdout TTY and start the dedicated `bmux-tty-input` reader thread.
     ///
@@ -301,9 +315,9 @@ impl RawFencedInput {
         F: FnOnce() + Send + 'static,
     {
         let waker = reader.waker();
-        let shared = std::sync::Arc::new(RawInputShared::new());
-        let thread_shared = std::sync::Arc::clone(&shared);
-        let thread = std::thread::Builder::new()
+        let shared = switchy_thread::sync::Arc::new(RawInputShared::new());
+        let thread_shared = switchy_thread::sync::Arc::clone(&shared);
+        let thread = switchy_thread::thread::Builder::new()
             .name("bmux-tty-input".to_owned())
             .spawn(move || {
                 let _exit_guard = ReaderExitGuard(&thread_shared);
@@ -354,7 +368,7 @@ impl RawFencedInput {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 impl FencedTerminalInput for RawFencedInput {
     fn poll_event(
         &mut self,
@@ -402,7 +416,7 @@ impl FencedTerminalInput for RawFencedInput {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", feature = "simulator"))]
 impl Drop for RawFencedInput {
     fn drop(&mut self) {
         {
@@ -424,7 +438,7 @@ pub struct TerminalIo<W: Write> {
     writer: W,
     events: Option<EventStream>,
     fenced_input: Option<Box<dyn FencedTerminalInput>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", feature = "simulator"))]
     input_thread_init: Option<Box<dyn FnOnce() + Send>>,
     input_generation: u64,
     input_paused: bool,
@@ -450,7 +464,7 @@ impl<W: Write> TerminalIo<W> {
             writer,
             events: None,
             fenced_input: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", feature = "simulator"))]
             input_thread_init: None,
             input_generation: 0,
             input_paused: false,
@@ -484,13 +498,13 @@ impl<W: Write> TerminalIo<W> {
     where
         F: FnOnce() + Send + 'static,
     {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", feature = "simulator"))]
         {
             let mut this = self;
             this.input_thread_init = Some(Box::new(on_thread_start));
             this
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", feature = "simulator")))]
         {
             let _ = on_thread_start;
             self
@@ -590,8 +604,7 @@ impl<W: Write> TerminalIo<W> {
         }
         enable_raw_mode()?;
         self.raw_owned = true;
-        #[cfg(not(target_os = "linux"))]
-        if options.keyboard_enhanced {
+        if options.keyboard_enhanced && !has_input_thread() {
             options.keyboard_enhanced =
                 bmux_terminal::terminal::supports_keyboard_enhancement().unwrap_or(false);
         }
@@ -608,21 +621,33 @@ impl<W: Write> TerminalIo<W> {
                 ))),
             };
         }
-        #[cfg(target_os = "linux")]
         if self.fenced_input.is_none() {
-            let input = match self.input_thread_init.take() {
-                Some(on_thread_start) => {
-                    RawFencedInput::open_stdout_tty_with_thread_init(on_thread_start)?
-                }
-                None => RawFencedInput::open_stdout_tty()?,
-            };
-            self.fenced_input = Some(Box::new(input));
-        }
-        #[cfg(not(target_os = "linux"))]
-        if self.fenced_input.is_none() {
-            self.events = Some(EventStream::new());
+            if has_input_thread() {
+                self.start_input_thread()?;
+            } else {
+                self.events = Some(EventStream::new());
+            }
         }
         Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", feature = "simulator"))]
+    fn start_input_thread(&mut self) -> io::Result<()> {
+        let input = match self.input_thread_init.take() {
+            Some(on_thread_start) => {
+                RawFencedInput::open_stdout_tty_with_thread_init(on_thread_start)?
+            }
+            None => RawFencedInput::open_stdout_tty()?,
+        };
+        self.fenced_input = Some(Box::new(input));
+        Ok(())
+    }
+
+    // As where there is one, which can fail and changes the terminal.
+    #[cfg(not(any(target_os = "linux", feature = "simulator")))]
+    #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
+    fn start_input_thread(&mut self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 
     /// Present a resolved visible pointer on the terminal transport only.

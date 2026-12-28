@@ -1,6 +1,6 @@
 //! A size-limited log that several processes append to.
 
-use std::fs::{self, File, OpenOptions};
+use switchy_fs::sync::{self as fs, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -217,8 +217,8 @@ pub fn segments(path: &Path) -> io::Result<Vec<Segment>> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
     let mut segments = Vec::new();
-    for entry in fs::read_dir(directory.unwrap_or_else(|| Path::new(".")))? {
-        let segment = entry?.path();
+    for entry in fs::read_dir_sorted(directory.unwrap_or_else(|| Path::new(".")))? {
+        let segment = entry.path();
         let Some(number) = segment_number(path, &segment) else {
             continue;
         };
@@ -299,7 +299,7 @@ mod tests {
 
     /// The names and contents of the files at `directory`, but for the lock.
     fn files(directory: &Path) -> BTreeMap<String, String> {
-        fs::read_dir(directory)
+        std::fs::read_dir(directory)
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_none_or(|extension| extension != "lock"))
@@ -536,12 +536,12 @@ mod tests {
         fs::write(&path, old).unwrap();
         let children: Vec<_> = (0..PROCESSES)
             .map(|name| {
-                std::process::Command::new(std::env::current_exe().unwrap())
+                switchy_process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "shared::tests::shared_log_child"])
                     .env(CHILD_PATH, &path)
                     .env(CHILD_NAME, name.to_string())
                     .env(CHILD_SEGMENTS, segments_kept.to_string())
-                    .stdout(std::process::Stdio::null())
+                    .stdout(switchy_process::Stdio::null())
                     .spawn()
                     .unwrap()
             })

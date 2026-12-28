@@ -7,10 +7,11 @@ use super::{RuntimeCommandState, current_command_state, dispatch_plugin_callback
 use bmux_error::Result;
 use bmux_plugin_sdk::PluginEvent;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use switchy_async::sync::{oneshot, watch};
 use switchy_log::{debug, warn};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use switchy_time::Instant;
 
 /// How many events wait for a busy plugin.
 const CAPACITY: usize = 256;
@@ -102,7 +103,7 @@ impl EventQueue {
 
     /// For how long the plugin has worked on one event.
     fn working_for(&self) -> Option<Duration> {
-        self.lock().working.map(|since| since.elapsed())
+        self.lock().working.map(switchy_time::Instant::elapsed)
     }
 
     /// The next event and how many were missed before it. Without one, the
@@ -343,7 +344,7 @@ fn log_failure(plugin_id: &str, event: &PluginEvent, reason: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use switchy_thread::sync::mpsc;
 
     /// A plugin that notes the events it gets and does what a test says.
     #[derive(Clone)]

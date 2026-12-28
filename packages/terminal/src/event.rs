@@ -11,6 +11,8 @@ use std::time::Duration;
 use crate::command::Command;
 
 pub(crate) mod reader;
+#[cfg(all(unix, feature = "simulator"))]
+mod simulated_source;
 mod stream;
 #[cfg(unix)]
 pub(crate) mod unix_parse;

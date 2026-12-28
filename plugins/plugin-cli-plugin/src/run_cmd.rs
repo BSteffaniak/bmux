@@ -73,7 +73,7 @@ pub fn run_run_command(context: &NativeCommandContext) -> Result<i32, String> {
         .map_err(|error| format_plugin_command_run_error(&plugin_id, &command_name, &error))?;
     // The command's typed error is the user's only diagnostic; keep its exit code.
     if let Some(error) = response.error.as_deref() {
-        eprintln!("{error}");
+        switchy_process::eprintln!("{error}");
     }
     Ok(response.exit_code)
 }
@@ -152,15 +152,15 @@ fn is_help_flag(value: &str) -> bool {
 }
 
 fn print_plugin_command_help(plugin_id: &str, commands: &[String]) {
-    println!("plugin '{plugin_id}' command usage:");
-    println!("  bmux plugin run {plugin_id} <command> [args ...]");
-    println!("examples:");
-    println!("  bmux plugin run {plugin_id} <command> --help");
-    println!("  bmux plugin run {plugin_id} <command> -- <command-args>");
+    switchy_process::println!("plugin '{plugin_id}' command usage:");
+    switchy_process::println!("  bmux plugin run {plugin_id} <command> [args ...]");
+    switchy_process::println!("examples:");
+    switchy_process::println!("  bmux plugin run {plugin_id} <command> --help");
+    switchy_process::println!("  bmux plugin run {plugin_id} <command> -- <command-args>");
     if commands.is_empty() {
-        println!("known commands: (none)");
+        switchy_process::println!("known commands: (none)");
     } else {
-        println!("known commands: {}", commands.join(", "));
+        switchy_process::println!("known commands: {}", commands.join(", "));
     }
 }
 

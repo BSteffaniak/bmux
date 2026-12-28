@@ -1,11 +1,13 @@
 use bmux_config::{ConfigPaths, ScrollbackMode};
 use bmux_error::{Context, Result};
+use bmux_plugin_runtime::run_shared::{RunShared, Shared};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::{Duration, UNIX_EPOCH};
+use switchy_thread::sync::Mutex;
 use switchy_uuid::Uuid;
 
 const SCROLLBACK_MODE_STATE_VERSION: u32 = 1;
@@ -20,9 +22,10 @@ struct CachedState {
     generation: u64,
 }
 
-fn cached_state() -> &'static Mutex<CachedState> {
-    static STATE: OnceLock<Mutex<CachedState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(CachedState::default()))
+fn cached_state() -> Shared<Mutex<CachedState>> {
+    // simulation-safe: one per run
+    static STATE: RunShared<Mutex<CachedState>> = RunShared::new(Mutex::default);
+    STATE.get()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +54,7 @@ impl ScrollbackModeStateFile {
     #[must_use]
     pub fn load(paths: &ConfigPaths) -> Self {
         let path = paths.scrollback_mode_state_file();
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) = switchy_fs::sync::read(&path) else {
             return Self::default();
         };
         match serde_json::from_slice::<Self>(&bytes) {
@@ -104,7 +107,7 @@ impl ScrollbackModeStateFile {
         let parent = path
             .parent()
             .context("scrollback mode state path has no parent")?;
-        std::fs::create_dir_all(parent).with_context(|| {
+        switchy_fs::sync::create_dir_all(parent).with_context(|| {
             format!(
                 "creating scrollback mode state directory {}",
                 parent.display()
@@ -112,7 +115,7 @@ impl ScrollbackModeStateFile {
         })?;
         let temporary = temporary_path(&path);
         let bytes = serde_json::to_vec_pretty(self).context("encoding scrollback mode state")?;
-        let mut temporary_file = std::fs::OpenOptions::new()
+        let mut temporary_file = switchy_fs::sync::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
@@ -135,14 +138,14 @@ impl ScrollbackModeStateFile {
                 temporary.display()
             )
         })?;
-        std::fs::rename(&temporary, &path).with_context(|| {
+        switchy_fs::sync::rename(&temporary, &path).with_context(|| {
             format!(
                 "replacing scrollback mode state {} from {}",
                 path.display(),
                 temporary.display()
             )
         })?;
-        if let Ok(parent_dir) = std::fs::File::open(parent) {
+        if let Ok(parent_dir) = switchy_fs::sync::File::open(parent) {
             let _ = parent_dir.sync_all();
         }
         Ok(())
@@ -156,7 +159,8 @@ pub fn cached_mode(
     load_persisted: bool,
 ) -> Option<ScrollbackMode> {
     let path = paths.scrollback_mode_state_file();
-    let mut cache = cached_state().lock().ok()?;
+    let cache = cached_state();
+    let mut cache = cache.lock().ok()?;
     if let Some(mode) = cache
         .runtime_overrides
         .get(&(path.clone(), session_id, pane_id))
@@ -199,7 +203,8 @@ pub fn set_cached_mode_debounced(
     let path = paths.scrollback_mode_state_file();
     set_runtime_mode(&paths, session_id, pane_id, mode)?;
     let generation = {
-        let mut cache = cached_state()
+        let cache = cached_state();
+        let mut cache = cache
             .lock()
             .map_err(|_| bmux_error::err!("scrollback mode state cache poisoned"))?;
         if cache.loaded_path.as_ref() != Some(&path) {
@@ -211,8 +216,8 @@ pub fn set_cached_mode_debounced(
         cache.generation = cache.generation.saturating_add(1);
         cache.generation
     };
-    std::thread::spawn(move || {
-        std::thread::sleep(SAVE_DEBOUNCE);
+    switchy_thread::thread::spawn(move || {
+        switchy_thread::thread::sleep(SAVE_DEBOUNCE);
         let state = cached_state()
             .lock()
             .ok()
@@ -231,11 +236,11 @@ fn temporary_path(path: &Path) -> std::path::PathBuf {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("scrollback-modes.json");
-    path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()))
+    path.with_file_name(format!(".{file_name}.{}.tmp", switchy_process::id()))
 }
 
 fn epoch_secs() -> u64 {
-    SystemTime::now()
+    switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs())
 }

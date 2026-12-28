@@ -9,6 +9,8 @@
 //! rules are not gated by a capability: whatever the client loads may transform what it shows.
 
 use std::ops::Range;
+
+use bmux_plugin_runtime::run_shared::RunShared;
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 use crate::RenderStyle;
@@ -76,7 +78,8 @@ impl PaneTextRules {
     ///
     /// A regular expression does not compile; the error names the rule.
     pub fn new(rules: impl IntoIterator<Item = PaneTextRule>) -> Result<Self, String> {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        // simulation-safe: one per run
+        static NEXT_ID: RunShared<AtomicU64> = RunShared::new(|| AtomicU64::new(1));
         let rules = rules
             .into_iter()
             .filter_map(|rule| {
@@ -101,7 +104,7 @@ impl PaneTextRules {
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: NEXT_ID.with(|next| next.fetch_add(1, Ordering::Relaxed)),
             rules,
         })
     }

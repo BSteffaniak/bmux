@@ -128,7 +128,7 @@ async fn ensure_hosting(context: &NativeCommandContext) -> Result<(), String> {
     hosting_commands::client::set_enabled(&mut client, true)
         .await
         .map_err(|error| format!("turning remote hosting on failed: {error}"))?;
-    println!(
+    switchy_process::println!(
         "Remote hosting is now on: cluster members and devices you pair can reach this machine."
     );
     Ok(())
@@ -171,10 +171,10 @@ pub async fn run_cluster_create(context: &NativeCommandContext) -> Result<i32, S
         cluster_command::client::init(&mut client, Some(node.clone()), Some(name.clone()))
             .await
             .map_err(|error| format!("creating the cluster failed: {error}"))?;
-    println!("Cluster '{name}' is ready; this machine ('{node}') is its first member.");
-    println!();
-    println!("Add a machine:       bmux cluster invite");
-    println!("Create a workspace:  bmux cluster workspace create <name> --attach");
+    switchy_process::println!("Cluster '{name}' is ready; this machine ('{node}') is its first member.");
+    switchy_process::println!();
+    switchy_process::println!("Add a machine:       bmux cluster invite");
+    switchy_process::println!("Create a workspace:  bmux cluster workspace create <name> --attach");
     switchy_log::debug!(cluster_id = ?identity.cluster_id, "cluster created");
     Ok(EXIT_OK)
 }
@@ -243,13 +243,13 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
         token,
     }
     .encode()?;
-    println!("On the machine to add, run (valid for 10 minutes, once):");
-    println!();
-    println!("  bmux cluster join {invite}");
+    switchy_process::println!("On the machine to add, run (valid for 10 minutes, once):");
+    switchy_process::println!();
+    switchy_process::println!("  bmux cluster join {invite}");
     #[cfg(feature = "simulator")]
     crate::simulator::printed(&invite);
-    println!();
-    println!("Waiting for it to join (Ctrl-C to stop)...");
+    switchy_process::println!();
+    switchy_process::println!("Waiting for it to join (Ctrl-C to stop)...");
 
     // The invite is the authority: approve the first device that proves its
     // pairing secret, then wait for that device's machine to join. A machine
@@ -322,7 +322,7 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
                         return Err(error);
                     }
                 };
-                println!(
+                switchy_process::println!(
                     "Paired with '{}' (device {}); joining...",
                     device.name,
                     &device.device_key[..device.device_key.len().min(12)]
@@ -336,7 +336,7 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
             let _ = hosting_commands::client::end_pairing(&mut client, session.session_id).await;
             // One its owner paired is not the cluster's to revoke.
             cluster_owned = crate::member_trust::is_cluster_owned(context, &device_key)?;
-            println!("The new machine is paired already; joining...");
+            switchy_process::println!("The new machine is paired already; joining...");
             break device_key;
         }
     };
@@ -363,7 +363,7 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
                     },
                 )?;
             }
-            println!(
+            switchy_process::println!(
                 "'{}' joined the cluster.",
                 joined.endpoint.as_deref().unwrap_or(&joined.node_id)
             );
@@ -499,9 +499,9 @@ pub async fn run_join_invite(context: &NativeCommandContext, text: &str) -> Resu
         .or_else(|| token.claims.cluster_name.clone())
         .or_else(|| result.identity.cluster_id.clone())
         .unwrap_or_default();
-    println!("Joined cluster '{cluster}' as '{node}'.");
-    println!();
-    println!("Create a workspace:  bmux cluster workspace create <name> --attach");
+    switchy_process::println!("Joined cluster '{cluster}' as '{node}'.");
+    switchy_process::println!();
+    switchy_process::println!("Create a workspace:  bmux cluster workspace create <name> --attach");
     Ok(EXIT_OK)
 }
 
@@ -585,19 +585,19 @@ pub async fn run_cluster_workspace_create(context: &NativeCommandContext) -> Res
     .map_err(|error| format!("creating workspace '{name}' failed: {error}"))?
     .map_err(|error| describe(&error, &name))?;
     if let Some(warning) = &placed.warning {
-        eprintln!("warning: {warning}");
+        switchy_process::eprintln!("warning: {warning}");
     }
     let created = placed.workspace;
     let node = created.endpoint.as_deref().unwrap_or(&created.node_id);
     if created.created {
-        println!("Workspace '{name}' is running on '{node}'.");
+        switchy_process::println!("Workspace '{name}' is running on '{node}'.");
     } else {
-        println!("Finished creating workspace '{name}' on '{node}'.");
+        switchy_process::println!("Finished creating workspace '{name}' on '{node}'.");
     }
     if flag(arguments, "--attach") {
         return attach(context, &cluster, &name).await;
     }
-    println!(
+    switchy_process::println!(
         "Attach:  bmux cluster workspace attach {name}   (or bmux attach cluster://{cluster}/{name})"
     );
     Ok(EXIT_OK)
@@ -610,12 +610,12 @@ pub async fn run_cluster_workspace_list(context: &NativeCommandContext) -> Resul
         .map_err(|error| format!("listing workspaces failed: {error}"))?
         .map_err(|error| describe(&error, ""))?;
     if workspaces.is_empty() {
-        println!("No workspaces yet. Create one: bmux cluster workspace create <name> --attach");
+        switchy_process::println!("No workspaces yet. Create one: bmux cluster workspace create <name> --attach");
         return Ok(EXIT_OK);
     }
-    println!("{:<24} {:>5} {:>5}  NODES", "NAME", "PANES", "READY");
+    switchy_process::println!("{:<24} {:>5} {:>5}  NODES", "NAME", "PANES", "READY");
     for workspace in workspaces {
-        println!(
+        switchy_process::println!(
             "{:<24} {:>5} {:>5}  {}",
             workspace
                 .name
@@ -649,9 +649,9 @@ pub async fn run_cluster_workspace_remove(context: &NativeCommandContext) -> Res
         .await
         .map_err(|error| format!("removing workspace '{name}' failed: {error}"))?
         .map_err(|error| describe(&error, &name))?;
-    println!("Removed workspace '{name}'.");
+    switchy_process::println!("Removed workspace '{name}'.");
     if let Some(node) = removed.unconfirmed_node {
-        println!(
+        switchy_process::println!(
             "'{node}' never confirmed whether it started the program. If it did, the program still runs there."
         );
     }

@@ -30,11 +30,11 @@ pub async fn new(
         })?;
     match result {
         Ok(ack) => {
-            println!("created session: {}", ack.id);
+            switchy_process::println!("created session: {}", ack.id);
             Ok(0)
         }
         Err(err) => {
-            eprintln!("failed to create session: {err:?}");
+            switchy_process::eprintln!("failed to create session: {err:?}");
             Ok(1)
         }
     }
@@ -53,7 +53,7 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> Result<i32, PluginCo
             ))
         })?;
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&sessions).map_err(|error| PluginCommandError::failed(
                 format!("failed to encode sessions json: {error}")
@@ -63,14 +63,14 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> Result<i32, PluginCo
     }
 
     if sessions.is_empty() {
-        println!("no sessions");
+        switchy_process::println!("no sessions");
         return Ok(0);
     }
 
-    println!("ID                                   NAME            CLIENTS");
+    switchy_process::println!("ID                                   NAME            CLIENTS");
     for session in sessions {
         let name = session.name.unwrap_or_else(|| "-".to_string());
-        println!("{:<36} {:<15} {}", session.id, name, session.client_count);
+        switchy_process::println!("{:<36} {:<15} {}", session.id, name, session.client_count);
     }
 
     Ok(0)

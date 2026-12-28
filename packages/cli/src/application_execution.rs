@@ -21,7 +21,7 @@ pub const CONTEXT_ENV: &str = "BTERM_EXECUTION_CONTEXT";
 const DESCRIPTOR_FILE: &str = "application-execution.json";
 
 pub(crate) fn handoff_path(root: &Path) -> PathBuf {
-    root.canonicalize()
+    switchy_fs::sync::canonicalize(root)
         .unwrap_or_else(|_| root.to_path_buf())
         .join(DESCRIPTOR_FILE)
 }
@@ -34,7 +34,7 @@ impl CapturedEnvironment {
     /// Capture once, without mutating the process environment.
     #[must_use]
     pub fn capture() -> Self {
-        Self(std::env::vars_os().collect())
+        Self(switchy_env::vars_os())
     }
 }
 
@@ -129,12 +129,11 @@ pub fn capture_slot(
     );
     bmux_slots::validate_slot_name(name)?;
     ensure!(
-        captured.0 == std::env::vars_os().collect::<BTreeMap<_, _>>(),
+        captured.0 == switchy_env::vars_os(),
         "slot resolver requires an unchanged process environment capture"
     );
-    let manifest = manifest
-        .canonicalize()
-        .context("resolve explicit slot manifest")?;
+    let manifest =
+        switchy_fs::sync::canonicalize(manifest).context("resolve explicit slot manifest")?;
     ensure!(manifest.is_file(), "slot manifest is not a regular file");
     let resolved = bmux_slots::SlotManifest::load_from_path(&manifest)?;
     let slot = resolved.get(name)?;
@@ -163,19 +162,16 @@ pub fn capture_slot(
                 .any(|part| matches!(part, std::path::Component::ParentDir)),
         "slot binary must be absolute and without traversal"
     );
-    let binary = slot
-        .binary
-        .canonicalize()
-        .context("resolve selected slot binary")?;
+    let binary =
+        switchy_fs::sync::canonicalize(&slot.binary).context("resolve selected slot binary")?;
     ensure!(
         binary.is_file(),
         "selected slot binary is not a regular file"
     );
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
         ensure!(
-            std::fs::metadata(&binary)?.permissions().mode() & 0o111 != 0,
+            switchy_fs::sync::metadata(&binary)?.permissions().mode() & 0o111 != 0,
             "selected slot binary is not executable"
         );
     }
@@ -201,7 +197,7 @@ pub fn capture_slot(
         );
     }
     ensure!(
-        captured.0 == std::env::vars_os().collect::<BTreeMap<_, _>>(),
+        captured.0 == switchy_env::vars_os(),
         "process environment changed during explicit slot capture"
     );
     Ok(ValidatedSlotContext {
@@ -254,7 +250,7 @@ struct Development {
 
 fn digest(path: &Path) -> Result<String> {
     use std::fmt::Write as _;
-    let mut file = std::fs::File::open(path)
+    let mut file = switchy_fs::sync::File::open(path)
         .with_context(|| format!("cannot read execution-context artifact {}", path.display()))?;
     let mut hash = Sha256::new();
     let mut buffer = [0; 8192];
@@ -281,7 +277,7 @@ fn exact_directory(path: &Path) -> Result<()> {
         path.display()
     );
     ensure!(
-        path.canonicalize()? == path,
+        switchy_fs::sync::canonicalize(path)? == path,
         "non-canonical sandbox directory: {}",
         path.display()
     );
@@ -295,7 +291,7 @@ fn exact_file(path: &Path) -> Result<()> {
         path.display()
     );
     ensure!(
-        path.canonicalize()? == path,
+        switchy_fs::sync::canonicalize(path)? == path,
         "non-canonical sandbox file: {}",
         path.display()
     );
@@ -305,10 +301,10 @@ fn exact_file(path: &Path) -> Result<()> {
 /// Write the versioned companion handoff after the launcher has written its manifest.
 /// This does not change BMUX configuration or lifecycle semantics.
 pub(crate) fn write_sandbox_handoff(root: &Path) -> Result<PathBuf> {
-    let root = root.canonicalize()?;
+    let root = switchy_fs::sync::canonicalize(root)?;
     let manifest = crate::sandbox_meta::read_manifest(&root)?;
-    let binary = Path::new(&manifest.bmux_bin).canonicalize()?;
-    let configuration = if root.join("development.json").exists() {
+    let binary = switchy_fs::sync::canonicalize(&manifest.bmux_bin)?;
+    let configuration = if switchy_fs::exists(root.join("development.json")) {
         let path = root.join("config/bmux/bmux.toml");
         ConfigurationInheritance::Snapshot {
             sha256: digest(&path)?,
@@ -318,7 +314,7 @@ pub(crate) fn write_sandbox_handoff(root: &Path) -> Result<PathBuf> {
         ConfigurationInheritance::Clean
     };
     let bterm_path = root.join("bterm-configuration.json");
-    let bterm_snapshot = if bterm_path.exists() {
+    let bterm_snapshot = if switchy_fs::exists(&bterm_path) {
         Some(ArtifactIdentity {
             sha256: digest(&bterm_path)?,
             path: bterm_path,
@@ -379,7 +375,7 @@ pub fn recognize(
         return Ok(None);
     };
     exact_file(path)?;
-    let descriptor: Descriptor = serde_json::from_slice(&std::fs::read(path)?)?;
+    let descriptor: Descriptor = serde_json::from_slice(&switchy_fs::sync::read(path)?)?;
     ensure!(
         descriptor.version == 1,
         "unsupported application execution-context version"
@@ -589,7 +585,7 @@ fn read_bterm_snapshot(
     use bmux_config::application::{ConfigDocument, ConfigFamily, ConfigSource};
     let Some(snapshot) = &descriptor.bterm_snapshot else {
         ensure!(
-            !descriptor.root.join("bterm-configuration.json").exists(),
+            !switchy_fs::exists(descriptor.root.join("bterm-configuration.json")),
             "missing Bterm snapshot proof"
         );
         return Ok(None);
@@ -610,7 +606,8 @@ fn read_bterm_snapshot(
         digest(&snapshot.path)? == snapshot.sha256,
         "Bterm configuration snapshot changed"
     );
-    let documents: Vec<FrozenDocument> = serde_json::from_slice(&std::fs::read(&snapshot.path)?)?;
+    let documents: Vec<FrozenDocument> =
+        serde_json::from_slice(&switchy_fs::sync::read(&snapshot.path)?)?;
     ensure!(
         documents
             .iter()
@@ -643,7 +640,7 @@ fn validate_membership(descriptor: &Descriptor, path: &Path) -> Result<()> {
     );
     exact_file(&root.join(crate::sandbox_meta::MANIFEST_FILE))?;
     let config_file = root.join("config/bmux/bmux.toml");
-    if config_file.symlink_metadata().is_ok() {
+    if switchy_fs::sync::symlink_metadata(&config_file).is_ok() {
         exact_file(&config_file)?;
     }
     let manifest = crate::sandbox_meta::read_manifest(root)?;
@@ -660,7 +657,7 @@ fn validate_membership(descriptor: &Descriptor, path: &Path) -> Result<()> {
     );
     ensure!(
         Path::new(&manifest.paths.root).is_absolute()
-            && Path::new(&manifest.paths.root).canonicalize()? == *root,
+            && switchy_fs::sync::canonicalize(&manifest.paths.root)? == *root,
         "sandbox manifest root mismatch"
     );
     ensure!(
@@ -678,7 +675,7 @@ fn validate_membership(descriptor: &Descriptor, path: &Path) -> Result<()> {
             "sandbox manifest layout mismatch"
         );
         ensure!(
-            Path::new(actual).canonicalize()? == root.join(relative),
+            switchy_fs::sync::canonicalize(actual)? == root.join(relative),
             "sandbox manifest directory escapes root"
         );
     }
@@ -698,7 +695,7 @@ fn validate_membership(descriptor: &Descriptor, path: &Path) -> Result<()> {
     let artifact = &descriptor.bmux_artifact;
     exact_file(&artifact.path)?;
     ensure!(
-        Path::new(&manifest.bmux_bin).canonicalize()? == artifact.path,
+        switchy_fs::sync::canonicalize(&manifest.bmux_bin)? == artifact.path,
         "selected BMUX artifact mismatch"
     );
     ensure!(
@@ -712,7 +709,7 @@ fn validate_configuration(descriptor: &Descriptor) -> Result<()> {
     let development_path = descriptor.root.join("development.json");
     match &descriptor.configuration {
         ConfigurationInheritance::Clean => ensure!(
-            !development_path.exists(),
+            !switchy_fs::exists(&development_path),
             "missing inherited snapshot proof"
         ),
         ConfigurationInheritance::Snapshot { path, sha256 } => {
@@ -727,7 +724,7 @@ fn validate_configuration(descriptor: &Descriptor) -> Result<()> {
             );
             exact_file(&development_path)?;
             let development: Development =
-                serde_json::from_slice(&std::fs::read(development_path)?)?;
+                serde_json::from_slice(&switchy_fs::sync::read(development_path)?)?;
             ensure!(
                 development.version == 1 && development.cwd.is_absolute(),
                 "invalid development descriptor"
@@ -737,7 +734,8 @@ fn validate_configuration(descriptor: &Descriptor) -> Result<()> {
                     && development.binary_digest == descriptor.bmux_artifact.sha256,
                 "development artifact mismatch"
             );
-            let config: bmux_toml::Value = bmux_toml::from_str(&std::fs::read_to_string(path)?)?;
+            let config: bmux_toml::Value =
+                bmux_toml::from_str(&switchy_fs::sync::read_to_string(path)?)?;
             ensure!(
                 config
                     .get("server")
@@ -777,7 +775,8 @@ fn validate_selectors(captured: &CapturedEnvironment, descriptor: &Descriptor) -
             "sandbox selector contains traversal: {key}"
         );
         ensure!(
-            selected.is_absolute() && selected.canonicalize()? == descriptor.root.join(relative),
+            selected.is_absolute()
+                && switchy_fs::sync::canonicalize(selected)? == descriptor.root.join(relative),
             "conflicting sandbox path selector: {key}"
         );
     }

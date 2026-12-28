@@ -5,7 +5,8 @@
 //! of a presentation an attachment keeps
 //! (`bmux_attach_input_protocol::kept`).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use switchy_thread::sync::Mutex;
 
 use bmux_plugin::layout::PluginLayoutRequest;
 use bmux_plugin::surface::{PluginSurfacePublication, PluginSurfaceTarget};

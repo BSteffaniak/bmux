@@ -8,7 +8,6 @@ use bmux_plugin_sdk::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use bmux_plugin_runtime::PluginConcurrencyConfig;
@@ -259,7 +258,7 @@ impl PluginManifest {
     ///
     /// Returns an error when the manifest cannot be read or parsed.
     pub fn from_path(path: &Path) -> Result<Self> {
-        let contents = fs::read_to_string(path)?;
+        let contents = switchy_fs::sync::read_to_string(path)?;
         Self::from_toml_str(&contents)
     }
 

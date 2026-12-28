@@ -390,12 +390,12 @@ fn default_runtime_root(xdg_runtime_dir: Option<&std::ffi::OsStr>) -> PathBuf {
         // Do not use USER/UID environment variables as an identity boundary.
         let user = switchy_fs::sync::current_uid()
             .map_or_else(|_| "bmux".to_owned(), |uid| format!("bmux-{uid}"));
-        std::env::temp_dir().join(user)
+        switchy_env::temp_dir().join(user)
     }
     #[cfg(not(unix))]
     {
         let _ = xdg_runtime_dir;
-        std::env::temp_dir().join("bmux")
+        switchy_env::temp_dir().join("bmux")
     }
 }
 

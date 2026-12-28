@@ -35,18 +35,19 @@ pub(super) async fn run_session_detach(
     .map_err(|reason| bmux_error::err!("detach failed: {reason}"))?;
     let incomplete = !outcome.refused.is_empty() || !outcome.failed.is_empty();
     if outcome.detached.is_empty() && !incomplete {
-        println!("no other attached clients");
+        switchy_process::println!("no other attached clients");
     }
     for client in &outcome.detached {
-        println!("detached client {client}");
+        switchy_process::println!("detached client {client}");
     }
     for client in outcome.refused {
-        eprintln!("client {client} may not detach");
+        switchy_process::eprintln!("client {client} may not detach");
     }
     for failure in outcome.failed {
-        eprintln!(
+        switchy_process::eprintln!(
             "detaching client {} failed: {}",
-            failure.client_id, failure.reason
+            failure.client_id,
+            failure.reason
         );
     }
     Ok(u8::from(incomplete))
@@ -54,7 +55,7 @@ pub(super) async fn run_session_detach(
 
 /// The pane this command runs in, if it runs in one.
 fn calling_pane() -> Option<Uuid> {
-    std::env::var("BMUX_PANE_ID").ok()?.parse().ok()
+    switchy_env::var("BMUX_PANE_ID").ok()?.parse().ok()
 }
 
 pub(super) fn parse_session_selector(target: &str) -> SessionSelector {

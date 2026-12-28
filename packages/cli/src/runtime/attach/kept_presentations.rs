@@ -14,7 +14,7 @@
 //! it needs. Nothing here knows any plugin or what it shows.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, RwLock};
+use switchy_thread::sync::{Arc, Mutex, RwLock};
 
 use bmux_attach_input_protocol::extension_points::presentation_v1 as point;
 use bmux_plugin::attach_presentation_port::{

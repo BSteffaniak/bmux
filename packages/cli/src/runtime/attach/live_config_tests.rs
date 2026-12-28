@@ -143,7 +143,7 @@ fn runtime_paths(root: &std::path::Path) -> ConfigPaths {
         root.join("data"),
         root.join("state"),
     );
-    std::fs::create_dir_all(&paths.config_dir).unwrap();
+    switchy_fs::sync::create_dir_all(&paths.config_dir).unwrap();
     paths
 }
 
@@ -151,7 +151,7 @@ fn runtime_paths(root: &std::path::Path) -> ConfigPaths {
 async fn two_clients_follow_the_saved_configuration() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = runtime_paths(root.path());
-    let save = |text: &str| std::fs::write(paths.config_file(), text).unwrap();
+    let save = |text: &str| switchy_fs::sync::write(paths.config_file(), text).unwrap();
     // The file does not exist yet when they attach.
     let (first, second) = (Attached::start(&paths).await, Attached::start(&paths).await);
     let all = |condition: &dyn Fn(&Attached) -> bool| condition(&first) && condition(&second);
@@ -195,7 +195,7 @@ async fn scrollback_freezes_once_the_changed_configuration_says_so() {
     let paths = runtime_paths(root.path());
     let client = Attached::start(&paths).await;
     let frozen = "[behavior]\nkitty_keyboard = false\nscrollback.mode = \"frozen\"\n";
-    std::fs::write(paths.config_file(), frozen).unwrap();
+    switchy_fs::sync::write(paths.config_file(), frozen).unwrap();
     // This is told once the whole change is taken over.
     eventually("what needs a restart", || {
         client.shows("behavior.kitty_keyboard: takes effect after a restart")
@@ -258,7 +258,7 @@ fn copies_go_where_the_changed_configuration_says() {
 fn only_a_configuration_from_the_files_follows_them() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = runtime_paths(root.path());
-    std::fs::write(paths.config_file(), "[general]\nmouse_support = true\n").unwrap();
+    switchy_fs::sync::write(paths.config_file(), "[general]\nmouse_support = true\n").unwrap();
     let mut selected = BmuxConfig::load_isolated_with_paths_and_overrides(
         &paths,
         &bmux_config::ConfigLoadOverrides::default(),
@@ -279,8 +279,8 @@ fn a_selected_slot_is_followed_with_the_layers_around_it() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = runtime_paths(&root.path().join("slot"));
     let base = root.path().join("base.toml");
-    std::fs::write(&base, "[behavior.mouse]\nenabled = false\n").unwrap();
-    std::fs::write(paths.config_file(), "[behavior]\nkitty_keyboard = false\n").unwrap();
+    switchy_fs::sync::write(&base, "[behavior.mouse]\nenabled = false\n").unwrap();
+    switchy_fs::sync::write(paths.config_file(), "[behavior]\nkitty_keyboard = false\n").unwrap();
     let overrides = bmux_config::ConfigLoadOverrides::default().with_base_config_path(Some(base));
     let follows = |active: &ConfigPaths, selected: BmuxConfig| {
         let active = crate::runtime::slot::ActiveConfig {
@@ -335,7 +335,7 @@ keybindings.global."alt+z" = "no-such-secret"
 "alt+b" = "switch_profile broken"
 "alt+n" = "switch_profile none"
 "#;
-    std::fs::write(paths.config_file(), text).unwrap();
+    switchy_fs::sync::write(paths.config_file(), text).unwrap();
     let (first, second) = (Attached::start(&paths).await, Attached::start(&paths).await);
 
     // One that cannot be used is taken back, and changes nothing.
@@ -349,7 +349,10 @@ keybindings.global."alt+z" = "no-such-secret"
         press_alt(&first, key);
         eventually("the refused profile", || first.shows(reason)).await;
         assert!(!first.shows("secret"));
-        assert_eq!(std::fs::read_to_string(paths.config_file()).unwrap(), text);
+        assert_eq!(
+            switchy_fs::sync::read_to_string(paths.config_file()).unwrap(),
+            text
+        );
     }
     assert_eq!(*first.mouse.lock().unwrap(), [true]);
 
@@ -363,7 +366,7 @@ keybindings.global."alt+z" = "no-such-secret"
             .all(|client| *client.mouse.lock().unwrap() == [true, false])
     })
     .await;
-    let saved = std::fs::read_to_string(paths.config_file()).unwrap();
+    let saved = switchy_fs::sync::read_to_string(paths.config_file()).unwrap();
     assert!(saved.contains("active_profile = \"two\""), "{saved}");
     first.detach('z').await;
     second.detach('z').await;
@@ -374,7 +377,7 @@ async fn a_client_says_which_setting_it_started_without() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = runtime_paths(root.path());
     let wrong = "[keybindings.global]\n\"alt+q\" = \"no-such-secret\"\n";
-    std::fs::write(paths.config_file(), wrong).unwrap();
+    switchy_fs::sync::write(paths.config_file(), wrong).unwrap();
     let client = Attached::start(&paths).await;
     eventually("what is wrong", || {
         client.shows("started without a wrong setting: bmux.toml:2:1: keybindings.global")
@@ -382,7 +385,7 @@ async fn a_client_says_which_setting_it_started_without() {
     .await;
     // It is in the way of nothing else.
     let more = format!("{wrong}\"alt+z\" = \"detach\"\n[behavior.mouse]\nenabled = false\n");
-    std::fs::write(paths.config_file(), more).unwrap();
+    switchy_fs::sync::write(paths.config_file(), more).unwrap();
     eventually("the mouse given back", || {
         *client.mouse.lock().unwrap() == [true, false]
     })

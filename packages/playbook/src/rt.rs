@@ -42,7 +42,7 @@ pub(crate) fn timeout_at<F: IntoFuture>(
 pub(crate) async fn stdin_line() -> std::io::Result<Option<String>> {
     bmux_plugin_sdk::rt::linked::spawn_blocking(|| {
         let mut line = String::new();
-        let read = std::io::stdin().read_line(&mut line)?;
+        let read = switchy_process::stdin().read_line(&mut line)?;
         Ok((read > 0).then_some(line))
     })
     .await

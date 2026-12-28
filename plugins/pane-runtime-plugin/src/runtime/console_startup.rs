@@ -61,7 +61,7 @@ fn diagnostic(owner: switchy_uuid::Uuid, stage: &'static str, total: u64, bytes:
         .collect();
     switchy_log::debug!(%owner, stage, total, %classes, "ConPTY bootstrap progress");
     #[cfg(test)]
-    eprintln!("ConPTY bootstrap owner={owner} stage={stage} total={total} classes={classes}");
+    switchy_process::eprintln!("ConPTY bootstrap owner={owner} stage={stage} total={total} classes={classes}");
 }
 
 pub(super) struct BootstrapReader {

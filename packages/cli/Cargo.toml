@@ -169,8 +169,14 @@ serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
 switchy = { workspace = true, features = ["fs-native-directories"] }
 switchy_digest = { workspace = true }
+switchy_env = { workspace = true, features = ["std"] }
+switchy_fs = { workspace = true, features = ["process", "std", "sync"] }
 switchy_log = { workspace = true, features = ["fmt"] }
+switchy_process = { workspace = true }
+switchy_pty = { workspace = true, optional = true }
 switchy_regex = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true }
 
 # Luau is C++, and musl toolchains have a C compiler only: there, plain Lua.
@@ -276,6 +282,53 @@ everyday-plugins = [
     "bundled-plugin-workspaces",
     "moosicbox_log_runtime/log-bridge",
     "moosicbox_log_runtime/tracing-bridge",
+]
+
+# Everything the program runs, simulated: files, processes, threads, time, sockets and
+# terminals of the simulation run (simulation/).
+simulator = [
+    "bmux_attach_pipeline/simulator",
+    "bmux_cli_args/simulator",
+    "bmux_client/simulator",
+    "bmux_clients_plugin?/simulator",
+    "bmux_cluster_plugin?/simulator",
+    "bmux_config/simulator",
+    "bmux_config_composition/simulator",
+    "bmux_connections_plugin?/simulator",
+    "bmux_cpu_dispatch/simulator",
+    "bmux_diagnostic_log/simulator",
+    "bmux_frontend_runtime/simulator",
+    "bmux_image?/simulator",
+    "bmux_ipc/simulator",
+    "bmux_local_terminal/simulator",
+    "bmux_pane_runtime_plugin?/simulator",
+    "bmux_permissions_plugin?/simulator",
+    "bmux_playbook?/simulator",
+    "bmux_playbook_plugin?/simulator",
+    "bmux_plugin/simulator",
+    "bmux_plugin_cli_plugin?/simulator",
+    "bmux_plugin_runtime/simulator",
+    "bmux_plugin_sdk/simulator",
+    "bmux_plugin_ui/simulator",
+    "bmux_recording_plugin?/simulator",
+    "bmux_server/simulator",
+    "bmux_session_terminal/simulator",
+    "bmux_sessions_plugin?/simulator",
+    "bmux_snapshot_plugin?/simulator",
+    "bmux_tabs_plugin?/simulator",
+    "bmux_terminal/simulator",
+    "bmux_tui/simulator",
+    "bmux_workspaces_plugin?/simulator",
+    "dep:switchy_pty",
+    "moosicbox_log_runtime/simulator",
+    "switchy_async/thread-simulator",
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_process/simulator",
+    "switchy_pty/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+    "switchy_uuid/simulator",
 ]
 
 # Development features
@@ -659,3 +712,32 @@ tokio = { workspace = true, features = [
 # Windows driver is verified on Windows.
 [target.'cfg(not(windows))'.dependencies]
 switchy_async = { workspace = true, features = ["native"] }
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+# The program itself, run whole. Not: a sandbox's directories and processes on the host, and what
+# only the operating system's own version has.
+native = [
+    "musl.rs",
+    "runtime/attach/observer_transport/native/windows.rs",
+    "runtime/bare_terminal.rs",
+    "runtime/bootstrap/daemon_windows.rs",
+    "runtime/sandbox_cli.rs",
+    "runtime/sandbox_cli/",
+    "runtime/server_runtime/observation.rs",
+]
+# Services of each system that start a server at login, and the signals, sockets and locks each has.
+os-named-in = [
+    "lib.rs",
+    "runtime/attach/observer_transport/native/mod.rs",
+    "runtime/attach/runtime.rs",
+    "runtime/attach/viewport_owner.rs",
+    "runtime/bootstrap.rs",
+    "runtime/mod.rs",
+    "runtime/open_files.rs",
+    "runtime/priority.rs",
+    "runtime/server_autostart.rs",
+    "runtime/server_runtime.rs",
+    "runtime/shutdown_signals.rs",
+    "runtime/startup_ownership.rs",
+]

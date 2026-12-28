@@ -940,7 +940,7 @@ impl ClusterPlugin {
         if self.frontend.ports().is_ok() {
             cx.set_status_message(message);
         } else {
-            println!("{message}");
+            switchy_process::println!("{message}");
         }
         std::future::ready(Ok(EXIT_OK))
     }

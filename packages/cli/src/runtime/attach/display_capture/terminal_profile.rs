@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -115,10 +115,10 @@ struct EnvSnapshot {
 impl EnvSnapshot {
     fn from_process() -> Self {
         Self {
-            term_program: std::env::var("TERM_PROGRAM").ok(),
-            term: std::env::var("TERM").ok(),
-            home_dir: std::env::var("HOME").ok().map(PathBuf::from),
-            xdg_config_home: std::env::var("XDG_CONFIG_HOME").ok().map(PathBuf::from),
+            term_program: switchy_env::var("TERM_PROGRAM").ok(),
+            term: switchy_env::var("TERM").ok(),
+            home_dir: switchy_env::var("HOME").ok().map(PathBuf::from),
+            xdg_config_home: switchy_env::var("XDG_CONFIG_HOME").ok().map(PathBuf::from),
         }
     }
 }
@@ -144,7 +144,7 @@ impl GhosttyProvider {
             candidates.push(home.join(".config/ghostty/config"));
             candidates.push(home.join(".config/nix/configs/ghostty/config"));
         }
-        let mut dedupe = HashSet::new();
+        let mut dedupe = BTreeSet::new();
         candidates
             .into_iter()
             .filter(|path| dedupe.insert(path.clone()))
@@ -160,7 +160,7 @@ impl GhosttyProvider {
     }
 
     fn resolve_from_config(path: &Path) -> Option<DetectedTerminalProfile> {
-        let content = std::fs::read_to_string(path).ok()?;
+        let content = switchy_fs::sync::read_to_string(path).ok()?;
         let parsed = parse_ghostty_config_profile(&content);
         if parsed.font_families.is_empty()
             && parsed.font_size_px.is_none()
@@ -234,7 +234,10 @@ impl TerminalProfileProvider for GhosttyProvider {
         {
             return 90;
         }
-        if Self::config_paths(env).iter().any(|path| path.exists()) {
+        if Self::config_paths(env)
+            .iter()
+            .any(switchy_fs::exists)
+        {
             return 30;
         }
         0

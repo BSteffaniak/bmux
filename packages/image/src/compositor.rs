@@ -37,12 +37,12 @@ pub(crate) struct KittyHostState {
     /// Maps bmux-internal image ID → host-side kitty image ID.
     /// Retained owner hints are bounded independently from content residency.
     #[cfg(feature = "kitty")]
-    pub transmitted: std::collections::HashMap<u64, u32>,
+    pub transmitted: std::collections::BTreeMap<u64, u32>,
     // Canonical resources have their own accounting; public owner hints must
     // never determine content identity or cause duplicate resource deletion.
-    pub(super) resources: std::collections::HashMap<u64, u32>,
+    pub(super) resources: std::collections::BTreeMap<u64, u32>,
     /// Next host-side kitty image ID to allocate.
-    cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    cancelled: Option<std::sync::Arc<switchy_thread::sync::atomic::AtomicBool>>,
     #[cfg(feature = "kitty")]
     shared_memory: crate::codec::kitty::shared_memory::Transport,
     #[cfg(feature = "kitty")]
@@ -54,17 +54,17 @@ pub(crate) struct KittyHostState {
     sixel: palettes::Palettes,
     protocol: Option<crate::model::ImageProtocol>,
     #[cfg(feature = "kitty")]
-    content_bytes: std::collections::HashMap<u64, usize>,
+    content_bytes: std::collections::BTreeMap<u64, usize>,
     #[cfg(feature = "kitty")]
     residency: residency::Residency,
     #[cfg(feature = "kitty")]
     frozen_upload: Option<std::sync::Arc<crate::frozen::FrozenImage>>,
-    frame_seen: std::collections::HashSet<u64>,
+    frame_seen: std::collections::BTreeSet<u64>,
     /// Layer Kitty places the next images at: negative below the cells' text. Zero by default;
     /// set for one image with [`KittyHostState::set_placement_layer`].
     placement_z: i16,
     // Retained resources needed later in this frame, before their paint turn.
-    frame_protected: std::collections::HashSet<u64>,
+    frame_protected: std::collections::BTreeSet<u64>,
     repair_ids: std::collections::BTreeSet<u32>,
     allocated_ids: std::collections::BTreeSet<u32>,
     #[cfg(feature = "kitty")]
@@ -141,12 +141,14 @@ impl KittyHostState {
 
     pub(crate) fn set_cancellation(
         &mut self,
-        cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        cancelled: Option<std::sync::Arc<switchy_thread::sync::atomic::AtomicBool>>,
     ) {
         self.cancelled = cancelled;
     }
 
-    pub(crate) fn cancellation(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    pub(crate) fn cancellation(
+        &self,
+    ) -> Option<std::sync::Arc<switchy_thread::sync::atomic::AtomicBool>> {
         self.cancelled.clone()
     }
 
@@ -154,7 +156,7 @@ impl KittyHostState {
         if self
             .cancelled
             .as_ref()
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+            .is_some_and(|flag| flag.load(switchy_thread::sync::atomic::Ordering::Acquire))
         {
             Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
@@ -175,6 +177,7 @@ impl KittyHostState {
     pub fn begin_shared_memory_probe(
         &mut self,
         out: &mut impl Write,
+        // simulation-safe: a time the caller gives
         now: std::time::Instant,
     ) -> std::io::Result<bool> {
         self.next_host_id = self.shared_memory.allocate_id(self.next_host_id)?;
@@ -185,6 +188,7 @@ impl KittyHostState {
     /// The runtime must preserve all other input and expire leases on a timer.
     #[cfg(feature = "kitty")]
     #[must_use]
+    // simulation-safe: a time the caller gives
     pub fn handle_shared_memory_reply(&mut self, frame: &[u8], now: std::time::Instant) -> bool {
         self.shared_memory.handle_reply(frame, now)
     }
@@ -192,6 +196,7 @@ impl KittyHostState {
     /// Release expired leases and invalidate uncertain host residency on the
     /// next output. Deadlines are two seconds; pending bounds are 16 / 16 MiB.
     #[cfg(feature = "kitty")]
+    // simulation-safe: a time the caller gives
     pub fn expire_shared_memory(&mut self, now: std::time::Instant) {
         self.shared_memory.expire(now);
     }
@@ -567,7 +572,7 @@ impl KittyHostState {
         #[cfg(feature = "kitty")]
         {
             self.shared_memory.repair_stream(out)?;
-            self.shared_memory.expire(std::time::Instant::now());
+            self.shared_memory.expire(switchy_time::instant_now());
             let generation = self.shared_memory.generation();
             if self.shared_memory_generation != generation {
                 self.repair_ids.extend(self.resources.values().copied());
@@ -903,9 +908,9 @@ pub(crate) fn render_image_clipped(
                 #[cfg(feature = "sixel")]
                 if caps.preferred_protocol() == Some(crate::model::ImageProtocol::Sixel) {
                     raster.sixel = state.sixel.for_image(&whole, || {
-                        token
-                            .as_deref()
-                            .is_some_and(|token| token.load(std::sync::atomic::Ordering::Acquire))
+                        token.as_deref().is_some_and(|token| {
+                            token.load(switchy_thread::sync::atomic::Ordering::Acquire)
+                        })
                     })?;
                     raster.set_cancellation(token);
                 }
@@ -1258,7 +1263,7 @@ fn upload_kitty_data(
             format,
             data,
             (width, height),
-            std::time::Instant::now(),
+            switchy_time::instant_now(),
         )?
     {
         for chunk in crate::codec::kitty::encode_transmit_chunks_cancellable(

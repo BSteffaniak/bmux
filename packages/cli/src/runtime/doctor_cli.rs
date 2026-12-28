@@ -16,7 +16,7 @@ pub(super) async fn run_doctor(as_json: bool) -> Result<u8> {
     let has_warnings = if as_json {
         let report = build_doctor_report(&active).await;
         let w = report.has_warnings;
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&report.to_json())
                 .context("failed to encode doctor report as json")?
@@ -67,7 +67,7 @@ async fn run_doctor_text(active: &ActiveConfig) -> Result<bool> {
             ),
         );
         warnings = true;
-    } else if config_path.exists() {
+    } else if switchy_fs::exists(&config_path) {
         print_ok("config", &format!("{}", config_path.display()));
     } else {
         print_info(
@@ -90,7 +90,7 @@ async fn run_doctor_text(active: &ActiveConfig) -> Result<bool> {
     ];
     let mut missing_dirs = Vec::new();
     for (label, dir) in &dir_checks {
-        if !dir.exists() {
+        if !switchy_fs::exists(dir) {
             missing_dirs.push(*label);
         }
     }
@@ -247,7 +247,7 @@ fn config_problems(
         return problems;
     };
     let file = paths.config_file();
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let text = switchy_fs::sync::read_to_string(&file).unwrap_or_default();
     for (id, settings) in &config.plugins.settings {
         if registry.get(id).is_some() {
             continue;
@@ -477,7 +477,7 @@ async fn build_doctor_report(active: &ActiveConfig) -> DoctorReport {
 
     // Config
     let config_path = paths.config_file();
-    let config_exists = config_path.exists();
+    let config_exists = switchy_fs::exists(&config_path);
     let (config, config_error) = match active.load() {
         Ok(config) => (Some(config), None),
         Err(error) => (None, Some(error.to_string())),
@@ -496,7 +496,7 @@ async fn build_doctor_report(active: &ActiveConfig) -> DoctorReport {
     let dirs: Vec<(String, PathBuf, bool)> = dir_entries
         .into_iter()
         .map(|(label, path)| {
-            let exists = path.exists();
+            let exists = switchy_fs::exists(&path);
             if !exists {
                 // Note: we set has_warnings below through a mutable ref pattern
             }
@@ -611,13 +611,13 @@ async fn build_doctor_report(active: &ActiveConfig) -> DoctorReport {
 // ── output helpers ──────────────────────────────────────────────────────
 
 fn print_ok(step: &str, message: &str) {
-    println!("[OK]   {step}: {message}");
+    switchy_process::println!("[OK]   {step}: {message}");
 }
 
 fn print_warn(step: &str, message: &str) {
-    println!("[WARN] {step}: {message}");
+    switchy_process::println!("[WARN] {step}: {message}");
 }
 
 fn print_info(step: &str, message: &str) {
-    println!("[INFO] {step}: {message}");
+    switchy_process::println!("[INFO] {step}: {message}");
 }

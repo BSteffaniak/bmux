@@ -6,7 +6,7 @@ use bmux_plugin_sdk::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, IsTerminal};
+use switchy_process::IsTerminal;
 use std::path::PathBuf;
 use std::time::Duration;
 use switchy_thread::sync::Mutex;
@@ -1253,16 +1253,16 @@ fn print_direct_gateway_dry_run(
         if why {
             payload["decision_summary"] = build_gateway_decision_summary(None, &[]);
         }
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&payload)
                 .context("failed encoding direct dry-run json")?
         );
     } else {
-        println!(
+        switchy_process::println!(
             "cluster gateway dry-run: mode=direct for cluster='{cluster_name}' command='{command_name}' (gateway bypass)"
         );
-        println!(
+        switchy_process::println!(
             "policy: preset={} breaker_open_after_failures={} breaker_half_open_after_ms={} breaker_half_open_required_successes={} probe_timeout_ms={} cooldown_ms={} cooldown_max_ms={} cooldown_jitter_pct={} success_ttl_ms={} history_max_entries={} history_retention_ms={}",
             definition
                 .gateway_policy
@@ -1278,7 +1278,7 @@ fn print_direct_gateway_dry_run(
             policy.history_max_entries,
             policy.history_retention_ms
         );
-        println!(
+        switchy_process::println!(
             "would mutate: last_good=false cooldown=false breaker=false persistence_write=false"
         );
         if why {
@@ -1381,7 +1381,7 @@ fn print_gateway_dry_run_json(
         include_decision_summary: request.why,
     };
     let payload = build_gateway_explain_json_payload(&payload_input);
-    println!(
+    switchy_process::println!(
         "{}",
         serde_json::to_string_pretty(&payload).context("failed encoding dry-run gateway json")?
     );
@@ -1396,14 +1396,14 @@ fn print_gateway_dry_run_text(
     selected: Option<&GatewayExplainCandidateProbe>,
 ) {
     let policy = gateway_effective_policy_values(request.definition);
-    println!(
+    switchy_process::println!(
         "cluster gateway dry-run: cluster='{cluster_name}' command='{command_name}' mode={:?} no_failover={}",
         request.definition.gateway_mode,
         request.no_failover,
         cluster_name = request.cluster_name,
         command_name = request.command_name,
     );
-    println!(
+    switchy_process::println!(
         "policy: preset={} breaker_open_after_failures={} breaker_half_open_after_ms={} breaker_half_open_required_successes={} probe_timeout_ms={} cooldown_ms={} cooldown_max_ms={} cooldown_jitter_pct={} success_ttl_ms={} history_max_entries={} history_retention_ms={}",
         request
             .definition
@@ -1422,7 +1422,7 @@ fn print_gateway_dry_run_text(
     );
     print_gateway_text_table_header();
     for probe in probes {
-        println!(
+        switchy_process::println!(
             "  {:<24} {:<9} {:<10} {:<10} {:<12} {:<5} {:<14} {:<10} {:<14} {}",
             gateway_table_candidate_label(&probe.candidate),
             gateway_bool_label(preferred.is_some_and(|value| value == &probe.candidate)),
@@ -1437,15 +1437,15 @@ fn print_gateway_dry_run_text(
         );
     }
     if let Some(selected) = selected {
-        println!(
+        switchy_process::println!(
             "selection result: candidate '{}' is executable (dry-run, command not executed)",
             selected.candidate
         );
     } else {
-        println!("selection result: no executable gateway candidate");
-        println!("failures: {}", format_gateway_failures(failures));
+        switchy_process::println!("selection result: no executable gateway candidate");
+        switchy_process::println!("failures: {}", format_gateway_failures(failures));
     }
-    println!("would mutate: last_good=false cooldown=false breaker=false persistence_write=false");
+    switchy_process::println!("would mutate: last_good=false cooldown=false breaker=false persistence_write=false");
     if request.why {
         print_gateway_decision_summary_text(
             selected.map(|value| value.candidate.as_str()),
@@ -2443,14 +2443,14 @@ fn run_cluster_gateway_reset_command(
     match scope {
         GatewayResetScope::All => {
             let removed = clear_gateway_runtime_state_all(runtime)?;
-            println!("cluster gateway reset: scope=all removed={removed}");
+            switchy_process::println!("cluster gateway reset: scope=all removed={removed}");
         }
         GatewayResetScope::Cluster(cluster_name) => {
             if !settings.clusters.contains_key(cluster_name.as_str()) {
                 bmux_error::bail!("unknown cluster '{cluster_name}'");
             }
             let removed = clear_gateway_runtime_state_cluster(runtime, cluster_name.as_str())?;
-            println!(
+            switchy_process::println!(
                 "cluster gateway reset: scope=cluster cluster='{cluster_name}' removed={removed}"
             );
         }
@@ -2484,7 +2484,7 @@ fn run_cluster_gateway_history_command(
                 })
             })
             .collect::<Vec<_>>();
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "cluster": cluster_name,
@@ -2504,20 +2504,20 @@ fn run_cluster_gateway_history_command(
         return Ok(0);
     }
 
-    println!(
+    switchy_process::println!(
         "cluster gateway history: cluster='{cluster_name}' entries={}",
         entries.len()
     );
-    println!(
+    switchy_process::println!(
         "{:<16}  {:<24}  {:<8}  {:<24}  reason",
         "observed_unix_ms", "command", "result", "candidate"
     );
     if entries.is_empty() {
-        println!("(no entries)");
+        switchy_process::println!("(no entries)");
         return Ok(0);
     }
     for entry in entries {
-        println!(
+        switchy_process::println!(
             "{:<16}  {:<24}  {:<8}  {:<24}  {}",
             gateway_history_entry_observed_unix_ms(&entry),
             entry.command,
@@ -2540,7 +2540,7 @@ fn run_cluster_gateway_history_export_command(
     let export_format = parse_gateway_export_format(arguments)?;
     match export_format {
         GatewayExportFormat::Json => {
-            println!(
+            switchy_process::println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "cluster": cluster_name,
@@ -2560,7 +2560,7 @@ fn run_cluster_gateway_history_export_command(
         }
         GatewayExportFormat::Ndjson => {
             for entry in entries {
-                println!(
+                switchy_process::println!(
                     "{}",
                     serde_json::to_string(&serde_json::json!({
                         "cluster": cluster_name,
@@ -2608,7 +2608,7 @@ fn run_cluster_gateway_history_clear_command(
         && query.reason.is_none()
         && query.candidate.is_none()
         && query.command.is_none();
-    if broad_clear && !confirm && !io::stdin().is_terminal() {
+    if broad_clear && !confirm && !switchy_process::stdin().is_terminal() {
         bmux_error::bail!(
             "cluster gateway history clear requires --confirm for non-interactive broad clear"
         );
@@ -2658,7 +2658,7 @@ fn run_cluster_gateway_history_clear_command(
         persist_gateway_runtime_state_snapshot(runtime, &snapshot);
     }
 
-    println!("cluster gateway history clear: removed={removed}");
+    switchy_process::println!("cluster gateway history clear: removed={removed}");
     Ok(0)
 }
 
@@ -2792,11 +2792,11 @@ fn print_gateway_policy_header(
     no_failover: bool,
 ) {
     let policy = gateway_effective_policy_values(definition);
-    println!(
+    switchy_process::println!(
         "{title}: cluster='{cluster_name}' mode={:?} no_failover={no_failover}",
         definition.gateway_mode
     );
-    println!(
+    switchy_process::println!(
         "policy: preset={} breaker_open_after_failures={} breaker_half_open_after_ms={} breaker_half_open_required_successes={} probe_timeout_ms={} cooldown_ms={} cooldown_max_ms={} cooldown_jitter_pct={} success_ttl_ms={} history_max_entries={} history_retention_ms={}",
         definition
             .gateway_policy
@@ -3078,7 +3078,7 @@ fn print_cluster_gateway_status_json(
         payload["decision_summary"] =
             build_gateway_status_decision_summary(selected_candidate, candidate_rows);
     }
-    println!(
+    switchy_process::println!(
         "{}",
         serde_json::to_string_pretty(&payload).context("failed encoding gateway status json")?
     );
@@ -3094,11 +3094,11 @@ fn print_cluster_gateway_status_text(
 ) {
     let policy = gateway_effective_policy_values(definition);
 
-    println!(
+    switchy_process::println!(
         "cluster gateway status: cluster='{cluster_name}' mode={:?} no_failover={}",
         definition.gateway_mode, overrides.no_failover
     );
-    println!(
+    switchy_process::println!(
         "policy: preset={} breaker_open_after_failures={} breaker_half_open_after_ms={} breaker_half_open_required_successes={} probe_timeout_ms={} cooldown_ms={} cooldown_max_ms={} cooldown_jitter_pct={} success_ttl_ms={} history_max_entries={} history_retention_ms={}",
         definition
             .gateway_policy
@@ -3115,20 +3115,20 @@ fn print_cluster_gateway_status_text(
         policy.history_retention_ms
     );
     if overrides.gateway_mode.is_some() || overrides.gateway_target.is_some() {
-        println!(
+        switchy_process::println!(
             "overrides: mode={:?} gateway={:?}",
             overrides.gateway_mode, overrides.gateway_target
         );
     }
-    println!(
+    switchy_process::println!(
         "selected candidate: {}",
         selected_candidate.unwrap_or("none")
     );
-    println!("candidates:");
+    switchy_process::println!("candidates:");
     print_gateway_text_table_header();
     for row in candidate_rows {
         let unavailable = "-";
-        println!(
+        switchy_process::println!(
             "  {:<24} {:<9} {:<10} {:<10} {:<12} {:<5} {:<14} {:<10} {:<14} {}",
             gateway_table_candidate_label(row["candidate"].as_str().unwrap_or("-")),
             gateway_bool_label(row["preferred"].as_bool().unwrap_or(false)),
@@ -3193,7 +3193,7 @@ async fn run_cluster_gateway_explain(
     );
     if selected.is_none() && !attempted && definition.gateway_mode == ClusterGatewayMode::Auto {
         if output_format == GatewayOutputFormat::Text {
-            println!("selection note: all candidates in cooldown; simulating immediate retry");
+            switchy_process::println!("selection note: all candidates in cooldown; simulating immediate retry");
         }
         let (retry_selected, _) = evaluate_gateway_explain_selection(
             &probes,
@@ -3227,7 +3227,7 @@ async fn run_cluster_gateway_explain(
             include_decision_summary: overrides.why,
         };
         let payload = build_gateway_explain_json_payload(&payload_input);
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&payload)
                 .context("failed encoding gateway explain json")?
@@ -3249,15 +3249,15 @@ fn print_gateway_explain_text_result(
 ) -> u8 {
     selected.map_or_else(
         || {
-            println!("selection result: no executable gateway candidate");
-            println!("failures: {}", format_gateway_failures(failures));
+            switchy_process::println!("selection result: no executable gateway candidate");
+            switchy_process::println!("failures: {}", format_gateway_failures(failures));
             if why {
                 print_gateway_decision_summary_text(None, failures);
             }
             1
         },
         |candidate| {
-            println!(
+            switchy_process::println!(
                 "selection result: candidate '{}' is executable",
                 candidate.candidate
             );
@@ -3297,7 +3297,7 @@ async fn run_cluster_gateway_doctor(
         .iter()
         .any(|finding| matches!(finding.severity, GatewayDoctorSeverity::Critical));
     if output_format == GatewayOutputFormat::Json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "cluster": cluster_name,
@@ -3315,8 +3315,8 @@ async fn run_cluster_gateway_doctor(
         );
     } else {
         let policy = gateway_effective_policy_values(definition);
-        println!("cluster gateway doctor: cluster='{cluster_name}'");
-        println!(
+        switchy_process::println!("cluster gateway doctor: cluster='{cluster_name}'");
+        switchy_process::println!(
             "policy: preset={} breaker_open_after_failures={} breaker_half_open_after_ms={} breaker_half_open_required_successes={} probe_timeout_ms={} cooldown_ms={} cooldown_max_ms={} cooldown_jitter_pct={} success_ttl_ms={} history_max_entries={} history_retention_ms={}",
             definition
                 .gateway_policy
@@ -3332,21 +3332,21 @@ async fn run_cluster_gateway_doctor(
             policy.history_max_entries,
             policy.history_retention_ms
         );
-        println!(
+        switchy_process::println!(
             "slo(5m): success_rate={:.2}% failover_rate={:.2}% p95_probe_latency_ms={} breaker_open_ratio={:.2}%",
             slo.success_rate, slo.failover_rate, slo.p95_probe_latency_ms, slo.breaker_open_ratio
         );
         if findings.is_empty() {
-            println!("doctor result: healthy");
+            switchy_process::println!("doctor result: healthy");
         } else {
-            println!(
+            switchy_process::println!(
                 "doctor result: {} ({} finding{})",
                 if has_critical { "critical" } else { "warning" },
                 findings.len(),
                 if findings.len() == 1 { "" } else { "s" }
             );
             for finding in &findings {
-                println!(
+                switchy_process::println!(
                     "  - priority={} severity={} candidate={} reason={} action={} next={} confidence={:.2} detail={}",
                     finding.priority,
                     gateway_doctor_severity_label(&finding.severity),
@@ -3423,16 +3423,16 @@ async fn run_cluster_gateway_why_command(
                 "reason_code": entry.reason_code,
             })).collect::<Vec<_>>(),
         });
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&payload).context("failed encoding gateway why json")?
         );
     } else {
-        println!(
+        switchy_process::println!(
             "cluster gateway why: cluster='{cluster_name}' mode={}",
             gateway_mode_label(definition.gateway_mode)
         );
-        println!(
+        switchy_process::println!(
             "selected: {}",
             selected.map_or_else(|| "none".to_string(), |value| value.candidate.clone())
         );
@@ -3440,16 +3440,16 @@ async fn run_cluster_gateway_why_command(
             selected.map(|value| value.candidate.as_str()),
             &failures,
         );
-        println!(
+        switchy_process::println!(
             "slo(5m): success_rate={:.2}% failover_rate={:.2}% p95_probe_latency_ms={} breaker_open_ratio={:.2}%",
             slo.success_rate, slo.failover_rate, slo.p95_probe_latency_ms, slo.breaker_open_ratio
         );
         if findings.is_empty() {
-            println!("actions: none (healthy)");
+            switchy_process::println!("actions: none (healthy)");
         } else {
-            println!("top actions:");
+            switchy_process::println!("top actions:");
             for finding in findings.iter().take(3) {
-                println!(
+                switchy_process::println!(
                     "  - [{}] {} (next: {})",
                     gateway_doctor_severity_label(&finding.severity),
                     finding.recommended_action,
@@ -3458,11 +3458,11 @@ async fn run_cluster_gateway_why_command(
             }
         }
         if history.is_empty() {
-            println!("recent history: none");
+            switchy_process::println!("recent history: none");
         } else {
-            println!("recent history:");
+            switchy_process::println!("recent history:");
             for entry in history {
-                println!(
+                switchy_process::println!(
                     "  - command={} result={} candidate={} reason={}",
                     entry.command,
                     entry.result,
@@ -3779,7 +3779,7 @@ fn print_gateway_explain_probe_line(
     probe_row: &GatewayExplainCandidateProbe,
     preferred: Option<&String>,
 ) {
-    println!(
+    switchy_process::println!(
         "  {:<24} {:<9} {:<10} {:<10} {:<12} {:<5} {:<14} {:<10} {:<14} {}",
         gateway_table_candidate_label(&probe_row.candidate),
         gateway_bool_label(preferred.is_some_and(|value| value == &probe_row.candidate)),
@@ -3924,7 +3924,7 @@ fn emit_gateway_batch_failure_summary(
 }
 
 fn print_gateway_text_table_header() {
-    println!(
+    switchy_process::println!(
         "  {:<24} {:<9} {:<10} {:<10} {:<12} {:<5} {:<14} {:<10} {:<14} detail",
         "candidate",
         "preferred",
@@ -3947,7 +3947,7 @@ fn print_gateway_decision_summary_text(
 }
 
 fn print_gateway_decision_summary_line(summary: &serde_json::Value) {
-    println!(
+    switchy_process::println!(
         "why: selected={} attempted_failures={} top_reasons={}",
         summary["selected_candidate"].as_str().unwrap_or("none"),
         summary["attempted_failures"].as_u64().unwrap_or(0),

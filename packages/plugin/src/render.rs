@@ -726,6 +726,7 @@ pub trait AttachRenderExtension: Send + Sync {
     /// clock), if it does. The host renders a frame then, after [`Self::refresh_state`], and
     /// may skip that frame while nobody can see the view. The revisions the extension reports
     /// must change with what it draws. The default, `None`, never asks for a frame.
+    // simulation-safe: only names the type; every reading is `switchy_time`'s
     fn next_frame_at(&self) -> Option<std::time::Instant> {
         None
     }

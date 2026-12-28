@@ -242,29 +242,29 @@ impl Report {
                 match export {
                     Ok(_) => {
                         if !self.json {
-                            println!("exported GIF: {gif_path}");
+                            switchy_process::println!("exported GIF: {gif_path}");
                         }
                     }
                     Err(e) => {
-                        eprintln!("GIF export failed: {e:#}");
+                        switchy_process::eprintln!("GIF export failed: {e:#}");
                     }
                 }
             } else if !self.json {
-                eprintln!("GIF export skipped: no recording was produced");
+                switchy_process::eprintln!("GIF export skipped: no recording was produced");
             }
         }
 
         if self.json {
             let json_str = serde_json::to_string_pretty(result)
                 .context("failed serializing playbook result")?;
-            println!("{json_str}");
+            switchy_process::println!("{json_str}");
         } else {
-            print!("{}", bmux_playbook::format_result(result));
+            switchy_process::print!("{}", bmux_playbook::format_result(result));
         }
 
         // A dynamic library has its own standard output buffer, which nothing
         // flushes when the program exits.
-        std::io::stdout().flush()?;
+        switchy_process::stdout().flush()?;
         Ok(u8::from(!result.pass))
     }
 }

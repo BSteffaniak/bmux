@@ -72,7 +72,7 @@ mod tests {
     use bmux_plugin_sdk::definition::ActivationCapabilities;
     use bmux_recording_protocol::{RecordingEventKind, RecordingPayload};
     use bmux_recording_runtime::{RecordMeta, RecordingSink, RecordingSinkHandle};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use switchy_thread::sync::atomic::{AtomicUsize, Ordering};
 
     struct CountingSink(Arc<AtomicUsize>);
 

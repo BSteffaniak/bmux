@@ -78,6 +78,7 @@ pub struct PresentationTiming {
 }
 
 type Observer = (u64, std::rc::Rc<dyn Fn(PresentationTiming)>);
+// simulation-safe: set for one call, and restored after it
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static OBSERVER: std::cell::RefCell<Option<Observer>> = const { std::cell::RefCell::new(None) };
@@ -112,6 +113,7 @@ impl PresentationPhase {
     /// Measure a boundary; the predicate identifies success without changing its
     /// result. Unwinding reports failure. Disabled instrumentation calls only `run`.
     pub fn measure<R>(self, run: impl FnOnce() -> R, success: impl FnOnce(&R) -> bool) -> R {
+        // simulation-safe: only an observer, which measures real time, has this made
         struct Record(Observer, PresentationPhase, std::time::Instant, bool);
         impl Drop for Record {
             fn drop(&mut self) {
@@ -130,6 +132,7 @@ impl PresentationPhase {
         let Some(observer) = observer else {
             return run();
         };
+        // simulation-safe: only an observer, which measures real time, has this made
         let mut record = Record(observer, self, std::time::Instant::now(), false);
         let result = run();
         record.3 = success(&result);
@@ -873,6 +876,7 @@ impl<E: std::error::Error + 'static> std::error::Error for PresentationError<E> 
 /// other holder lets it go: a presenter that keeps its last frame no longer makes every frame
 /// allocate its grid.
 #[derive(Debug, Default)]
+// simulation-safe: one state's, held only to take or put back a grid
 struct SpareBuffer(std::sync::Mutex<Spares>);
 
 /// A [`SpareBuffer`]'s grids.
@@ -897,6 +901,7 @@ const MAX_STALE_REGIONS: usize = 64;
 #[derive(Debug)]
 struct PictureCacheSlot {
     config: Option<crate::picture::cache::PictureCacheConfig>,
+    // simulation-safe: one state's, held only to take or put back the cache
     cache: std::sync::Mutex<CacheState>,
 }
 
@@ -915,6 +920,7 @@ impl PictureCacheSlot {
     const fn new(config: Option<crate::picture::cache::PictureCacheConfig>) -> Self {
         Self {
             config,
+            // simulation-safe: as above
             cache: std::sync::Mutex::new(CacheState::Unbuilt),
         }
     }

@@ -52,7 +52,7 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> 
     clients.sort_by_key(|client| (client.id != self_id, client.id));
 
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&clients).map_err(|error| PluginCommandError::failed(
                 format!("failed to encode clients json: {error}")
@@ -62,7 +62,7 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> 
     }
 
     if clients.is_empty() {
-        println!("no clients");
+        switchy_process::println!("no clients");
         return Ok(0);
     }
 
@@ -74,7 +74,7 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> 
                 "sessions-state list-sessions dispatch failed: {error}"
             ))
         })?;
-    println!(
+    switchy_process::println!(
         "ID                                   SELF SESSION          CONTEXT      FOLLOWING_CLIENT                     GLOBAL"
     );
     for client_summary in clients {
@@ -94,7 +94,7 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> 
         let following_client = client_summary
             .following_client_id
             .map_or_else(|| "-".to_string(), |id| id.to_string());
-        println!(
+        switchy_process::println!(
             "{:<36} {:<4} {:<16} {:<12} {:<36} {}",
             client_summary.id,
             if client_summary.id == self_id {
@@ -220,7 +220,7 @@ pub async fn follow(
     let args = follow_args(&ctx.arguments, true)?;
     let follower = set_following(plugin, cx, ctx, &args).await?;
     if ctx.invocation_source.is_cli() {
-        println!(
+        switchy_process::println!(
             "client {follower} now follows {}{}",
             args.target
                 .map_or_else(String::new, |target| target.to_string()),
@@ -239,7 +239,7 @@ pub async fn unfollow(
     let args = follow_args(&ctx.arguments, false)?;
     let follower = set_following(plugin, cx, ctx, &args).await?;
     if ctx.invocation_source.is_cli() {
-        println!("client {follower} stopped following");
+        switchy_process::println!("client {follower} stopped following");
     }
     Ok(0)
 }

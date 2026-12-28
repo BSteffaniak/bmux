@@ -106,6 +106,7 @@ fn content_identity(payload: &TuiImagePayload, limit: usize) -> ContentIdentity 
             height,
         } => (
             true,
+            // simulation-safe: only compared for being the same
             bytes.as_ptr() as usize,
             bytes.len(),
             *width,
@@ -120,6 +121,7 @@ fn content_identity(payload: &TuiImagePayload, limit: usize) -> ContentIdentity 
             format,
         } => (
             false,
+            // simulation-safe: only compared for being the same
             bytes.as_ptr() as usize,
             bytes.len(),
             *width,
@@ -190,7 +192,7 @@ fn prepare_fit(
     source: &ImagePayload,
     caps: &HostImageCapabilities,
     config: &ImageConfig,
-    cancellation: Option<&std::sync::atomic::AtomicBool>,
+    cancellation: Option<&switchy_thread::sync::atomic::AtomicBool>,
     raster: Option<Arc<ImagePayload>>,
     shared_payload: Option<&ImagePayload>,
 ) -> Result<PreparedFit, TuiImageError> {
@@ -226,7 +228,7 @@ fn prepare_fit(
         if let Some(token) = cancellation {
             let pixels = payload.pixels.as_ref().expect("fitted pixels");
             let png = crate::compositor::clipping::encode_rgba_png_cancellable(pixels, || {
-                token.load(std::sync::atomic::Ordering::Acquire)
+                token.load(switchy_thread::sync::atomic::Ordering::Acquire)
             })?;
             if png.len() < pixels.data.len() {
                 payload.raw = Some(png.into());
@@ -243,11 +245,11 @@ fn prepare_fit(
 
 /// Map items on scoped worker threads, preserving order. Falls back to the
 /// calling thread when parallelism is unavailable (for example on wasm).
-/// Only a terminal's frames use it, which no simulation draws; workers are joined
-/// before returning and share no locks, so output is independent of scheduling.
+/// Workers are joined before returning and share no locks, so output is independent of
+/// scheduling.
 #[cfg(feature = "kitty")]
 fn parallel_map<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism()
+    let threads = switchy_thread::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(items.len())
         .min(8);
@@ -255,7 +257,7 @@ fn parallel_map<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync) -> 
         return items.iter().map(map).collect();
     }
     let chunk = items.len().div_ceil(threads);
-    std::thread::scope(|scope| {
+    switchy_thread::thread::scope(|scope| {
         let workers: Vec<_> = items
             .chunks(chunk)
             .map(|chunk| scope.spawn(|| chunk.iter().map(&map).collect::<Vec<_>>()))
@@ -413,6 +415,7 @@ impl TuiImageCompositor {
     pub fn begin_shared_memory_probe(
         &mut self,
         out: &mut impl Write,
+        // simulation-safe: a time the caller gives
         now: std::time::Instant,
     ) -> std::io::Result<bool> {
         self.kitty_state.begin_shared_memory_probe(out, now)
@@ -424,6 +427,7 @@ impl TuiImageCompositor {
     /// independent connections must use independently constructed compositors.
     #[cfg(feature = "kitty")]
     #[must_use]
+    // simulation-safe: a time the caller gives
     pub fn handle_shared_memory_reply(&mut self, frame: &[u8], now: std::time::Instant) -> bool {
         self.kitty_state.handle_shared_memory_reply(frame, now)
     }
@@ -431,6 +435,7 @@ impl TuiImageCompositor {
     /// Run on the host timer even without image output. Releases expired pending
     /// leases (16 objects / 16 MiB / two seconds) and schedules residency repair.
     #[cfg(feature = "kitty")]
+    // simulation-safe: a time the caller gives
     pub fn expire_shared_memory(&mut self, now: std::time::Instant) {
         self.kitty_state.expire_shared_memory(now);
     }
@@ -488,11 +493,11 @@ impl TuiImageCompositor {
         terminal: PaneRect,
         host_caps: &HostImageCapabilities,
         config: &ImageConfig,
-        cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
+        cancelled: Option<Arc<switchy_thread::sync::atomic::AtomicBool>>,
     ) -> Result<(), TuiImageError> {
         if cancelled
             .as_ref()
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+            .is_some_and(|flag| flag.load(switchy_thread::sync::atomic::Ordering::Acquire))
         {
             return Err(TuiImageError::Cancelled);
         }
@@ -1477,7 +1482,7 @@ fn contain_payload_cancellable(
     source: &ImagePayload,
     caps: &HostImageCapabilities,
     config: &ImageConfig,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    cancelled: Option<&switchy_thread::sync::atomic::AtomicBool>,
 ) -> Result<ImagePayload, TuiImageError> {
     let (cw, ch) = caps.fitting_cell_size();
     let cw = u32::from(cw);
@@ -1533,7 +1538,7 @@ fn contain_payload_cancellable(
                 let rgba = crate::compositor::clipping::decode_png_cancellable(
                     &pixels.data,
                     config.max_image_bytes,
-                    || token.load(std::sync::atomic::Ordering::Acquire),
+                    || token.load(switchy_thread::sync::atomic::Ordering::Acquire),
                 )?;
                 bmux_raster::Raster {
                     width: rgba.width,
@@ -1557,7 +1562,8 @@ fn contain_payload_cancellable(
             return Err(std::io::Error::other("invalid resize dimensions").into());
         }
         bmux_raster::transforms::lanczos3(&decoded, fit_width, fit_height, || {
-            cancelled.is_some_and(|token| token.load(std::sync::atomic::Ordering::Acquire))
+            cancelled
+                .is_some_and(|token| token.load(switchy_thread::sync::atomic::Ordering::Acquire))
         })?
     };
     let mut canvas = bmux_raster::transforms::blank(width, height)?;
@@ -1620,7 +1626,7 @@ fn decode_payload_cancellable(
     payload: &TuiImagePayload,
     config: &ImageConfig,
     checked: &[TuiImagePayload],
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    cancelled: Option<&switchy_thread::sync::atomic::AtomicBool>,
 ) -> Result<ImagePayload, TuiImageError> {
     let (bytes, width, height, format) = match payload {
         TuiImagePayload::Pixels {
@@ -1663,7 +1669,7 @@ fn decode_payload_cancellable(
                 let rgba = crate::compositor::clipping::decode_png_cancellable(
                     bytes,
                     config.max_image_bytes,
-                    || token.load(std::sync::atomic::Ordering::Acquire),
+                    || token.load(switchy_thread::sync::atomic::Ordering::Acquire),
                 )?;
                 if rgba.width != *width || rgba.height != *height {
                     return Err(invalid(

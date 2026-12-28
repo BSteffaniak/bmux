@@ -88,7 +88,7 @@ impl OwnerGone {
         let watching = owner.clone();
         switchy_thread::thread::Builder::new()
             .name("playbook-owner-watch".into())
-            .spawn(move || watching.watch(std::io::stdin()))
+            .spawn(move || watching.watch(switchy_process::stdin()))
             .context("cannot watch the playbook's owner")?;
         // Another caller may have been first: both watch the same stream.
         Ok(OWNER.get_or_init(|| owner).clone())

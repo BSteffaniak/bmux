@@ -40,11 +40,11 @@ pub fn run_rebuild_command(context: &NativeCommandContext) -> Result<i32, String
     emit_rebuild_selection_report(&options, resolved_base_ref, targets.clone())?;
 
     if matches!(options.execution_mode, ExecutionMode::DryRun) {
-        println!("dry-run enabled; skipping cargo build execution");
+        switchy_process::println!("dry-run enabled; skipping cargo build execution");
         return Ok(EXIT_OK);
     }
 
-    println!(
+    switchy_process::println!(
         "building plugin crates ({}): {}",
         if matches!(options.profile, BuildProfile::Release) {
             "release"
@@ -125,7 +125,7 @@ fn emit_rebuild_selection_report(
     if matches!(options.output_mode, OutputMode::Json) {
         let output = serde_json::to_string_pretty(&report)
             .map_err(|error| format!("failed encoding rebuild json: {error}"))?;
-        println!("{output}");
+        switchy_process::println!("{output}");
     } else {
         print_rebuild_selection_text(&report);
     }
@@ -155,22 +155,22 @@ pub fn build_rebuild_target_selection(
 }
 
 fn print_rebuild_selection_text(report: &RebuildSelectionReport) {
-    println!(
+    switchy_process::println!(
         "rebuild selection: mode={} profile={} targets={}",
         report.mode,
         report.profile,
         report.selected_targets.len()
     );
     if let Some(base_ref) = &report.base_ref {
-        println!("base ref: {base_ref}");
+        switchy_process::println!("base ref: {base_ref}");
     }
     if report.selected_by.is_empty() {
-        println!("selected by: (none)");
+        switchy_process::println!("selected by: (none)");
         return;
     }
-    println!("selected by:");
+    switchy_process::println!("selected by:");
     for entry in &report.selected_by {
-        println!("- {} ({})", entry.crate_name, entry.reason);
+        switchy_process::println!("- {} ({})", entry.crate_name, entry.reason);
     }
 }
 
@@ -389,7 +389,7 @@ fn select_rebuild_targets(
         }
         RebuildMode::AllWorkspace | RebuildMode::List => {
             if matches!(options.workspace_flag, WorkspaceFlag::ExplicitAll) {
-                println!("--all-workspace-plugins is now the default behavior");
+                switchy_process::println!("--all-workspace-plugins is now the default behavior");
             }
             for crate_name in &selector_index.known_crates {
                 add_target(crate_name);
@@ -570,24 +570,24 @@ fn discover_bundled_plugins(context: &NativeCommandContext) -> Result<Vec<Bundle
 }
 
 fn print_discovered_plugins(bundled: &[BundledPlugin], workspace_crates: &[String]) {
-    println!("bundled plugins:");
+    switchy_process::println!("bundled plugins:");
     if bundled.is_empty() {
-        println!("  (none discovered)");
+        switchy_process::println!("  (none discovered)");
     } else {
         for entry in bundled {
-            println!(
+            switchy_process::println!(
                 "  - {} short={} crate={}",
                 entry.plugin_id, entry.short_name, entry.crate_name
             );
         }
     }
 
-    println!("workspace plugin crates:");
+    switchy_process::println!("workspace plugin crates:");
     if workspace_crates.is_empty() {
-        println!("  (none)");
+        switchy_process::println!("  (none)");
     } else {
         for crate_name in workspace_crates {
-            println!("  - {crate_name}");
+            switchy_process::println!("  - {crate_name}");
         }
     }
 }

@@ -164,9 +164,9 @@ pub fn link_lines(report: &Value) -> Vec<String> {
 
 /// A link report as text, under `title` (see [`link_lines`]).
 pub fn print_link(title: &str, report: &Value) {
-    println!("{title}:");
+    switchy_process::println!("{title}:");
     for line in link_lines(report) {
-        println!("  {line}");
+        switchy_process::println!("  {line}");
     }
 }
 
@@ -187,9 +187,9 @@ pub fn connector_lines(report: &Value) -> Vec<String> {
 
 /// A connector report as text, under `title` (see [`connector_lines`]).
 pub fn print_connector(title: &str, report: &Value) {
-    println!("{title}:");
+    switchy_process::println!("{title}:");
     for line in connector_lines(report) {
-        println!("  {line}");
+        switchy_process::println!("  {line}");
     }
 }
 

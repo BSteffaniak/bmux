@@ -1,5 +1,5 @@
 //! Per-request reducer settlement, deliberately distinct from presentation commit.
-use std::sync::{
+use switchy_thread::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };

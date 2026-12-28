@@ -12,7 +12,8 @@
 //! manifest load on first call. Failures are non-fatal: if the manifest
 //! lookup fails for a referenced slot, we surface it to the caller.
 
-use std::sync::OnceLock;
+use bmux_plugin_runtime::run_shared::RunShared;
+use switchy_thread::sync::{Arc, OnceLock};
 
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
 use bmux_slots::{SLOT_NAME_ENV, Slot, SlotManifest};
@@ -88,13 +89,13 @@ fn compute_active_slot() -> ActiveSlotState {
 }
 
 fn discover_slot_name() -> Option<(String, SlotNameSource)> {
-    if let Ok(v) = std::env::var(SLOT_NAME_ENV) {
+    if let Ok(v) = switchy_env::var(SLOT_NAME_ENV) {
         let trimmed = v.trim();
         if !trimmed.is_empty() {
             return Some((trimmed.to_string(), SlotNameSource::Env));
         }
     }
-    if let Some(argv0) = std::env::args_os().next()
+    if let Some(argv0) = switchy_env::args_os().next()
         && let Some(basename) = std::path::Path::new(&argv0).file_name()
     {
         let s = basename.to_string_lossy();
@@ -112,9 +113,10 @@ fn discover_slot_name() -> Option<(String, SlotNameSource)> {
 }
 
 /// Return the cached active-slot state, computing it on first call.
-pub fn active_slot() -> &'static ActiveSlotState {
-    static STATE: OnceLock<ActiveSlotState> = OnceLock::new();
-    STATE.get_or_init(compute_active_slot)
+pub fn active_slot() -> Arc<ActiveSlotState> {
+    // simulation-safe: one per run
+    static STATE: RunShared<OnceLock<Arc<ActiveSlotState>>> = RunShared::new(OnceLock::new);
+    STATE.with(|state| Arc::clone(state.get_or_init(|| Arc::new(compute_active_slot()))))
 }
 
 /// The configuration this process was started with: the active slot's, or the default one.
@@ -145,7 +147,7 @@ pub fn active_paths(slot_state: &ActiveSlotState) -> ConfigPaths {
 /// The [`ActiveConfig`] of this process, once its overrides are in place.
 pub fn active_config() -> ActiveConfig {
     ActiveConfig {
-        paths: active_paths(active_slot()),
+        paths: active_paths(&active_slot()),
         overrides: ConfigLoadOverrides::for_process(),
     }
 }

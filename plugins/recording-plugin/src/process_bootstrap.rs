@@ -728,7 +728,7 @@ impl Drop for DedicatedRuntime {
             return;
         }
         if let Err(error) = stop_owned(&self.root) {
-            eprintln!("dedicated runtime cleanup failed: {error}");
+            switchy_process::eprintln!("dedicated runtime cleanup failed: {error}");
         }
     }
 }

@@ -61,11 +61,11 @@ fn plugin_argument_output_matches_fixture() {
         );
     }
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli-pin/styled.txt");
-    if std::env::var_os("BMUX_UPDATE_CLI_PIN").is_some() {
-        std::fs::write(&path, &out).unwrap();
+    if switchy_env::var_os("BMUX_UPDATE_CLI_PIN").is_some() {
+        switchy_fs::sync::write(&path, &out).unwrap();
         return;
     }
-    let expected = std::fs::read_to_string(&path).unwrap();
+    let expected = switchy_fs::sync::read_to_string(&path).unwrap();
     if let Some(line) = expected
         .lines()
         .zip(out.lines())

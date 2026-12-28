@@ -8,8 +8,9 @@
 //! Snapshots are cumulative counters plus percentiles of the latest 256 samples;
 //! they are diagnostics, never queue admission or output-acknowledgement authority.
 
-use std::sync::{Arc, Mutex};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
+use switchy_thread::sync::{Arc, Mutex};
 
 const SAMPLE_CAPACITY: usize = 256;
 
@@ -58,8 +59,8 @@ impl QueueMetrics {
     /// Read once at queue construction, matching the existing opt-in switches.
     pub fn from_env() -> Self {
         Self::new(
-            std::env::var_os("BTERM_RENDER_TELEMETRY").is_some_and(|value| value == "1")
-                || std::env::var_os("BMUX_ATTACH_PHASE_TIMING").is_some(),
+            switchy_env::var_os("BTERM_RENDER_TELEMETRY").is_some_and(|value| value == "1")
+                || switchy_env::var_os("BMUX_ATTACH_PHASE_TIMING").is_some(),
         )
     }
 
@@ -70,7 +71,7 @@ impl QueueMetrics {
     pub fn begin_attempt(&self) -> Attempt {
         Attempt {
             metrics: self.clone(),
-            started: self.0.as_ref().map(|_| Instant::now()),
+            started: self.0.as_ref().map(|_| switchy_time::instant_now()),
         }
     }
 
@@ -113,7 +114,10 @@ impl Attempt {
     /// Include only known logical payload length (e.g. `text.len()`); use zero for
     /// events with no variable payload. Do not claim allocator-wide accounting.
     pub fn admit(mut self, payload_bytes: usize) -> QueueTicket {
-        let elapsed = self.started.take().map(|started| started.elapsed());
+        let elapsed = self
+            .started
+            .take()
+            .map(|started| switchy_time::instant_now().saturating_duration_since(started));
         self.admit_after(elapsed, payload_bytes)
     }
 
@@ -138,7 +142,7 @@ impl Attempt {
         });
         QueueTicket {
             metrics: self.metrics.clone(),
-            enqueued: self.metrics.0.as_ref().map(|_| Instant::now()),
+            enqueued: self.metrics.0.as_ref().map(|_| switchy_time::instant_now()),
             payload_bytes,
             active: true,
         }
@@ -146,7 +150,10 @@ impl Attempt {
 
     pub fn reject(mut self, reason: Rejection) {
         if let Some(started) = self.started.take() {
-            self.reject_after(started.elapsed(), reason);
+            self.reject_after(
+                switchy_time::instant_now().saturating_duration_since(started),
+                reason,
+            );
         }
     }
 
@@ -166,7 +173,10 @@ impl Attempt {
 impl Drop for Attempt {
     fn drop(&mut self) {
         if let Some(started) = self.started.take() {
-            self.reject_after(started.elapsed(), Rejection::Cancelled);
+            self.reject_after(
+                switchy_time::instant_now().saturating_duration_since(started),
+                Rejection::Cancelled,
+            );
         }
     }
 }
@@ -183,7 +193,9 @@ pub struct QueueTicket {
 
 impl QueueTicket {
     pub fn dequeued(mut self) {
-        let residence = self.enqueued.map(|enqueued| enqueued.elapsed());
+        let residence = self
+            .enqueued
+            .map(|enqueued| switchy_time::instant_now().saturating_duration_since(enqueued));
         self.finish(residence, true);
     }
 

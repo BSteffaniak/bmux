@@ -15,7 +15,8 @@ mod echo;
 
 use bmux_error::{Result, bail, ensure};
 use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource};
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{BufRead, Read, Write};
+use switchy_process::IsTerminal;
 
 pub use bmux_connections_plugin_client::CLIENT_PROFILE;
 
@@ -60,19 +61,19 @@ pub async fn blocking<T: Send + 'static>(
 pub fn prompt(label: &str, secret: bool) -> Result<String> {
     // Hide echo before asking: input typed or pasted as soon as the prompt
     // appears must never be echoed by the terminal.
-    let guard = (secret && std::io::stdin().is_terminal())
+    let guard = (secret && switchy_process::stdin().is_terminal())
         .then(echo::Echo::hide)
         .transpose()?;
-    eprint!("{label}");
-    std::io::stderr().flush()?;
+    switchy_process::eprint!("{label}");
+    switchy_process::stderr().flush()?;
     let mut bytes = Vec::new();
-    std::io::stdin()
+    switchy_process::stdin()
         .lock()
         .take(4_097)
         .read_until(b'\n', &mut bytes)?;
     drop(guard);
     if secret {
-        eprintln!();
+        switchy_process::eprintln!();
     }
     ensure!(bytes.len() <= 4_096, "input too long");
     if bytes.is_empty() {
@@ -84,7 +85,7 @@ pub fn prompt(label: &str, secret: bool) -> Result<String> {
 
 /// Print one line of a pairing for a program.
 pub fn json_line(line: &impl serde::Serialize) -> Result<()> {
-    println!("{}", serde_json::to_string(line)?);
+    switchy_process::println!("{}", serde_json::to_string(line)?);
     Ok(())
 }
 

@@ -1,8 +1,8 @@
 use bmux_cli_schema::TraceFamily;
 use bmux_config::{BmuxConfig, ConfigPaths, ResolvedTimeout, TerminfoAutoInstall};
 use bmux_error::{Context, Result};
-use std::io::{self, IsTerminal};
-use std::process::Command as ProcessCommand;
+use switchy_process::Command as ProcessCommand;
+use switchy_process::IsTerminal as _;
 
 use super::attach::runtime::{
     describe_timeout, effective_attach_keybindings, filtered_attach_keybindings,
@@ -40,37 +40,39 @@ fn run_terminal_install_terminfo_configured(
 
     if check_only {
         if is_installed {
-            println!("bmux-256color terminfo is installed");
+            switchy_process::println!("bmux-256color terminfo is installed");
             return Ok(0);
         }
-        println!("bmux-256color terminfo is not installed");
+        switchy_process::println!("bmux-256color terminfo is not installed");
         return Ok(1);
     }
 
     if is_installed {
-        println!("bmux-256color terminfo is already installed");
+        switchy_process::println!("bmux-256color terminfo is already installed");
         return Ok(0);
     }
 
-    if !yes && io::stdin().is_terminal() {
-        println!("bmux-256color terminfo is missing.");
-        println!("Install now? [Y/n]");
+    if !yes && switchy_process::stdin().is_terminal() {
+        switchy_process::println!("bmux-256color terminfo is missing.");
+        switchy_process::println!("Install now? [Y/n]");
         let mut answer = String::new();
-        io::stdin()
-            .read_line(&mut answer)
-            .context("failed reading install confirmation")?;
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(switchy_process::stdin()),
+            &mut answer,
+        )
+        .context("failed reading install confirmation")?;
         let trimmed = answer.trim().to_ascii_lowercase();
         if trimmed == "n" || trimmed == "no" {
-            println!("skipped terminfo installation");
+            switchy_process::println!("skipped terminfo installation");
             return Ok(0);
         }
     }
 
     install_bmux_terminfo()?;
     if check_terminfo_available("bmux-256color") == Some(true) {
-        println!("installed terminfo entry: bmux-256color");
+        switchy_process::println!("installed terminfo entry: bmux-256color");
         if configured != "bmux-256color" {
-            println!("note: current config pane_term is '{configured}'");
+            switchy_process::println!("note: current config pane_term is '{configured}'");
         }
         Ok(0)
     } else {
@@ -101,7 +103,7 @@ pub(super) fn run_terminal_doctor(
     let config = match BmuxConfig::load() {
         Ok(config) => config,
         Err(error) => {
-            println!(
+            switchy_process::println!(
                 "bmux terminal doctor warning: failed to load config ({error}); using defaults"
             );
             BmuxConfig::default()
@@ -238,7 +240,7 @@ fn run_terminal_doctor_with_config(
                 serde_json::Value::Null
             },
         });
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&payload)
                 .context("failed to encode terminal doctor json")?
@@ -246,40 +248,40 @@ fn run_terminal_doctor_with_config(
         return Ok(0);
     }
 
-    println!("bmux terminal doctor");
-    println!(
+    switchy_process::println!("bmux terminal doctor");
+    switchy_process::println!(
         "pointer shapes: configured={}, host={}, effective={pointer_effective}",
         config.behavior.mouse.pointer_shapes,
         pointer_capability.as_str(),
     );
-    println!("configured pane TERM: {configured_term}");
-    println!("effective pane TERM: {}", effective.pane_term);
-    println!(
+    switchy_process::println!("configured pane TERM: {configured_term}");
+    switchy_process::println!("effective pane TERM: {}", effective.pane_term);
+    switchy_process::println!(
         "terminal profile: {}",
         terminal_profile_name(effective.profile)
     );
-    println!(
+    switchy_process::println!(
         "protocol profile: {}",
         protocol_profile_name(protocol_profile)
     );
-    println!(
+    switchy_process::println!(
         "primary DA reply: {}",
         String::from_utf8_lossy(primary_da_for_profile(protocol_profile))
     );
-    println!(
+    switchy_process::println!(
         "secondary DA reply: {}",
         String::from_utf8_lossy(secondary_da_for_profile(protocol_profile))
     );
-    println!(
+    switchy_process::println!(
         "terminfo auto-install policy: {} (cooldown {} days)",
         terminfo_auto_install_name(config.behavior.terminfo_auto_install),
         config.behavior.terminfo_prompt_cooldown_days
     );
     if let Some(epoch) = last_declined_prompt_epoch_secs {
-        println!("last declined terminfo prompt (epoch secs): {epoch}");
+        switchy_process::println!("last declined terminfo prompt (epoch secs): {epoch}");
     }
-    println!("supported queries: {}", supported_query_names().join(", "));
-    println!(
+    switchy_process::println!("supported queries: {}", supported_query_names().join(", "));
+    switchy_process::println!(
         "outer-terminal paste capture: {} (compiled: {}, configured: {})",
         bracketed_paste_status,
         if bracketed_paste_available {
@@ -293,9 +295,9 @@ fn run_terminal_doctor_with_config(
             "disabled"
         }
     );
-    println!("fallback chain: {}", effective.fallback_chain.join(" -> "));
+    switchy_process::println!("fallback chain: {}", effective.fallback_chain.join(" -> "));
     if effective.terminfo_checked {
-        println!(
+        switchy_process::println!(
             "terminfo available: {}",
             if effective.terminfo_available {
                 "yes"
@@ -304,7 +306,7 @@ fn run_terminal_doctor_with_config(
             }
         );
         for (term, available) in &effective.terminfo_checks {
-            println!(
+            switchy_process::println!(
                 "terminfo check {term}: {}",
                 match available {
                     Some(true) => "yes",
@@ -315,14 +317,14 @@ fn run_terminal_doctor_with_config(
         }
     }
     for warning in effective.warnings {
-        println!("warning: {warning}");
+        switchy_process::println!("warning: {warning}");
     }
 
     if include_trace {
-        println!("trace events (latest {trace_limit}):");
-        println!("trace dropped events: {}", trace_data.dropped);
+        switchy_process::println!("trace events (latest {trace_limit}):");
+        switchy_process::println!("trace dropped events: {}", trace_data.dropped);
         if trace_family.is_some() || trace_pane.is_some() {
-            println!(
+            switchy_process::println!(
                 "trace filters: family={} pane={}",
                 trace_family.map_or("any", trace_family_name),
                 trace_pane.map_or_else(|| "any".to_string(), |pane| pane.to_string())
@@ -330,16 +332,16 @@ fn run_terminal_doctor_with_config(
         }
         if trace_events.is_empty() {
             if trace_data.events.is_empty() {
-                println!("  (no events found)");
+                switchy_process::println!("  (no events found)");
             } else {
-                println!("  (no events matched active filters)");
+                switchy_process::println!("  (no events matched active filters)");
             }
         }
         for event in trace_events {
             let pane = event
                 .pane_id
                 .map_or_else(|| "-".to_string(), |id| id.to_string());
-            println!(
+            switchy_process::println!(
                 "  [{}] pane={} {}:{} {} {}",
                 event.timestamp_ms,
                 pane,
@@ -371,7 +373,7 @@ pub(super) fn plugin_keybinding_proposals(
     let registry = match scan_available_plugins(config, paths) {
         Ok(registry) => registry,
         Err(error) => {
-            eprintln!(
+            switchy_process::eprintln!(
                 "bmux warning: failed loading plugin keybinding proposals ({error}); continuing without plugin keybinding defaults"
             );
             return (
@@ -593,10 +595,10 @@ pub(super) struct ProtocolTraceData {
 }
 
 fn load_protocol_trace_at(path: &std::path::Path, limit: usize) -> Result<ProtocolTraceData> {
-    if !path.exists() {
+    if !switchy_fs::exists(path) {
         return Ok(ProtocolTraceData::default());
     }
-    let bytes = std::fs::read(path)
+    let bytes = switchy_fs::sync::read(path)
         .with_context(|| format!("failed reading protocol trace file at {}", path.display()))?;
     let file: ProtocolTraceFile = serde_json::from_slice(&bytes)
         .with_context(|| format!("failed parsing protocol trace file at {}", path.display()))?;
@@ -652,7 +654,7 @@ pub(super) struct TerminfoPromptStateFile {
 pub(super) fn install_bmux_terminfo() -> Result<()> {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../terminfo/bmux-256color.terminfo");
-    if !source.exists() {
+    if !switchy_fs::exists(&source) {
         bmux_error::bail!("terminfo source file not found at {}", source.display());
     }
 
@@ -680,7 +682,7 @@ pub(super) const fn terminfo_auto_install_name(policy: TerminfoAutoInstall) -> &
 
 pub(super) fn last_prompt_decline_epoch_secs() -> Option<u64> {
     let path = bmux_config::ConfigPaths::default().terminfo_prompt_state_file();
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = switchy_fs::sync::read(path).ok()?;
     let state: TerminfoPromptStateFile = serde_json::from_slice(&bytes).ok()?;
     state.last_declined_epoch_secs
 }
@@ -833,7 +835,9 @@ pub(super) fn run_keymap_doctor(as_json: bool) -> Result<u8> {
     let config = match BmuxConfig::load() {
         Ok(config) => config,
         Err(error) => {
-            println!("bmux keymap doctor warning: failed to load config ({error}); using defaults");
+            switchy_process::println!(
+                "bmux keymap doctor warning: failed to load config ({error}); using defaults"
+            );
             BmuxConfig::default()
         }
     };
@@ -924,7 +928,7 @@ fn run_keymap_doctor_with_config(
                 }))
                 .collect::<Vec<_>>(),
         });
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&payload)
                 .context("failed to encode keymap doctor json")?
@@ -932,24 +936,26 @@ fn run_keymap_doctor_with_config(
         return Ok(0);
     }
 
-    println!("bmux keymap doctor");
-    println!(
+    switchy_process::println!("bmux keymap doctor");
+    switchy_process::println!(
         "prefix: {}",
         match config.keybindings.prefix.trim() {
             "" => "(off)",
             prefix => prefix,
         }
     );
-    println!("timeout: {}", describe_timeout(&resolved_timeout));
+    switchy_process::println!("timeout: {}", describe_timeout(&resolved_timeout));
     for line in keymap.doctor_lines() {
-        println!("{line}");
+        switchy_process::println!("{line}");
     }
 
-    println!("attach_effective:");
+    switchy_process::println!("attach_effective:");
     for entry in attach_effective {
-        println!(
+        switchy_process::println!(
             "  [{}] {} -> {}",
-            entry.scope, entry.chord, entry.action_name
+            entry.scope,
+            entry.chord,
+            entry.action_name
         );
     }
 
@@ -970,7 +976,7 @@ pub(super) fn run_keymap_explain(key: &str, mode: Option<&str>, as_json: bool) -
     let selected = explained.selected();
 
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "input": key,
@@ -990,21 +996,21 @@ pub(super) fn run_keymap_explain(key: &str, mode: Option<&str>, as_json: bool) -
         return Ok(0);
     }
 
-    println!("input: {key}");
-    println!("canonical: {canonical}");
-    println!("mode: {requested_mode}");
+    switchy_process::println!("input: {key}");
+    switchy_process::println!("canonical: {canonical}");
+    switchy_process::println!("mode: {requested_mode}");
     if let Some(action) = global_action {
-        println!("global match: {action}");
+        switchy_process::println!("global match: {action}");
     }
     if let Some(action) = mode_action {
-        println!("mode match: {action}");
+        switchy_process::println!("mode match: {action}");
     }
     if let Some(action) = runtime_action {
-        println!("runtime match: {action}");
+        switchy_process::println!("runtime match: {action}");
     }
     match selected {
-        Some((source, action)) => println!("effective: {action} ({source})"),
-        None => println!("effective: {}", prefix_use.unwrap_or("<unbound>")),
+        Some((source, action)) => switchy_process::println!("effective: {action} ({source})"),
+        None => switchy_process::println!("effective: {}", prefix_use.unwrap_or("<unbound>")),
     }
 
     Ok(0)

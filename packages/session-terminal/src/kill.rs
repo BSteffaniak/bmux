@@ -147,18 +147,18 @@ async fn print_bulk_kill_preflight(
                 identity.server_control_principal_id
             );
         }
-        println!(
+        switchy_process::println!(
             "kill-all {noun}: force-local enabled for principal {}",
             identity.principal_id
         );
         return Ok(Some(identity));
     }
 
-    println!(
+    switchy_process::println!(
         "kill-all {noun}: principal {} (server control: {})",
         identity.principal_id, identity.server_control_principal_id
     );
-    println!("note: {noun} operations may fail depending on active session policy provider");
+    switchy_process::println!("note: {noun} operations may fail depending on active session policy provider");
     Ok(Some(identity))
 }
 
@@ -166,12 +166,12 @@ fn print_bulk_kill_failure_summary(noun: &str, summary: KillFailureSummary) {
     if summary == KillFailureSummary::default() {
         return;
     }
-    println!(
+    switchy_process::println!(
         "{noun} kill failures: policy_denied={}, not_found={}, other={}",
         summary.policy_denied, summary.not_found, summary.other
     );
     if summary.policy_denied > 0 {
-        println!(
+        switchy_process::println!(
             "hint: inspect active policy provider configuration or identity with `bmux server whoami-principal`"
         );
     }
@@ -191,8 +191,8 @@ pub(crate) async fn run_session_kill(
         let Some(killed_id) = report.removed_session_ids.first().copied() else {
             bmux_error::bail!("{}", session_not_found_message_for_selector(&selector));
         };
-        println!("killed session: {killed_id}");
-        println!(
+        switchy_process::println!("killed session: {killed_id}");
+        switchy_process::println!(
             "bmux server is not running; pruned session from snapshot for next startup (live pane processes may still be running)"
         );
         return Ok(0);
@@ -209,7 +209,7 @@ pub(crate) async fn run_session_kill(
                 host.map_error,
             ))
         })?;
-    println!("killed session: {killed_id}");
+    switchy_process::println!("killed session: {killed_id}");
     Ok(0)
 }
 
@@ -218,14 +218,14 @@ pub(crate) async fn run_session_kill_all(force_local: bool, host: &TerminalClien
         let report = offline_kill_sessions(OfflineSessionKillTarget::All)?;
         let killed_count = report.removed_session_ids.len();
         if killed_count == 0 {
-            println!("no sessions");
+            switchy_process::println!("no sessions");
             return Ok(0);
         }
         for session_id in report.removed_session_ids {
-            println!("killed session: {session_id}");
+            switchy_process::println!("killed session: {session_id}");
         }
-        println!("kill-all-sessions complete: killed {killed_count}, failed 0");
-        println!(
+        switchy_process::println!("kill-all-sessions complete: killed {killed_count}, failed 0");
+        switchy_process::println!(
             "bmux server is not running; pruned sessions from snapshot for next startup (live pane processes may still be running)"
         );
         return Ok(0);
@@ -235,7 +235,7 @@ pub(crate) async fn run_session_kill_all(force_local: bool, host: &TerminalClien
     let sessions = typed_list_sessions(&mut client).await?;
 
     if sessions.is_empty() {
-        println!("no sessions");
+        switchy_process::println!("no sessions");
         return Ok(0);
     }
 
@@ -246,7 +246,7 @@ pub(crate) async fn run_session_kill_all(force_local: bool, host: &TerminalClien
         match typed_kill_session(&mut client, SessionSelector::ById(session.id), force_local).await
         {
             Ok(killed_id) => {
-                println!("killed session: {killed_id}");
+                switchy_process::println!("killed session: {killed_id}");
                 killed_count = killed_count.saturating_add(1);
             }
             Err(error) => {
@@ -255,12 +255,12 @@ pub(crate) async fn run_session_kill_all(force_local: bool, host: &TerminalClien
                 failure_summary.record(kind);
                 let mapped_error =
                     format_destructive_op_error("session", error, force_local, host.map_error);
-                eprintln!("failed killing session {}: {mapped_error}", session.id);
+                switchy_process::eprintln!("failed killing session {}: {mapped_error}", session.id);
             }
         }
     }
 
-    println!("kill-all-sessions complete: killed {killed_count}, failed {failed_count}");
+    switchy_process::println!("kill-all-sessions complete: killed {killed_count}, failed {failed_count}");
     print_bulk_kill_failure_summary("session", failure_summary);
     Ok(u8::from(failed_count != 0))
 }

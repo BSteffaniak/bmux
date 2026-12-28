@@ -4,7 +4,7 @@
 //! frame into a local terminal grid, emulated as a pane's output is.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 use bmux_plugin::surface::{TerminalBytes, terminal_output_kind};
 

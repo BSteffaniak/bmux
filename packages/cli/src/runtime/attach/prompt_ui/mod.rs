@@ -86,7 +86,9 @@ pub enum AttachPromptOrigin {
 
 /// Retains the owner's admission until response/cancellation. Event backpressure
 /// disconnects the producer rather than silently discarding preview updates.
-pub struct ScopedPrompt(std::sync::Mutex<Option<Box<bmux_plugin::prompt::AdmittedPrompt>>>);
+pub struct ScopedPrompt(
+    switchy_thread::sync::Mutex<Option<Box<bmux_plugin::prompt::AdmittedPrompt>>>,
+);
 impl std::fmt::Debug for ScopedPrompt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ScopedPrompt")
@@ -324,7 +326,9 @@ impl AttachPromptState {
     pub(super) fn enqueue_scoped(&mut self, prompt: Box<bmux_plugin::prompt::AdmittedPrompt>) {
         self.enqueue(AttachPromptEnvelope {
             request: prompt.request().clone(),
-            origin: AttachPromptOrigin::Scoped(ScopedPrompt(std::sync::Mutex::new(Some(prompt)))),
+            origin: AttachPromptOrigin::Scoped(ScopedPrompt(switchy_thread::sync::Mutex::new(
+                Some(prompt),
+            ))),
         });
     }
 

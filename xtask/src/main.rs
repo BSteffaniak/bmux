@@ -42,7 +42,7 @@ fn run(args: Vec<String>) -> Result<()> {
     }
     let Some(command) = args.first() else {
         return Err(error(
-            "usage: cargo xtask sim NAME [ARGS] | verify-inventory | run-oracles [ORACLE...] | build [--target TARGET] [--profile PROFILE] [--features FEATURES] [--all-features] [--no-default-features] | stage --target TARGET --artifact-dir DIR --destination DIR | bterm {build,run} [--profile PROFILE] | bterm {stage,verify} --target TARGET | install SOURCE DESTINATION [--binary-name NAME | --activate-version VERSION]",
+            "usage: cargo xtask sim [NAME] [ARGS] | verify-inventory | run-oracles [ORACLE...] | build [--target TARGET] [--profile PROFILE] [--features FEATURES] [--all-features] [--no-default-features] | stage --target TARGET --artifact-dir DIR --destination DIR | bterm {build,run} [--profile PROFILE] | bterm {stage,verify} --target TARGET | install SOURCE DESTINATION [--binary-name NAME | --activate-version VERSION]",
         ));
     };
     let mut positional = Vec::new();
@@ -232,26 +232,33 @@ fn run(args: Vec<String>) -> Result<()> {
 #[cfg(test)]
 mod tests;
 
-/// `cargo sim NAME [ARGS]`: run simulation NAME from the `simulation` workspace (its own
+/// The simulation of all of bmux, which `cargo sim` without a name runs.
+const WHOLE: &str = "bmux";
+
+/// The simulation `cargo sim ARGS` means, and what is passed to it.
+fn simulation(args: &[String]) -> (&str, &[String]) {
+    match args.first() {
+        Some(name) if name == "--status" || !name.starts_with("--") => (name, &args[1..]),
+        _ => (WHOLE, args),
+    }
+}
+
+/// `cargo sim [NAME] [ARGS]`: run simulation NAME, or that of all of bmux, from the `simulation` workspace (its own
 /// workspace, so its simulator features never reach this one), passing ARGS to it.
 /// Configuration is simvar's `SIMULATOR_*` environment, which passes through.
 ///
 /// `cargo sim --status [--update]` reports instead how much of bmux the simulations cover, and
 /// fails if a crate covers less than `simulation/coverage.txt` records (`--update` writes it).
 fn simulate(args: &[String]) -> Result<()> {
-    let Some(name) = args.first() else {
-        return Err(error(
-            "usage: cargo sim NAME [ARGS] | cargo sim --status [--update]; see simulation/README.md",
-        ));
-    };
+    let (name, rest) = simulation(args);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or_else(|| error("xtask has no parent directory"))?;
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    if args[1..].iter().any(|arg| arg == "--coverage") {
+    if rest.iter().any(|arg| arg == "--coverage") {
         // `cargo sim NAME --coverage [ARGS]`: check the `runs = false` claims of what NAME
         // links against what its runs execute.
-        let rest: Vec<String> = args[1..]
+        let rest: Vec<String> = rest
             .iter()
             .filter(|arg| *arg != "--coverage")
             .skip_while(|arg| *arg == "--")
@@ -259,10 +266,10 @@ fn simulate(args: &[String]) -> Result<()> {
             .collect();
         return sim_coverage::check(&cargo, &root.join("simulation"), name, &rest);
     }
-    if args[1..].iter().any(|arg| arg == "--clock-reads") {
+    if rest.iter().any(|arg| arg == "--clock-reads") {
         // `cargo sim NAME --clock-reads [ARGS]`: run NAME with the clock probe loaded, listing
         // the real clock reads its runs make.
-        let rest: Vec<String> = args[1..]
+        let rest: Vec<String> = rest
             .iter()
             .filter(|arg| *arg != "--clock-reads")
             .skip_while(|arg| *arg == "--")
@@ -279,7 +286,7 @@ fn simulate(args: &[String]) -> Result<()> {
         .arg(root.join("simulation").join("Cargo.toml"));
     if name == "--status" {
         command.args(["--package", "sim-check", "--"]).args(args);
-    } else if args[1..].iter().any(|arg| arg == "--check") {
+    } else if rest.iter().any(|arg| arg == "--check") {
         // `cargo sim NAME --check`: check what NAME links is deterministic (sim-check), rather
         // than running it.
         command.args(["--package", "sim-check", "--", name]);
@@ -287,7 +294,7 @@ fn simulate(args: &[String]) -> Result<()> {
         command
             .args(["--package", name, "--"])
             // `cargo sim pty -- --tui` and `cargo sim pty --tui` mean the same.
-            .args(args[1..].iter().skip_while(|arg| *arg == "--"));
+            .args(rest.iter().skip_while(|arg| *arg == "--"));
     }
     let status = command
         .status()

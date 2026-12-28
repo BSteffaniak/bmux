@@ -83,7 +83,7 @@ fn stale_failure_does_not_contaminate_another_generation() {
 #[cfg(unix)]
 #[switchy_async::test]
 async fn cancelling_shutdown_observation_keeps_process_and_allows_rejoin() {
-    use std::process::Stdio;
+    use switchy_process::Stdio;
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let mut child = switchy_async::process::Command::new("/bin/sh")
         .args(["-c", "read line"])
@@ -133,7 +133,7 @@ async fn cancelling_shutdown_observation_keeps_process_and_allows_rejoin() {
 #[cfg(unix)]
 #[switchy_async::test]
 async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
-    use std::process::Stdio;
+    use switchy_process::Stdio;
     // A quiet server outlives the idle deadline (scaled down from
     // OWNED_STOP_TIMEOUT) and is still awaited until it exits within the bound.
     let idle = std::time::Duration::from_millis(200);
@@ -147,7 +147,7 @@ async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
         .unwrap();
     let process = ProcessObservation::open(child.id().unwrap()).unwrap();
     let path = root.path().join("shutdown-progress.json");
-    let started = std::time::Instant::now();
+    let started = switchy_time::Instant::now();
     let (observed, exited) = switchy_async::join!(
         switchy_async::time::timeout(
             bmux_test_support::wait::HANG_GUARD,
@@ -163,7 +163,7 @@ async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
 #[cfg(unix)]
 #[switchy_async::test]
 async fn stuck_server_exit_is_bounded_and_unsignalled() {
-    use std::process::Stdio;
+    use switchy_process::Stdio;
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let mut child = switchy_async::process::Command::new("/bin/sh")
         .args(["-c", "read line"])
@@ -175,7 +175,7 @@ async fn stuck_server_exit_is_bounded_and_unsignalled() {
         .unwrap();
     let process = ProcessObservation::open(child.id().unwrap()).unwrap();
     let path = root.path().join("shutdown-progress.json");
-    let started = std::time::Instant::now();
+    let started = switchy_time::Instant::now();
     let error = wait_for_shutdown_progress(
         &process,
         None,
@@ -248,7 +248,7 @@ fn deadline_decisions_never_infer_exit_from_elapsed_time() {
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[switchy_async::test]
 async fn live_process_at_expired_deadline_is_not_success() {
-    let process = ProcessObservation::open(std::process::id()).unwrap();
+    let process = ProcessObservation::open(switchy_process::id()).unwrap();
     assert!(!process.exited().unwrap());
     assert!(
         !process
@@ -284,10 +284,10 @@ fn remote_transport_loss_is_not_successful_completion() {
 #[switchy_async::test]
 async fn owned_process_exit_remains_observed_after_reaping() {
     // Run only the test harness help, not a server or user runtime.
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = switchy_process::Command::new(switchy_env::current_exe().unwrap())
         .arg("--help")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(switchy_process::Stdio::null())
+        .stderr(switchy_process::Stdio::null())
         .spawn()
         .unwrap();
     let observation = ProcessObservation::open(child.id()).unwrap();
@@ -307,9 +307,9 @@ async fn owned_process_exit_remains_observed_after_reaping() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_process_reaped_while_it_is_opened_counts_as_exited() {
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use switchy_thread::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     let (target, done) = (AtomicU32::new(0), AtomicBool::new(false));
-    std::thread::scope(|scope| {
+    switchy_thread::thread::scope(|scope| {
         let observers: [_; 4] = std::array::from_fn(|_| {
             scope.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
@@ -322,7 +322,7 @@ fn a_process_reaped_while_it_is_opened_counts_as_exited() {
             })
         });
         for _ in 0..300 {
-            let mut child = std::process::Command::new("true").spawn().unwrap();
+            let mut child = switchy_process::Command::new("true").spawn().unwrap();
             target.store(child.id(), Ordering::Relaxed);
             child.wait().unwrap();
         }
@@ -336,7 +336,7 @@ fn a_process_reaped_while_it_is_opened_counts_as_exited() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_observation_retains_owned_kqueue() {
-    let observation = ProcessObservation::open(std::process::id()).unwrap();
+    let observation = ProcessObservation::open(switchy_process::id()).unwrap();
     assert!(!observation.exited().unwrap());
     assert!(!observation.exited().unwrap());
 }
@@ -344,7 +344,7 @@ fn macos_observation_retains_owned_kqueue() {
 #[cfg(windows)]
 #[test]
 fn windows_observation_retains_owned_process_handle() {
-    let observation = ProcessObservation::open(std::process::id()).unwrap();
+    let observation = ProcessObservation::open(switchy_process::id()).unwrap();
     assert!(!observation.exited().unwrap());
     assert!(!observation.exited().unwrap());
 }

@@ -38,6 +38,7 @@ pub mod dependency_version;
 mod discovery;
 mod event_bus;
 mod extension_points;
+mod files;
 pub mod filesystem;
 mod host_builtins;
 pub mod host_connections;

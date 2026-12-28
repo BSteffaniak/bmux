@@ -39,7 +39,7 @@ pub async fn serve(driver: Driver) -> Result<()> {
         if let Some(response) = response {
             let mut text = serde_json::to_string(&response)?;
             text.push('\n');
-            let mut stdout = std::io::stdout().lock();
+            let mut stdout = switchy_process::stdout().lock();
             stdout.write_all(text.as_bytes())?;
             stdout.flush()?;
         }

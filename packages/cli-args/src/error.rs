@@ -79,20 +79,21 @@ impl Error {
     /// # Errors
     /// Returns an error when the stream cannot be written.
     pub fn print(&self) -> std::io::Result<()> {
-        use std::io::{IsTerminal as _, Write as _};
+        use std::io::Write as _;
+        use switchy_process::IsTerminal as _;
         if self.use_stderr() {
-            let stream = std::io::stderr();
+            let stream = switchy_process::stderr();
             let text = self.text_for(stream.is_terminal());
             stream.lock().write_all(text.as_bytes())
         } else {
-            let stream = std::io::stdout();
+            let stream = switchy_process::stdout();
             let text = self.text_for(stream.is_terminal());
             stream.lock().write_all(text.as_bytes())
         }
     }
 
     fn text_for(&self, is_terminal: bool) -> &str {
-        if crate::style::colour_wanted(is_terminal, |name| std::env::var_os(name))
+        if crate::style::colour_wanted(is_terminal, switchy_env::var_os)
             && crate::style::terminal_accepts_styling(is_terminal)
         {
             &self.styled
@@ -105,9 +106,9 @@ impl Error {
     pub fn exit(&self) -> ! {
         use std::io::Write as _;
         let _ = self.print();
-        let _ = std::io::stdout().flush();
-        let _ = std::io::stderr().flush();
-        std::process::exit(i32::from(self.exit_code()))
+        let _ = switchy_process::stdout().flush();
+        let _ = switchy_process::stderr().flush();
+        switchy_process::exit(i32::from(self.exit_code()))
     }
 }
 

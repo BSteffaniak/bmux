@@ -12,9 +12,9 @@
 //! host that stops reading cannot make it queue without bound.
 
 use std::io::{self, Write};
-use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::thread::JoinHandle;
+use switchy_thread::sync::mpsc;
+use switchy_thread::sync::{Arc, Condvar, Mutex, PoisonError};
+use switchy_thread::thread::JoinHandle;
 
 /// Hand-offs outstanding before a flush waits for the host.
 const MAX_PENDING: usize = 4;
@@ -53,7 +53,7 @@ struct State {
 }
 
 impl Shared {
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+    fn state(&self) -> switchy_thread::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -116,7 +116,7 @@ impl HostWriter {
         let thread = {
             let shared = Arc::clone(&shared);
             let caught_up = Arc::clone(&caught_up);
-            std::thread::Builder::new()
+            switchy_thread::thread::Builder::new()
                 .name("bmux-host-writer".into())
                 .spawn(move || {
                     let _exit_guard = WriterExitGuard {
@@ -249,7 +249,7 @@ impl Drop for HostWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::{Receiver, SyncSender};
+    use switchy_thread::sync::mpsc::{Receiver, SyncSender};
 
     /// A host that takes one write at a time, when the test lets it, and records what it took.
     struct GatedHost {
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn spawn_with_thread_init_runs_hook_on_writer_thread_before_writes() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use switchy_thread::sync::atomic::{AtomicBool, Ordering};
 
         struct OrderingHost {
             hook_ran: Arc<AtomicBool>,

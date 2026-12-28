@@ -1,7 +1,7 @@
 //! The images' bytes a client keeps, so that one shown again is not sent again.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use switchy_uuid::Uuid;
 
 /// Contents kept for images shown again: after a scroll, a zoom, a change of tabs.

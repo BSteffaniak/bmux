@@ -6,7 +6,7 @@ use bmux_attach_pipeline::terminal::{TerminalIo, TerminalOptions};
 use bmux_error::{Context, Result, bail};
 use bmux_plugin_sdk::rt;
 use bmux_terminal::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use std::io::IsTerminal;
+use switchy_process::IsTerminal;
 use std::time::{Duration, Instant};
 
 pub(crate) const SPEED_MIN: f64 = 0.125;
@@ -274,13 +274,13 @@ impl Player {
 /// * The terminal failed, or a signal asked the replay to stop. The terminal is
 ///   restored first, in every case
 pub(crate) async fn play(mut player: Player, stay: bool) -> Result<()> {
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if !switchy_process::stdin().is_terminal() || !switchy_process::stdout().is_terminal() {
         bail!(
             "recording replay needs a terminal; `recording export --format asciicast` writes a file"
         );
     }
     let mut stop = crate::platform::StopEvents::new()?;
-    let mut terminal = TerminalIo::new(std::io::stdout());
+    let mut terminal = TerminalIo::new(switchy_process::stdout());
     let entered = terminal.enter(TerminalOptions {
         keyboard_enhanced: false,
         mouse_capture: false,
@@ -305,7 +305,7 @@ pub(crate) async fn play(mut player: Player, stay: bool) -> Result<()> {
 
 async fn play_loop(
     player: &mut Player,
-    terminal: &mut TerminalIo<std::io::Stdout>,
+    terminal: &mut TerminalIo<switchy_process::Stdout>,
     stay: bool,
 ) -> Result<()> {
     let mut size = terminal.geometry()?;

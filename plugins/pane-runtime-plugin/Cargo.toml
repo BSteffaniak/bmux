@@ -59,6 +59,7 @@ switchy_digest = { workspace = true }
 switchy_env = { workspace = true, features = ["std"] }
 switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
+switchy_process = { workspace = true }
 switchy_pty = { workspace = true, optional = true }
 switchy_simulation = { workspace = true, optional = true }
 switchy_thread = { workspace = true, features = ["std"] }
@@ -142,6 +143,7 @@ simulator = [
     "switchy_pty/simulator",
     "switchy_thread/simulator",
     "switchy_time/simulator",
+    "switchy_process/simulator",
 ]
 
 [target.'cfg(unix)'.dependencies]

@@ -10,17 +10,17 @@ use bmux_terminal::terminal::{
 use bmux_terminal::{execute, queue};
 use std::io::Write as _;
 use std::time::Duration;
+use switchy_process::IsTerminal as _;
 
 /// Whether a person is at this process's terminal.
 pub(crate) fn is_interactive() -> bool {
-    use std::io::IsTerminal as _;
-    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    switchy_process::stdin().is_terminal() && switchy_process::stdout().is_terminal()
 }
 
 /// The next line of standard input; empty once it ended.
 pub(crate) fn read_line() -> Result<String> {
     let mut line = String::new();
-    std::io::stdin()
+    switchy_process::stdin()
         .read_line(&mut line)
         .context("failed reading playbook control input")?;
     Ok(line)
@@ -36,7 +36,7 @@ pub(crate) struct VisualTerminal {
 impl VisualTerminal {
     pub(crate) fn enter() -> Result<Self> {
         enable_raw_mode().context("failed enabling raw mode for visual playbook mode")?;
-        if let Err(error) = execute!(std::io::stdout(), EnterAlternateScreen, Hide) {
+        if let Err(error) = execute!(switchy_process::stdout(), EnterAlternateScreen, Hide) {
             let _ = disable_raw_mode();
             return Err(bmux_error::err!(
                 "failed entering alternate screen for visual playbook mode: {error}"
@@ -49,7 +49,7 @@ impl VisualTerminal {
         if !self.active {
             return Ok(());
         }
-        execute!(std::io::stdout(), Show, LeaveAlternateScreen)
+        execute!(switchy_process::stdout(), Show, LeaveAlternateScreen)
             .context("failed leaving alternate screen for DSL prompt")?;
         disable_raw_mode().context("failed disabling raw mode for DSL prompt")?;
         self.active = false;
@@ -61,7 +61,7 @@ impl VisualTerminal {
             return Ok(());
         }
         enable_raw_mode().context("failed re-enabling raw mode for visual mode")?;
-        execute!(std::io::stdout(), EnterAlternateScreen, Hide)
+        execute!(switchy_process::stdout(), EnterAlternateScreen, Hide)
             .context("failed restoring alternate screen for visual mode")?;
         self.active = true;
         Ok(())
@@ -78,7 +78,7 @@ impl VisualTerminal {
         }
     }
     pub(crate) fn paint_lines(&mut self, lines: &[String]) -> Result<()> {
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = switchy_process::stdout().lock();
         queue!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
         for (row, line) in lines.iter().enumerate() {
             queue!(
@@ -95,7 +95,7 @@ impl VisualTerminal {
 impl Drop for VisualTerminal {
     fn drop(&mut self) {
         if self.active {
-            let _ = execute!(std::io::stdout(), Show, LeaveAlternateScreen);
+            let _ = execute!(switchy_process::stdout(), Show, LeaveAlternateScreen);
             let _ = disable_raw_mode();
         }
     }

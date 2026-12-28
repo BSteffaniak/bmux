@@ -2,7 +2,7 @@ use bmux_error::{Context, Result};
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use switchy_process::Command;
 
 use super::{ConnectionContext, active_runtime_name, server_is_running};
 
@@ -248,9 +248,9 @@ fn build_status(
         .executable
         .clone()
         .or_else(|| Some(spec.executable.to_string_lossy().into_owned()));
-    let executable_exists = executable
-        .as_ref()
-        .is_some_and(|path| Path::new(path).is_file());
+    let executable_exists = executable.as_ref().is_some_and(|path| {
+        switchy_fs::sync::metadata(path).is_ok_and(|metadata| metadata.is_file())
+    });
     AutostartStatus {
         platform: spec.platform.name(),
         supported: spec.platform.supported(),
@@ -341,7 +341,7 @@ pub(super) async fn run_server_autostart_install(
     }
     let declaration = render_declaration(&spec)?;
     install_with_runner(&spec, &declaration, no_start, &NativeCommandRunner)?;
-    println!(
+    switchy_process::println!(
         "installed bmux server autostart for runtime '{}'{}",
         spec.runtime,
         if no_start {
@@ -360,7 +360,7 @@ pub(super) fn run_server_autostart_uninstall(
     let spec = service_spec(None)?;
     ensure_supported(spec.platform)?;
     uninstall_with_runner(&spec, &NativeCommandRunner)?;
-    println!(
+    switchy_process::println!(
         "removed bmux server autostart for runtime '{}'",
         spec.runtime
     );
@@ -380,9 +380,9 @@ pub(super) async fn run_server_autostart_status(
         .unwrap_or(false);
     let status = build_status(spec, &inspection, manager_state, server_running, detail);
     if json {
-        println!("{}", serde_json::to_string_pretty(&status)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&status)?);
     } else {
-        print!("{}", render_human_status(&status)?);
+        switchy_process::print!("{}", render_human_status(&status)?);
     }
     Ok(u8::from(
         !status.supported || status.ownership == Ownership::Conflict,
@@ -396,7 +396,7 @@ pub(super) fn run_server_autostart_print(
     ensure_local_command(connection_context)?;
     let spec = service_spec(executable)?;
     ensure_supported(spec.platform)?;
-    print!("{}", render_declaration(&spec)?);
+    switchy_process::print!("{}", render_declaration(&spec)?);
     Ok(0)
 }
 
@@ -444,10 +444,10 @@ fn service_spec_for(
 }
 
 fn explicit_config_path() -> Option<PathBuf> {
-    std::env::var_os("BMUX_CONFIG")
+    switchy_env::var_os("BMUX_CONFIG")
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("BMUX_CONFIG_DIR")
+            switchy_env::var_os("BMUX_CONFIG_DIR")
                 .map(PathBuf::from)
                 .map(|directory| directory.join("bmux.toml"))
         })
@@ -479,7 +479,7 @@ fn service_spec_with_executable(
             } else {
                 format!("bmux-server-{runtime}.service")
             };
-            let config_home = std::env::var_os("XDG_CONFIG_HOME")
+            let config_home = switchy_env::var_os("XDG_CONFIG_HOME")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
                 .or_else(|| switchy::fs::directories::home_dir().map(|home| home.join(".config")))
@@ -540,7 +540,7 @@ fn resolve_executable(explicit: Option<&str>) -> Result<PathBuf> {
     if let Some(explicit) = explicit {
         return validate_executable(PathBuf::from(explicit));
     }
-    if let Some(argv0) = std::env::args_os().next() {
+    if let Some(argv0) = switchy_env::args_os().next() {
         let candidate = PathBuf::from(&argv0);
         if candidate.components().count() > 1 && candidate.is_file() {
             return validate_executable(absolutize(candidate)?);
@@ -552,7 +552,7 @@ fn resolve_executable(explicit: Option<&str>) -> Result<PathBuf> {
         }
     }
     validate_executable(
-        std::env::current_exe().context("failed resolving current bmux executable")?,
+        switchy_env::current_exe().context("failed resolving current bmux executable")?,
     )
 }
 
@@ -567,7 +567,7 @@ fn absolutize(path: PathBuf) -> Result<PathBuf> {
 }
 
 fn find_on_path(name: &Path) -> Option<PathBuf> {
-    std::env::var_os("PATH")
+    switchy_env::var_os("PATH")
         .into_iter()
         .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
         .map(|directory| directory.join(name))
@@ -584,8 +584,7 @@ fn validate_executable(path: PathBuf) -> Result<PathBuf> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        if path.metadata()?.permissions().mode() & 0o111 == 0 {
+        if switchy_fs::sync::metadata(&path)?.permissions().mode() & 0o111 == 0 {
             bmux_error::bail!("bmux executable is not executable: {}", path.display());
         }
     }
@@ -753,7 +752,7 @@ fn inspect_file_inner(
     path: &Path,
     expected_spec: Option<&ServiceSpec>,
 ) -> Result<DeclarationInspection> {
-    let metadata = match std::fs::symlink_metadata(path) {
+    let metadata = match switchy_fs::sync::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(DeclarationInspection {
@@ -766,7 +765,7 @@ fn inspect_file_inner(
             return Err(error).with_context(|| format!("failed inspecting {}", path.display()));
         }
     };
-    if metadata.file_type().is_symlink() || metadata.permissions().readonly() {
+    if metadata.is_symlink() || metadata.permissions().readonly() {
         return Ok(DeclarationInspection {
             ownership: Ownership::ExternallyManaged,
             schema_version: None,
@@ -780,7 +779,7 @@ fn inspect_file_inner(
             executable: None,
         });
     }
-    let contents = std::fs::read_to_string(path)
+    let contents = switchy_fs::sync::read_to_string(path)
         .with_context(|| format!("failed reading {}", path.display()))?;
     let expected_marker = ownership_marker_for_file(path, &contents).filter(|marker| {
         expected_spec.is_none_or(|spec| ownership_marker_matches_spec(marker, spec))
@@ -942,10 +941,9 @@ fn unescape_xml(value: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn directory_lacks_owner_write(metadata: &std::fs::Metadata) -> bool {
+const fn directory_lacks_owner_write(metadata: &switchy_fs::sync::Metadata) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
         metadata.permissions().mode() & 0o200 == 0
     }
     #[cfg(not(unix))]
@@ -963,9 +961,9 @@ fn ensure_mutable_declaration_path(path: &Path) -> Result<()> {
     }
     let mut current = path.parent();
     while let Some(ancestor) = current {
-        match std::fs::symlink_metadata(ancestor) {
+        match switchy_fs::sync::symlink_metadata(ancestor) {
             Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
+                if metadata.is_symlink() {
                     bmux_error::bail!(
                         "declaration path has externally managed symlink ancestor: {}",
                         ancestor.display()
@@ -974,7 +972,7 @@ fn ensure_mutable_declaration_path(path: &Path) -> Result<()> {
                 if metadata.permissions().readonly() || directory_lacks_owner_write(&metadata) {
                     bmux_error::bail!("declaration directory is read-only: {}", ancestor.display());
                 }
-                let canonical = ancestor.canonicalize().with_context(|| {
+                let canonical = switchy_fs::sync::canonicalize(ancestor).with_context(|| {
                     format!(
                         "failed resolving declaration directory {}",
                         ancestor.display()
@@ -1012,7 +1010,7 @@ fn install_with_runner(
         && !cfg!(test)
         && let Some(parent) = launchd_log_path(spec, "out").parent()
     {
-        std::fs::create_dir_all(parent).with_context(|| {
+        switchy_fs::sync::create_dir_all(parent).with_context(|| {
             format!("failed creating launchd log directory {}", parent.display())
         })?;
     }
@@ -1030,7 +1028,7 @@ fn install_with_runner(
         )
     })?;
     let previous = matches!(plan, InstallPlan::Update)
-        .then(|| std::fs::read(path))
+        .then(|| switchy_fs::sync::read(path))
         .transpose()
         .with_context(|| format!("failed preserving {} before update", path.display()))?;
     let had_previous = previous.is_some();
@@ -1038,7 +1036,7 @@ fn install_with_runner(
     if let Err(error) = manager_install(spec, no_start, runner) {
         let rollback = previous.map_or_else(
             || {
-                std::fs::remove_file(path).with_context(|| {
+                switchy_fs::sync::remove_file(path).with_context(|| {
                     format!("failed removing {} after install failure", path.display())
                 })
             },
@@ -1090,7 +1088,8 @@ fn uninstall_with_runner(spec: &ServiceSpec, runner: &dyn CommandRunner) -> Resu
             path.display()
         );
     }
-    std::fs::remove_file(path).with_context(|| format!("failed removing {}", path.display()))?;
+    switchy_fs::sync::remove_file(path)
+        .with_context(|| format!("failed removing {}", path.display()))?;
     #[cfg(target_os = "linux")]
     if spec.platform == Platform::Linux {
         run_checked(
@@ -1109,22 +1108,18 @@ fn atomic_write_owned(path: &Path, bytes: &[u8], spec: &ServiceSpec) -> Result<(
     let parent = path
         .parent()
         .context("autostart declaration has no parent")?;
-    std::fs::create_dir_all(parent)
+    switchy_fs::sync::create_dir_all(parent)
         .with_context(|| format!("failed creating {}", parent.display()))?;
     let temp = parent.join(format!(
         ".{}.bmux-tmp-{}",
         path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
+        switchy_process::id()
     ));
     let result = (|| -> Result<()> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let mut file = options
+        let mut file = switchy_fs::sync::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
             .open(&temp)
             .with_context(|| format!("failed creating {}", temp.display()))?;
         file.write_all(bytes)
@@ -1141,12 +1136,12 @@ fn atomic_write_owned(path: &Path, bytes: &[u8], spec: &ServiceSpec) -> Result<(
                 path.display()
             );
         }
-        std::fs::rename(&temp, path)
+        switchy_fs::sync::rename(&temp, path)
             .with_context(|| format!("failed replacing {}", path.display()))?;
         Ok(())
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
+        let _ = switchy_fs::sync::remove_file(&temp);
     }
     result
 }
@@ -1624,10 +1619,10 @@ fn install_windows_task(
     }
     let temp = std::env::temp_dir().join(format!(
         "bmux-autostart-{}-{}.xml",
-        std::process::id(),
+        switchy_process::id(),
         spec.runtime
     ));
-    std::fs::write(
+    switchy_fs::sync::write(
         &temp,
         declaration
             .encode_utf16()
@@ -1647,7 +1642,7 @@ fn install_windows_task(
         ],
         "register scheduled task",
     );
-    let _ = std::fs::remove_file(&temp);
+    let _ = switchy_fs::sync::remove_file(&temp);
     result?;
     if !no_start {
         run_checked(
@@ -1790,7 +1785,7 @@ fn command_error(result: &CommandResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use switchy_thread::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -2077,8 +2072,8 @@ mod tests {
     #[test]
     fn explicit_config_environment_is_embedded_as_cli_argument() {
         let _guard = ENV_LOCK.lock().expect("env lock");
-        let original_config = std::env::var_os("BMUX_CONFIG");
-        let original_dir = std::env::var_os("BMUX_CONFIG_DIR");
+        let original_config = switchy_env::var_os("BMUX_CONFIG");
+        let original_dir = switchy_env::var_os("BMUX_CONFIG_DIR");
         // SAFETY: ENV_LOCK serializes environment mutation in this module.
         unsafe {
             std::env::remove_var("BMUX_CONFIG");
@@ -2108,8 +2103,8 @@ mod tests {
     #[test]
     fn autostart_and_manual_daemon_arguments_remain_distinct_and_runtime_qualified() {
         let _guard = ENV_LOCK.lock().expect("env lock");
-        let original_config = std::env::var_os("BMUX_CONFIG");
-        let original_dir = std::env::var_os("BMUX_CONFIG_DIR");
+        let original_config = switchy_env::var_os("BMUX_CONFIG");
+        let original_dir = switchy_env::var_os("BMUX_CONFIG_DIR");
         // SAFETY: ENV_LOCK serializes environment mutation in this module.
         unsafe {
             std::env::remove_var("BMUX_CONFIG");
@@ -2221,7 +2216,7 @@ mod tests {
         assert!(!status.executable_exists);
 
         let mut repaired = spec;
-        repaired.executable = std::env::current_exe().expect("test executable");
+        repaired.executable = switchy_env::current_exe().expect("test executable");
         let declaration = render_systemd_unit(&repaired);
         let runner = FakeRunner::with_results(vec![
             failure(3, "inactive"),
@@ -2306,7 +2301,7 @@ mod tests {
             .expect_err("explicit missing executable must fail");
         assert!(error.to_string().contains("does not exist"));
 
-        let executable = std::env::current_exe().expect("test executable");
+        let executable = switchy_env::current_exe().expect("test executable");
         assert_eq!(
             resolve_executable(Some(&executable.to_string_lossy())).expect("explicit executable"),
             executable
@@ -2316,8 +2311,8 @@ mod tests {
     #[test]
     fn declaration_generation_matches_stable_golden_content() {
         let _guard = ENV_LOCK.lock().expect("env lock");
-        let original_config = std::env::var_os("BMUX_CONFIG");
-        let original_dir = std::env::var_os("BMUX_CONFIG_DIR");
+        let original_config = switchy_env::var_os("BMUX_CONFIG");
+        let original_dir = switchy_env::var_os("BMUX_CONFIG_DIR");
         // SAFETY: ENV_LOCK serializes environment mutation in this module.
         unsafe {
             std::env::remove_var("BMUX_CONFIG");

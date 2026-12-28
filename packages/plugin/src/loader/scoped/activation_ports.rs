@@ -90,24 +90,17 @@ fn detach_retirement(
         return;
     }
     let failed = invocation.clone();
-    // simulation-safe: only outside of a runtime, and a run is in one
-    if let Err(error) = std::thread::Builder::new()
+    if let Err(error) = switchy_thread::thread::Builder::new()
         .name("bmux-activation-call-retire".into())
         .spawn(move || {
-            struct WakeThread(std::thread::Thread);
-            impl std::task::Wake for WakeThread {
-                fn wake(self: Arc<Self>) {
-                    self.0.unpark();
-                }
-                fn wake_by_ref(self: &Arc<Self>) {
-                    self.0.unpark();
-                }
-            }
-            let waker = std::task::Waker::from(Arc::new(WakeThread(std::thread::current())));
+            let signal = super::OperationSignal::new();
+            let waker = signal.waker();
             let mut context = std::task::Context::from_waker(&waker);
             let mut retirement = std::pin::pin!(retire(invocation, activation_admission));
             while retirement.as_mut().poll(&mut context).is_pending() {
-                std::thread::park();
+                if signal.wait_blocking().is_err() {
+                    return;
+                }
             }
         })
     {

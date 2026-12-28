@@ -5,20 +5,22 @@
 //! `plugin_definition()` here, keyed by plugin id; the loader creates a fresh
 //! scoped instance from it. No implementation state is cached.
 
+use bmux_plugin_runtime::run_shared::RunShared;
 use bmux_plugin_sdk::definition::PluginDefinition;
 use bmux_plugin_sdk::{PluginError, Result};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 use switchy_thread::sync::RwLock;
 
-static DEFINITIONS: OnceLock<RwLock<BTreeMap<String, PluginDefinition>>> = OnceLock::new();
+// simulation-safe: one per run
+static DEFINITIONS: RunShared<RwLock<BTreeMap<String, PluginDefinition>>> =
+    RunShared::new(RwLock::default);
 
 /// Register only an inert declaration/factory. Each runtime creates its own
 /// instance. Conflicts are explicit: an artifact cannot replace live code by
 /// overwriting a process-global logical-name entry.
 pub fn register_static_definition(definition: PluginDefinition) -> Result<()> {
-    let mut entries = DEFINITIONS
-        .get_or_init(|| RwLock::new(BTreeMap::new()))
+    let definitions = DEFINITIONS.get();
+    let mut entries = definitions
         .write()
         .map_err(|_| PluginError::ServiceProtocol {
             details: "static definition registry poisoned".into(),
@@ -37,10 +39,13 @@ pub fn register_static_definition(definition: PluginDefinition) -> Result<()> {
 /// This is declaration lookup only, not a cache of scoped implementation state.
 pub fn static_definition(plugin_id: &str) -> Result<Option<PluginDefinition>> {
     DEFINITIONS
-        .get_or_init(|| RwLock::new(BTreeMap::new()))
-        .read()
-        .map(|entries| entries.get(plugin_id).cloned())
-        .map_err(|_| PluginError::ServiceProtocol {
+        .with(|definitions| {
+            definitions
+                .read()
+                .map(|entries| entries.get(plugin_id).cloned())
+                .map_err(drop)
+        })
+        .map_err(|()| PluginError::ServiceProtocol {
             details: "static definition registry poisoned".into(),
         })
 }

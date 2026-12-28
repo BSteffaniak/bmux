@@ -477,7 +477,7 @@ async fn run_new_session(cx: &Call, context: &NativeCommandContext) -> author::R
         Ok(ack) => {
             record_selected_context_outcome(cx, ack.id);
             if context.invocation_source.is_cli() {
-                println!("created session: {}", created_session(&ack));
+                switchy_process::println!("created session: {}", created_session(&ack));
             }
             Ok(bmux_plugin_sdk::EXIT_OK)
         }

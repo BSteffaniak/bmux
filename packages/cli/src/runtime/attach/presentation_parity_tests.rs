@@ -231,13 +231,13 @@ fn assert_golden(name: &str, actual: &str) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/presentation-parity")
         .join(format!("{name}.txt"));
-    if std::env::var_os("BMUX_UPDATE_PARITY_GOLDENS").is_some() {
-        std::fs::create_dir_all(path.parent().expect("golden directory"))
+    if switchy_env::var_os("BMUX_UPDATE_PARITY_GOLDENS").is_some() {
+        switchy_fs::sync::create_dir_all(path.parent().expect("golden directory"))
             .expect("create golden directory");
-        std::fs::write(&path, actual).expect("write golden");
+        switchy_fs::sync::write(&path, actual).expect("write golden");
         return;
     }
-    let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+    let expected = switchy_fs::sync::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
             "missing golden {} ({error}); run with BMUX_UPDATE_PARITY_GOLDENS=1",
             path.display()

@@ -40,6 +40,7 @@ switchy_async = { workspace = true, features = [
 switchy_digest = { workspace = true }
 switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
+switchy_process = { workspace = true }
 switchy_simulation = { workspace = true, optional = true }
 switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
@@ -80,6 +81,7 @@ simulator = [
     "switchy_fs/simulator",
     "switchy_thread/simulator",
     "switchy_time/simulator",
+    "switchy_process/simulator",
 ]
 
 [dev-dependencies]

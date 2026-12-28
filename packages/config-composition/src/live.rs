@@ -11,12 +11,12 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::{Arc, MutexGuard, PoisonError};
-// No lock is held across a switch point, and no simulated run waits on a thread here.
-use std::sync::{Condvar, Mutex, RwLock}; // simulation-safe: see above
+use std::sync::{Arc, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
-use std::time::Instant; // simulation-safe: poll is given its clock; no run starts a Watcher
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::Instant;
+use switchy_thread::sync::{Condvar, Mutex, MutexGuard, RwLock};
 
 /// One configuration, whole and unchanging.
 #[derive(Clone)]
@@ -540,7 +540,7 @@ impl<S: LiveSource> Reloader<S> {
     {
         let shared = Arc::new((Mutex::new(Asked::default()), Condvar::new()));
         let asked = shared.clone();
-        std::thread::Builder::new() // simulation-safe: no run starts a Watcher
+        switchy_thread::thread::Builder::new()
             .name("config-watch".into())
             .spawn(move || {
                 let (asked, wake) = &*asked;
@@ -551,7 +551,7 @@ impl<S: LiveSource> Reloader<S> {
                     if reads != done {
                         self.read(true, true);
                     }
-                    let wait = self.poll(Instant::now());
+                    let wait = self.poll(switchy_time::instant_now());
                     guard = asked.lock().unwrap_or_else(PoisonError::into_inner);
                     guard.done = reads;
                     wake.notify_all();

@@ -2,6 +2,7 @@ use super::input::{TerminalGeometry, TerminalInputEvent};
 use super::state::AttachExitReason;
 use bmux_plugin_sdk::ActionDispatchRequest;
 use bmux_terminal::event::Event;
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::Instant;
 
 pub struct AttachTerminalEvent {

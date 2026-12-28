@@ -10,7 +10,8 @@
 //! without a per-frame callback.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+use switchy_thread::sync::RwLock;
 
 use bmux_plugin::surface::{PluginSurface, PluginSurfaceRegistry, PluginSurfaceTarget};
 use bmux_plugin::{
@@ -44,14 +45,14 @@ pub struct PublishedPaneScenes {
     registry: Arc<PluginSurfaceRegistry>,
     /// The registry's change counter, read once per frame: nothing is rebuilt
     /// while it stands still.
-    changes: std::sync::Mutex<switchy_async::sync::watch::Receiver<u64>>,
+    changes: switchy_thread::sync::Mutex<switchy_async::sync::watch::Receiver<u64>>,
     layers: RwLock<BTreeMap<(Uuid, bool), Arc<PaneLayer>>>,
     /// Cached built `RenderLayerScene` per `(surface_id, is_under)` so repeated
     /// samples at the same revision, rect, and occluders share one `Arc`.
     scene_cache: RwLock<BTreeMap<(Uuid, bool), CachedLayerScene>>,
     /// Source of layer revisions: a layer keeps its revision while its content
     /// is unchanged, so the pipeline reuses its sample.
-    next_revision: std::sync::atomic::AtomicU64,
+    next_revision: switchy_thread::sync::atomic::AtomicU64,
 }
 
 impl PublishedPaneScenes {
@@ -62,10 +63,10 @@ impl PublishedPaneScenes {
         changes.mark_changed();
         Self {
             registry,
-            changes: std::sync::Mutex::new(changes),
+            changes: switchy_thread::sync::Mutex::new(changes),
             layers: RwLock::new(BTreeMap::new()),
             scene_cache: RwLock::new(BTreeMap::new()),
-            next_revision: std::sync::atomic::AtomicU64::new(1),
+            next_revision: switchy_thread::sync::atomic::AtomicU64::new(1),
         }
     }
 
@@ -155,7 +156,7 @@ impl AttachRenderExtension for PublishedPaneScenes {
                 _ => Arc::new(PaneLayer {
                     revision: self
                         .next_revision
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                        .fetch_add(1, switchy_thread::sync::atomic::Ordering::Relaxed),
                     surfaces,
                 }),
             };

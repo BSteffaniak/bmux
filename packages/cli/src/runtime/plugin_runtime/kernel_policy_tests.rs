@@ -40,17 +40,17 @@ fn native_store(
     switchy_fs::standard::temp_dir::TempDir,
     bmux_config::artifact_approval::ArtifactApprovalStore,
 ) {
-    use std::os::unix::fs::PermissionsExt;
     let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    switchy_fs::sync::set_permissions(&root, switchy_fs::sync::Permissions::from_mode(0o700))
+        .unwrap();
     let paths = bmux_config::ConfigPaths::new(
         root.clone(),
         root.join("runtime"),
         root.join("data"),
         root.join("state"),
     );
-    std::fs::write(root.join(bmux_config::artifact_approval::APPROVAL_FILE), format!(
+    switchy_fs::sync::write(root.join(bmux_config::artifact_approval::APPROVAL_FILE), format!(
         "schema_version=1\nruntime_dir={:?}\n[[approvals]]\nplugin_id={plugin_id:?}\nrole={role:?}\nrequest_policy={policy:?}\nartifact_sha256='{}'",
         paths.runtime_dir.to_str().unwrap(), "a".repeat(64),
     )).unwrap();
@@ -76,7 +76,7 @@ fn native_store_rejects_unknown_policy_and_frontend_kernel_approval() {
 fn native_approval_matches_explicit_component_but_issues_no_grant() {
     let (_root, store) = native_store("bmux.clients", "backend", "clients-kernel-v1");
     let manifest = store.runtime_dir().parent().unwrap().join("provider.toml");
-    std::fs::write(
+    switchy_fs::sync::write(
         &manifest,
         "id='bmux.clients'\nname='Clients'\nversion='1.0.0'\nentry='provider.dylib'\n",
     )

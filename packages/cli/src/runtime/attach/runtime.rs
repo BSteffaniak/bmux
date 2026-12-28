@@ -52,6 +52,7 @@ use bmux_plugin::{
     AttachInputEvent, AttachInputHook, AttachInputModifiers, AttachInputPaneContext,
     AttachInputResult, AttachVisualProjectionUpdate, ExtensionRect,
 };
+use bmux_plugin_runtime::run_shared::RunShared;
 use bmux_plugin_sdk::{
     COMMAND_OUTCOME_STATUS_MESSAGE_KEY, HostScope, PluginCommandOutcome, ServiceKind,
     ServiceRequest,
@@ -87,9 +88,12 @@ use std::hash::{Hash, Hasher};
 use std::io::{self, Write};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::Instant;
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::{Duration, UNIX_EPOCH};
 use switchy_log::{debug, trace, warn};
+use switchy_thread::sync::{Arc, Mutex};
 use switchy_uuid::Uuid;
 
 pub type AttachTerminalEventFuture<'a> =
@@ -567,7 +571,7 @@ pub enum NativeOfferError {
 #[derive(Clone)]
 pub struct NativeAttachHandle(
     switchy_async::sync::mpsc::BoundedSender<QueuedNativeEvent>,
-    Arc<std::sync::atomic::AtomicU64>,
+    Arc<switchy_thread::sync::atomic::AtomicU64>,
     super::native_input_metrics::QueueMetrics,
     super::pane_zoom_native::SharedZoom,
 );
@@ -617,8 +621,9 @@ impl NativeAttachHandle {
         let state = self.3.lock().ok()?;
         let target = state.target(point)?;
         drop(state);
-        (target.identity.viewport_generation >= self.1.load(std::sync::atomic::Ordering::Acquire))
-            .then_some(target)
+        (target.identity.viewport_generation
+            >= self.1.load(switchy_thread::sync::atomic::Ordering::Acquire))
+        .then_some(target)
     }
     /// Compatibility lookup; callers needing retry semantics use the typed status.
     #[must_use]
@@ -637,8 +642,12 @@ impl NativeAttachHandle {
     pub fn refresh_pane_zoom_status(&self, bound: &NativePaneZoomTarget) -> NativePaneZoomRefresh {
         let state = match self.3.try_lock() {
             Ok(state) => state,
-            Err(std::sync::TryLockError::WouldBlock) => return NativePaneZoomRefresh::Pending,
-            Err(std::sync::TryLockError::Poisoned(_)) => return NativePaneZoomRefresh::Gone,
+            Err(switchy_thread::sync::TryLockError::WouldBlock) => {
+                return NativePaneZoomRefresh::Pending;
+            }
+            Err(switchy_thread::sync::TryLockError::Poisoned(_)) => {
+                return NativePaneZoomRefresh::Gone;
+            }
         };
         let Some(current) = state.targets.get(&bound.view_id).copied() else {
             return NativePaneZoomRefresh::Gone;
@@ -654,7 +663,8 @@ impl NativeAttachHandle {
         {
             return NativePaneZoomRefresh::Gone;
         }
-        if current.identity.viewport_generation < self.1.load(std::sync::atomic::Ordering::Acquire)
+        if current.identity.viewport_generation
+            < self.1.load(switchy_thread::sync::atomic::Ordering::Acquire)
         {
             return NativePaneZoomRefresh::Pending;
         }
@@ -701,8 +711,10 @@ impl NativeAttachHandle {
         } = event
         {
             // Fail closed even if enqueue hits backpressure.
-            self.1
-                .fetch_max(*viewport_generation, std::sync::atomic::Ordering::AcqRel);
+            self.1.fetch_max(
+                *viewport_generation,
+                switchy_thread::sync::atomic::Ordering::AcqRel,
+            );
         }
     }
     /// Backpressure is explicit; callers must not discard input silently.
@@ -876,10 +888,10 @@ fn has_native_clipboard() -> bool {
 pub struct NativeAttachHost {
     geometry: TerminalGeometry,
     viewport_generation: u64,
-    live_viewport_generation: Arc<std::sync::atomic::AtomicU64>,
+    live_viewport_generation: Arc<switchy_thread::sync::atomic::AtomicU64>,
     events: switchy_async::sync::mpsc::BoundedReceiver<QueuedNativeEvent>,
     observer: Option<super::observer::AttachObserverPublisher>,
-    accepted_revision: Arc<std::sync::atomic::AtomicU64>,
+    accepted_revision: Arc<switchy_thread::sync::atomic::AtomicU64>,
     /// The last frame handed to the presenter, while its receipt is unsettled.
     presentation_hold: super::presentation_hold::PresentationHold,
     pending: std::collections::VecDeque<NativeAttachEvent>,
@@ -901,8 +913,8 @@ pub struct NativeAttachHost {
 #[cfg(test)]
 #[derive(Default)]
 struct NativeAttachWatch {
-    passes: std::sync::atomic::AtomicUsize,
-    surfaces: std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>,
+    passes: switchy_thread::sync::atomic::AtomicUsize,
+    surfaces: switchy_thread::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>,
 }
 
 /// Shows what the alert gate admitted (the bell, desktop notifications) for a native host.
@@ -1076,10 +1088,11 @@ impl NativeAttachHost {
             "native attach viewport must be nonempty"
         );
         let (sender, events) = switchy_async::sync::mpsc::channel(256);
-        let accepted_revision = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let accepted_revision = Arc::new(switchy_thread::sync::atomic::AtomicU64::new(0));
         let receipt = accepted_revision.clone();
-        let live_viewport_generation =
-            Arc::new(std::sync::atomic::AtomicU64::new(viewport_generation));
+        let live_viewport_generation = Arc::new(switchy_thread::sync::atomic::AtomicU64::new(
+            viewport_generation,
+        ));
         let zoom = Arc::new(Mutex::new(super::pane_zoom_native::CommittedZoom::default()));
         let zoom_delivery = zoom.clone();
         let zoom_presented = zoom.clone();
@@ -1112,7 +1125,7 @@ impl NativeAttachHost {
                                         fields.insert("revision".into(), revision.into());
                                     },
                                 );
-                                let settlement = delivery_hold.track(settlement, Instant::now());
+                                let settlement = delivery_hold.track(settlement, switchy_time::instant_now());
                                 delivery(prepared, settlement).map_err(|error| {
                                     bmux_error::Error::new(super::observer::PresentationRejected(
                                         error.to_string(),
@@ -1121,7 +1134,10 @@ impl NativeAttachHost {
                             },
                         );
                     publisher.set_presented_hook(move |identity| {
-                        receipt.store(identity.revision, std::sync::atomic::Ordering::Release);
+                        receipt.store(
+                            identity.revision,
+                            switchy_thread::sync::atomic::Ordering::Release,
+                        );
                         super::pane_zoom_native::presented(&zoom_presented, identity);
                     });
                     publisher.pane_zoom_shared = Some(zoom_delivery);
@@ -1188,7 +1204,7 @@ impl AttachHost for NativeAttachHost {
     fn viewport_generation(&self) -> Option<u64> {
         Some(
             self.live_viewport_generation
-                .load(std::sync::atomic::Ordering::Acquire),
+                .load(switchy_thread::sync::atomic::Ordering::Acquire),
         )
     }
     fn viewport_update_pending(&self) -> bool {
@@ -1196,7 +1212,7 @@ impl AttachHost for NativeAttachHost {
     }
     fn accepted_revision(&self) -> u64 {
         self.accepted_revision
-            .load(std::sync::atomic::Ordering::Acquire)
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
     }
     fn native_resize(&mut self, columns: u16, rows: u16, generation: u64) -> Result<()> {
         bmux_error::ensure!(
@@ -1209,9 +1225,9 @@ impl AttachHost for NativeAttachHost {
         };
         self.viewport_generation = generation;
         self.live_viewport_generation
-            .fetch_max(generation, std::sync::atomic::Ordering::AcqRel);
+            .fetch_max(generation, switchy_thread::sync::atomic::Ordering::AcqRel);
         self.accepted_revision
-            .store(0, std::sync::atomic::Ordering::Release);
+            .store(0, switchy_thread::sync::atomic::Ordering::Release);
         Ok(())
     }
     fn output(&mut self) -> Option<&mut dyn Write> {
@@ -1223,7 +1239,7 @@ impl AttachHost for NativeAttachHost {
     }
     fn output_backlog_deadline(&self) -> Option<Instant> {
         self.presentation_hold
-            .until(self.viewport_generation, Instant::now())
+            .until(self.viewport_generation, switchy_time::instant_now())
     }
     fn output_caught_up(&self) -> Option<Arc<switchy_async::sync::Notify>> {
         Some(self.presentation_hold.settled())
@@ -1778,13 +1794,13 @@ async fn native_committed_text(
 ) -> Result<()> {
     if !native_capture_committed_text(view, text).await
         && text_passthrough
-        && open_pane_for_input(client, view, Instant::now()).await
+        && open_pane_for_input(client, view, switchy_time::instant_now()).await
         && let Err(error) =
             send_attach_bytes_to_focused(client, view, text.as_bytes().to_vec()).await
     {
         view.set_transient_status(
             format!("input failed: {}", map_attach_client_error(error)),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
@@ -1811,7 +1827,7 @@ impl RealAttachTerminal {
     /// Returns an error when the writer thread cannot be started.
     pub fn new() -> Result<Self> {
         let output = HostWriter::spawn_with_thread_init(
-            io::stdout(),
+            switchy_process::stdout(),
             super::super::priority::elevate_current_thread_interactive,
         )
         .context("failed starting terminal writer")?;
@@ -1820,8 +1836,8 @@ impl RealAttachTerminal {
                 bmux_attach_pipeline::terminal::TerminalIo::new_with_pointer_tmux_passthrough(
                     output,
                     pointer_tmux_passthrough_enabled(
-                        std::env::var("TMUX").ok().as_deref(),
-                        std::env::var("BMUX_POINTER_SHAPE_TMUX_PASSTHROUGH")
+                        switchy_env::var("TMUX").ok().as_deref(),
+                        switchy_env::var("BMUX_POINTER_SHAPE_TMUX_PASSTHROUGH")
                             .ok()
                             .as_deref(),
                     ),
@@ -2172,7 +2188,7 @@ impl AttachTerminal for HeadlessAttachTerminal {
         let capability = PointerShapeCapability::from_environment(
             "",
             "",
-            std::env::var("BMUX_PLAYBOOK_HEADLESS_POINTER_SHAPES")
+            switchy_env::var("BMUX_PLAYBOOK_HEADLESS_POINTER_SHAPES")
                 .ok()
                 .as_deref(),
         );
@@ -2195,7 +2211,7 @@ impl AttachTerminal for HeadlessAttachTerminal {
             "",
             "",
             false,
-            std::env::var(NOTIFICATIONS_ENV).ok().as_deref(),
+            switchy_env::var(NOTIFICATIONS_ENV).ok().as_deref(),
         );
         let notifications = admitted
             .notifications
@@ -2300,7 +2316,7 @@ fn headless_image_capabilities_from_env() -> bmux_image::host_caps::HostImageCap
         cell_pixel_height: 16,
         ..bmux_image::host_caps::HostImageCapabilities::default()
     };
-    match std::env::var("BMUX_PLAYBOOK_HEADLESS_IMAGE_PROTOCOL")
+    match switchy_env::var("BMUX_PLAYBOOK_HEADLESS_IMAGE_PROTOCOL")
         .unwrap_or_default()
         .as_str()
     {
@@ -2341,9 +2357,9 @@ impl AttachTerminal for RealAttachTerminal {
     fn fence_private_input(&mut self) -> Result<u64> {
         // A nested attach client has another cooperating capture boundary. Until
         // recursive producer negotiation is available, never attest on its behalf.
-        if std::env::var_os("BMUX_PANE").is_some()
-            || std::env::var_os("TMUX").is_some()
-            || std::env::var_os("STY").is_some()
+        if switchy_env::var_os("BMUX_PANE").is_some()
+            || switchy_env::var_os("TMUX").is_some()
+            || switchy_env::var_os("STY").is_some()
         {
             bmux_error::bail!("enclosing attach input producer is unsupported");
         }
@@ -2472,22 +2488,22 @@ const STARTUP_CAPABILITY_QUERY: &[u8] = b"\x1b[?69$p\x1b[c";
 const STARTUP_PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 const STARTUP_PROBE_MAX_BYTES: usize = 1024;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
     use std::io::Read;
     use std::os::unix::io::AsRawFd;
 
-    let mut stdout = io::stdout();
+    let mut stdout = switchy_process::stdout();
     if stdout.write_all(STARTUP_CAPABILITY_QUERY).is_err() || stdout.flush().is_err() {
         return StartupTerminalProbe::default();
     }
 
-    let deadline = Instant::now() + STARTUP_PROBE_TIMEOUT;
-    let stdin_fd = io::stdin().as_raw_fd();
+    let deadline = switchy_time::instant_now() + STARTUP_PROBE_TIMEOUT;
+    let stdin_fd = switchy_process::stdin().as_raw_fd();
     let mut response = Vec::new();
 
-    while Instant::now() < deadline && response.len() < STARTUP_PROBE_MAX_BYTES {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+    while switchy_time::instant_now() < deadline && response.len() < STARTUP_PROBE_MAX_BYTES {
+        let remaining = deadline.saturating_duration_since(switchy_time::instant_now());
         let millis = i32::try_from(remaining.as_millis().min(100)).unwrap_or(100);
 
         let mut pollfd = libc::pollfd {
@@ -2501,7 +2517,7 @@ fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
         }
 
         let mut buf = [0u8; 256];
-        let stdin = io::stdin();
+        let stdin = switchy_process::stdin();
         let mut handle = stdin.lock();
         match handle.read(&mut buf) {
             Ok(n) if n > 0 => {
@@ -2517,14 +2533,14 @@ fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
     parse_startup_terminal_probe(&response)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "simulator")))]
 fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::ReadFile;
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
-    let mut stdout = io::stdout();
+    let mut stdout = switchy_process::stdout();
     if stdout.write_all(STARTUP_CAPABILITY_QUERY).is_err() || stdout.flush().is_err() {
         return StartupTerminalProbe::default();
     }
@@ -2534,11 +2550,11 @@ fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
         return StartupTerminalProbe::default();
     }
 
-    let deadline = Instant::now() + STARTUP_PROBE_TIMEOUT;
+    let deadline = switchy_time::instant_now() + STARTUP_PROBE_TIMEOUT;
     let mut response = Vec::new();
 
-    while Instant::now() < deadline && response.len() < STARTUP_PROBE_MAX_BYTES {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+    while switchy_time::instant_now() < deadline && response.len() < STARTUP_PROBE_MAX_BYTES {
+        let remaining = deadline.saturating_duration_since(switchy_time::instant_now());
         let millis = u32::try_from(remaining.as_millis().min(100)).unwrap_or(100);
 
         let wait_result = unsafe { WaitForSingleObject(stdin_handle, millis) };
@@ -2569,9 +2585,35 @@ fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
     parse_startup_terminal_probe(&response)
 }
 
-#[cfg(not(any(unix, windows)))]
+#[cfg(all(not(feature = "simulator"), not(any(unix, windows))))]
 fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
     StartupTerminalProbe::default()
+}
+
+/// Asks the simulated process's terminal.
+#[cfg(feature = "simulator")]
+fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
+    use switchy_process::simulator::host::{Terminal, TerminalInput};
+
+    let mut stdout = switchy_process::stdout();
+    if stdout.write_all(STARTUP_CAPABILITY_QUERY).is_err() || stdout.flush().is_err() {
+        return StartupTerminalProbe::default();
+    }
+    let Ok(mut terminal) = Terminal::open() else {
+        return StartupTerminalProbe::default();
+    };
+    let deadline = switchy_time::instant_now() + STARTUP_PROBE_TIMEOUT;
+    let mut response = Vec::new();
+    while response.len() < STARTUP_PROBE_MAX_BYTES && parse_da1_response(&response).is_none() {
+        let left = deadline.saturating_duration_since(switchy_time::instant_now());
+        let mut buffer = [0u8; 256];
+        match terminal.wait(&mut buffer, Some(left)) {
+            TerminalInput::Read(0) | TerminalInput::TimedOut => break,
+            TerminalInput::Read(read) => response.extend_from_slice(&buffer[..read]),
+            TerminalInput::Resized | TerminalInput::Woken => {}
+        }
+    }
+    parse_startup_terminal_probe(&response)
 }
 
 fn parse_startup_terminal_probe(response: &[u8]) -> StartupTerminalProbe {
@@ -3397,7 +3439,7 @@ fn apply_pane_frames(
         buffer.note_frame_sync_update(
             frame.sync_update_active,
             frame.sync_updates_ended,
-            Instant::now(),
+            switchy_time::instant_now(),
         );
         update_protocol_hints_from_state(
             &mut view_state.pane_mouse_protocol_hints,
@@ -3574,7 +3616,9 @@ fn apply_paced_frame_push_result(
         }
         Err(error) => {
             switchy_log::warn!(%error, "asking for pushed pane frames; asking again later");
-            view_state.output_push.failed(wanted, Instant::now());
+            view_state
+                .output_push
+                .failed(wanted, switchy_time::instant_now());
             true
         }
     }
@@ -3605,7 +3649,9 @@ async fn apply_unpaced_output_push_fallback(
         }
         Err(error) if !error.is_service_absent() => {
             switchy_log::warn!(%error, "asking for pushed pane frames; asking again later");
-            view_state.output_push.failed(&wanted, Instant::now());
+            view_state
+                .output_push
+                .failed(&wanted, switchy_time::instant_now());
         }
         Ok(false) | Err(_) => {
             view_state.output_push.unsupported = true;
@@ -3934,7 +3980,7 @@ impl AttachLoopRate {
     fn new() -> Self {
         Self {
             enabled: PhaseChannel::Attach.enabled(),
-            started: Instant::now(),
+            started: switchy_time::instant_now(),
             iterations: 0,
         }
     }
@@ -3944,7 +3990,7 @@ impl AttachLoopRate {
             return;
         }
         self.iterations += 1;
-        let elapsed = self.started.elapsed();
+        let elapsed = switchy_time::instant_now().saturating_duration_since(self.started);
         if elapsed >= Duration::from_secs(1) {
             #[allow(clippy::cast_precision_loss)] // A rate for people to read.
             let per_second = self.iterations as f64 / elapsed.as_secs_f64();
@@ -3956,7 +4002,7 @@ impl AttachLoopRate {
                     .field("per_second", per_second)
                     .finish(),
             );
-            self.started = Instant::now();
+            self.started = switchy_time::instant_now();
             self.iterations = 0;
         }
     }
@@ -4045,7 +4091,7 @@ struct AttachPerfWindow {
 impl AttachPerfWindow {
     fn new() -> Self {
         Self {
-            started_at: Instant::now(),
+            started_at: switchy_time::instant_now(),
             drain_rounds: 0,
             drain_rounds_with_data: 0,
             drain_sync_active_rounds: 0,
@@ -5287,7 +5333,7 @@ async fn maybe_emit_attach_perf_window(
     session_id: Uuid,
     window: &mut AttachPerfWindow,
 ) {
-    let elapsed = window.started_at.elapsed();
+    let elapsed = switchy_time::instant_now().saturating_duration_since(window.started_at);
     if elapsed < Duration::from_millis(perf_emitter.window_ms()) {
         return;
     }
@@ -5441,7 +5487,9 @@ async fn maybe_emit_attach_frame_perf(
         return;
     }
 
-    let since_attach_start_ms = duration_millis_u64(attach_started_at.elapsed());
+    let since_attach_start_ms = duration_millis_u64(
+        switchy_time::instant_now().saturating_duration_since(attach_started_at),
+    );
     if !*first_frame_emitted && perf_emitter.level_at_least(perf_telemetry::PerfCaptureLevel::Basic)
     {
         perf_emitter
@@ -5513,8 +5561,12 @@ fn install_redaction(view_state: &mut AttachViewState, patterns: &[String]) {
         Ok(None) => {}
         Err(error) => {
             let warning = format!("redaction disabled: {error}");
-            eprintln!("bmux: warning: {warning}");
-            view_state.set_transient_status(warning, Instant::now(), Duration::from_secs(30));
+            switchy_process::eprintln!("bmux: warning: {warning}");
+            view_state.set_transient_status(
+                warning,
+                switchy_time::instant_now(),
+                Duration::from_secs(30),
+            );
         }
     }
 }
@@ -5679,7 +5731,7 @@ pub async fn run_session_attach_with_client_options(
         let resume = outcome
             .attached_session_id
             .map_or_else(String::new, |session| format!(" attach {session}"));
-        eprintln!(
+        switchy_process::eprintln!(
             "bmux: input typed after the drop was not sent. Resume with `bmux --target {}{resume}`",
             origin.target()
         );
@@ -6287,7 +6339,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
                     None => std::future::pending().await,
                 }
             } => {
-                if let Some(pending) = resize_pacer.flush_if_due(Instant::now()) {
+                if let Some(pending) = resize_pacer.flush_if_due(switchy_time::instant_now()) {
                     command_sequence = command_sequence.saturating_add(1);
                     let mut burst = ProviderInputBurst::default();
                     if let Err(error) = apply_native_provider_resize(
@@ -6327,7 +6379,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
                     let Some(event) = next else {
                         break Some(AttachExitReason::Quit);
                     };
-                    let now = Instant::now();
+                    let now = switchy_time::instant_now();
                     let event = if let Event::Resize(mut columns, mut rows) = event {
                         // Coalesce consecutive immediately-ready resizes before pacing.
                         let mut stream_closed = false;
@@ -7303,7 +7355,11 @@ fn take_over_changed_plugins(
         None
     };
     if let Some(notice) = notice {
-        view_state.set_transient_status(notice, Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
+        view_state.set_transient_status(
+            notice,
+            switchy_time::instant_now(),
+            ATTACH_TRANSIENT_STATUS_TTL,
+        );
     }
     keys
 }
@@ -7362,7 +7418,11 @@ fn take_refused_settings(
         .find(|(id, refused)| before.get(*id) != Some(*refused))
         .map(|(_, refused)| refused_settings_notice(refused));
     if let Some(notice) = notice {
-        view_state.set_transient_status(notice, Instant::now(), super::live_config::NOTICE_TTL);
+        view_state.set_transient_status(
+            notice,
+            switchy_time::instant_now(),
+            super::live_config::NOTICE_TTL,
+        );
     }
     false
 }
@@ -7385,7 +7445,7 @@ fn never_answers(error: &TypedServiceClientError) -> bool {
 fn profile_switch_failed(error: &bmux_error::Error, view_state: &mut AttachViewState) {
     view_state.set_transient_status(
         format!("profile switch failed: {error:#}"),
-        Instant::now(),
+        switchy_time::instant_now(),
         super::live_config::NOTICE_TTL,
     );
 }
@@ -7418,7 +7478,7 @@ fn rebuild_keymap(
 fn apply_view_settings(
     config: &BmuxConfig,
     view_state: &mut AttachViewState,
-    alerts: &std::sync::RwLock<bmux_plugin::AttachAlerts>,
+    alerts: &switchy_thread::sync::RwLock<bmux_plugin::AttachAlerts>,
 ) {
     view_state.mouse.config = config.attach_mouse_config();
     view_state.clipboard_remote_sync = config.clipboard.remote_sync.clone();
@@ -7444,7 +7504,7 @@ fn take_over_configuration<T: AttachHost + ?Sized>(
     registry: Option<&bmux_plugin::PluginRegistry>,
     attach_input_processor: &mut InputProcessor,
     view_state: &mut AttachViewState,
-    alerts: &std::sync::RwLock<bmux_plugin::AttachAlerts>,
+    alerts: &switchy_thread::sync::RwLock<bmux_plugin::AttachAlerts>,
 ) -> Result<Option<(crate::input::Keymap, Vec<String>)>> {
     let before = std::mem::replace(&mut view_state.config, Arc::clone(config));
     let mouse = view_state.mouse.config.clone();
@@ -7475,7 +7535,9 @@ fn open_attach_config(
 ) -> super::live_config::AttachConfig {
     use super::live_config::{AttachConfig, Files};
     let or_default = |error: &dyn std::fmt::Display| {
-        eprintln!("bmux warning: failed loading config for attach, using defaults ({error})");
+        switchy_process::eprintln!(
+            "bmux warning: failed loading config for attach, using defaults ({error})"
+        );
         AttachConfig::pinned(BmuxConfig::default())
     };
     if let Some(loader) = attach_config_loader() {
@@ -7930,7 +7992,7 @@ async fn release_buttons_after_outage(
             row,
             modifiers: KeyModifiers::NONE,
         };
-        match continue_pane_press(client, view_state, release, Instant::now()).await {
+        match continue_pane_press(client, view_state, release, switchy_time::instant_now()).await {
             Ok(true) => {}
             Ok(false) => {
                 view_state.mouse.clear_pointer_gestures();
@@ -8109,7 +8171,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         ));
     }
     let mut perf_window = AttachPerfWindow::new();
-    let attach_started_at = Instant::now();
+    let attach_started_at = switchy_time::instant_now();
     let mut rendered_frame_count = 0_u64;
     let mut first_frame_emitted = false;
     let mut interactive_ready_emitted = false;
@@ -8303,8 +8365,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         tap(view_state.presentation_events.clone());
     }
     // What plugins post for this terminal, and which panes' bells reach it.
-    let attach_alerts =
-        std::sync::Arc::new(std::sync::RwLock::new(bmux_plugin::AttachAlerts::default()));
+    let attach_alerts = std::sync::Arc::new(switchy_thread::sync::RwLock::new(
+        bmux_plugin::AttachAlerts::default(),
+    ));
     view_state.attach_alerts = Some(attach_alerts.clone());
     apply_view_settings(&attach_config, &mut view_state, &attach_alerts);
     let alert_wake = attach_alerts
@@ -8320,7 +8383,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         events: view_state.presentation_events.clone(),
     };
     // Allocations of published UIs' layouts, sent to those UIs.
-    let allocation_feedback = std::sync::Arc::new(std::sync::RwLock::new(
+    let allocation_feedback = std::sync::Arc::new(switchy_thread::sync::RwLock::new(
         super::published_presentations::AllocationFeedback::default(),
     ));
     // What this attachment's plugins show, for its lifetime or until they change.
@@ -8335,7 +8398,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     .await;
     attach_plugins.hold_settings(configuration.live_settings(), &view_state);
     if let Some(notice) = configuration.first_notice() {
-        view_state.set_transient_status(notice.text, Instant::now(), notice.ttl);
+        view_state.set_transient_status(notice.text, switchy_time::instant_now(), notice.ttl);
     }
     let described_fired = attach_plugins.fired();
     let described_wake = described_fired.wake();
@@ -8389,7 +8452,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     schedule_remote_clipboard_sync(
         &mut view_state,
         ClipboardSyncTrigger::Connect,
-        Instant::now(),
+        switchy_time::instant_now(),
     );
     // `hydrate_attach_state_from_snapshot` populated
     // `cached_layout_state`; emit the first attach-layout snapshot so
@@ -8612,7 +8675,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             let backlogged = terminal.output_backlogged();
             if let Some(part) = image_parts.next(
                 &mut view_state.terminal_presenter,
-                Instant::now(),
+                switchy_time::instant_now(),
                 backlogged,
             ) {
                 if let Some(output) = terminal.output() {
@@ -8675,7 +8738,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             None
         };
         let background_repaint_deadline = view_state.background_repaint_pacer.deferred_deadline();
-        let animation_deadline = extension_animation_deadline(&view_state, Instant::now());
+        let animation_deadline = extension_animation_deadline(&view_state, switchy_time::instant_now());
         if std::mem::take(&mut view_state.producer_barriers_changed) {
             barrier_sync.changed();
         }
@@ -8698,7 +8761,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         if !view_state.output_push.panes.is_empty() {
             barrier_sync.announce();
         }
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         barrier_sync.start_due(
             now,
             !producer_fences.is_empty(),
@@ -8884,7 +8947,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         break 'host_input;
                     }
                     AttachHostEvent::Native(NativeAttachEvent::CopySelection) => {
-                        copy_native_selection(&mut view_state, Instant::now());
+                        copy_native_selection(&mut view_state, switchy_time::instant_now());
                         break 'host_input;
                     }
                     AttachHostEvent::Native(NativeAttachEvent::RetryPresentation { viewport_generation }) => {
@@ -9277,7 +9340,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     None => std::future::pending().await,
                 }
             } => {
-                let wake_now = Instant::now();
+                let wake_now = switchy_time::instant_now();
                 if let Some(deadline) = background_repaint_deadline {
                     view_state
                         .background_repaint_pacer
@@ -9318,12 +9381,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             view_state.catalog_needs_reconcile = false;
                         } else {
                             view_state.catalog_needs_refresh = true;
-                            catalog_retry.failed(Instant::now());
+                            catalog_retry.failed(switchy_time::instant_now());
                         }
                     }
                     Err(_) => {
                         view_state.catalog_needs_refresh = true;
-                        catalog_retry.failed(Instant::now());
+                        catalog_retry.failed(switchy_time::instant_now());
                     }
                 }
             }
@@ -9334,7 +9397,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     None => std::future::pending().await,
                 }
             } => {
-                let now = Instant::now();
+                let now = switchy_time::instant_now();
                 catalog_retry.elapse(now);
                 view_state.output_push.retry.elapse(now);
                 only_draws = true;
@@ -9346,7 +9409,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             }
             // A background read of the input producer barriers came back: apply it.
             read = barrier_sync.read_finished() => {
-                if let Some(barriers) = barrier_sync.finish(read, Instant::now()) {
+                if let Some(barriers) = barrier_sync.finish(read, switchy_time::instant_now()) {
                     let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
                         apply_input_producer_barriers(
                             terminal,
@@ -9382,7 +9445,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         resync_attach_view(&mut client, &mut view_state).await
                     ) {
                         Some(()) => view_state.link.resync_succeeded(),
-                        None => view_state.link.resync_failed(Instant::now()),
+                        None => view_state.link.resync_failed(switchy_time::instant_now()),
                     }
                 }
             }
@@ -9431,7 +9494,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     None => std::future::pending().await,
                 }
             } => {
-                let now = Instant::now();
+                let now = switchy_time::instant_now();
                 let expired: Vec<Uuid> = view_state
                     .pane_buffers
                     .iter_mut()
@@ -9517,7 +9580,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         attach_plugins.configure(&update.snapshot, &mut view_state);
                     }
                     if let Some(notice) = configuration.notice(&update) {
-                        view_state.set_transient_status(notice.text, Instant::now(), notice.ttl);
+                        view_state.set_transient_status(notice.text, switchy_time::instant_now(), notice.ttl);
                     }
                 }
                 // The configuration has the profile with its next change.
@@ -9525,7 +9588,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     view_state.mouse.clear_pointer_gestures();
                     view_state.set_transient_status(
                         format!("active profile: {profile}"),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
@@ -9542,7 +9605,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 let posted = attach_alerts
                     .write()
                     .map_or_default(|mut alerts| alerts.take());
-                let admitted = alert_gate.admit(posted, Instant::now());
+                let admitted = alert_gate.admit(posted, switchy_time::instant_now());
                 if !admitted.is_empty()
                     && let Err(error) = terminal.alert(&admitted)
                 {
@@ -9583,7 +9646,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                                 view_state.scrollback_cache.forget(request.pane, shown);
                             }
                             if images_failed.is_some() {
-                                view_state.set_transient_status(super::scrollback_fetch::HISTORY_IMAGES_MISSING, Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
+                                view_state.set_transient_status(super::scrollback_fetch::HISTORY_IMAGES_MISSING, switchy_time::instant_now(), ATTACH_TRANSIENT_STATUS_TTL);
                             }
                             #[cfg(any(
                                 feature = "image-sixel",
@@ -9612,7 +9675,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             view_state.scroll_started.remove(&request.pane);
                             view_state.pending_scroll.remove(&request.pane);
                             view_state.scroll_boundary.remove(&request.pane);
-                            view_state.set_transient_status(format!("history fetch failed: {error}"), Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
+                            view_state.set_transient_status(format!("history fetch failed: {error}"), switchy_time::instant_now(), ATTACH_TRANSIENT_STATUS_TTL);
                         }
                     }
                 } else if request.reusable_capture(
@@ -9693,7 +9756,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             (index, outcome) =
                 super::history_copy::next_finished(&mut view_state.history_copies) =>
             {
-                finish_history_copy(&mut view_state, index, outcome, Instant::now());
+                finish_history_copy(&mut view_state, index, outcome, switchy_time::instant_now());
             }
 
             // Armed only while a selection is dragged past an edge of its pane.
@@ -9703,7 +9766,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     None => std::future::pending().await,
                 }
             } => {
-                if scroll_attach_selection_drag(&mut view_state, Instant::now()) {
+                if scroll_attach_selection_drag(&mut view_state, switchy_time::instant_now()) {
                     let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Scrollback,
                         ensure_pane_scrollback_windows(&mut client, &mut view_state, false));
                 }
@@ -10051,7 +10114,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
         // Also when a gate below ends the pass: a status that stays expired would wake the loop
         // at once, every time.
-        let _ = view_state.clear_expired_transient_status(Instant::now());
+        let _ = view_state.clear_expired_transient_status(switchy_time::instant_now());
 
         // Admission has already revoked old pointer/output authority. Do not
         // fetch, compose, or synchronously deliver more old-geometry frames
@@ -10071,7 +10134,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             .observer
             .as_ref()
             .and_then(super::observer::AttachObserverPublisher::capture_deadline)
-            .is_some_and(|deadline| Instant::now() < deadline)
+            .is_some_and(|deadline| switchy_time::instant_now() < deadline)
         {
             observer_capture_pending = true;
             continue;
@@ -10118,11 +10181,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             &mut view_state,
             geometry,
             claim_key.as_deref(),
-            Instant::now(),
+            switchy_time::instant_now(),
         );
         rows_published = true;
 
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         for (pane_id, _) in expired_scrollback_pins(
             &view_state,
             epoch_secs_now(),
@@ -10481,8 +10544,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 None,
             )?;
             pre_render_preemptor.reset();
-            let presented_at = Instant::now();
-            let render_elapsed = render_started_at.elapsed();
+            let presented_at = switchy_time::instant_now();
+            let render_elapsed = switchy_time::instant_now().saturating_duration_since(render_started_at);
             view_state.frame_presented(presented_at);
             view_state.view_visibility.frame_drawn();
             view_state
@@ -10618,10 +10681,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             } else {
                 0
             };
-            let drain_start = Instant::now();
+            let drain_start = switchy_time::instant_now();
             for _round in 0..read_rounds {
                 perf_window.record_drain_round();
-                let drain_call_started_at = Instant::now();
+                let drain_call_started_at = switchy_time::instant_now();
                 // A runtime that is gone ends the whole attachment (not only
                 // this drain); a slow server leaves the rest for the next round.
                 let Some((frames, still_pending)) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::OutputDrain,
@@ -10640,7 +10703,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 view_state.link.note_round_trip();
                 let batch_bytes: usize = frames.iter().map(|frame| frame.encoded.len()).sum();
                 perf_window.record_drain_ipc(
-                    duration_millis_u64(drain_call_started_at.elapsed()),
+                    duration_millis_u64(switchy_time::instant_now().saturating_duration_since(drain_call_started_at)),
                     batch_bytes,
                 );
                 let applied = apply_pane_frames(&mut view_state, frames, &mut frame_needs_render);
@@ -10663,7 +10726,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 if !still_pending {
                     break;
                 }
-                if drain_start.elapsed() >= ATTACH_OUTPUT_DRAIN_TIME_BUDGET {
+                if switchy_time::instant_now().saturating_duration_since(drain_start) >= ATTACH_OUTPUT_DRAIN_TIME_BUDGET {
                     perf_window.record_drain_budget_hit();
                     break;
                 }
@@ -10769,7 +10832,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             && !frames_put_off
             && view_state
                 .background_repaint_pacer
-                .should_defer_background_only(Instant::now());
+                .should_defer_background_only(switchy_time::instant_now());
 
         let host_behind = frame_needs_render
             && !background_render_deferred
@@ -10781,7 +10844,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         if !frame_needs_render || background_render_deferred || render_deferred {
             if !frame_needs_render {
                 // The published status is what the screen shows, perhaps set again.
-                view_state.frame_presented(Instant::now());
+                view_state.frame_presented(switchy_time::instant_now());
             }
             maybe_emit_attach_perf_window(
                 &mut perf_emitter,
@@ -10851,8 +10914,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // Images waited to be asked for until this frame placed the last one.
             pass_due |= image_fetch_pending && !view_state.terminal_presenter.images_owed();
         }
-        let presented_at = Instant::now();
-        let render_elapsed = render_started_at.elapsed();
+        let presented_at = switchy_time::instant_now();
+        let render_elapsed = switchy_time::instant_now().saturating_duration_since(render_started_at);
         view_state.frame_presented(presented_at);
         view_state.view_visibility.frame_drawn();
         view_state
@@ -11034,7 +11097,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         .connection_lost()
         .or_else(|| paste_lost.then(|| "Paste stopped: the connection was lost".to_owned()));
     if let Some(notice) = notice {
-        view_state.set_transient_status(notice, Instant::now(), PASTE_STOPPED_STATUS_TTL);
+        view_state.set_transient_status(notice, switchy_time::instant_now(), PASTE_STOPPED_STATUS_TTL);
     }
     release_buttons_after_outage(&mut client, &mut view_state, released).await;
     terminal.set_attached_session_id(view_state.attached_id);
@@ -11083,7 +11146,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }
     if connection_alive && perf_emitter.level_at_least(perf_telemetry::PerfCaptureLevel::Basic) {
         let mut payload = serde_json::json!({
-            "attach_runtime_ms": duration_millis_u64(attach_started_at.elapsed()),
+            "attach_runtime_ms": duration_millis_u64(switchy_time::instant_now().saturating_duration_since(attach_started_at)),
             "exit_reason": exit_reason.label(),
             "rendered_frames": rendered_frame_count,
             "first_frame_recorded": first_frame_emitted,
@@ -11110,7 +11173,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
     switchy_log::info!(
         exit_reason = exit_reason.label(),
-        attach_runtime_ms = duration_millis_u64(attach_started_at.elapsed()),
+        attach_runtime_ms = duration_millis_u64(switchy_time::instant_now().saturating_duration_since(attach_started_at)),
         rendered_frames = rendered_frame_count,
         "attach.runtime.end"
     );
@@ -11494,7 +11557,7 @@ async fn handle_attach_stream_server_event(
                     display_capture.sync();
                     view_state.set_transient_status(
                         "recording cut started".to_string(),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
@@ -11503,7 +11566,7 @@ async fn handle_attach_stream_server_event(
                 }) => {
                     view_state.set_transient_status(
                         format!("recording cut created: {}", summary.path),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
@@ -11512,7 +11575,7 @@ async fn handle_attach_stream_server_event(
                 }) => {
                     view_state.set_transient_status(
                         format!("recording cut failed: {reason}"),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
@@ -11524,7 +11587,7 @@ async fn handle_attach_stream_server_event(
                 ) => {
                     view_state.set_transient_status(
                         format!("recording export started: {output_path}"),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
@@ -11536,7 +11599,7 @@ async fn handle_attach_stream_server_event(
                 ) => {
                     view_state.set_transient_status(
                         format!("recording exported: {output_path}"),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
@@ -11546,7 +11609,7 @@ async fn handle_attach_stream_server_event(
                     let status = format!("recording job {:?}: {:?}", job.kind, job.status);
                     view_state.set_transient_status(
                         status,
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
@@ -11556,7 +11619,7 @@ async fn handle_attach_stream_server_event(
                 }) => {
                     view_state.set_transient_status(
                         format!("recording export failed: {reason}"),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
@@ -11582,7 +11645,7 @@ async fn handle_attach_stream_server_event(
                     };
                     view_state.set_transient_status(
                         format!("{what} failed: {}", failure.reason),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         super::ipc_policy::ATTACH_FAILURE_STATUS_TTL,
                     );
                 }
@@ -12041,7 +12104,8 @@ fn handle_pane_runtime_plugin_event(
                 && view_state.retarget_settled_view_change.is_some_and(
                     |(settled_session, settled_at)| {
                         settled_session == session_id
-                            && settled_at.elapsed() <= RETARGET_SELF_VIEW_CHANGE_SUPPRESS_WINDOW
+                            && switchy_time::instant_now().saturating_duration_since(settled_at)
+                                <= RETARGET_SELF_VIEW_CHANGE_SUPPRESS_WINDOW
                     },
                 )
             {
@@ -12069,7 +12133,11 @@ fn handle_pane_runtime_plugin_event(
                 || format!("pane {} exited", short_uuid(pane_id)),
                 |reason| format!("pane {} exited: {reason}", short_uuid(pane_id)),
             );
-            view_state.set_transient_status(message, Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
+            view_state.set_transient_status(
+                message,
+                switchy_time::instant_now(),
+                ATTACH_TRANSIENT_STATUS_TTL,
+            );
             PaneRuntimePluginEventOutcome::default()
         }
         pane_events::PaneEvent::Restarted {
@@ -12094,7 +12162,7 @@ fn handle_pane_runtime_plugin_event(
                 .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
             view_state.set_transient_status(
                 format!("pane {} restarted", short_uuid(pane_id)),
-                Instant::now(),
+                switchy_time::instant_now(),
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
             PaneRuntimePluginEventOutcome::default()
@@ -12285,7 +12353,7 @@ pub fn suspend_attach_input_target(view_state: &mut AttachViewState) {
     }
     view_state.set_transient_status(
         "no input target".to_string(),
-        Instant::now(),
+        switchy_time::instant_now(),
         ATTACH_TRANSIENT_STATUS_TTL,
     );
     view_state
@@ -12540,13 +12608,13 @@ fn resume_view_after_reconnect(
     if view_state.committed_source.take().is_some() {
         view_state.set_transient_status(
             "reconnected; committed view publication stopped with the old connection",
-            Instant::now(),
+            switchy_time::instant_now(),
             Duration::from_secs(5),
         );
     } else {
         view_state.set_transient_status(
             "reconnected to server",
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
@@ -12591,7 +12659,7 @@ pub async fn retarget_attach_to_context(
         return Ok(());
     }
     leave_panes(client, view_state).await;
-    let started_at = Instant::now();
+    let started_at = switchy_time::instant_now();
     let from_context_id = view_state.attached_context_id;
     let from_session_id = view_state.attached_id;
     debug!(
@@ -12604,7 +12672,7 @@ pub async fn retarget_attach_to_context(
     // Retiring it here discards the theme owner's applied components/preview
     // while leaving its selection initialized. Publish the new layout into the
     // existing view instead; final attach cleanup owns the retirement barrier.
-    let retarget_service_started = Instant::now();
+    let retarget_service_started = switchy_time::instant_now();
     let geometry = selected_attach_geometry(view_state);
     let insets = resolved_attach_viewport_insets(geometry, &view_state.presentation_layouts);
     let attach_info = match client
@@ -12632,11 +12700,13 @@ pub async fn retarget_attach_to_context(
             return Err(error);
         }
     };
-    let retarget_service_us = retarget_service_started.elapsed().as_micros();
+    let retarget_service_us = switchy_time::instant_now()
+        .saturating_duration_since(retarget_service_started)
+        .as_micros();
     let select_us = 0_u128;
     let open_us = retarget_service_us;
     let viewport_us = 0_u128;
-    let hydrate_started = Instant::now();
+    let hydrate_started = switchy_time::instant_now();
     adopt_confirmed_attach_target(
         client,
         view_state,
@@ -12647,8 +12717,11 @@ pub async fn retarget_attach_to_context(
         false,
     )
     .await?;
-    let hydrate_us = hydrate_started.elapsed().as_micros();
-    view_state.retarget_settled_view_change = Some((view_state.attached_id, Instant::now()));
+    let hydrate_us = switchy_time::instant_now()
+        .saturating_duration_since(hydrate_started)
+        .as_micros();
+    view_state.retarget_settled_view_change =
+        Some((view_state.attached_id, switchy_time::instant_now()));
     // Move the non-critical status catalog refresh off the pre-render critical
     // path so Frame #1 of the newly selected tab renders immediately; the
     // attach loop flushes this right after painting (unless `CatalogEvent::Changed`
@@ -12661,7 +12734,7 @@ pub async fn retarget_attach_to_context(
         to_context_id = ?view_state.attached_context_id,
         to_session_id = %view_state.attached_id,
         can_write = view_state.can_write,
-        elapsed_ms = started_at.elapsed().as_millis(),
+        elapsed_ms = switchy_time::instant_now().saturating_duration_since(started_at).as_millis(),
         "attach.retarget.done"
     );
     emit_attach_phase_timing(&serde_json::json!({
@@ -12677,7 +12750,7 @@ pub async fn retarget_attach_to_context(
         "viewport_us": viewport_us,
         "hydrate_us": hydrate_us,
         "catalog_us": catalog_us,
-        "total_us": started_at.elapsed().as_micros(),
+        "total_us": switchy_time::instant_now().saturating_duration_since(started_at).as_micros(),
     }));
     Ok(())
 }
@@ -12813,7 +12886,7 @@ async fn run_attach_plugin_command_pipeline(
     command_name: &str,
     args: &[String],
 ) -> std::result::Result<AttachPluginCommandPipelineExecution, ClientError> {
-    let started_at = Instant::now();
+    let started_at = switchy_time::instant_now();
     let checked = bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(client);
     let pipeline = build_attach_plugin_command_pipeline(plugin_id, command_name, args, checked)?;
     let mut results = client.invoke_service_pipeline_raw(pipeline).await?;
@@ -12833,7 +12906,7 @@ async fn run_attach_plugin_command_pipeline(
         "phase": "attach.plugin_command_pipeline",
         "plugin_id": plugin_id,
         "command_name": command_name,
-        "total_us": started_at.elapsed().as_micros(),
+        "total_us": switchy_time::instant_now().saturating_duration_since(started_at).as_micros(),
     }));
     Ok(execution)
 }
@@ -12978,14 +13051,18 @@ pub async fn handle_attach_plugin_command_action(
     if plugin_id == "bmux.broadcast" {
         let message =
             super::committed_source::control(client, view_state, command_name, args).await;
-        view_state.set_transient_status(message, Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
+        view_state.set_transient_status(
+            message,
+            switchy_time::instant_now(),
+            ATTACH_TRANSIENT_STATUS_TTL,
+        );
         return Ok(());
     }
     if plugin_id == "bmux.pane_runtime" && command_name == "scrollback-mode-set" {
         let Some(pane_id) = view_state.focused_pane_id() else {
             view_state.set_transient_status(
                 "no focused pane",
-                Instant::now(),
+                switchy_time::instant_now(),
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
             return Ok(());
@@ -13005,7 +13082,7 @@ pub async fn handle_attach_plugin_command_action(
             _ => {
                 view_state.set_transient_status(
                     "scrollback-mode-set expects live, frozen, or toggle",
-                    Instant::now(),
+                    switchy_time::instant_now(),
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
                 return Ok(());
@@ -13031,7 +13108,7 @@ pub async fn handle_attach_plugin_command_action(
             ) {
                 view_state.set_transient_status(
                     format!("failed persisting scrollback mode: {error}"),
-                    Instant::now(),
+                    switchy_time::instant_now(),
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
                 return Ok(());
@@ -13039,7 +13116,7 @@ pub async fn handle_attach_plugin_command_action(
         } else if let Err(error) = set_runtime_mode(&paths, view_state.attached_id, pane_id, mode) {
             view_state.set_transient_status(
                 format!("failed setting scrollback mode: {error}"),
-                Instant::now(),
+                switchy_time::instant_now(),
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
             return Ok(());
@@ -13052,7 +13129,7 @@ pub async fn handle_attach_plugin_command_action(
                     bmux_config::ScrollbackMode::Frozen => "frozen",
                 }
             ),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
         return Ok(());
@@ -13068,8 +13145,8 @@ pub async fn handle_attach_plugin_command_action(
         return Ok(());
     }
     view_state.retarget_settled_view_change = None;
-    let total_started = Instant::now();
-    let before_started = Instant::now();
+    let total_started = switchy_time::instant_now();
+    let before_started = switchy_time::instant_now();
     // Use the locally tracked attached context id directly when known instead
     // of blocking every keypress command on a pre-command `current-context` RPC.
     let before_context_id = if let Some(context_id) = view_state.attached_context_id {
@@ -13095,7 +13172,9 @@ pub async fn handle_attach_plugin_command_action(
     } else {
         None
     };
-    let before_us = before_started.elapsed().as_micros();
+    let before_us = switchy_time::instant_now()
+        .saturating_duration_since(before_started)
+        .as_micros();
     debug!(
         plugin_id = %plugin_id,
         command_name = %command_name,
@@ -13104,7 +13183,7 @@ pub async fn handle_attach_plugin_command_action(
         attached_session_id = %view_state.attached_id,
         "attach.plugin_command.start"
     );
-    let policy_started = Instant::now();
+    let policy_started = switchy_time::instant_now();
     let execution_kind = match enforce_hot_path_plugin_policy(
         client,
         view_state.command_state.as_ref(),
@@ -13117,7 +13196,9 @@ pub async fn handle_attach_plugin_command_action(
     {
         Ok(execution) => execution,
         Err(error) => {
-            let policy_us = policy_started.elapsed().as_micros();
+            let policy_us = switchy_time::instant_now()
+                .saturating_duration_since(policy_started)
+                .as_micros();
             warn!(
                 plugin_id = %plugin_id,
                 command_name = %command_name,
@@ -13128,7 +13209,7 @@ pub async fn handle_attach_plugin_command_action(
             );
             view_state.set_transient_status(
                 format!("plugin action denied by policy: {error:#}"),
-                Instant::now(),
+                switchy_time::instant_now(),
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
             emit_attach_plugin_command_timing(
@@ -13145,13 +13226,17 @@ pub async fn handle_attach_plugin_command_action(
                 0,
                 0,
                 0,
-                total_started.elapsed().as_micros(),
+                switchy_time::instant_now()
+                    .saturating_duration_since(total_started)
+                    .as_micros(),
             );
             return Ok(());
         }
     };
-    let policy_us = policy_started.elapsed().as_micros();
-    let run_started = Instant::now();
+    let policy_us = switchy_time::instant_now()
+        .saturating_duration_since(policy_started)
+        .as_micros();
+    let run_started = switchy_time::instant_now();
     let command_execution = match attach_plugin_command_execution_route(&execution_kind) {
         AttachPluginCommandExecutionRoute::ProviderPipeline => {
             run_attach_plugin_command_pipeline(client, plugin_id, command_name, args).await
@@ -13242,7 +13327,9 @@ pub async fn handle_attach_plugin_command_action(
     };
     match command_execution {
         Err(error) => {
-            let run_us = run_started.elapsed().as_micros();
+            let run_us = switchy_time::instant_now()
+                .saturating_duration_since(run_started)
+                .as_micros();
             warn!(
                 plugin_id = %plugin_id,
                 command_name = %command_name,
@@ -13251,7 +13338,7 @@ pub async fn handle_attach_plugin_command_action(
             );
             view_state.set_transient_status(
                 format!("plugin command failed: {}", map_attach_client_error(error)),
-                Instant::now(),
+                switchy_time::instant_now(),
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
             emit_attach_plugin_command_timing(
@@ -13268,11 +13355,15 @@ pub async fn handle_attach_plugin_command_action(
                 0,
                 0,
                 0,
-                total_started.elapsed().as_micros(),
+                switchy_time::instant_now()
+                    .saturating_duration_since(total_started)
+                    .as_micros(),
             );
         }
         Ok(execution) => {
-            let run_us = run_started.elapsed().as_micros();
+            let run_us = switchy_time::instant_now()
+                .saturating_duration_since(run_started)
+                .as_micros();
             let status = execution.status;
             let outcome_status_message = status_message_from_command_outcome(&execution.outcome);
             if status != 0 {
@@ -13317,7 +13408,7 @@ pub async fn handle_attach_plugin_command_action(
                 });
                 view_state.set_transient_status(
                     status_text,
-                    Instant::now(),
+                    switchy_time::instant_now(),
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
                 emit_attach_plugin_command_timing(
@@ -13334,23 +13425,27 @@ pub async fn handle_attach_plugin_command_action(
                     0,
                     0,
                     0,
-                    total_started.elapsed().as_micros(),
+                    switchy_time::instant_now()
+                        .saturating_duration_since(total_started)
+                        .as_micros(),
                 );
                 return Ok(());
             }
 
-            let outcome_started = Instant::now();
+            let outcome_started = switchy_time::instant_now();
             let outcome_applied =
                 match apply_plugin_command_outcome(client, view_state, execution.outcome).await {
                     Ok(applied) => applied,
                     Err(error) => {
-                        let outcome_us = outcome_started.elapsed().as_micros();
+                        let outcome_us = switchy_time::instant_now()
+                            .saturating_duration_since(outcome_started)
+                            .as_micros();
                         view_state.set_transient_status(
                             format!(
                                 "plugin outcome apply failed: {}",
                                 map_attach_client_error(error)
                             ),
-                            Instant::now(),
+                            switchy_time::instant_now(),
                             ATTACH_TRANSIENT_STATUS_TTL,
                         );
                         emit_attach_plugin_command_timing(
@@ -13367,14 +13462,18 @@ pub async fn handle_attach_plugin_command_action(
                             outcome_us,
                             0,
                             0,
-                            total_started.elapsed().as_micros(),
+                            switchy_time::instant_now()
+                                .saturating_duration_since(total_started)
+                                .as_micros(),
                         );
                         return Ok(());
                     }
                 };
-            let outcome_us = outcome_started.elapsed().as_micros();
+            let outcome_us = switchy_time::instant_now()
+                .saturating_duration_since(outcome_started)
+                .as_micros();
 
-            let after_started = Instant::now();
+            let after_started = switchy_time::instant_now();
             let after_context_id = if outcome_applied {
                 None
             } else {
@@ -13382,7 +13481,9 @@ pub async fn handle_attach_plugin_command_action(
                     .await
                     .map_or(None, |context| context.map(|entry| entry.id))
             };
-            let mut after_us = after_started.elapsed().as_micros();
+            let mut after_us = switchy_time::instant_now()
+                .saturating_duration_since(after_started)
+                .as_micros();
             debug!(
                 plugin_id = %plugin_id,
                 command_name = %command_name,
@@ -13406,11 +13507,13 @@ pub async fn handle_attach_plugin_command_action(
                     fallback_context_id = %fallback_context_id,
                     "attach.plugin_command.fallback_retarget"
                 );
-                let retarget_started = Instant::now();
+                let retarget_started = switchy_time::instant_now();
                 if let Err(error) =
                     retarget_attach_to_context(client, view_state, fallback_context_id).await
                 {
-                    let retarget_us = retarget_started.elapsed().as_micros();
+                    let retarget_us = switchy_time::instant_now()
+                        .saturating_duration_since(retarget_started)
+                        .as_micros();
                     warn!(
                         plugin_id = %plugin_id,
                         command_name = %command_name,
@@ -13423,7 +13526,7 @@ pub async fn handle_attach_plugin_command_action(
                             "plugin fallback retarget failed: {}",
                             map_attach_client_error(error)
                         ),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                     emit_attach_plugin_command_timing(
@@ -13440,11 +13543,15 @@ pub async fn handle_attach_plugin_command_action(
                         outcome_us,
                         after_us,
                         retarget_us,
-                        total_started.elapsed().as_micros(),
+                        switchy_time::instant_now()
+                            .saturating_duration_since(total_started)
+                            .as_micros(),
                     );
                     return Ok(());
                 }
-                let retarget_us = retarget_started.elapsed().as_micros();
+                let retarget_us = switchy_time::instant_now()
+                    .saturating_duration_since(retarget_started)
+                    .as_micros();
                 emit_attach_plugin_command_timing(
                     plugin_id,
                     command_name,
@@ -13459,7 +13566,9 @@ pub async fn handle_attach_plugin_command_action(
                     outcome_us,
                     after_us,
                     retarget_us,
-                    total_started.elapsed().as_micros(),
+                    switchy_time::instant_now()
+                        .saturating_duration_since(total_started)
+                        .as_micros(),
                 );
                 return Ok(());
             }
@@ -13474,7 +13583,9 @@ pub async fn handle_attach_plugin_command_action(
                             .map(|context| context.id)
                             .collect::<std::collections::BTreeSet<_>>()
                     });
-                after_us = after_started.elapsed().as_micros();
+                after_us = switchy_time::instant_now()
+                    .saturating_duration_since(after_started)
+                    .as_micros();
                 ids
             } else {
                 None
@@ -13493,11 +13604,13 @@ pub async fn handle_attach_plugin_command_action(
                     fallback_context_id = %fallback_context_id,
                     "attach.plugin_command.new_context_fallback_retarget"
                 );
-                let retarget_started = Instant::now();
+                let retarget_started = switchy_time::instant_now();
                 if let Err(error) =
                     retarget_attach_to_context(client, view_state, fallback_context_id).await
                 {
-                    let retarget_us = retarget_started.elapsed().as_micros();
+                    let retarget_us = switchy_time::instant_now()
+                        .saturating_duration_since(retarget_started)
+                        .as_micros();
                     warn!(
                         plugin_id = %plugin_id,
                         command_name = %command_name,
@@ -13510,7 +13623,7 @@ pub async fn handle_attach_plugin_command_action(
                             "plugin new-context fallback failed: {}",
                             map_attach_client_error(error)
                         ),
-                        Instant::now(),
+                        switchy_time::instant_now(),
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                     emit_attach_plugin_command_timing(
@@ -13527,11 +13640,15 @@ pub async fn handle_attach_plugin_command_action(
                         outcome_us,
                         after_us,
                         retarget_us,
-                        total_started.elapsed().as_micros(),
+                        switchy_time::instant_now()
+                            .saturating_duration_since(total_started)
+                            .as_micros(),
                     );
                     return Ok(());
                 }
-                let retarget_us = retarget_started.elapsed().as_micros();
+                let retarget_us = switchy_time::instant_now()
+                    .saturating_duration_since(retarget_started)
+                    .as_micros();
                 emit_attach_plugin_command_timing(
                     plugin_id,
                     command_name,
@@ -13546,7 +13663,9 @@ pub async fn handle_attach_plugin_command_action(
                     outcome_us,
                     after_us,
                     retarget_us,
-                    total_started.elapsed().as_micros(),
+                    switchy_time::instant_now()
+                        .saturating_duration_since(total_started)
+                        .as_micros(),
                 );
                 return Ok(());
             }
@@ -13554,7 +13673,7 @@ pub async fn handle_attach_plugin_command_action(
             if let Some(message) = outcome_status_message {
                 view_state.set_transient_status(
                     message,
-                    Instant::now(),
+                    switchy_time::instant_now(),
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
             }
@@ -13577,7 +13696,9 @@ pub async fn handle_attach_plugin_command_action(
                 outcome_us,
                 after_us,
                 0,
-                total_started.elapsed().as_micros(),
+                switchy_time::instant_now()
+                    .saturating_duration_since(total_started)
+                    .as_micros(),
             );
         }
     }
@@ -15955,16 +16076,17 @@ fn resolve_host_left_right_margins(
 /// from the client's environment: a pane's curly or colored underline reaches the host as is,
 /// or as a plain underline where the host is not known to show it.
 fn host_output_features() -> bmux_tui::capabilities::TerminalOutputFeatures {
-    static FEATURES: std::sync::OnceLock<bmux_tui::capabilities::TerminalOutputFeatures> =
-        std::sync::OnceLock::new();
-    *FEATURES.get_or_init(bmux_tui::capabilities::TerminalOutputFeatures::detect)
+    static FEATURES: RunShared<bmux_tui::capabilities::TerminalOutputFeatures> =
+        RunShared::new(bmux_tui::capabilities::TerminalOutputFeatures::detect);
+    FEATURES.with(|features| *features)
 }
 
 /// Whether the host terminal implements left/right margins, so a pane narrower than the screen
 /// can be scrolled in place (detected once from the client's environment).
 fn host_left_right_margins() -> bool {
-    static MARGINS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *MARGINS.get_or_init(bmux_tui::capabilities::TerminalCapabilities::left_right_margins)
+    static MARGINS: RunShared<bool> =
+        RunShared::new(bmux_tui::capabilities::TerminalCapabilities::left_right_margins);
+    MARGINS.with(|margins| *margins)
 }
 
 struct RetainedDamagePlan {
@@ -16595,7 +16717,7 @@ fn extension_sources(
 }
 
 fn finish_presented_scroll_tracking(view: &mut AttachViewState) {
-    let now = Instant::now();
+    let now = switchy_time::instant_now();
     view.scroll_started.retain(|pane, (first, latest)| {
         if view.pending_scroll.contains_key(pane) {
             return true;
@@ -17055,7 +17177,9 @@ fn render_attach_frame_inner(
     content_only: bool,
 ) -> Result<AttachFrameRenderStats> {
     view_state.replay_log.rendering();
-    let frame_started_at = PhaseChannel::Attach.enabled().then(Instant::now);
+    let frame_started_at = PhaseChannel::Attach
+        .enabled()
+        .then(switchy_time::instant_now);
     let mut damage_policy = DamageCoalescingPolicy {
         max_rects: damage_config.max_rects,
         max_area_percent: damage_config.max_area_percent,
@@ -17461,9 +17585,14 @@ fn render_attach_frame_inner(
     };
 
     let composition_ns = frame_started_at.map_or(0, |start| {
-        u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+        u64::try_from(
+            switchy_time::instant_now()
+                .saturating_duration_since(start)
+                .as_nanos(),
+        )
+        .unwrap_or(u64::MAX)
     });
-    let terminal_write_started_at = Instant::now();
+    let terminal_write_started_at = switchy_time::instant_now();
     // The retained damage plan and resolved cursor are the change authority.
     // Do not repair/copy/serialize an unchanged observer frame merely because
     // an unrelated server event woke attach. Initial admission is always full.
@@ -17528,7 +17657,8 @@ fn render_attach_frame_inner(
     view_state
         .replay_log
         .presented(frame_bytes.len(), scene_render_stats.pane_rows_scrolled);
-    let output_elapsed = terminal_write_started_at.elapsed();
+    let output_elapsed =
+        switchy_time::instant_now().saturating_duration_since(terminal_write_started_at);
     let terminal_write_ms = duration_millis_u64(output_elapsed);
     let output_acceptance_ns = u64::try_from(output_elapsed.as_nanos()).unwrap_or(u64::MAX);
     view_state.last_cursor_state = pending_cursor_state;
@@ -17770,7 +17900,7 @@ pub async fn reconcile_attached_session_from_catalog(
         return Ok(false);
     }
 
-    let started_at = Instant::now();
+    let started_at = switchy_time::instant_now();
     trace!(
         context_id = %context_id,
         previous_session_id = %view_state.attached_id,
@@ -17791,7 +17921,7 @@ pub async fn reconcile_attached_session_from_catalog(
     trace!(
         context_id = ?view_state.attached_context_id,
         refreshed_session_id = %view_state.attached_id,
-        elapsed_ms = started_at.elapsed().as_millis(),
+        elapsed_ms = switchy_time::instant_now().saturating_duration_since(started_at).as_millis(),
         "attach.catalog_reconcile.done"
     );
 
@@ -17855,7 +17985,9 @@ pub fn attach_keymap_from_bindings(
     bindings: &AttachKeybindingSets,
 ) -> crate::input::Keymap {
     try_attach_keymap_from_bindings(config, bindings).unwrap_or_else(|error| {
-        eprintln!("bmux warning: invalid attach keymap config, using defaults ({error})");
+        switchy_process::eprintln!(
+            "bmux warning: invalid attach keymap config, using defaults ({error})"
+        );
         default_attach_keymap()
     })
 }
@@ -18015,7 +18147,9 @@ pub fn normalize_attach_keybinding_sets(
     runtime.retain(|chord, _| {
         crate::input::parse_key_chord(chord)
             .inspect_err(|error| {
-                eprintln!("bmux warning: dropping invalid runtime key '{chord}' ({error})");
+                switchy_process::eprintln!(
+                    "bmux warning: dropping invalid runtime key '{chord}' ({error})"
+                );
             })
             .is_ok()
     });
@@ -18221,7 +18355,7 @@ pub fn normalize_attach_keybindings(
                 }
                 Ok(_) => None,
                 Err(error) => {
-                    eprintln!(
+                    switchy_process::eprintln!(
                         "bmux warning: dropping invalid {scope} keybinding '{chord}' -> '{action_name}' ({error})"
                     );
                     None
@@ -18970,7 +19104,7 @@ async fn handle_attach_mouse_scrollback_with_window(
         && !was_active
         && view_state.scrollback_active_for(pane_id)
     {
-        pin_scrollback_if_configured(client, view_state, pane_id, Instant::now()).await;
+        pin_scrollback_if_configured(client, view_state, pane_id, switchy_time::instant_now()).await;
     }
 
     ensure_pane_scrollback_windows(client, view_state, false)?;
@@ -19127,7 +19261,7 @@ async fn pin_scrollback_if_configured(
 }
 
 fn epoch_secs_now() -> u64 {
-    SystemTime::now()
+    switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs())
 }
@@ -19401,7 +19535,7 @@ async fn hydrate_attach_state_from_snapshot_once(
     for chunk in chunks {
         if structured_hydrated.contains(&chunk.pane_id) {
             if let Some(buffer) = view_state.pane_buffers.get_mut(&chunk.pane_id) {
-                buffer.adopt_sync_update(chunk.sync_update_active, Instant::now());
+                buffer.adopt_sync_update(chunk.sync_update_active, switchy_time::instant_now());
                 buffer.expected_stream_start = Some(chunk.stream_end);
             }
             continue;
@@ -19421,7 +19555,7 @@ async fn hydrate_attach_state_from_snapshot_once(
             },
         );
         if let Some(buffer) = view_state.pane_buffers.get_mut(&chunk.pane_id) {
-            buffer.adopt_sync_update(chunk.sync_update_active, Instant::now());
+            buffer.adopt_sync_update(chunk.sync_update_active, switchy_time::instant_now());
             buffer.expected_stream_start = Some(chunk.stream_end);
         }
     }
@@ -19479,7 +19613,7 @@ async fn hydrate_attach_revealed_panes_from_snapshot(
         }
         if structured_hydrated.contains(&chunk.pane_id) {
             if let Some(buffer) = view_state.pane_buffers.get_mut(&chunk.pane_id) {
-                buffer.adopt_sync_update(chunk.sync_update_active, Instant::now());
+                buffer.adopt_sync_update(chunk.sync_update_active, switchy_time::instant_now());
                 buffer.expected_stream_start = Some(chunk.stream_end);
             }
             continue;
@@ -19497,7 +19631,7 @@ async fn hydrate_attach_revealed_panes_from_snapshot(
             },
         );
         if let Some(buffer) = view_state.pane_buffers.get_mut(&chunk.pane_id) {
-            buffer.adopt_sync_update(chunk.sync_update_active, Instant::now());
+            buffer.adopt_sync_update(chunk.sync_update_active, switchy_time::instant_now());
             buffer.expected_stream_start = Some(chunk.stream_end);
         }
     }
@@ -19810,7 +19944,7 @@ async fn handle_attached_session_removed(
                 "session {} closed; switched to active session",
                 short_uuid(removed_session_id)
             ),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
         return Ok(Some(AttachLoopControl::Continue));
@@ -19888,7 +20022,7 @@ async fn reconcile_after_catalog_change(
                 "catalog reconcile failed: {}",
                 map_attach_client_error(error)
             ),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
@@ -19951,7 +20085,7 @@ async fn handle_clients_plugin_event(
                 // mode is active and `println!` would overwrite pane content.
                 view_state.set_transient_status(
                     "read-only attach: input disabled".to_string(),
-                    Instant::now(),
+                    switchy_time::instant_now(),
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
             }
@@ -19967,7 +20101,7 @@ async fn handle_clients_plugin_event(
             // mode is active and `println!` would corrupt rendering.
             view_state.set_transient_status(
                 "follow target disconnected; staying on current session".to_string(),
-                Instant::now(),
+                switchy_time::instant_now(),
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
         }
@@ -20245,7 +20379,7 @@ async fn complete_remote_clipboard_sync(
         switchy_async::task::JoinError,
     >,
 ) {
-    let completed_at = Instant::now();
+    let completed_at = switchy_time::instant_now();
     let read_result = match task_result {
         Ok(Ok(read)) => Ok(read),
         Ok(Err(error)) => Err(bmux_error::err!("{error}")),
@@ -21637,9 +21771,11 @@ async fn invoke_plugin_surface_pointer_event(
         )
     });
     let click_count = if event.phase == bmux_attach_pipeline::RetainedPointerPhase::Down {
-        view_state
-            .clicks
-            .press(event.hit.region_id.clone(), event.button, Instant::now())
+        view_state.clicks.press(
+            event.hit.region_id.clone(),
+            event.button,
+            switchy_time::instant_now(),
+        )
     } else {
         0
     };
@@ -21716,7 +21852,7 @@ async fn invoke_plugin_surface_pointer_event(
     if let Some(message) = result.status_message.as_deref() {
         view_state.set_transient_status(
             truncate_attach_status_message(message),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
@@ -21899,7 +22035,7 @@ async fn try_handle_plugin_surface_paste(view_state: &mut AttachViewState, text:
     if let Some(message) = result.status_message {
         view_state.set_transient_status(
             truncate_attach_status_message(&message),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
@@ -21994,7 +22130,7 @@ async fn try_handle_plugin_surface_key(
     if let Some(message) = result.status_message.as_deref() {
         view_state.set_transient_status(
             truncate_attach_status_message(message),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
@@ -22046,7 +22182,7 @@ async fn apply_presentation_command_result(
     if let Some(message) = result.status_message.as_deref() {
         view_state.set_transient_status(
             truncate_attach_status_message(message),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
@@ -22083,7 +22219,11 @@ async fn execute_surface_action(
                 .mark_retained_surfaces_dirty(AttachDirtySource::PluginCommand);
         }
         if let Some(message) = result.status_message {
-            view_state.set_transient_status(message, Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
+            view_state.set_transient_status(
+                message,
+                switchy_time::instant_now(),
+                ATTACH_TRANSIENT_STATUS_TTL,
+            );
         }
     }
     finish_surface_action(view_state, consumed, outcome)
@@ -22099,7 +22239,7 @@ fn finish_surface_action<T>(
     if let Err(error) = outcome {
         view_state.set_transient_status(
             truncate_attach_status_message(&format!("plugin surface action failed: {error}")),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
         view_state
@@ -22217,7 +22357,7 @@ fn apply_attach_input_result(
     if let Some(message) = result.status_message.as_deref() {
         view_state.set_transient_status(
             truncate_attach_status_message(message),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
@@ -23664,7 +23804,7 @@ pub fn attach_pane_input_mode(
 fn clipboard_paste_unavailable(view: &mut AttachViewState) {
     view.set_transient_status(
         "Clipboard paste unavailable".to_owned(),
-        Instant::now(),
+        switchy_time::instant_now(),
         ATTACH_TRANSIENT_STATUS_TTL,
     );
 }
@@ -23750,7 +23890,7 @@ fn native_paste_text(
     if !there {
         view.set_transient_status(
             "Paste cancelled: the focus moved".to_owned(),
-            Instant::now(),
+            switchy_time::instant_now(),
             PASTE_STOPPED_STATUS_TTL,
         );
         return None;
@@ -23768,7 +23908,7 @@ async fn paste_primary_into(
     if focused_attach_pane_id(view) != Some(pane) {
         focus_attach_pane(client, view, pane).await?;
     }
-    if open_pane_for_input(client, view, Instant::now()).await
+    if open_pane_for_input(client, view, switchy_time::instant_now()).await
         && let Some(bytes) = pane_paste_bytes(view, text)
     {
         send_attach_bytes_to_focused(client, view, bytes).await?;
@@ -23798,14 +23938,14 @@ fn native_copy_done(
         }
         view.set_transient_status(
             "The selection cannot be pasted with the middle button".to_owned(),
-            Instant::now(),
+            switchy_time::instant_now(),
             ATTACH_TRANSIENT_STATUS_TTL,
         );
         return;
     }
     view.set_transient_status(
         format_clipboard_service_error(&bmux_error::err!("{error}")),
-        Instant::now(),
+        switchy_time::instant_now(),
         ATTACH_TRANSIENT_STATUS_TTL,
     );
 }
@@ -24596,7 +24736,10 @@ pub fn maybe_begin_attach_mouse_selection_drag(
         return false;
     };
 
-    let now = view_state.mouse.last_event_at.unwrap_or_else(Instant::now);
+    let now = view_state
+        .mouse
+        .last_event_at
+        .unwrap_or_else(switchy_time::instant_now);
     let clicks = view_state
         .mouse
         .pane_clicks
@@ -25155,7 +25298,11 @@ async fn send_pane_input(
         .send(client, session_id, pane_id, bytes)
         .await?
     {
-        view_state.set_transient_status(refusal, Instant::now(), PASTE_STOPPED_STATUS_TTL);
+        view_state.set_transient_status(
+            refusal,
+            switchy_time::instant_now(),
+            PASTE_STOPPED_STATUS_TTL,
+        );
     }
     Ok(())
 }
@@ -25180,7 +25327,11 @@ fn pane_mouse_bytes(
 /// a program is in the middle of, and release the buttons held on panes.
 async fn leave_panes(client: &mut StreamingBmuxClient, view_state: &mut AttachViewState) {
     if let Some(notice) = view_state.pane_transfers.leave(client).await {
-        view_state.set_transient_status(notice, Instant::now(), PASTE_STOPPED_STATUS_TTL);
+        view_state.set_transient_status(
+            notice,
+            switchy_time::instant_now(),
+            PASTE_STOPPED_STATUS_TTL,
+        );
     }
     release_pane_presses(client, view_state).await;
 }
@@ -25513,7 +25664,7 @@ pub(super) fn committed_pointer_border_intent(
         return None;
     }
     if view.mouse.config.resize_borders
-        && let Some(resize) = resize_separator_at(layout, column, row, Instant::now())
+        && let Some(resize) = resize_separator_at(layout, column, row, switchy_time::instant_now())
     {
         return Some(
             match (resize.horizontal.is_some(), resize.vertical.is_some()) {
@@ -25780,7 +25931,7 @@ fn rect_max_y(rect: AttachRect) -> Option<u16> {
 }
 
 pub fn restore_terminal_after_attach_ui() -> Result<()> {
-    let mut stdout = io::stdout();
+    let mut stdout = switchy_process::stdout();
     // Safety net: restore terminal input flags in case the drop guard didn't run.
     #[cfg(feature = "kitty-keyboard")]
     let _ = queue!(stdout, bmux_terminal::event::PopKeyboardEnhancementFlags);
@@ -26625,7 +26776,7 @@ mod tests {
                 mouse,
                 state,
                 None,
-                Instant::now(),
+                switchy_time::instant_now(),
                 TerminalGeometry { cols: 80, rows: 24 },
             )
             .await
@@ -27142,7 +27293,7 @@ mod tests {
             let buffer = state.pane_buffers.get_mut(&pane_id).unwrap();
             buffer.sync_update_in_progress = true;
             buffer.sync_update_hold =
-                bmux_attach_pipeline::types::SyncUpdateHold::Since(Instant::now());
+                bmux_attach_pipeline::types::SyncUpdateHold::Since(switchy_time::instant_now());
             render_observed_test_frame(&mut state, &layout);
             assert!(
                 observer.latest().is_none(),
@@ -27153,7 +27304,7 @@ mod tests {
                 .get_mut(&pane_id)
                 .unwrap()
                 .sync_update_hold = bmux_attach_pipeline::types::SyncUpdateHold::Since(
-                Instant::now()
+                switchy_time::instant_now()
                     .checked_sub(bmux_attach_pipeline::types::SYNC_UPDATE_TIMEOUT * 2)
                     .expect("the clock is past twice the bound"),
             );
@@ -27162,7 +27313,7 @@ mod tests {
                     .pane_buffers
                     .get_mut(&pane_id)
                     .unwrap()
-                    .expire_sync_update(Instant::now()),
+                    .expire_sync_update(switchy_time::instant_now()),
                 "the update outlived its bound"
             );
             render_observed_test_frame(&mut state, &layout);
@@ -27191,7 +27342,9 @@ mod tests {
         state.presentation_only = true;
         state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
         let (mut publisher, observer) = super::super::observer::attach_observer_channel();
-        let reports = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let reports = Arc::new(switchy_thread::sync::Mutex::new(
+            Vec::<Option<String>>::new(),
+        ));
         let captured = Arc::clone(&reports);
         publisher.set_rejection(move |message| {
             captured.lock().unwrap().push(message.map(str::to_owned));
@@ -27348,7 +27501,7 @@ mod tests {
     /// that just closed must not hide the pane border it covered.
     #[test]
     fn a_closed_plugin_surface_no_longer_occludes_pane_chrome() {
-        struct Occluders(Arc<std::sync::Mutex<Vec<bmux_plugin::ExtensionRect>>>);
+        struct Occluders(Arc<switchy_thread::sync::Mutex<Vec<bmux_plugin::ExtensionRect>>>);
         impl bmux_plugin::AttachRenderExtension for Occluders {
             fn name(&self) -> &'static str {
                 "occluder-recorder"
@@ -27376,7 +27529,7 @@ mod tests {
             can_write: true,
         });
         let layout = retry_test_layout(&mut state, pane, session);
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::new(switchy_thread::sync::Mutex::new(Vec::new()));
         state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
         state
             .presentation_extensions
@@ -27694,7 +27847,7 @@ mod tests {
 
     #[test]
     fn idle_decoration_changes_publish_without_pane_damage_and_noops_do_not() {
-        struct Border(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        struct Border(std::sync::Arc<switchy_thread::sync::atomic::AtomicUsize>);
         impl bmux_plugin::AttachRenderExtension for Border {
             fn name(&self) -> &'static str {
                 "idle-border-regression"
@@ -27738,7 +27891,7 @@ mod tests {
         });
         let layout = retry_test_layout(&mut state, pane, session);
         state.presentation_only = true;
-        let value = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let value = std::sync::Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
         state
             .presentation_extensions
@@ -27812,7 +27965,7 @@ mod tests {
         let (publisher, _output) = super::super::observer::attach_observer_channel();
         state.set_observer(publisher);
         render_observed_test_frame(&mut state, &layout);
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         assert_eq!(extension_animation_deadline(&state, now), None);
 
         let later = now + Duration::from_secs(1);
@@ -27931,7 +28084,10 @@ mod tests {
             bordered_scene(surface, area),
         );
         render_observed_test_frame(&mut state, &layout);
-        assert_eq!(extension_animation_deadline(&state, Instant::now()), None);
+        assert_eq!(
+            extension_animation_deadline(&state, switchy_time::instant_now()),
+            None
+        );
         assert!(!state.dirty.needs_render());
 
         let animations = SceneAnimations {
@@ -27963,16 +28119,18 @@ mod tests {
         let mut previous = corner();
         assert_eq!(previous.0, "\u{250f}", "the border is drawn");
         for _ in 0..3 {
-            let due = extension_animation_deadline(&state, Instant::now())
+            let due = extension_animation_deadline(&state, switchy_time::instant_now())
                 .expect("the next step is waited for");
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            switchy_thread::thread::sleep(
+                due.saturating_duration_since(switchy_time::instant_now()),
+            );
             state
                 .dirty
                 .mark_extension_dirty(AttachDirtySource::SceneChanged);
             render_observed_test_frame(&mut state, &layout);
             let current = corner();
             assert_ne!(current, previous, "each step has a colour of its own");
-            assert!(extension_animation_deadline(&state, Instant::now()) > Some(due));
+            assert!(extension_animation_deadline(&state, switchy_time::instant_now()) > Some(due));
             previous = current;
         }
     }
@@ -28298,7 +28456,7 @@ mod tests {
             lines
         });
         let ttl = Duration::from_secs(1);
-        let start = Instant::now();
+        let start = switchy_time::instant_now();
         for (step, status) in [None, Some("reconnected to server"), None]
             .into_iter()
             .enumerate()
@@ -28680,7 +28838,7 @@ mod tests {
                 style: bmux_tui::frame::CursorStyle::DEFAULT,
             });
             state.last_cursor_state = prior_cursor;
-            let now = Instant::now();
+            let now = switchy_time::instant_now();
             state.scroll_started.insert(pane_id, (now, now));
             let result = render_attach_frame_to_writer(
                 &mut FailingWriter { fail_flush },
@@ -30561,7 +30719,7 @@ mod tests {
             interface_id: "input".to_string(),
             operation: "handle".to_string(),
         };
-        let notified = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let notified = std::sync::Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let counter = notified.clone();
         let registry = std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::default());
         registry.register_focus_lost(
@@ -30643,7 +30801,7 @@ mod tests {
             event,
             &mut view,
             None,
-            Instant::now(),
+            switchy_time::instant_now(),
             TerminalGeometry { cols: 80, rows: 24 },
         )
         .await
@@ -30667,7 +30825,11 @@ mod tests {
             scroll: None,
         });
 
-        handle_attach_ui_action_at(&RuntimeAction::Quit, &mut view_state, Instant::now());
+        handle_attach_ui_action_at(
+            &RuntimeAction::Quit,
+            &mut view_state,
+            switchy_time::instant_now(),
+        );
 
         assert!(view_state.prompt.is_active());
         assert_eq!(view_state.mouse.pointer_owner(), None);
@@ -30718,7 +30880,7 @@ mod tests {
 
     #[test]
     fn builtin_owner_ignores_nonmatching_pointer_events() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let mut view_state = AttachViewState::new(AttachOpenInfo {
             context_id: None,
             session_id: Uuid::from_u128(1),
@@ -30758,7 +30920,7 @@ mod tests {
 
     #[test]
     fn hook_dispatch_eligibility_observes_interval_boundaries() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let interval = Duration::from_millis(10);
 
         assert!(hook_dispatch_allowed(None, interval, now));
@@ -30789,7 +30951,7 @@ mod tests {
 
     #[test]
     fn throttled_hook_does_not_advance_dispatch_timestamp() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let mut view_state = AttachViewState::new(AttachOpenInfo {
             context_id: None,
             session_id: Uuid::from_u128(1),
@@ -30916,7 +31078,7 @@ mod tests {
     #[test]
     fn hovering_moves_keyboard_focus_between_surface_rows_and_panes() {
         let (mut view, _) = view_with_hover_focus_surface();
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         assert!(hover_plugin_focus(&mut view, 22, 1, now));
         assert_eq!(focused_region(&view).as_deref(), Some("row-1"));
         assert!(hover_plugin_focus(&mut view, 22, 3, now));
@@ -30936,7 +31098,7 @@ mod tests {
     #[test]
     fn focus_given_back_inside_a_surface_waits_for_the_pointer_to_return() {
         let (mut view, _) = view_with_hover_focus_surface();
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         assert!(hover_plugin_focus(&mut view, 22, 1, now));
         let _ = view.plugin_focus.clear();
         assert!(!hover_plugin_focus(&mut view, 23, 1, now));
@@ -30952,7 +31114,7 @@ mod tests {
     #[test]
     fn editors_keep_focus_and_hover_focus_waits_for_its_delay() {
         let (mut view, _) = view_with_hover_focus_surface();
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let editor = view.retained_compositor.hit_test(22, 5).unwrap();
         assert!(
             view.plugin_focus
@@ -31004,7 +31166,7 @@ mod tests {
     #[switchy_async::test]
     async fn owners_are_told_when_their_regions_gain_and_lose_focus() {
         let (mut view, endpoint) = view_with_hover_focus_surface();
-        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = std::sync::Arc::new(switchy_thread::sync::Mutex::new(Vec::new()));
         let record = std::sync::Arc::clone(&heard);
         view.presentation_input.register_focus_changed(
             endpoint,
@@ -31014,7 +31176,7 @@ mod tests {
             }),
         );
         let mut client = disconnected_focus_test_client().await;
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let _ = hover_plugin_focus(&mut view, 22, 1, now);
         sync_plugin_focus(&mut client, &mut view).await;
         let _ = hover_plugin_focus(&mut view, 22, 3, now);
@@ -31053,7 +31215,7 @@ mod tests {
             Some(focus_target),
             Some(focused),
             AttachPointerFocusEventKind::Move,
-            Instant::now(),
+            switchy_time::instant_now(),
         );
 
         assert_eq!(decision, AttachPointerFocusDecision::Focus(focus_target));
@@ -31072,7 +31234,7 @@ mod tests {
         });
         view_state.mouse.config.focus_on_hover = true;
         view_state.mouse.config.hover_delay_ms = 175;
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
 
         let first_decision = reduce_attach_pointer_focus(
             &mut view_state,
@@ -31108,7 +31270,7 @@ mod tests {
         });
         view_state.mouse.config.focus_on_hover = true;
         view_state.mouse.config.hover_delay_ms = 175;
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
 
         let delayed_decision = reduce_attach_pointer_focus(
             &mut view_state,
@@ -32886,7 +33048,7 @@ mod tests {
         handle_attach_ui_action_at(
             &RuntimeAction::ExitScrollMode,
             &mut view_state,
-            Instant::now(),
+            switchy_time::instant_now(),
         );
 
         assert!(!view_state.scrollback_active_for(right_pane));
@@ -33939,7 +34101,7 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         };
 
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         record_attach_mouse_event(event, &mut view_state, now);
 
         assert_eq!(view_state.mouse.last_position, Some((3, 4)));
@@ -34058,7 +34220,7 @@ mod tests {
 
     #[test]
     fn half_pages_and_line_ends_move_the_scrollback_view_and_cursor() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let mut state = attach_view_state_with_scrollback_fixture();
         let pane = state.focused_pane_id().unwrap();
         append_pane_output(
@@ -34118,7 +34280,7 @@ mod tests {
         assert!(handle_attach_mouse_selection_drag_at(
             &mut view_state,
             drag,
-            Instant::now()
+            switchy_time::instant_now()
         ));
         assert!(view_state.scrollback_active());
         // Fixture scrolled one row into history and the drag started on
@@ -34141,7 +34303,7 @@ mod tests {
         assert!(handle_attach_mouse_selection_drag_at(
             &mut view_state,
             up,
-            Instant::now()
+            switchy_time::instant_now()
         ));
         assert!(view_state.scrollback_active());
         assert_eq!(view_state.mouse.selection_drag, None);
@@ -34161,7 +34323,7 @@ mod tests {
             row: 1,
             modifiers: KeyModifiers::empty(),
         };
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let press = |view_state: &mut AttachViewState| {
             view_state.mouse.last_event_at = Some(now);
             maybe_begin_attach_mouse_selection_drag(view_state, Some(pane_id), down)
@@ -34256,7 +34418,7 @@ mod tests {
         assert!(handle_attach_mouse_selection_drag_at(
             &mut view_state,
             up,
-            Instant::now()
+            switchy_time::instant_now()
         ));
         assert!(!view_state.scrollback_active());
         assert_eq!(test_selection_anchor(&view_state), None);
@@ -34288,7 +34450,7 @@ mod tests {
         assert!(handle_attach_mouse_selection_drag_at(
             &mut view_state,
             up,
-            Instant::now()
+            switchy_time::instant_now()
         ));
         assert!(view_state.selection_active());
     }
@@ -35353,10 +35515,14 @@ mod tests {
             zoomed: false,
         });
 
-        let drag = attach_scene_resize_separator_at(&view_state, 30, 10, Instant::now())
-            .expect("offset separator");
+        let drag =
+            attach_scene_resize_separator_at(&view_state, 30, 10, switchy_time::instant_now())
+                .expect("offset separator");
         assert!(drag.horizontal.is_some());
-        assert!(attach_scene_resize_separator_at(&view_state, 9, 10, Instant::now()).is_none());
+        assert!(
+            attach_scene_resize_separator_at(&view_state, 9, 10, switchy_time::instant_now())
+                .is_none()
+        );
     }
 
     fn assert_border_capture_precedence(
@@ -35406,7 +35572,7 @@ mod tests {
             Some(ResolvedPointerShape::Shape(PointerShape::Crosshair))
         );
         if let Some(drag) =
-            attach_scene_resize_separator_at(view, border.0, border.1, Instant::now())
+            attach_scene_resize_separator_at(view, border.0, border.1, switchy_time::instant_now())
         {
             view.mouse.resize_drag = Some(drag);
             assert_eq!(super::super::pointer_shape::resolve(view), hover);
@@ -35516,7 +35682,7 @@ mod tests {
             zoomed: false,
         });
 
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let drag = attach_scene_resize_separator_at(&view_state, 9, 3, now)
             .expect("separator should be detected");
         assert!(drag.vertical.is_none());
@@ -35573,7 +35739,7 @@ mod tests {
                 row: 3,
                 modifiers: TerminalModifiers::default(),
             },
-            Instant::now(),
+            switchy_time::instant_now(),
         );
         assert!(!reduction.consumed);
         assert_eq!(view_state.mouse.pointer_owner(), None);
@@ -35622,7 +35788,7 @@ mod tests {
             zoomed: false,
         });
 
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let drag = attach_scene_resize_separator_at(&view_state, 12, 5, now)
             .expect("separator should be detected");
         assert!(drag.horizontal.is_none());
@@ -35703,7 +35869,7 @@ mod tests {
             zoomed: false,
         });
 
-        let drag = attach_scene_resize_separator_at(&view_state, 9, 4, Instant::now())
+        let drag = attach_scene_resize_separator_at(&view_state, 9, 4, switchy_time::instant_now())
             .expect("corner separator should be detected");
         let horizontal = drag.horizontal.expect("horizontal drag axis");
         let vertical = drag.vertical.expect("vertical drag axis");
@@ -35761,7 +35927,7 @@ mod tests {
             last_row: 4,
             latest_column: 10,
             latest_row: 4,
-            last_applied_at: Instant::now(),
+            last_applied_at: switchy_time::instant_now(),
         };
 
         assert!(!attach_mouse_resize_drag_has_pending_delta(&drag));
@@ -35774,7 +35940,7 @@ mod tests {
     #[test]
     fn resize_pacer_applies_isolated_resize_immediately_with_no_deadline() {
         let mut pacer = AttachResizePacer::new(Duration::from_millis(16));
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
         let first = pacer
             .record_resize(
                 100,
@@ -35814,7 +35980,7 @@ mod tests {
     fn resize_pacer_coalesces_burst_to_latest_and_flushes_on_trailing_edge() {
         let cadence = Duration::from_millis(16);
         let mut pacer = AttachResizePacer::new(cadence);
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
 
         // First resize in burst applies immediately.
         let first = pacer
@@ -35889,7 +36055,7 @@ mod tests {
     #[test]
     fn resize_pacer_flush_now_drains_pending_before_non_resize_input() {
         let mut pacer = AttachResizePacer::new(Duration::from_millis(16));
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
         assert!(
             pacer
                 .record_resize(
@@ -35936,7 +36102,7 @@ mod tests {
 
         let left_pane = Uuid::new_v4();
         let right_pane = Uuid::new_v4();
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
         view_state.mouse.resize_drag = Some(AttachMouseResizeDrag {
             horizontal: Some(AttachMouseResizeAxisDrag {
                 positive_target_pane_id: left_pane,
@@ -36042,7 +36208,7 @@ mod tests {
 
         let left_pane = Uuid::new_v4();
         let right_pane = Uuid::new_v4();
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
         view_state.mouse.resize_drag = Some(AttachMouseResizeDrag {
             horizontal: Some(AttachMouseResizeAxisDrag {
                 positive_target_pane_id: left_pane,
@@ -36627,7 +36793,7 @@ mod tests {
         assert!(enter_attach_scrollback(&mut view_state));
         assert!(begin_attach_selection(&mut view_state));
 
-        clear_attach_selection_at(&mut view_state, false, Instant::now());
+        clear_attach_selection_at(&mut view_state, false, switchy_time::instant_now());
         assert_eq!(test_selection_anchor(&view_state), None);
     }
 
@@ -37067,7 +37233,7 @@ mod tests {
         let mut view_state = attach_view_state_with_scrollback_fixture();
         assert!(enter_attach_scrollback(&mut view_state));
 
-        confirm_attach_scrollback_at(&mut view_state, Instant::now());
+        confirm_attach_scrollback_at(&mut view_state, switchy_time::instant_now());
         assert!(!view_state.scrollback_active());
     }
 
@@ -37957,7 +38123,7 @@ mod tests {
             &mut view_state,
             2,
             1,
-            Instant::now(),
+            switchy_time::instant_now(),
         ));
         let drag_damage = view_state.dirty.frame_damage(&scene);
         assert!(!drag_damage.is_full_frame());
@@ -37967,7 +38133,7 @@ mod tests {
         view_state.dirty.clear_frame_damage();
         assert!(finish_attach_mouse_selection_drag_at(
             &mut view_state,
-            Instant::now(),
+            switchy_time::instant_now(),
         ));
         let finish_damage = view_state.dirty.frame_damage(&scene);
         assert!(!finish_damage.is_full_frame());
@@ -37994,7 +38160,7 @@ mod tests {
         handle_attach_ui_action_at(
             &RuntimeAction::ScrollUpLine,
             &mut view_state,
-            Instant::now(),
+            switchy_time::instant_now(),
         );
         mark_attach_ui_action_dirty(
             &mut view_state,
@@ -38021,7 +38187,7 @@ mod tests {
         view_state.dirty.clear_frame_damage();
         view_state.dirty.layout_needs_refresh = false;
 
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
 
         // First unfocused output renders immediately.
         view_state
@@ -38156,7 +38322,11 @@ mod tests {
         );
         assert_eq!(view_state.local_presentation_rebuilds, 2);
 
-        view_state.set_transient_status("saved", Instant::now(), Duration::from_secs(2));
+        view_state.set_transient_status(
+            "saved",
+            switchy_time::instant_now(),
+            Duration::from_secs(2),
+        );
         publish_attach_local_presentation(
             &mut view_state,
             &keymap,
@@ -38204,7 +38374,7 @@ mod tests {
             can_write: true,
         });
         let geometry = TerminalGeometry { cols: 80, rows: 24 };
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
 
         publish_attach_local_rows(&mut view_state, geometry, None, t0);
         assert_eq!(view_state.local_rows_rebuilds, 1);
@@ -38455,7 +38625,7 @@ mod tests {
             context_id: None,
             can_write: true,
         });
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
 
         state.clipboard_remote_sync.enabled = false;
         schedule_remote_clipboard_sync(&mut state, ClipboardSyncTrigger::ActivityAfterIdle, now);
@@ -38499,8 +38669,8 @@ mod tests {
         let self_client_id = Uuid::from_u128(0x9001);
 
         let (client_stream, server_stream) = switchy_async::io::duplex(1 << 20);
-        let operations = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let recorded_windows = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+        let operations = Arc::new(switchy_thread::sync::Mutex::new(Vec::<String>::new()));
+        let recorded_windows = Arc::new(switchy_thread::sync::Mutex::new(Vec::<u32>::new()));
         let ops_server = Arc::clone(&operations);
         let windows_server = Arc::clone(&recorded_windows);
 
@@ -38921,7 +39091,7 @@ mod tests {
     #[test]
     fn attach_input_hooks_cache_skips_steady_state_refreshes_and_invalidates_on_changes() {
         struct CountingExtension {
-            refreshes: Arc<std::sync::atomic::AtomicUsize>,
+            refreshes: Arc<switchy_thread::sync::atomic::AtomicUsize>,
         }
 
         impl bmux_plugin::AttachRenderExtension for CountingExtension {
@@ -38935,7 +39105,7 @@ mod tests {
             }
         }
 
-        let refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refreshes = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
             session_id: Uuid::from_u128(501),
             context_id: Some(Uuid::from_u128(502)),
@@ -38964,7 +39134,7 @@ mod tests {
         assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 2);
 
         // Registering another extension invalidates the cache.
-        let second_refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let second_refreshes = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         state
             .presentation_extensions
             .register(Arc::new(CountingExtension {

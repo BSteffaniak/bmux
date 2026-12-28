@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::UNIX_EPOCH;
 
 use bmux_config::{DiagnosticTraceLevel, DiagnosticsConfig};
 use bmux_diagnostic_log::{BackgroundGuard, BackgroundWriter, QueueLimit, SegmentLimit, SharedLog};
@@ -131,7 +132,7 @@ fn dropped_event(count: u64) -> PersistedDiagnosticEvent {
 }
 
 fn now_ms() -> u128 {
-    SystemTime::now()
+    switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis())
 }
@@ -236,15 +237,15 @@ mod tests {
         let directory = state.path().join("diagnostics");
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("events.jsonl");
-        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        let made = switchy_process::Command::new("mkfifo").arg(&path).status();
         assert!(made.unwrap().success());
 
         let (layer, guard) =
             OperationalDiagnosticsLayer::new(DiagnosticsConfig::default(), state.path()).unwrap();
         let writer = layer.writer().clone();
         let registry = Registry::new(Filter::try_new("trace").unwrap(), vec![Box::new(layer)]);
-        let (finished, logged) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let (finished, logged) = switchy_thread::sync::mpsc::channel();
+        switchy_thread::thread::spawn(move || {
             switchy_log::with_default(registry, || {
                 for number in 0..10 {
                     switchy_log::warn!(number, "the disk is slow");
@@ -258,7 +259,7 @@ mod tests {
         assert!(!writer.flush(Duration::from_millis(10)));
 
         // The events were kept, and reach the file once it answers.
-        let reader = std::thread::spawn(move || fs::read_to_string(path).unwrap());
+        let reader = switchy_thread::thread::spawn(move || fs::read_to_string(path).unwrap());
         assert!(writer.flush(Duration::from_secs(30)));
         drop(guard);
         let events = reader.join().unwrap();

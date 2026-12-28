@@ -15,7 +15,7 @@ use bmux_pane_runtime_plugin_api::attach_runtime_commands as attach_terminal_com
 use bmux_pane_runtime_plugin_api::pane_runtime_commands as pane_commands;
 use bmux_test_support::wait::HANG_GUARD;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use switchy_thread::sync::atomic::{AtomicUsize, Ordering};
 
 fn server_error(code: bmux_ipc::ErrorCode, message: &str) -> ClientError {
     ClientError::ServerError {
@@ -280,7 +280,7 @@ fn resync_attempts_back_off() {
         Some(first),
         "a pending resync keeps its time"
     );
-    let now = Instant::now();
+    let now = switchy_time::instant_now();
     link.resync_failed(now);
     let after_one = link.resync_due().unwrap() - now;
     link.resync_failed(now);
@@ -460,7 +460,7 @@ fn rejected_resync(state: &mut AttachViewState) {
         absorb_attach_failure(state, AttachOp::Resync, error),
         AttachFailureDisposition::Continue
     ));
-    state.link.resync_failed(Instant::now());
+    state.link.resync_failed(switchy_time::instant_now());
 }
 
 #[test]
@@ -515,7 +515,7 @@ fn only_rejections_in_a_row_stall_resyncs() {
         AttachOp::Resync,
         bmux_error::Error::from(ClientError::Timeout(Duration::from_secs(5))),
     );
-    state.link.resync_failed(Instant::now());
+    state.link.resync_failed(switchy_time::instant_now());
     rejected_resync(&mut state);
     assert!(state.link.stalled.is_none());
     assert!(state.link.resync_due().is_some());
@@ -893,7 +893,7 @@ async fn a_gone_stream_ends_as_the_event_after_it_says() {
             AttachFailureDisposition::Exit(AttachExitReason::StreamClosed)
         ));
         assert!(state.stream_gone);
-        let asked = Instant::now();
+        let asked = switchy_time::instant_now();
         let reason = gone_stream_exit_reason(&mut client, me, state.attached_id).await;
         assert_eq!(reason, expected);
         assert_eq!(asked.elapsed() < GONE_STREAM_EVENT_WAIT, says_why);
@@ -1156,7 +1156,7 @@ struct FakeAttachServer {
     /// What each operation in `operations` was asked with.
     payloads: Arc<Mutex<Vec<Vec<u8>>>>,
     kill: Arc<switchy_async::sync::Notify>,
-    silent: Arc<std::sync::atomic::AtomicBool>,
+    silent: Arc<switchy_thread::sync::atomic::AtomicBool>,
     /// Requests read while `silent`.
     unanswered: Arc<AtomicUsize>,
     answers: Arc<Mutex<BTreeMap<&'static str, FakeAnswer>>>,
@@ -1400,7 +1400,7 @@ impl FakeAttachServer {
         let payloads = Arc::new(Mutex::new(Vec::new()));
         let asked_with = Arc::clone(&payloads);
         let kill = Arc::new(switchy_async::sync::Notify::new());
-        let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let silent = Arc::new(switchy_thread::sync::atomic::AtomicBool::new(false));
         let unanswered = Arc::new(AtomicUsize::new(0));
         let answers = Arc::new(Mutex::new(BTreeMap::<&'static str, FakeAnswer>::new()));
         let scripted = Arc::clone(&answers);
@@ -2622,14 +2622,18 @@ async fn a_withdrawn_prompt_leaves_an_idle_attachment_and_the_next_one_shows() {
     })
     .await;
 
-    let asked = Instant::now();
+    let asked = switchy_time::instant_now();
     drop(working);
     let question = prompt("Go on?");
     eventually("the next prompt", || screen(&handle).contains("Go on?")).await;
     drop(question);
     eventually("no prompt", || !screen(&handle).contains("Go on?")).await;
     // Not by the request that gave up waiting for its answer.
-    assert!(asked.elapsed() < HANG_GUARD, "{:?}", asked.elapsed());
+    assert!(
+        switchy_time::instant_now().saturating_duration_since(asked) < HANG_GUARD,
+        "{:?}",
+        switchy_time::instant_now().saturating_duration_since(asked)
+    );
 
     server.kill.notify_one();
     attach.await.unwrap().unwrap();
@@ -2677,9 +2681,9 @@ struct WatchedTerminal {
     embedder: EmbedderTerminal,
     passes: Arc<AtomicUsize>,
     /// The next question whether it is behind finds it so, and it has caught up right after.
-    behind: Arc<std::sync::atomic::AtomicBool>,
+    behind: Arc<switchy_thread::sync::atomic::AtomicBool>,
     stuck: Arc<StuckTerminal>,
-    surfaces: Arc<std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
+    surfaces: Arc<switchy_thread::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
     late: Arc<Mutex<LateInput>>,
 }
 
@@ -2806,10 +2810,10 @@ struct QuietAttachment {
     actions: bmux_plugin::action_dispatch::ActionDispatchPort,
     handle: HeadlessAttachTerminalHandle,
     passes: Arc<AtomicUsize>,
-    behind: Arc<std::sync::atomic::AtomicBool>,
+    behind: Arc<switchy_thread::sync::atomic::AtomicBool>,
     stuck: Arc<StuckTerminal>,
     /// The surfaces plugins publish to the attachment.
-    surfaces: Arc<std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
+    surfaces: Arc<switchy_thread::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
     late: Arc<Mutex<LateInput>>,
     attach: switchy_async::task::JoinHandle<Result<AttachRunOutcome>>,
     retirement: super::super::frontend_bindings::EmbedderRetirement,
@@ -2841,13 +2845,13 @@ fn publish_test_panel(
 
 /// Wait until the loop that counts `passes` sleeps.
 async fn asleep(passes: &AtomicUsize) {
-    let mut last = (usize::MAX, Instant::now());
+    let mut last = (usize::MAX, switchy_time::instant_now());
     eventually("a sleeping attach loop", || {
         let passes = passes.load(Ordering::SeqCst);
         if passes != last.0 {
-            last = (passes, Instant::now());
+            last = (passes, switchy_time::instant_now());
         }
-        last.1.elapsed() > Duration::from_millis(300)
+        switchy_time::instant_now().saturating_duration_since(last.1) > Duration::from_millis(300)
     })
     .await;
 }
@@ -2918,7 +2922,7 @@ impl QuietAttachment {
         let retirement = frontend.retirement();
         let (inner, handle) = HeadlessAttachTerminal::new(80, 24);
         let passes = Arc::new(AtomicUsize::new(0));
-        let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let behind = Arc::new(switchy_thread::sync::atomic::AtomicBool::new(false));
         let stuck = Arc::<StuckTerminal>::default();
         let surfaces = Arc::default();
         let late = Arc::<Mutex<LateInput>>::default();
@@ -3194,14 +3198,18 @@ async fn history_rows_that_are_already_here_are_drawn() {
 async fn frozen_scrollback_expires_while_nothing_happens() {
     let _alone = EMBEDDER_FRONTENDS.lock().await;
     let attachment = QuietAttachment::start(unfreezing_after(1)).await;
-    let started = Instant::now();
+    let started = switchy_time::instant_now();
     attachment.freeze().await;
     eventually("live output", || {
         !attachment.handle.scrollback_active() && attachment.shows("frozen scrollback expired")
     })
     .await;
     // Not by the history request that gave up waiting for its answer.
-    assert!(started.elapsed() < HANG_GUARD, "{:?}", started.elapsed());
+    assert!(
+        switchy_time::instant_now().saturating_duration_since(started) < HANG_GUARD,
+        "{:?}",
+        switchy_time::instant_now().saturating_duration_since(started)
+    );
     // Its capture was freed once, and nothing was read from it afterwards.
     let served = attachment.server.operations.lock().unwrap().clone();
     let mut after = served
@@ -3399,7 +3407,7 @@ async fn the_wheel_and_the_key_stop_at_the_frozen_pane_limit() {
                 &mut client,
                 &RuntimeAction::EnterScrollMode,
                 &mut state,
-                Instant::now(),
+                switchy_time::instant_now(),
             )
             .await
         };
@@ -3440,7 +3448,7 @@ pub(super) async fn take(
         client,
         AttachTerminalEvent::from_terminal(
             event,
-            Instant::now(),
+            switchy_time::instant_now(),
             TerminalGeometry { cols: 80, rows: 24 },
         ),
         processor,
@@ -4208,7 +4216,7 @@ async fn a_refused_paste_is_shown() {
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_clipboard_that_takes_its_time_holds_up_only_what_follows_the_paste() {
-    let (answer, answers) = std::sync::mpsc::channel::<String>();
+    let (answer, answers) = switchy_thread::sync::mpsc::channel::<String>();
     let attachment =
         NativeAttachment::start(move |_| Ok(Some(answers.recv_timeout(HANG_GUARD).unwrap()))).await;
     attachment.key("a");
@@ -4340,7 +4348,7 @@ async fn the_wheel_sends_cursor_keys_to_a_program_on_the_alternate_screen() {
         assert!(open_scrollback_by_mouse(&mut view, pane));
         assert!(begin_attach_selection(&mut view));
         let event = wheel_at(MouseEventKind::ScrollDown, 2);
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let geometry = TerminalGeometry { cols: 80, rows: 24 };
         // Scrolling the scrollback asks the server for it, and this one has none.
         let _ =
@@ -4747,7 +4755,7 @@ async fn a_changed_catalog_is_read_beside_the_keys_until_it_comes() {
         server.served("snapshot") > before
     })
     .await;
-    let pressed = Instant::now();
+    let pressed = switchy_time::instant_now();
     let key = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
     attachment.handle.send_event(key).unwrap();
     eventually("the key", || {
@@ -4755,7 +4763,9 @@ async fn a_changed_catalog_is_read_beside_the_keys_until_it_comes() {
     })
     .await;
     // Not only once the read was given up, after minutes.
-    assert!(pressed.elapsed() < Duration::from_secs(30));
+    assert!(
+        switchy_time::instant_now().saturating_duration_since(pressed) < Duration::from_secs(30)
+    );
     attachment.end().await;
 
     let attachment = QuietAttachment::start(BmuxConfig::default()).await;

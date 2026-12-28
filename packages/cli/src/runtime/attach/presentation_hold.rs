@@ -7,8 +7,9 @@
 //! newest state when the receipt settles.
 
 use bmux_frontend_runtime::presentation::{PresentationIdentity, PresentationReceipt};
-use std::sync::{Arc, Mutex};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
+use switchy_thread::sync::{Arc, Mutex};
 
 /// How long an unsettled frame holds the next one. Past it a newer frame is composed anyway:
 /// it then waits in the presenter's latest-wins mailbox, so a presenter stuck in one slow
@@ -97,7 +98,7 @@ mod tests {
 
     #[test]
     fn every_outcome_ends_the_hold_and_wakes_the_loop() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         for outcome in [
             Some(PresentationOutcome::Presented),
             Some(PresentationOutcome::Superseded),
@@ -121,7 +122,7 @@ mod tests {
 
     #[test]
     fn an_older_settlement_leaves_the_newest_frame_holding() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let hold = PresentationHold::default();
         let first = hold.track(receipt(1), now);
         let second = hold.track(receipt(2), now);
@@ -135,7 +136,7 @@ mod tests {
 
     #[test]
     fn the_hold_is_bounded_and_ends_with_its_viewport() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let hold = PresentationHold::default();
         let _unanswered = hold.track(receipt(1), now);
         assert!(hold.until(1, now + MAX_HOLD / 2).is_some());
@@ -147,7 +148,7 @@ mod tests {
     #[test]
     fn the_wrapped_receipt_settles_before_the_hold_ends() {
         let hold = PresentationHold::default();
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let seen_at_settle = Arc::new(Mutex::new(None));
         let (observer, seen) = (hold.clone(), Arc::clone(&seen_at_settle));
         let identity = receipt(1).identity();

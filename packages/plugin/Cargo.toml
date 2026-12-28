@@ -84,6 +84,7 @@ tui = ["dep:bmux_cell_geometry", "dep:bmux_presentation_state", "dep:bmux_tui"]
 # In a simulation: its filesystem, clock and threads.
 simulator = [
     "bmux_ipc/simulator",
+    "bmux_perf_telemetry/simulator",
     "bmux_plugin_runtime/simulator",
     "bmux_plugin_sdk/simulator",
     "switchy_async/thread-simulator",
@@ -111,38 +112,17 @@ fail-on-warnings = [
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# Hosting bundled plugins. Not: installing, finding and verifying plugins, and dynamic libraries.
-# (`cargo sim server --coverage` fails if a line of another file runs.)
-os-named-in = ["filesystem.rs", "loader.rs", "loader/scoped.rs"]
-only = [
-    "activation_ports.rs",
-    "activation_registrations.rs",
-    "coalesced_report.rs",
-    "connection_capabilities.rs",
-    "connection_principals.rs",
-    "event_bus.rs",
-    "extension_points.rs",
-    "filesystem.rs",
-    "host_connections.rs",
-    "host_lifecycle.rs",
-    "host_ports.rs",
-    "host_remote_access.rs",
-    "host_runtime.rs",
-    "host_storage.rs",
-    "loader.rs",
-    "loader/scoped.rs",
-    "loader/scoped/activation_ports.rs",
-    "loader/scoped/callbacks.rs",
-    "loader/scoped/retained.rs",
-    "owned_extensions.rs",
-    "service_location.rs",
-    "prompt.rs",
-    "shutdown_progress_port.rs",
-    "stream_admission.rs",
-    "typed_dispatch_bridge.rs",
-    "typed_service_caller.rs",
-    "wire_events.rs",
+# Hosting bundled plugins runs. Not dynamic libraries and plugins in processes of their own,
+# whose code would run outside what a run controls.
+native = [
+    "executable_identity",
+    "loader/process_duplex.rs",
+    "loader/process_worker.rs",
+    "loader/scoped/bundled_executable.rs",
+    "loader/scoped/native_library",
+    "loader/scoped/private_image.rs",
 ]
+os-named-in = ["filesystem.rs", "loader.rs"]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

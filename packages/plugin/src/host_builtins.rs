@@ -15,7 +15,6 @@ use bmux_plugin_sdk::{
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    time::Instant,
 };
 use switchy_log::{debug, error, info, trace, warn};
 use switchy_thread::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -300,25 +299,25 @@ fn storage_get(
     payload: &[u8],
 ) -> Result<Vec<u8>> {
     let timing = PhaseChannel::Storage.enabled();
-    let total_started = timing.then(Instant::now);
-    let decode_started = timing.then(Instant::now);
+    let total_started = timing.then(switchy_time::instant_now);
+    let decode_started = timing.then(switchy_time::instant_now);
     let request: CoreStorageGetRequest = decode_service_message(payload)?;
     let decode_us = decode_started.map_or(0, |t| t.elapsed().as_micros());
-    let validate_started = timing.then(Instant::now);
+    let validate_started = timing.then(switchy_time::instant_now);
     validate_storage_key(&request.key)?;
     let validate_us = validate_started.map_or(0, |t| t.elapsed().as_micros());
     // Durable storage is authoritative across independent host processes.
     // A process-local positive or negative cache cannot be coherent with
     // domain-owned cross-process mutation transactions.
     let cache_us = 0_u128;
-    let fs_started = timing.then(Instant::now);
+    let fs_started = timing.then(switchy_time::instant_now);
     let path = storage_file_path(connection, caller_plugin_id, &request.key);
     let value = crate::host_storage::read(&path)
         .map_err(|error| protocol(format!("failed reading storage value: {error}")))?;
     let fs_us = fs_started.map_or(0, |t| t.elapsed().as_micros());
     let cache_hit = false;
     let value_len = value.as_ref().map_or(0, Vec::len);
-    let encode_started = timing.then(Instant::now);
+    let encode_started = timing.then(switchy_time::instant_now);
     let response = encode_service_message(&CoreStorageGetResponse { value });
     if let Some(total_started) = total_started {
         let encode_us = encode_started.map_or(0, |t| t.elapsed().as_micros());
@@ -347,20 +346,20 @@ fn storage_set(
     payload: &[u8],
 ) -> Result<Vec<u8>> {
     let timing = PhaseChannel::Storage.enabled();
-    let total_started = timing.then(Instant::now);
-    let decode_started = timing.then(Instant::now);
+    let total_started = timing.then(switchy_time::instant_now);
+    let decode_started = timing.then(switchy_time::instant_now);
     let request: CoreStorageSetRequest = decode_service_message(payload)?;
     let decode_us = decode_started.map_or(0, |t| t.elapsed().as_micros());
-    let validate_started = timing.then(Instant::now);
+    let validate_started = timing.then(switchy_time::instant_now);
     validate_storage_key(&request.key)?;
     let validate_us = validate_started.map_or(0, |t| t.elapsed().as_micros());
-    let fs_started = timing.then(Instant::now);
+    let fs_started = timing.then(switchy_time::instant_now);
     let path = storage_file_path(connection, caller_plugin_id, &request.key);
     crate::host_storage::write(&path, &request.value)
         .map_err(|error| protocol(format!("failed writing storage value: {error}")))?;
     let fs_us = fs_started.map_or(0, |t| t.elapsed().as_micros());
     let cache_us = 0_u128;
-    let encode_started = timing.then(Instant::now);
+    let encode_started = timing.then(switchy_time::instant_now);
     let response = encode_service_message(&());
     if let Some(total_started) = total_started {
         let encode_us = encode_started.map_or(0, |t| t.elapsed().as_micros());
@@ -389,10 +388,10 @@ fn volatile_get(
     volatile: &Mutex<BTreeMap<PluginStateKey, Vec<u8>>>,
 ) -> Result<Vec<u8>> {
     let timing = PhaseChannel::Storage.enabled();
-    let total_started = timing.then(Instant::now);
+    let total_started = timing.then(switchy_time::instant_now);
     let request: bmux_plugin_sdk::VolatileStateGetRequest = decode_service_message(payload)?;
     validate_storage_key(request.key.as_str())?;
-    let map_started = timing.then(Instant::now);
+    let map_started = timing.then(switchy_time::instant_now);
     let value = {
         let map = volatile
             .lock()
@@ -429,11 +428,11 @@ fn volatile_set(
     volatile: &Mutex<BTreeMap<PluginStateKey, Vec<u8>>>,
 ) -> Result<Vec<u8>> {
     let timing = PhaseChannel::Storage.enabled();
-    let total_started = timing.then(Instant::now);
+    let total_started = timing.then(switchy_time::instant_now);
     let request: bmux_plugin_sdk::VolatileStateSetRequest = decode_service_message(payload)?;
     validate_storage_key(request.key.as_str())?;
     let value_len = request.value.len();
-    let map_started = timing.then(Instant::now);
+    let map_started = timing.then(switchy_time::instant_now);
     {
         let mut map = volatile
             .lock()
@@ -470,10 +469,10 @@ fn volatile_clear(
     volatile: &Mutex<BTreeMap<PluginStateKey, Vec<u8>>>,
 ) -> Result<Vec<u8>> {
     let timing = PhaseChannel::Storage.enabled();
-    let total_started = timing.then(Instant::now);
+    let total_started = timing.then(switchy_time::instant_now);
     let request: bmux_plugin_sdk::VolatileStateClearRequest = decode_service_message(payload)?;
     validate_storage_key(request.key.as_str())?;
-    let map_started = timing.then(Instant::now);
+    let map_started = timing.then(switchy_time::instant_now);
     {
         let mut map = volatile
             .lock()

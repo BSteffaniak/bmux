@@ -37,6 +37,7 @@ switchy_async = { workspace = true, features = [
 switchy_env = { workspace = true, features = ["std"] }
 switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
+switchy_process = { workspace = true }
 switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true }
@@ -74,6 +75,8 @@ fail-on-warnings = [
     "bmux_cli_args/fail-on-warnings",
     "bmux_toml/fail-on-warnings",
 ]
+
+simulator = ["switchy_process/simulator"]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

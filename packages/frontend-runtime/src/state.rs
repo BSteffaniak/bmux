@@ -116,7 +116,7 @@ fn apply_stream_frame(
 ) -> Result<()> {
     apply_pane_frame(buffer, frame)
         .map_err(|error| bmux_error::err!("attach provider frame does not apply: {error}"))?;
-    buffer.set_sync_update(sync_update_active, std::time::Instant::now());
+    buffer.set_sync_update(sync_update_active, switchy_time::instant_now());
     Ok(())
 }
 

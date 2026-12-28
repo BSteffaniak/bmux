@@ -23,6 +23,7 @@ bmux_sessions_plugin_api     = { workspace = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true }
 switchy_log                  = { workspace = true }
+switchy_process = { workspace = true }
 switchy_thread               = { workspace = true, features = ["std"] }
 switchy_uuid                 = { workspace = true }
 
@@ -58,6 +59,8 @@ fail-on-warnings = [
     "bmux_contexts_plugin_api/fail-on-warnings",
     "bmux_sessions_plugin_api/fail-on-warnings",
 ]
+
+simulator = ["switchy_process/simulator"]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

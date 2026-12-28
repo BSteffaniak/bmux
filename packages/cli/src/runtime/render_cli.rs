@@ -13,8 +13,8 @@ use bmux_render_policy::{
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
+use switchy_process::Stdio;
 
 const PROBE: &str = "bmux-gpu-probe";
 /// Loading every driver takes a second or so; a hung one must not hang the listing.
@@ -81,17 +81,17 @@ pub(super) async fn run_render_backends(check: bool, as_json: bool) -> Result<u8
         kernel_warnings,
         machine,
         checks: probed.checks,
-        apis_limited_to: std::env::var("WGPU_BACKEND").ok(),
+        apis_limited_to: switchy_env::var("WGPU_BACKEND").ok(),
         resolutions,
     };
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&listing.json())
                 .context("failed to encode rendering backends as JSON")?
         );
     } else {
-        print!("{}", listing.text());
+        switchy_process::print!("{}", listing.text());
     }
     Ok(u8::from(
         listing.checks.iter().any(|(_, failure)| failure.is_some()),
@@ -114,8 +114,8 @@ fn kernels(config: &RenderingConfig, machine: &Machine) -> (Decided<Tier>, Vec<S
 
 /// The probe beside this executable. Never one from `PATH`: it must match this build.
 fn probe_path() -> std::result::Result<PathBuf, String> {
-    let executable = std::env::current_exe()
-        .and_then(std::fs::canonicalize)
+    let executable = switchy_env::current_exe()
+        .and_then(switchy_fs::sync::canonicalize)
         .map_err(|error| format!("cannot find this bmux executable: {error}"))?;
     probe_beside(&executable)
 }

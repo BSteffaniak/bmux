@@ -4,14 +4,16 @@ use bmux_client::{
     AttachProviderSession, AttachTarget, ResolvedAttachTarget,
 };
 use bmux_error::Result;
+use bmux_plugin_runtime::run_shared::RunShared;
 use std::any::Any;
-use std::sync::{Arc, Mutex, OnceLock};
+use switchy_thread::sync::{Arc, Mutex, OnceLock};
 
 /// This CLI process's attach-provider registry. Host-private: plugins hand
 /// the host a provider constructor and never reach the registry.
 pub(in crate::runtime) fn host_registry() -> Arc<AttachProviderRegistry> {
-    static REGISTRY: OnceLock<Arc<AttachProviderRegistry>> = OnceLock::new();
-    Arc::clone(REGISTRY.get_or_init(|| Arc::new(AttachProviderRegistry::new())))
+    static REGISTRY: RunShared<Arc<AttachProviderRegistry>> =
+        RunShared::new(|| Arc::new(AttachProviderRegistry::new()));
+    REGISTRY.with(Arc::clone)
 }
 
 /// Keep a plugin-supplied provider registered for this process's lifetime.
@@ -21,12 +23,15 @@ pub(in crate::runtime) fn host_registry() -> Arc<AttachProviderRegistry> {
     allow(dead_code, reason = "only bundled plugins supply attach providers")
 )]
 pub(in crate::runtime) fn register_plugin_provider(provider: Arc<dyn AttachProvider>) {
-    static KEPT: OnceLock<Mutex<Vec<AttachProviderRegistration>>> = OnceLock::new();
+    // simulation-safe: one per run
+    static KEPT: RunShared<Mutex<Vec<AttachProviderRegistration>>> = RunShared::new(Mutex::default);
     match host_registry().register(provider) {
         Ok(registration) => {
-            if let Ok(mut kept) = KEPT.get_or_init(Mutex::default).lock() {
-                kept.push(registration);
-            }
+            KEPT.with(|kept| {
+                if let Ok(mut kept) = kept.lock() {
+                    kept.push(registration);
+                }
+            });
         }
         Err(AttachProviderRegistrationError::DuplicateId { .. }) => {}
         Err(error) => switchy_log::warn!(%error, "plugin attach provider rejected"),
@@ -208,11 +213,15 @@ pub fn resolve(target: Option<&str>) -> Result<ResolvedProviderAttach> {
 
 /// Install the existing pane-runtime attach path as the local/bare fallback.
 pub fn install() {
-    static REGISTRATION: OnceLock<AttachProviderRegistration> = OnceLock::new();
-    REGISTRATION.get_or_init(|| {
-        host_registry()
-            .register(Arc::new(PaneRuntimeAttachProvider))
-            .expect("pane-runtime attach provider ID must be unique")
+    // simulation-safe: one per run
+    static REGISTRATION: RunShared<OnceLock<AttachProviderRegistration>> =
+        RunShared::new(OnceLock::new);
+    REGISTRATION.with(|registration| {
+        registration.get_or_init(|| {
+            host_registry()
+                .register(Arc::new(PaneRuntimeAttachProvider))
+                .expect("pane-runtime attach provider ID must be unique")
+        });
     });
 }
 
@@ -229,7 +238,7 @@ mod tests {
         AttachSession, AttachSessionFuture, AttachStreamCursor, AttachStreamFrame, AttachStreamId,
         AttachStreamSnapshot, AttachViewRevision, BmuxClient,
     };
-    use std::sync::Mutex;
+    use switchy_thread::sync::Mutex;
     use switchy_uuid::Uuid;
 
     #[derive(Debug)]
@@ -917,7 +926,7 @@ mod tests {
     #[derive(Debug)]
     struct LoopbackConnector {
         paths: bmux_config::ConfigPaths,
-        connects: Arc<std::sync::atomic::AtomicUsize>,
+        connects: Arc<switchy_thread::sync::atomic::AtomicUsize>,
     }
 
     impl bmux_client::TransportConnector for LoopbackConnector {
@@ -1003,7 +1012,7 @@ mod tests {
         );
         let running = Arc::clone(&server);
         let task = switchy_async::task::spawn(async move { running.run().await });
-        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connects = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let registry = Arc::new(bmux_client::TransportConnectorRegistry::new());
         let _registration = registry.register(Arc::new(LoopbackConnector {
             paths: paths.clone(),

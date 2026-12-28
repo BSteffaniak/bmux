@@ -86,8 +86,8 @@ pub(super) async fn run(
                 .map_err(|e| author::Error::failed(format!("snapshot save dispatch failed: {e}")))?
                 .map_err(domain_error)?;
             match result.path {
-                Some(path) => println!("snapshot saved: {path}"),
-                None => println!("snapshot save requested"),
+                Some(path) => switchy_process::println!("snapshot saved: {path}"),
+                None => switchy_process::println!("snapshot save requested"),
             }
         }
         Action::Restore { dry_run: true, .. } => {
@@ -98,7 +98,7 @@ pub(super) async fn run(
                     author::Error::failed(format!("snapshot restore dry-run dispatch failed: {e}"))
                 })?
                 .map_err(domain_error)?;
-            println!(
+            switchy_process::println!(
                 "restore dry-run: {} - {}",
                 if result.ok { "OK" } else { "FAIL" },
                 result.message
@@ -113,13 +113,14 @@ pub(super) async fn run(
                     author::Error::failed(format!("snapshot restore apply dispatch failed: {e}"))
                 })?
                 .map_err(domain_error)?;
-            println!(
+            switchy_process::println!(
                 "restore applied: restored_plugins={}, failed_plugins={}",
-                summary.restored_plugins, summary.failed_plugins
+                summary.restored_plugins,
+                summary.failed_plugins
             );
             if let (Some(brought_back), Some(left)) = (summary.brought_back, summary.left) {
-                println!("brought back: {}", listed(&brought_back));
-                println!("left as it was: {}", listed(&left));
+                switchy_process::println!("brought back: {}", listed(&brought_back));
+                switchy_process::println!("left as it was: {}", listed(&left));
             }
         }
     }

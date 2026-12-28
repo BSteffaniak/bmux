@@ -33,3 +33,8 @@ fail-on-warnings = [
     "bmux_slots/fail-on-warnings",
     "bmux_error/fail-on-warnings",
 ]
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+reason = "the `bmux env` commands, which set up a person's shell"
+runs   = false

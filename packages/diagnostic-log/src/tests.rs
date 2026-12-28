@@ -293,9 +293,9 @@ fn a_unified_log_is_bounded_and_loses_its_old_segments() {
     }
     assert_eq!(logs(temp.path()).len(), 10);
     drop((writer, handle));
-    let old = SystemTime::now() - Duration::from_hours(3 * 24);
+    let old = switchy_time::now() - Duration::from_hours(3 * 24);
     for path in logs(temp.path()) {
-        let file = File::options().append(true).open(path).unwrap();
+        let file = std::fs::File::options().append(true).open(path).unwrap();
         file.set_modified(old).unwrap();
     }
     config.retention_days = 2;

@@ -313,7 +313,7 @@ impl ImageFetch {
             } else {
                 view.set_transient_status(
                     HISTORY_IMAGES_MISSING,
-                    std::time::Instant::now(),
+                    switchy_time::instant_now(),
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
             }
@@ -602,7 +602,7 @@ pub(super) async fn request_answer<C: TypedDispatchClient>(
 
 #[derive(Debug)]
 struct SharedPace {
-    pace: std::sync::Mutex<Pace>,
+    pace: switchy_thread::sync::Mutex<Pace>,
     /// A part ended, so another may be asked for.
     ended: Notify,
 }
@@ -618,7 +618,7 @@ struct Ticket<'a> {
 impl SharedPace {
     fn new(remote: bool) -> Self {
         Self {
-            pace: std::sync::Mutex::new(if remote {
+            pace: switchy_thread::sync::Mutex::new(if remote {
                 Pace::remote()
             } else {
                 Pace::local()
@@ -627,7 +627,7 @@ impl SharedPace {
         }
     }
 
-    fn pace(&self) -> std::sync::MutexGuard<'_, Pace> {
+    fn pace(&self) -> switchy_thread::sync::MutexGuard<'_, Pace> {
         self.pace
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -770,7 +770,7 @@ impl<C: TypedDispatchClient + Clone + Send + Sync> Source<C> {
         }
         let mut bytes = vec![0; sent];
         bytes[..first.data.len()].copy_from_slice(&first.data);
-        let assembly = std::sync::Mutex::new(Assembly {
+        let assembly = switchy_thread::sync::Mutex::new(Assembly {
             bytes,
             next: first.data.len(),
         });
@@ -797,7 +797,7 @@ impl<C: TypedDispatchClient + Clone + Send + Sync> Source<C> {
     /// Fetch parts nobody has asked for yet until there are none.
     async fn fetch_rest(
         &self,
-        assembly: &std::sync::Mutex<Assembly>,
+        assembly: &switchy_thread::sync::Mutex<Assembly>,
         compression: ContentCompression,
         sent_length: u64,
     ) -> Result<(), Fault> {
@@ -893,7 +893,7 @@ mod tests {
         TypedDispatchClientError, TypedDispatchClientResult, decode_service_message,
         encode_service_message,
     };
-    use std::sync::Mutex;
+    use switchy_thread::sync::Mutex;
 
     const SESSION: Uuid = Uuid::from_u128(1);
     const PANE: Uuid = Uuid::from_u128(2);

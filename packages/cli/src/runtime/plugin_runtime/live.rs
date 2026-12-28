@@ -6,8 +6,8 @@
 //! started on, whatever the set becomes meanwhile.
 use super::ProductionPlugin;
 use crate::runtime::plugin_kernel::HostFacts;
-use std::sync::{Arc, PoisonError, RwLock};
 use switchy_async::sync::watch;
+use switchy_thread::sync::{Arc, PoisonError, RwLock};
 
 /// One immutable generation of the set, in activation order.
 pub(in crate::runtime) type PluginSnapshot = Arc<Vec<ProductionPlugin>>;

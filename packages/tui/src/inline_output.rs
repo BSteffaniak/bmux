@@ -11,8 +11,10 @@ use crate::{
 };
 use std::{
     io::{self, Write},
-    time::{Duration, Instant},
+    time::Duration,
 };
+// simulation-safe: times the caller gives
+use std::time::Instant;
 
 /// An output-only inline region. No terminal modes are changed.
 ///

@@ -16,6 +16,7 @@ bmux_plugin_sdk         = { workspace = true }
 bmux_presentation_scene = { workspace = true }
 bmux_tui                = { workspace = true }
 serde                   = { workspace = true, features = ["derive"] }
+switchy_thread          = { workspace = true, features = ["std"] }
 switchy_uuid            = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
@@ -29,3 +30,6 @@ fail-on-warnings = [
     "bmux_presentation_scene/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
 ]
+
+# The locks of a simulation run, in place of the system's.
+simulator = ["switchy_thread/simulator"]

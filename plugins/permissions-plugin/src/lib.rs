@@ -635,12 +635,12 @@ async fn handle_command(
                     let output =
                         serde_json::to_string_pretty(&serde_json::json!({ "entries": entries }))
                             .map_err(|error| error.to_string())?;
-                    println!("{output}");
+                    switchy_process::println!("{output}");
                 } else if entries.is_empty() {
-                    println!("no explicit permissions for session {session}");
+                    switchy_process::println!("no explicit permissions for session {session}");
                 } else {
                     for entry in entries {
-                        println!("{}\t{}", entry.client_id, entry.role);
+                        switchy_process::println!("{}\t{}", entry.client_id, entry.role);
                     }
                 }
             }
@@ -655,12 +655,12 @@ async fn handle_command(
                     let output =
                         serde_json::to_string_pretty(&serde_json::json!({ "entries": entries }))
                             .map_err(|error| error.to_string())?;
-                    println!("{output}");
+                    switchy_process::println!("{output}");
                 } else if entries.is_empty() {
-                    println!("no explicit permissions for session {session}");
+                    switchy_process::println!("no explicit permissions for session {session}");
                 } else {
                     for entry in entries {
-                        println!("{}\t{}", entry.client_id, entry.role);
+                        switchy_process::println!("{}\t{}", entry.client_id, entry.role);
                     }
                 }
             }
@@ -675,7 +675,7 @@ async fn handle_command(
             let mutation = grant_entry(policy, host, request).await?;
             apply_permission_cache_mutation(policy, host, mutation).await?;
             if emit_to_stdout {
-                println!("granted permission");
+                switchy_process::println!("granted permission");
             }
             Ok(())
         }
@@ -687,7 +687,7 @@ async fn handle_command(
             let mutation = revoke_entry(policy, host, &request).await?;
             apply_permission_cache_mutation(policy, host, mutation).await?;
             if emit_to_stdout {
-                println!("revoked permission");
+                switchy_process::println!("revoked permission");
             }
             Ok(())
         }
@@ -702,7 +702,7 @@ async fn handle_command(
             };
             grant_hot_path_override(policy, host, request).await?;
             if emit_to_stdout {
-                println!("granted hot-path override");
+                switchy_process::println!("granted hot-path override");
             }
             Ok(())
         }
@@ -717,7 +717,7 @@ async fn handle_command(
             };
             revoke_hot_path_override(policy, host, &request).await?;
             if emit_to_stdout {
-                println!("revoked hot-path override");
+                switchy_process::println!("revoked hot-path override");
             }
             Ok(())
         }
@@ -731,12 +731,12 @@ async fn handle_command(
                 if has_flag(&context.arguments, "json") {
                     let output = serde_json::to_string_pretty(&response)
                         .map_err(|error| error.to_string())?;
-                    println!("{output}");
+                    switchy_process::println!("{output}");
                 } else if response.is_empty() {
-                    println!("no hot-path overrides configured");
+                    switchy_process::println!("no hot-path overrides configured");
                 } else {
                     for entry in response {
-                        println!(
+                        switchy_process::println!(
                             "{}\t{}\t{}\t{}\t{}\t{}",
                             entry.plugin_id,
                             entry.capability,
@@ -1504,11 +1504,11 @@ async fn watch_hot_path_policy_decision(
             if as_json {
                 let output =
                     serde_json::to_string_pretty(&decision).map_err(|error| error.to_string())?;
-                println!("{output}");
+                switchy_process::println!("{output}");
             } else if compact {
-                println!("{}", format_hot_path_decision_compact(&decision));
+                switchy_process::println!("{}", format_hot_path_decision_compact(&decision));
             } else {
-                println!(
+                switchy_process::println!(
                     "allowed={} scope={} session={} context={} reason={}",
                     decision.allowed,
                     decision.matched_scope.as_deref().unwrap_or("none"),

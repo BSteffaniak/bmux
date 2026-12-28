@@ -55,6 +55,7 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_process = { workspace = true }
 switchy_regex = { workspace = true, optional = true }
 
 bmux_unicode_segmentation = { workspace = true, optional = true }
@@ -130,6 +131,7 @@ simulator = [
     "switchy_fs/simulator",
     "switchy_thread/simulator",
     "switchy_uuid/simulator",
+    "switchy_process/simulator",
 ]
 runtime = [
     "host",

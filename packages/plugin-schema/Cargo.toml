@@ -31,3 +31,8 @@ test = false
 [features]
 default          = []
 fail-on-warnings = ["bmux_codec/fail-on-warnings", "bmux_toml/fail-on-warnings"]
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+# Manifests made from a source tree, for tools.
+native = ["workspace.rs"]

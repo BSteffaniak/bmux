@@ -13,10 +13,8 @@ use bmux_tui::{
     geometry::{Point, Rect},
     grid_fragment::{GridTransform, PreparedGridFragment},
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::collections::BTreeMap;
+use switchy_thread::sync::{Arc, Mutex};
 use switchy_uuid::Uuid;
 
 /// Exact committed local pane-view binding, not an execution capability. Bterm

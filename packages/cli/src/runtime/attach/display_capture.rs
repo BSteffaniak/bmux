@@ -7,13 +7,16 @@ use bmux_recording_protocol::{
 };
 use bmux_terminal::terminal;
 use std::collections::VecDeque;
-use std::fs::{File, TryLockError};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::Instant;
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::{Duration, UNIX_EPOCH};
+use switchy_fs::sync::File;
+use switchy_thread::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use switchy_thread::sync::{Arc, OnceLock, mpsc};
+use switchy_thread::thread;
 use switchy_uuid::Uuid;
 
 mod terminal_profile;
@@ -274,9 +277,12 @@ impl LiveTrack {
     fn announce(recording_path: &Path, client_id: Uuid) -> Result<Self> {
         let lock_path = recording_path.join(display_lock_file_name(client_id));
         let lock = open_display_track_file(&lock_path)?;
-        let deadline = Instant::now() + DISPLAY_LOCK_GRACE;
-        while matches!(lock.try_lock(), Err(TryLockError::WouldBlock)) {
-            if Instant::now() >= deadline {
+        let deadline = switchy_time::instant_now() + DISPLAY_LOCK_GRACE;
+        while lock
+            .try_lock()
+            .is_err_and(|error| error.kind() == ErrorKind::WouldBlock)
+        {
+            if switchy_time::instant_now() >= deadline {
                 switchy_log::warn!("display track lock {} is taken", lock_path.display());
                 break;
             }
@@ -293,8 +299,8 @@ impl LiveTrack {
     fn written_up_to(&self, clock: DisplayTrackClock) -> Result<()> {
         // A reader sees the old clock or the new one, and never a part.
         let next = self.clock_path.with_extension("clock.tmp");
-        std::fs::write(&next, clock.to_string())
-            .and_then(|()| std::fs::rename(&next, &self.clock_path))
+        switchy_fs::sync::write(&next, clock.to_string())
+            .and_then(|()| switchy_fs::sync::rename(&next, &self.clock_path))
             .with_context(|| {
                 format!(
                     "failed writing display track clock {}",
@@ -306,7 +312,7 @@ impl LiveTrack {
 
 impl Drop for LiveTrack {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.lock_path);
+        let _ = switchy_fs::sync::remove_file(&self.lock_path);
         // Closing the file is not enough: a child process being started may hold a copy of it.
         let _ = self.lock.unlock();
     }
@@ -326,9 +332,9 @@ fn may_remove_segments(recording_path: &Path) -> Removal {
     };
     match lock.try_lock() {
         Ok(()) => Removal::Allowed(Some(lock)),
-        Err(TryLockError::WouldBlock) => Removal::Later,
+        Err(error) if error.kind() == ErrorKind::WouldBlock => Removal::Later,
         // A file system without locks: a cut could not take one either.
-        Err(TryLockError::Error(_)) => Removal::Allowed(None),
+        Err(_) => Removal::Allowed(None),
     }
 }
 
@@ -548,7 +554,7 @@ impl DisplaySegmentWriter {
     /// cannot be dropped by reordering the two steps at a call site. Replay
     /// state (grid, cursor, last resize) is intentionally preserved so the next
     /// segment can emit a self-contained baseline.
-    fn replace_output(&mut self, file: std::fs::File) -> Result<()> {
+    fn replace_output(&mut self, file: switchy_fs::sync::File) -> Result<()> {
         self.flush()?;
         self.writer = Some(BufWriter::new(Box::new(file)));
         // The new segment states the images shown again, as it does the screen.
@@ -649,7 +655,7 @@ impl DisplayCaptureFileWriter {
         client_id: Uuid,
         rolling_window: Option<Duration>,
     ) -> Result<Self> {
-        std::fs::create_dir_all(recording_path).with_context(|| {
+        switchy_fs::sync::create_dir_all(recording_path).with_context(|| {
             format!(
                 "failed creating recording path {}",
                 recording_path.display()
@@ -687,7 +693,7 @@ impl DisplayCaptureFileWriter {
             recording_path: recording_path.to_path_buf(),
             client_id,
             rolling_window,
-            started_at: Instant::now(),
+            started_at: switchy_time::instant_now(),
             segment_index: 0,
             segment_start_ns: 0,
             closed_segments: VecDeque::new(),
@@ -706,7 +712,7 @@ impl DisplayCaptureFileWriter {
         let Some(live) = &self.live else {
             return Ok(());
         };
-        let wall = SystemTime::now()
+        let wall = switchy_time::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         live.written_up_to(DisplayTrackClock {
@@ -716,7 +722,7 @@ impl DisplayCaptureFileWriter {
     }
 
     fn elapsed_ns(&self) -> u64 {
-        duration_nanos_u64(self.started_at.elapsed())
+        duration_nanos_u64(switchy_time::instant_now().saturating_duration_since(self.started_at))
     }
 
     fn record_cursor_snapshot(
@@ -797,7 +803,7 @@ impl DisplayCaptureFileWriter {
             let Some((path, _)) = self.closed_segments.pop_front() else {
                 break;
             };
-            if let Err(error) = std::fs::remove_file(&path)
+            if let Err(error) = switchy_fs::sync::remove_file(&path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
                 return Err(error).with_context(|| {
@@ -922,8 +928,8 @@ fn current_terminal_size() -> Option<(u16, u16)> {
     (cols > 0 && rows > 0).then_some((cols, rows))
 }
 
-fn open_display_track_file(path: &Path) -> Result<std::fs::File> {
-    std::fs::OpenOptions::new()
+fn open_display_track_file(path: &Path) -> Result<switchy_fs::sync::File> {
+    switchy_fs::sync::OpenOptions::new()
         .create(true)
         .append(true)
         // Windows locks no file that is opened only for appending.
@@ -961,7 +967,7 @@ fn display_track_output_path(
 mod tests {
     use super::*;
     use bmux_recording_protocol::read_frames;
-    use std::sync::Mutex;
+    use switchy_thread::sync::Mutex;
 
     struct FailingOutput {
         calls: Arc<AtomicUsize>,
@@ -1495,10 +1501,10 @@ mod tests {
                 .expect("capture opens");
         let lock_path = dir.path().join(display_lock_file_name(client_id));
         assert!(
-            matches!(
-                File::open(&lock_path).expect("lock file").try_lock_shared(),
-                Err(TryLockError::WouldBlock)
-            ),
+            File::open(&lock_path)
+                .expect("lock file")
+                .try_lock_shared()
+                .is_err_and(|error| error.kind() == ErrorKind::WouldBlock),
             "the client holds its lock while it writes"
         );
         let opened = clock(dir.path(), client_id);
@@ -1533,7 +1539,7 @@ mod tests {
         let first = display_track_segment_path(dir.path(), client_id, 0);
         let cut = open_display_track_file(&dir.path().join(SEGMENTS_LOCK_FILE_NAME))
             .expect("lock file opens");
-        cut.lock_shared().expect("the cut locks");
+        cut.try_lock_shared().expect("the cut locks");
         writer.rotate(5 * SECOND_NS).expect("rotates");
         writer.rotate(50 * SECOND_NS).expect("rotates");
         assert!(first.exists(), "a cut reads it");

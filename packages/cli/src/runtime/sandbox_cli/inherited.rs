@@ -171,7 +171,7 @@ pub async fn run_inherited_sandbox(
         &sandbox.root_dir.join(DESCRIPTOR),
         &serde_json::to_vec(&descriptor)?,
     )?;
-    eprintln!(
+    switchy_process::eprintln!(
         "Sandbox: {}\nConfig: inherited snapshot; remote access disabled\nBinary: {}\nRuntime, data, state, logs: isolated\nExternal paths and services in configuration remain shared.\nReconnect: bmux sandbox attach {}\nStop: bmux sandbox stop {}",
         sandbox.root_dir.display(),
         descriptor.binary.display(),

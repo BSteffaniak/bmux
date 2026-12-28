@@ -153,7 +153,7 @@ pub struct PaneImagePayloads {
     payloads: Vec<Payload>,
     frame: u64,
     next_id: u64,
-    decoded: Arc<std::sync::Mutex<Vec<Decoded>>>,
+    decoded: Arc<switchy_thread::sync::Mutex<Vec<Decoded>>>,
     ready: Arc<Notify>,
 }
 

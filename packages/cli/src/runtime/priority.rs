@@ -5,36 +5,40 @@
 //! configuration. Every operation is best-effort and never fails startup.
 
 use bmux_config::{SchedulingConfig, SchedulingMode};
+use bmux_plugin_runtime::run_shared::RunShared;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI8, Ordering};
+use switchy_thread::sync::atomic::{AtomicBool, AtomicI8, Ordering};
 
 /// Environment variable that disables automatic Linux `systemd-run --user --scope`
 /// daemon wrapping when set to a truthy value (`1`, `true`, `yes`, `on`).
 pub const DISABLE_SYSTEMD_SCOPE_ENV: &str = "BMUX_DISABLE_SYSTEMD_SCOPE";
 
+// simulation-safe: one per run
 /// Whether interactive scheduling adjustments are active for this process.
-static INTERACTIVE_SCHEDULING_ENABLED: AtomicBool = AtomicBool::new(true);
+static INTERACTIVE_SCHEDULING_ENABLED: RunShared<AtomicBool> =
+    RunShared::new(|| AtomicBool::new(true));
 
+// simulation-safe: one per run
 /// Configured target Unix nice adjustment (`-20..=0`), applied on Linux.
-static CONFIGURED_NICE_ADJUSTMENT: AtomicI8 = AtomicI8::new(-10);
+static CONFIGURED_NICE_ADJUSTMENT: RunShared<AtomicI8> = RunShared::new(|| AtomicI8::new(-10));
 
 /// Linux `ioprio` constants from `<linux/ioprio.h>`.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 const IOPRIO_WHO_PROCESS: libc::c_int = 1;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 const IOPRIO_CLASS_BE: libc::c_int = 2;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 const IOPRIO_CLASS_SHIFT: u32 = 13;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 const IOPRIO_INTERACTIVE_BE: libc::c_int = IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 const IOPRIO_BACKGROUND_BE: libc::c_int = (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | 7;
 /// Background worker thread Unix nice offset (`+5`, always permitted unprivileged).
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 const BACKGROUND_THREAD_NICE: libc::c_int = 5;
 /// Thread-name prefix for primary async runtime worker threads (`bmux-rt`).
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 const PRIMARY_RUNTIME_THREAD_PREFIX: &str = "bmux-rt";
 
 /// Apply interactive OS scheduling priority to the current bmux process
@@ -44,14 +48,20 @@ const PRIMARY_RUNTIME_THREAD_PREFIX: &str = "bmux-rt";
 /// summarizing what was applied.
 pub fn apply_process_interactive_priority(config: &SchedulingConfig) {
     if config.mode == SchedulingMode::OsDefault {
-        INTERACTIVE_SCHEDULING_ENABLED.store(false, Ordering::Relaxed);
+        INTERACTIVE_SCHEDULING_ENABLED
+            .get()
+            .store(false, Ordering::Relaxed);
         switchy_log::debug!(mode = "os_default", "priority.process_scheduling_skipped");
         return;
     }
 
     let clamped_nice = config.clamped_nice_adjustment();
-    INTERACTIVE_SCHEDULING_ENABLED.store(true, Ordering::Relaxed);
-    CONFIGURED_NICE_ADJUSTMENT.store(clamped_nice, Ordering::Relaxed);
+    INTERACTIVE_SCHEDULING_ENABLED
+        .get()
+        .store(true, Ordering::Relaxed);
+    CONFIGURED_NICE_ADJUSTMENT
+        .get()
+        .store(clamped_nice, Ordering::Relaxed);
 
     platform::apply_process_interactive_priority(clamped_nice);
 }
@@ -61,10 +71,10 @@ pub fn apply_process_interactive_priority(config: &SchedulingConfig) {
 /// Intended for latency-sensitive threads (input, compositor, IPC dispatch).
 /// Best-effort: never fails and respects `SchedulingMode::OsDefault`.
 pub fn elevate_current_thread_interactive() {
-    if !INTERACTIVE_SCHEDULING_ENABLED.load(Ordering::Relaxed) {
+    if !INTERACTIVE_SCHEDULING_ENABLED.get().load(Ordering::Relaxed) {
         return;
     }
-    let target_nice = CONFIGURED_NICE_ADJUSTMENT.load(Ordering::Relaxed);
+    let target_nice = CONFIGURED_NICE_ADJUSTMENT.get().load(Ordering::Relaxed);
     platform::elevate_current_thread_interactive(target_nice);
 }
 
@@ -75,7 +85,7 @@ pub fn elevate_current_thread_interactive() {
 /// I/O priority always succeeds unprivileged on Linux.
 /// Best-effort: never fails and respects `SchedulingMode::OsDefault`.
 pub fn lower_current_thread_background() {
-    if !INTERACTIVE_SCHEDULING_ENABLED.load(Ordering::Relaxed) {
+    if !INTERACTIVE_SCHEDULING_ENABLED.get().load(Ordering::Relaxed) {
         return;
     }
     platform::lower_current_thread_background();
@@ -99,11 +109,11 @@ pub fn wrap_daemon_command_for_interactive_scope(
         program,
         args,
         config,
-        cfg!(target_os = "linux"),
-        std::env::var_os(DISABLE_SYSTEMD_SCOPE_ENV).as_deref(),
-        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
-        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").as_deref(),
-        std::env::var_os("PATH").as_deref(),
+        cfg!(all(target_os = "linux", not(feature = "simulator"))),
+        switchy_env::var_os(DISABLE_SYSTEMD_SCOPE_ENV).as_deref(),
+        switchy_env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        switchy_env::var_os("DBUS_SESSION_BUS_ADDRESS").as_deref(),
+        switchy_env::var_os("PATH").as_deref(),
     )
 }
 
@@ -181,7 +191,7 @@ fn has_active_systemd_user_session(
 ) -> bool {
     if let Some(runtime_dir) = xdg_runtime_dir.filter(|dir| !dir.is_empty()) {
         let socket = Path::new(runtime_dir).join("systemd").join("private");
-        return std::fs::symlink_metadata(socket).is_ok();
+        return switchy_fs::sync::symlink_metadata(socket).is_ok();
     }
     dbus_session_bus_address
         .and_then(OsStr::to_str)
@@ -203,7 +213,7 @@ fn find_executable_on_path(binary: &str, path_env: Option<&OsStr>) -> Option<Pat
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
+    let Ok(metadata) = switchy_fs::sync::metadata(path) else {
         return false;
     };
     if !metadata.is_file() {
@@ -211,7 +221,6 @@ fn is_executable_file(path: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
         metadata.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
@@ -259,7 +268,7 @@ fn clamp_nice_for_rlimit(
     Some(clamped.max(best_allowed))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 mod platform {
     use super::{
         BACKGROUND_THREAD_NICE, IOPRIO_BACKGROUND_BE, IOPRIO_INTERACTIVE_BE, IOPRIO_WHO_PROCESS,
@@ -303,7 +312,7 @@ mod platform {
     }
 
     fn elevate_primary_runtime_workers(target_nice: Option<libc::c_int>) -> usize {
-        let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
+        let Ok(entries) = switchy_fs::sync::read_dir("/proc/self/task") else {
             return 0;
         };
         let mut updated = 0usize;
@@ -317,7 +326,7 @@ mod platform {
             let Ok(tid_id) = libc::id_t::try_from(tid_i32) else {
                 continue;
             };
-            let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) else {
+            let Ok(comm) = switchy_fs::sync::read_to_string(entry.path().join("comm")) else {
                 continue;
             };
             if !comm.trim().starts_with(PRIMARY_RUNTIME_THREAD_PREFIX) {
@@ -377,7 +386,7 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "simulator")))]
 mod platform {
     fn apply_qos(scope: &'static str, qos: libc::qos_class_t, label: &'static str) {
         // SAFETY: `pthread_set_qos_class_self_np` operates on the calling thread
@@ -407,7 +416,7 @@ mod platform {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "simulator")))]
 mod platform {
     use windows_sys::Win32::System::Threading::{
         ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThread, SetPriorityClass,
@@ -454,7 +463,11 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+// Simulated processes share the host's, whose priority is not theirs to change.
+#[cfg(any(
+    feature = "simulator",
+    not(any(target_os = "linux", target_os = "macos", windows))
+))]
 mod platform {
     pub(super) fn apply_process_interactive_priority(_desired_nice: i8) {
         switchy_log::debug!(scope = "process", "priority.unsupported_platform_noop");
@@ -658,7 +671,8 @@ mod tests {
         }
     }
 
-    static TEST_PRIORITY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static TEST_PRIORITY_LOCK: switchy_thread::sync::Mutex<()> =
+        switchy_thread::sync::Mutex::new(());
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -666,8 +680,10 @@ mod tests {
         let _guard = TEST_PRIORITY_LOCK.lock().expect("priority test lock");
         // Run in isolated worker threads so the test runner thread's own nice
         // and ioprio are never altered.
-        let background_handle = std::thread::spawn(|| {
-            INTERACTIVE_SCHEDULING_ENABLED.store(true, Ordering::Relaxed);
+        let background_handle = switchy_thread::thread::spawn(|| {
+            INTERACTIVE_SCHEDULING_ENABLED
+                .get()
+                .store(true, Ordering::Relaxed);
             lower_current_thread_background();
             // SAFETY: `getpriority` on calling thread has no memory-safety preconditions.
             let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
@@ -688,8 +704,10 @@ mod tests {
             );
         }
 
-        let interactive_handle = std::thread::spawn(|| {
-            INTERACTIVE_SCHEDULING_ENABLED.store(true, Ordering::Relaxed);
+        let interactive_handle = switchy_thread::thread::spawn(|| {
+            INTERACTIVE_SCHEDULING_ENABLED
+                .get()
+                .store(true, Ordering::Relaxed);
             elevate_current_thread_interactive();
             // SAFETY: `SYS_ioprio_get` takes scalar integer arguments only.
             unsafe { libc::syscall(libc::SYS_ioprio_get, IOPRIO_WHO_PROCESS, 0) }
@@ -709,15 +727,15 @@ mod tests {
     #[test]
     fn apply_process_interactive_priority_never_panics_for_either_mode() {
         let _guard = TEST_PRIORITY_LOCK.lock().expect("priority test lock");
-        let handle = std::thread::spawn(|| {
+        let handle = switchy_thread::thread::spawn(|| {
             apply_process_interactive_priority(&SchedulingConfig {
                 mode: SchedulingMode::OsDefault,
                 ..SchedulingConfig::default()
             });
-            assert!(!INTERACTIVE_SCHEDULING_ENABLED.load(Ordering::Relaxed));
+            assert!(!INTERACTIVE_SCHEDULING_ENABLED.get().load(Ordering::Relaxed));
 
             apply_process_interactive_priority(&SchedulingConfig::default());
-            assert!(INTERACTIVE_SCHEDULING_ENABLED.load(Ordering::Relaxed));
+            assert!(INTERACTIVE_SCHEDULING_ENABLED.get().load(Ordering::Relaxed));
         });
         handle.join().expect("priority apply thread joined");
     }

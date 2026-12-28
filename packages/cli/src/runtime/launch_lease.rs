@@ -6,6 +6,7 @@
 //! server has no such file. Panes do not inherit it, as they would a variable.
 
 use std::path::{Path, PathBuf};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, SystemTime};
 
 use bmux_error::{Context as _, Result};
@@ -21,7 +22,7 @@ pub(super) struct Lease {
 /// The lease of the server with this runtime directory, if it was started with one.
 pub(super) fn capture(runtime_dir: &Path) -> Result<Option<Lease>> {
     let path = runtime_dir.join("lease");
-    let text = match std::fs::read_to_string(&path) {
+    let text = match switchy_fs::sync::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {

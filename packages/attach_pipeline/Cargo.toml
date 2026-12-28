@@ -41,6 +41,9 @@ switchy_async = { workspace = true, features = [
 
 bmux_error   = { workspace = true }
 switchy_log  = { workspace = true }
+switchy_process = { workspace = true, optional = true }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true }
 
 [dev-dependencies]
@@ -57,6 +60,21 @@ default = []
 image-iterm2 = ["dep:bmux_image", "bmux_image/iterm2"]
 image-kitty  = ["dep:bmux_image", "bmux_image/kitty"]
 image-sixel  = ["dep:bmux_image", "bmux_image/sixel"]
+
+# The terminal, threads and clock of a simulated process, in place of the system's.
+simulator = [
+    "bmux_client/simulator",
+    "bmux_image?/simulator",
+    "bmux_plugin/simulator",
+    "bmux_terminal/simulator",
+    "bmux_tui/simulator",
+    "dep:switchy_process",
+    "switchy_async/thread-simulator",
+    "switchy_process/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+    "switchy_uuid/simulator",
+]
 
 fail-on-warnings = [
     "bmux_attach_layout_protocol/fail-on-warnings",
@@ -77,9 +95,10 @@ fail-on-warnings = [
     "bmux_terminal_protocol/fail-on-warnings",
 ]
 
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-reason = "Composes what an attached terminal shows. The recording plugin links it to export recordings as pictures, which no run does."
-runs   = false
+# Which systems read input on a thread of its own.
+os-named-in = ["terminal.rs"]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

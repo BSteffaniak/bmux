@@ -49,10 +49,10 @@ fn listen() -> std::io::Result<Vec<(Asks, Signal)>> {
     {
         use switchy_async::signal::unix::{SignalKind, signal};
         let mut signals = vec![polled!(Terminate, signal(SignalKind::terminate()))];
-        if !ignored(libc::SIGINT)? {
+        if !ignored(SignalKind::interrupt().as_raw_value())? {
             signals.push(polled!(Interrupt, signal(SignalKind::interrupt())));
         }
-        if !ignored(libc::SIGHUP)? {
+        if !ignored(SignalKind::hangup().as_raw_value())? {
             signals.push(polled!(Hangup, signal(SignalKind::hangup())));
         }
         Ok(signals)
@@ -73,8 +73,8 @@ fn listen() -> std::io::Result<Vec<(Asks, Signal)>> {
 /// Whether this process was started with `signal` ignored, as a script's
 /// `bmux server start &` is with `SIGINT`: a Ctrl-C meant for the script is not
 /// meant for the server.
-#[cfg(unix)]
-fn ignored(signal: libc::c_int) -> std::io::Result<bool> {
+#[cfg(all(unix, not(feature = "simulator")))]
+fn ignored(signal: i32) -> std::io::Result<bool> {
     let mut action = std::mem::MaybeUninit::<libc::sigaction>::uninit();
     // SAFETY: without a new action this only writes the current one to `action`.
     if unsafe { libc::sigaction(signal, std::ptr::null(), action.as_mut_ptr()) } != 0 {
@@ -82,6 +82,13 @@ fn ignored(signal: libc::c_int) -> std::io::Result<bool> {
     }
     // SAFETY: the successful call initialized it.
     Ok(unsafe { action.assume_init() }.sa_sigaction == libc::SIG_IGN)
+}
+
+/// No simulated process is started that way.
+#[cfg(all(unix, feature = "simulator"))]
+#[expect(clippy::unnecessary_wraps, reason = "as the operating system's")]
+const fn ignored(_signal: i32) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 /// Beyond the bounds a shutdown keeps itself.
@@ -157,7 +164,7 @@ fn poll_any(signals: &mut [(Asks, Signal)], cx: &mut Context<'_>) -> Poll<Asks> 
 /// The thread, its runtime or a signal's listener could not be had: signals do
 /// what they do to any process.
 pub(super) fn watch(request_shutdown: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
-    let (listening, is_listening) = std::sync::mpsc::channel();
+    let (listening, is_listening) = switchy_thread::sync::mpsc::channel();
     let wait = move || {
         let started = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
@@ -197,10 +204,10 @@ pub(super) fn watch(request_shutdown: impl FnOnce() + Send + 'static) -> std::io
             ),
         };
         // Not `eprintln`, which panics when the terminal is gone.
-        let _ = writeln!(std::io::stderr(), "bmux: {why}");
-        std::process::exit(exit_code(kind));
+        let _ = writeln!(switchy_process::stderr(), "bmux: {why}");
+        switchy_process::exit(exit_code(kind));
     };
-    std::thread::Builder::new()
+    switchy_thread::thread::Builder::new()
         .name("bmux-signals".into())
         .spawn(wait)?;
     is_listening

@@ -89,13 +89,13 @@ fn run_playbook_validate(source: &str, json: bool) -> Result<u8> {
             "valid": errors.is_empty(),
             "errors": errors,
         });
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&report)?);
     } else if errors.is_empty() {
-        println!("playbook is valid");
+        switchy_process::println!("playbook is valid");
     } else {
-        println!("playbook validation errors:");
+        switchy_process::println!("playbook validation errors:");
         for error in &errors {
-            println!("  - {error}");
+            switchy_process::println!("  - {error}");
         }
     }
 
@@ -146,11 +146,11 @@ fn run_playbook_dry_run(source: &str, json: bool) -> Result<u8> {
             "step_count": playbook.steps.len(),
             "errors": errors,
         });
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         let name = playbook.config.name.as_deref().unwrap_or("<unnamed>");
-        println!("playbook: {name} (dry run)");
-        println!(
+        switchy_process::println!("playbook: {name} (dry run)");
+        switchy_process::println!(
             "  config: viewport={}x{} shell={} timeout={}ms env_mode={}",
             playbook.config.viewport.cols,
             playbook.config.viewport.rows,
@@ -162,16 +162,16 @@ fn run_playbook_dry_run(source: &str, json: bool) -> Result<u8> {
                 None => "default",
             },
         );
-        println!("  steps:");
+        switchy_process::println!("  steps:");
         for step in &playbook.steps {
-            println!("    {}. {}", step.index, step.to_dsl());
+            switchy_process::println!("    {}. {}", step.index, step.to_dsl());
         }
         if valid {
-            println!("  validation: ok");
+            switchy_process::println!("  validation: ok");
         } else {
-            println!("  validation: ERRORS");
+            switchy_process::println!("  validation: ERRORS");
             for error in &errors {
-                println!("    - {error}");
+                switchy_process::println!("    - {error}");
             }
         }
     }
@@ -199,7 +199,7 @@ fn run_playbook_diff(
     let report = bmux_playbook::diff::diff_results(&left, &right, timing_threshold as f64);
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         let left_name = std::path::Path::new(left_path)
             .file_name()
@@ -207,7 +207,7 @@ fn run_playbook_diff(
         let right_name = std::path::Path::new(right_path)
             .file_name()
             .map_or(right_path, |n| n.to_str().unwrap_or(right_path));
-        print!(
+        switchy_process::print!(
             "{}",
             bmux_playbook::diff::format_diff_report(&report, left_name, right_name)
         );

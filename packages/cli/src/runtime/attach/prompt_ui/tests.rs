@@ -2273,7 +2273,7 @@ async fn withdrawing_a_prompt_wakes_whoever_shows_it() {
 }
 
 #[derive(Default)]
-struct Wakes(std::sync::atomic::AtomicUsize);
+struct Wakes(switchy_thread::sync::atomic::AtomicUsize);
 
 impl std::task::Wake for Wakes {
     fn wake(self: std::sync::Arc<Self>) {

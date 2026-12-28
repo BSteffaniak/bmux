@@ -2228,9 +2228,11 @@ async fn handle_command(
         }
         if emit_to_stdout {
             match command {
-                "close-current-tab" => println!("closed current tab context {tab_id}"),
-                "switch-tab" => println!("active tab context: {tab_id}"),
-                _ => println!("{command} selected context {tab_id}"),
+                "close-current-tab" => {
+                    switchy_process::println!("closed current tab context {tab_id}");
+                }
+                "switch-tab" => switchy_process::println!("active tab context: {tab_id}"),
+                _ => switchy_process::println!("{command} selected context {tab_id}"),
             }
         }
         return Ok(());
@@ -2265,7 +2267,7 @@ async fn handle_command(
             })
             .await;
             if emit_to_stdout {
-                println!("{report}");
+                switchy_process::println!("{report}");
             }
             Ok(())
         }
@@ -2304,7 +2306,7 @@ async fn handle_command(
             .await?;
             record_selected_context_outcome(cx, &ack);
             if emit_to_stdout && let Some(context_id) = ack.id {
-                println!("created tab context: {context_id}");
+                switchy_process::println!("created tab context: {context_id}");
             }
             Ok(())
         }
@@ -2312,7 +2314,7 @@ async fn handle_command(
             if let Some(name) = option_value(&context.arguments, "name") {
                 let ack = rename_tab(caller, &plugin.runtime_state, &name).await?;
                 if emit_to_stdout && let Some(context_id) = ack.id {
-                    println!("renamed tab context: {context_id}");
+                    switchy_process::println!("renamed tab context: {context_id}");
                 }
                 return Ok(());
             }
@@ -2342,7 +2344,7 @@ async fn handle_command(
                 .ok_or_else(|| "rename-tab-by-id requires --name".to_string())?;
             let ack = rename_tab_by_id(caller, &plugin.runtime_state, id, &name).await?;
             if emit_to_stdout && let Some(context_id) = ack.id {
-                println!("renamed tab context: {context_id}");
+                switchy_process::println!("renamed tab context: {context_id}");
             }
             Ok(())
         }
@@ -2366,12 +2368,12 @@ async fn handle_command(
             if as_json {
                 let output = serde_json::to_string_pretty(&serde_json::json!({ "tabs": tabs }))
                     .map_err(|error| error.to_string())?;
-                println!("{output}");
+                switchy_process::println!("{output}");
             } else if tabs.is_empty() {
-                println!("no tabs");
+                switchy_process::println!("no tabs");
             } else {
                 for tab in tabs {
-                    println!(
+                    switchy_process::println!(
                         "{}\t{}\t{}",
                         tab.id,
                         tab.name,
@@ -2390,7 +2392,7 @@ async fn handle_command(
             let force_local = has_flag(&context.arguments, "force-local");
             let closed_id = close_context(caller, selector, force_local).await?;
             if emit_to_stdout {
-                println!("killed tab context: {closed_id}");
+                switchy_process::println!("killed tab context: {closed_id}");
             }
             Ok(())
         }
@@ -2400,7 +2402,7 @@ async fn handle_command(
             let contexts = session_scope::tabs(caller, session).await?;
             if contexts.is_empty() {
                 if emit_to_stdout {
-                    println!("no tabs");
+                    switchy_process::println!("no tabs");
                 }
                 return Ok(());
             }
@@ -2412,7 +2414,7 @@ async fn handle_command(
                 )
                 .await?;
                 if emit_to_stdout {
-                    println!("killed tab context: {closed_id}");
+                    switchy_process::println!("killed tab context: {closed_id}");
                 }
             }
             Ok(())
@@ -2460,7 +2462,7 @@ async fn handle_command(
             )
             .await?;
             if emit_to_stdout && let Some(id) = ack.id {
-                println!("moved tab context: {id}");
+                switchy_process::println!("moved tab context: {id}");
             }
             Ok(())
         }
@@ -2542,7 +2544,7 @@ async fn handle_command(
                 .await
                 .map_err(|error| format!("remove-from-view failed: {error:?}"))?;
             if emit_to_stdout {
-                println!("removed tab context {target} from the view");
+                switchy_process::println!("removed tab context {target} from the view");
             }
             Ok(())
         }
@@ -2564,7 +2566,10 @@ async fn handle_command(
                 );
             }
             if emit_to_stdout {
-                println!("restored tab context {} to the view", removal.context_id);
+                switchy_process::println!(
+                    "restored tab context {} to the view",
+                    removal.context_id
+                );
             }
             Ok(())
         }
@@ -2589,7 +2594,7 @@ async fn handle_command(
                 );
             }
             if emit_to_stdout {
-                println!("{} tab context {target}", context.command);
+                switchy_process::println!("{} tab context {target}", context.command);
             }
             Ok(())
         }
@@ -2600,7 +2605,7 @@ async fn handle_command(
         "reset-order" => {
             let count = reset_tab_order(caller, &plugin.runtime_state).await?;
             if emit_to_stdout {
-                println!("reset tab order; rebuilt {count} tabs");
+                switchy_process::println!("reset tab order; rebuilt {count} tabs");
             }
             Ok(())
         }
@@ -2679,7 +2684,7 @@ async fn handle_command(
         command if floating_panes::is_command(command) => {
             let printed = floating_panes::run(caller, context).await?;
             if emit_to_stdout {
-                print!("{printed}");
+                switchy_process::print!("{printed}");
             }
             Ok(())
         }
@@ -2855,7 +2860,7 @@ async fn handle_view_command(
                 .map(|binding| binding.view_id);
             if emit_to_stdout {
                 for view in views {
-                    println!(
+                    switchy_process::println!(
                         "{}  {}{}{}",
                         view.view_id,
                         view.name,
@@ -2880,7 +2885,7 @@ async fn handle_view_command(
                 .await
                 .map_err(|error| view_command_error(command, error, "invalid tab view"))?;
             if emit_to_stdout {
-                println!("created tab view {} ({})", view.name, view.view_id);
+                switchy_process::println!("created tab view {} ({})", view.name, view.view_id);
             }
             Ok(())
         }
@@ -2893,7 +2898,7 @@ async fn handle_view_command(
                 .await
                 .map_err(|error| view_command_error(command, error, "invalid tab view"))?;
             if emit_to_stdout {
-                println!("switched to tab view {view_id}");
+                switchy_process::println!("switched to tab view {view_id}");
             }
             Ok(())
         }
@@ -2917,7 +2922,7 @@ async fn handle_view_command(
                 .await
                 .map_err(|error| view_command_error(command, error, "invalid tab view"))?;
             if emit_to_stdout {
-                println!("renamed tab view {target} to {name}");
+                switchy_process::println!("renamed tab view {target} to {name}");
             }
             Ok(())
         }
@@ -2939,7 +2944,7 @@ async fn handle_view_command(
                         )
                     })?;
                 if emit_to_stdout {
-                    println!(
+                    switchy_process::println!(
                         "deleted the tab view; its attachments now use the default view {default}"
                     );
                 }
@@ -2949,7 +2954,7 @@ async fn handle_view_command(
                     .await
                     .map_err(|error| view_command_error(command, error, "invalid tab view"))?;
                 if emit_to_stdout {
-                    println!("tab view {} is now the default", ack.view_id);
+                    switchy_process::println!("tab view {} is now the default", ack.view_id);
                 }
             }
             Ok(())
@@ -2979,8 +2984,12 @@ async fn handle_view_command(
                 })?;
             if emit_to_stdout {
                 match label {
-                    Some(label) => println!("labelled tab context {tab} '{label}' in this view"),
-                    None => println!("cleared the label of tab context {tab} in this view"),
+                    Some(label) => switchy_process::println!(
+                        "labelled tab context {tab} '{label}' in this view"
+                    ),
+                    None => switchy_process::println!(
+                        "cleared the label of tab context {tab} in this view"
+                    ),
                 }
             }
             Ok(())

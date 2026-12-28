@@ -24,6 +24,7 @@ use bmux_attach_input_protocol::extension_points::presentation_v1 as presentatio
 use bmux_config::{BmuxConfig, ConfigPaths, PluginSourceConfig};
 use bmux_error::{Context, Result};
 use bmux_plugin::{PluginManifest, PluginRegistry, PluginRuntime, load_process_plugin};
+use bmux_plugin_runtime::run_shared::RunShared;
 use bmux_plugin_sdk::{
     CURRENT_PLUGIN_ABI_VERSION, CURRENT_PLUGIN_API_VERSION, HostConnectionInfo, HostMetadata,
     HostScope, NativeCommandContext, NativeLifecycleContext, PluginCommandOutcome, PluginEvent,
@@ -35,8 +36,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use switchy_log::{debug, warn};
+use switchy_time::Instant;
 
 use super::{
     KernelClientFactory, available_capability_providers, available_service_descriptors,
@@ -89,6 +91,7 @@ impl RuntimeCommandState {
     }
 }
 
+// simulation-safe: a simulated thread is one of its own, and no thread serves two processes
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static RUNTIME_COMMAND_STATE_CACHE: RefCell<Option<RuntimeCommandState>> = const { RefCell::new(None) };
@@ -100,21 +103,24 @@ thread_local! {
 // thread: nested plugin commands run on callback threads, and a thread-local
 // scope made their instances a "different runtime" from their parent entry,
 // so child callback binding was rejected.
-static EXECUTION_LOADER: std::sync::LazyLock<bmux_plugin::NativePluginLoader> =
-    std::sync::LazyLock::new(bmux_plugin::NativePluginLoader::new);
-static EXECUTION_SCOPE: std::sync::LazyLock<bmux_plugin_runtime::PluginRuntimeScopeId> =
-    std::sync::LazyLock::new(bmux_plugin_runtime::PluginRuntimeScopeId::new);
-static COMMAND_REGISTRATIONS: std::sync::LazyLock<bmux_plugin::ActivationRegistrationRegistry> =
-    std::sync::LazyLock::new(bmux_plugin::ActivationRegistrationRegistry::new);
+static EXECUTION_LOADER: RunShared<bmux_plugin::NativePluginLoader> =
+    RunShared::new(bmux_plugin::NativePluginLoader::new);
+static EXECUTION_SCOPE: RunShared<bmux_plugin_runtime::PluginRuntimeScopeId> =
+    RunShared::new(bmux_plugin_runtime::PluginRuntimeScopeId::new);
+static COMMAND_REGISTRATIONS: RunShared<bmux_plugin::ActivationRegistrationRegistry> =
+    RunShared::new(bmux_plugin::ActivationRegistrationRegistry::new);
 
 /// The command host's recording ports, selected with the first command's
 /// configuration (as a server selects its own once).
 fn command_recording(
     state: &RuntimeCommandState,
 ) -> Option<super::recording_bridge::RecordingHostPorts> {
-    static PORTS: std::sync::OnceLock<Option<super::recording_bridge::RecordingHostPorts>> =
-        std::sync::OnceLock::new();
-    PORTS
+    // simulation-safe: one per run
+    static PORTS: RunShared<
+        switchy_thread::sync::OnceLock<Option<super::recording_bridge::RecordingHostPorts>>,
+    > = RunShared::new(Default::default);
+    let ports = PORTS.get();
+    ports
         .get_or_init(|| {
             super::recording_bridge::RecordingHostPorts::new(
                 &super::recording_bridge::command_configuration(&state.config, &state.paths),
@@ -307,7 +313,9 @@ fn register_bundled_definition(
     plugin_id: &str,
     definition: bmux_plugin_sdk::definition::PluginDefinition,
 ) -> Result<String> {
-    static REGISTERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // simulation-safe: one per run
+    static REGISTERING: RunShared<switchy_thread::sync::Mutex<()>> =
+        RunShared::new(Default::default);
     bmux_error::ensure!(
         definition.metadata.plugin_id == plugin_id,
         "bundled definition identity differs from declaration '{plugin_id}'"
@@ -322,7 +330,8 @@ fn register_bundled_definition(
     let embedded = embedded.to_owned();
     // The registry refuses a second definition, so of two threads that both found
     // none, the later one must see the first one's.
-    let registering = REGISTERING
+    let registering = REGISTERING.get();
+    let registering = registering
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(existing) = bmux_plugin::NativePluginLoader::registered_definition(plugin_id)? {
@@ -537,13 +546,15 @@ fn load_plugin_with_definitions(
     cli_command: Option<&str>,
 ) -> bmux_plugin_sdk::Result<ProductionPlugin> {
     let approvals = kernel_policy::load_native_approvals(&state.paths)?;
-    ProductionPlugin::load(
-        plugin,
-        host,
-        available_capabilities,
-        config,
-        execution_owner(state, definitions, approvals.as_ref(), cli_command),
-    )
+    EXECUTION_LOADER.with(|loader| {
+        ProductionPlugin::load(
+            plugin,
+            host,
+            available_capabilities,
+            config,
+            execution_owner(loader, state, definitions, approvals.as_ref(), cli_command),
+        )
+    })
 }
 
 /// Load `plugin`'s `role` component for an instance a host keeps: created for
@@ -555,17 +566,20 @@ fn load_kept_component(
     role: bmux_plugin_sdk::definition::ComponentRole,
 ) -> bmux_plugin_sdk::Result<ProductionPlugin> {
     let approvals = kernel_policy::load_native_approvals(&state.paths)?;
-    ProductionPlugin::load_component(
-        plugin,
-        &plugin_host_metadata(),
-        &state.available_capability_providers,
-        &state.config,
-        execution_owner(state, definitions, approvals.as_ref(), None),
-        role,
-    )
+    EXECUTION_LOADER.with(|loader| {
+        ProductionPlugin::load_component(
+            plugin,
+            &plugin_host_metadata(),
+            &state.available_capability_providers,
+            &state.config,
+            execution_owner(loader, state, definitions, approvals.as_ref(), None),
+            role,
+        )
+    })
 }
 
 fn execution_owner<'a>(
+    loader: &'a bmux_plugin::NativePluginLoader,
     state: &'a RuntimeCommandState,
     definitions: &'a BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>,
     approval_store: Option<&'a bmux_config::artifact_approval::ArtifactApprovalStore>,
@@ -577,12 +591,12 @@ fn execution_owner<'a>(
             .runtime_owner
             .as_ref()
             .and_then(crate::runtime_owner::WeakRuntimeOwner::upgrade),
-        runtime: *EXECUTION_SCOPE,
-        registrations: COMMAND_REGISTRATIONS.clone(),
+        runtime: *EXECUTION_SCOPE.get(),
+        registrations: COMMAND_REGISTRATIONS.with(Clone::clone),
         // The command host offers the recording plugin its configuration and
         // sink slot as the server does, through the recording ports.
         recording: command_recording(state),
-        loader: &EXECUTION_LOADER,
+        loader,
         definitions,
         approval_store,
         runtime_dir: &state.paths.runtime_dir,
@@ -647,16 +661,16 @@ fn scan_plugins(
                         manifest_path
                             .parent()
                             .unwrap_or_else(|| std::path::Path::new(".")),
-                    ) && !entry_path.exists()
+                    ) && !switchy_fs::exists(&entry_path)
                         && workspace_bundled_root
                             .as_ref()
                             .is_some_and(|root| report.search_root == *root)
-                        && let Ok(executable) = std::env::current_exe()
+                        && let Ok(executable) = switchy_env::current_exe()
                         && let Some(executable_dir) = executable.parent()
                         && let Some(entry) = manifest.entry.as_ref()
                     {
                         let executable_candidate = executable_dir.join(entry);
-                        if executable_candidate.exists() {
+                        if switchy_fs::exists(&executable_candidate) {
                             manifest.entry = Some(executable_candidate);
                         }
                     }
@@ -809,7 +823,7 @@ fn inventory_component_role(
         .any(|candidate| candidate.source == PluginCandidateSource::Bundled);
     let override_path = match preference {
         PluginCandidatePreference::Dynamic { manifest_path } => {
-            Some(std::fs::canonicalize(manifest_path)?)
+            Some(switchy_fs::sync::canonicalize(manifest_path)?)
         }
         PluginCandidatePreference::Default | PluginCandidatePreference::Bundled => None,
     };
@@ -1032,7 +1046,7 @@ pub(super) fn command_accepts_repeat(plugin_id: &str, command_name: &str) -> boo
 }
 
 pub(super) fn bundled_plugin_root() -> Option<PathBuf> {
-    let executable = std::env::current_exe().ok()?;
+    let executable = switchy_env::current_exe().ok()?;
     let parent = executable.parent()?;
     Some(parent.join("plugins"))
 }
@@ -1044,7 +1058,7 @@ pub(super) fn workspace_bundled_plugin_root() -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest_dir.parent()?.parent()?;
     let plugins = root.join("plugins");
-    plugins.exists().then_some(plugins)
+    switchy_fs::exists(&plugins).then_some(plugins)
 }
 
 pub fn bundled_plugin_roots() -> Vec<PathBuf> {
@@ -1987,6 +2001,7 @@ pub(super) fn plugin_system_event(name: &str) -> PluginEvent {
     }
 }
 
+// simulation-safe: a simulated thread is one of its own, and no thread serves two processes
 thread_local! {
     /// Shared map of typed service handles published by loaded plugins.
     ///
@@ -2229,7 +2244,7 @@ fn block_on_future<T>(
     loop {
         match pinned.as_mut().poll(&mut cx) {
             Poll::Ready(value) => return value,
-            Poll::Pending => std::thread::yield_now(),
+            Poll::Pending => switchy_thread::thread::yield_now(),
         }
     }
 }
@@ -2653,6 +2668,7 @@ impl PluginTeardown for LoadedPluginTeardown<'_> {
 /// not what the user did. Each plugin hears of it whatever another does.
 pub(super) async fn announce_stop_requested(
     loaded_plugins: &PluginSnapshot,
+    // simulation-safe: only names the type; every reading is `switchy_time`'s
     at: std::time::SystemTime,
 ) {
     let mut event = plugin_system_event("server_stop_requested");
@@ -2878,7 +2894,7 @@ pub(super) async fn run_plugin_command_with_target(
     if execution.status != 0
         && let Some(error) = execution.outcome.error_message.as_deref()
     {
-        eprintln!("{error}");
+        switchy_process::eprintln!("{error}");
     }
     Ok(execution.status.clamp(0, i32::from(u8::MAX)) as u8)
 }
@@ -3249,19 +3265,39 @@ fn bind_captured_command_route(
 }
 
 fn settle_command_cleanup<T>(work: impl std::future::Future<Output = T>) -> T {
-    struct Wake(std::thread::Thread);
-    impl std::task::Wake for Wake {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
+    /// Whether it was woken since it last waited.
+    #[derive(Default)]
+    struct Wake(
+        switchy_thread::sync::Mutex<bool>,
+        switchy_thread::sync::Condvar,
+    );
+    impl Wake {
+        fn woken(&self) -> switchy_thread::sync::MutexGuard<'_, bool> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
         }
     }
-    let waker = std::task::Waker::from(Arc::new(Wake(std::thread::current())));
+    impl std::task::Wake for Wake {
+        fn wake(self: Arc<Self>) {
+            *self.woken() = true;
+            self.1.notify_one();
+        }
+    }
+    let wake = Arc::new(Wake::default());
+    let waker = std::task::Waker::from(Arc::clone(&wake));
     let mut context = std::task::Context::from_waker(&waker);
     let mut work = std::pin::pin!(work);
     loop {
         match std::future::Future::poll(work.as_mut(), &mut context) {
             std::task::Poll::Ready(result) => return result,
-            std::task::Poll::Pending => std::thread::park(),
+            std::task::Poll::Pending => {
+                let mut woken = wake
+                    .1
+                    .wait_while(wake.woken(), |woken| !*woken)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *woken = false;
+            }
         }
     }
 }
@@ -3936,7 +3972,7 @@ fn emit_external_plugin_phase_timing(
 mod tests {
     #[test]
     fn selected_command_snapshot_is_available_before_binding_and_restored_after_nesting() {
-        std::thread::spawn(|| {
+        switchy_thread::thread::spawn(|| {
             let state = RuntimeCommandState {
                 connection_target: None,
                 runtime_owner: None,
@@ -4010,7 +4046,7 @@ mod tests {
         );
         let mut config = bmux_config::BmuxConfig::default();
         config.plugins.search_paths.clear();
-        std::thread::spawn(move || {
+        switchy_thread::thread::spawn(move || {
             // The embedding host hands over the owner of its attachments'
             // runtime.
             let driver = crate::runtime_owner::RuntimeDriver::new(
@@ -4067,7 +4103,7 @@ mod tests {
     #[switchy_async::test(flavor = "current_thread")]
     async fn blocking_plugin_callback_does_not_stall_sibling_service_progress() {
         let (request_tx, request_rx) = switchy_async::sync::oneshot::channel();
-        let (response_tx, response_rx) = std::sync::mpsc::channel();
+        let (response_tx, response_rx) = switchy_thread::sync::mpsc::channel();
         let callback = super::dispatch_plugin_callback(Arc::default(), move || {
             request_tx.send(()).expect("request sibling service");
             response_rx
@@ -4117,7 +4153,7 @@ mod tests {
             let id = format!("test.registered-together-{round}");
             definition.metadata.plugin_id.clone_from(&id);
             let start = std::sync::Barrier::new(4);
-            std::thread::scope(|scope| {
+            switchy_thread::thread::scope(|scope| {
                 for _ in 0..4 {
                     let definition = definition.clone();
                     scope.spawn(|| {
@@ -4590,13 +4626,13 @@ enabled_by_default = false
         manifest: &str,
     ) -> (
         bmux_plugin_sdk::definition::PluginDefinition,
-        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<switchy_thread::sync::atomic::AtomicUsize>,
     ) {
         use bmux_plugin_sdk::definition::{
             CommandOutcome, ComponentRole, PluginCallContext, PluginDefinition, PluginFuture,
             PluginInstance, PluginMetadata,
         };
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use switchy_thread::sync::atomic::{AtomicUsize, Ordering};
 
         struct DispatchProbe(
             Arc<AtomicUsize>,
@@ -5795,7 +5831,7 @@ allow_hyphen_values=true
     struct FakeTeardown {
         id: &'static str,
         fail: Option<&'static str>,
-        log: Arc<std::sync::Mutex<Vec<String>>>,
+        log: Arc<switchy_thread::sync::Mutex<Vec<String>>>,
     }
 
     impl FakeTeardown {
@@ -5850,7 +5886,7 @@ allow_hyphen_values=true
     /// deactivates; a plugin whose drain failed is not deactivated.
     #[switchy_async::test]
     async fn one_plugins_teardown_failure_leaves_the_others_torn_down() {
-        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::new(switchy_thread::sync::Mutex::new(Vec::new()));
         let plugin = |id, fail| FakeTeardown {
             id,
             fail,
@@ -5883,7 +5919,7 @@ allow_hyphen_values=true
         }
         let contributions = points.set::<connections_point::Point>().unwrap();
         assert_eq!(contributions.snapshot().unwrap().len(), 4);
-        let deactivated = std::sync::Mutex::new(0);
+        let deactivated = switchy_thread::sync::Mutex::new(0);
         let error = tear_down_plugins(&plugins, &points, &|step| {
             if step == "plugin deactivated" {
                 *deactivated.lock().unwrap() += 1;

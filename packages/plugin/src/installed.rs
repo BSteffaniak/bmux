@@ -38,12 +38,14 @@
 //! one broken plugin does not hide the others.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use bmux_plugin_sdk::abi;
 use bmux_plugin_sdk::definition::ComponentRole;
+use switchy_fs::sync as fs;
+
+use crate::files;
 
 /// The receipt file of an installed artifact.
 pub const ARTIFACT_RECEIPT_FILE: &str = "artifact.json";
@@ -352,7 +354,7 @@ pub fn discover_installed_plugins(
     root: &Path,
 ) -> Result<BTreeMap<String, Result<InstalledPlugin, InstalledArtifactError>>, InstalledArtifactError>
 {
-    if !root.try_exists().map_err(io(root))? {
+    if !files::exists(root).map_err(io(root))? {
         return Ok(BTreeMap::new());
     }
     let mut plugins = BTreeMap::new();
@@ -402,7 +404,8 @@ pub fn share_installed_plugins(
             ] {
                 let target = target.join(directory_name(file));
                 if fs::hard_link(file, &target).is_err() {
-                    fs::copy(file, &target).map_err(io(&target))?;
+                    let contents = fs::read(file).map_err(io(file))?;
+                    fs::write(&target, contents).map_err(io(&target))?;
                 }
             }
         }
@@ -524,7 +527,7 @@ fn version_artifacts(
             ));
         }
         let directory = plugin_dir.join(role_name(component)).join(name);
-        if !directory.join(ARTIFACT_RECEIPT_FILE).is_file() {
+        if !files::is_file(&directory.join(ARTIFACT_RECEIPT_FILE)) {
             return Err(invalid(
                 &selection,
                 format!(
@@ -585,7 +588,7 @@ fn ambiguous(plugin_dir: &Path, component: ComponentRole, count: usize) -> Insta
 pub fn discover_installed_artifacts(
     root: &Path,
 ) -> Result<Vec<InstalledArtifact>, InstalledArtifactError> {
-    if !root.try_exists().map_err(io(root))? {
+    if !files::exists(root).map_err(io(root))? {
         return Ok(Vec::new());
     }
     let mut found = Vec::new();
@@ -604,7 +607,7 @@ fn collect_artifacts(
     for component_dir in visible_directories(plugin_dir)? {
         for artifact_dir in visible_directories(&component_dir)? {
             // A directory without a receipt is not an artifact.
-            if !artifact_dir.join(ARTIFACT_RECEIPT_FILE).is_file() {
+            if !files::is_file(&artifact_dir.join(ARTIFACT_RECEIPT_FILE)) {
                 continue;
             }
             if found.len() >= MAX_INSTALLED_ARTIFACTS {
@@ -631,7 +634,7 @@ pub fn discover_installed_components(
     root: &Path,
     component: ComponentRole,
 ) -> Result<BTreeMap<String, InstalledArtifact>, InstalledArtifactError> {
-    if !root.try_exists().map_err(io(root))? {
+    if !files::exists(root).map_err(io(root))? {
         return Ok(BTreeMap::new());
     }
     let mut found = Vec::new();
@@ -819,10 +822,9 @@ fn read_installed_artifact(directory: &Path) -> Result<InstalledArtifact, Instal
 /// Subdirectories of `path` (following links), skipping hidden entries.
 fn visible_directories(path: &Path) -> Result<Vec<PathBuf>, InstalledArtifactError> {
     let mut directories = Vec::new();
-    for entry in fs::read_dir(path).map_err(io(path))? {
-        let entry = entry.map_err(io(path))?;
+    for entry in fs::read_dir_sorted(path).map_err(io(path))? {
         let hidden = entry.file_name().to_string_lossy().starts_with('.');
-        if !hidden && entry.path().is_dir() {
+        if !hidden && files::is_dir(&entry.path()) {
             directories.push(entry.path());
         }
     }

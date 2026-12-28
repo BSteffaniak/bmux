@@ -14,19 +14,21 @@ pub(super) fn run_logs_path_selected(as_json: bool, paths: &ConfigPaths) -> Resu
 
 fn print_logs_path(as_json: bool, path: &std::path::Path) -> Result<u8> {
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({ "path": path }))
                 .context("failed to encode log path json")?
         );
         return Ok(0);
     }
-    println!("{}", path.display());
+    switchy_process::println!("{}", path.display());
     Ok(0)
 }
 
 pub(super) fn run_logs_level(as_json: bool) -> Result<u8> {
-    let level = EFFECTIVE_LOG_LEVEL.get().copied().unwrap_or(Level::INFO);
+    let level = EFFECTIVE_LOG_LEVEL
+        .with(|level| level.get().copied())
+        .unwrap_or(Level::INFO);
     let value = match level {
         Level::ERROR => "error",
         Level::WARN => "warn",
@@ -35,13 +37,13 @@ pub(super) fn run_logs_level(as_json: bool) -> Result<u8> {
         Level::TRACE => "trace",
     };
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({ "level": value }))
                 .context("failed to encode log level json")?
         );
         return Ok(0);
     }
-    println!("{value}");
+    switchy_process::println!("{value}");
     Ok(0)
 }

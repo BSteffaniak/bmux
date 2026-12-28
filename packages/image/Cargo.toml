@@ -22,7 +22,9 @@ bmux_tui                   = { workspace = true }
 memchr                     = { workspace = true }
 serde           = { workspace = true, features = ["derive", "std"] }
 switchy_deflate = { workspace = true }
+switchy_env = { workspace = true, features = ["std"] }
 switchy_thread  = { workspace = true, features = ["std"] }
+switchy_time    = { workspace = true, features = ["std"] }
 switchy_uuid    = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -68,26 +70,23 @@ fail-on-warnings = [
     "bmux_raster/fail-on-warnings",
     "switchy_deflate/fail-on-warnings",
     "switchy_thread/fail-on-warnings",
+    "switchy_time/fail-on-warnings",
 ]
 iterm2 = []
 kitty = []
+# The threads and environment of a simulated process, and a terminal that reports no pixels.
+simulator = [
+    "bmux_cpu_dispatch/simulator",
+    "bmux_ipc/simulator",
+    "bmux_tui/simulator",
+    "switchy_env/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+    "switchy_uuid/simulator",
+]
 sixel = ["dep:bmux_gif"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# Following a pane's images from its output. Not: drawing them on a terminal, and asking one what
-# it shows.
-only = [
-    "bytes.rs",
-    "codec/base64.rs",
-    "codec/kitty.rs",
-    "codec/kitty/medium.rs",
-    "codec/mod.rs",
-    "compositor/clipping.rs",
-    "content_cache.rs",
-    "intercept.rs",
-    "lib.rs",
-    "model.rs",
-    "registry.rs",
-    "stream.rs",
-]
+# Asking the real terminal what it shows, and memory shared with it (opt-in).
+native = ["codec/kitty/shared_memory/lease.rs", "host_caps/native.rs"]

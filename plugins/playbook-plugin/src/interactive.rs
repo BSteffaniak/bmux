@@ -50,6 +50,6 @@ pub(super) async fn run(
     let result = run_interactive(host, options).await;
     // A dynamic library has its own standard output buffer, which nothing
     // flushes when the program exits.
-    let _ = std::io::stdout().flush();
+    let _ = switchy_process::stdout().flush();
     result.map(i32::from).map_err(failed)
 }

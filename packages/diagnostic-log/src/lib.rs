@@ -19,12 +19,14 @@ pub use follow::LogFollower;
 pub use shared::{SegmentLimit, SharedLog, newest_segment};
 
 use serde::{Deserialize, Serialize};
-use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use switchy_fs::sync::{File, OpenOptions};
+use switchy_thread::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use switchy_time::Instant;
 
 const MANIFEST_FILE_NAME: &str = "manifest.json";
 const LATEST_LINK_NAME: &str = "latest";
@@ -222,7 +224,7 @@ impl DiagnosticLogWriter {
             let (sender, tasks) = mpsc::channel();
             let state = Arc::downgrade(&inner);
             // Never joined: the disk may hang. Without it the log still works.
-            let started = std::thread::Builder::new()
+            let started = switchy_thread::thread::Builder::new()
                 .name("bmux-log-upkeep".to_owned())
                 .spawn(move || run_upkeep(&state, &tasks, &scope, limits, interval));
             if started.is_ok() {
@@ -403,7 +405,7 @@ impl DiagnosticLogState {
             format_version: FORMAT_VERSION,
             kind: config.kind,
             run_id: config.run_id,
-            pid: std::process::id(),
+            pid: switchy_process::id(),
             subject_id: config.subject_id,
             started_epoch_ms: now_epoch_ms(),
             ended_epoch_ms: None,
@@ -475,7 +477,8 @@ impl DiagnosticLogState {
         self.segment_index = self.segment_index.saturating_add(1);
         let file_path = run_dir.join(&file_name);
         self.writer = Some(open_append(&file_path)?);
-        self.segment_bytes = file_path.metadata().map_or(0, |metadata| metadata.len());
+        self.segment_bytes =
+            switchy_fs::sync::metadata(&file_path).map_or(0, |metadata| metadata.len());
         if let Some(manifest) = self.manifest.as_mut() {
             manifest.segments.push(file_name);
         }
@@ -523,9 +526,11 @@ impl DiagnosticLogState {
             .clone_from(&lock(&self.shared.subject_id));
         let bytes =
             serde_json::to_vec_pretty(manifest).map_err(DiagnosticLogError::SerializeManifest)?;
-        std::fs::write(manifest_path, bytes).map_err(|source| DiagnosticLogError::WriteManifest {
-            path: manifest_path.display().to_string(),
-            source,
+        switchy_fs::sync::write(manifest_path, bytes).map_err(|source| {
+            DiagnosticLogError::WriteManifest {
+                path: manifest_path.display().to_string(),
+                source,
+            }
         })
     }
 }
@@ -547,7 +552,7 @@ fn open_append(path: &Path) -> Result<BufWriter<File>, DiagnosticLogError> {
 }
 
 fn create_dir_all(path: &Path) -> Result<(), DiagnosticLogError> {
-    std::fs::create_dir_all(path).map_err(|source| DiagnosticLogError::CreateDir {
+    switchy_fs::sync::create_dir_all(path).map_err(|source| DiagnosticLogError::CreateDir {
         path: path.display().to_string(),
         source,
     })
@@ -560,7 +565,7 @@ fn exceeds(limit: u64, bytes: u64, incoming: usize) -> bool {
 }
 
 fn now_epoch_ms() -> u64 {
-    system_time_epoch_ms(SystemTime::now()).unwrap_or(0)
+    system_time_epoch_ms(switchy_time::now()).unwrap_or(0)
 }
 
 fn system_time_epoch_ms(time: SystemTime) -> Option<u64> {
@@ -573,22 +578,24 @@ fn system_time_epoch_ms(time: SystemTime) -> Option<u64> {
 fn replace_latest_link(link_path: &Path, target_path: &Path) {
     let mut name = std::ffi::OsString::from(".");
     name.push(link_path.file_name().unwrap_or_default());
-    name.push(format!(".{}", std::process::id()));
+    name.push(format!(".{}", switchy_process::id()));
     let new_path = link_path.with_file_name(name);
     let _ = remove_link(&new_path);
-    if make_link(target_path, &new_path).is_err() || std::fs::rename(&new_path, link_path).is_ok() {
+    if make_link(target_path, &new_path).is_err()
+        || switchy_fs::sync::rename(&new_path, link_path).is_ok()
+    {
         return;
     }
     // Windows may refuse to rename over a link to a directory.
     let _ = remove_link(link_path);
-    if std::fs::rename(&new_path, link_path).is_err() {
+    if switchy_fs::sync::rename(&new_path, link_path).is_err() {
         let _ = remove_link(&new_path);
     }
 }
 
 #[cfg(unix)]
 fn make_link(target_path: &Path, link_path: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target_path, link_path)
+    switchy_fs::sync::symlink(target_path, link_path)
 }
 
 #[cfg(windows)]
@@ -598,10 +605,10 @@ fn make_link(target_path: &Path, link_path: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 fn remove_link(link_path: &Path) -> io::Result<()> {
-    std::fs::remove_file(link_path)
+    switchy_fs::sync::remove_file(link_path)
 }
 
 #[cfg(windows)]
 fn remove_link(link_path: &Path) -> io::Result<()> {
-    std::fs::remove_dir(link_path)
+    switchy_fs::sync::remove_dir(link_path)
 }

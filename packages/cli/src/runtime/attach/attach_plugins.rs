@@ -20,8 +20,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
+use switchy_thread::sync::{Arc, RwLock};
 
 use bmux_config::live::LiveSettings;
 use bmux_config::{BmuxConfig, ConfigPaths};
@@ -241,7 +242,7 @@ impl AttachPlugins {
     /// that may pass. That is asked about once more and not for ever: the next change asks too.
     pub fn answered(&mut self, step: &Step, may_pass: bool) {
         self.ask_again = (may_pass && matches!(step, Step::Announced(_)))
-            .then(|| Instant::now() + ASK_AGAIN_AFTER);
+            .then(|| switchy_time::instant_now() + ASK_AGAIN_AFTER);
     }
 
     fn renew(&mut self, view: &mut AttachViewState) {
@@ -410,7 +411,10 @@ impl AttachPlugins {
         let asking = async {
             match ask_again {
                 Some(at) => {
-                    switchy_async::time::sleep(at.saturating_duration_since(Instant::now())).await;
+                    switchy_async::time::sleep(
+                        at.saturating_duration_since(switchy_time::instant_now()),
+                    )
+                    .await;
                 }
                 None => std::future::pending().await,
             }

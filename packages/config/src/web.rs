@@ -125,7 +125,7 @@ pub fn resolve(config: WebConfig, options: WebOptions<'_>) -> Result<WebConfig> 
     let auth_named =
         options.auth.is_some() || std::env::var_os("BMUX_WEB_AUTH").is_some() || auth_configured;
     if let Some(warning) = require_token_beyond_loopback(&mut settings, auth_named) {
-        eprintln!("bmux warning: {warning}");
+        switchy_process::eprintln!("bmux warning: {warning}");
     }
     Ok(settings)
 }

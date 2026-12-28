@@ -28,7 +28,6 @@ use bmux_plugin_sdk::{
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 #[derive(Default)]
 pub struct PluginCliPlugin;
@@ -84,7 +83,7 @@ impl Plugin for PluginCliPlugin {
 
 impl PluginCliPlugin {
     fn command(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-        let started = Instant::now();
+        let started = switchy_time::Instant::now();
         let result = match context.command.as_str() {
             "list" => list_cmd::run_list_command(context).map_err(PluginCommandError::from),
             "run" => run_cmd::run_run_command(context).map_err(PluginCommandError::from),

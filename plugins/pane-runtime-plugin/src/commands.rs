@@ -197,12 +197,12 @@ fn emit_result(cx: &Call, context: &NativeCommandContext, state: PanePaddingStat
     let status = status_text(&state);
     cx.set_status_message(status.clone());
     if context.invocation_source.is_cli() {
-        println!("{status}");
-        println!("session: {}", state.session_id);
-        println!("pane: {}", state.pane_id);
-        println!("source: {}", state.source);
+        switchy_process::println!("{status}");
+        switchy_process::println!("session: {}", state.session_id);
+        switchy_process::println!("pane: {}", state.pane_id);
+        switchy_process::println!("source: {}", state.source);
         if let Some(rect) = state.effective_content_rect {
-            println!("content: {}x{} at {},{}", rect.w, rect.h, rect.x, rect.y);
+            switchy_process::println!("content: {}x{} at {},{}", rect.w, rect.h, rect.x, rect.y);
         }
     }
 }

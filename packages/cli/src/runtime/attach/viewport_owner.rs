@@ -159,7 +159,7 @@ fn set_ownership(view_state: &mut AttachViewState, ownership: Option<ViewportOwn
                     "{who} now sizes this session ({}x{})",
                     current.cols, current.rows
                 ),
-                std::time::Instant::now(),
+                switchy_time::instant_now(),
                 OWNER_NOTICE_TTL,
             );
         }
@@ -187,13 +187,13 @@ pub(super) async fn announce_label(client: &mut StreamingBmuxClient, view_state:
 }
 
 fn client_label() -> Option<String> {
-    std::env::var("BMUX_CLIENT_NAME")
+    switchy_env::var("BMUX_CLIENT_NAME")
         .ok()
         .filter(|name| !name.trim().is_empty())
         .or_else(host_name)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 fn host_name() -> Option<String> {
     let mut buffer = [0_u8; 256];
     // SAFETY: the buffer is valid for its length; gethostname NUL-terminates
@@ -204,9 +204,9 @@ fn host_name() -> Option<String> {
     (ok && !name.is_empty()).then_some(name)
 }
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), feature = "simulator"))]
 fn host_name() -> Option<String> {
-    std::env::var("COMPUTERNAME")
+    switchy_env::var("COMPUTERNAME")
         .ok()
         .filter(|name| !name.is_empty())
 }

@@ -12,7 +12,7 @@
 //! endpoint. The host runs it asynchronously like any other surface action.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 use bmux_plugin::layout::{PluginLayoutId, PluginLayoutPublishError, PluginLayoutSnapshot};
 use bmux_plugin::surface::{PluginSurfaceSnapshot, PublishedPresentation, presentation_event_kind};
@@ -30,7 +30,7 @@ pub struct Registries {
     pub surfaces: Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
     pub input: Arc<bmux_plugin::AttachPresentationInputRegistry>,
     pub allocations: Arc<bmux_plugin::layout::AllocationRegistry>,
-    pub feedback: Arc<std::sync::RwLock<AllocationFeedback>>,
+    pub feedback: Arc<switchy_thread::sync::RwLock<AllocationFeedback>>,
 }
 
 impl Registries {
@@ -39,7 +39,7 @@ impl Registries {
     #[must_use]
     pub fn of(
         resources: &AttachPresentationResources,
-        feedback: &Arc<std::sync::RwLock<AllocationFeedback>>,
+        feedback: &Arc<switchy_thread::sync::RwLock<AllocationFeedback>>,
     ) -> Self {
         Self {
             layouts: resources.layouts.clone(),

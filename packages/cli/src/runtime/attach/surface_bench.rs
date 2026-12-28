@@ -734,7 +734,7 @@ fn surface_metrics() {
             })
             .collect::<Vec<_>>()
             .join(" | ");
-        println!(
+        switchy_process::println!(
             "{}: {phases} | {} B out/frame",
             scenario.name, scenario.output_bytes_per_frame
         );

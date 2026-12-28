@@ -16,6 +16,7 @@ bmux_attach_pipeline        = { workspace = true }
 bmux_client                 = { workspace = true }
 bmux_error                  = { workspace = true }
 bmux_tui                    = { workspace = true }
+switchy_time                = { workspace = true, features = ["std"] }
 switchy_uuid                = { workspace = true }
 
 [dev-dependencies]
@@ -30,3 +31,6 @@ fail-on-warnings = [
     "bmux_client/fail-on-warnings",
     "bmux_error/fail-on-warnings",
 ]
+
+# The clock of a simulation run, in place of the system's.
+simulator = ["switchy_time/simulator"]

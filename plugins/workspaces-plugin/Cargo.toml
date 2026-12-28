@@ -35,6 +35,7 @@ switchy_async = { workspace = true, features = [
     "util",
 ] }
 switchy_log = { workspace = true }
+switchy_process = { workspace = true }
 switchy_thread = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
@@ -54,6 +55,7 @@ fail-on-warnings = [
     "bmux_tabs_plugin_api/fail-on-warnings",
     "bmux_workspaces_plugin_api/fail-on-warnings",
 ]
+simulator = ["switchy_process/simulator"]
 
 [dev-dependencies]
 bmux_clients_plugin = { workspace = true }

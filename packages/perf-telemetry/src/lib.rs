@@ -246,7 +246,7 @@ fn buffer_limit() -> usize {
 }
 
 fn write_phase_event(channel: PhaseChannel, payload: &Value) {
-    eprintln!("{}{payload}", channel.marker());
+    switchy_process::eprintln!("{}{payload}", channel.marker());
 }
 
 fn phase_filter_allows(payload: &Value) -> bool {

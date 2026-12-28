@@ -3802,14 +3802,14 @@ impl BmuxConfig {
         if !snapshot {
             let interpolation_warnings = config.interpolate_path_fields();
             for warning in interpolation_warnings {
-                eprintln!("bmux warning: {warning}");
+                switchy_process::eprintln!("bmux warning: {warning}");
             }
         }
 
         let repaired_fields = config.sanitize_invalid_values();
         if !snapshot {
             for warning in &repaired_fields {
-                eprintln!("bmux warning: repaired invalid config value {warning}");
+                switchy_process::eprintln!("bmux warning: repaired invalid config value {warning}");
             }
         }
 

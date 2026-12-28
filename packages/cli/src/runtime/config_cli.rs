@@ -20,7 +20,7 @@ use crate::runtime::terminal_doctor::without_prefix;
 pub(super) fn run_config_path(as_json: bool) -> Result<u8> {
     let paths = active_config().paths;
     let path = paths.config_file();
-    let exists = path.exists();
+    let exists = switchy_fs::exists(&path);
 
     if as_json {
         let candidates: Vec<serde_json::Value> = paths
@@ -28,7 +28,7 @@ pub(super) fn run_config_path(as_json: bool) -> Result<u8> {
             .iter()
             .map(|dir| {
                 let file = dir.join("bmux.toml");
-                let file_exists = file.exists();
+                let file_exists = switchy_fs::exists(&file);
                 serde_json::json!({
                     "path": file,
                     "exists": file_exists,
@@ -36,7 +36,7 @@ pub(super) fn run_config_path(as_json: bool) -> Result<u8> {
             })
             .collect();
 
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "path": path,
@@ -49,9 +49,9 @@ pub(super) fn run_config_path(as_json: bool) -> Result<u8> {
     }
 
     if exists {
-        println!("{}", path.display());
+        switchy_process::println!("{}", path.display());
     } else {
-        println!("{} (does not exist)", path.display());
+        switchy_process::println!("{} (does not exist)", path.display());
     }
     Ok(0)
 }
@@ -65,7 +65,7 @@ pub(super) fn run_config_show(as_json: bool) -> Result<u8> {
         .display_value()
         .map_err(|e| bmux_error::err!("{e}"))?;
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&value).context("failed to encode config json")?
         );
@@ -74,7 +74,7 @@ pub(super) fn run_config_show(as_json: bool) -> Result<u8> {
 
     let toml_str =
         bmux_toml::to_string_pretty(&value).context("failed to serialize config to TOML")?;
-    print!("{toml_str}");
+    switchy_process::print!("{toml_str}");
     Ok(0)
 }
 
@@ -101,7 +101,7 @@ pub(super) fn run_config_scope_explain(
     .map_err(|e| bmux_error::err!("{e}"))?;
 
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "target_scope": explain.target_scope,
@@ -119,13 +119,13 @@ pub(super) fn run_config_scope_explain(
         return Ok(0);
     }
 
-    println!("scope: {}", explain.target_scope);
+    switchy_process::println!("scope: {}", explain.target_scope);
     if let Some(cwd) = explain.cwd.as_ref() {
-        println!("cwd: {}", cwd.display());
+        switchy_process::println!("cwd: {}", cwd.display());
     }
-    println!("global config: {}", explain.global_config_path.display());
-    println!("local filename: {}", explain.local_config_filename);
-    println!("sources:");
+    switchy_process::println!("global config: {}", explain.global_config_path.display());
+    switchy_process::println!("local filename: {}", explain.local_config_filename);
+    switchy_process::println!("sources:");
     for source in &explain.sources {
         let status = if source.applied { "applied" } else { "skipped" };
         let scopes = if source.scopes.is_empty() {
@@ -133,9 +133,9 @@ pub(super) fn run_config_scope_explain(
         } else {
             source.scopes.join(",")
         };
-        println!("  - {status:7} [{}] {}", scopes, source.path.display());
+        switchy_process::println!("  - {status:7} [{}] {}", scopes, source.path.display());
     }
-    println!(
+    switchy_process::println!(
         "composition layers: {}",
         explain.resolution.layer_order.join(" -> ")
     );
@@ -152,7 +152,7 @@ pub(super) fn run_config_get(key: &str, as_json: bool) -> Result<u8> {
         .with_context(|| format!("key not found: {key}"))?;
 
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&toml_value_to_json(value))
                 .context("failed to encode value as json")?
@@ -161,17 +161,17 @@ pub(super) fn run_config_get(key: &str, as_json: bool) -> Result<u8> {
     }
 
     match value {
-        bmux_toml::Value::String(s) => println!("{s}"),
-        bmux_toml::Value::Integer(i) => println!("{i}"),
-        bmux_toml::Value::Float(f) => println!("{f}"),
-        bmux_toml::Value::Boolean(b) => println!("{b}"),
+        bmux_toml::Value::String(s) => switchy_process::println!("{s}"),
+        bmux_toml::Value::Integer(i) => switchy_process::println!("{i}"),
+        bmux_toml::Value::Float(f) => switchy_process::println!("{f}"),
+        bmux_toml::Value::Boolean(b) => switchy_process::println!("{b}"),
         bmux_toml::Value::Array(_) | bmux_toml::Value::Table(_) => {
-            print!(
+            switchy_process::print!(
                 "{}",
                 bmux_toml::to_string_pretty(value).context("failed to format value as TOML")?
             );
         }
-        bmux_toml::Value::Datetime(dt) => println!("{dt}"),
+        bmux_toml::Value::Datetime(dt) => switchy_process::println!("{dt}"),
     }
     Ok(0)
 }
@@ -210,14 +210,14 @@ fn change_config(key: &str, change: Change<'_>) -> Result<u8> {
     })?;
     let (edit, warning) = done.context("nothing was changed")?;
     match &edit.value {
-        Some(value) => println!("{} = {value}", edit.key),
-        None => println!("removed {}", edit.key),
+        Some(value) => switchy_process::println!("{} = {value}", edit.key),
+        None => switchy_process::println!("removed {}", edit.key),
     }
     if let Some(warning) = warning {
-        eprintln!("bmux warning: {warning}");
+        switchy_process::eprintln!("bmux warning: {warning}");
     }
     if !edit.remaining.is_empty() {
-        eprintln!(
+        switchy_process::eprintln!(
             "bmux warning: {} has other problems:\n{}\n\
              a running bmux that did not start with them takes no change until they are right",
             path.display(),
@@ -225,7 +225,7 @@ fn change_config(key: &str, change: Change<'_>) -> Result<u8> {
         );
     }
     for setting in awaiting_restart(&edit, &active.paths) {
-        eprintln!("{setting} takes effect after bmux is restarted");
+        switchy_process::eprintln!("{setting} takes effect after bmux is restarted");
     }
     Ok(0)
 }
@@ -492,7 +492,7 @@ fn lookup<'v>(value: &'v bmux_toml::Value, path: &[String]) -> Option<&'v bmux_t
 pub(super) fn run_config_profiles_list(as_json: bool) -> Result<u8> {
     let (_config, resolution) = load_with_profile(None)?;
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "profiles": resolution.available_profiles,
@@ -501,7 +501,7 @@ pub(super) fn run_config_profiles_list(as_json: bool) -> Result<u8> {
         );
     } else {
         for profile in resolution.available_profiles {
-            println!("{profile}");
+            switchy_process::println!("{profile}");
         }
     }
     Ok(0)
@@ -511,7 +511,7 @@ pub(super) fn run_config_profiles_show(profile: &str, as_json: bool) -> Result<u
     let (config, resolution) = load_with_profile(Some(profile))?;
     let value = bmux_toml::to_value(&config).context("failed to serialize config")?;
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "profile": profile,
@@ -521,13 +521,13 @@ pub(super) fn run_config_profiles_show(profile: &str, as_json: bool) -> Result<u
             .context("failed to encode profile json")?
         );
     } else {
-        println!("profile: {profile}");
+        switchy_process::println!("profile: {profile}");
         if let Some(source) = resolution.selected_profile_source {
-            println!("source: {source}");
+            switchy_process::println!("source: {source}");
         }
         let rendered =
             bmux_toml::to_string_pretty(&value).context("failed to render profile config")?;
-        print!("{rendered}");
+        switchy_process::print!("{rendered}");
     }
     Ok(0)
 }
@@ -535,17 +535,17 @@ pub(super) fn run_config_profiles_show(profile: &str, as_json: bool) -> Result<u
 pub(super) fn run_config_profiles_resolve(profile: Option<&str>, as_json: bool) -> Result<u8> {
     let (_config, resolution) = load_with_profile(profile)?;
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&resolution)
                 .context("failed to encode resolution json")?
         );
     } else {
-        println!(
+        switchy_process::println!(
             "selected_profile: {}",
             resolution.selected_profile.as_deref().unwrap_or("<none>")
         );
-        println!(
+        switchy_process::println!(
             "source: {}",
             resolution
                 .selected_profile_source
@@ -553,9 +553,9 @@ pub(super) fn run_config_profiles_resolve(profile: Option<&str>, as_json: bool) 
                 .unwrap_or("<none>")
         );
         if let Some(index) = resolution.matched_auto_select_index {
-            println!("matched_auto_select_index: {index}");
+            switchy_process::println!("matched_auto_select_index: {index}");
         }
-        println!("layer_order: {}", resolution.layer_order.join(" -> "));
+        switchy_process::println!("layer_order: {}", resolution.layer_order.join(" -> "));
     }
     Ok(0)
 }
@@ -570,14 +570,14 @@ pub(super) fn run_config_profiles_explain(profile: Option<&str>, as_json: bool) 
     .map_err(|e| bmux_error::err!("{e}"))?;
 
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&explain).context("failed to encode explain json")?
         );
         return Ok(0);
     }
 
-    println!(
+    switchy_process::println!(
         "selected_profile: {}",
         explain
             .resolution
@@ -585,7 +585,7 @@ pub(super) fn run_config_profiles_explain(profile: Option<&str>, as_json: bool) 
             .as_deref()
             .unwrap_or("<none>")
     );
-    println!(
+    switchy_process::println!(
         "source: {}",
         explain
             .resolution
@@ -593,26 +593,26 @@ pub(super) fn run_config_profiles_explain(profile: Option<&str>, as_json: bool) 
             .as_deref()
             .unwrap_or("<none>")
     );
-    println!(
+    switchy_process::println!(
         "layer_order: {}",
         explain.resolution.layer_order.join(" -> ")
     );
-    println!("applied layers:");
+    switchy_process::println!("applied layers:");
     for layer in &explain.applied_layers {
         if layer.changed_paths.is_empty() {
-            println!("  - {}: no changes", layer.layer);
+            switchy_process::println!("  - {}: no changes", layer.layer);
             continue;
         }
-        println!(
+        switchy_process::println!(
             "  - {}: {} changed paths",
             layer.layer,
             layer.changed_paths.len()
         );
         for path in layer.changed_paths.iter().take(12) {
-            println!("      {path}");
+            switchy_process::println!("      {path}");
         }
         if layer.changed_paths.len() > 12 {
-            println!("      ... {} more", layer.changed_paths.len() - 12);
+            switchy_process::println!("      ... {} more", layer.changed_paths.len() - 12);
         }
     }
 
@@ -628,7 +628,7 @@ pub(super) fn run_config_profiles_diff(from: &str, to: &str, as_json: bool) -> R
     let changed_paths = diff_toml_paths(&from_value, &to_value);
     let top_level_changes = summarize_top_level_changes(&changed_paths);
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "from": from,
@@ -641,24 +641,24 @@ pub(super) fn run_config_profiles_diff(from: &str, to: &str, as_json: bool) -> R
             .context("failed to encode diff json")?
         );
     } else {
-        println!("from profile: {from}");
-        println!("to profile: {to}");
+        switchy_process::println!("from profile: {from}");
+        switchy_process::println!("to profile: {to}");
         if changed_paths.is_empty() {
-            println!("no differences");
+            switchy_process::println!("no differences");
         } else {
-            println!("resolved configurations differ");
-            println!("changed paths: {}", changed_paths.len());
+            switchy_process::println!("resolved configurations differ");
+            switchy_process::println!("changed paths: {}", changed_paths.len());
             if !top_level_changes.is_empty() {
-                println!("top-level sections changed:");
+                switchy_process::println!("top-level sections changed:");
                 for (section, count) in top_level_changes {
-                    println!("  - {section}: {count}");
+                    switchy_process::println!("  - {section}: {count}");
                 }
             }
             for path in changed_paths.iter().take(20) {
-                println!("  - {path}");
+                switchy_process::println!("  - {path}");
             }
             if changed_paths.len() > 20 {
-                println!("  ... {} more", changed_paths.len() - 20);
+                switchy_process::println!("  ... {} more", changed_paths.len() - 20);
             }
         }
     }
@@ -677,7 +677,7 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
         .collect();
     if !problems.is_empty() {
         if as_json {
-            println!(
+            switchy_process::println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "ok": false,
@@ -687,9 +687,9 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
                 .context("failed to encode lint json")?
             );
         } else {
-            println!("problems: {}", problems.len());
+            switchy_process::println!("problems: {}", problems.len());
             for problem in problems {
-                println!("  - {problem}");
+                switchy_process::println!("  - {problem}");
             }
         }
         return Ok(1);
@@ -718,7 +718,7 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
     warnings.extend(keymap.overlap_warnings());
 
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "ok": true,
@@ -731,16 +731,16 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
             .context("failed to encode lint json")?
         );
     } else {
-        println!(
+        switchy_process::println!(
             "ok: {} profiles validated",
             resolution.available_profiles.len()
         );
         if warnings.is_empty() {
-            println!("lint warnings: none");
+            switchy_process::println!("lint warnings: none");
         } else {
-            println!("lint warnings: {}", warnings.len());
+            switchy_process::println!("lint warnings: {}", warnings.len());
             for warning in warnings {
-                println!("  - {warning}");
+                switchy_process::println!("  - {warning}");
             }
         }
     }
@@ -750,17 +750,17 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
 pub(super) fn run_config_profiles_evaluate(as_json: bool) -> Result<u8> {
     let (_config, resolution) = load_with_profile(None)?;
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&resolution).context("failed to encode evaluate json")?
         );
     } else {
-        println!(
+        switchy_process::println!(
             "selected profile: {}",
             resolution.selected_profile.as_deref().unwrap_or("<none>")
         );
         if let Some(index) = resolution.matched_auto_select_index {
-            println!("matched auto_select rule: {index}");
+            switchy_process::println!("matched auto_select rule: {index}");
         }
     }
     Ok(0)
@@ -785,7 +785,7 @@ pub(super) fn run_config_profiles_switch(
     }
 
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "dry_run": dry_run,
@@ -802,16 +802,16 @@ pub(super) fn run_config_profiles_switch(
     }
 
     if dry_run {
-        println!("dry-run: switch_profile {profile}");
+        switchy_process::println!("dry-run: switch_profile {profile}");
     } else {
-        println!("switched active profile to {profile}");
+        switchy_process::println!("switched active profile to {profile}");
     }
-    println!("changed paths: {}", changed_paths.len());
+    switchy_process::println!("changed paths: {}", changed_paths.len());
     for path in changed_paths.iter().take(16) {
-        println!("  - {path}");
+        switchy_process::println!("  - {path}");
     }
     if changed_paths.len() > 16 {
-        println!("  ... {} more", changed_paths.len() - 16);
+        switchy_process::println!("  ... {} more", changed_paths.len() - 16);
     }
 
     Ok(0)

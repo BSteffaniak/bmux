@@ -9,14 +9,18 @@
 
 /// The soft limit the server asks for: macOS's `OPEN_MAX`, and well within
 /// what other systems allow.
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 const WANTED: libc::rlim_t = 10_240;
 
 /// Raise this process's soft limit on open files (see the module
-/// documentation). Never lowers it; does nothing where it can't.
-#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn))] // Empty off Unix.
+/// documentation). Never lowers it; does nothing where it can't, nor in simulation, whose
+/// processes share the host's.
+#[cfg_attr(
+    any(not(unix), feature = "simulator"),
+    allow(clippy::missing_const_for_fn)
+)] // Empty there.
 pub fn raise() {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     {
         let mut limit = libc::rlimit {
             rlim_cur: 0,

@@ -6,8 +6,8 @@ mod tests {
     /// The selected host reactor for fixtures: the test's own runtime when
     /// there is one, otherwise a shared self-driving runtime.
     fn test_runtime() -> switchy_async::runtime::Handle {
-        static RUNTIME: std::sync::OnceLock<switchy_async::runtime::Runtime> =
-            std::sync::OnceLock::new();
+        static RUNTIME: switchy_thread::sync::OnceLock<switchy_async::runtime::Runtime> =
+            switchy_thread::sync::OnceLock::new();
         switchy_async::runtime::Handle::try_current().unwrap_or_else(|_| {
             RUNTIME
                 .get_or_init(|| {
@@ -36,8 +36,8 @@ mod tests {
             ComponentRole, PluginDefinition, PluginInstance, PluginLifecycleContext, PluginMetadata,
         };
         struct Author {
-            observer: std::thread::ThreadId,
-            polls: Arc<std::sync::atomic::AtomicUsize>,
+            observer: switchy_thread::thread::ThreadId,
+            polls: Arc<switchy_thread::sync::atomic::AtomicUsize>,
         }
         impl PluginInstance for Author {
             fn activate_with_async(
@@ -46,18 +46,18 @@ mod tests {
                 _: bmux_plugin_sdk::HostAsyncHandle,
             ) -> bmux_plugin_sdk::PluginFuture<'_, bmux_plugin_sdk::PluginResult<()>> {
                 Box::pin(async move {
-                    assert_ne!(std::thread::current().id(), self.observer);
+                    assert_ne!(switchy_thread::thread::current().id(), self.observer);
                     self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     switchy_async::time::sleep(std::time::Duration::from_millis(2)).await;
-                    assert_ne!(std::thread::current().id(), self.observer);
+                    assert_ne!(switchy_thread::thread::current().id(), self.observer);
                     self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
                 })
             }
         }
-        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let polls = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let seen = polls.clone();
-        let observer = std::thread::current().id();
+        let observer = switchy_thread::thread::current().id();
         let artifact = bmux_plugin::DefinitionArtifact::from_definition(PluginDefinition::new(
             PluginMetadata {
                 plugin_id: "example.owner".into(),
@@ -116,12 +116,12 @@ mod tests {
                 || {
                     // The callback is executed by the trusted host, not by a caller
                     // declaring a marker in operation metadata.
-                    Ok(std::thread::current().id())
+                    Ok(switchy_thread::thread::current().id())
                 },
             )
             .await
             .unwrap();
-        assert_ne!(result, std::thread::current().id());
+        assert_ne!(result, switchy_thread::thread::current().id());
     }
 
     #[switchy_async::test]
@@ -139,7 +139,7 @@ mod tests {
                 instance: owner.id(),
                 authority: None,
                 services: Vec::new().into(),
-                builtins: Arc::new(std::sync::OnceLock::new()),
+                builtins: Arc::new(switchy_thread::sync::OnceLock::new()),
                 command_route: None,
                 runtime: test_runtime(),
             };
@@ -188,7 +188,7 @@ mod tests {
             instance: owner.id(),
             authority: None,
             services: Vec::new().into(),
-            builtins: Arc::new(std::sync::OnceLock::new()),
+            builtins: Arc::new(switchy_thread::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
         };
@@ -214,7 +214,7 @@ mod tests {
         use bmux_plugin_sdk::{
             NativeServiceContext, ProviderId, RegisteredService, ServiceKind, ServiceRequest,
         };
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let observed = Arc::clone(&calls);
         let port = bmux_plugin_sdk::PluginHostServices::new(|_| {
             Err(failure(
@@ -314,7 +314,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let builtins = Arc::new(std::sync::OnceLock::new());
+        let builtins = Arc::new(switchy_thread::sync::OnceLock::new());
         assert!(builtins.set(Arc::new(primitives)).is_ok());
         let instance = bmux_plugin_runtime::InstanceScope::new(PluginRuntimeScopeId::new());
         let activation = instance
@@ -390,7 +390,7 @@ mod tests {
             instance: owner.id(),
             authority: None,
             services: Vec::new().into(),
-            builtins: Arc::new(std::sync::OnceLock::new()),
+            builtins: Arc::new(switchy_thread::sync::OnceLock::new()),
             command_route: Some(route),
             runtime: test_runtime(),
         };
@@ -442,7 +442,7 @@ mod tests {
             instance: owner.id(),
             authority: None,
             services: Vec::new().into(),
-            builtins: Arc::new(std::sync::OnceLock::new()),
+            builtins: Arc::new(switchy_thread::sync::OnceLock::new()),
             command_route: Some(route),
             runtime: test_runtime(),
         };
@@ -505,7 +505,7 @@ mod tests {
             instance: owner.id(),
             authority: None,
             services: Vec::new().into(),
-            builtins: Arc::new(std::sync::OnceLock::new()),
+            builtins: Arc::new(switchy_thread::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
         };
@@ -543,12 +543,12 @@ mod tests {
         Option<std::time::Duration>,
         std::time::Duration,
     ) {
-        let real_start = std::time::Instant::now();
+        let real_start = switchy_time::instant_now();
         let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let server = bmux_server::BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
             directory.path().join("s"),
         ));
-        let seen = Arc::new(std::sync::Mutex::new(None));
+        let seen = Arc::new(switchy_thread::sync::Mutex::new(None));
         let observed = Arc::clone(&seen);
         server
             .register_service_handler(
@@ -559,7 +559,7 @@ mod tests {
                 move |_, context, _| {
                     *observed.lock().unwrap() = context
                         .request_deadline()
-                        .map(|deadline| deadline.duration_since(std::time::Instant::now()));
+                        .map(|deadline| deadline.duration_since(switchy_time::instant_now()));
                     async move {
                         match serving {
                             Some(serving) => switchy_async::time::sleep(serving).await,
@@ -583,9 +583,9 @@ mod tests {
         .unwrap()
         .to_declaration()
         .unwrap();
-        let context = server
-            .host_service_context()
-            .with_request_deadline(client.map(|remaining| std::time::Instant::now() + remaining));
+        let context = server.host_service_context().with_request_deadline(
+            client.map(|remaining| switchy_time::instant_now() + remaining),
+        );
         let request = bmux_plugin_sdk::HostServiceOwnedRequest::new(
             "example.slow",
             bmux_plugin_sdk::ServiceKind::Query,
@@ -602,7 +602,7 @@ mod tests {
                 crate::runtime::plugin_kernel::AuthenticatedServiceInvocation::new(context),
             ),
             services: Vec::new().into(),
-            builtins: Arc::new(std::sync::OnceLock::new()),
+            builtins: Arc::new(switchy_thread::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
         }
@@ -690,7 +690,7 @@ mod tests {
             instance: owner.id(),
             authority: None,
             services: Vec::new().into(),
-            builtins: Arc::new(std::sync::OnceLock::new()),
+            builtins: Arc::new(switchy_thread::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
         };
@@ -805,7 +805,10 @@ mod tests {
                         .as_ref()
                         .expect("callback execution bound")
                         .enter_adapter_entry(self.instance)?;
-                    let thread_name = std::thread::current().name().unwrap_or("").to_string();
+                    let thread_name = switchy_thread::thread::current()
+                        .name()
+                        .unwrap_or("")
+                        .to_string();
                     assert!(
                         !thread_name.starts_with("bmux-host-callback"),
                         "static bundled service should run directly on Tokio runtime, not {thread_name}"
@@ -841,7 +844,7 @@ mod tests {
                 "downstream/v1",
                 "read",
                 |_, _, payload| async move {
-                    let thread_name = std::thread::current().name().unwrap_or("").to_string();
+                    let thread_name = switchy_thread::thread::current().name().unwrap_or("").to_string();
                     assert!(
                         !thread_name.starts_with("bmux-host-callback"),
                         "nested async service call should not run on callback pool thread: {thread_name}"
@@ -927,11 +930,11 @@ mod tests {
             required_capabilities: [].into(),
             provided_capabilities: [].into(),
             backend: Backend::Scoped(Arc::clone(&execution)),
-            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            active: Arc::new(switchy_thread::sync::atomic::AtomicBool::new(true)),
             kernel_grant: None,
-            lifecycle_authority: Arc::new(std::sync::OnceLock::new()),
-            builtins: Arc::new(std::sync::OnceLock::new()),
-            services: Arc::new(std::sync::OnceLock::new()),
+            lifecycle_authority: Arc::new(switchy_thread::sync::OnceLock::new()),
+            builtins: Arc::new(switchy_thread::sync::OnceLock::new()),
+            services: Arc::new(switchy_thread::sync::OnceLock::new()),
         };
 
         let authority = crate::runtime::plugin_kernel::AuthenticatedServiceInvocation::new(

@@ -1,6 +1,6 @@
 //! Reads a log on while it is written, from segment to segment.
 
-use std::fs::{self, File};
+use switchy_fs::sync::{self as fs, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -123,7 +123,7 @@ impl LogFollower {
         }
         // The newest segment of a shared log is only gone if somebody deleted
         // the log. It then begins anew with the first number.
-        (self.runs.is_empty() && !self.segment.path.exists())
+        (self.runs.is_empty() && !switchy_fs::exists(&self.segment.path))
             .then(|| segments.pop())
             .flatten()
             .map(|segment| (segment, None))
@@ -132,16 +132,16 @@ impl LogFollower {
 
 /// The directory of the run that began last.
 fn latest_run(root_dir: &Path) -> Option<PathBuf> {
-    root_dir.join(LATEST_LINK_NAME).canonicalize().ok()
+    fs::canonicalize(root_dir.join(LATEST_LINK_NAME)).ok()
 }
 
 /// The segments of a run, oldest first.
 fn run_segments(run: &Path) -> Vec<Segment> {
-    let mut segments = fs::read_dir(run)
+    let mut segments = fs::read_dir_sorted(run)
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
         .filter_map(|entry| {
-            let path = entry.ok()?.path();
+            let path = entry.path();
             let name = path.file_name()?.to_str()?.strip_suffix(".log")?;
             let number = name.rsplit_once('_')?.1.parse().ok()?;
             Some(Segment { number, path })
@@ -291,7 +291,7 @@ mod tests {
         let next = logs.0.path().join("bmux.1.log");
         fs::write(&next, "new 1\n").unwrap();
         fs::write(logs.0.path().join("bmux.10.log"), "new 2\n").unwrap();
-        let old = File::options().append(true).open(logs.command_log());
+        let old = std::fs::File::options().append(true).open(logs.command_log());
         old.unwrap()
             .set_modified(SystemTime::now() + Duration::from_secs(60))
             .unwrap();

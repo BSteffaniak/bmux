@@ -31,3 +31,8 @@ switchy_fs        = { workspace = true, features = ["std"] }
 [features]
 default          = []
 fail-on-warnings = ["bmux_raster/fail-on-warnings"]
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+reason = "the system's clipboard; simulated machines have none"
+runs   = false

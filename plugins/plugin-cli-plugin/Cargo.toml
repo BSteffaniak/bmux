@@ -25,6 +25,11 @@ moosicbox_log_watch = { workspace = true, features = [
 ] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
+switchy_env = { workspace = true, features = ["std"] }
+switchy_fs = { workspace = true, features = ["std", "sync"] }
+switchy_process = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -41,3 +46,14 @@ fail-on-warnings = [
     "bmux_diagnostic_log/fail-on-warnings",
     "bmux_error/fail-on-warnings",
 ]
+simulator = [
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_process/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+]
+
+[package.metadata.switchy.simulation]
+# Watching logs is a terminal program of MoosicBox's, and rebuilding plugins runs cargo and git.
+native = ["logs_watch.rs", "rebuild.rs"]

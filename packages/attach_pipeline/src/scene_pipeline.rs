@@ -24,7 +24,7 @@ use bmux_client::{AttachLayoutState, AttachPaneSnapshotState, AttachSnapshotStat
 use bmux_error::{Context, Result};
 use bmux_terminal_grid::{GridLimits, GridSnapshot, TerminalGridStream};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 use switchy_uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,7 +314,7 @@ impl AttachScenePipeline {
             let pane_id = chunk.pane_id;
             let buffer = self.pane_buffers.entry(pane_id).or_default();
             let _ = buffer.protocol_tracker.process(&chunk.data);
-            buffer.adopt_sync_update(chunk.sync_update_active, std::time::Instant::now());
+            buffer.adopt_sync_update(chunk.sync_update_active, switchy_time::instant_now());
             buffer.expected_stream_start = Some(chunk.stream_end);
             sync_protocol_hints_from_buffer(
                 &mut self.pane_mouse_protocol_hints,
@@ -405,7 +405,7 @@ impl AttachScenePipeline {
             }
             let buffer = self.pane_buffers.entry(chunk.pane_id).or_default();
             let _ = buffer.protocol_tracker.process(&chunk.data);
-            buffer.adopt_sync_update(chunk.sync_update_active, std::time::Instant::now());
+            buffer.adopt_sync_update(chunk.sync_update_active, switchy_time::instant_now());
             buffer.expected_stream_start = Some(chunk.stream_end);
             sync_protocol_hints_from_buffer(
                 &mut self.pane_mouse_protocol_hints,
@@ -565,7 +565,7 @@ impl AttachScenePipeline {
             let Some(buffer) = self.pane_buffers.get_mut(&pane.pane_id) else {
                 continue;
             };
-            buffer.set_sync_update(pane.sync_update_active, std::time::Instant::now());
+            buffer.set_sync_update(pane.sync_update_active, switchy_time::instant_now());
             buffer.forget_drawn_rows();
             sync_protocol_hints_from_buffer(
                 &mut self.pane_mouse_protocol_hints,
@@ -717,7 +717,7 @@ fn sync_protocol_hints_from_buffer(
 }
 
 fn now_epoch_ms() -> u64 {
-    SystemTime::now()
+    switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| {
             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)

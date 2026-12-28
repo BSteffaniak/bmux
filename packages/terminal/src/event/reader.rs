@@ -3,8 +3,9 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use switchy_time::Instant;
 
 use super::Event;
 
@@ -165,6 +166,10 @@ impl Reader {
 
 #[cfg(unix)]
 fn open_source() -> io::Result<Box<dyn Source>> {
+    #[cfg(feature = "simulator")]
+    if crate::sys::in_run() {
+        return Ok(Box::new(super::simulated_source::SimulatedSource::new()?));
+    }
     Ok(Box::new(super::unix_source::UnixSource::new()?))
 }
 
@@ -188,7 +193,9 @@ pub struct TimedGuard<'a, T> {
 }
 
 impl<T> TimedLock<T> {
-    const fn new(value: T) -> Self {
+    // Not `const` where the lock is a simulated one.
+    #[allow(clippy::missing_const_for_fn)]
+    fn new(value: T) -> Self {
         Self {
             held: Mutex::new(false),
             released: Condvar::new(),
@@ -258,9 +265,24 @@ impl<T> Drop for TimedGuard<'_, T> {
 }
 
 /// The process-wide reader, created on first use.
-fn global() -> &'static TimedLock<Option<Reader>> {
-    static READER: OnceLock<TimedLock<Option<Reader>>> = OnceLock::new();
-    READER.get_or_init(|| TimedLock::new(None))
+struct Global(TimedLock<Option<Reader>>);
+
+impl Default for Global {
+    fn default() -> Self {
+        Self(TimedLock::new(None))
+    }
+}
+
+#[cfg(not(feature = "simulator"))]
+fn global() -> &'static Global {
+    static READER: std::sync::OnceLock<Global> = std::sync::OnceLock::new();
+    READER.get_or_init(Global::default)
+}
+
+/// That of the simulated process.
+#[cfg(feature = "simulator")]
+fn global() -> std::sync::Arc<Global> {
+    switchy_simulation::process::state()
 }
 
 /// Run `operation` on the global reader, creating it if needed.
@@ -271,29 +293,50 @@ fn with_reader<R>(
     operation(guard.get_or_insert_with(Reader::new))
 }
 
-/// Lock the reader, waiting at most `timeout` when one is given.
-fn acquire(
-    timeout: Option<Duration>,
-) -> Option<(TimedGuard<'static, Option<Reader>>, Option<Duration>)> {
-    match timeout {
-        Some(timeout) => {
-            let started = Instant::now();
-            let guard = global().lock_for(timeout)?;
-            Some((guard, Some(timeout.saturating_sub(started.elapsed()))))
-        }
-        None => Some((global().lock(), None)),
+/// Run `operation` on the reader of what runs the simulation, whose clock and locks are real:
+/// `None` in a simulated process, which has a reader of its own.
+#[cfg(feature = "simulator")]
+fn on_host<R>(operation: impl FnOnce(&mut Reader) -> R) -> Option<R> {
+    // simulation-safe: only what runs the simulation has this one
+    static READER: std::sync::Mutex<Option<Reader>> = std::sync::Mutex::new(None);
+
+    if crate::sys::in_run() {
+        return None;
     }
+    let mut reader = READER.lock().unwrap_or_else(PoisonError::into_inner);
+    let reader = reader.get_or_insert_with(Reader::new);
+    Some(switchy_time::simulator::with_real_time(|| {
+        operation(reader)
+    }))
 }
 
+/// Wait up to `timeout`, in all, for the reader and then for an event `filter` accepts.
 pub fn poll_internal(timeout: Option<Duration>, filter: Filter) -> io::Result<bool> {
-    let Some((mut guard, leftover)) = acquire(timeout) else {
-        return Ok(false);
+    #[cfg(feature = "simulator")]
+    if let Some(ready) = on_host(|reader| reader.poll(timeout, filter)) {
+        return ready;
+    }
+    let global = global();
+    let (mut guard, leftover) = match timeout {
+        Some(timeout) => {
+            let started = Instant::now();
+            let Some(guard) = global.0.lock_for(timeout) else {
+                return Ok(false);
+            };
+            (guard, Some(timeout.saturating_sub(started.elapsed())))
+        }
+        None => (global.0.lock(), None),
     };
     with_reader(&mut guard, |reader| reader.poll(leftover, filter))
 }
 
 pub fn read_internal(filter: Filter) -> io::Result<InternalEvent> {
-    let mut guard = global().lock();
+    #[cfg(feature = "simulator")]
+    if let Some(event) = on_host(|reader| reader.read(filter)) {
+        return event;
+    }
+    let global = global();
+    let mut guard = global.0.lock();
     with_reader(&mut guard, |reader| reader.read(filter))
 }
 
@@ -310,19 +353,24 @@ pub fn read_event() -> io::Result<Event> {
 
 /// The waker of the global reader's source, creating the reader if needed.
 pub fn global_waker() -> Option<Waker> {
-    let mut guard = global().lock();
+    #[cfg(feature = "simulator")]
+    if let Some(waker) = on_host(|reader| reader.waker()) {
+        return waker;
+    }
+    let global = global();
+    let mut guard = global.0.lock();
     with_reader(&mut guard, |reader| reader.waker())
 }
 
 /// Query whether the terminal answers the kitty keyboard flags query.
 #[cfg(unix)]
 pub fn query_keyboard_enhancement() -> io::Result<bool> {
-    if crate::sys::unix::raw_mode_enabled() {
+    if crate::sys::raw_mode_enabled() {
         query_keyboard_enhancement_raw()
     } else {
-        crate::sys::unix::enable_raw_mode()?;
+        crate::sys::enable_raw_mode()?;
         let supported = query_keyboard_enhancement_raw();
-        crate::sys::unix::disable_raw_mode()?;
+        crate::sys::disable_raw_mode()?;
         supported
     }
 }
@@ -335,15 +383,8 @@ fn query_keyboard_enhancement_raw() -> io::Result<bool> {
     // second, so a terminal without the protocol replies only to it.
     const QUERY: &[u8] = b"\x1b[?u\x1b[c";
 
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/tty")
-        .and_then(|mut tty| {
-            tty.write_all(QUERY)?;
-            tty.flush()
-        });
-    if written.is_err() {
-        let mut stdout = io::stdout();
+    if crate::sys::write_terminal(QUERY).is_err() {
+        let mut stdout = switchy_process::stdout();
         stdout.write_all(QUERY)?;
         stdout.flush()?;
     }
@@ -377,7 +418,7 @@ fn query_keyboard_enhancement_raw() -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use switchy_thread::sync::Arc;
 
     #[test]
     fn timed_lock_gives_up_while_held() {
@@ -397,7 +438,7 @@ mod tests {
         let threads: Vec<_> = (0..4)
             .map(|_| {
                 let lock = Arc::clone(&lock);
-                std::thread::spawn(move || {
+                switchy_thread::thread::spawn(move || {
                     for _ in 0..1000 {
                         *lock.lock() += 1;
                     }

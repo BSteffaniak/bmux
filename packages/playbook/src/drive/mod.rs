@@ -602,7 +602,7 @@ impl Driver {
         use std::io::Write as _;
         let (dir, record) = session::resolve_session(name)?;
         let mut client = session::connect(&dir).await?;
-        let mut stdout = std::io::stdout();
+        let mut stdout = switchy_process::stdout();
         // Mirror on the alternate screen, and restore everything on the way out.
         stdout.write_all(b"\x1b[?1049h\x1b[?25l")?;
         stdout.flush()?;

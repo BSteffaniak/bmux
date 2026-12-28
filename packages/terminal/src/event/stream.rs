@@ -2,13 +2,13 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use switchy_async::stream::Stream;
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::mpsc::{self, SyncSender};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::Event;
 use super::reader::{self, Filter, InternalEvent, Waker};
@@ -45,7 +45,7 @@ impl InputWait {
         let (requests, receiver) = mpsc::sync_channel::<()>(1);
         let state = Arc::new(WaitState::default());
         let shared = Arc::clone(&state);
-        std::thread::Builder::new()
+        switchy_thread::thread::Builder::new()
             .name("bmux-terminal-events".to_owned())
             .spawn(move || {
                 while receiver.recv() == Ok(()) {

@@ -775,7 +775,7 @@ async fn run_interactive_session_managed(
         socket: endpoint_display,
         sandbox_root: sandbox.root_dir().to_string_lossy().to_string(),
     };
-    println!("{}", serde_json::to_string(&ready)?);
+    switchy_process::println!("{}", serde_json::to_string(&ready)?);
 
     // Accept a single client connection with optional timeout.
     let accept_fut = listener.accept();

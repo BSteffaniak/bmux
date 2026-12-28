@@ -42,7 +42,7 @@ impl TerminalCapabilities {
     /// Detect capabilities from the current process environment.
     #[must_use]
     pub fn detect() -> Self {
-        Self::detect_with(|name| std::env::var(name).ok())
+        Self::detect_with(|name| switchy_env::var(name).ok())
     }
 
     /// Detect capabilities from an explicit environment lookup.
@@ -95,7 +95,7 @@ impl TerminalOutputFeatures {
     /// Detect features from the current process environment.
     #[must_use]
     pub fn detect() -> Self {
-        Self::detect_with(|name| std::env::var(name).ok())
+        Self::detect_with(|name| switchy_env::var(name).ok())
     }
 
     /// Detect features from an explicit environment lookup.
@@ -205,7 +205,7 @@ impl TerminalGlyphs {
     /// Detect glyphs from the current process environment.
     #[must_use]
     pub fn detect() -> Self {
-        Self::detect_with(|name| std::env::var(name).ok())
+        Self::detect_with(|name| switchy_env::var(name).ok())
     }
 
     /// Detect glyphs from an explicit environment lookup.
@@ -472,7 +472,7 @@ impl TerminalCapabilities {
     /// environment. See [`Self::left_right_margins_with`].
     #[must_use]
     pub fn left_right_margins() -> bool {
-        Self::left_right_margins_with(|name| std::env::var(name).ok())
+        Self::left_right_margins_with(|name| switchy_env::var(name).ok())
     }
 
     /// Whether the terminal is known to implement left/right margin mode,

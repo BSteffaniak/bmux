@@ -24,6 +24,7 @@ bmux_keybind            = { workspace = true }
 bmux_keyboard           = { workspace = true }
 bmux_render_policy      = { workspace = true }
 bmux_slots              = { workspace = true }
+switchy_process = { workspace = true }
 
 # External dependencies
 bmux_toml            = { workspace = true }
@@ -64,6 +65,7 @@ simulator = [
     "switchy_env/simulator",
     "switchy_fs/simulator",
     "switchy_uuid/simulator",
+    "switchy_process/simulator",
 ]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).

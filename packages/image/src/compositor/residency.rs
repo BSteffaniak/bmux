@@ -1,5 +1,5 @@
 //! Exact, bounded host-content identities, independent of placement ownership.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -32,11 +32,11 @@ impl ContentBytes {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Residency {
-    entries: HashMap<u64, Content>,
-    index: HashMap<u64, Vec<u64>>,
+    entries: BTreeMap<u64, Content>,
+    index: BTreeMap<u64, Vec<u64>>,
     // Only recent owners are useful for pre-paint protection; never retain an
     // unbounded history of caller placement identities.
-    aliases: HashMap<u64, u64>,
+    aliases: BTreeMap<u64, u64>,
     alias_order: VecDeque<u64>,
 }
 

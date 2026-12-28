@@ -3,7 +3,9 @@
 use std::ops::Deref;
 use std::sync::Arc;
 #[cfg(feature = "kitty")]
-use std::sync::{Mutex, OnceLock, Weak};
+use std::sync::Weak;
+#[cfg(feature = "kitty")]
+use switchy_thread::sync::{Mutex, OnceLock};
 
 use crate::model::PaneImage;
 

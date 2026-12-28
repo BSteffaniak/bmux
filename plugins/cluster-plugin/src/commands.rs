@@ -10,7 +10,7 @@ pub async fn run_cluster_init(context: &NativeCommandContext) -> Result<i32, Str
         bmux_cluster_plugin_api::cluster_command::client::init(&mut client, endpoint.clone(), None)
             .await
             .map_err(|error| format!("cluster init service dispatch failed: {error}"))?;
-    println!(
+    switchy_process::println!(
         "cluster initialized: cluster_id={} node_id={} public_key={}",
         identity.cluster_id.as_deref().unwrap_or("-"),
         identity.node_id,
@@ -43,8 +43,8 @@ pub async fn run_cluster_enrollment_token_create(
     )
     .await
     .map_err(|error| format!("enrollment token service dispatch failed: {error}"))?;
-    println!("{}", result.token);
-    eprintln!("expires_at_unix_ms={}", result.expires_at_unix_ms);
+    switchy_process::println!("{}", result.token);
+    switchy_process::eprintln!("expires_at_unix_ms={}", result.expires_at_unix_ms);
     Ok(EXIT_OK)
 }
 
@@ -54,7 +54,7 @@ pub async fn run_cluster_enrollment_list(context: &NativeCommandContext) -> Resu
         .await
         .map_err(|error| format!("enrollment listing service dispatch failed: {error}"))?;
     for enrollment in result.enrollments {
-        println!(
+        switchy_process::println!(
             "{} request_id={} state={:?} expires_at_unix_ms={} consumed_by={}",
             enrollment.enrollment_id,
             enrollment.request_id,
@@ -76,7 +76,7 @@ pub async fn run_cluster_enrollment_revoke(context: &NativeCommandContext) -> Re
     )
     .await
     .map_err(|error| format!("enrollment revocation service dispatch failed: {error}"))?;
-    println!(
+    switchy_process::println!(
         "enrollment {} {}",
         result.enrollment_id,
         if result.revoked {
@@ -113,7 +113,7 @@ pub async fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, Str
     let result = join_with_token(context, token_text, &issuer, endpoint, transport)
         .await
         .map_err(|error| error.to_string())?;
-    println!(
+    switchy_process::println!(
         "joined cluster: cluster_id={} node_id={}",
         result.identity.cluster_id.as_deref().unwrap_or("-"),
         result.member.node_id
@@ -628,7 +628,7 @@ async fn finish_cluster_leave(
     let result = bmux_cluster_plugin_api::cluster_command::client::leave(&mut local, leave_id)
         .await
         .map_err(|error| format!("cluster leave commit failed: {error}"))?;
-    println!("left cluster: node_id={}", result.node_id);
+    switchy_process::println!("left cluster: node_id={}", result.node_id);
     Ok(EXIT_OK)
 }
 
@@ -660,7 +660,7 @@ pub async fn run_cluster_credential_rotate(context: &NativeCommandContext) -> Re
     )
     .await
     .map_err(|error| format!("credential rotation commit failed: {error}"))?;
-    println!(
+    switchy_process::println!(
         "credential rotated: node_id={} serial={}",
         committed.member.node_id, committed.member.credential_serial
     );
@@ -677,18 +677,18 @@ pub async fn run_cluster_member_revoke(context: &NativeCommandContext) -> Result
     )
     .await
     .map_err(|error| format!("member revocation failed: {error}"))?;
-    println!("member revoked: node_id={}", result.member.node_id);
+    switchy_process::println!("member revoked: node_id={}", result.member.node_id);
     Ok(EXIT_OK)
 }
 
 pub async fn run_cluster_members(context: &NativeCommandContext) -> Result<i32, String> {
     let result = read_authoritative_members(context).await?;
-    println!(
+    switchy_process::println!(
         "cluster {}",
         result.cluster_id.as_deref().unwrap_or("not-initialized")
     );
     for member in result.members {
-        println!(
+        switchy_process::println!(
             "  {} state={:?} role={:?} worker={} ingress={} endpoint={}",
             member.node_id,
             member.state,
@@ -755,7 +755,7 @@ pub async fn run_cluster_hosts(context: &NativeCommandContext) -> Result<i32, St
     let selected = positional_argument(&context.arguments);
 
     if inventory.clusters.is_empty() {
-        println!("no clusters configured in [plugins.settings.\"bmux.cluster\"].clusters");
+        switchy_process::println!("no clusters configured in [plugins.settings.\"bmux.cluster\"].clusters");
         return Ok(EXIT_OK);
     }
 
@@ -764,13 +764,13 @@ pub async fn run_cluster_hosts(context: &NativeCommandContext) -> Result<i32, St
             .clusters
             .get(cluster_name)
             .ok_or_else(|| format!("unknown cluster '{cluster_name}'"))?;
-        println!("cluster {cluster_name}");
+        switchy_process::println!("cluster {cluster_name}");
         print_cluster_targets(hosts, &inventory.saved_hosts);
         return Ok(EXIT_OK);
     }
 
     for (cluster_name, hosts) in &inventory.clusters {
-        println!("cluster {cluster_name}");
+        switchy_process::println!("cluster {cluster_name}");
         print_cluster_targets(hosts, &inventory.saved_hosts);
     }
 
@@ -825,7 +825,7 @@ async fn run_membership_diagnostics(
         }
         .await;
     }
-    println!(
+    switchy_process::println!(
         "cluster {} identity cluster_id={} node_id={} role={} worker={} ingress={}",
         if doctor { "doctor" } else { "status" },
         status.identity.cluster_id.as_deref().unwrap_or("-"),
@@ -846,7 +846,7 @@ async fn run_membership_diagnostics(
             .is_some_and(|capabilities| capabilities.ingress),
     );
     for member in &status.members {
-        println!(
+        switchy_process::println!(
             "  {} state={:?} liveness={:?} reachable={} compatible={} trusted={} role={:?} worker={} ingress={} endpoint={} reason={}",
             member.member.node_id,
             member.member.state,
@@ -866,13 +866,13 @@ async fn run_membership_diagnostics(
     match crate::member_trust::refused_members(context) {
         Ok(refused) => {
             for (node_id, device_key) in &refused {
-                println!(
+                switchy_process::println!(
                     "  trust conflict: member {node_id} is not trusted here: its device {} was revoked with `bmux remote revoke`. Remove it from the cluster with `bmux cluster member revoke {node_id}`, or pair it again to trust it.",
                     &device_key[..device_key.len().min(12)]
                 );
             }
         }
-        Err(error) => println!("  trust: unknown ({error})"),
+        Err(error) => switchy_process::println!("  trust: unknown ({error})"),
     }
     Ok(
         if doctor
@@ -1033,17 +1033,17 @@ pub fn run_cluster_events(context: &NativeCommandContext) -> Result<i32, String>
     if matches!(args.format, ClusterEventsFormat::Json) {
         let json = serde_json::to_string_pretty(&filtered)
             .map_err(|error| format!("failed encoding cluster events as json: {error}"))?;
-        println!("{json}");
+        switchy_process::println!("{json}");
         return Ok(EXIT_OK);
     }
 
-    println!("cluster events");
+    switchy_process::println!("cluster events");
     if filtered.is_empty() {
-        println!("  (no events)");
+        switchy_process::println!("  (no events)");
         return Ok(EXIT_OK);
     }
     for event in filtered {
-        println!(
+        switchy_process::println!(
             "  - ts={} state={} pane_id={} cluster={} target={} source={} message={}",
             event.ts_unix_ms,
             connection_state_label(event.state),
@@ -1061,7 +1061,7 @@ pub async fn run_cluster_pane_new(context: &NativeCommandContext) -> Result<i32,
     let args = parse_cluster_pane_new_args(&context.arguments)?;
     let response = execute_cluster_pane_new(context, args).await?;
 
-    println!(
+    switchy_process::println!(
         "cluster pane new: target={} pane_id={} session_id={}",
         response.target, response.new_pane_id, response.session_id
     );
@@ -1077,7 +1077,7 @@ pub async fn run_cluster_pane_retry(context: &NativeCommandContext) -> Result<i3
     }
     let result = execute_cluster_pane_retry(context, None, &args).await?;
 
-    println!(
+    switchy_process::println!(
         "cluster pane retry: target={} old_pane_id={} new_pane_id={} session_id={}",
         result.target,
         result.old_pane_id.as_deref().unwrap_or("unknown"),
@@ -1091,7 +1091,7 @@ pub async fn run_cluster_pane_move(context: &NativeCommandContext) -> Result<i32
     let args = parse_cluster_pane_move_args(&context.arguments)?;
     let result = execute_cluster_pane_move(context, args).await?;
 
-    println!(
+    switchy_process::println!(
         "cluster pane move: old_pane_id={} new_pane_id={} old_name={:?} new_target={} session_id={}",
         result.old_pane_id.as_deref().unwrap_or("unknown"),
         result.new_pane_id,
@@ -1104,7 +1104,7 @@ pub async fn run_cluster_pane_move(context: &NativeCommandContext) -> Result<i32
 
 pub fn print_cluster_targets(targets: &[String], saved_hosts: &BTreeSet<String>) {
     if targets.is_empty() {
-        println!("  (no hosts)");
+        switchy_process::println!("  (no hosts)");
         return;
     }
     for target in targets {
@@ -1113,24 +1113,24 @@ pub fn print_cluster_targets(targets: &[String], saved_hosts: &BTreeSet<String>)
         } else {
             "not_a_saved_host"
         };
-        println!("  - {target} [{state}]");
+        switchy_process::println!("  - {target} [{state}]");
     }
 }
 
 pub fn print_status_summary(statuses: &[ClusterHostStatus], mode: &str) {
-    println!("cluster {mode}");
+    switchy_process::println!("cluster {mode}");
     for status in statuses {
         let state = match status.state {
             ClusterHostState::Ready => "ready",
             ClusterHostState::Degraded => "degraded",
         };
         if let Some(reason) = status.reason.as_deref() {
-            println!(
+            switchy_process::println!(
                 "  - cluster={} target={} state={} reason={}",
                 status.cluster, status.target, state, reason
             );
         } else {
-            println!(
+            switchy_process::println!(
                 "  - cluster={} target={} state={}",
                 status.cluster, status.target, state
             );
@@ -1139,8 +1139,8 @@ pub fn print_status_summary(statuses: &[ClusterHostStatus], mode: &str) {
 }
 
 pub fn print_cluster_up_summary(cluster: &str, session_id: &str, statuses: &[ClusterLaunchStatus]) {
-    println!("cluster up");
-    println!("  cluster={cluster} session_id={session_id}");
+    switchy_process::println!("cluster up");
+    switchy_process::println!("  cluster={cluster} session_id={session_id}");
     for status in statuses {
         let state = match status.state {
             ClusterHostState::Ready => {
@@ -1153,19 +1153,19 @@ pub fn print_cluster_up_summary(cluster: &str, session_id: &str, statuses: &[Clu
             ClusterHostState::Degraded => "degraded",
         };
         if let Some(pane_id) = status.pane_id.as_deref() {
-            println!(
+            switchy_process::println!(
                 "  - target={} state={} pane_id={}",
                 status.target, state, pane_id
             );
             continue;
         }
         if let Some(reason) = status.reason.as_deref() {
-            println!(
+            switchy_process::println!(
                 "  - target={} state={} reason={}",
                 status.target, state, reason
             );
         } else {
-            println!("  - target={} state={}", status.target, state);
+            switchy_process::println!("  - target={} state={}", status.target, state);
         }
     }
 }

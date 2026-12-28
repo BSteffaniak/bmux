@@ -175,7 +175,7 @@ mod tests {
             last_row: 0,
             latest_column: 0,
             latest_row: 0,
-            last_applied_at: std::time::Instant::now(),
+            last_applied_at: switchy_time::instant_now(),
         });
         assert_eq!(
             resolve(&view),

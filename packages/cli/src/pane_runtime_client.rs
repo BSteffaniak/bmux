@@ -41,7 +41,7 @@ struct PipelinedSlot {
 /// once the server responds.
 pub struct PipelinedCaptureClient {
     checked_service_contracts: bool,
-    slot: std::sync::Arc<std::sync::Mutex<PipelinedSlot>>,
+    slot: std::sync::Arc<switchy_thread::sync::Mutex<PipelinedSlot>>,
 }
 
 impl bmux_plugin_sdk::TypedDispatchClient for PipelinedCaptureClient {
@@ -162,7 +162,7 @@ where
     F: FnOnce(PipelinedCaptureClient) -> Fut,
     Fut: Future<Output = T> + Send + 'static,
 {
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(PipelinedSlot {
+    let slot = std::sync::Arc::new(switchy_thread::sync::Mutex::new(PipelinedSlot {
         request: None,
         response: None,
     }));
@@ -1826,13 +1826,13 @@ pub mod history_tests {
             })
             .collect::<Vec<_>>();
         cache.retain_images(80, &anchors, &[]);
-        let started = std::time::Instant::now();
+        let started = switchy_time::Instant::now();
         cache.prepare_resident_index(80, 5000);
         let build = started.elapsed();
         let mut samples = Vec::with_capacity(2000);
         for step in 0..2000 {
             let distance = step % 100;
-            let started = std::time::Instant::now();
+            let started = switchy_time::Instant::now();
             let window = cache
                 .resident_window(
                     identity,
@@ -3092,7 +3092,7 @@ struct CaptureReadCache<'a, C> {
     history_ahead: ReadAhead,
     /// Slices a bulk read returned ahead of their use, by region, line and
     /// cell offset. They live for one window fetch.
-    ahead: std::collections::HashMap<(SliceRegion, u32, u32), PrefetchedSlice>,
+    ahead: std::collections::BTreeMap<(SliceRegion, u32, u32), PrefetchedSlice>,
     ahead_bytes: usize,
 }
 
@@ -3107,7 +3107,7 @@ const BULK_REPLY_BYTES: u32 = 512 * 1024;
 /// on demand).
 const BULK_RETAINED_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum SliceRegion {
     History,
     MainRows,
@@ -3171,7 +3171,7 @@ impl<'a, C: bmux_plugin_sdk::TypedDispatchClient> CaptureReadCache<'a, C> {
             remaining: 256 * 1024,
             bulk,
             history_ahead: ReadAhead::up(1),
-            ahead: std::collections::HashMap::new(),
+            ahead: std::collections::BTreeMap::new(),
             ahead_bytes: 0,
         }
     }

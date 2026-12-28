@@ -100,8 +100,8 @@ pub fn detect_from_env() -> HostImageCapabilities {
     // A BMUX pane is an emulated terminal boundary. Never inherit physical-host
     // capability hints such as TERM_PROGRAM=ghostty into the pane. BMUX
     // advertises only protocols its pane interceptor can safely virtualize.
-    if std::env::var_os("BMUX_PANE").is_some() {
-        match std::env::var("BMUX_IMAGE_PROTOCOL")
+    if switchy_env::var_os("BMUX_PANE").is_some() {
+        match switchy_env::var("BMUX_IMAGE_PROTOCOL")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .as_str()
@@ -116,9 +116,9 @@ pub fn detect_from_env() -> HostImageCapabilities {
 
     // -- Environment variable heuristics ----------------------------------
 
-    let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    let term_program = switchy_env::var("TERM_PROGRAM").unwrap_or_default();
     let term_program_normalized = term_program.to_ascii_lowercase();
-    let lc_terminal = std::env::var("LC_TERMINAL").unwrap_or_default();
+    let lc_terminal = switchy_env::var("LC_TERMINAL").unwrap_or_default();
 
     match term_program_normalized.as_str() {
         "iterm.app" => {
@@ -142,7 +142,7 @@ pub fn detect_from_env() -> HostImageCapabilities {
         caps.sixel = true;
     }
 
-    let term = std::env::var("TERM").unwrap_or_default();
+    let term = switchy_env::var("TERM").unwrap_or_default();
     let term_normalized = term.to_ascii_lowercase();
     if term_normalized.contains("kitty") || term_normalized.contains("ghostty") {
         caps.kitty_graphics = true;
@@ -166,275 +166,15 @@ pub fn detect_from_env() -> HostImageCapabilities {
     caps
 }
 
-/// Enhanced detection that sends terminal queries.
-///
-/// Must be called while the terminal is in raw mode.  Falls back to
-/// `detect_from_env()` results if queries time out.
-#[cfg(unix)]
-pub fn detect_with_queries() -> HostImageCapabilities {
-    use std::io::{Read, Write};
-    use std::os::unix::io::AsRawFd;
-    use std::time::{Duration, Instant};
+#[cfg(not(feature = "simulator"))]
+mod native;
+#[cfg(not(feature = "simulator"))]
+pub use native::{detect_with_queries, query_cell_pixel_size};
 
-    let mut caps = detect_from_env();
-
-    // Send DA1 query (Primary Device Attributes) to detect sixel.
-    // Response: ESC [ ? <attrs> c  where attrs include "4" for sixel.
-    let mut stdout = std::io::stdout();
-    if stdout.write_all(b"\x1b[c").is_err() || stdout.flush().is_err() {
-        return caps;
-    }
-
-    let deadline = Instant::now() + Duration::from_millis(100);
-    let stdin_fd = std::io::stdin().as_raw_fd();
-    let mut response = Vec::new();
-
-    while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let millis = remaining.as_millis().min(100) as i32;
-
-        let mut pollfd = PollFd {
-            fd: stdin_fd,
-            events: 1, // POLLIN
-            revents: 0,
-        };
-        let ret = unsafe { poll(&mut pollfd, 1, millis) };
-        if ret <= 0 {
-            break;
-        }
-
-        let mut buf = [0u8; 256];
-        let stdin = std::io::stdin();
-        let mut handle = stdin.lock();
-        match handle.read(&mut buf) {
-            Ok(n) if n > 0 => {
-                response.extend_from_slice(&buf[..n]);
-                // DA1 response ends with 'c'.
-                if response.contains(&b'c') {
-                    break;
-                }
-            }
-            _ => break,
-        }
-    }
-
-    // Parse DA1 response for sixel attribute (4).
-    if let Some(da_response) = parse_da1_response(&response)
-        && da_response.contains(&4)
-    {
-        caps.sixel = true;
-    }
-
-    caps
-}
-
-/// Enhanced detection that sends terminal queries.
-///
-/// Must be called while the terminal is in raw mode.  Falls back to
-/// `detect_from_env()` results if queries time out.
-///
-/// On Windows, uses `WaitForSingleObject` + `ReadFile` on the console
-/// input handle to read the DA1 response with a timeout.
-#[cfg(windows)]
-pub fn detect_with_queries() -> HostImageCapabilities {
-    use std::io::Write;
-    use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::Storage::FileSystem::ReadFile;
-    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
-    use windows_sys::Win32::System::Threading::WaitForSingleObject;
-
-    let mut caps = detect_from_env();
-
-    let mut stdout = std::io::stdout();
-    if stdout.write_all(b"\x1b[c").is_err() || stdout.flush().is_err() {
-        return caps;
-    }
-
-    let stdin_handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-    if stdin_handle == INVALID_HANDLE_VALUE {
-        return caps;
-    }
-
-    let deadline = Instant::now() + Duration::from_millis(100);
-    let mut response = Vec::new();
-
-    while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let millis = remaining.as_millis().min(100) as u32;
-
-        // Wait for input to be available on the console handle.
-        let wait_result = unsafe { WaitForSingleObject(stdin_handle, millis) };
-        // WAIT_OBJECT_0 == 0
-        if wait_result != 0 {
-            break;
-        }
-
-        let mut buf = [0u8; 256];
-        let mut bytes_read: u32 = 0;
-        let ok = unsafe {
-            ReadFile(
-                stdin_handle,
-                buf.as_mut_ptr().cast(),
-                buf.len() as u32,
-                &mut bytes_read,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok == 0 || bytes_read == 0 {
-            break;
-        }
-        response.extend_from_slice(&buf[..bytes_read as usize]);
-        if response.contains(&b'c') {
-            break;
-        }
-    }
-
-    if let Some(da_response) = parse_da1_response(&response)
-        && da_response.contains(&4)
-    {
-        caps.sixel = true;
-    }
-
-    caps
-}
-
-/// Fallback for platforms that are neither Unix nor Windows.
-#[cfg(not(any(unix, windows)))]
-pub fn detect_with_queries() -> HostImageCapabilities {
-    detect_from_env()
-}
-
-/// Parse a DA1 response (`ESC [ ? <attrs> c`) into a list of attribute numbers.
-fn parse_da1_response(response: &[u8]) -> Option<Vec<u32>> {
-    // Find ESC [ ? ... c
-    let esc_pos = response.iter().position(|&b| b == 0x1b)?;
-    let rest = &response[esc_pos..];
-    if rest.len() < 4 || rest[1] != b'[' || rest[2] != b'?' {
-        return None;
-    }
-    let c_pos = rest[3..].iter().position(|&b| b == b'c')?;
-    let params = &rest[3..3 + c_pos];
-    let params_str = std::str::from_utf8(params).ok()?;
-    let attrs: Vec<u32> = params_str
-        .split(';')
-        .filter_map(|s| s.parse().ok())
-        .collect();
-    Some(attrs)
-}
-
-#[cfg(unix)]
-#[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    revents: i16,
-}
-
-#[cfg(unix)]
-unsafe fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32 {
-    unsafe extern "C" {
-        fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
-    }
-    unsafe { poll(fds, nfds, timeout) }
-}
-
-/// Query the host terminal for cell pixel dimensions.
-///
-/// Uses the `TIOCGWINSZ` ioctl which reports both character and pixel
-/// dimensions of the terminal window.  Divides pixel size by character
-/// size to get cell dimensions.  Returns `(width, height)` or `(0, 0)`
-/// if the query fails.
-#[cfg(unix)]
-pub fn query_cell_pixel_size() -> (u16, u16) {
-    use std::mem::MaybeUninit;
-    use std::os::unix::io::AsRawFd;
-
-    let fd = std::io::stdout().as_raw_fd();
-    let mut ws = MaybeUninit::<Winsize>::uninit();
-
-    // TIOCGWINSZ = 0x5413 on Linux, 0x40087468 on macOS.
-    // The libc constants handle this portably.
-    let ret = unsafe { ioctl_tiocgwinsz(fd, ws.as_mut_ptr()) };
-    if ret != 0 {
-        return (0, 0);
-    }
-
-    let ws = unsafe { ws.assume_init() };
-    if ws.ws_col == 0 || ws.ws_row == 0 {
-        return (0, 0);
-    }
-    if ws.ws_xpixel == 0 || ws.ws_ypixel == 0 {
-        return (0, 0);
-    }
-
-    let cell_w = ws.ws_xpixel / ws.ws_col;
-    let cell_h = ws.ws_ypixel / ws.ws_row;
-    (cell_w, cell_h)
-}
-
-#[cfg(unix)]
-#[repr(C)]
-struct Winsize {
-    ws_row: u16,
-    ws_col: u16,
-    ws_xpixel: u16,
-    ws_ypixel: u16,
-}
-
-#[cfg(target_os = "macos")]
-const TIOCGWINSZ: u64 = 0x4008_7468;
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const TIOCGWINSZ: u64 = 0x5413;
-
-#[cfg(unix)]
-unsafe fn ioctl_tiocgwinsz(fd: i32, ws: *mut Winsize) -> i32 {
-    unsafe extern "C" {
-        fn ioctl(fd: i32, request: u64, ...) -> i32;
-    }
-    unsafe { ioctl(fd, TIOCGWINSZ, ws) }
-}
-
-/// Query cell pixel dimensions via the Win32 Console API.
-///
-/// Uses `GetCurrentConsoleFontEx` to read the font cell size in pixels.
-/// Returns `(width, height)` or `(0, 0)` if the query fails (e.g. when
-/// running under a non-console host or when ConPTY doesn't report accurate
-/// font metrics).
-#[cfg(windows)]
-pub fn query_cell_pixel_size() -> (u16, u16) {
-    use windows_sys::Win32::Foundation::{FALSE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Console::{
-        CONSOLE_FONT_INFOEX, GetCurrentConsoleFontEx, GetStdHandle, STD_OUTPUT_HANDLE,
-    };
-
-    unsafe {
-        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
-        if handle == INVALID_HANDLE_VALUE {
-            return (0, 0);
-        }
-
-        let mut font_info: CONSOLE_FONT_INFOEX = std::mem::zeroed();
-        font_info.cbSize = std::mem::size_of::<CONSOLE_FONT_INFOEX>() as u32;
-
-        if GetCurrentConsoleFontEx(handle, FALSE, &mut font_info) == 0 {
-            return (0, 0);
-        }
-
-        let w = font_info.dwFontSize.X;
-        let h = font_info.dwFontSize.Y;
-        if w <= 0 || h <= 0 {
-            return (0, 0);
-        }
-
-        (w as u16, h as u16)
-    }
-}
-
-/// Fallback for platforms that are neither Unix nor Windows.
-#[cfg(not(any(unix, windows)))]
-pub fn query_cell_pixel_size() -> (u16, u16) {
+/// A simulated terminal reports no pixels.
+#[cfg(feature = "simulator")]
+#[must_use]
+pub const fn query_cell_pixel_size() -> (u16, u16) {
     (0, 0)
 }
 
@@ -469,27 +209,5 @@ mod tests {
         let caps = HostImageCapabilities::default();
         assert_eq!(caps.preferred_protocol(), None);
         assert!(!caps.any_supported());
-    }
-
-    #[test]
-    fn parse_da1_with_sixel_attribute() {
-        // DA1 response with attribute 4 (sixel) present.
-        let response = b"\x1b[?62;4;6;22c";
-        let attrs = parse_da1_response(response).unwrap();
-        assert!(attrs.contains(&4));
-        assert!(attrs.contains(&62));
-    }
-
-    #[test]
-    fn parse_da1_without_sixel() {
-        let response = b"\x1b[?62;6;22c";
-        let attrs = parse_da1_response(response).unwrap();
-        assert!(!attrs.contains(&4));
-    }
-
-    #[test]
-    fn parse_da1_invalid_response() {
-        assert!(parse_da1_response(b"garbage").is_none());
-        assert!(parse_da1_response(b"\x1b[1;2R").is_none()); // not a DA response
     }
 }

@@ -8,7 +8,7 @@
 //! joining, the client asks for the description on `<plugin id>/ui/resync`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 use bmux_plugin::AttachPresentationResources;
 use bmux_plugin::ExtensionRect;

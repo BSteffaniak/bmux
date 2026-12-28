@@ -42,6 +42,7 @@
 use crate::layout::PluginLayoutId;
 use crate::{ExtensionRect, RenderLinkKey, RenderLinks, RenderOp};
 use std::collections::{BTreeMap, BTreeSet};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 use switchy_thread::sync::{Mutex, RwLock};

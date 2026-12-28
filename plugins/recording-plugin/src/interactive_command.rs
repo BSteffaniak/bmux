@@ -2,7 +2,7 @@
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_recording_plugin_api::recording_process_v4 as process;
-use std::io::IsTerminal;
+use switchy_process::IsTerminal;
 use std::path::{Path, PathBuf};
 use switchy_uuid::Uuid;
 
@@ -148,7 +148,7 @@ pub(crate) async fn run(context: &NativeCommandContext) -> i32 {
         .take_while(|arg| arg.as_str() != "--")
         .any(|arg| arg == "--help" || arg == "-h")
     {
-        eprintln!(
+        switchy_process::eprintln!(
             "bmux record [--output NEW_DIR] [--export text|raw|events|gif]... [--gif NEW_PATH] [--json] -- PROGRAM ARGS\nRequires stdin/stdout TTY. Uses full profile, caller cwd/PATH/complete environment (except runtime-owned terminal identity), actual terminal size. No implicit shell. Canonical evidence is retained; GIF is opt-in. Detachment preserves work; outer job suspension is unsupported (Ctrl-Z reaches the child, external SIGTSTP restores and retains the execution)."
         );
         return 0;
@@ -160,7 +160,7 @@ pub(crate) async fn run(context: &NativeCommandContext) -> i32 {
         .any(|arg| arg == "--json");
     let result = async {
         let options = Options::parse(&context.arguments)?;
-        ensure!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        ensure!(switchy_process::stdin().is_terminal() && switchy_process::stdout().is_terminal(),
             "bmux record requires an interactive terminal on stdin and stdout; use bmux recording process run for headless execution");
         let launch = launch_options(&options)?;
         let environment = crate::platform::caller_environment();
@@ -175,9 +175,9 @@ pub(crate) async fn run(context: &NativeCommandContext) -> i32 {
         ),
     };
     if json {
-        println!("{value}");
+        switchy_process::println!("{value}");
     } else {
-        eprintln!("record: {value}");
+        switchy_process::eprintln!("record: {value}");
     }
     code
 }

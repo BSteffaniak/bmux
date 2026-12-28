@@ -14,6 +14,8 @@ version     = { workspace = true }
 bmux_toml  = { workspace = true }
 serde      = { workspace = true }
 switchy_fs = { workspace = true, optional = true, features = ["sync"] }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -26,8 +28,13 @@ switchy_fs = { workspace = true, features = ["std"] }
 default          = []
 fail-on-warnings = ["bmux_toml/fail-on-warnings"]
 
-# The files of a simulation run, in place of the system's.
-simulator = ["dep:switchy_fs", "switchy_fs/simulator"]
+# The files, threads and clock of a simulation run, in place of the system's.
+simulator = [
+    "dep:switchy_fs",
+    "switchy_fs/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]

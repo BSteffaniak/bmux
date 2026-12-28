@@ -158,7 +158,7 @@ pub async fn run(context: &NativeCommandContext) -> Result<i32> {
     };
     let _ = diagnose(&paths, timeout, &mut report).await;
     if flag(args, "--json") {
-        println!("{}", serde_json::to_string_pretty(&report_json(&report))?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&report_json(&report))?);
     } else {
         print_report(&report);
     }
@@ -200,9 +200,9 @@ fn report_json(report: &Report) -> Value {
 }
 
 fn print_report(report: &Report) {
-    println!("Diagnosing {}:", report.host);
+    switchy_process::println!("Diagnosing {}:", report.host);
     for step in &report.steps {
-        println!(
+        switchy_process::println!(
             "  {:<4} {:<10} {:>6} ms  {}",
             if step.ok { "ok" } else { "FAIL" },
             step.name,
@@ -211,7 +211,7 @@ fn print_report(report: &Report) {
         );
     }
     match &report.failure {
-        None => println!(
+        None => switchy_process::println!(
             "{} is reachable{}.",
             report.host,
             match (report.path, report.rtt) {
@@ -222,7 +222,7 @@ fn print_report(report: &Report) {
                 .round_trip
                 .map_or_else(String::new, |rt| format!(", round trip {}ms", millis(rt)))
         ),
-        Some((failure, message)) => println!("Problem ({}): {message}", failure.code()),
+        Some((failure, message)) => switchy_process::println!("Problem ({}): {message}", failure.code()),
     }
     for (title, observation) in [
         ("This device's endpoint", &report.endpoint),

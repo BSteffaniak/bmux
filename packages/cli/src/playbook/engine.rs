@@ -19,6 +19,7 @@ use bmux_playbook::terminal_input::{terminal_event_from_mouse, terminal_event_fr
 use bmux_terminal::event::Event as TermEvent;
 use std::io::Write;
 use std::sync::Arc;
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
 use switchy_log::{debug, warn};
 use switchy_uuid::Uuid;
@@ -176,7 +177,7 @@ struct PlaybookAttachTerminal {
     events: switchy_async::sync::mpsc::BoundedReceiver<AcknowledgedAttachEvent>,
     action: Option<String>,
     retained: bool,
-    pending: std::sync::Mutex<Option<switchy_async::sync::oneshot::Sender<Uuid>>>,
+    pending: switchy_thread::sync::Mutex<Option<switchy_async::sync::oneshot::Sender<Uuid>>>,
 }
 
 impl Write for PlaybookAttachTerminal {
@@ -259,11 +260,11 @@ impl AttachTerminal for PlaybookAttachTerminal {
 pub(super) struct RealAttachPlaybookRuntime {
     terminal: HeadlessAttachTerminalHandle,
     events: switchy_async::sync::mpsc::BoundedSender<AcknowledgedAttachEvent>,
-    input_resolved: std::sync::atomic::AtomicBool,
+    input_resolved: switchy_thread::sync::atomic::AtomicBool,
     prefix: String,
-    required_frame_after: std::sync::atomic::AtomicU64,
+    required_frame_after: switchy_thread::sync::atomic::AtomicU64,
     observer: Option<crate::runtime::attach::observer::AttachObserver>,
-    task_exit: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    task_exit: std::sync::Arc<switchy_thread::sync::Mutex<Option<String>>>,
     task:
         switchy_async::task::JoinHandle<Result<crate::runtime::attach::runtime::AttachRunOutcome>>,
 }
@@ -283,7 +284,7 @@ impl RealAttachPlaybookRuntime {
         }
         ensure!(
             self.input_resolved
-                .load(std::sync::atomic::Ordering::Acquire),
+                .load(switchy_thread::sync::atomic::Ordering::Acquire),
             "real attachment has an uncommitted action; further input is suspended"
         );
         Ok(())
@@ -306,10 +307,10 @@ impl RealAttachPlaybookRuntime {
             .and_then(crate::runtime::attach::observer::AttachObserver::latest)
         {
             self.required_frame_after
-                .store(snapshot.revision, std::sync::atomic::Ordering::Release);
+                .store(snapshot.revision, switchy_thread::sync::atomic::Ordering::Release);
         }
         self.input_resolved
-            .store(false, std::sync::atomic::Ordering::Release);
+            .store(false, switchy_thread::sync::atomic::Ordering::Release);
         let (completed, completion) = switchy_async::sync::oneshot::channel();
         self.events
             .try_send(AcknowledgedAttachEvent {
@@ -318,15 +319,12 @@ impl RealAttachPlaybookRuntime {
                 completed,
             })
             .map_err(|_| bmux_error::err!("real attachment exited before accepting input"))?;
-        let committed = switchy_async::time::timeout_at(
-            switchy_async::time::Instant::from_std(deadline),
-            completion,
-        )
+        let committed = switchy_async::time::timeout_at(deadline.into(), completion)
         .await
         .context("real attachment action completion timed out; input target is unresolved")?
         .context("real attachment exited before committing the submitted action")?;
         self.input_resolved
-            .store(true, std::sync::atomic::Ordering::Release);
+            .store(true, switchy_thread::sync::atomic::Ordering::Release);
         Ok(committed)
     }
 
@@ -398,7 +396,7 @@ fn spawn_diagnosed_attach(
     attach: impl std::future::Future<Output = Result<crate::runtime::attach::runtime::AttachRunOutcome>>
     + Send
     + 'static,
-    exit: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    exit: std::sync::Arc<switchy_thread::sync::Mutex<Option<String>>>,
 ) -> switchy_async::task::JoinHandle<Result<crate::runtime::attach::runtime::AttachRunOutcome>> {
     switchy_async::task::spawn(async move {
         let result = attach.await;
@@ -454,10 +452,10 @@ async fn start_cli_attach_runtime(
         events: event_rx,
         action: None,
         retained: managed,
-        pending: std::sync::Mutex::new(None),
+        pending: switchy_thread::sync::Mutex::new(None),
     };
     let target = session_id.to_string();
-    let task_exit = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let task_exit = std::sync::Arc::new(switchy_thread::sync::Mutex::new(None));
     let task = spawn_diagnosed_attach(
         async move {
             let attach =
@@ -510,9 +508,9 @@ async fn start_cli_attach_runtime(
     Ok(RealAttachPlaybookRuntime {
         terminal: handle,
         events,
-        input_resolved: std::sync::atomic::AtomicBool::new(true),
+        input_resolved: switchy_thread::sync::atomic::AtomicBool::new(true),
         prefix,
-        required_frame_after: std::sync::atomic::AtomicU64::new(0),
+        required_frame_after: switchy_thread::sync::atomic::AtomicU64::new(0),
         observer: retained_observer,
         task_exit,
         task,
@@ -563,7 +561,7 @@ impl RealAttach for RealAttachPlaybookRuntime {
                 snapshot.revision
                     > self
                         .required_frame_after
-                        .load(std::sync::atomic::Ordering::Acquire),
+                        .load(switchy_thread::sync::atomic::Ordering::Acquire),
                 "owned attach has no post-input committed frame"
             );
             let buffer = snapshot.prepared.buffer();
@@ -743,7 +741,7 @@ mod tests {
         let target = Uuid::new_v4();
         let action = "plugin:bmux.finder:show";
         assert_eq!(runtime.prefix_chord(), "ctrl+b");
-        let send = runtime.send_action(action.into(), Instant::now() + HANG_GUARD);
+        let send = runtime.send_action(action.into(), switchy_time::instant_now() + HANG_GUARD);
         switchy_async::pin!(send);
         assert!(matches!(
             switchy_async::poll!(&mut send),
@@ -776,16 +774,16 @@ mod tests {
                 events: event_rx,
                 action: None,
                 retained: false,
-                pending: std::sync::Mutex::new(None),
+                pending: switchy_thread::sync::Mutex::new(None),
             },
             RealAttachPlaybookRuntime {
                 terminal: handle,
                 events,
-                input_resolved: std::sync::atomic::AtomicBool::new(true),
+                input_resolved: switchy_thread::sync::atomic::AtomicBool::new(true),
                 prefix: "ctrl+b".into(),
-                required_frame_after: std::sync::atomic::AtomicU64::new(0),
+                required_frame_after: switchy_thread::sync::atomic::AtomicU64::new(0),
                 observer: None,
-                task_exit: std::sync::Arc::new(std::sync::Mutex::new(None)),
+                task_exit: std::sync::Arc::new(switchy_thread::sync::Mutex::new(None)),
                 task: switchy_async::task::spawn(std::future::pending()),
             },
         )
@@ -795,7 +793,7 @@ mod tests {
     async fn chord_submission_waits_for_initial_attachment() {
         let (mut terminal, runtime) = acknowledged_test_runtime();
         let target = Uuid::new_v4();
-        let send = runtime.send_chord("a", Instant::now() + HANG_GUARD);
+        let send = runtime.send_chord("a", switchy_time::instant_now() + HANG_GUARD);
         switchy_async::pin!(send);
         assert!(matches!(
             switchy_async::poll!(&mut send),
@@ -820,7 +818,7 @@ mod tests {
         let (mut terminal, runtime) = acknowledged_test_runtime();
         let target = Uuid::new_v4();
         terminal.set_attached_session_id(target);
-        let resize = runtime.resize(20, 5, Instant::now() + HANG_GUARD);
+        let resize = runtime.resize(20, 5, switchy_time::instant_now() + HANG_GUARD);
         switchy_async::pin!(resize);
         assert!(matches!(
             switchy_async::poll!(&mut resize),
@@ -856,7 +854,7 @@ mod tests {
         terminal.set_attached_session_id(first);
         let send = runtime.send_event(
             TermEvent::Paste("first".into()),
-            Instant::now() + HANG_GUARD,
+            switchy_time::instant_now() + HANG_GUARD,
         );
         switchy_async::pin!(send);
         assert!(matches!(
@@ -879,7 +877,7 @@ mod tests {
 
         let second = runtime.send_event(
             TermEvent::Paste("second".into()),
-            Instant::now() + HANG_GUARD,
+            switchy_time::instant_now() + HANG_GUARD,
         );
         switchy_async::pin!(second);
         assert!(matches!(
@@ -904,7 +902,7 @@ mod tests {
         let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
         let send = runtime.send_action(
             "plugin:bmux.tabs:prev-tab".into(),
-            Instant::now() + HANG_GUARD,
+            switchy_time::instant_now() + HANG_GUARD,
         );
         switchy_async::pin!(send);
         assert!(switchy_async::poll!(&mut send).is_pending());
@@ -920,7 +918,7 @@ mod tests {
     #[switchy_async::test]
     async fn uncommitted_action_times_out_and_disconnect_is_not_completion() {
         let (mut terminal, runtime) = acknowledged_test_runtime();
-        let send = runtime.send_event(TermEvent::Paste("late".into()), Instant::now());
+        let send = runtime.send_event(TermEvent::Paste("late".into()), switchy_time::instant_now());
         assert!(send.await.unwrap_err().to_string().contains("timed out"));
         terminal.next_event().await.unwrap().unwrap();
         // Late completion has only the expired action's receiver.
@@ -928,7 +926,10 @@ mod tests {
         assert!(runtime.ensure_input_resolved().is_err());
         assert!(
             runtime
-                .send_event(TermEvent::Paste("blocked".into()), Instant::now())
+                .send_event(
+                    TermEvent::Paste("blocked".into()),
+                    switchy_time::instant_now()
+                )
                 .await
                 .unwrap_err()
                 .to_string()
@@ -937,7 +938,10 @@ mod tests {
         runtime.task.abort();
 
         let (mut terminal, runtime) = acknowledged_test_runtime();
-        let send = runtime.send_event(TermEvent::Paste("lost".into()), Instant::now() + HANG_GUARD);
+        let send = runtime.send_event(
+            TermEvent::Paste("lost".into()),
+            switchy_time::instant_now() + HANG_GUARD,
+        );
         switchy_async::pin!(send);
         assert!(matches!(
             switchy_async::poll!(&mut send),
@@ -1080,17 +1084,17 @@ mod tests {
             control.open_attach_stream_info(&grant).await?;
             control.attach_input(session, b"printf '\\033[2J\\033[HMAIN_RETAINED\\n\\033[?1049h\\033[2J\\033[HALT_ACTIVE'; read answer; printf '\\033[?1049l'; read answer\r".to_vec()).await?;
             wait_for_replication_screens(&first, &second, "ALT_ACTIVE", (80, 24)).await?;
-            first.resize(90, 26, Instant::now() + HANG_GUARD).await?;
+            first.resize(90, 26, switchy_time::instant_now() + HANG_GUARD).await?;
             wait_for_replication_screens(&first, &second, "ALT_ACTIVE", (90, 26)).await?;
             control.attach_input(session, b"\r".to_vec()).await?;
             wait_for_replication_screens(&first, &second, "MAIN_RETAINED", (90, 26)).await?;
             for runtime in [&first, &second] {
-                runtime.send_chord("ctrl+a [", Instant::now() + HANG_GUARD).await?;
+                runtime.send_chord("ctrl+a [", switchy_time::instant_now() + HANG_GUARD).await?;
             }
             wait_for_scrollback_mode(&first, &second, true).await?;
             wait_for_replication_screens(&first, &second, "MAIN_RETAINED", (90, 26)).await?;
             for runtime in [&first, &second] {
-                runtime.send_chord("Escape", Instant::now() + HANG_GUARD).await?;
+                runtime.send_chord("Escape", switchy_time::instant_now() + HANG_GUARD).await?;
             }
             wait_for_scrollback_mode(&first, &second, false).await?;
             wait_for_replication_screens(&first, &second, "MAIN_RETAINED", (90, 26)).await?;
@@ -1470,7 +1474,7 @@ mod tests {
         marker: &str,
         size: (u16, u16),
     ) -> Result<()> {
-        let deadline = Instant::now() + HANG_GUARD;
+        let deadline = switchy_time::instant_now() + HANG_GUARD;
         loop {
             ensure!(
                 !first.task.is_finished() && !second.task.is_finished(),
@@ -1492,7 +1496,7 @@ mod tests {
                 return Ok(());
             }
             ensure!(
-                Instant::now() < deadline,
+                switchy_time::instant_now() < deadline,
                 "missing {marker}: first={a:?}, second={b:?}"
             );
             switchy_async::time::sleep(Duration::from_millis(20)).await;

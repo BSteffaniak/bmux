@@ -17,7 +17,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// The process this server belongs to, if it was started for one. Observed
 /// from here on: another process that gets its number later is not it.
 pub(super) fn capture() -> Result<Option<ProcessObservation>> {
-    let Some(pid) = std::env::var_os(OWNER_VARIABLE) else {
+    let Some(pid) = switchy_env::var_os(OWNER_VARIABLE) else {
         return Ok(None);
     };
     let pid = pid

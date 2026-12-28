@@ -397,8 +397,8 @@ impl VisualInteractiveState {
         self.terminal.suspend_for_line_input()?;
 
         let read_result = (|| -> Result<Option<String>> {
-            eprint!("playbook:dsl> ");
-            std::io::stderr()
+            switchy_process::eprint!("playbook:dsl> ");
+            switchy_process::stderr()
                 .flush()
                 .context("failed flushing visual DSL prompt")?;
             let line = crate::visual_terminal::read_line()?;
@@ -2293,10 +2293,10 @@ async fn run_playbook_inner(
     let mut interactive_abort_from_step: Option<usize> = None;
 
     if matches!(interactive_mode, PlaybookInteractiveMode::Prompt) && options.interactive {
-        eprintln!(
+        switchy_process::eprintln!(
             "bmux: --interactive visual live tour requires a TTY; using prompt fallback controls"
         );
-        eprintln!(
+        switchy_process::eprintln!(
             "interactive playbook controls: n next | c/l continue | s screen | :<dsl> command | q quit"
         );
     }
@@ -2451,7 +2451,7 @@ async fn run_playbook_inner(
             None
         };
         if playbook.config.verbose {
-            eprint!(
+            switchy_process::eprint!(
                 "[{}/{}] {}...",
                 step_position + 1,
                 total_steps,
@@ -2607,7 +2607,7 @@ async fn run_playbook_inner(
                 }
 
                 if playbook.config.verbose {
-                    eprintln!(" FAIL ({elapsed_ms}ms)");
+                    switchy_process::eprintln!(" FAIL ({elapsed_ms}ms)");
                 }
                 warn!(
                     "step {}: {} — fail: {err:#} ({}ms)",
@@ -2849,7 +2849,7 @@ fn forward_sandbox_phase_timing(sandbox: &SandboxServer) {
             .iter()
             .any(|channel| line.contains(channel.marker()))
         {
-            eprintln!("{line}");
+            switchy_process::eprintln!("{line}");
         }
     }
 }
@@ -2909,12 +2909,12 @@ fn read_interactive_prompt_line() -> Result<Option<String>> {
 }
 
 fn print_interactive_prompt_help() {
-    eprintln!("interactive commands:");
-    eprintln!("  n / <enter>   run next playbook step");
-    eprintln!("  c / l         continue remaining steps without pausing");
-    eprintln!("  s             show current pane screen capture");
-    eprintln!("  :<dsl>        run ad-hoc DSL command in this session");
-    eprintln!("  q             abort run (remaining steps become skipped)");
+    switchy_process::eprintln!("interactive commands:");
+    switchy_process::eprintln!("  n / <enter>   run next playbook step");
+    switchy_process::eprintln!("  c / l         continue remaining steps without pausing");
+    switchy_process::eprintln!("  s             show current pane screen capture");
+    switchy_process::eprintln!("  :<dsl>        run ad-hoc DSL command in this session");
+    switchy_process::eprintln!("  q             abort run (remaining steps become skipped)");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3132,7 +3132,7 @@ async fn interactive_step_prompt(
 ) -> Result<InteractivePromptDecision> {
     loop {
         {
-            let mut stderr = std::io::stderr().lock();
+            let mut stderr = switchy_process::stderr().lock();
             writeln!(
                 stderr,
                 "[step {}/{}] {}",
@@ -3148,7 +3148,7 @@ async fn interactive_step_prompt(
         }
 
         let Some(raw_line) = read_interactive_prompt_line()? else {
-            eprintln!("interactive stdin closed; aborting run");
+            switchy_process::eprintln!("interactive stdin closed; aborting run");
             return Ok(InteractivePromptDecision::AbortRun);
         };
 
@@ -3192,7 +3192,7 @@ async fn interactive_step_prompt(
                 print_interactive_prompt_help();
             }
             Err(err) => {
-                eprintln!("interactive command error: {err}");
+                switchy_process::eprintln!("interactive command error: {err}");
             }
         }
     }
@@ -3205,34 +3205,34 @@ async fn print_interactive_screen_snapshot(
     attached: bool,
 ) -> Result<()> {
     if !attached {
-        eprintln!("screen unavailable: not attached to a session yet");
+        switchy_process::eprintln!("screen unavailable: not attached to a session yet");
         return Ok(());
     }
     let Some(sid) = session_id else {
-        eprintln!("screen unavailable: no session context");
+        switchy_process::eprintln!("screen unavailable: no session context");
         return Ok(());
     };
 
     if let Err(err) = inspector.refresh(client, sid).await {
-        eprintln!("failed to refresh screen: {err:#}");
+        switchy_process::eprintln!("failed to refresh screen: {err:#}");
         return Ok(());
     }
 
     let Some(panes) = inspector.capture_all_safe() else {
-        eprintln!("screen unavailable: capture failed");
+        switchy_process::eprintln!("screen unavailable: capture failed");
         return Ok(());
     };
 
     if panes.is_empty() {
-        eprintln!("screen unavailable: no panes captured");
+        switchy_process::eprintln!("screen unavailable: no panes captured");
         return Ok(());
     }
 
     for pane in panes {
         let focus_marker = if pane.focused { " (focused)" } else { "" };
-        eprintln!("--- pane {}{} ---", pane.index, focus_marker);
-        eprintln!("cursor: row={} col={}", pane.cursor_row, pane.cursor_col);
-        eprintln!("{}", pane.screen_text);
+        switchy_process::eprintln!("--- pane {}{} ---", pane.index, focus_marker);
+        switchy_process::eprintln!("cursor: row={} col={}", pane.cursor_row, pane.cursor_col);
+        switchy_process::eprintln!("{}", pane.screen_text);
     }
 
     Ok(())
@@ -3261,7 +3261,7 @@ async fn run_interactive_dsl_command(
     let action = match parse_action_line(dsl) {
         Ok(action) => action,
         Err(err) => {
-            eprintln!("interactive DSL parse failed: {err:#}");
+            switchy_process::eprintln!("interactive DSL parse failed: {err:#}");
             return Ok(());
         }
     };
@@ -3298,13 +3298,13 @@ async fn run_interactive_dsl_command(
         Ok(detail) => {
             let elapsed_ms = started.elapsed().as_millis();
             if let Some(detail) = detail {
-                eprintln!("interactive command ok: {action_name} ({elapsed_ms}ms) - {detail}");
+                switchy_process::eprintln!("interactive command ok: {action_name} ({elapsed_ms}ms) - {detail}");
             } else {
-                eprintln!("interactive command ok: {action_name} ({elapsed_ms}ms)");
+                switchy_process::eprintln!("interactive command ok: {action_name} ({elapsed_ms}ms)");
             }
         }
         Err(err) => {
-            eprintln!("interactive command failed: {err:#}");
+            switchy_process::eprintln!("interactive command failed: {err:#}");
         }
     }
 

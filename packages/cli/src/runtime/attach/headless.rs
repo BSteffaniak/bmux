@@ -61,7 +61,7 @@ pub struct HeadlessAttachDriver {
     accepted: TerminalGeometry,
     pub(super) observe_only: bool,
     pub(super) render_provider: Option<std::sync::Arc<dyn bmux_client::AttachProvider>>,
-    guard: std::sync::Arc<std::sync::Mutex<Option<ViewportGuard>>>,
+    guard: std::sync::Arc<switchy_thread::sync::Mutex<Option<ViewportGuard>>>,
 }
 
 /// Create an output-only view with a bounded initial cell viewport.

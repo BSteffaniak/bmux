@@ -12,7 +12,8 @@ use bmux_keyboard::encode::{KeyEncodingModes, encode_key_event};
 use bmux_keyboard::{KeyCode, KeyEventKind as StrokeEventKind, KeyStroke};
 use bmux_terminal::event::Event;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_time::Instant;
 
 use decoder::ByteDecoder;
 use parse::{parse_chord, parse_stroke};
@@ -1815,7 +1816,8 @@ mod tests {
     };
     use std::cell::Cell;
     use std::collections::BTreeMap;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use switchy_time::Instant;
 
     thread_local! {
         /// This test's manual clock: chord timeouts expire only when a test

@@ -8,13 +8,14 @@
 //! deadlines. Native guests must negotiate `CAP_HOST_WAKE_V1`; nothing is
 //! repolled.
 
+use bmux_plugin_runtime::run_shared::RunShared;
 use bmux_plugin_sdk::{PluginError, Result};
 use std::{
     cell::RefCell,
     cmp::Reverse,
     collections::BinaryHeap,
-    sync::OnceLock,
     task::{Poll, Wake, Waker},
+    // simulation-safe: only names the type; every reading is `switchy_time`'s
     time::Instant,
 };
 use switchy_thread::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -98,6 +99,7 @@ fn poisoned() -> PluginError {
     }
 }
 
+// simulation-safe: set for one call, and restored after it
 thread_local! {
     /// The observer waker lent to the native `read_wake` running on this thread.
     #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
@@ -164,25 +166,27 @@ struct Timer {
 struct TimerQueue {
     next: u64,
     heap: BinaryHeap<Reverse<(Instant, u64)>>,
-    wakers: std::collections::HashMap<u64, Waker>,
+    wakers: std::collections::BTreeMap<u64, Waker>,
 }
 
-fn timer() -> Result<&'static Timer> {
-    static TIMER: OnceLock<std::result::Result<&'static Timer, String>> = OnceLock::new();
+// simulation-safe: one per run
+/// The process's timer, whose thread the first use starts and which ends with the process.
+static TIMER: RunShared<std::result::Result<Arc<Timer>, String>> = RunShared::new(|| {
+    let timer = Arc::new(Timer {
+        queue: Mutex::new(TimerQueue::default()),
+        changed: Condvar::new(),
+    });
+    let running = Arc::clone(&timer);
+    switchy_thread::thread::Builder::new()
+        .name("bmux-plugin-wake-timer".into())
+        .spawn(move || running.run())
+        .map(|_| timer)
+        .map_err(|error| error.to_string())
+});
+
+fn timer() -> Result<Arc<Timer>> {
     TIMER
-        .get_or_init(|| {
-            let timer: &'static Timer = Box::leak(Box::new(Timer {
-                queue: Mutex::new(TimerQueue::default()),
-                changed: Condvar::new(),
-            }));
-            std::thread::Builder::new()
-                .name("bmux-plugin-wake-timer".into())
-                .spawn(move || timer.run())
-                .map(|_| timer)
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .copied()
+        .with(Clone::clone)
         .map_err(|details| PluginError::ServiceProtocol {
             details: format!("operation wake timer unavailable: {details}"),
         })
@@ -194,7 +198,7 @@ impl Timer {
             return;
         };
         loop {
-            let now = Instant::now();
+            let now = switchy_time::instant_now();
             let mut due = Vec::new();
             while let Some(Reverse((at, id))) = queue.heap.peek().copied()
                 && at <= now

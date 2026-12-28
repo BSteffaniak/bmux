@@ -50,7 +50,7 @@ impl Listener {
     /// that died is removed first.
     pub(super) fn bind(paths: &ConfigPaths) -> Result<Self> {
         let path = paths.local_terminal_socket();
-        match std::fs::remove_file(&path) {
+        match switchy_fs::sync::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(error).with_context(|| {
                     format!("remove stale local terminal socket {}", path.display())
@@ -80,7 +80,7 @@ impl Listener {
 }
 impl Drop for Listener {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = switchy_fs::sync::remove_file(&self.path);
     }
 }
 /// The terminal state an attachment owns: raw mode and plain key input.

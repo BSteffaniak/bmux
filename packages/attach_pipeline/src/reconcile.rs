@@ -43,7 +43,7 @@ pub fn apply_attach_output_chunk_with(
     // already describe the application's next frame.
     let open = buffer.protocol_tracker.synchronized_update();
     let finished = buffer.protocol_tracker.synchronized_updates_ended();
-    buffer.note_frame_sync_update(open, finished, std::time::Instant::now());
+    buffer.note_frame_sync_update(open, finished, switchy_time::instant_now());
     buffer.expected_stream_start = Some(meta.stream_end);
 
     AttachChunkApplyOutcome::Applied { had_data }

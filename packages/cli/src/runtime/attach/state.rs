@@ -35,6 +35,7 @@ use bmux_tabs_plugin_api::tabs_list::TabListSnapshot;
 use bmux_terminal::event::MouseEvent;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
 use switchy_uuid::Uuid;
 
@@ -243,7 +244,8 @@ impl AttachLinkHealth {
     /// Schedule a resync; one already scheduled keeps its time.
     pub fn request_resync(&mut self) {
         self.resync_pending = true;
-        self.resync_not_before.get_or_insert_with(Instant::now);
+        self.resync_not_before
+            .get_or_insert_with(switchy_time::instant_now);
     }
 
     /// When the pending resync is due, if one is pending.
@@ -303,7 +305,7 @@ impl AttachLinkHealth {
         if self.stalled.take().is_some() {
             self.resync_failures = 0;
             self.resync_pending = true;
-            self.resync_not_before = Some(Instant::now());
+            self.resync_not_before = Some(switchy_time::instant_now());
         }
     }
 
@@ -1106,6 +1108,7 @@ pub struct ClickCounter {
     last: Option<(
         bmux_plugin::surface::PluginSurfaceRegionId,
         Option<bmux_attach_pipeline::RetainedPointerButton>,
+        // simulation-safe: only names the type; every reading is `switchy_time`'s
         std::time::Instant,
         u8,
     )>,
@@ -1121,6 +1124,7 @@ impl ClickCounter {
         &mut self,
         region: Option<bmux_plugin::surface::PluginSurfaceRegionId>,
         button: Option<bmux_attach_pipeline::RetainedPointerButton>,
+        // simulation-safe: only names the type; every reading is `switchy_time`'s
         now: std::time::Instant,
     ) -> u8 {
         let Some(region) = region else {
@@ -1269,7 +1273,8 @@ pub struct AttachViewState {
     pub async_services: Option<bmux_plugin::AsyncServiceClient>,
     pub presentation_events: std::sync::Arc<bmux_plugin::EventBus>,
     /// What plugins post for this terminal, and whether it has focus.
-    pub attach_alerts: Option<std::sync::Arc<std::sync::RwLock<bmux_plugin::AttachAlerts>>>,
+    pub attach_alerts:
+        Option<std::sync::Arc<switchy_thread::sync::RwLock<bmux_plugin::AttachAlerts>>>,
     /// One decoration generation per attach; layout revisions never use process state.
     pub(super) committed_source: Option<super::committed_source::CommittedSource>,
     pub observation_only: bool,
@@ -1437,7 +1442,7 @@ pub struct AttachViewState {
     /// Each plugin surface as last lowered, kept while its published surface,
     /// placement and the viewport are unchanged: reconciling the root surfaces
     /// re-lowers only the ones that changed.
-    pub(super) plugin_lowering: std::sync::Mutex<BTreeMap<Uuid, LoweredPluginSurface>>,
+    pub(super) plugin_lowering: switchy_thread::sync::Mutex<BTreeMap<Uuid, LoweredPluginSurface>>,
     /// Presses in quick succession on one region, counted for producers.
     pub(super) clicks: ClickCounter,
     /// The colors theme tokens resolve to, from the runtime appearance.
@@ -2181,7 +2186,7 @@ impl AttachViewState {
             embeds: Vec::new(),
             embed_focus: None,
             terminal_outputs: super::terminal_outputs::TerminalOutputs::default(),
-            plugin_lowering: std::sync::Mutex::default(),
+            plugin_lowering: switchy_thread::sync::Mutex::default(),
             clicks: ClickCounter::default(),
             theme: bmux_presentation_scene::ThemeColors::default(),
             plugin_pointer_router: Box::default(),
@@ -2628,7 +2633,7 @@ impl AttachViewState {
         self.scroll_boundary.remove(&pane);
         if self.scrollback_active_for(pane) {
             if self.requested_scroll_offset(pane) != Some(offset) {
-                let now = Instant::now();
+                let now = switchy_time::instant_now();
                 self.scroll_started
                     .entry(pane)
                     .and_modify(|(_, latest)| *latest = now)
@@ -2778,7 +2783,7 @@ mod tests {
             context_id: None,
             can_write: true,
         });
-        let set_at = Instant::now();
+        let set_at = switchy_time::instant_now();
         let ttl = Duration::from_millis(100);
         state.set_transient_status("applied", set_at, ttl);
         // A frame that arrives long after the status was set still shows it.
@@ -2970,7 +2975,7 @@ mod tests {
             last_row: 0,
             latest_column: 0,
             latest_row: 0,
-            last_applied_at: Instant::now(),
+            last_applied_at: switchy_time::instant_now(),
         }
     }
 
@@ -3096,7 +3101,7 @@ mod tests {
     #[test]
     fn background_repaint_pacer_coalesces_floods_and_flushes_promptly() {
         let mut pacer = BackgroundRepaintPacer::default();
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
 
         // First background-only update renders immediately without artificial delay.
         assert!(!pacer.should_defer_background_only(t0));
@@ -3129,7 +3134,7 @@ mod tests {
     #[test]
     fn background_repaint_pacer_widens_interval_during_active_local_input() {
         let mut pacer = BackgroundRepaintPacer::default();
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
 
         pacer.record_render(t0, true);
         pacer.note_local_input(t0 + Duration::from_millis(10));
@@ -3164,7 +3169,7 @@ mod tests {
     #[test]
     fn background_repaint_pacer_focused_render_clears_deferred_deadline_and_reset_clears_all() {
         let mut pacer = BackgroundRepaintPacer::default();
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
 
         // Initial non-background render (e.g. hydration) does not delay the first
         // background update.
@@ -3193,7 +3198,7 @@ mod tests {
     #[test]
     fn background_repaint_pacer_adapts_intervals_under_heavy_load() {
         let mut pacer = BackgroundRepaintPacer::default();
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
 
         assert!(!pacer.is_under_heavy_load(t0));
         assert_eq!(pacer.interval_at(t0), BACKGROUND_REPAINT_IDLE_INTERVAL);
@@ -3283,7 +3288,7 @@ mod tests {
             can_write: true,
         });
         state.local_transport = true;
-        let t0 = Instant::now();
+        let t0 = switchy_time::instant_now();
         state.clipboard_sync_state.activity_at = Some(t0);
 
         // Disabled -> never triggers regardless of elapsed idle time.

@@ -15,7 +15,7 @@
 //! applied.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 use bmux_plugin::AttachPresentationResources;
 use bmux_plugin::surface::{

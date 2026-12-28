@@ -12,10 +12,32 @@ use crate::{
     geometry::{Point, Size},
 };
 use bmux_keyboard::{KeyCode, KeyStroke, encode::KeyAlternates};
-use std::{
-    io::{self, Read},
-    time::{Duration, Instant},
-};
+use std::{io, time::Duration};
+// simulation-safe: times the caller gives
+use std::time::Instant;
+
+#[cfg(feature = "simulator")]
+#[path = "input/simulated.rs"]
+mod tty;
+#[cfg(not(feature = "simulator"))]
+#[path = "input/unix.rs"]
+mod tty;
+
+pub use tty::InputWaker;
+use tty::Tty;
+
+/// What ended a wait of the terminal's reader.
+enum Waited {
+    /// This many bytes were read.
+    Read(usize),
+    /// The reader was woken, or the terminal resized.
+    Woken,
+    /// The wait took as long as it may.
+    Elapsed,
+}
+
+/// The most one read takes.
+const READ_BYTES: usize = 4096;
 
 const MAX_PENDING: usize = 64 * 1024;
 /// The most of one bracketed paste, which arrives as one event.
@@ -520,55 +542,12 @@ impl Drop for RawOwnership {
     }
 }
 
-/// Wakes a [`RawInput::wait`] blocked on another thread, which then returns
-/// `Ok(None)` so its owner can check whether to stop.
-#[derive(Debug, Clone)]
-pub struct InputWaker(std::sync::Arc<std::os::unix::net::UnixStream>);
-
-impl InputWaker {
-    /// Interrupt the reader's current or next wait.
-    pub fn wake(&self) {
-        use std::io::Write;
-        // A full pipe already holds a pending wake.
-        let _ = (&*self.0).write(&[1]);
-    }
-}
-
-/// The wake pipe and the `SIGWINCH` registration writing to it.
-struct Wake {
-    receiver: std::os::unix::net::UnixStream,
-    sender: std::sync::Arc<std::os::unix::net::UnixStream>,
-    _resize: bmux_terminal::unix::sigwinch::Registration,
-}
-
-impl Wake {
-    fn new() -> io::Result<Self> {
-        let (receiver, sender) = std::os::unix::net::UnixStream::pair()?;
-        receiver.set_nonblocking(true)?;
-        sender.set_nonblocking(true)?;
-        let resize = bmux_terminal::unix::sigwinch::register(std::os::fd::OwnedFd::from(
-            sender.try_clone()?,
-        ))?;
-        Ok(Self {
-            receiver,
-            sender: std::sync::Arc::new(sender),
-            _resize: resize,
-        })
-    }
-
-    fn drain(&self) {
-        let mut bytes = [0u8; 64];
-        while matches!((&self.receiver).read(&mut bytes), Ok(count) if count > 0) {}
-    }
-}
-
 /// Sole nonblocking raw input owner. Do not combine with the shared
 /// `bmux_terminal` event reader.
 pub struct RawInput {
-    file: std::fs::File,
+    tty: Tty,
     decoder: Decoder,
     size: Option<Size>,
-    wake: Wake,
     // Release only after the descriptor and decoder have been dropped.
     _ownership: RawOwnership,
 }
@@ -577,25 +556,9 @@ impl RawInput {
     /// Caller configures raw mode and must not create competing readers.
     /// # Errors
     /// Returns `Unsupported` when the descriptor is not a nonblocking tty.
+    #[cfg(not(feature = "simulator"))]
     pub fn from_owned_tty(file: std::fs::File) -> io::Result<Self> {
-        use std::os::fd::AsRawFd;
-        let ownership = RawOwnership::acquire()?;
-        // SAFETY: descriptor remains live and owned throughout inspection.
-        if unsafe { libc::isatty(file.as_raw_fd()) } != 1
-            || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK == 0
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "raw reader requires nonblocking tty",
-            ));
-        }
-        Ok(Self {
-            _ownership: ownership,
-            file,
-            decoder: Decoder::default(),
-            size: None,
-            wake: Wake::new()?,
-        })
+        Self::with_tty(|| Tty::from_file(file))
     }
 
     /// Open the actual stdout tty for independent nonblocking reads.
@@ -606,44 +569,17 @@ impl RawInput {
     /// # Errors
     /// Returns tty identity/open errors; redirected stdout is unsupported.
     pub fn open_stdout_tty() -> io::Result<Self> {
-        use std::os::{
-            fd::AsRawFd,
-            unix::fs::{MetadataExt, OpenOptionsExt},
-        };
+        Self::with_tty(Tty::open_stdout)
+    }
+
+    /// Own the terminal's input, read from the tty that `open` opens.
+    fn with_tty(open: impl FnOnce() -> io::Result<Tty>) -> io::Result<Self> {
         let ownership = RawOwnership::acquire()?;
-        // SAFETY: isatty only inspects stdout.
-        if unsafe { libc::isatty(libc::STDOUT_FILENO) } != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "stdout is not tty",
-            ));
-        }
-        // Opening /proc/self/fd/1 cannot fail to name the tty; finding its name elsewhere can.
-        #[cfg(target_os = "linux")]
-        let path = stdout_tty_path();
-        #[cfg(not(target_os = "linux"))]
-        let path = stdout_tty_path()?;
-        let identity = std::fs::metadata(&path)?;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(&path)?;
-        let actual = file.metadata()?;
-        if (identity.dev(), identity.ino(), identity.rdev())
-            != (actual.dev(), actual.ino(), actual.rdev())
-        {
-            return Err(io::Error::other("tty identity mismatch"));
-        }
-        // SAFETY: owned live tty descriptor.
-        if unsafe { libc::isatty(file.as_raw_fd()) } != 1 {
-            return Err(io::Error::other("not tty"));
-        }
         Ok(Self {
             _ownership: ownership,
-            file,
+            tty: open()?,
             decoder: Decoder::default(),
             size: None,
-            wake: Wake::new()?,
         })
     }
 
@@ -658,7 +594,7 @@ impl RawInput {
     /// A handle that interrupts [`Self::wait`] from any thread.
     #[must_use]
     pub fn waker(&self) -> InputWaker {
-        InputWaker(std::sync::Arc::clone(&self.wake.sender))
+        self.tty.waker()
     }
 
     /// Block until a packet is decoded or the reader is woken (`Ok(None)`:
@@ -688,88 +624,44 @@ impl RawInput {
     }
 
     fn wait_packet(&mut self) -> io::Result<Option<RawInputPacket>> {
-        use std::os::fd::AsRawFd;
         if self.size.is_none()
             && let Some(resize) = self.resized()?
         {
             return Ok(Some(resize));
         }
         loop {
-            let now = Instant::now();
+            let now = switchy_time::instant_now();
             if let Some(packet) = self.decoder.next(now)? {
                 return Ok(Some(packet));
             }
-            let timeout = self.decoder.deadline(now).map_or(-1, |deadline| {
-                // Round up: waking early would only wait again.
-                let micros = deadline.saturating_duration_since(now).as_micros();
-                i32::try_from(micros.div_ceil(1000)).unwrap_or(i32::MAX)
-            });
-            let mut fds = [
-                libc::pollfd {
-                    fd: self.file.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: self.wake.receiver.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-            ];
-            // SAFETY: both descriptors stay open for the call and `fds`
-            // holds exactly the two entries passed.
-            if unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) } < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(error);
-            }
-            if fds[0].revents != 0 && self.read_available(Instant::now())? {
-                continue;
-            }
-            if fds[1].revents != 0 {
-                self.wake.drain();
-                return self.resized();
+            let timeout = self
+                .decoder
+                .deadline(now)
+                .map(|deadline| deadline.saturating_duration_since(now));
+            let mut bytes = bmux_wipe::WipeOnDrop::new([0u8; READ_BYTES]);
+            match self.tty.wait(&mut bytes[..], timeout)? {
+                Waited::Read(count) => self
+                    .decoder
+                    .feed(&bytes[..count], switchy_time::instant_now())?,
+                Waited::Woken => return self.resized(),
+                Waited::Elapsed => {}
             }
         }
     }
 
     /// Feed whatever the tty has; `false` when nothing was there.
     fn read_available(&mut self, now: Instant) -> io::Result<bool> {
-        let mut bytes = bmux_wipe::WipeOnDrop::new([0u8; 4096]);
-        match self.file.read(&mut bytes[..]) {
-            Ok(0) => Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "terminal closed",
-            )),
-            Ok(count) => {
-                self.decoder.feed(&bytes[..count], now)?;
-                Ok(true)
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                Ok(false)
-            }
-            Err(error) => Err(error),
+        let mut bytes = bmux_wipe::WipeOnDrop::new([0u8; READ_BYTES]);
+        let read = self.tty.read(&mut bytes[..])?;
+        if let Some(count) = read {
+            self.decoder.feed(&bytes[..count], now)?;
         }
+        Ok(read.is_some())
     }
 
     /// A resize packet when the tty's size differs from the last reported.
     fn resized(&mut self) -> io::Result<Option<RawInputPacket>> {
-        use std::os::fd::AsRawFd;
-        let mut size = std::mem::MaybeUninit::<libc::winsize>::zeroed();
-        // SAFETY: live descriptor and correctly sized output storage.
-        if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCGWINSZ, size.as_mut_ptr()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: successful ioctl initialized winsize.
-        let size = unsafe { size.assume_init() };
-        let size = Size::new(size.ws_col, size.ws_row);
+        let size = self.tty.size()?;
         Ok((self.size.replace(size) != Some(size))
             .then_some(RawInputPacket::Event(Event::Resize(size))))
     }
@@ -779,14 +671,9 @@ impl RawInput {
     /// Returns a terminal flush failure, leaving the caller responsible for quarantine.
     pub fn drain_and_reset(&mut self) -> io::Result<()> {
         use bmux_wipe::Wipe;
-        use std::os::fd::AsRawFd;
         self.decoder.pending.wipe();
         self.decoder = Decoder::new(self.decoder.escape_wait);
-        // SAFETY: the descriptor is live and exclusively owned by this reader.
-        if unsafe { libc::tcflush(self.file.as_raw_fd(), libc::TCIFLUSH) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        self.tty.discard_input()
     }
 
     /// Read or decode at most one bounded packet. Caller must retry after ESC deadline.
@@ -801,28 +688,6 @@ impl RawInput {
         }
         self.resized()
     }
-}
-
-/// The filesystem path of the tty on stdout.
-#[cfg(target_os = "linux")]
-fn stdout_tty_path() -> std::path::PathBuf {
-    "/proc/self/fd/1".into()
-}
-
-/// The filesystem path of the tty on stdout.
-#[cfg(not(target_os = "linux"))]
-fn stdout_tty_path() -> io::Result<std::path::PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let mut name = [0u8; 256];
-    // SAFETY: `name` is writable for the length passed.
-    let result =
-        unsafe { libc::ttyname_r(libc::STDOUT_FILENO, name.as_mut_ptr().cast(), name.len()) };
-    if result != 0 {
-        return Err(io::Error::from_raw_os_error(result));
-    }
-    let name = std::ffi::CStr::from_bytes_until_nul(&name)
-        .map_err(|_| io::Error::other("tty name unterminated"))?;
-    Ok(std::ffi::OsStr::from_bytes(name.to_bytes()).into())
 }
 
 #[cfg(test)]

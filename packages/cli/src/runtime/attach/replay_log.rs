@@ -9,11 +9,12 @@
 //! it, nothing is scanned or written.
 
 use std::io::Write;
-use std::time::{SystemTime, UNIX_EPOCH};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
+use std::time::UNIX_EPOCH;
 
 #[derive(Default)]
 pub struct ReplayLog {
-    file: Option<std::fs::File>,
+    file: Option<switchy_fs::sync::File>,
     /// Markers applied but not yet shown: frame, when the application wrote it, when applied.
     pending: Vec<(u64, u128, u128)>,
     /// When the frame being rendered started.
@@ -24,8 +25,8 @@ impl ReplayLog {
     /// Open the log named by `BMUX_REPLAY_LOG`, if any.
     #[must_use]
     pub fn from_env() -> Self {
-        let file = std::env::var_os("BMUX_REPLAY_LOG").and_then(|path| {
-            std::fs::OpenOptions::new()
+        let file = switchy_env::var_os("BMUX_REPLAY_LOG").and_then(|path| {
+            switchy_fs::sync::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
@@ -80,7 +81,7 @@ impl ReplayLog {
 }
 
 fn now_ns() -> u128 {
-    SystemTime::now()
+    switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos())
 }

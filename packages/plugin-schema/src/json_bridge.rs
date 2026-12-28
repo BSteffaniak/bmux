@@ -38,6 +38,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::{self, Write as _};
+// simulation-safe: locked for a lookup, with no switch point inside
 use std::sync::{Mutex, OnceLock};
 
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -511,6 +512,7 @@ fn wire_only(package: &Package) -> Package {
 /// Serde needs `'static` field and variant names. Every name comes from a
 /// contract (never from a request), so interning leaks a bounded set.
 fn intern(name: &str) -> &'static str {
+    // simulation-safe: interned names, equal whichever run interned them
     static NAMES: OnceLock<Mutex<BTreeSet<&'static str>>> = OnceLock::new();
     let mut names = NAMES
         .get_or_init(Mutex::default)

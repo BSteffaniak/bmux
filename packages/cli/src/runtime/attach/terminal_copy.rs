@@ -40,7 +40,7 @@ pub struct CopyPlace {
 
 impl CopyPlace {
     pub fn detect() -> Self {
-        Self::from_environment(std::env::consts::OS, |name| std::env::var_os(name))
+        Self::from_environment(std::env::consts::OS, switchy_env::var_os)
     }
 
     fn from_environment<V: AsRef<OsStr>>(os: &str, variable: impl Fn(&str) -> Option<V>) -> Self {

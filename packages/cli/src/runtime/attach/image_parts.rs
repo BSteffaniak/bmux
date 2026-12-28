@@ -82,7 +82,7 @@ mod tests {
     fn one_part_goes_between_two_frames() {
         let mut parts = ImageParts::default();
         let mut presenter = FramePresenter::new();
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let mut goes = |parts: &mut ImageParts, backlogged| {
             parts.next(&mut presenter, now, backlogged).is_some()
         };

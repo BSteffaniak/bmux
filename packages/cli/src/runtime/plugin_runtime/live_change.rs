@@ -34,10 +34,11 @@ use bmux_plugin_sdk::host_points::host_plugins_events::{self, PluginSet};
 use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
 use bmux_server::BmuxServer;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use switchy_async::sync::{mpsc, oneshot, watch};
 use switchy_log::{info, warn};
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
+use switchy_time::Instant;
 
 /// How long running calls may finish by themselves before a stopping plugin
 /// cancels them. Longer than an ordinary call, shorter than a person waits.

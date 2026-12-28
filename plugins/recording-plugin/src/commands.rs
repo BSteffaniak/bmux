@@ -14,7 +14,7 @@ use bmux_recording_protocol::{
     RecordingRollingStatus, RecordingStatus, RecordingSummary, read_frames,
 };
 use std::collections::{BTreeMap, HashSet};
-use std::io::{self, IsTerminal};
+use switchy_process::IsTerminal;
 use std::path::Path;
 use std::time::Duration;
 use switchy_uuid::Uuid;
@@ -295,7 +295,7 @@ fn outcome_of(
 }
 
 fn print_failure(failure: &RecordingFailure) {
-    println!(
+    switchy_process::println!(
         "failed recording: {} reason={} path={}",
         failure.recording_id, failure.reason, failure.path
     );
@@ -335,7 +335,7 @@ async fn run_start(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i3
         .await
         .map_err(|error| dispatch_failed(&error))?;
     let summary: RecordingSummary = response.map_err(recording_plugin_error)?.into();
-    println!(
+    switchy_process::println!(
         "recording started: {} name={} (capture_input={} profile={:?} kinds={})",
         summary.id,
         summary.name.as_deref().unwrap_or("-"),
@@ -367,7 +367,7 @@ async fn run_stop(
         .await
         .map_err(|error| dispatch_failed(&error))?;
     let stopped_id = response.map_err(recording_plugin_error)?;
-    println!("recording stopped: {stopped_id}");
+    switchy_process::println!("recording stopped: {stopped_id}");
     let owner = owner.clone();
     let context = context.clone();
     author::blocking("recording-stop-export", move || {
@@ -408,13 +408,13 @@ fn maybe_auto_export_stopped_recording(
     ) {
         Ok(written) => {
             let output = written.display().to_string();
-            println!("recording exported: {output}");
+            switchy_process::println!("recording exported: {output}");
             owner.publish_recording_export_completed(recording_id, output);
         }
         Err(error) => {
             let reason = error.to_string();
             owner.publish_recording_export_failed(recording_id, output.clone(), reason.clone());
-            eprintln!("bmux warning: recording auto-export failed: {reason}");
+            switchy_process::eprintln!("bmux warning: recording auto-export failed: {reason}");
         }
     }
 }
@@ -444,12 +444,12 @@ async fn run_status(
             "root_path": root,
             "usage": usage,
         });
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(0);
     }
-    println!("recordings root: {}", root.display());
+    switchy_process::println!("recordings root: {}", root.display());
     if let Some(active) = runtime_status.active {
-        println!(
+        switchy_process::println!(
             "active recording: {} name={} events={} bytes={} capture_input={} profile={:?} kinds={} path={}",
             active.id,
             active.name.as_deref().unwrap_or("-"),
@@ -466,13 +466,13 @@ async fn run_status(
             active.path
         );
     } else {
-        println!("active recording: none");
+        switchy_process::println!("active recording: none");
     }
     if let Some(failure) = &failure {
         print_failure(failure);
     }
-    println!("queue length: {}", runtime_status.queue_len);
-    println!(
+    switchy_process::println!("queue length: {}", runtime_status.queue_len);
+    switchy_process::println!(
         "usage: bytes={} ({}) files={} dirs={} recordings={}",
         usage.bytes,
         format_byte_size(usage.bytes),
@@ -490,12 +490,12 @@ fn run_path(
 ) -> Result<i32> {
     let root = owner.recordings_root_for_command(context)?;
     if args.has_flag("json") {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({ "path": root }))?
         );
     } else {
-        println!("{}", root.display());
+        switchy_process::println!("{}", root.display());
     }
     Ok(0)
 }
@@ -521,9 +521,9 @@ async fn run_playbook_from_recording(
         crate::platform::create_private(Path::new(&output))
             .and_then(|mut file| std::io::Write::write_all(&mut file, playbook_dsl.as_bytes()))
             .with_context(|| format!("failed writing playbook to {output}"))?;
-        println!("wrote playbook to {output}");
+        switchy_process::println!("wrote playbook to {output}");
     } else {
-        print!("{playbook_dsl}");
+        switchy_process::print!("{playbook_dsl}");
     }
     Ok(0)
 }
@@ -608,7 +608,7 @@ async fn run_server_recording_start(
         .await
         .map_err(|error| dispatch_failed(&error))?;
     let recording: RecordingSummary = response.map_err(recording_plugin_error)?.into();
-    println!(
+    switchy_process::println!(
         "server rolling recording started: {} name={} path={}",
         recording.id,
         recording.name.as_deref().unwrap_or("-"),
@@ -624,7 +624,7 @@ async fn run_server_recording_stop(host: &PluginHostServices) -> Result<i32> {
             .await
             .map_err(|error| dispatch_failed(&error))?;
     let recording_id = response.map_err(recording_plugin_error)?;
-    println!("server rolling recording stopped: {recording_id}");
+    switchy_process::println!("server rolling recording stopped: {recording_id}");
     Ok(0)
 }
 
@@ -649,12 +649,12 @@ async fn run_server_recording_status(
         if let Some(fields) = payload.as_object_mut() {
             fields.insert("failed".to_string(), serde_json::to_value(&failure)?);
         }
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(0);
     }
 
-    println!("rolling root: {}", status.root_path);
-    println!(
+    switchy_process::println!("rolling root: {}", status.root_path);
+    switchy_process::println!(
         "auto-start: {}",
         if status.auto_start {
             "enabled"
@@ -662,18 +662,18 @@ async fn run_server_recording_status(
             "disabled"
         }
     );
-    println!(
+    switchy_process::println!(
         "configured: {}",
         if status.available { "yes" } else { "no" }
     );
     match status.rolling_window_secs {
-        Some(window_secs) => println!("window seconds: {window_secs}"),
-        None => println!("window seconds: unset"),
+        Some(window_secs) => switchy_process::println!("window seconds: {window_secs}"),
+        None => switchy_process::println!("window seconds: unset"),
     }
     if status.event_kinds.is_empty() {
-        println!("event kinds: none");
+        switchy_process::println!("event kinds: none");
     } else {
-        println!(
+        switchy_process::println!(
             "event kinds: {}",
             status
                 .event_kinds
@@ -684,7 +684,7 @@ async fn run_server_recording_status(
         );
     }
     if let Some(active) = status.active {
-        println!(
+        switchy_process::println!(
             "active: {} name={} events={} bytes={} ({}) path={}",
             active.id,
             active.name.as_deref().unwrap_or("-"),
@@ -694,12 +694,12 @@ async fn run_server_recording_status(
             active.path
         );
     } else {
-        println!("active: none");
+        switchy_process::println!("active: none");
     }
     if let Some(failure) = &failure {
         print_failure(failure);
     }
-    println!(
+    switchy_process::println!(
         "usage: bytes={} ({}) files={} dirs={} recordings={}",
         status.usage.bytes,
         format_byte_size(status.usage.bytes),
@@ -713,12 +713,12 @@ async fn run_server_recording_status(
 async fn run_server_recording_path(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i32> {
     let status = fetch_server_recording_status(host).await?;
     if args.has_flag("json") {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({ "path": status.root_path }))?
         );
     } else {
-        println!("{}", status.root_path);
+        switchy_process::println!("{}", status.root_path);
     }
     Ok(0)
 }
@@ -735,12 +735,12 @@ async fn run_server_recording_clear(
         .into();
 
     if args.has_flag("json") {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(0);
     }
 
-    println!("rolling root: {}", report.root_path);
-    println!(
+    switchy_process::println!("rolling root: {}", report.root_path);
+    switchy_process::println!(
         "usage before: bytes={} ({}) files={} dirs={} recordings={}",
         report.usage_before.bytes,
         format_byte_size(report.usage_before.bytes),
@@ -748,7 +748,7 @@ async fn run_server_recording_clear(
         report.usage_before.directories,
         report.usage_before.recording_dirs
     );
-    println!(
+    switchy_process::println!(
         "usage after: bytes={} ({}) files={} dirs={} recordings={}",
         report.usage_after.bytes,
         format_byte_size(report.usage_after.bytes),
@@ -757,26 +757,26 @@ async fn run_server_recording_clear(
         report.usage_after.recording_dirs
     );
     if report.was_active {
-        println!("was active: yes");
+        switchy_process::println!("was active: yes");
         if let Some(recording_id) = report.stopped_recording_id {
-            println!("stopped recording: {recording_id}");
+            switchy_process::println!("stopped recording: {recording_id}");
         }
     } else {
-        println!("was active: no");
+        switchy_process::println!("was active: no");
     }
     if report.restarted {
         if let Some(recording) = report.restarted_recording {
-            println!(
+            switchy_process::println!(
                 "restarted: yes id={} name={} path={}",
                 recording.id,
                 recording.name.as_deref().unwrap_or("-"),
                 recording.path
             );
         } else {
-            println!("restarted: yes");
+            switchy_process::println!("restarted: yes");
         }
     } else {
-        println!("restarted: no");
+        switchy_process::println!("restarted: no");
     }
     Ok(0)
 }
@@ -843,19 +843,19 @@ async fn run_list(
                 Ok(listed)
             })
             .collect::<Result<Vec<_>>>()?;
-        println!("{}", serde_json::to_string_pretty(&listed)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&listed)?);
         return Ok(0);
     }
     if recordings.is_empty() {
-        println!("no recordings");
+        switchy_process::println!("no recordings");
         return Ok(0);
     }
-    println!(
+    switchy_process::println!(
         "{:<36} {:<18} {:<11} {:>8} {:>10}",
         "ID", "NAME", "STATUS", "EVENTS", "SIZE"
     );
     for recording in &recordings {
-        println!(
+        switchy_process::println!(
             "{:<36} {:<18} {:<11} {:>8} {:>10}",
             recording.id,
             truncate_for_table(recording.name.as_deref().unwrap_or("-"), 18),
@@ -865,7 +865,7 @@ async fn run_list(
         );
     }
     if total_count > recordings.len() {
-        println!(
+        switchy_process::println!(
             "showing {} of {} recordings (use --limit N or --all)",
             recordings.len(),
             total_count
@@ -887,14 +887,14 @@ async fn run_delete(
     let resolved = resolve_recording_id_prefix(raw, &recordings)?;
     if let Ok(response) = commands_client(host).delete(resolved).await {
         let deleted = response.map_err(recording_plugin_error)?;
-        println!("deleted recording {deleted}");
+        switchy_process::println!("deleted recording {deleted}");
     } else {
         let (_, dir) = maintenance::set_aside_recording(
             &owner.recordings_root_for_command(context)?,
             resolved,
         )?;
         maintenance::remove_set_aside(&dir, &maintenance::remove_tree)?;
-        println!("deleted recording {resolved}");
+        switchy_process::println!("deleted recording {resolved}");
     }
     Ok(0)
 }
@@ -912,7 +912,7 @@ async fn run_delete_all(
         )
         .await??
     {
-        println!("skipped recording delete-all");
+        switchy_process::println!("skipped recording delete-all");
         return Ok(0);
     }
     let deleted_count = match commands_client(host).delete_all().await {
@@ -922,7 +922,7 @@ async fn run_delete_all(
             &maintenance::remove_tree,
         )?,
     };
-    println!("deleted {deleted_count} recordings");
+    switchy_process::println!("deleted {deleted_count} recordings");
     Ok(0)
 }
 
@@ -942,15 +942,15 @@ async fn run_cut(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i32>
     match job.status {
         recording_types::RecordingJobStatus::Completed => {
             if let Some(output) = export_path {
-                println!("recording exported: {output}");
+                switchy_process::println!("recording exported: {output}");
             }
-            println!("recording cut created: {recording_path}");
+            switchy_process::println!("recording cut created: {recording_path}");
             Ok(0)
         }
         recording_types::RecordingJobStatus::Failed if job.recording_id.is_some() => {
             let reason = job.error.as_deref().unwrap_or("recording export failed");
-            eprintln!("bmux warning: recording cut created but export failed: {reason}");
-            println!("recording cut created: {recording_path}");
+            switchy_process::eprintln!("bmux warning: recording cut created but export failed: {reason}");
+            switchy_process::println!("recording cut created: {recording_path}");
             Ok(0)
         }
         recording_types::RecordingJobStatus::Failed => {
@@ -960,11 +960,11 @@ async fn run_cut(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i32>
             Err(bmux_error::Error::msg(reason))
         }
         _ if job.recording_id.is_some() => {
-            println!("recording cut created: {recording_path}");
+            switchy_process::println!("recording cut created: {recording_path}");
             if let Some(output) = export_path {
-                println!("recording export continues in the background: {output}");
+                switchy_process::println!("recording export continues in the background: {output}");
             } else {
-                println!("recording export continues in the background");
+                switchy_process::println!("recording export continues in the background");
             }
             Ok(0)
         }
@@ -1015,7 +1015,7 @@ async fn queue_cut_generated_and_wait(
         .map_err(|error| {
             bmux_error::err!("recording queue-cut dispatch failed: {}", error.message)
         })?;
-    println!("recording cut queued: {}", job.id);
+    switchy_process::println!("recording cut queued: {}", job.id);
     let state = state_client(host);
     wait_for_cut_job(job, CUT_POLL_INTERVAL, CUT_WAIT_TIMEOUT, |job_id| {
         let state = &state;
@@ -1101,7 +1101,7 @@ async fn run_prune(
         )?,
     };
     if json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "deleted_count": deleted_count,
@@ -1109,9 +1109,9 @@ async fn run_prune(
             }))?
         );
     } else if deleted_count > 0 {
-        println!("pruned {deleted_count} recording(s)");
+        switchy_process::println!("pruned {deleted_count} recording(s)");
     } else {
-        println!("no recordings to prune");
+        switchy_process::println!("no recordings to prune");
     }
     Ok(0)
 }
@@ -1138,11 +1138,11 @@ async fn run_inspect(
         .take(limit)
         .collect::<Vec<_>>();
     if json {
-        println!("{}", serde_json::to_string_pretty(&filtered)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&filtered)?);
         return Ok(0);
     }
     for event in filtered {
-        println!(
+        switchy_process::println!(
             "seq={} t={} kind={:?} session={:?} pane={:?} client={:?}",
             event.seq, event.mono_ns, event.kind, event.session_id, event.pane_id, event.client_id
         );
@@ -1167,7 +1167,7 @@ async fn run_analyze(
     let events = load_recording_events(owner, host, context, recording_id).await?;
     let report = analyze_perf_events(&events, event_kinds_include_custom(&summary.event_kinds));
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print_perf_analysis_text(&report);
     }
@@ -1200,9 +1200,9 @@ async fn run_replay(
         )
         .await?;
         for warning in &report.warnings {
-            eprintln!("warning: {warning}");
+            switchy_process::eprintln!("warning: {warning}");
         }
-        println!("verify {}: {}", report.result.word(), report.reason);
+        switchy_process::println!("verify {}: {}", report.result.word(), report.reason);
         return Ok(report.result.exit_code());
     }
     let speed = replay::parse_speed(args.f64_option("speed")?)?;
@@ -1318,7 +1318,7 @@ async fn run_verify_smoke(
         args.option("ignore").as_deref(),
     )
     .await?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
+    switchy_process::println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(report.result.exit_code())
 }
 
@@ -1728,12 +1728,12 @@ fn resolve_recording_id_prefix(value: &str, recordings: &[RecordingSummary]) -> 
 }
 
 fn confirm_delete_all_recordings() -> Result<bool> {
-    if !io::stdin().is_terminal() {
+    if !switchy_process::stdin().is_terminal() {
         bmux_error::bail!("recording delete-all requires --yes in non-interactive mode");
     }
-    println!("Delete all recordings? [y/N]");
+    switchy_process::println!("Delete all recordings? [y/N]");
     let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
+    switchy_process::stdin().read_line(&mut answer)?;
     let trimmed = answer.trim().to_ascii_lowercase();
     Ok(trimmed == "y" || trimmed == "yes")
 }
@@ -1873,21 +1873,21 @@ fn percentile_nearest_rank(sorted: &[u64], percentile: usize) -> u64 {
 }
 
 fn print_perf_analysis_text(report: &PerfAnalysisReport) {
-    println!("recording perf analysis");
-    println!(
+    switchy_process::println!("recording perf analysis");
+    switchy_process::println!(
         "events: total={} custom={}",
         report.total_events, report.custom_events
     );
     if !report.counters.is_empty() {
-        println!("counters:");
+        switchy_process::println!("counters:");
         for (key, value) in &report.counters {
-            println!("  {key}: {value}");
+            switchy_process::println!("  {key}: {value}");
         }
     }
     if !report.hints.is_empty() {
-        println!("hints:");
+        switchy_process::println!("hints:");
         for hint in &report.hints {
-            println!("  - {hint}");
+            switchy_process::println!("  - {hint}");
         }
     }
 }

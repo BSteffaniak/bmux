@@ -8,7 +8,8 @@ use crate::input::{InputProcessor, Keymap, RuntimeAction};
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, push_process_config_overrides};
 use bmux_error::{Context, Result};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 mod action_dispatch;
@@ -166,7 +167,7 @@ const ATTACH_TRANSIENT_STATUS_TTL: Duration = Duration::from_millis(1800);
 const HELP_OVERLAY_SURFACE_ID: Uuid = Uuid::from_u128(1);
 
 pub fn active_runtime_name() -> String {
-    std::env::var("BMUX_RUNTIME_NAME")
+    switchy_env::var("BMUX_RUNTIME_NAME")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -255,7 +256,8 @@ fn plugin_command_profile(plugin_id: &str, command_name: &str) -> (bool, LogProc
 }
 
 pub fn set_logging_client_id(client_id: impl Into<String>) {
-    if let Some(control) = LOG_CONTROL.get() {
+    let control = LOG_CONTROL.get();
+    if let Some(control) = control.get() {
         control.set_subject_id(client_id);
     }
 }
@@ -277,25 +279,25 @@ const fn command_enters_raw_mode(command: Option<&bmux_cli_schema::Command>) -> 
 /// - `BMUX_SLOT_BANNER` is not "off",
 /// - stderr is a TTY.
 fn maybe_print_slot_startup_banner(enters_raw_mode: bool) {
-    use std::io::IsTerminal as _;
-    if std::env::var("BMUX_SLOT_BANNER").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+    use switchy_process::IsTerminal as _;
+    if switchy_env::var("BMUX_SLOT_BANNER").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
         return;
     }
     if !enters_raw_mode {
         return;
     }
-    if !std::io::stderr().is_terminal() {
+    if !switchy_process::stderr().is_terminal() {
         return;
     }
     let state = slot::active_slot();
-    let slot::ActiveSlotState::Resolved { slot, manifest, .. } = state else {
+    let slot::ActiveSlotState::Resolved { slot, manifest, .. } = &*state else {
         return;
     };
     let default_name = manifest.resolved_default().map_or("", |s| s.name.as_str());
     if slot.name == default_name {
         return;
     }
-    eprintln!("[bmux slot={} @ {}]", slot.name, env!("CARGO_PKG_VERSION"));
+    switchy_process::eprintln!("[bmux slot={} @ {}]", slot.name, env!("CARGO_PKG_VERSION"));
 }
 
 pub use dispatch::startup_future_marker;
@@ -392,9 +394,9 @@ pub async fn run(runtime_owner: Option<crate::runtime_owner::RuntimeOwner>) -> R
             stderr,
         } => {
             if stderr {
-                eprint!("{output}");
+                switchy_process::eprint!("{output}");
             } else {
-                print!("{output}");
+                switchy_process::print!("{output}");
             }
             Ok(code)
         }

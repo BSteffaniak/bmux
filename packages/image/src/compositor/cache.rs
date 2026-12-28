@@ -75,7 +75,7 @@ impl Cache {
         &mut self,
         image: &PaneImage,
         shared: Option<&Arc<PaneImage>>,
-        cancelled: Option<&std::sync::atomic::AtomicBool>,
+        cancelled: Option<&switchy_thread::sync::atomic::AtomicBool>,
     ) -> std::io::Result<Arc<PixelBuffer>> {
         if let Some(index) = self.sources.iter().position(|source| {
             source.protocol == image.protocol && same(&source.payload, image, shared)
@@ -99,7 +99,7 @@ impl Cache {
                 });
             if let Some(bytes) = png {
                 super::clipping::decode_png_cancellable(bytes, 64 * 1024 * 1024, || {
-                    token.load(std::sync::atomic::Ordering::Acquire)
+                    token.load(switchy_thread::sync::atomic::Ordering::Acquire)
                 })?
             } else {
                 super::clipping::decoded(image)?

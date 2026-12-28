@@ -298,6 +298,7 @@ impl Drop for RemoteRoute {
 /// `None` in process, outside an entry, or when the host issued the entry's
 /// command without a route.
 pub(super) fn capture() -> Option<AsyncServiceClient> {
+    // simulation-safe: only used within a dynamic library, which a run never loads
     static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
     if !bmux_plugin_runtime::rt::is_dynamic_build() {
         return None;

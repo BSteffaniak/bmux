@@ -72,24 +72,24 @@ pub fn print(title: &str, indent: &str, observation: &Observation, latest: Optio
     if observation.events.is_empty() && observation.details.is_empty() {
         return;
     }
-    println!("{indent}{title}:");
+    switchy_process::println!("{indent}{title}:");
     if !observation.events.is_empty() {
         let skipped = latest.map_or(0, |latest| observation.events.len().saturating_sub(latest));
         if skipped > 0 {
-            println!(
+            switchy_process::println!(
                 "{indent}  latest events (time since it started; {skipped} earlier in --json):"
             );
         } else {
-            println!("{indent}  events (time since it started):");
+            switchy_process::println!("{indent}  events (time since it started):");
         }
         for event in &observation.events[skipped..] {
-            println!("{indent}    {}", event_line(event));
+            switchy_process::println!("{indent}    {}", event_line(event));
         }
     }
     if !observation.details.is_empty() {
-        println!("{indent}  details:");
+        switchy_process::println!("{indent}  details:");
         for detail in &observation.details {
-            println!("{indent}    {}: {}", detail.name, detail.value);
+            switchy_process::println!("{indent}    {}: {}", detail.name, detail.value);
         }
     }
 }

@@ -13,8 +13,9 @@ use bmux_client::{
 use bmux_config::{BmuxConfig, ConfigPaths, ConnectionTransport, StaleBuildAction};
 use bmux_error::{Context, Result};
 use bmux_ipc::IncompatibilityReason;
+use bmux_plugin_runtime::run_shared::RunShared;
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use switchy_thread::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct ServerRuntimeMetadata {
@@ -54,8 +55,9 @@ impl<'a> ConnectionContext<'a> {
 /// This CLI process's transport-connector registry. Registration needs no
 /// server, socket or runtime directory, so daemonless clients use it too.
 pub fn host_transport_connectors() -> Arc<TransportConnectorRegistry> {
-    static REGISTRY: OnceLock<Arc<TransportConnectorRegistry>> = OnceLock::new();
-    Arc::clone(REGISTRY.get_or_init(|| Arc::new(TransportConnectorRegistry::new())))
+    static REGISTRY: RunShared<Arc<TransportConnectorRegistry>> =
+        RunShared::new(|| Arc::new(TransportConnectorRegistry::new()));
+    REGISTRY.with(Arc::clone)
 }
 
 /// Keep a plugin-supplied connector registered for this process's lifetime.
@@ -68,8 +70,10 @@ pub fn register_plugin_transport_connector(
     plugin_id: &str,
     connector: Arc<dyn TransportConnector>,
 ) {
-    static REGISTERED: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
-    let Ok(mut registered) = REGISTERED.get_or_init(Mutex::default).lock() else {
+    // simulation-safe: one per run
+    static REGISTERED: RunShared<Mutex<BTreeSet<String>>> = RunShared::new(Mutex::default);
+    let registered = REGISTERED.get();
+    let Ok(mut registered) = registered.lock() else {
         switchy_log::warn!(plugin_id, "transport connector registration lock poisoned");
         return;
     };
@@ -208,7 +212,7 @@ impl SelectedTarget {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToString::to_string)
-            .or_else(|| std::env::var("BMUX_TARGET").ok())
+            .or_else(|| switchy_env::var("BMUX_TARGET").ok())
             .or_else(|| config.connections.default_target.clone());
         let Some(target) = selected else {
             return Ok(Self(ActiveTarget::Local));
@@ -362,7 +366,7 @@ pub fn map_client_connect_error(error: ClientError) -> bmux_error::Error {
     // away) means the connection is gone, not only an unexpected EOF.
     if error.class() == bmux_ipc::ErrorClass::ConnectionLost {
         let paths = ConfigPaths::default();
-        let runtime = std::env::var("BMUX_RUNTIME_NAME")
+        let runtime = switchy_env::var("BMUX_RUNTIME_NAME")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -422,7 +426,7 @@ pub fn apply_stale_build_policy(scope: ConnectionPolicyScope) -> Result<()> {
         metadata,
         current_cli_build_id().ok(),
     )? {
-        Some(ServerBuildPolicyEffect::Warn(message)) => eprintln!("{message}"),
+        Some(ServerBuildPolicyEffect::Warn(message)) => switchy_process::eprintln!("{message}"),
         None => {}
     }
     Ok(())
@@ -516,8 +520,8 @@ fn server_runtime_metadata_file_path() -> std::path::PathBuf {
 }
 
 pub fn current_cli_build_id() -> Result<String> {
-    let executable = std::env::current_exe().context("failed resolving current executable")?;
-    let metadata = std::fs::metadata(&executable).with_context(|| {
+    let executable = switchy_env::current_exe().context("failed resolving current executable")?;
+    let metadata = switchy_fs::sync::metadata(&executable).with_context(|| {
         format!(
             "failed reading executable metadata {}",
             executable.display()
@@ -533,13 +537,13 @@ pub fn current_cli_build_id() -> Result<String> {
 
 #[allow(clippy::cast_possible_truncation)] // Epoch millis won't exceed u64 for billions of years
 fn current_server_runtime_metadata(pid: u32) -> Result<ServerRuntimeMetadata> {
-    let executable = std::env::current_exe().context("failed resolving current executable")?;
+    let executable = switchy_env::current_exe().context("failed resolving current executable")?;
     Ok(ServerRuntimeMetadata {
         pid,
         version: env!("CARGO_PKG_VERSION").to_string(),
         build_id: current_cli_build_id()?,
         executable_path: executable.display().to_string(),
-        started_at_epoch_ms: std::time::SystemTime::now()
+        started_at_epoch_ms: switchy_time::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_millis() as u64),
         slot_name: active_slot_name(),
@@ -548,7 +552,7 @@ fn current_server_runtime_metadata(pid: u32) -> Result<ServerRuntimeMetadata> {
 
 /// Return the active slot name if one has been resolved at bootstrap.
 fn active_slot_name() -> Option<String> {
-    match crate::runtime::slot::active_slot() {
+    match &*crate::runtime::slot::active_slot() {
         crate::runtime::slot::ActiveSlotState::Resolved { slot, .. } => Some(slot.name.clone()),
         _ => None,
     }
@@ -577,19 +581,19 @@ pub fn write_server_runtime_metadata(pid: u32) -> Result<()> {
         }
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
+        switchy_fs::sync::create_dir_all(parent)
             .with_context(|| format!("failed creating runtime dir {}", parent.display()))?;
     }
     let metadata = current_server_runtime_metadata(pid)?;
     let payload =
         serde_json::to_vec_pretty(&metadata).context("failed encoding server metadata")?;
-    std::fs::write(&path, payload)
+    switchy_fs::sync::write(&path, payload)
         .with_context(|| format!("failed writing server metadata file {}", path.display()))
 }
 
 pub fn read_server_runtime_metadata() -> Result<Option<ServerRuntimeMetadata>> {
     let path = server_runtime_metadata_file_path();
-    let bytes = match std::fs::read(&path) {
+    let bytes = match switchy_fs::sync::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
@@ -609,7 +613,7 @@ pub fn read_server_runtime_metadata() -> Result<Option<ServerRuntimeMetadata>> {
 
 pub fn remove_server_runtime_metadata_file() -> Result<()> {
     let path = server_runtime_metadata_file_path();
-    match std::fs::remove_file(&path) {
+    match switchy_fs::sync::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error)
@@ -643,7 +647,7 @@ mod tests {
 
     impl EnvVarGuard {
         fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(key);
+            let previous = switchy_env::var_os(key);
             unsafe { std::env::set_var(key, value) };
             Self { key, previous }
         }

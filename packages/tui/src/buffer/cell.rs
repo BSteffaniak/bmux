@@ -16,6 +16,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+// simulation-safe: a cache of what the cells say, right whenever it is read
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::style::{Color, Modifier, Style};
@@ -505,6 +506,7 @@ impl Default for Tables {
 }
 
 /// The tables of a buffer that has none.
+// simulation-safe: nothing changes it
 pub static EMPTY_TABLES: Tables = Tables::new();
 
 impl Tables {

@@ -11,7 +11,7 @@ pub(super) async fn run(ctx: NativeCommandContext) -> Result<i32, PluginCommandE
     let result = bmux_playbook::drive::cli::run(bmux, ctx.arguments).await;
     // A dynamic library has its own standard output buffer, which nothing
     // flushes when the program exits.
-    let _ = std::io::stdout().flush();
+    let _ = switchy_process::stdout().flush();
     result
         .map(i32::from)
         .map_err(|error| PluginCommandError::failed(format!("{error:#}")))

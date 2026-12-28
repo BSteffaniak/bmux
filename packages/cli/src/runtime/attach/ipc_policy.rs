@@ -25,7 +25,7 @@ use super::state::{AttachExitReason, AttachViewState};
 use crate::connection::ReadableClientError;
 use bmux_client::{ClientError, ErrorClass};
 use bmux_plugin_sdk::{TypedDispatchClientError, TypedServiceClientError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long a policy status message stays up once presented.
 pub(super) const ATTACH_FAILURE_STATUS_TTL: Duration = Duration::from_secs(3);
@@ -230,7 +230,11 @@ pub fn absorb_attach_failure(
                 format!("server slow: {op} timed out; {consequence}")
             };
             switchy_log::warn!(op = op.label(), in_a_row, error = %format!("{error:#}"), "attach.failure.transient");
-            view_state.set_transient_status(message, Instant::now(), ATTACH_FAILURE_STATUS_TTL);
+            view_state.set_transient_status(
+                message,
+                switchy_time::instant_now(),
+                ATTACH_FAILURE_STATUS_TTL,
+            );
             AttachFailureDisposition::Continue
         }
         AttachIpcFailure::Rejected | AttachIpcFailure::Protocol => {
@@ -247,7 +251,7 @@ pub fn absorb_attach_failure(
             switchy_log::warn!(op = op.label(), ?failure, error = %format!("{error:#}"), "attach.failure.reported");
             view_state.set_transient_status(
                 format!("{op} failed: {}{suffix}", failure_text(&error)),
-                Instant::now(),
+                switchy_time::instant_now(),
                 ATTACH_FAILURE_STATUS_TTL,
             );
             AttachFailureDisposition::Continue

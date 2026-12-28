@@ -14,7 +14,9 @@ use bmux_plugin_runtime::run_shared::{RunShared, Shared};
 use bmux_plugin_sdk::{BoundHostServicePort, HostServiceRequest, ServiceKind};
 use switchy_thread::sync::atomic::AtomicU64;
 
+// simulation-safe: one per run
 static NEXT: RunShared<AtomicU64> = RunShared::new(|| AtomicU64::new(1));
+// simulation-safe: one per run
 static PORTS: RunShared<Mutex<BTreeMap<u64, Arc<HostPorts>>>> = RunShared::new(Mutex::default);
 fn registry() -> Shared<Mutex<BTreeMap<u64, Arc<HostPorts>>>> {
     PORTS.get()
@@ -1109,6 +1111,7 @@ unsafe extern "C" fn host_read(
         }
         if !bytes.is_empty() {
             unsafe {
+                // simulation-safe: copied from there, never what is decided by
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
             }
         }

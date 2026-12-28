@@ -4,9 +4,6 @@ use crate::{
 };
 use bmux_plugin_sdk::{EXIT_OK, NativeCommandContext, RegisteredPluginInfo};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 pub fn run_doctor_command(context: &NativeCommandContext) -> Result<i32, String> {
@@ -29,7 +26,7 @@ pub fn run_doctor_command(context: &NativeCommandContext) -> Result<i32, String>
     if as_json {
         let output = serde_json::to_string_pretty(&report)
             .map_err(|error| format!("failed encoding plugin doctor json: {error}"))?;
-        println!("{output}");
+        switchy_process::println!("{output}");
     } else if summary_only {
         print_doctor_summary(&report);
     } else {
@@ -246,7 +243,7 @@ fn check_manifest_cli_path_conflicts(
 }
 
 fn print_doctor_report(report: &PluginDoctorReport) {
-    println!(
+    switchy_process::println!(
         "plugin doctor: {} (inspected={} errors={} warnings={} info={} strict={})",
         if report.healthy { "ok" } else { "issues found" },
         report.inspected_plugins,
@@ -262,13 +259,13 @@ fn print_doctor_report(report: &PluginDoctorReport) {
 
     if !report.healthy {
         for note in doctor_failure_notes(report) {
-            println!("{note}");
+            switchy_process::println!("{note}");
         }
     }
 }
 
 fn print_doctor_summary(report: &PluginDoctorReport) {
-    println!(
+    switchy_process::println!(
         "plugin doctor summary: {} (inspected={} errors={} warnings={} info={} strict={})",
         if report.healthy { "ok" } else { "issues found" },
         report.inspected_plugins,
@@ -279,7 +276,7 @@ fn print_doctor_summary(report: &PluginDoctorReport) {
     );
     if !report.healthy {
         for note in doctor_failure_notes(report) {
-            println!("{note}");
+            switchy_process::println!("{note}");
         }
     }
 }
@@ -336,11 +333,11 @@ fn print_doctor_findings(
         return;
     }
 
-    println!("{header}:");
+    switchy_process::println!("{header}:");
     for finding in selected {
-        println!("- [{}] {}", finding.code, finding.message);
+        switchy_process::println!("- [{}] {}", finding.code, finding.message);
         if include_fix && let Some(suggested_fix) = &finding.suggested_fix {
-            println!("  fix: {suggested_fix}");
+            switchy_process::println!("  fix: {suggested_fix}");
         }
     }
 }
@@ -471,7 +468,7 @@ fn check_plugin_runtime_readiness(
                 return;
             };
 
-            if !entry_path.exists() {
+            if !switchy_fs::exists(&entry_path) {
                 findings.push(DoctorFinding::error(
                     "native_entry_not_found",
                     format!(
@@ -556,21 +553,21 @@ fn process_command_status(command: &str, record: &ManifestRecord) -> ProcessComm
         );
         return match resolved {
             Some(path) if command_is_executable(&path) => ProcessCommandStatus::Available,
-            Some(path) if path.exists() => ProcessCommandStatus::NotExecutable(path),
+            Some(path) if switchy_fs::exists(&path) => ProcessCommandStatus::NotExecutable(path),
             Some(path) => ProcessCommandStatus::Missing(path),
             None => ProcessCommandStatus::Missing(PathBuf::from(command)),
         };
     }
 
     let mut first_non_exec: Option<PathBuf> = None;
-    let available = std::env::var_os("PATH").is_some_and(|paths| {
+    let available = switchy_env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths)
             .map(|path| path.join(command))
             .any(|candidate| {
                 if command_is_executable(&candidate) {
                     return true;
                 }
-                if first_non_exec.is_none() && candidate.exists() {
+                if first_non_exec.is_none() && switchy_fs::exists(&candidate) {
                     first_non_exec = Some(candidate);
                 }
                 false
@@ -587,7 +584,7 @@ fn process_command_status(command: &str, record: &ManifestRecord) -> ProcessComm
 }
 
 fn command_is_executable(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
+    let Ok(metadata) = switchy_fs::sync::metadata(path) else {
         return false;
     };
     if !metadata.is_file() {

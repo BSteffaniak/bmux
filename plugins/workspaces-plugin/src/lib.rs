@@ -1832,7 +1832,7 @@ async fn run_command(
             for workspace in
                 list_workspaces_for_client(events, host, context.caller_client_id).await?
             {
-                println!("{}\t{}", workspace.id, workspace.name);
+                switchy_process::println!("{}\t{}", workspace.id, workspace.name);
             }
             return Ok(());
         }

@@ -12,6 +12,7 @@
 //! With nothing fenced and changes announced, an idle attachment reads nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
 
 use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
@@ -407,7 +408,7 @@ mod tests {
     /// idle attachment reads nothing unless told of a change, and reads slowly while fenced.
     #[test]
     fn reads_follow_announcements_changes_and_fences() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let mut sync = ProducerBarrierSync::new();
         assert_eq!(sync.next_read(now, false), Some(now));
         let sender = started(&mut sync, now);
@@ -469,7 +470,7 @@ mod tests {
             bmux_plugin::AsyncServiceClient::bind(bmux_plugin::ASYNC_SERVICE_ROUTE_V1, sender)
                 .unwrap();
         // Behind the real clock, so a reading of that one is always later than the loop's.
-        let mut clock = Instant::now()
+        let mut clock = switchy_time::instant_now()
             .checked_sub(Duration::from_secs(1))
             .expect("the clock has run for a second");
         let mut read_clock = || {
@@ -520,7 +521,7 @@ mod tests {
     #[test]
     fn refused_reads_back_off() {
         for refusal in [|| BarrierRead::Unanswered, || BarrierRead::Failed] {
-            let now = Instant::now();
+            let now = switchy_time::instant_now();
             let mut sync = ProducerBarrierSync::new();
             let reads = reads_in_a_minute(&mut sync, now, refusal);
             assert!((10..=20).contains(&reads), "{reads} reads");
@@ -532,7 +533,7 @@ mod tests {
     /// Once a read is answered again, the next failure waits as short as the first did.
     #[test]
     fn an_answered_read_ends_the_backoff() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let mut sync = ProducerBarrierSync::new();
         reads_in_a_minute(&mut sync, now, || BarrierRead::Failed);
         assert!(
@@ -547,7 +548,7 @@ mod tests {
     /// connecting, not on a notice, not on a new connection.
     #[test]
     fn an_observer_reads_no_barriers() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let mut sync = ProducerBarrierSync::for_observer();
         assert_eq!(sync.next_read(now, false), None);
         sync.changed();
@@ -559,7 +560,7 @@ mod tests {
     /// A failed read is tried again after a short wait, not at once and not never.
     #[test]
     fn failed_reads_retry_after_a_pause() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let mut sync = ProducerBarrierSync::new();
         sync.announce();
         let sender = started(&mut sync, now);
@@ -603,7 +604,7 @@ mod tests {
             Some(&services),
         );
         let mut sync = ProducerBarrierSync::new();
-        sync.start_due(Instant::now(), false, Some(&services));
+        sync.start_due(switchy_time::instant_now(), false, Some(&services));
         for _ in 0..8 {
             switchy_async::task::yield_now().await;
         }

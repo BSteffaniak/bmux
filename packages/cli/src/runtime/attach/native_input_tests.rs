@@ -415,7 +415,7 @@ async fn pane_zoom_uses_committed_target_and_keeps_replica_geometry() {
 
 #[switchy_async::test]
 async fn pane_zoom_failed_delivery_retains_query_and_mapping_authority() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use switchy_thread::sync::atomic::{AtomicBool, Ordering};
     let fixture = attach_view_state_with_scrollback_fixture();
     let layout = fixture.cached_layout_state.clone().unwrap();
     let rejected = Arc::new(AtomicBool::new(false));
@@ -887,7 +887,8 @@ async fn a_release_after_a_resize_ends_the_drag_inside_the_new_grid() {
         };
         assert_eq!((mouse.column, mouse.row), (39, 11));
         // It is the pane's, at its nearest cell, and nothing else hears of it.
-        let sent = continue_pane_press(&mut client, &mut view, mouse, Instant::now()).await;
+        let sent =
+            continue_pane_press(&mut client, &mut view, mouse, switchy_time::instant_now()).await;
         assert!(sent.is_err(), "it was sent (to a client without a server)");
         if last {
             assert!(view.mouse.pane_presses.is_empty());
@@ -957,7 +958,7 @@ pub(super) async fn left_button(
         client,
         AttachTerminalEvent::from_terminal(
             event,
-            Instant::now(),
+            switchy_time::instant_now(),
             TerminalGeometry { cols: 80, rows: 24 },
         ),
         &mut processor,
@@ -1045,8 +1046,15 @@ async fn what_is_left_of_an_ended_selection_drag_is_nobodys() {
                 modifiers: KeyModifiers::NONE,
             };
             let geometry = TerminalGeometry { cols: 80, rows: 24 };
-            handle_attach_mouse_event_at(&mut client, event, view, None, Instant::now(), geometry)
-                .await
+            handle_attach_mouse_event_at(
+                &mut client,
+                event,
+                view,
+                None,
+                switchy_time::instant_now(),
+                geometry,
+            )
+            .await
         };
         for kind in [drag, up] {
             let left_alone = over_the_right_pane(&mut view, kind).await;
@@ -1116,7 +1124,7 @@ fn a_drag_past_an_edge_counts_only_while_its_selection_goes_on() {
         assert!(handle_attach_mouse_selection_drag_at(
             &mut view,
             event(MouseEventKind::Drag(MouseButton::Left), 10),
-            Instant::now(),
+            switchy_time::instant_now(),
         ));
         assert!(view.mouse.selection_drag.unwrap().scroll.is_some());
         if ended {
@@ -1297,7 +1305,7 @@ async fn reduce_paste(
     let raw = Event::Paste(text.into());
     let mut event = AttachTerminalEvent::from_terminal(
         raw,
-        Instant::now(),
+        switchy_time::instant_now(),
         TerminalGeometry { cols: 80, rows: 24 },
     );
     if !normalized {

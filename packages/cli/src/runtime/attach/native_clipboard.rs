@@ -10,10 +10,10 @@ use super::runtime::{NativeAttachEvent, NativeClipboardRequest};
 use bmux_error::Result;
 use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 use switchy_async::sync::{mpsc, oneshot};
+use switchy_thread::sync::{Arc, Mutex};
 use switchy_uuid::Uuid;
 
 /// The host's callback: returns once the operating system has done the work.

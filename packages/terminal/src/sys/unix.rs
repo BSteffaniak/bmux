@@ -171,6 +171,15 @@ fn tput_size() -> Option<(u16, u16)> {
     Some((tput_value("cols")?, tput_value("lines")?))
 }
 
+/// Write `bytes` to the controlling terminal, whatever the standard streams are.
+pub fn write_terminal(bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+
+    let mut tty = OpenOptions::new().write(true).open("/dev/tty")?;
+    tty.write_all(bytes)?;
+    tty.flush()
+}
+
 pub fn supports_keyboard_enhancement() -> io::Result<bool> {
     crate::event::reader::query_keyboard_enhancement()
 }

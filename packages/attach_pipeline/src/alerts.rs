@@ -4,7 +4,9 @@
 //! seconds shows once, and only a few notifications show in any ten seconds.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// simulation-safe: times the caller gives
+use std::time::Instant;
 
 use bmux_plugin::{AttachAlert, AttachNotification};
 

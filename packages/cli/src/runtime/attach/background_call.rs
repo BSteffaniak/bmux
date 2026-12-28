@@ -6,6 +6,7 @@
 //! one more event, forwarding keys and applying frames meanwhile.
 
 use std::future::Future;
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
 
 use switchy_async::sync::oneshot;
@@ -122,7 +123,7 @@ mod tests {
 
     #[test]
     fn a_call_that_keeps_failing_is_repeated_ever_less_often() {
-        let start = Instant::now();
+        let start = switchy_time::instant_now();
         let mut backoff = Backoff::default();
         assert_eq!(backoff.until(), None);
         let mut waits = Vec::new();

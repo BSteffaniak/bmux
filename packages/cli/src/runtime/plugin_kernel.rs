@@ -5,6 +5,7 @@ use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_error::{Context, Result};
 use bmux_ipc::InvokeServiceKind;
 use bmux_plugin::PluginRegistry;
+use bmux_plugin_runtime::run_shared::{RunShared, Shared};
 use bmux_plugin_sdk::{
     CORE_CLI_COMMAND_CAPABILITY, CORE_CLI_COMMAND_INTERFACE_V1,
     CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1, HostConnectionInfo, HostScope,
@@ -16,9 +17,10 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::Instant;
 use switchy_log::Level;
+use switchy_thread::sync::{Arc, Mutex, OnceLock};
 
 /// A factory that produces a connected [`BmuxClient`] on demand.
 ///
@@ -40,6 +42,7 @@ use super::{
 /// attach, server internals) rather than on a plugin's behalf.
 const HOST_CALLER_PLUGIN_ID: &str = "bmux.core";
 
+// simulation-safe: a simulated thread is one of its own, and no thread serves two processes
 thread_local! {
     // A caller-process command can borrow the invoking transport through a
     // bounded request pump. Never substitute a fresh connection on this route.
@@ -55,10 +58,12 @@ thread_local! {
     static HOST_KERNEL_RESPONSE_REPLAY: RefCell<Option<(u64, Vec<u8>)>> = const { RefCell::new(None) };
 }
 
-static HOST_KERNEL_CONNECTION_FALLBACK: OnceLock<Mutex<Option<HostConnectionInfo>>> =
-    OnceLock::new();
-static HOST_KERNEL_CLIENT_FACTORY_FALLBACK: OnceLock<Mutex<Option<KernelClientFactory>>> =
-    OnceLock::new();
+// simulation-safe: one per run
+static HOST_KERNEL_CONNECTION_FALLBACK: RunShared<Mutex<Option<HostConnectionInfo>>> =
+    RunShared::new(Mutex::default);
+// simulation-safe: one per run
+static HOST_KERNEL_CLIENT_FACTORY_FALLBACK: RunShared<Mutex<Option<KernelClientFactory>>> =
+    RunShared::new(Mutex::default);
 
 struct RetainedInvocation {
     context: ServiceInvokeContext,
@@ -67,9 +72,10 @@ struct RetainedInvocation {
 }
 type RetainedInvocationRegistry =
     std::collections::BTreeMap<switchy_uuid::Uuid, RetainedInvocation>;
-fn retained_kernel_contexts() -> &'static Mutex<RetainedInvocationRegistry> {
-    static CONTEXTS: OnceLock<Mutex<RetainedInvocationRegistry>> = OnceLock::new();
-    CONTEXTS.get_or_init(Mutex::default)
+fn retained_kernel_contexts() -> Shared<Mutex<RetainedInvocationRegistry>> {
+    // simulation-safe: one per run
+    static CONTEXTS: RunShared<Mutex<RetainedInvocationRegistry>> = RunShared::new(Mutex::default);
+    CONTEXTS.get()
 }
 
 /// A host-owned registration whose authority ends with its owner, even when
@@ -100,7 +106,8 @@ struct RetainedKernelContext(switchy_uuid::Uuid);
 impl RetainedKernelContext {
     fn register(context: ServiceInvokeContext) -> Result<Self> {
         let token = switchy_uuid::Uuid::new_v4();
-        let mut contexts = retained_kernel_contexts()
+        let contexts = retained_kernel_contexts();
+        let mut contexts = contexts
             .lock()
             .map_err(|_| bmux_error::err!("retained kernel context unavailable"))?;
         bmux_error::ensure!(
@@ -140,6 +147,7 @@ impl RetainedKernelContext {
 impl Drop for RetainedKernelContext {
     fn drop(&mut self) {
         unsafe {
+            // simulation-safe: only read through
             retained_kernel_ownership(self.0.as_bytes().as_ptr(), false);
         }
     }
@@ -153,7 +161,8 @@ unsafe extern "C" fn retained_kernel_ownership(token: *const u8, retain: bool) -
     let Ok(token) = switchy_uuid::Uuid::from_slice(bytes) else {
         return false;
     };
-    let Ok(mut contexts) = retained_kernel_contexts().lock() else {
+    let contexts = retained_kernel_contexts();
+    let Ok(mut contexts) = contexts.lock() else {
         return false;
     };
     let Some(entry) = contexts.get_mut(&token) else {
@@ -177,7 +186,8 @@ pub(super) struct ServiceKernelContextGuard(Option<ServiceInvokeContext>);
 pub(super) struct HostKernelConnectionGuard;
 pub(super) struct HostKernelClientFactoryGuard;
 
-pub(super) static EFFECTIVE_LOG_LEVEL: OnceLock<Level> = OnceLock::new();
+// simulation-safe: one per run
+pub(super) static EFFECTIVE_LOG_LEVEL: RunShared<OnceLock<Level>> = RunShared::new(OnceLock::new);
 
 pub(super) enum RuntimeLoggingHandle {
     Moosicbox {
@@ -195,8 +205,9 @@ pub(super) enum RuntimeLoggingHandle {
     },
 }
 
-pub(super) static LOG_CONTROL: OnceLock<bmux_diagnostic_log::DiagnosticLogControl> =
-    OnceLock::new();
+// simulation-safe: one per run
+pub(super) static LOG_CONTROL: RunShared<OnceLock<bmux_diagnostic_log::DiagnosticLogControl>> =
+    RunShared::new(OnceLock::new);
 
 impl Drop for ServiceKernelContextGuard {
     fn drop(&mut self) {
@@ -250,51 +261,35 @@ pub(super) fn enter_host_kernel_client_factory(
 }
 
 fn set_host_kernel_connection_fallback(connection: HostConnectionInfo) {
-    if let Ok(mut slot) = HOST_KERNEL_CONNECTION_FALLBACK
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
+    let slot = HOST_KERNEL_CONNECTION_FALLBACK.get();
+    if let Ok(mut slot) = slot.lock() {
         *slot = Some(connection);
     }
 }
 
 fn host_kernel_connection_fallback() -> Option<HostConnectionInfo> {
-    HOST_KERNEL_CONNECTION_FALLBACK
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
+    HOST_KERNEL_CONNECTION_FALLBACK.with(|slot| slot.lock().ok().and_then(|slot| slot.clone()))
 }
 
 fn set_host_kernel_client_factory_fallback(factory: KernelClientFactory) {
-    if let Ok(mut slot) = HOST_KERNEL_CLIENT_FACTORY_FALLBACK
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
+    let slot = HOST_KERNEL_CLIENT_FACTORY_FALLBACK.get();
+    if let Ok(mut slot) = slot.lock() {
         *slot = Some(factory);
     }
 }
 
 fn host_kernel_client_factory_fallback() -> Option<KernelClientFactory> {
-    HOST_KERNEL_CLIENT_FACTORY_FALLBACK
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
+    HOST_KERNEL_CLIENT_FACTORY_FALLBACK.with(|slot| slot.lock().ok().and_then(|slot| slot.clone()))
 }
 
 #[cfg(test)]
 fn clear_host_kernel_fallbacks_for_test() {
-    if let Ok(mut slot) = HOST_KERNEL_CONNECTION_FALLBACK
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
+    let slot = HOST_KERNEL_CONNECTION_FALLBACK.get();
+    if let Ok(mut slot) = slot.lock() {
         *slot = None;
     }
-    if let Ok(mut slot) = HOST_KERNEL_CLIENT_FACTORY_FALLBACK
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-    {
+    let slot = HOST_KERNEL_CLIENT_FACTORY_FALLBACK.get();
+    if let Ok(mut slot) = slot.lock() {
         *slot = None;
     }
 }
@@ -445,7 +440,7 @@ pub(in crate::runtime) struct CommandDispatchRequest {
     /// Plugin the selected instance was loaded as. Host state captured from
     /// the admitted invocation's bound declaration; plugins cannot set it.
     caller_plugin_id: Option<String>,
-    response: std::sync::mpsc::SyncSender<bmux_plugin_sdk::Result<Vec<u8>>>,
+    response: switchy_thread::sync::mpsc::SyncSender<bmux_plugin_sdk::Result<Vec<u8>>>,
     registered: bool,
     _admission: bmux_plugin_runtime::AdmissionGuard,
     invocation: bmux_plugin_runtime::InvocationScope,
@@ -679,7 +674,7 @@ impl CommandDispatch {
         let admission = invocation
             .try_admit()
             .map_err(|error| command_dispatch_error(error.to_string()))?;
-        let (response, receiver) = std::sync::mpsc::sync_channel(1);
+        let (response, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
         CommandDispatchRequest {
             request,
             caller_plugin_id: caller.map(|caller| caller.as_str().to_owned()),
@@ -707,7 +702,7 @@ impl CommandDispatch {
 
 pub(super) struct InvokingTransportRequest {
     pub request: bmux_ipc::Request,
-    pub response: std::sync::mpsc::SyncSender<Result<bmux_ipc::Response>>,
+    pub response: switchy_thread::sync::mpsc::SyncSender<Result<bmux_ipc::Response>>,
 }
 
 pub(super) struct InvokingTransportGuard;
@@ -766,6 +761,7 @@ impl Drop for CancelProviderOnDrop {
     }
 }
 
+// simulation-safe: a simulated thread is one of its own, and no thread serves two processes
 thread_local! {
     // Execution-location guard only, never a kernel eligibility grant or origin.
     #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
@@ -803,8 +799,8 @@ type SelectedRequestJob = Box<dyn FnOnce() + Send + 'static>;
 /// most [`HOST_SLOT_WAIT`], so a burst (a server restoring every pane at once) queues rather
 /// than fails.
 struct HostCallbackExecutor {
-    sender: std::sync::mpsc::SyncSender<SelectedRequestJob>,
-    receiver: Arc<Mutex<std::sync::mpsc::Receiver<SelectedRequestJob>>>,
+    sender: switchy_thread::sync::mpsc::SyncSender<SelectedRequestJob>,
+    receiver: Arc<Mutex<switchy_thread::sync::mpsc::Receiver<SelectedRequestJob>>>,
     slots: Arc<switchy_async::sync::Semaphore>,
     /// How many slots there are, and so how many threads at most.
     bound: usize,
@@ -845,7 +841,7 @@ fn wait_for_slot(
     if wait.is_zero() {
         return None;
     }
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
     let slots = slots.clone();
     runtime.spawn(async move {
         let permit = switchy_async::time::timeout(wait, slots.acquire_owned())
@@ -919,13 +915,16 @@ fn kernel_request_label_from_request(request: &bmux_ipc::Request) -> String {
 }
 
 impl HostCallbackExecutor {
-    fn get() -> &'static Self {
-        static EXECUTOR: OnceLock<HostCallbackExecutor> = OnceLock::new();
-        EXECUTOR.get_or_init(|| Self::new(16))
+    fn get() -> Shared<Self> {
+        // simulation-safe: one per run
+        static EXECUTOR: RunShared<HostCallbackExecutor> =
+            RunShared::new(|| HostCallbackExecutor::new(16));
+        EXECUTOR.get()
     }
 
     fn new(bound: usize) -> Self {
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<SelectedRequestJob>(bound);
+        let (sender, receiver) =
+            switchy_thread::sync::mpsc::sync_channel::<SelectedRequestJob>(bound);
         Self {
             sender,
             receiver: Arc::new(Mutex::new(receiver)),
@@ -945,8 +944,8 @@ impl HostCallbackExecutor {
         let held = self.bound - self.slots.available_permits().min(self.bound);
         while *threads < held {
             let receiver = self.receiver.clone();
-            std::thread::Builder::new()
-                .name(format!("bmux-host-callback-{threads}"))
+            switchy_thread::thread::Builder::new()
+                .name(format!("bmux-host-callback-{}", *threads))
                 .spawn(move || {
                     ON_HOST_CALLBACK_THREAD.with(|location| location.set(true));
                     loop {
@@ -1018,7 +1017,7 @@ impl HostCallbackExecutor {
 
     /// Run `job` on a thread of its own, as a host callback thread.
     fn overflow(job: SelectedRequestJob) -> bmux_plugin_sdk::Result<()> {
-        std::thread::Builder::new()
+        switchy_thread::thread::Builder::new()
             .name("bmux-host-callback-nested".into())
             .spawn(move || {
                 ON_HOST_CALLBACK_THREAD.with(|location| location.set(true));
@@ -1055,22 +1054,24 @@ fn selected_effect_job(
 
 struct SelectedRequestExecutor {
     #[cfg(test)]
-    sender: std::sync::mpsc::SyncSender<SelectedRequestJob>,
+    sender: switchy_thread::sync::mpsc::SyncSender<SelectedRequestJob>,
     slots: Arc<switchy_async::sync::Semaphore>,
 }
 
 impl SelectedRequestExecutor {
-    fn get() -> bmux_plugin_sdk::Result<&'static Self> {
-        static EXECUTOR: std::sync::OnceLock<Result<SelectedRequestExecutor, String>> =
-            std::sync::OnceLock::new();
-        EXECUTOR
+    fn get() -> bmux_plugin_sdk::Result<Arc<Self>> {
+        // simulation-safe: one per run
+        static EXECUTOR: RunShared<OnceLock<Result<Arc<SelectedRequestExecutor>, String>>> =
+            RunShared::new(OnceLock::new);
+        let executor = EXECUTOR.get();
+        executor
             .get_or_init(|| {
                 const CAPACITY: usize = 64;
                 #[cfg(test)]
                 let sender = {
                     let (sender, receiver) =
-                        std::sync::mpsc::sync_channel::<SelectedRequestJob>(CAPACITY);
-                    std::thread::Builder::new()
+                        switchy_thread::sync::mpsc::sync_channel::<SelectedRequestJob>(CAPACITY);
+                    switchy_thread::thread::Builder::new()
                         .name("bmux-host-dispatch".into())
                         .spawn(move || {
                             while let Ok(job) = receiver.recv() {
@@ -1087,16 +1088,14 @@ impl SelectedRequestExecutor {
                         })?;
                     sender
                 };
-                Ok(Self {
+                Ok(Arc::new(Self {
                     #[cfg(test)]
                     sender,
                     slots: Arc::new(switchy_async::sync::Semaphore::new(CAPACITY)),
-                })
+                }))
             })
-            .as_ref()
-            .map_err(|details| bmux_plugin_sdk::PluginError::ServiceProtocol {
-                details: details.clone(),
-            })
+            .clone()
+            .map_err(|details| bmux_plugin_sdk::PluginError::ServiceProtocol { details })
     }
 }
 
@@ -1366,7 +1365,7 @@ impl AuthenticatedServiceInvocation {
         };
         self.runtime.spawn(HOLDING_HOST_SLOT.scope((), work));
         let deadline_bound = deadline.is_some();
-        let reply_wait = nested_reply_wait(deadline, Instant::now());
+        let reply_wait = nested_reply_wait(deadline, switchy_time::instant_now());
         let sleep = {
             let _entered = self.runtime.enter();
             switchy_async::time::sleep(reply_wait)
@@ -1394,7 +1393,7 @@ impl AuthenticatedServiceInvocation {
     /// waiting (zero once it has passed).
     fn bounded_wait(&self, limit: std::time::Duration) -> std::time::Duration {
         self.context.request_deadline().map_or(limit, |deadline| {
-            limit.min(deadline.saturating_duration_since(Instant::now()))
+            limit.min(deadline.saturating_duration_since(switchy_time::instant_now()))
         })
     }
 
@@ -1459,7 +1458,8 @@ impl AuthenticatedServiceInvocation {
                 "synchronous host dispatch requires async port on current-thread runtime".into(),
             ));
         }
-        let slots = &SelectedRequestExecutor::get()?.slots;
+        let executor = SelectedRequestExecutor::get()?;
+        let slots = &executor.slots;
         #[cfg(test)]
         let slots = self.selected_slots.as_ref().unwrap_or(slots);
         let permit = self.selected_slot(slots, &request, current.is_some())?;
@@ -1472,7 +1472,7 @@ impl AuthenticatedServiceInvocation {
             .map_err(|error| protocol(error.to_string()))?;
         let call_label = kernel_request_label_from_request(&request);
         let authority = self.clone();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
         let work = async move {
             let _permit = permit;
             let _admission = admission;
@@ -1508,7 +1508,8 @@ impl AuthenticatedServiceInvocation {
         // non-blocking, avoiding single-thread serialization on a dedicated dispatcher thread.
         self.runtime.spawn(HOLDING_HOST_SLOT.scope((), work));
         let deadline_bound = self.context.request_deadline().is_some();
-        let reply_wait = nested_reply_wait(self.context.request_deadline(), Instant::now());
+        let reply_wait =
+            nested_reply_wait(self.context.request_deadline(), switchy_time::instant_now());
         let wait = move || {
             receiver.recv_timeout(reply_wait).map_err(|_| {
                 switchy_log::warn!(
@@ -1562,7 +1563,11 @@ impl AuthenticatedServiceInvocation {
         timeout: Option<std::time::Duration>,
     ) -> Self {
         if timeout.is_some() {
-            let deadline = call_deadline(self.context.request_deadline(), timeout, Instant::now());
+            let deadline = call_deadline(
+                self.context.request_deadline(),
+                timeout,
+                switchy_time::instant_now(),
+            );
             self.context = self.context.with_request_deadline(deadline);
         }
         self
@@ -1694,8 +1699,11 @@ impl AuthenticatedServiceInvocation {
         );
         let context = match request.timeout {
             Some(_) => {
-                let deadline =
-                    call_deadline(context.request_deadline(), request.timeout, Instant::now());
+                let deadline = call_deadline(
+                    context.request_deadline(),
+                    request.timeout,
+                    switchy_time::instant_now(),
+                );
                 context.with_request_deadline(deadline)
             }
             None => context,
@@ -1722,7 +1730,7 @@ impl AuthenticatedServiceInvocation {
 pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>> {
     if let Some(sender) = INVOKING_TRANSPORT.with(|slot| slot.borrow().clone()) {
         let request = bmux_ipc::decode(payload).context("invalid invoking transport request")?;
-        let (response, receiver) = std::sync::mpsc::sync_channel(1);
+        let (response, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
         sender
             .blocking_send(InvokingTransportRequest { request, response })
             .map_err(|_| bmux_error::err!("invoking transport closed"))?;
@@ -1750,7 +1758,7 @@ pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>>
                 });
             }
             let payload = payload.to_vec();
-            return std::thread::spawn(move || {
+            return switchy_thread::thread::spawn(move || {
                 let runtime = switchy_async::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -1805,6 +1813,7 @@ fn write_host_kernel_bridge_response(
         });
     }
     unsafe {
+        // simulation-safe: only read through
         std::ptr::copy_nonoverlapping(encoded.as_ptr(), output_ptr, encoded.len());
     }
     0
@@ -2677,13 +2686,15 @@ pub(super) fn register_plugin_routes(
             move |route, invoke_context, payload| {
                 let provider = provider.clone();
                 async move {
-                    let started_at = Instant::now();
+                    let started_at = switchy_time::instant_now();
                     let authority = AuthenticatedServiceInvocation::new(invoke_context.clone());
                     let instance = provider.instance()?;
                     let (service_context, _retained) =
                         provider.context(&instance, route, &invoke_context, payload)?;
                     let response = instance.invoke_service(service_context, authority).await?;
-                    let elapsed_us = started_at.elapsed().as_micros();
+                    let elapsed_us = switchy_time::instant_now()
+                        .saturating_duration_since(started_at)
+                        .as_micros();
                     switchy_log::trace!(
                         target: "bmux_cli::plugin_service",
                         plugin_id = provider.0.plugin_id.as_str(),
@@ -2778,7 +2789,7 @@ impl ProviderRoute {
         // Check deadline before constructing context allocations.
         let remaining = invoke_context
             .request_deadline()
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            .map(|deadline| deadline.saturating_duration_since(switchy_time::instant_now()));
         if remaining.is_some_and(|remaining| remaining.is_zero()) {
             return Err(bmux_plugin_sdk::PluginError::HostTimeout {
                 details: format!(
@@ -2888,7 +2899,7 @@ pub(super) fn service_descriptors_from_declarations<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{MutexGuard, OnceLock};
+    use switchy_thread::sync::{MutexGuard, OnceLock};
 
     fn selected_effect_scope() -> (
         bmux_plugin_runtime::InstanceScope,
@@ -2933,9 +2944,9 @@ mod tests {
     async fn selected_effect_timeout_before_queue_start_retains_admission() {
         let (instance, activation, invocation) = selected_effect_scope();
         let admission = invocation.try_admit().unwrap();
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let called = calls.clone();
-        let (response, observer) = std::sync::mpsc::sync_channel(1);
+        let (response, observer) = switchy_thread::sync::mpsc::sync_channel(1);
         let (settled, settlement) = switchy_async::sync::oneshot::channel();
         let job = selected_effect_job(
             switchy_async::runtime::Handle::current(),
@@ -2947,11 +2958,11 @@ mod tests {
                 settled.send(()).unwrap();
             },
         );
-        let (queue, queued) = std::sync::mpsc::sync_channel(1);
+        let (queue, queued) = switchy_thread::sync::mpsc::sync_channel(1);
         assert!(queue.try_send(job).is_ok());
         assert!(matches!(
             observer.recv_timeout(std::time::Duration::ZERO),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            Err(switchy_thread::sync::mpsc::RecvTimeoutError::Timeout)
         ));
         drop(observer);
         assert_effect_drain_pending(&invocation);
@@ -2966,8 +2977,8 @@ mod tests {
         let (instance, activation, invocation) = selected_effect_scope();
         let (started, start) = switchy_async::sync::oneshot::channel();
         let (release, released) = switchy_async::sync::oneshot::channel();
-        let (response, observer) = std::sync::mpsc::sync_channel(1);
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (response, observer) = switchy_thread::sync::mpsc::sync_channel(1);
+        let calls = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let called = calls.clone();
         let job = selected_effect_job(
             switchy_async::runtime::Handle::current(),
@@ -3003,7 +3014,7 @@ mod tests {
     async fn selected_effect_closed_scope_rejects_before_queueing() {
         let (instance, activation, invocation) = selected_effect_scope();
         invocation.close().unwrap();
-        let (queue, receiver) = std::sync::mpsc::sync_channel::<SelectedRequestJob>(1);
+        let (queue, receiver) = switchy_thread::sync::mpsc::sync_channel::<SelectedRequestJob>(1);
         let admission = invocation.try_admit();
         assert!(matches!(
             admission,
@@ -3013,7 +3024,7 @@ mod tests {
         // or submitting a job. Neither queue occupancy nor an effect is created.
         assert!(matches!(
             receiver.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty)
+            Err(switchy_thread::sync::mpsc::TryRecvError::Empty)
         ));
         drop(queue);
         retire_selected_effect_scope(instance, activation, invocation).await;
@@ -3023,7 +3034,7 @@ mod tests {
     async fn selected_effect_success_preserves_the_single_actual_response() {
         let (instance, activation, invocation) = selected_effect_scope();
         let (response, observer) = switchy_async::sync::oneshot::channel();
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let called = calls.clone();
         let job = selected_effect_job(
             switchy_async::runtime::Handle::current(),
@@ -3043,7 +3054,8 @@ mod tests {
     async fn selected_effect_queue_rejection_releases_only_unused_admission() {
         for disconnected in [false, true] {
             let (instance, activation, invocation) = selected_effect_scope();
-            let (queue, receiver) = std::sync::mpsc::sync_channel::<SelectedRequestJob>(1);
+            let (queue, receiver) =
+                switchy_thread::sync::mpsc::sync_channel::<SelectedRequestJob>(1);
             if disconnected {
                 drop(receiver);
             } else {
@@ -3056,7 +3068,7 @@ mod tests {
                 );
                 assert!(matches!(
                     queue.try_send(job),
-                    Err(std::sync::mpsc::TrySendError::Full(_))
+                    Err(switchy_thread::sync::mpsc::TrySendError::Full(_))
                 ));
                 retire_selected_effect_scope(instance, activation, invocation).await;
                 continue;
@@ -3068,7 +3080,7 @@ mod tests {
             );
             assert!(matches!(
                 queue.try_send(job),
-                Err(std::sync::mpsc::TrySendError::Disconnected(_))
+                Err(switchy_thread::sync::mpsc::TrySendError::Disconnected(_))
             ));
             retire_selected_effect_scope(instance, activation, invocation).await;
         }
@@ -3273,7 +3285,7 @@ mod tests {
             bmux_plugin_sdk::decode_service_message(&encoded)?;
         drop(retained);
         drop(bridge);
-        let captured = std::thread::spawn(move || {
+        let captured = switchy_thread::thread::spawn(move || {
             let response = invoke_test_bridge(
                 Some(captured.clone()),
                 &bmux_ipc::Request::CurrentStreamProvenance,
@@ -3445,7 +3457,7 @@ mod tests {
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
             directory.path().join("s"),
         ));
-        let effects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let effects = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let observed = effects.clone();
         server
             .register_service_handler(
@@ -3561,7 +3573,7 @@ mod tests {
             )
             .unwrap();
         let executor = HostCallbackExecutor::get();
-        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (release, held) = switchy_thread::sync::mpsc::channel::<()>();
         let held = Arc::new(Mutex::new(held));
         while executor.slots.available_permits() > 1 {
             let permit = executor.slots.clone().try_acquire_owned().unwrap();
@@ -3726,14 +3738,14 @@ mod tests {
         let directory = private_scope_directory();
         let (slots, held) = full_selected_slots(0);
         let server = chained_server(&directory, &slots);
-        let deadline = Instant::now() + std::time::Duration::from_millis(50);
+        let deadline = switchy_time::instant_now() + std::time::Duration::from_millis(50);
         let authority = AuthenticatedServiceInvocation::new(
             server
                 .host_service_context()
                 .with_request_deadline(Some(deadline)),
         )
         .with_selected_slots(&slots);
-        let started = Instant::now();
+        let started = switchy_time::instant_now();
         let response = switchy_async::task::spawn_blocking(move || {
             authority.execute_response(&service_request("test.leaf", "leaf/v1"))
         })
@@ -3742,9 +3754,9 @@ mod tests {
         drop(held);
         // Not dispatched: refused at the deadline, not after the 30s slot wait.
         assert!(
-            started.elapsed() < HOST_SLOT_WAIT,
+            switchy_time::instant_now().saturating_duration_since(started) < HOST_SLOT_WAIT,
             "{:?}",
-            started.elapsed()
+            switchy_time::instant_now().saturating_duration_since(started)
         );
         assert!(
             matches!(&response, Err(bmux_plugin_sdk::PluginError::HostTimeout { details }) if details.contains("leaf/v1.read not dispatched")),
@@ -3777,20 +3789,20 @@ mod tests {
                 },
             )
             .unwrap();
-        let deadline = Instant::now() + std::time::Duration::from_millis(100);
+        let deadline = switchy_time::instant_now() + std::time::Duration::from_millis(100);
         let authority = AuthenticatedServiceInvocation::new(
             server
                 .host_service_context()
                 .with_request_deadline(Some(deadline)),
         );
-        let started = Instant::now();
+        let started = switchy_time::instant_now();
         let response = switchy_async::task::spawn_blocking(move || {
             authority.execute_response(&service_request("test.hung", "hung/v1"))
         })
         .await
         .unwrap();
         // Past the deadline the wait gets only its short grace, never the 30s limit.
-        let waited = started.elapsed();
+        let waited = switchy_time::instant_now().saturating_duration_since(started);
         assert!(waited < HOST_SLOT_WAIT, "{waited:?}");
         assert!(waited >= NESTED_REPLY_GRACE, "{waited:?}");
         assert!(
@@ -3802,7 +3814,7 @@ mod tests {
 
     #[test]
     fn a_call_inherits_its_requests_deadline_unless_it_sets_a_tighter_one() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         let request = now + std::time::Duration::from_secs(10);
         // Inside a request: inherited, and only tightened.
         assert_eq!(call_deadline(Some(request), None, now), Some(request));
@@ -3828,7 +3840,7 @@ mod tests {
 
     #[test]
     fn a_nested_reply_waits_as_long_as_the_client_request_it_serves() {
-        let now = Instant::now();
+        let now = switchy_time::instant_now();
         // No client deadline: the default.
         assert_eq!(nested_reply_wait(None, now), DEFAULT_NESTED_REPLY_WAIT);
         // A client that allows longer than the default is waited for that long.
@@ -3875,9 +3887,9 @@ mod tests {
     }
 
     /// A one-slot pool with its slot held until the returned sender is dropped.
-    fn held_pool() -> (HostCallbackExecutor, std::sync::mpsc::Sender<()>) {
+    fn held_pool() -> (HostCallbackExecutor, switchy_thread::sync::mpsc::Sender<()>) {
         let pool = HostCallbackExecutor::new(1);
-        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (release, held) = switchy_thread::sync::mpsc::channel::<()>();
         let permit = pool.slots.clone().try_acquire_owned().unwrap();
         pool.sender
             .try_send(Box::new(move || {
@@ -3987,30 +3999,30 @@ mod tests {
     #[test]
     fn selected_dispatcher_is_reused_and_runs_outside_tokio() {
         let executor = SelectedRequestExecutor::get().unwrap();
-        assert!(std::ptr::eq(
-            executor,
-            SelectedRequestExecutor::get().unwrap()
+        assert!(Arc::ptr_eq(
+            &executor,
+            &SelectedRequestExecutor::get().unwrap()
         ));
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
         assert!(
             executor
                 .sender
                 .try_send(Box::new(move || {
                     assert!(switchy_async::runtime::Handle::try_current().is_err());
                     assert!(!IN_BLOCKING_PLUGIN_WORKER.with(std::cell::Cell::get));
-                    sender.send(std::thread::current().id()).unwrap();
+                    sender.send(switchy_thread::thread::current().id()).unwrap();
                 }))
                 .is_ok()
         );
         let first = receiver
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
         assert!(
             executor
                 .sender
                 .try_send(Box::new(move || {
-                    sender.send(std::thread::current().id()).unwrap();
+                    sender.send(switchy_thread::thread::current().id()).unwrap();
                 }))
                 .is_ok()
         );
@@ -4070,7 +4082,7 @@ mod tests {
         request: &[u8],
     ) {
         use bmux_plugin::InvocationKernelDispatch;
-        std::thread::scope(|scope| {
+        switchy_thread::thread::scope(|scope| {
             scope
                 .spawn(|| {
                     let current_thread = switchy_async::runtime::Builder::new_current_thread()
@@ -4438,7 +4450,7 @@ mod tests {
         assert_ne!(captures[0].1.client_id(), captures[1].1.client_id());
         let mut workers = Vec::new();
         let mut commands = Vec::new();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = switchy_thread::sync::mpsc::channel();
         for index in 0..2 {
             let own = captures[index].0.clone();
             let other = captures[1 - index].0.clone();
@@ -4446,9 +4458,9 @@ mod tests {
             let other_context = captures[1 - index].1.clone();
             let expected = bindings.clone();
             let done_tx = done_tx.clone();
-            let (tx, rx) = std::sync::mpsc::channel::<[bool; 2]>();
+            let (tx, rx) = switchy_thread::sync::mpsc::channel::<[bool; 2]>();
             commands.push(tx);
-            workers.push(std::thread::spawn(move || {
+            workers.push(switchy_thread::thread::spawn(move || {
                 for valid in rx {
                     assert!(SERVICE_KERNEL_CONTEXT.with(|slot| slot.borrow().is_none()));
                     let outer = enter_service_kernel_context(other_context.clone());
@@ -5015,14 +5027,14 @@ mod tests {
         );
 
         // Deadline + grace timeout on hung call, with admission retained until settlement.
-        let deadline = Instant::now() + std::time::Duration::from_millis(50);
+        let deadline = switchy_time::instant_now() + std::time::Duration::from_millis(50);
         let timed_authority = AuthenticatedServiceInvocation::new(
             server
                 .host_service_context()
                 .with_request_deadline(Some(deadline)),
         )
         .with_selected_slots(&slots);
-        let started = Instant::now();
+        let started = switchy_time::instant_now();
         let timeout_err = timed_authority
             .invoke_service_async(
                 invocation.try_admit().unwrap(),
@@ -5036,7 +5048,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(started.elapsed() < HOST_SLOT_WAIT);
+        assert!(switchy_time::instant_now().saturating_duration_since(started) < HOST_SLOT_WAIT);
         assert!(
             matches!(timeout_err, bmux_plugin_sdk::PluginError::HostTimeout { ref details } if details.contains("hang/v1.wait unconfirmed")),
             "{timeout_err:?}"

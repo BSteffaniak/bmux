@@ -14,24 +14,29 @@ fn paths(root: &switchy_fs::standard::temp_dir::TempDir) -> ConfigPaths {
 #[cfg(unix)]
 #[test]
 fn shared_ancestor_preserves_lifetime_exclusion_and_rejects_claim_symlinks() {
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::os::unix::fs::symlink;
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    switchy_fs::sync::set_permissions(root.path(), switchy_fs::sync::Permissions::from_mode(0o777))
+        .unwrap();
     let paths = paths(&root);
     let claim = StartupOwnership::acquire(&paths).unwrap();
     assert!(StartupOwnership::acquire(&paths).is_err());
     assert_eq!(
-        std::fs::metadata(root.path()).unwrap().permissions().mode() & 0o777,
+        switchy_fs::sync::metadata(root.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
         0o777
     );
     drop(claim);
     let lock = paths.runtime_dir.join(CLAIM_NAME);
-    std::fs::remove_file(&lock).unwrap();
+    switchy_fs::sync::remove_file(&lock).unwrap();
     let target = root.path().join("untouched");
-    std::fs::write(&target, b"unchanged").unwrap();
+    switchy_fs::sync::write(&target, b"unchanged").unwrap();
     symlink(&target, &lock).unwrap();
     assert!(StartupOwnership::acquire(&paths).is_err());
-    assert_eq!(std::fs::read(&target).unwrap(), b"unchanged");
+    assert_eq!(switchy_fs::sync::read(&target).unwrap(), b"unchanged");
 }
 
 #[test]
@@ -41,7 +46,7 @@ fn clean_release_is_not_extended_by_an_inherited_open_description() {
     let first = StartupOwnership::acquire(&paths).unwrap();
     // try_clone shares the same open file description as a descriptor inherited
     // by fork, without racing another thread or relying on exec timing.
-    let inherited = first.claim_file.lock().unwrap().try_clone().unwrap();
+    let inherited = first.claim_file.lock().unwrap().inner().try_clone().unwrap();
     assert!(StartupOwnership::acquire(&paths).is_err());
     drop(first);
     let replacement = StartupOwnership::acquire(&paths).unwrap();
@@ -69,7 +74,7 @@ fn simultaneous_server_starts_have_one_lifetime_owner() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     let barrier = std::sync::Barrier::new(3);
-    std::thread::scope(|scope| {
+    switchy_thread::thread::scope(|scope| {
         let enter = || {
             barrier.wait();
             StartupOwnership::acquire(&paths)
@@ -86,9 +91,8 @@ fn simultaneous_server_starts_have_one_lifetime_owner() {
 #[cfg(unix)]
 #[test]
 fn clean_stop_socket_owner_fixture() {
-    use std::os::unix::fs::MetadataExt as _;
 
-    let Some(root) = std::env::var_os("BMUX_CLEAN_STOP_FIXTURE_ROOT") else {
+    let Some(root) = switchy_env::var_os("BMUX_CLEAN_STOP_FIXTURE_ROOT") else {
         return;
     };
     let root = std::path::PathBuf::from(root);
@@ -110,10 +114,10 @@ fn clean_stop_socket_owner_fixture() {
     let initialized: Result<()> =
         runtime.block_on(async { bmux_error::bail!("initialization failed") });
     assert!(initialized.is_err());
-    let metadata = std::fs::symlink_metadata(paths.server_socket()).unwrap();
+    let metadata = switchy_fs::sync::symlink_metadata(paths.server_socket()).unwrap();
     assert_eq!(
-        std::fs::read_to_string(paths.runtime_dir.join(CLAIM_NAME)).unwrap(),
-        format!("bmux-endpoint-v1 {} {}\n", metadata.dev(), metadata.ino())
+        switchy_fs::sync::read_to_string(paths.runtime_dir.join(CLAIM_NAME)).unwrap(),
+        endpoint_receipt(&metadata).unwrap()
     );
     drop(listener);
     drop(claim);
@@ -128,7 +132,7 @@ async fn clean_stop_then_restart_reclaims_only_recorded_socket() {
     // concurrent forks can inherit it until exec, correctly making it look live.
     // An isolated owner has no sibling threads forking; waiting for exit is the
     // deterministic close fence, not a refusal retry or relaxed ownership check.
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = switchy_process::Command::new(switchy_env::current_exe().unwrap())
         .args([
             "--exact",
             "runtime::startup_ownership::tests::clean_stop_socket_owner_fixture",
@@ -174,7 +178,7 @@ async fn live_and_replacement_and_unknown_endpoints_are_preserved() {
     drop(first);
     let next = StartupOwnership::acquire(&paths).unwrap();
     assert!(next.prepare_endpoint().await.is_err()); // live even with receipt
-    std::fs::remove_file(paths.server_socket()).unwrap();
+    switchy_fs::sync::remove_file(paths.server_socket()).unwrap();
     let replacement = switchy_async::net::UnixListener::bind(
         bmux_socket_path::address(&paths.server_socket()).unwrap(),
     )
@@ -182,17 +186,19 @@ async fn live_and_replacement_and_unknown_endpoints_are_preserved() {
     assert!(next.prepare_endpoint().await.is_err()); // new inode, not old receipt
     drop(replacement);
     assert!(next.prepare_endpoint().await.is_err()); // refused is not ownership
-    std::fs::remove_file(paths.server_socket()).unwrap();
-    std::fs::write(paths.server_socket(), b"preserve").unwrap();
+    switchy_fs::sync::remove_file(paths.server_socket()).unwrap();
+    switchy_fs::sync::write(paths.server_socket(), b"preserve").unwrap();
     assert!(next.prepare_endpoint().await.is_err());
-    assert_eq!(std::fs::read(paths.server_socket()).unwrap(), b"preserve");
-    std::fs::remove_file(paths.server_socket()).unwrap();
+    assert_eq!(
+        switchy_fs::sync::read(paths.server_socket()).unwrap(),
+        b"preserve"
+    );
+    switchy_fs::sync::remove_file(paths.server_socket()).unwrap();
     symlink(root.path().join("missing"), paths.server_socket()).unwrap();
     assert!(next.prepare_endpoint().await.is_err());
     assert!(
-        std::fs::symlink_metadata(paths.server_socket())
+        switchy_fs::sync::symlink_metadata(paths.server_socket())
             .unwrap()
-            .file_type()
             .is_symlink()
     );
     drop(original);
@@ -200,7 +206,7 @@ async fn live_and_replacement_and_unknown_endpoints_are_preserved() {
 
 #[test]
 fn lifecycle_child_before_readiness() {
-    let Some(root) = std::env::var_os("BMUX_LIFETIME_TEST_ROOT") else {
+    let Some(root) = switchy_env::var_os("BMUX_LIFETIME_TEST_ROOT") else {
         return;
     };
     let root = std::path::PathBuf::from(root);
@@ -211,7 +217,7 @@ fn lifecycle_child_before_readiness() {
         root.join("state"),
     );
     let claim = StartupOwnership::acquire(&paths).unwrap();
-    std::fs::write(root.join("child-claimed"), b"").unwrap();
+    switchy_fs::sync::write(root.join("child-claimed"), b"").unwrap();
     // This is an isolated fixture, not a production wait. The test parent kills
     // exactly its own child to prove the kernel releases ownership on crash,
     // or releases it on purpose; the claim is held until then.
@@ -219,16 +225,16 @@ fn lifecycle_child_before_readiness() {
         root.join("release-child").exists()
     });
     drop(claim);
-    std::fs::write(root.join("child-released"), b"").unwrap();
+    switchy_fs::sync::write(root.join("child-released"), b"").unwrap();
 }
 
 #[test]
 fn lifecycle_frontend_before_readiness() {
-    let Some(root) = std::env::var_os("BMUX_LIFETIME_FRONTEND_TEST_ROOT") else {
+    let Some(root) = switchy_env::var_os("BMUX_LIFETIME_FRONTEND_TEST_ROOT") else {
         return;
     };
     let root = std::path::PathBuf::from(root);
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = switchy_process::Command::new(switchy_env::current_exe().unwrap())
         .args([
             "--exact",
             "runtime::startup_ownership::tests::lifecycle_child_before_readiness",
@@ -236,9 +242,9 @@ fn lifecycle_frontend_before_readiness() {
         ])
         .env("BMUX_LIFETIME_TEST_ROOT", &root)
         .env_remove("BMUX_LIFETIME_FRONTEND_TEST_ROOT")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(switchy_process::Stdio::null())
+        .stdout(switchy_process::Stdio::null())
+        .stderr(switchy_process::Stdio::null())
         .spawn()
         .unwrap();
     // The test parent crashes this frontend. Child retains its independent claim.
@@ -250,7 +256,7 @@ fn lifecycle_frontend_before_readiness() {
 fn real_frontend_process_crash_before_readiness_keeps_server_owned() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
-    let mut frontend = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut frontend = switchy_process::Command::new(switchy_env::current_exe().unwrap())
         .args([
             "--exact",
             "runtime::startup_ownership::tests::lifecycle_frontend_before_readiness",
@@ -258,9 +264,9 @@ fn real_frontend_process_crash_before_readiness_keeps_server_owned() {
         ])
         .env("BMUX_LIFETIME_FRONTEND_TEST_ROOT", root.path())
         .env_remove("BMUX_LIFETIME_TEST_ROOT")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(switchy_process::Stdio::null())
+        .stdout(switchy_process::Stdio::null())
+        .stderr(switchy_process::Stdio::null())
         .spawn()
         .unwrap();
     until("the server fixture to claim", || {
@@ -270,7 +276,7 @@ fn real_frontend_process_crash_before_readiness_keeps_server_owned() {
     frontend.wait().unwrap();
     let excluded_after_frontend_crash = StartupOwnership::acquire(&paths).is_err();
     // Release only this fixture's detached child; never signal an inferred PID.
-    std::fs::write(root.path().join("release-child"), b"").unwrap();
+    switchy_fs::sync::write(root.path().join("release-child"), b"").unwrap();
     until("the server fixture to release", || {
         root.path().join("child-released").exists()
     });
@@ -289,16 +295,16 @@ fn frontend_loss_does_not_release_child_claim_and_server_crash_does() {
         .open(root.path().join("frontend.lock"))
         .unwrap();
     launch_lock.lock().unwrap();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = switchy_process::Command::new(switchy_env::current_exe().unwrap())
         .args([
             "--exact",
             "runtime::startup_ownership::tests::lifecycle_child_before_readiness",
             "--nocapture",
         ])
         .env("BMUX_LIFETIME_TEST_ROOT", root.path())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(switchy_process::Stdio::null())
+        .stdout(switchy_process::Stdio::null())
+        .stderr(switchy_process::Stdio::null())
         .spawn()
         .unwrap();
     let mut exited = None;
@@ -333,7 +339,7 @@ fn corrupt_and_future_receipts_fail_even_without_an_endpoint() {
         "bmux-endpoint-v1 1 broken\n",
         "bmux-endpoint-v1 1 2 extra\n",
     ] {
-        std::fs::write(paths.runtime_dir.join(CLAIM_NAME), receipt).unwrap();
+        switchy_fs::sync::write(paths.runtime_dir.join(CLAIM_NAME), receipt).unwrap();
         let claim = StartupOwnership::acquire(&paths).unwrap();
         let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
@@ -373,11 +379,11 @@ async fn windows_lifetime_claim_prevents_startup_and_pipe_name_remains_exclusive
 fn claim_path_must_not_be_symlink_or_directory() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
-    std::fs::create_dir_all(paths.runtime_dir.join(CLAIM_NAME)).unwrap();
+    switchy_fs::sync::create_dir_all(paths.runtime_dir.join(CLAIM_NAME)).unwrap();
     assert!(StartupOwnership::acquire(&paths).is_err());
     #[cfg(unix)]
     {
-        std::fs::remove_dir(paths.runtime_dir.join(CLAIM_NAME)).unwrap();
+        switchy_fs::sync::remove_dir(paths.runtime_dir.join(CLAIM_NAME)).unwrap();
         std::os::unix::fs::symlink(
             root.path().join("missing"),
             paths.runtime_dir.join(CLAIM_NAME),
@@ -390,10 +396,10 @@ fn claim_path_must_not_be_symlink_or_directory() {
 #[cfg(target_os = "linux")]
 #[test]
 fn process_name_fixture() {
-    if std::env::var_os("BMUX_PROCESS_NAME_TEST").is_none() {
+    if switchy_env::var_os("BMUX_PROCESS_NAME_TEST").is_none() {
         return;
     }
-    let name = || std::fs::read_to_string("/proc/self/comm").unwrap();
+    let name = || switchy_fs::sync::read_to_string("/proc/self/comm").unwrap();
     // Started through a descriptor: the kernel's name is not the program's.
     assert_ne!(name(), "bmux-companion-\n");
     // This runs on a test thread, as bootstrap may run on a runtime's.
@@ -408,16 +414,16 @@ fn process_name_fixture() {
 fn companion_started_through_a_descriptor_keeps_its_process_name() {
     use std::os::{fd::AsRawFd as _, unix::process::CommandExt as _};
 
-    let image = File::open(std::env::current_exe().unwrap()).unwrap();
+    let image = File::open(switchy_env::current_exe().unwrap()).unwrap();
     // The child resolves this in its own table, before close-on-exec applies.
-    let output = std::process::Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()))
+    let output = switchy_process::Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()))
         .arg0("/opt/bmux/bmux-companion-name")
         .args([
             "--exact",
             "runtime::startup_ownership::tests::process_name_fixture",
         ])
         .env("BMUX_PROCESS_NAME_TEST", "1")
-        .stdin(std::process::Stdio::null())
+        .stdin(switchy_process::Stdio::null())
         .output()
         .unwrap();
     assert!(

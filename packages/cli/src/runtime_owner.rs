@@ -10,7 +10,7 @@ struct RuntimePin {
     libraries: Arc<bmux_plugin::LoadedLibraries>,
     // The driver owns Runtime while any sender exists. Dropping the last sender
     // wakes the driver; Runtime is destroyed there, outside an async context.
-    _keepalive: std::sync::mpsc::Sender<()>,
+    _keepalive: switchy_thread::sync::mpsc::Sender<()>,
 }
 
 /// Root owner joins actual primary-runtime destruction. Never detaches cleanup.
@@ -19,9 +19,9 @@ pub struct RuntimeDriver {
     driver: Option<DriverThread>,
 }
 struct DriverThread {
-    join: std::thread::JoinHandle<()>,
+    join: switchy_thread::thread::JoinHandle<()>,
     // Disconnected only after the driver destroyed the runtime (or panicked).
-    finished: std::sync::mpsc::Receiver<()>,
+    finished: switchy_thread::sync::mpsc::Receiver<()>,
     pins: std::sync::Weak<RuntimePin>,
 }
 /// First notice while shutdown waits for retained execution pins.
@@ -78,13 +78,15 @@ impl DriverThread {
     /// creating site, label) and the runtime is abandoned rather than awaited
     /// forever; it is never destroyed while still referenced.
     fn join(self, bound: std::time::Duration) -> Result<(), RuntimeShutdownError> {
-        let started = std::time::Instant::now();
+        let started = switchy_time::Instant::now();
         let mut notice_at = RELEASE_NOTICE_AFTER;
         loop {
             let remaining = notice_at.min(bound).saturating_sub(started.elapsed());
             match self.finished.recv_timeout(remaining) {
-                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if started.elapsed() >= bound => {
+                Ok(()) | Err(switchy_thread::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(switchy_thread::sync::mpsc::RecvTimeoutError::Timeout)
+                    if started.elapsed() >= bound =>
+                {
                     let error = RuntimeShutdownError::Abandoned {
                         waited: started.elapsed(),
                         retained_pins: self.pins.strong_count(),
@@ -95,7 +97,7 @@ impl DriverThread {
                     // keeps owning the runtime until process exit.
                     return Err(error);
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(switchy_thread::sync::mpsc::RecvTimeoutError::Timeout) => {
                     let retained = self.pins.strong_count();
                     let waited = started.elapsed().as_secs();
                     switchy_log::warn!(
@@ -104,7 +106,7 @@ impl DriverThread {
                         bound_secs = bound.as_secs(),
                         "primary runtime shutdown waiting for retained execution owners"
                     );
-                    eprintln!(
+                    switchy_process::eprintln!(
                         "bmux: shutdown has waited {waited}s (bound {}s) for {retained} retained runtime owner pin(s); unresolved plugin cleanup keeps the primary runtime alive",
                         bound.as_secs()
                     );
@@ -127,9 +129,9 @@ impl RuntimeDriver {
             ));
         }
         let handle = runtime.handle();
-        let (keepalive, released) = std::sync::mpsc::channel();
-        let (finished_tx, finished) = std::sync::mpsc::channel::<()>();
-        let join = std::thread::Builder::new()
+        let (keepalive, released) = switchy_thread::sync::mpsc::channel();
+        let (finished_tx, finished) = switchy_thread::sync::mpsc::channel::<()>();
+        let join = switchy_thread::thread::Builder::new()
             .name("bmux-runtime-owner".into())
             .spawn(move || {
                 // Multi-thread runtime workers continue driving all accepted
@@ -198,7 +200,7 @@ impl Drop for RuntimeDriver {
             // The root must be dropped outside async execution. An unresolved
             // retained execution blocks shutdown up to the bound, never unloads.
             if let Err(error) = driver.join(bmux_plugin_runtime::teardown_timeout()) {
-                eprintln!("bmux: {error}");
+                switchy_process::eprintln!("bmux: {error}");
             }
         }
     }

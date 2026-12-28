@@ -10,7 +10,7 @@ use bmux_plugin::surface::{
 use bmux_tui::geometry::{Point, Rect};
 use bmux_tui::selection::{SelectionFragment, SelectionScene, SelectionScope};
 use bmux_tui::semantic::{SemanticRegion, SemanticScene};
-use std::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn stationary_pointer_follows_only_successfully_delivered_native_scene() {
@@ -455,7 +455,7 @@ impl AttachHost for ExpiringHold {
 #[test]
 fn a_hold_running_out_between_reads_is_not_a_backlog_without_a_deadline() {
     let host = ExpiringHold {
-        until: Instant::now(),
+        until: switchy_time::instant_now(),
         reads: std::cell::Cell::new(0),
     };
     let (backlogged, deadline) = output_backlog(&host);

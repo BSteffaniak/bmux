@@ -61,7 +61,7 @@ pub fn run_logs_profiles_list(state_dir: &std::path::Path, as_json: bool) -> Res
                 })
             })
             .collect::<Vec<_>>();
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&payload)
                 .context("failed encoding logs profiles list json")?
@@ -71,7 +71,7 @@ pub fn run_logs_profiles_list(state_dir: &std::path::Path, as_json: bool) -> Res
 
     for summary in summaries {
         let marker = if summary.active { "*" } else { " " };
-        println!(
+        switchy_process::println!(
             "{marker} {} ({} filters)",
             summary.name, summary.filter_count
         );
@@ -88,7 +88,7 @@ pub fn run_logs_profiles_show(
         moosicbox_log_watch::profile_show(&logs_watch_state_file_path(state_dir), profile)
             .map_err(log_watch_error)?;
     if as_json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "name": details.name,
@@ -104,22 +104,22 @@ pub fn run_logs_profiles_show(
         return Ok(0);
     }
 
-    println!("profile: {}", details.name);
-    println!("active: {}", if details.active { "yes" } else { "no" });
-    println!(
+    switchy_process::println!("profile: {}", details.name);
+    switchy_process::println!("active: {}", if details.active { "yes" } else { "no" });
+    switchy_process::println!(
         "lines: {}",
         details
             .lines
             .map_or_else(|| "(default)".to_string(), |value| value.to_string())
     );
-    println!("since: {}", details.since.as_deref().unwrap_or("(none)"));
-    println!(
+    switchy_process::println!("since: {}", details.since.as_deref().unwrap_or("(none)"));
+    switchy_process::println!(
         "quick filter: {}",
         details.quick_filter.as_deref().unwrap_or("(none)")
     );
-    println!("filters:");
+    switchy_process::println!("filters:");
     if details.filters.is_empty() {
-        println!("  (none)");
+        switchy_process::println!("  (none)");
     } else {
         for filter in &details.filters {
             let kind = match filter.kind {
@@ -135,7 +135,7 @@ pub fn run_logs_profiles_show(
             } else {
                 "disabled"
             };
-            println!("  - {kind} /{}/ ({case}, {enabled})", filter.pattern);
+            switchy_process::println!("  - {kind} /{}/ ({case}, {enabled})", filter.pattern);
         }
     }
     Ok(0)
@@ -144,27 +144,27 @@ pub fn run_logs_profiles_show(
 pub fn run_logs_profiles_delete(state_dir: &std::path::Path, profile: &str) -> Result<u8> {
     moosicbox_log_watch::profile_delete(&logs_watch_state_file_path(state_dir), profile)
         .map_err(log_watch_error)?;
-    println!("deleted profile '{profile}'");
+    switchy_process::println!("deleted profile '{profile}'");
     Ok(0)
 }
 
 pub fn run_logs_profiles_rename(state_dir: &std::path::Path, from: &str, to: &str) -> Result<u8> {
     moosicbox_log_watch::profile_rename(&logs_watch_state_file_path(state_dir), from, to)
         .map_err(log_watch_error)?;
-    println!("renamed profile '{from}' -> '{to}'");
+    switchy_process::println!("renamed profile '{from}' -> '{to}'");
     Ok(0)
 }
 
 pub fn run_logs_path(json: bool) -> Result<u8> {
     let path = active_log_file_path();
     if json {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({ "path": path }))
                 .context("failed to encode log path json")?
         );
     } else {
-        println!("{}", path.display());
+        switchy_process::println!("{}", path.display());
     }
     Ok(0)
 }
@@ -179,7 +179,7 @@ fn active_log_file_path_at(paths: &ConfigPaths) -> PathBuf {
         .join("server")
         .join("latest")
         .join("latest.log");
-    if segmented.exists() {
+    if switchy_fs::exists(&segmented) {
         return segmented;
     }
     bmux_diagnostic_log::newest_segment(&paths.logs_dir().join("bmux.log"))
@@ -190,7 +190,7 @@ fn active_log_watch_dir() -> PathBuf {
         .logs_dir()
         .join("server")
         .join("latest");
-    if segmented_dir.exists() {
+    if switchy_fs::exists(&segmented_dir) {
         segmented_dir
     } else {
         ConfigPaths::default().logs_dir()
@@ -198,11 +198,12 @@ fn active_log_watch_dir() -> PathBuf {
 }
 
 fn active_log_watch_prefix() -> &'static str {
-    if ConfigPaths::default()
-        .logs_dir()
-        .join("server")
-        .join("latest")
-        .exists()
+    if switchy_fs::exists(
+        ConfigPaths::default()
+            .logs_dir()
+            .join("server")
+            .join("latest"),
+    )
     {
         "server"
     } else {

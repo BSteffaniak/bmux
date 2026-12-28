@@ -35,7 +35,7 @@ use bmux_error::{Context, Result};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_plugin_sdk::definition::ComponentRole;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 pub struct OwnedFrontends {
     binder: Arc<bmux_plugin::ActivationBinder>,

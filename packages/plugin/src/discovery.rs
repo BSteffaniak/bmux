@@ -1,7 +1,6 @@
-use crate::{PluginManifest, PluginRegistry};
+use crate::{PluginManifest, PluginRegistry, files};
 use bmux_plugin_sdk::Result;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PLUGIN_MANIFEST_FILE: &str = "plugin.toml";
@@ -16,7 +15,7 @@ pub struct PluginDiscoveryReport {
 ///
 /// Returns an error when the plugin directory cannot be read.
 pub fn discover_plugin_manifests(plugins_dir: &Path) -> Result<PluginDiscoveryReport> {
-    if !plugins_dir.try_exists()? {
+    if !files::exists(plugins_dir)? {
         return Ok(PluginDiscoveryReport {
             search_root: plugins_dir.to_path_buf(),
             manifest_paths: Vec::new(),
@@ -24,12 +23,11 @@ pub fn discover_plugin_manifests(plugins_dir: &Path) -> Result<PluginDiscoveryRe
     }
 
     let mut manifests = BTreeSet::new();
-    for entry in fs::read_dir(plugins_dir)? {
-        let entry = entry?;
+    for entry in switchy_fs::sync::read_dir_sorted(plugins_dir)? {
         let path = entry.path();
-        if path.is_dir() {
+        if files::is_dir(&path) {
             let nested_manifest = path.join(DEFAULT_PLUGIN_MANIFEST_FILE);
-            if nested_manifest.is_file() {
+            if files::is_file(&nested_manifest) {
                 manifests.insert(nested_manifest);
             }
             continue;

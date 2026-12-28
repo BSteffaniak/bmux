@@ -890,7 +890,7 @@ impl SubcellRaster {
         }
         // Flat when the inner control points sit close to the chord.
         let (vx, vy) = (p[3].0 - p[0].0, p[3].1 - p[0].1);
-        let length = vx.hypot(vy).max(1e-9);
+        let length = libm::hypot(vx, vy).max(1e-9);
         let distance =
             |c: (f64, f64)| vx.mul_add(c.1 - p[0].1, -(vy * (c.0 - p[0].0))).abs() / length;
         if depth >= curve.max_depth || distance(p[1]).max(distance(p[2])) < curve.flatness {
@@ -944,7 +944,7 @@ impl SubcellRaster {
             for px in x0.max(0)..=x1.min(self.dot_width() - 1) {
                 // Dot indices on a viewport convert exactly.
                 #[allow(clippy::cast_precision_loss)]
-                let distance = (px as f64 + 0.5 - center.0).hypot(py as f64 + 0.5 - center.1);
+                let distance = libm::hypot(px as f64 + 0.5 - center.0, py as f64 + 0.5 - center.1);
                 let hit = if filled {
                     distance <= radius
                 } else {

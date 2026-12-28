@@ -9,7 +9,9 @@
 //! A zero duration applies a target at once: callers honoring a reduced-motion preference pass
 //! [`Duration::ZERO`] and keep the same code path.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// simulation-safe: times the caller gives
+use std::time::Instant;
 
 use crate::style::Easing;
 

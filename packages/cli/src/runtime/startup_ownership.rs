@@ -8,12 +8,12 @@
 //! This is a cooperating CLI lifecycle protocol, not protection from an actor
 //! with write access deliberately bypassing that protocol.
 
-use std::fs::{File, OpenOptions};
 #[cfg(unix)]
 use std::io::{Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::sync::Mutex;
+use switchy_fs::sync::{File, OpenOptions};
+use switchy_thread::sync::Mutex;
 
 use bmux_config::ConfigPaths;
 #[cfg(unix)]
@@ -33,7 +33,7 @@ pub(super) struct StartupOwnership {
 
 impl Drop for StartupOwnership {
     fn drop(&mut self) {
-        if std::process::id() != self.owner_process {
+        if switchy_process::id() != self.owner_process {
             return;
         }
         // flock belongs to the open file description, which a concurrent fork
@@ -53,10 +53,11 @@ impl Drop for StartupOwnership {
 pub(super) fn inherit_companion_startup_fence(
     paths: &bmux_config::ConfigPaths,
     foreground_internal: bool,
-) -> bmux_error::Result<Option<File>> {
+    // simulation-safe: only held; no simulated launch passes one
+) -> bmux_error::Result<Option<std::fs::File>> {
     use bmux_error::{Context as _, ensure};
-    let protocol = std::env::var_os("BMUX_COMPANION_STARTUP_LOCK_PROTOCOL");
-    let selected = std::env::var_os("BMUX_COMPANION_STARTUP_LOCK");
+    let protocol = switchy_env::var_os("BMUX_COMPANION_STARTUP_LOCK_PROTOCOL");
+    let selected = switchy_env::var_os("BMUX_COMPANION_STARTUP_LOCK");
     if protocol.is_none() && selected.is_none() {
         return Ok(None);
     }
@@ -73,17 +74,18 @@ pub(super) fn inherit_companion_startup_fence(
         path.is_absolute() && path == paths.runtime_dir.join("companion-startup.lock"),
         "companion startup fence selects different runtime"
     );
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     {
         use std::os::fd::AsFd as _;
         use std::os::unix::fs::MetadataExt as _;
         // Descriptor cloning retains the inherited open-file description and
         // sets CLOEXEC, so future execution children cannot prolong the fence.
-        let descriptor = std::io::stdin()
+        let descriptor = switchy_process::stdin()
             .as_fd()
             .try_clone_to_owned()
             .context("cannot retain companion startup fence")?;
-        let file = File::from(descriptor);
+        // Native only: no simulated launch passes a fence.
+        let file = std::fs::File::from(descriptor);
         let named = std::fs::symlink_metadata(&path)?;
         let opened = file.metadata()?;
         ensure!(
@@ -107,17 +109,20 @@ pub(super) fn inherit_companion_startup_fence(
         );
         Ok(Some(file))
     }
-    #[cfg(not(unix))]
+    #[cfg(any(not(unix), feature = "simulator"))]
     bmux_error::bail!("inherited companion startup fences are unsupported on this platform")
 }
 
 /// Verify inherited digest claims before any plugin may advertise them. Keep
 /// the opened image alive for the server lifetime. No environment mutation is
 /// safe here: bootstrap already runs inside a multithreaded Tokio runtime.
-pub(super) fn attest_managed_executable(foreground_internal: bool) -> Result<Option<File>> {
-    if std::env::var_os("BMUX_MANAGED_TARGET_IDENTITY").is_none() {
+pub(super) fn attest_managed_executable(
+    foreground_internal: bool,
+    // simulation-safe: only held; no simulated launch is managed
+) -> Result<Option<std::fs::File>> {
+    if switchy_env::var_os("BMUX_MANAGED_TARGET_IDENTITY").is_none() {
         ensure!(
-            std::env::var_os("BMUX_MANAGED_EXECUTABLE_SHA256").is_none(),
+            switchy_env::var_os("BMUX_MANAGED_EXECUTABLE_SHA256").is_none(),
             "executable attestation requires explicit managed launch"
         );
         return Ok(None);
@@ -126,17 +131,20 @@ pub(super) fn attest_managed_executable(foreground_internal: bool) -> Result<Opt
         foreground_internal,
         "managed executable attestation requires foreground launch"
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(feature = "simulator")))]
     {
         macos_attestation::verify().map(Some)
     }
     // Linux readiness hashes the kernel's /proc/self/exe handle directly.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(feature = "simulator")))]
     {
         restore_process_name();
         Ok(None)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(any(
+        feature = "simulator",
+        not(any(target_os = "linux", target_os = "macos"))
+    ))]
     bmux_error::bail!("managed executing-image attestation is unsupported on this platform")
 }
 
@@ -146,25 +154,26 @@ pub(super) fn attest_managed_executable(foreground_internal: bool) -> Result<Opt
 /// the kernel's process name as that descriptor's number, which `ps`, `top` and
 /// `pkill` would show. `argv[0]` still holds the companion's path. The name is
 /// only for people to read, so failing to set it never fails the start.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 fn restore_process_name() {
     use std::os::unix::ffi::OsStrExt as _;
 
-    let Some(program) = std::env::args_os().next() else {
+    let Some(program) = switchy_env::args_os().next() else {
         return;
     };
     if let Some(name) = std::path::Path::new(&program).file_name() {
         // Unlike prctl, this names the main thread (the process) from any
         // thread. The kernel keeps the first 15 bytes.
-        let _ = std::fs::write("/proc/self/comm", name.as_bytes());
+        let _ = switchy_fs::sync::write("/proc/self/comm", name.as_bytes());
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "simulator")))]
 mod macos_attestation {
     use bmux_error::{Context as _, Result, ensure};
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeSet;
+    // Native only, as is what it asks the kernel: no simulated launch is managed.
     use std::fs::{File, OpenOptions};
     use std::os::darwin::fs::MetadataExt as _;
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -284,15 +293,15 @@ mod macos_attestation {
     }
 
     pub(super) fn verify() -> Result<File> {
-        let claimed = std::env::var("BMUX_MANAGED_EXECUTABLE_SHA256")
+        let claimed = switchy_env::var("BMUX_MANAGED_EXECUTABLE_SHA256")
             .context("managed macOS launch requires verified executable SHA-256 evidence")?;
         let identity: serde_json::Value =
-            serde_json::from_str(&std::env::var("BMUX_MANAGED_TARGET_IDENTITY")?)?;
+            serde_json::from_str(&switchy_env::var("BMUX_MANAGED_TARGET_IDENTITY")?)?;
         ensure!(
             identity["companion_sha256"].as_str() == Some(claimed.as_str()),
             "managed executable claim differs from selected target"
         );
-        let executable = std::env::current_exe().context("locate candidate managed image")?;
+        let executable = switchy_env::current_exe().context("locate candidate managed image")?;
         let image = open(&executable)?;
         let metadata = image.metadata()?;
         ensure!(metadata.is_file(), "managed image is not a regular file");
@@ -334,7 +343,7 @@ mod macos_attestation {
                     && paths.insert(&artifact.path),
                 "invalid or duplicate managed bundle artifact path"
             );
-            let path = root.join(&artifact.path).canonicalize()?;
+            let path = switchy_fs::sync::canonicalize(root.join(&artifact.path))?;
             ensure!(
                 path.starts_with(&root),
                 "managed bundle artifact escapes its root"
@@ -413,22 +422,22 @@ impl StartupOwnership {
             .ensure_runtime_dir()
             .context("prepare runtime claim directory")?;
         let path = paths.runtime_dir.join(CLAIM_NAME);
-        if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+        if let Ok(metadata) = switchy_fs::sync::symlink_metadata(&path) {
             ensure!(
-                metadata.file_type().is_file(),
+                metadata.is_file(),
                 "runtime lifetime claim is not a regular file"
             );
         }
         #[cfg(unix)]
         let file = {
-            use std::os::unix::fs::OpenOptionsExt as _;
             OpenOptions::new()
                 .create(true)
                 .truncate(false)
                 .read(true)
                 .write(true)
                 .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .nofollow(true)
+                .nonblocking(true)
                 .open(&path)
         };
         #[cfg(not(unix))]
@@ -452,17 +461,16 @@ impl StartupOwnership {
         );
         #[cfg(unix)]
         {
-            use std::os::unix::fs::MetadataExt as _;
-            let named = std::fs::symlink_metadata(&path)?;
+            let named = switchy_fs::sync::symlink_metadata(&path)?;
             let opened = file.metadata()?;
             ensure!(
-                named.is_file() && named.dev() == opened.dev() && named.ino() == opened.ino(),
+                named.is_file() && named.is_same_file(&opened),
                 "runtime lifetime claim was replaced"
             );
         }
         Ok(Self {
             claim_file: Mutex::new(file),
-            owner_process: std::process::id(),
+            owner_process: switchy_process::id(),
             #[cfg(unix)]
             socket: paths.server_socket(),
             #[cfg(windows)]
@@ -475,7 +483,6 @@ impl StartupOwnership {
     #[cfg(unix)]
     pub(super) async fn prepare_endpoint(&self) -> Result<()> {
         {
-            use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
             let mut receipt = String::new();
             {
                 let mut file = self
@@ -490,16 +497,16 @@ impl StartupOwnership {
                 file.read_to_string(&mut receipt)?;
             }
             validate_receipt(&receipt)?;
-            let metadata = match std::fs::symlink_metadata(&self.socket) {
+            let metadata = match switchy_fs::sync::symlink_metadata(&self.socket) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
                 Err(error) => return Err(error).context("inspect claimed endpoint"),
             };
             ensure!(
-                metadata.file_type().is_socket(),
+                metadata.is_socket(),
                 "selected endpoint is not a socket; refusing reclamation"
             );
-            let expected = format!("bmux-endpoint-v1 {} {}\n", metadata.dev(), metadata.ino());
+            let expected = endpoint_receipt(&metadata)?;
             ensure!(
                 receipt == expected,
                 "selected endpoint {} has no matching ownership receipt (recorded: {:?}, observed: {:?}); refusing reclamation; verify the selected runtime is stopped before explicitly removing this socket",
@@ -507,12 +514,11 @@ impl StartupOwnership {
                 receipt.trim_end(),
                 expected.trim_end(),
             );
-            let probe = async {
-                switchy_async::net::UnixStream::connect(bmux_socket_path::address(&self.socket)?)
-                    .await
-            };
+            let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(self.socket.clone());
+            let probe = bmux_ipc::transport::LocalIpcStream::connect(&endpoint);
             match switchy_async::time::timeout(std::time::Duration::from_millis(500), probe).await {
-                Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
+                Ok(Err(bmux_ipc::transport::IpcTransportError::Io(error)))
+                    if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
                 Ok(Err(error)) => {
                     return Err(error).context("endpoint state uncertain; refusing reclamation");
                 }
@@ -521,14 +527,13 @@ impl StartupOwnership {
             }
             // Cooperating binders/removers hold this same lifetime claim. Recheck
             // identity to preserve a replacement installed before this operation.
-            let current = std::fs::symlink_metadata(&self.socket)?;
+            let current = switchy_fs::sync::symlink_metadata(&self.socket)?;
             ensure!(
-                current.file_type().is_socket()
-                    && current.dev() == metadata.dev()
-                    && current.ino() == metadata.ino(),
+                current.is_socket() && current.is_same_file(&metadata),
                 "selected endpoint was replaced; refusing reclamation"
             );
-            std::fs::remove_file(&self.socket).context("reclaim stopped owned endpoint")?;
+            switchy_fs::sync::remove_file(&self.socket)
+                .context("reclaim stopped owned endpoint")?;
         }
         Ok(())
     }
@@ -558,7 +563,7 @@ impl StartupOwnership {
     #[cfg(windows)]
     fn validate_windows_claim(&self) -> Result<()> {
         ensure!(
-            self.owner_process == std::process::id(),
+            self.owner_process == switchy_process::id(),
             "inherited runtime lifetime claim"
         );
         let file = self
@@ -602,25 +607,20 @@ impl StartupOwnership {
     #[cfg(unix)]
     pub(super) fn record_bound_endpoint(&self) -> Result<()> {
         {
-            use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-            let metadata = std::fs::symlink_metadata(&self.socket)
+            let metadata = switchy_fs::sync::symlink_metadata(&self.socket)
                 .context("capture bound endpoint receipt")?;
             ensure!(
-                metadata.file_type().is_socket(),
+                metadata.is_socket(),
                 "bound endpoint replaced by non-socket"
             );
+            let receipt = endpoint_receipt(&metadata)?;
             let mut file = self
                 .claim_file
                 .lock()
                 .map_err(|_| bmux_error::err!("lifetime claim poisoned"))?;
             file.seek(SeekFrom::Start(0))?;
             file.set_len(0)?;
-            writeln!(
-                file,
-                "bmux-endpoint-v1 {} {}",
-                metadata.dev(),
-                metadata.ino()
-            )?;
+            file.write_all(receipt.as_bytes())?;
             file.sync_data()?;
             drop(file);
         }
@@ -631,6 +631,13 @@ impl StartupOwnership {
     pub(super) fn record_bound_endpoint(&self) -> Result<()> {
         self.validate_windows_claim()
     }
+}
+
+/// What the owner of the endpoint with `metadata` records.
+#[cfg(unix)]
+fn endpoint_receipt(metadata: &switchy_fs::Metadata) -> Result<String> {
+    let id = metadata.file_id().context("endpoint has no identity")?;
+    Ok(format!("bmux-endpoint-v1 {} {}\n", id.dev, id.ino))
 }
 
 #[cfg(unix)]

@@ -23,12 +23,12 @@ pub(crate) async fn run(context: &NativeCommandContext) -> i32 {
     }
     match execute(context, operation).await {
         Ok((value, code)) => {
-            println!("{value}");
+            switchy_process::println!("{value}");
             code
         }
         Err(error) => {
-            eprintln!("recording process {operation}: {error:#}");
-            println!("{}", command_error_report(&error));
+            switchy_process::eprintln!("recording process {operation}: {error:#}");
+            switchy_process::println!("{}", command_error_report(&error));
             1
         }
     }
@@ -505,7 +505,7 @@ async fn command_send(
         }
         if args.flag("stdin") {
             inputs += 1;
-            std::io::stdin().take(1_048_577).read_to_end(&mut data)?;
+            switchy_process::stdin().take(1_048_577).read_to_end(&mut data)?;
         }
         ensure!(
             inputs == 1,
@@ -910,7 +910,7 @@ fn help(operation: &str) {
         ),
         _ => ("", ""),
     };
-    println!(
+    switchy_process::println!(
         "bmux recording process {operation} {flags}\n\nExample: bmux recording process {operation} {example}\n\nSecurity: requires dedicated isolated runtime; never targets live BMUX. Input and output may contain secrets. Direct argv only. Disconnect does not kill the process. Results are JSON; diagnostics stderr. Exit 0 success, 1 error, 124 timeout; run propagates program exit (capped at 255)."
     );
 }

@@ -648,12 +648,12 @@ pub async fn run(bmux: PathBuf, arguments: Vec<String>) -> Result<u8> {
         Command::List => {
             let sessions = driver.list()?;
             if global.json {
-                println!("{}", serde_json::to_string_pretty(&sessions)?);
+                switchy_process::println!("{}", serde_json::to_string_pretty(&sessions)?);
             } else if sessions.is_empty() {
-                println!("no drive sessions running");
+                switchy_process::println!("no drive sessions running");
             } else {
                 for session in sessions {
-                    println!("{}", session.render());
+                    switchy_process::println!("{}", session.render());
                 }
             }
             return Ok(0);
@@ -667,10 +667,10 @@ pub async fn run(bmux: PathBuf, arguments: Vec<String>) -> Result<u8> {
                 .collect::<Result<Vec<_>>>()?;
             let runs = driver.run_script(&source, &sizes, global.quiet()).await?;
             if global.json {
-                println!("{}", serde_json::to_string_pretty(&runs)?);
+                switchy_process::println!("{}", serde_json::to_string_pretty(&runs)?);
             } else {
                 for run in &runs {
-                    print!("{}", run.render());
+                    switchy_process::print!("{}", run.render());
                 }
             }
             return Ok(u8::from(runs.iter().any(|run| !run.passed)));
@@ -678,7 +678,7 @@ pub async fn run(bmux: PathBuf, arguments: Vec<String>) -> Result<u8> {
         Command::Watch => return driver.watch(session).await.map(|()| 0),
         Command::Mcp => return super::mcp::serve(driver).await.map(|()| 0),
         Command::Guide => {
-            print!("{}", guide());
+            switchy_process::print!("{}", guide());
             return Ok(0);
         }
         other => execute_with(&driver, other, session, global.quiet()).await,
@@ -686,20 +686,20 @@ pub async fn run(bmux: PathBuf, arguments: Vec<String>) -> Result<u8> {
     match report {
         Ok(report) => {
             if global.json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+                switchy_process::println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
-                print!("{}", report.render(global.detail(), global.styles));
+                switchy_process::print!("{}", report.render(global.detail(), global.styles));
             }
             Ok(u8::from(!report.ok))
         }
         Err(error) => {
             if global.json {
-                println!(
+                switchy_process::println!(
                     "{}",
                     serde_json::json!({ "ok": false, "error": format!("{error:#}") })
                 );
             } else {
-                eprintln!("bmux drive: {error:#}");
+                switchy_process::eprintln!("bmux drive: {error:#}");
             }
             Ok(2)
         }

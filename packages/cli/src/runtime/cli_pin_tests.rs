@@ -111,12 +111,12 @@ fn listed_commands(help: &str) -> Vec<String> {
 
 fn compare_with_fixture(name: &str, actual: &str) {
     let path = fixture_path(name);
-    if std::env::var_os("BMUX_UPDATE_CLI_PIN").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, actual).unwrap();
+    if switchy_env::var_os("BMUX_UPDATE_CLI_PIN").is_some() {
+        switchy_fs::sync::create_dir_all(path.parent().unwrap()).unwrap();
+        switchy_fs::sync::write(&path, actual).unwrap();
         return;
     }
-    let expected = std::fs::read_to_string(&path)
+    let expected = switchy_fs::sync::read_to_string(&path)
         .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
     if expected == actual {
         return;
@@ -218,7 +218,7 @@ fn split_corpus_line(line: &str) -> Vec<String> {
 #[test]
 fn invocation_corpus_matches_fixture() {
     let harness = Harness::new();
-    let corpus = std::fs::read_to_string(fixture_path("invocations.txt")).unwrap();
+    let corpus = switchy_fs::sync::read_to_string(fixture_path("invocations.txt")).unwrap();
     let mut out = String::new();
     for line in corpus.lines() {
         let line = line.trim();
@@ -249,7 +249,7 @@ fn shipped_key_bindings_pass_their_commands_declarations() {
         .collect();
     let profiles = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../config/profiles");
     for profile in std::fs::read_dir(profiles).unwrap() {
-        let text = std::fs::read_to_string(profile.unwrap().path()).unwrap();
+        let text = switchy_fs::sync::read_to_string(profile.unwrap().path()).unwrap();
         let bound = text.lines().filter_map(|line| line.split_once("= \""));
         actions.extend(bound.filter_map(|(_, action)| Some(action.rsplit_once('"')?.0.into())));
     }

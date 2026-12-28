@@ -16,6 +16,7 @@ mod tests;
 
 use std::any::Any;
 use std::sync::Arc;
+// simulation-safe: never read or written
 use std::sync::atomic::AtomicU8;
 
 use crate::geometry::Rect;
@@ -24,6 +25,7 @@ use crate::image_scene::subtract_rect;
 
 /// Has an address of its own in every copy of this crate a process loads. Not a constant, which
 /// a linker could fold with another.
+// simulation-safe: only its address is used
 static THIS_COPY: AtomicU8 = AtomicU8::new(0);
 
 /// Names one GPU context of this process.

@@ -29,6 +29,10 @@ bmux_wipe = { workspace = true }
 libm = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
+switchy_env = { workspace = true, features = ["std"] }
+switchy_process = { workspace = true, optional = true }
+switchy_simulation = { workspace = true, optional = true }
+switchy_time = { workspace = true, optional = true, features = ["std"] }
 switchy_async = { workspace = true, optional = true, features = [
     "io",
     "macros",
@@ -73,9 +77,21 @@ fail-on-warnings = [
     "bmux_text_edit/fail-on-warnings",
     "bmux_unicode_segmentation/fail-on-warnings",
     "bmux_wipe/fail-on-warnings",
+    "switchy_env/fail-on-warnings",
 ]
 serde = ["bmux_color/serde", "bmux_keyboard/serde", "bmux_text_edit/serde"]
-terminal-io = ["dep:bmux_terminal", "dep:switchy_async"]
+terminal-io = ["dep:bmux_terminal", "dep:switchy_async", "dep:switchy_time"]
+# The terminal and clock of a simulated process, in place of the system's.
+simulator = [
+    "bmux_cpu_dispatch/simulator",
+    "bmux_terminal?/simulator",
+    "dep:switchy_process",
+    "dep:switchy_simulation",
+    "switchy_async?/thread-simulator",
+    "switchy_env/simulator",
+    "switchy_process/simulator",
+    "switchy_time?/simulator",
+]
 # Frame snapshots (`snapshot`) for downstream test builds. Not for production.
 testing = []
 
@@ -87,9 +103,10 @@ ignored = ["bmux_plugin_ident", "bmux_plugin_schema"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# Only its rectangles, for cutting images. The terminal UI for the dashboard and the client never
-# runs inside a run.
-only = ["geometry.rs"]
+# The terminal itself (`terminal_io/input/simulated.rs` stands in), and readers and writers of it
+# that nothing uses here.
+native = ["linux_input.rs", "terminal/tty_output.rs", "terminal_io/input/unix.rs"]
+os-named-in = ["lib.rs", "terminal.rs", "terminal_io.rs"]
 
 # The runtime is only needed for `terminal-io`, so browser (wasm32) builds of the UI
 # primitives never link one. Natively it is the native runtime, except on Windows, which

@@ -2,7 +2,7 @@ use bmux_config::ConfigPaths;
 use bmux_diagnostic_log::LogFollower;
 use bmux_error::{Context, Result};
 use moosicbox_log_watch::{line_matches_since, parse_since_cutoff};
-use std::io::{self, Write};
+use std::io::Write;
 use std::time::Duration;
 
 pub fn run_logs_tail(lines: usize, since: Option<&str>, follow: bool) -> Result<u8> {
@@ -10,7 +10,7 @@ pub fn run_logs_tail(lines: usize, since: Option<&str>, follow: bool) -> Result<
     let Some(mut log) = LogFollower::start(logs_dir.join("server"), logs_dir.join("bmux.log"))
         .context("failed opening the log file")?
     else {
-        println!(
+        switchy_process::println!(
             "no log file in {} (expected prefix: bmux.log)",
             logs_dir.display()
         );
@@ -30,17 +30,17 @@ pub fn run_logs_tail(lines: usize, since: Option<&str>, follow: bool) -> Result<
         .collect::<Vec<_>>();
     let start = all_lines.len().saturating_sub(lines.max(1));
     for line in &all_lines[start..] {
-        println!("{line}");
+        switchy_process::println!("{line}");
     }
 
     if !follow {
         return Ok(0);
     }
     loop {
-        std::thread::sleep(Duration::from_millis(250));
+        switchy_thread::thread::sleep(Duration::from_millis(250));
         let appended = read(&mut log)?;
         if !appended.is_empty() {
-            let mut stdout = io::stdout().lock();
+            let mut stdout = switchy_process::stdout().lock();
             stdout
                 .write_all(&appended)
                 .and_then(|()| stdout.flush())

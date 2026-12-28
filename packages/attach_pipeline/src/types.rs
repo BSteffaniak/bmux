@@ -2,8 +2,10 @@ use bmux_attach_layout_protocol::{AttachInputModeState, AttachMouseProtocolState
 use bmux_plugin::{ExtensionRect, RenderExtensionLayer, TerminalGraphicFill, TerminalRgba};
 use bmux_terminal_grid::{GridLimits, PhysicalRow, TerminalGridStream, TerminalProtocolTracker};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// simulation-safe: times the caller gives
+use std::time::Instant;
+use switchy_thread::sync::Mutex;
 
 /// How long a pane's synchronized update (DEC mode 2026) may hold its last finished frame.
 ///

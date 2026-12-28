@@ -17,11 +17,11 @@ use bmux_sessions_plugin_api::sessions_state::{self, SessionSummary};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Command as ProcessCommand;
 use switchy_log::filter::Filter;
-use switchy_log::fmt::{FmtLayer, Stderr};
+use switchy_log::fmt::{Clock, FmtLayer};
 use switchy_log::registry::{Layer, Registry};
 use switchy_log::{Level, LevelFilter, warn};
+use switchy_process::Command as ProcessCommand;
 use switchy_uuid::Uuid;
 
 const BOOTSTRAP_RECORDING_START_ENV: &str = "BMUX_BOOTSTRAP_RECORDING_START";
@@ -256,7 +256,7 @@ pub(super) fn next_default_tab_name(sessions: &[SessionSummary]) -> String {
     }
 }
 
-fn open_server_startup_log(runtime_dir: &std::path::Path) -> Result<std::fs::File> {
+fn open_server_startup_log(runtime_dir: &std::path::Path) -> Result<switchy_fs::sync::File> {
     ConfigPaths::local_ipc_policy()
         .prepare_private_directory(runtime_dir, false)
         .with_context(|| {
@@ -266,20 +266,17 @@ fn open_server_startup_log(runtime_dir: &std::path::Path) -> Result<std::fs::Fil
             )
         })?;
     let startup_log = runtime_dir.join("server-startup.log");
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).write(true).truncate(true);
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "only Unix has the flags below"))]
+    let mut options = switchy_fs::sync::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        options = options.mode(0o600).nofollow(true).nonblocking(true);
     }
-    if let Ok(metadata) = std::fs::symlink_metadata(&startup_log) {
-        bmux_error::ensure!(
-            metadata.is_file() && !metadata.file_type().is_symlink(),
-            "startup log is not a regular file"
-        );
+    if let Ok(metadata) = switchy_fs::sync::symlink_metadata(&startup_log) {
+        bmux_error::ensure!(metadata.is_file(), "startup log is not a regular file");
     }
     options.open(&startup_log).with_context(|| {
         format!(
@@ -291,7 +288,7 @@ fn open_server_startup_log(runtime_dir: &std::path::Path) -> Result<std::fs::Fil
 
 fn startup_diagnostics_tail(path: &std::path::Path) -> String {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = std::fs::File::open(path) else {
+    let Ok(mut file) = switchy_fs::sync::File::open(path) else {
         return "startup diagnostics unavailable".into();
     };
     let length = file.metadata().map_or(0, |metadata| metadata.len());
@@ -306,7 +303,7 @@ fn startup_diagnostics_tail(path: &std::path::Path) -> String {
 mod daemon_windows;
 
 #[cfg(unix)]
-type DaemonChild = std::process::Child;
+type DaemonChild = switchy_process::Child;
 #[cfg(windows)]
 use daemon_windows::DaemonChild;
 
@@ -322,16 +319,16 @@ use daemon_windows::DaemonChild;
 )]
 fn spawn_daemon(
     command: &mut ProcessCommand,
-    stderr: std::fs::File,
+    stderr: switchy_fs::sync::File,
 ) -> std::io::Result<DaemonChild> {
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt as _;
+        use switchy_process::unix::CommandExt as _;
         // Terminal Ctrl-C targets the foreground process group, not the daemon.
         command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::from(stderr))
+            .stdin(switchy_process::Stdio::null())
+            .stdout(switchy_process::Stdio::null())
+            .stderr(switchy_process::Stdio::from(stderr))
             .process_group(0)
             .spawn()
     }
@@ -396,7 +393,7 @@ where
                 return Ok(true);
             }
             if last_report.elapsed() >= std::time::Duration::from_secs(5) {
-                eprintln!(
+                switchy_process::eprintln!(
                     "bmux server is still starting (pid {}); waiting for readiness; Ctrl-C stops waiting without stopping the daemon; startup diagnostics: {}",
                     child.id(),
                     startup_log.display(),
@@ -444,7 +441,7 @@ fn server_start_child_arguments(
 #[cfg(test)]
 #[test]
 fn server_start_future_size_diagnostic() {
-    eprintln!(
+    switchy_process::eprintln!(
         "server_start_inner bytes={}",
         super::dispatch::future_size(|| {
             run_server_start_inner(
@@ -458,7 +455,7 @@ fn server_start_future_size_diagnostic() {
             )
         })
     );
-    eprintln!(
+    switchy_process::eprintln!(
         "plugin_bridge bytes={}",
         super::dispatch::future_size(|| {
             let (_, rx) = switchy_async::sync::watch::channel(false);
@@ -562,7 +559,7 @@ async fn run_server_start_inner(
         None => startup_recording_from_env()?,
     };
     if server_is_running(local_connection_context).await? {
-        println!("bmux server is already running");
+        switchy_process::println!("bmux server is already running");
         return Ok(1);
     }
 
@@ -589,8 +586,10 @@ async fn run_server_start_inner(
     )?;
     if daemon && !foreground_internal {
         let executable =
-            std::env::current_exe().context("failed to resolve bmux executable path")?;
-        let log_level = EFFECTIVE_LOG_LEVEL.get().copied().unwrap_or(Level::INFO);
+            switchy_env::current_exe().context("failed to resolve bmux executable path")?;
+        let log_level = EFFECTIVE_LOG_LEVEL
+            .with(|level| level.get().copied())
+            .unwrap_or(Level::INFO);
         // The level goes to the server as an argument, not as `BMUX_LOG_LEVEL`:
         // panes inherit the server's environment, and a level in every pane's
         // environment would send each bmux command's log lines to its terminal.
@@ -671,7 +670,7 @@ async fn run_server_start_inner(
             Err(error) => return Err(error),
         };
         if !ready {
-            eprintln!(
+            switchy_process::eprintln!(
                 "Stopped waiting for daemon startup (pid {}); readiness is unconfirmed; daemon left running; startup diagnostics: {}",
                 child.id(),
                 startup_log.display(),
@@ -679,7 +678,7 @@ async fn run_server_start_inner(
             return Ok(130);
         }
 
-        println!("bmux server started in daemon mode (pid {})", child.id());
+        switchy_process::println!("bmux server started in daemon mode (pid {})", child.id());
         return Ok(0);
     }
 
@@ -864,8 +863,8 @@ async fn run_server_start_inner(
     for plugin in loaded_plugins.iter() {
         forward_plugin_publications(&server, &plugin.declaration);
     }
-    write_server_pid_file(std::process::id())?;
-    write_server_runtime_metadata(std::process::id())?;
+    write_server_pid_file(switchy_process::id())?;
+    write_server_runtime_metadata(switchy_process::id())?;
     let server_identity = crate::connection::read_server_runtime_metadata()?
         .context("server metadata missing after publication")?;
     server
@@ -952,7 +951,7 @@ async fn run_server_start_inner(
     // nothing has changed that the last server did not save.
     let (signalled_tx, signalled_rx) = switchy_async::sync::oneshot::channel();
     let signalled = move || {
-        let _ = signalled_tx.send(std::time::SystemTime::now());
+        let _ = signalled_tx.send(switchy_time::now());
     };
     if let Err(error) = super::shutdown_signals::watch(signalled) {
         warn!("signals will end the server without a final save: {error}");
@@ -973,7 +972,7 @@ async fn run_server_start_inner(
                 .general
                 .default_shell
                 .clone()
-                .or_else(|| std::env::var("SHELL").ok())
+                .or_else(|| switchy_env::var("SHELL").ok())
                 .unwrap_or_else(|| "/bin/sh".into());
             return listener.serve(&shell).await;
         }
@@ -1271,7 +1270,7 @@ fn set_startup_recording_env(
 }
 
 fn startup_recording_from_env() -> Result<Option<ManualRecordingStartOptions>> {
-    let Ok(value) = std::env::var(BOOTSTRAP_RECORDING_START_ENV) else {
+    let Ok(value) = switchy_env::var(BOOTSTRAP_RECORDING_START_ENV) else {
         return Ok(None);
     };
     serde_json::from_str(&value)
@@ -1399,7 +1398,7 @@ fn resolve_pane_runtime_shell(config: &BmuxConfig) -> String {
         return shell.clone();
     }
     // Git Bash and MSYS export `SHELL` as a POSIX path native Windows cannot run.
-    if let Ok(shell) = std::env::var("SHELL")
+    if let Ok(shell) = switchy_env::var("SHELL")
         && !shell.trim().is_empty()
         && !(cfg!(windows) && shell.starts_with('/'))
     {
@@ -1407,8 +1406,8 @@ fn resolve_pane_runtime_shell(config: &BmuxConfig) -> String {
     }
     if cfg!(windows) {
         windows_default_shell(
-            std::env::var_os("PATH").as_deref(),
-            std::env::var_os("COMSPEC"),
+            switchy_env::var_os("PATH").as_deref(),
+            switchy_env::var_os("COMSPEC"),
         )
     } else {
         "/bin/sh".to_string()
@@ -1467,10 +1466,10 @@ fn resolve_pane_runtime_term(config: &BmuxConfig) -> String {
 }
 
 fn check_terminfo_available(term: &str) -> bool {
-    std::process::Command::new("infocmp")
+    switchy_process::Command::new("infocmp")
         .arg(term)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(switchy_process::Stdio::null())
+        .stderr(switchy_process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
 }
@@ -1655,13 +1654,14 @@ pub(super) fn init_logging(
     file_only: bool,
     scope: LogProcessScope,
 ) -> Option<RuntimeLoggingHandle> {
+    let configured = switchy_env::var_os("BMUX_LOG_LEVEL");
     let level = resolve_log_level(
         verbose,
         cli_level,
-        std::env::var("BMUX_LOG_LEVEL").ok().as_deref(),
+        configured.as_ref().and_then(|level| level.to_str()),
     );
     let event_level = event_level(level);
-    let _ = EFFECTIVE_LOG_LEVEL.set(event_level);
+    let _ = EFFECTIVE_LOG_LEVEL.with(|level| level.set(event_level));
 
     let paths = resolve_logging_paths();
     let runtime_level = match level {
@@ -1678,7 +1678,7 @@ pub(super) fn init_logging(
     let mode = log_mode_for_scope(&config, scope);
     let stderr_level = stderr_log_level(
         file_only,
-        verbose || log_level_requested(std::env::args_os(), std::env::var_os("BMUX_LOG_LEVEL")),
+        verbose || log_level_requested(switchy_env::args_os(), configured),
         event_level,
     );
     if mode == DiagnosticLogMode::Segmented {
@@ -1689,19 +1689,19 @@ pub(super) fn init_logging(
                     ..
                 } = &handle
                 {
-                    let _ = LOG_CONTROL.set(control_handle.control());
+                    let _ = LOG_CONTROL.with(|control| control.set(control_handle.control()));
                 }
                 switchy_log::info!(
                     scope = ?scope,
                     mode = ?mode,
                     file_only,
-                    pid = std::process::id(),
+                    pid = switchy_process::id(),
                     "logging.initialized"
                 );
                 return Some(handle);
             }
             Err(error) => {
-                eprintln!("bmux warning: failed to initialize segmented logging: {error}");
+                switchy_process::eprintln!("bmux warning: failed to initialize segmented logging: {error}");
             }
         }
         return None;
@@ -1725,7 +1725,7 @@ pub(super) fn init_logging(
                 file = Some(handle);
             }
             Err(error) => {
-                eprintln!("bmux warning: failed to initialize file logging: {error}");
+                switchy_process::eprintln!("bmux warning: failed to initialize file logging: {error}");
                 return None;
             }
         }
@@ -1743,7 +1743,7 @@ pub(super) fn init_logging(
                 scope = ?scope,
                 mode = ?mode,
                 file_only,
-                pid = std::process::id(),
+                pid = switchy_process::id(),
                 "logging.initialized"
             );
             return Some(RuntimeLoggingHandle::Moosicbox {
@@ -1753,7 +1753,7 @@ pub(super) fn init_logging(
             });
         }
         Err(error) => {
-            eprintln!("bmux warning: failed to initialize file logging: {error}");
+            switchy_process::eprintln!("bmux warning: failed to initialize file logging: {error}");
         }
     }
     None
@@ -1801,12 +1801,12 @@ fn stderr_layer(
     level: Level,
     scope: LogProcessScope,
 ) -> (FmtLayer, Option<(BackgroundWriter, BackgroundGuard)>) {
-    use std::io::IsTerminal as _;
+    use switchy_process::IsTerminal as _;
     let queue = match scope {
         LogProcessScope::Server => BackgroundWriter::start(
             "bmux-stderr-log",
             QueueLimit::default(),
-            std::io::stderr(),
+            switchy_process::stderr(),
             |count| format!("bmux: {count} log lines were dropped here\n").into_bytes(),
         )
         .ok(),
@@ -1817,11 +1817,12 @@ fn stderr_layer(
             let writer = writer.clone();
             FmtLayer::new(move || writer.clone())
         }
-        None => FmtLayer::new(Stderr),
+        None => FmtLayer::new(switchy_process::stderr),
     };
     (
         layer
-            .with_ansi(std::io::stderr().is_terminal())
+            .with_timer(Clock(switchy_time::now))
+            .with_ansi(switchy_process::stderr().is_terminal())
             .with_level(LevelFilter::from_level(level)),
         queue,
     )
@@ -1837,9 +1838,9 @@ fn flush_on_panic(writers: Vec<BackgroundWriter>) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         previous(panic);
-        let deadline = std::time::Instant::now() + WAIT;
+        let deadline = switchy_time::Instant::now() + WAIT;
         for writer in &writers {
-            writer.flush(deadline.saturating_duration_since(std::time::Instant::now()));
+            writer.flush(deadline.saturating_duration_since(switchy_time::Instant::now()));
         }
     }));
 }
@@ -1889,7 +1890,7 @@ fn log_files(
         root_dir,
         kind: kind.to_owned(),
         file_prefix: file_prefix.to_owned(),
-        run_id: format!("{}-{}", std::process::id(), Uuid::new_v4()),
+        run_id: format!("{}-{}", switchy_process::id(), Uuid::new_v4()),
         mode,
         segment_bytes: (limits.segment_mb as u64).saturating_mul(MIB),
         retention_days: limits.retention_days,
@@ -1921,6 +1922,7 @@ fn unified_file_layer(
     })?;
     let writer = queue.0.clone();
     let layer = FmtLayer::new(move || writer.clone())
+        .with_timer(Clock(switchy_time::now))
         .with_ansi(false)
         .with_target(false);
     Ok((layer, queue, handle))
@@ -1937,7 +1939,9 @@ fn init_segmented_logging(
     let (writer, handle) = DiagnosticLogWriter::start(files)?;
     let (non_blocking_writer, guard) = moosicbox_log_runtime::writer::non_blocking(writer);
     let filter = Filter::try_new(&default_log_filter(runtime_level))?;
-    let mut layers: Vec<Box<dyn Layer>> = vec![Box::new(FmtLayer::new(non_blocking_writer))];
+    let mut layers: Vec<Box<dyn Layer>> = vec![Box::new(
+        FmtLayer::new(non_blocking_writer).with_timer(Clock(switchy_time::now)),
+    )];
     let mut background = Vec::new();
     if let Some(level) = stderr_level {
         let (layer, queued) = stderr_layer(level, scope);
@@ -1968,8 +1972,8 @@ fn resolve_logging_paths() -> moosicbox_log_runtime::LogRuntimePaths {
             log_dir_env: "BMUX_LOG_DIR",
         });
 
-    if std::env::var_os("BMUX_LOG_DIR").is_none()
-        && let Some(state_dir) = std::env::var_os("BMUX_STATE_DIR")
+    if switchy_env::var_os("BMUX_LOG_DIR").is_none()
+        && let Some(state_dir) = switchy_env::var_os("BMUX_STATE_DIR")
     {
         paths.log_dir = PathBuf::from(state_dir).join("logs");
     }
@@ -2108,7 +2112,7 @@ mod tests {
     /// log files and the diagnostics file, timestamps removed.
     fn pinned_output(scope: &str, env: &[(&str, &str)]) -> String {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut command = switchy_process::Command::new(switchy_env::current_exe().unwrap());
         command
             .args([
                 "--exact",
@@ -2181,7 +2185,7 @@ mod tests {
 
     #[test]
     fn logging_output_is_pinned() {
-        if let Some(scope) = std::env::var_os("BMUX_TEST_PINNED_LOG_CHILD") {
+        if let Some(scope) = switchy_env::var_os("BMUX_TEST_PINNED_LOG_CHILD") {
             let (level, file_only, scope) = match scope.to_str().unwrap() {
                 "command" => (LogLevel::Info, false, LogProcessScope::Command),
                 "server" => (LogLevel::Debug, true, LogProcessScope::Server),
@@ -2200,7 +2204,7 @@ mod tests {
         ]
         .map(|(scope, env)| format!("=== {scope} {env:?}\n{}", pinned_output(scope, env)))
         .join("\n");
-        if let Some(path) = std::env::var_os("BMUX_TEST_PINNED_LOG_WRITE") {
+        if let Some(path) = switchy_env::var_os("BMUX_TEST_PINNED_LOG_WRITE") {
             std::fs::write(path, &actual).unwrap();
         }
         assert_eq!(actual, PINNED_LOG_OUTPUT);
@@ -2317,7 +2321,7 @@ state/diagnostics/events.jsonl:
     fn a_panic_leaves_the_servers_last_lines_on_disk() {
         // The logger and the panic hook are process-global; and the child dies
         // without dropping its logging handle, as in a crash.
-        if std::env::var_os("BMUX_TEST_PANIC_LOG_CHILD").is_some() {
+        if switchy_env::var_os("BMUX_TEST_PANIC_LOG_CHILD").is_some() {
             let _logging_guard = init_logging(
                 None,
                 false,
@@ -2326,7 +2330,7 @@ state/diagnostics/events.jsonl:
                 LogProcessScope::Server,
             )
             .expect("initialize server logging");
-            let crashed = std::thread::spawn(|| {
+            let crashed = switchy_thread::thread::spawn(|| {
                 for number in 0..500 {
                     switchy_log::warn!(target: "bmux", number, "before the crash");
                 }
@@ -2336,7 +2340,7 @@ state/diagnostics/events.jsonl:
             std::process::abort();
         }
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = switchy_process::Command::new(switchy_env::current_exe().unwrap())
             .args([
                 "--exact",
                 "--nocapture",
@@ -2360,7 +2364,7 @@ state/diagnostics/events.jsonl:
     fn command_logging_flushes_final_record_on_return() {
         // The tracing subscriber is process-global; use a fresh process so no
         // other test can install it or retain this command's logging handle.
-        if std::env::var_os("BMUX_TEST_COMMAND_LOG_CHILD").is_some() {
+        if switchy_env::var_os("BMUX_TEST_COMMAND_LOG_CHILD").is_some() {
             let _logging_guard = init_logging(
                 None,
                 false,
@@ -2379,7 +2383,7 @@ state/diagnostics/events.jsonl:
         let mut counts = Vec::new();
         for _ in 0..3 {
             let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let status = switchy_process::Command::new(switchy_env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "runtime::bootstrap::tests::command_logging_flushes_final_record_on_return",
@@ -2437,7 +2441,8 @@ state/diagnostics/events.jsonl:
     #[switchy_async::test]
     async fn daemon_observation_preserves_starting_owner_then_accepts_readiness_and_exit() {
         use crate::runtime::startup_ownership::StartupOwnership;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        use switchy_time::Instant;
 
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = ConfigPaths::new(
@@ -2446,14 +2451,14 @@ state/diagnostics/events.jsonl:
             root.path().join("data"),
             root.path().join("state"),
         );
-        let mut command = ProcessCommand::new(std::env::current_exe().unwrap());
+        let mut command = ProcessCommand::new(switchy_env::current_exe().unwrap());
         command
             .args([
                 "--exact",
                 "runtime::startup_ownership::tests::lifecycle_child_before_readiness",
             ])
             .env("BMUX_LIFETIME_TEST_ROOT", root.path());
-        let stderr = std::fs::File::create(root.path().join("child-stderr.log")).unwrap();
+        let stderr = switchy_fs::sync::File::create(root.path().join("child-stderr.log")).unwrap();
         #[cfg(unix)]
         let mut child = spawn_daemon(&mut command, stderr).unwrap();
         // The test runner's job forbids the production breakaway.

@@ -17,6 +17,7 @@
 
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
+// simulation-safe: times the caller gives
 use std::time::Instant;
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;

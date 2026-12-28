@@ -2,6 +2,8 @@
 
 use std::io::{self, Write};
 use std::pin::Pin;
+// simulation-safe: one simulated process's, or of what runs the simulation
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -209,43 +211,56 @@ fn pop_keyboard_enhancement_flags<W: Write>(writer: &mut W) -> io::Result<()> {
     writer.flush()
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, feature = "simulator"))]
 pub mod input;
 
-// 0: no owner, 1: exclusive raw owner, 2: permanent shared-reader owner.
-static INPUT_OWNER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Who reads the process's terminal. 0: no owner, 1: exclusive raw owner, 2: permanent
+/// shared-reader owner.
+#[derive(Default)]
+struct InputOwner(AtomicU8);
 
-#[cfg(unix)]
-pub(super) fn claim_raw_input() -> bool {
-    INPUT_OWNER
-        .compare_exchange(
-            0,
-            1,
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-        )
-        .is_ok()
+/// That of the simulated process, or of what runs the simulation.
+#[cfg(feature = "simulator")]
+fn input_owner() -> std::sync::Arc<InputOwner> {
+    // simulation-safe: only what runs the simulation has this one
+    static HOST: std::sync::OnceLock<std::sync::Arc<InputOwner>> = std::sync::OnceLock::new();
+
+    if switchy_process::simulator::current().is_some() {
+        switchy_simulation::process::state()
+    } else {
+        std::sync::Arc::clone(HOST.get_or_init(std::sync::Arc::default))
+    }
 }
-#[cfg(unix)]
+
+#[cfg(not(feature = "simulator"))]
+fn input_owner() -> &'static InputOwner {
+    static OWNER: std::sync::OnceLock<InputOwner> = std::sync::OnceLock::new();
+    OWNER.get_or_init(InputOwner::default)
+}
+
+/// Make `owner` the owner if there is none.
+fn claim_input(owner: u8) -> Result<u8, u8> {
+    input_owner()
+        .0
+        .compare_exchange(0, owner, Ordering::SeqCst, Ordering::SeqCst)
+}
+
+#[cfg(any(unix, feature = "simulator"))]
+pub(super) fn claim_raw_input() -> bool {
+    claim_input(1).is_ok()
+}
+#[cfg(any(unix, feature = "simulator"))]
 pub(super) fn release_raw_input() {
-    INPUT_OWNER.store(0, std::sync::atomic::Ordering::SeqCst);
+    input_owner().0.store(0, Ordering::SeqCst);
 }
 fn claim_legacy_input() -> bool {
-    matches!(
-        INPUT_OWNER.compare_exchange(
-            0,
-            2,
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst
-        ),
-        Ok(_) | Err(2)
-    )
+    matches!(claim_input(2), Ok(_) | Err(2))
 }
 
 /// Whether the process has initialized the shared `bmux_terminal` input reader.
 #[must_use]
 pub fn legacy_input_used() -> bool {
-    INPUT_OWNER.load(std::sync::atomic::Ordering::SeqCst) == 2
+    input_owner().0.load(Ordering::SeqCst) == 2
 }
 
 /// Async terminal event stream converted into backend-neutral BMUX events.

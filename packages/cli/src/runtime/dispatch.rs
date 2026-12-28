@@ -35,8 +35,8 @@ pub(super) fn future_size<F: std::future::Future>(_: impl FnOnce() -> F) -> usiz
 }
 
 pub fn startup_future_marker(label: &str, bytes: usize) {
-    if std::env::var_os("BMUX_DIAG_STARTUP_FUTURES").is_some() {
-        eprintln!("startup.future {label} bytes={bytes}");
+    if switchy_env::var_os("BMUX_DIAG_STARTUP_FUTURES").is_some() {
+        switchy_process::eprintln!("startup.future {label} bytes={bytes}");
     }
 }
 
@@ -66,18 +66,18 @@ fn startup_future_size_diagnostic() {
         command: ServerCommand::Status { json: false },
     };
     let context = ConnectionContext::new(Some("local"));
-    eprintln!(
+    switchy_process::eprintln!(
         "dispatch bytes={}",
         future_size(|| dispatch_built_in_command(&command, context, None))
     );
     let server_dispatch_bytes = future_size(|| dispatch_server_start(&command, None));
-    eprintln!("server_dispatch bytes={server_dispatch_bytes}");
+    switchy_process::eprintln!("server_dispatch bytes={server_dispatch_bytes}");
     assert!(
         server_dispatch_bytes < 1024,
         "server dispatch must not embed the general dispatcher future"
     );
-    eprintln!("runtime.run bytes={}", future_size(|| super::run(None)));
-    eprintln!(
+    switchy_process::eprintln!("runtime.run bytes={}", future_size(|| super::run(None)));
+    switchy_process::eprintln!(
         "run_command bytes={}",
         future_size(|| run_command(&command, context, None))
     );

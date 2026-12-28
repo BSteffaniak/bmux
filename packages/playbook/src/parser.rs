@@ -37,7 +37,7 @@ pub fn parse_file_scoped(path: &Path, allowed_root: Option<&Path>) -> Result<Pla
 /// Returns an error if stdin cannot be read or parsed.
 pub fn parse_stdin() -> Result<Playbook> {
     let mut content = String::new();
-    std::io::stdin()
+    switchy_process::stdin()
         .read_to_string(&mut content)
         .context("failed reading stdin")?;
 

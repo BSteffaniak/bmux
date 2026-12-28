@@ -76,7 +76,7 @@ pub(super) type PresentedHook =
     dyn Fn(bmux_frontend_runtime::presentation::PresentationIdentity) + Send + Sync;
 
 type SharedAuthority =
-    Arc<std::sync::Mutex<bmux_frontend_runtime::presentation::PresentationAuthority>>;
+    Arc<switchy_thread::sync::Mutex<bmux_frontend_runtime::presentation::PresentationAuthority>>;
 
 /// Single publisher, owned and dropped by one attach view.
 pub struct AttachObserverPublisher {
@@ -93,6 +93,7 @@ pub struct AttachObserverPublisher {
     prepared_authority: Option<SharedAuthority>,
     presented_hook: Option<Arc<PresentedHook>>,
     capture_interval: Option<std::time::Duration>,
+    // simulation-safe: only names the type; every reading is `switchy_time`'s
     last_capture: Option<std::time::Instant>,
     /// What the frames' presenter draws besides cells, declared by its owner. The attach view
     /// prepares its frames for these; cells only unless a native presenter says otherwise.
@@ -331,6 +332,7 @@ impl AttachObserverPublisher {
         self.revision != 0
     }
 
+    // simulation-safe: only names the type; every reading is `switchy_time`'s
     pub(super) fn capture_deadline(&self) -> Option<std::time::Instant> {
         self.last_capture
             .zip(self.capture_interval)
@@ -455,12 +457,14 @@ impl AttachObserverPublisher {
             // incoming transport frame. The UI independently validates its live
             // viewport before acknowledging output.
             let authority = self.prepared_authority.get_or_insert_with(|| {
-                Arc::new(std::sync::Mutex::new(PresentationAuthority::new(
-                    self.epoch,
-                    attached_id,
-                    *viewport_generation,
-                    prepared.buffer().area(),
-                )))
+                Arc::new(switchy_thread::sync::Mutex::new(
+                    PresentationAuthority::new(
+                        self.epoch,
+                        attached_id,
+                        *viewport_generation,
+                        prepared.buffer().area(),
+                    ),
+                ))
             });
             {
                 let mut authority = authority
@@ -497,7 +501,7 @@ impl AttachObserverPublisher {
         }
         self.sender.send_replace(Some(snapshot));
         self.revision = revision;
-        self.last_capture = Some(std::time::Instant::now());
+        self.last_capture = Some(switchy_time::instant_now());
         self.report_rejection(None);
         Ok(())
     }
@@ -1083,7 +1087,7 @@ mod tests {
     fn native_and_observer_share_prepared_payload_through_pointer_republication() {
         use bmux_attach_pipeline::pointer_shape::ResolvedPointerShape;
         use bmux_tui::{geometry::Point, hit::HitRegion, style::Style};
-        use std::sync::Mutex;
+        use switchy_thread::sync::Mutex;
         let seen = Arc::new(Mutex::new(Vec::new()));
         let collected = Arc::clone(&seen);
         let (mut publisher, observer) = attach_observer_channel();
@@ -1160,7 +1164,7 @@ mod tests {
     #[ignore = "display-free performance measurements; run explicitly with --nocapture"]
     fn warmed_prepare_and_observer_clone_perf() {
         use bmux_tui::{hit::HitRegion, style::Style};
-        use std::{hint::black_box, time::Instant};
+        use std::hint::black_box;
         for (scenario, width, height) in [("small", 80, 24), ("large", 240, 80)] {
             for repair in [false, true] {
                 let area = Rect::new(0, 0, width, height);
@@ -1174,7 +1178,7 @@ mod tests {
                 let ends = std::collections::BTreeMap::new();
                 let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
                 for iteration in 0..120 {
-                    let start = Instant::now();
+                    let start = switchy_time::instant_now();
                     let render = |cx: &mut bmux_tui::paint::PaintCx<'_, '_>| {
                         // Full metadata replacement even when cell operations are sparse.
                         for y in 0..height {
@@ -1201,22 +1205,30 @@ mod tests {
                     } else {
                         state.prepare(Damage::Full, render).unwrap()
                     };
-                    let prepare_ns = start.elapsed().as_nanos();
-                    let start = Instant::now();
+                    let prepare_ns = switchy_time::instant_now()
+                        .saturating_duration_since(start)
+                        .as_nanos();
+                    let start = switchy_time::instant_now();
                     let copied = black_box(prepared.clone());
-                    let deep_clone_ns = start.elapsed().as_nanos();
+                    let deep_clone_ns = switchy_time::instant_now()
+                        .saturating_duration_since(start)
+                        .as_nanos();
                     drop(copied);
-                    let start = Instant::now();
+                    let start = switchy_time::instant_now();
                     state
                         .present_prepared(Some(prepared), |frame, _| {
                             publisher.publish(Uuid::nil(), frame.clone(), &graph, &ends, None)
                         })
                         .unwrap();
-                    let publish_commit_ns = start.elapsed().as_nanos();
+                    let publish_commit_ns = switchy_time::instant_now()
+                        .saturating_duration_since(start)
+                        .as_nanos();
                     let snapshot = observer.latest().unwrap();
-                    let start = Instant::now();
+                    let start = switchy_time::instant_now();
                     let shared = black_box(Arc::clone(&snapshot.prepared));
-                    let arc_clone_ns = start.elapsed().as_nanos();
+                    let arc_clone_ns = switchy_time::instant_now()
+                        .saturating_duration_since(start)
+                        .as_nanos();
                     assert!(Arc::ptr_eq(&shared, &snapshot.prepared));
                     assert!(state.retained_buffer().is_some());
                     assert_eq!(
@@ -1253,7 +1265,7 @@ mod tests {
 
     #[test]
     fn direct_delivery_failure_preserves_observer_and_uses_fresh_attempt_identity() {
-        use std::sync::Mutex;
+        use switchy_thread::sync::Mutex;
         let seen = Arc::new(Mutex::new(Vec::new()));
         let collected = seen.clone();
         let (mut publisher, observer) = attach_observer_channel();
@@ -1304,7 +1316,7 @@ mod tests {
 
     #[test]
     fn asynchronous_delivery_commits_authority_only_on_presented_receipt() {
-        use std::sync::Mutex;
+        use switchy_thread::sync::Mutex;
         let held = Arc::new(Mutex::new(Vec::new()));
         let holder = Arc::clone(&held);
         let hooked = Arc::new(Mutex::new(Vec::new()));
@@ -1358,7 +1370,7 @@ mod tests {
     fn prepared_pointer_intent_is_typed_and_failed_delivery_is_not_committed() {
         use bmux_attach_pipeline::pointer_shape::ResolvedPointerShape;
         use bmux_terminal_protocol::pointer_shape::PointerShape;
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::new(switchy_thread::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&seen);
         let mut publisher = AttachObserverPublisher::for_prepared_delivery(1, move |delivery| {
             recorded.lock().unwrap().push(delivery.pointer_shape);
@@ -1427,11 +1439,12 @@ mod tests {
     }
 
     #[test]
+    // simulation-safe: only names the type; every reading is `switchy_time`'s
     fn capture_deadline_is_absent_until_successful_publish() {
         let (mut publisher, _) = attach_observer_channel();
         publisher.set_max_fps(60);
         assert!(publisher.capture_deadline().is_none());
-        let now = std::time::Instant::now();
+        let now = switchy_time::instant_now();
         publisher.last_capture = Some(now);
         assert_eq!(
             publisher.capture_deadline().unwrap() - now,

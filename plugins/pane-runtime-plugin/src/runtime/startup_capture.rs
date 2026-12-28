@@ -155,7 +155,7 @@ fn read_direct(
             }
             if count == 0 {
                 #[cfg(test)]
-                eprintln!("startup raw capture boundary: eof=true error=None");
+                switchy_process::eprintln!("startup raw capture boundary: eof=true error=None");
                 switchy_log::debug!(
                     eof = true,
                     error = ?Option::<&io::Error>::None,
@@ -172,7 +172,7 @@ fn read_direct(
                 let _ = capture.end(Some(error.to_string()));
             }
             #[cfg(test)]
-            eprintln!("startup raw capture boundary: eof=false error=Some({error:?})");
+            switchy_process::eprintln!("startup raw capture boundary: eof=false error=Some({error:?})");
             switchy_log::debug!(
                 eof = false,
                 error = ?Some(&error),
@@ -282,7 +282,7 @@ pub(super) fn start_captured(
                 let done = chunk.as_ref().is_err() || chunk.as_ref().is_ok_and(Vec::is_empty);
                 if done {
                     #[cfg(test)]
-                    eprintln!("startup raw capture boundary: eof={} error={:?}", chunk.as_ref().is_ok_and(Vec::is_empty), chunk.as_ref().err());
+                    switchy_process::eprintln!("startup raw capture boundary: eof={} error={:?}", chunk.as_ref().is_ok_and(Vec::is_empty), chunk.as_ref().err());
                     switchy_log::debug!(eof = chunk.as_ref().is_ok_and(Vec::is_empty), error = ?chunk.as_ref().err(), "startup raw capture reached terminal read boundary");
                 }
                 if sender.send(chunk.map(|bytes| StartupChunk { bytes, ticket: None })).is_err() || done {

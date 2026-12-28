@@ -33,8 +33,8 @@ pub(super) struct ManagedIdlePolicy {
 impl ManagedIdlePolicy {
     pub(super) fn capture() -> Result<Option<Self>> {
         Self::from_environment(
-            std::env::var_os("BMUX_MANAGED_TARGET_IDENTITY"),
-            std::env::var_os("BMUX_MANAGED_IDLE_GRACE_SECONDS"),
+            switchy_env::var_os("BMUX_MANAGED_TARGET_IDENTITY"),
+            switchy_env::var_os("BMUX_MANAGED_IDLE_GRACE_SECONDS"),
         )
     }
 
@@ -93,7 +93,7 @@ impl ManagedIdlePolicy {
             "activated execution plugin managed identity differs from launch selection"
         );
         ensure!(
-            readiness.process_id == std::process::id(),
+            readiness.process_id == switchy_process::id(),
             "managed idle service is not owned by this process"
         );
         ensure!(
@@ -316,7 +316,7 @@ mod tests {
         let selected = policy(None);
         let mut readiness = RuntimeReadiness {
             instance: switchy_uuid::Uuid::new_v4(),
-            process_id: std::process::id(),
+            process_id: switchy_process::id(),
             executable_sha256: None,
             managed_target_identity: Some(r#"{ "selected": "exact-target" }"#.into()),
             runtime_dir: String::new(),
@@ -334,7 +334,7 @@ mod tests {
         readiness.managed_target_identity = Some(r#"{"selected":"exact-target"}"#.into());
         readiness.process_id = 0;
         assert!(selected.verify_readiness(&readiness).is_err());
-        readiness.process_id = std::process::id();
+        readiness.process_id = switchy_process::id();
         readiness.execution_ready = false;
         assert!(selected.verify_readiness(&readiness).is_err());
         readiness.execution_ready = true;
@@ -418,7 +418,7 @@ mod tests {
     #[switchy_async::test]
     async fn synchronous_dispatch_does_not_block_listener_polling() {
         let (started_tx, started_rx) = switchy_async::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = switchy_thread::sync::mpsc::sync_channel(1);
         let operation = dispatch(&NoCalls, move |_| {
             started_tx.send(()).unwrap();
             // A bounded wait makes a scheduling regression fail rather than hang.

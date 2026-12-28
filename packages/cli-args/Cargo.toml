@@ -10,12 +10,17 @@ readme      = "README.md"
 repository  = { workspace = true }
 version     = { workspace = true }
 
+[dependencies]
+switchy_env = { workspace = true, features = ["std"] }
+switchy_process = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 bmux_terminal = { workspace = true }
 
 [features]
 fail-on-warnings = ["bmux_terminal/fail-on-warnings"]
+simulator = ["switchy_env/simulator", "switchy_process/simulator"]
 
 [package.metadata.switchy.simulation]
-reason = "parses a command line and prints its help and errors: plugins link it for their CLI commands, which no simulation runs"
-runs = false
+# How each system's terminals are told to show colour.
+os-named-in = ["style.rs"]

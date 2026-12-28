@@ -4,8 +4,8 @@ use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
 use bmux_error::{Context, Result};
 use bmux_plugin_sdk::perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_phase_timing};
 use std::sync::Arc;
-use std::time::Instant;
 use switchy_log::Level;
+use switchy_time::Instant;
 
 use super::plugin_runtime::{RuntimeCommandState, build_runtime_command_state};
 use super::{
@@ -51,7 +51,7 @@ pub(super) fn parse_runtime_cli(
 ) -> Result<ParsedRuntimeCli> {
     super::startup_future_marker("parse.enter", 0);
     let total_started = Instant::now();
-    let argv = std::env::args_os().collect::<Vec<_>>();
+    let argv = switchy_env::args_os().collect::<Vec<_>>();
     if let Some(version) = version_request(&argv) {
         return Ok(version);
     }
@@ -75,15 +75,15 @@ fn parse_configured_runtime_cli(
     // Resolve the active slot (if any) before loading config, so that
     // slot-aware paths / env propagation apply to the rest of bootstrap.
     super::startup_future_marker("parse.slot.before", 0);
-    let slot_state = super::slot::active_slot().clone();
+    let slot_state = super::slot::active_slot();
     super::startup_future_marker("parse.slot.after", 0);
-    if let super::slot::ActiveSlotState::Resolved { slot, .. } = &slot_state {
+    if let super::slot::ActiveSlotState::Resolved { slot, .. } = &*slot_state {
         // Propagate BMUX_SLOT_NAME so child processes (daemon, sandboxed
         // re-execs, etc.) inherit the active slot name.
         // SAFETY: CLI bootstrap, before threads spawn.
         unsafe { std::env::set_var(bmux_slots::SLOT_NAME_ENV, &slot.name) };
     }
-    if let super::slot::ActiveSlotState::Unknown { name, known, .. } = &slot_state {
+    if let super::slot::ActiveSlotState::Unknown { name, known, .. } = &*slot_state {
         bmux_error::bail!(
             "active slot {name:?} is not declared in the slot manifest (known: {known:?}). \
              Add it to slots.toml or unset BMUX_SLOT_NAME."
@@ -200,7 +200,7 @@ fn repair_or(
 ) -> Result<ParsedRuntimeCli> {
     if let Some(cli) = repair_command(argv) {
         // Not only what the command itself finds may be wrong.
-        eprintln!("bmux warning: bmux cannot start with its configuration: {error:#}");
+        switchy_process::eprintln!("bmux warning: bmux cannot start with its configuration: {error:#}");
         return Ok(without_plugins(cli, config_overrides));
     }
     Err(error.context(
@@ -216,7 +216,7 @@ fn without_plugins(cli: Cli, config_overrides: ConfigLoadOverrides) -> ParsedRun
         log_level: resolve_log_level(
             cli.verbose,
             cli.log_level,
-            std::env::var("BMUX_LOG_LEVEL").ok().as_deref(),
+            switchy_env::var("BMUX_LOG_LEVEL").ok().as_deref(),
         ),
         cli,
         config_overrides,
@@ -272,8 +272,8 @@ fn host_arguments_end(argv: &[std::ffi::OsString]) -> usize {
     let forwarded = || -> Result<Option<usize>> {
         let leading = apply_runtime_override_from_raw_args(&argv[..command])?;
         let slot = super::slot::active_slot();
-        let overrides = config_overrides(leading.config_path, slot);
-        let (mut config, paths) = load_config(&overrides, slot)?;
+        let overrides = config_overrides(leading.config_path, &slot);
+        let (mut config, paths) = load_config(&overrides, &slot)?;
         let registry = scan_available_plugins(&config, &paths)?;
         config.plugins.enabled = effective_enabled_plugins(&config, &registry);
         let commands = PluginCommandRegistry::build(&config, &registry)?;
@@ -489,7 +489,7 @@ fn parse_runtime_cli_with_commands(
         let log_level = resolve_log_level(
             verbose,
             None,
-            std::env::var("BMUX_LOG_LEVEL").ok().as_deref(),
+            switchy_env::var("BMUX_LOG_LEVEL").ok().as_deref(),
         );
         if !raw_args.iter().any(|arg| arg == "--core-builtins-only") {
             emit_parse_with_registry_phase_timing(
@@ -552,7 +552,7 @@ fn parse_runtime_cli_with_commands(
         matches
             .value("log_level")
             .and_then(|level| LogLevel::parse(level).ok()),
-        std::env::var("BMUX_LOG_LEVEL").ok().as_deref(),
+        switchy_env::var("BMUX_LOG_LEVEL").ok().as_deref(),
     );
     let core_builtins_only = matches.flag("core_builtins_only");
     if !core_builtins_only {

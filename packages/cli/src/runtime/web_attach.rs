@@ -24,7 +24,7 @@ fn start_browser_observer(
     let status_control = control;
     publisher.set_rejection(move |message| {
         status_control.set_presentation_status(message);
-        if let Some(message) = message { eprintln!("{message}; retaining the last complete browser frame until the next source or viewport update"); }
+        if let Some(message) = message { switchy_process::eprintln!("{message}; retaining the last complete browser frame until the next source or viewport update"); }
     });
     publisher.set_delivery(move |snapshot| {
         bmux_error::ensure!(
@@ -64,7 +64,7 @@ fn configure_browser_host(
 
 fn print_browser_addresses(host: &bmux_web_host::HostHandle) {
     if host.address().ip().is_unspecified() {
-        eprintln!(
+        switchy_process::eprintln!(
             "Listening on {} (all {} interfaces)",
             host.address(),
             if host.address().is_ipv4() {
@@ -73,12 +73,12 @@ fn print_browser_addresses(host: &bmux_web_host::HostHandle) {
                 "IPv6"
             }
         );
-        eprintln!("Local browser URL: {}", host.bootstrap_url());
-        eprintln!(
+        switchy_process::eprintln!("Local browser URL: {}", host.bootstrap_url());
+        switchy_process::eprintln!(
             "LAN access: replace the URL host with this computer's IP or DNS name (keep the port and any token fragment)."
         );
     } else {
-        eprintln!("Read-only browser view: {}", host.bootstrap_url());
+        switchy_process::eprintln!("Read-only browser view: {}", host.bootstrap_url());
     }
 }
 
@@ -87,7 +87,7 @@ async fn resolve_selected_browser_config(
     web_only: bool,
     web_options: WebOptions<'_>,
 ) -> Result<bmux_web_host::HostConfig> {
-    let paths = match super::slot::active_slot() {
+    let paths = match &*super::slot::active_slot() {
         super::slot::ActiveSlotState::Resolved { slot, .. } => {
             bmux_config::ConfigPaths::for_slot(slot)
         }

@@ -3,10 +3,8 @@ use crate::{PluginDeclaration, PluginEntrypoint, PluginManifest};
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::{HostMetadata, HostScope, PluginError, RegisteredService, Result};
 use std::collections::BTreeMap;
-use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use switchy_fs::sync as fs;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginCompatibilityReport {
@@ -503,7 +501,7 @@ impl PluginRegistry {
                         .manifest_path
                         .parent()
                         .unwrap_or_else(|| Path::new(".")),
-                ) && !entry_path.exists()
+                ) && !switchy_fs::exists(&entry_path)
                 {
                     return Err(PluginError::MissingEntryFile {
                         plugin_id: registered_plugin.declaration.id.as_str().to_string(),
@@ -671,21 +669,21 @@ fn process_command_status(
         );
         return match resolved {
             Some(path) if command_is_executable(&path) => ProcessCommandStatus::Available,
-            Some(path) if path.exists() => ProcessCommandStatus::NotExecutable(path),
+            Some(path) if switchy_fs::exists(&path) => ProcessCommandStatus::NotExecutable(path),
             Some(path) => ProcessCommandStatus::Missing(path),
             None => ProcessCommandStatus::Missing(PathBuf::from(command)),
         };
     }
 
     let mut first_non_exec: Option<PathBuf> = None;
-    let is_available = std::env::var_os("PATH").is_some_and(|paths| {
+    let is_available = switchy_env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths)
             .map(|path| path.join(command))
             .any(|candidate| {
                 if command_is_executable(&candidate) {
                     return true;
                 }
-                if first_non_exec.is_none() && candidate.exists() {
+                if first_non_exec.is_none() && switchy_fs::exists(&candidate) {
                     first_non_exec = Some(candidate);
                 }
                 false

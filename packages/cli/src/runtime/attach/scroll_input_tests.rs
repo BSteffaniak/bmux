@@ -237,7 +237,7 @@ async fn the_scroll_mode_key_keeps_a_selection_and_holds_input() {
     let mut attached = Attached::new("").await;
     attached.select().await;
     let enter = &RuntimeAction::EnterScrollMode;
-    handle_attach_ui_action_at(enter, &mut attached.state, Instant::now());
+    handle_attach_ui_action_at(enter, &mut attached.state, switchy_time::instant_now());
     assert!(attached.state.selection_active_for(attached.pane));
     let leave = || {
         key(
@@ -283,7 +283,7 @@ async fn a_release_follows_a_binding_that_enters_scroll_mode() {
             &mut attached.state,
             &mut DisplayCaptureFanout::default(),
             None,
-            Instant::now(),
+            switchy_time::instant_now(),
             TerminalGeometry { cols: 80, rows: 24 },
         )
         .await

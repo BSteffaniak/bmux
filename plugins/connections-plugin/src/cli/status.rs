@@ -161,7 +161,7 @@ pub async fn status(context: &NativeCommandContext) -> Result<i32> {
     let host = host_view(&paths).await?;
     let client = client_view(&paths)?;
     if flag(args, "--json") {
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&status_json(&host, &client))?
         );
@@ -243,11 +243,11 @@ fn status_json(host: &HostView, client: &ClientView) -> Value {
 /// The host's live remote connections, each with its open paths when there are several.
 fn print_live(live: &[LiveConnection]) {
     if live.is_empty() {
-        println!("No live remote connections.");
+        switchy_process::println!("No live remote connections.");
     } else {
-        println!("Live connections:");
+        switchy_process::println!("Live connections:");
         for connection in live {
-            println!(
+            switchy_process::println!(
                 "  {} ({}) via {}{}, connected {}s",
                 connection.name,
                 short(&connection.device_key),
@@ -259,7 +259,7 @@ fn print_live(live: &[LiveConnection]) {
             );
             if connection.paths.len() > 1 {
                 for path in &connection.paths {
-                    println!(
+                    switchy_process::println!(
                         "      {} {} rtt {}ms{}",
                         path.kind,
                         path.remote,
@@ -292,9 +292,9 @@ fn print_live_observations(live: &[LiveObservation]) {
 fn print_status(host: &HostView, client: &ClientView) {
     let status = &host.status;
     if !host.server_running {
-        println!("bmux server: not running for this runtime (showing stored state)");
+        switchy_process::println!("bmux server: not running for this runtime (showing stored state)");
     }
-    println!(
+    switchy_process::println!(
         "Remote access: {} ({})",
         if status.enabled {
             "enabled"
@@ -303,14 +303,14 @@ fn print_status(host: &HostView, client: &ClientView) {
         },
         status.source
     );
-    println!("  {}", explain_source(status.enabled, &status.source));
+    switchy_process::println!("  {}", explain_source(status.enabled, &status.source));
     if status.endpoint_id.is_empty() {
-        println!("Host key: none yet (created when this machine first hosts)");
+        switchy_process::println!("Host key: none yet (created when this machine first hosts)");
     } else {
-        println!("Host key: {}", status.endpoint_id);
+        switchy_process::println!("Host key: {}", status.endpoint_id);
     }
     if !status.bound_addrs.is_empty() {
-        println!("Bound: {}", status.bound_addrs.join(", "));
+        switchy_process::println!("Bound: {}", status.bound_addrs.join(", "));
     }
     let relay = match (&status.relay, status.enabled) {
         (Some(url), _) => format!(
@@ -327,9 +327,9 @@ fn print_status(host: &HostView, client: &ClientView) {
         (None, true) if status.relay_mode != "disabled" => " (no home relay yet)".to_owned(),
         (None, _) => String::new(),
     };
-    println!("Relay: {}{relay}", status.relay_mode);
+    switchy_process::println!("Relay: {}{relay}", status.relay_mode);
     if let Some(warning) = &status.warning {
-        println!("Warning: {warning}");
+        switchy_process::println!("Warning: {warning}");
     }
     crate::observe::print(
         "Hosting endpoint",
@@ -337,9 +337,9 @@ fn print_status(host: &HostView, client: &ClientView) {
         &host.observation,
         Some(LATEST_EVENTS),
     );
-    println!();
+    switchy_process::println!();
     if let Some(note) = &host.devices_note {
-        println!("Paired devices unavailable: {note}");
+        switchy_process::println!("Paired devices unavailable: {note}");
     } else {
         let live_keys: Vec<_> = host
             .live
@@ -349,7 +349,7 @@ fn print_status(host: &HostView, client: &ClientView) {
         print_devices(&host.devices, &live_keys);
     }
     if host.server_running {
-        println!();
+        switchy_process::println!();
         print_live(&host.live);
         print_live_observations(&host.live_observations);
         for (live, report) in &host.live_links {
@@ -367,17 +367,17 @@ fn print_status(host: &HostView, client: &ClientView) {
             crate::observe_links::print_connector("Hosting endpoints (links)", links);
         }
     }
-    println!();
+    switchy_process::println!();
     match &client.device_key {
-        Some(key) => println!("This device: {key}"),
-        None => println!("This device: no device key yet (created when it first pairs)"),
+        Some(key) => switchy_process::println!("This device: {key}"),
+        None => switchy_process::println!("This device: no device key yet (created when it first pairs)"),
     }
     if client.saved_hosts.is_empty() {
-        println!("No saved hosts. Pair one with `bmux connect --pair`.");
+        switchy_process::println!("No saved hosts. Pair one with `bmux connect --pair`.");
     } else {
-        println!("Saved hosts:");
+        switchy_process::println!("Saved hosts:");
         for saved in &client.saved_hosts {
-            println!(
+            switchy_process::println!(
                 "  {:<20} {:<13} last path {}",
                 saved.alias,
                 short(&saved.host_key),
@@ -411,19 +411,19 @@ pub async fn log(context: &NativeCommandContext) -> Result<i32> {
     };
     if flag(args, "--json") {
         let events: Vec<_> = events.iter().map(event_json).collect();
-        println!("{}", serde_json::to_string_pretty(&events)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&events)?);
         return Ok(0);
     }
     if events.is_empty() {
-        println!("No remote access events.");
+        switchy_process::println!("No remote access events.");
         return Ok(0);
     }
-    println!(
+    switchy_process::println!(
         "{:<10} {:<14} {:<20} {:<10} DETAIL",
         "WHEN", "EVENT", "DEVICE", "ROLE"
     );
     for event in &events {
-        println!(
+        switchy_process::println!(
             "{:<10} {:<14} {:<20} {:<10} {}",
             ago(Some(event.at)),
             kind_name(event.kind),

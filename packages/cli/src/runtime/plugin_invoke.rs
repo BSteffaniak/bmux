@@ -68,7 +68,7 @@ pub(super) fn parse_arguments(arguments: &[String]) -> Result<InvokeArguments> {
         }
         (Some(text), None) => Some(text),
         (None, Some(path)) => Some(
-            std::fs::read_to_string(Path::new(&path))
+            switchy_fs::sync::read_to_string(Path::new(&path))
                 .with_context(|| format!("failed reading payload file {path}"))?,
         ),
         (None, None) => None,
@@ -149,7 +149,7 @@ fn plugin_manifest(state: &RuntimeCommandState, plugin_id: &str) -> Result<Strin
     {
         return Ok(manifest);
     }
-    std::fs::read_to_string(&plugin.manifest_path).with_context(|| {
+    switchy_fs::sync::read_to_string(&plugin.manifest_path).with_context(|| {
         format!(
             "failed reading the manifest of '{plugin_id}' at {}",
             plugin.manifest_path.display()
@@ -206,7 +206,7 @@ pub(super) fn run(state: &RuntimeCommandState, arguments: &[String]) -> Result<i
             .block_on(run)?,
     };
     let value = response_json(&prepared.service, &arguments.operation, &response)?;
-    println!(
+    switchy_process::println!(
         "{}",
         serde_json::to_string_pretty(&value).context("failed rendering the response")?
     );

@@ -2,8 +2,9 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use switchy_thread::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use switchy_time::Instant;
 
 /// How long dropping a [`BackgroundGuard`] waits for the queued lines.
 const SHUTDOWN_FLUSH: Duration = Duration::from_secs(1);
@@ -128,7 +129,7 @@ impl BackgroundWriter {
         });
         let worker = Arc::clone(&shared);
         // Never joined: its sink may hang.
-        std::thread::Builder::new()
+        switchy_thread::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || worker.run(sink, report_dropped))?;
         let writer = Self { shared };
@@ -201,7 +202,7 @@ impl Drop for BackgroundGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use switchy_thread::sync::mpsc;
 
     /// Each write says it began, then waits to be let through.
     struct Gate {
@@ -267,7 +268,7 @@ mod tests {
         // never finish, as only this test lets the write through.
         let (finished, logged) = mpsc::channel();
         let writer = gated.writer.clone();
-        std::thread::spawn(move || {
+        switchy_thread::thread::spawn(move || {
             for number in 0..100 {
                 writer.write_line(format!("{number}\n"));
             }

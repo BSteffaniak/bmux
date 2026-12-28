@@ -1,6 +1,6 @@
 //! Undecorated recorded-execution frontend. The server owns parsing and query replies.
 use bmux_plugin_sdk::rt;
-use std::io::IsTerminal;
+use switchy_process::IsTerminal;
 use std::time::Duration;
 
 use bmux_attach_pipeline::scene_pipeline::UndecoratedGridPresenter;
@@ -234,7 +234,7 @@ pub(crate) async fn interact(
 ) -> Result<process::RunStatus> {
     let mut stop_events = crate::platform::StopEvents::new()?;
     ensure!(
-        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        switchy_process::stdin().is_terminal() && switchy_process::stdout().is_terminal(),
         "interactive recording requires terminal stdin and stdout"
     );
     let mut receiving =
@@ -248,7 +248,7 @@ pub(crate) async fn interact(
             && caps.max_response_bytes >= MAX_SNAPSHOT_BYTES,
         "unsupported presentation wait capabilities"
     );
-    let mut guard = TerminalIo::new(std::io::stdout());
+    let mut guard = TerminalIo::new(switchy_process::stdout());
     if let Err(error) = guard.enter(TerminalOptions {
         keyboard_enhanced: false,
         mouse_capture: true,
@@ -829,7 +829,7 @@ async fn interact_loop(
     client: &mut BmuxClient,
     receiving: BmuxClient,
     observing: BmuxClient,
-    terminal: &mut TerminalIo<std::io::Stdout>,
+    terminal: &mut TerminalIo<switchy_process::Stdout>,
     run_id: Uuid,
     execution: process::ExecutionRef,
     stop: impl std::future::Future<Output = bmux_error::Error>,

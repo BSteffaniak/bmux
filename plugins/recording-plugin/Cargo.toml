@@ -52,6 +52,7 @@ switchy_digest = { workspace = true }
 switchy_error_derive = { workspace = true }
 switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
+switchy_process = { workspace = true }
 switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
@@ -103,6 +104,7 @@ simulator = [
     "switchy_thread/simulator",
     "switchy_time/simulator",
     "switchy_uuid/simulator",
+    "switchy_process/simulator",
 ]
 
 [target.'cfg(windows)'.dependencies]

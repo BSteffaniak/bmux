@@ -47,8 +47,8 @@ mod linux {
     use bmux_tui::terminal_io::input::RawInput;
     use std::io::Write;
     use std::os::fd::{AsRawFd, FromRawFd};
-    use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::task::{Context, Poll, Waker};
+    use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 
     /// Raw input has one owner in a process: tests take turns.
     static OWNER: Mutex<()> = Mutex::new(());
@@ -56,7 +56,7 @@ mod linux {
     /// A pty whose slave an attach's input thread reads.
     pub struct Tty {
         input: RawFencedInput,
-        master: std::fs::File,
+        master: switchy_fs::sync::File,
         _owner: MutexGuard<'static, ()>,
     }
 
@@ -78,8 +78,8 @@ mod linux {
             // SAFETY: `openpty` returned two distinct descriptors this test owns.
             let (master, slave) = unsafe {
                 (
-                    std::fs::File::from_raw_fd(master),
-                    std::fs::File::from_raw_fd(slave),
+                    switchy_fs::sync::File::from_raw_fd(master),
+                    switchy_fs::sync::File::from_raw_fd(slave),
                 )
             };
             let mut attributes = std::mem::MaybeUninit::<libc::termios>::uninit();
@@ -154,7 +154,8 @@ fn actions(host: &mut Host, processor: &mut InputProcessor, sent: &str) -> Vec<A
         .into_iter()
         .flat_map(|event| {
             let geometry = TerminalGeometry { cols: 80, rows: 24 };
-            let event = AttachTerminalEvent::from_terminal(event, Instant::now(), geometry);
+            let event =
+                AttachTerminalEvent::from_terminal(event, switchy_time::instant_now(), geometry);
             attach_host_event_actions(
                 &event.raw,
                 event.normalized.as_ref(),
@@ -348,7 +349,11 @@ fn bterm_bytes(processor: &mut InputProcessor, event: &AttachHostEvent, in_burst
         };
         let key = super::super::input::native_terminal_key(key).expect("a terminal's key");
         let geometry = TerminalGeometry { cols: 80, rows: 24 };
-        let event = AttachTerminalEvent::from_terminal(Event::Key(key), Instant::now(), geometry);
+        let event = AttachTerminalEvent::from_terminal(
+            Event::Key(key),
+            switchy_time::instant_now(),
+            geometry,
+        );
         attach_host_event_actions(
             &event.raw,
             event.normalized.as_ref(),

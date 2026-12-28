@@ -24,7 +24,6 @@ use bmux_keyboard::{KeyCode as BmuxKeyCode, KeyStroke};
 use bmux_terminal::event::{
     Event as TermEvent, KeyCode as TermKeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
 };
-use std::time::Instant;
 use switchy_uuid::Uuid;
 
 #[cfg_attr(
@@ -74,7 +73,7 @@ impl AttachSimHarness {
             input_processor: InputProcessor::new(crate::input::Keymap::default_runtime(), false),
             effects: Vec::new(),
             forwarded_bytes: Vec::new(),
-            clock: FixedAttachClock::new(Instant::now()),
+            clock: FixedAttachClock::new(switchy_time::instant_now()),
         }
     }
 
@@ -95,7 +94,7 @@ impl AttachSimHarness {
     }
 
     #[cfg(test)]
-    pub const fn set_clock(&mut self, now: Instant) {
+    pub const fn set_clock(&mut self, now: std::time::Instant) {
         self.clock.set_now(now);
     }
 
@@ -853,7 +852,7 @@ mod tests {
     };
     use crate::runtime::attach::state::{AttachPointerOwner, AttachUiEffect};
     use bmux_attach_layout_protocol::AttachFocusTarget;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use switchy_uuid::Uuid;
 
     const fn left_mouse(phase: TerminalMousePhase, col: u16, row: u16) -> TerminalMouseEvent {
@@ -1016,7 +1015,7 @@ mod tests {
 
     #[test]
     fn attach_sim_uses_fixed_clock_adapter() {
-        let start = Instant::now();
+        let start = switchy_time::instant_now();
         let mut sim = AttachSimHarness::new(100, 24);
         sim.set_clock(start);
         sim.advance_clock(Duration::from_millis(10));

@@ -75,7 +75,7 @@ pub(super) async fn run_server_status(
             stale_build,
             stale_warning,
         };
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&payload).context("failed encoding server status json")?
         );
@@ -86,29 +86,29 @@ pub(super) async fn run_server_status(
         Some(status) if status.running => {
             let paths = ConfigPaths::default();
             if let Some(event_name) = latest_server_event_name(connection_context).await? {
-                println!("latest server event: {event_name}");
+                switchy_process::println!("latest server event: {event_name}");
             }
             if let Some(metadata) = metadata.as_ref() {
-                println!("server pid: {}", metadata.pid);
-                println!("server version: {}", metadata.version);
-                println!("server build: {}", metadata.build_id);
-                println!("server executable: {}", metadata.executable_path);
-                println!("server started_at_ms: {}", metadata.started_at_epoch_ms);
+                switchy_process::println!("server pid: {}", metadata.pid);
+                switchy_process::println!("server version: {}", metadata.version);
+                switchy_process::println!("server build: {}", metadata.build_id);
+                switchy_process::println!("server executable: {}", metadata.executable_path);
+                switchy_process::println!("server started_at_ms: {}", metadata.started_at_epoch_ms);
             } else {
-                println!("server metadata: missing");
+                switchy_process::println!("server metadata: missing");
             }
             if let Some(build_id) = current_build_id.as_ref() {
-                println!("cli build: {build_id}");
+                switchy_process::println!("cli build: {build_id}");
                 if let Some(warning) = stale_warning.as_ref() {
-                    println!("warning: {warning}");
+                    switchy_process::println!("warning: {warning}");
                 }
             }
-            println!("principal id: {}", status.principal_id);
-            println!(
+            switchy_process::println!("principal id: {}", status.principal_id);
+            switchy_process::println!(
                 "server control principal id: {}",
                 status.server_control_principal_id
             );
-            println!(
+            switchy_process::println!(
                 "force-local permitted: {}",
                 if status.principal_id == status.server_control_principal_id {
                     "yes"
@@ -116,17 +116,17 @@ pub(super) async fn run_server_status(
                     "no"
                 }
             );
-            println!("runtime: {}", active_runtime_name());
+            switchy_process::println!("runtime: {}", active_runtime_name());
             #[cfg(unix)]
-            println!("server socket: {}", paths.server_socket().display());
+            switchy_process::println!("server socket: {}", paths.server_socket().display());
             #[cfg(windows)]
-            println!("server pipe: {}", paths.server_named_pipe());
+            switchy_process::println!("server pipe: {}", paths.server_named_pipe());
             print_snapshot_status(snapshot_status.as_ref());
-            println!("bmux server is running");
+            switchy_process::println!("bmux server is running");
             Ok(0)
         }
         _ => {
-            println!("bmux server is not running");
+            switchy_process::println!("bmux server is not running");
             Ok(1)
         }
     }
@@ -153,11 +153,11 @@ async fn fetch_snapshot_status(
 
 fn print_snapshot_status(status: Option<&snapshot_types::SnapshotStatusPayload>) {
     let Some(status) = status else {
-        println!("snapshot: unavailable");
+        switchy_process::println!("snapshot: unavailable");
         return;
     };
 
-    println!(
+    switchy_process::println!(
         "snapshot: {}{}",
         if status.enabled {
             "enabled"
@@ -170,7 +170,7 @@ fn print_snapshot_status(status: Option<&snapshot_types::SnapshotStatusPayload>)
             .map_or(String::new(), |path| format!(" ({path})"))
     );
     if status.enabled {
-        println!(
+        switchy_process::println!(
             "snapshot file: {}",
             if status.snapshot_exists {
                 "present"
@@ -179,13 +179,13 @@ fn print_snapshot_status(status: Option<&snapshot_types::SnapshotStatusPayload>)
             }
         );
         if let Some(last_write) = status.last_write_epoch_ms {
-            println!("snapshot last write (ms): {last_write}");
+            switchy_process::println!("snapshot last write (ms): {last_write}");
         }
         if let Some(last_restore) = status.last_restore_epoch_ms {
-            println!("snapshot last restore (ms): {last_restore}");
+            switchy_process::println!("snapshot last restore (ms): {last_restore}");
         }
         if let Some(error) = status.last_restore_error.as_ref() {
-            println!("snapshot last error: {error}");
+            switchy_process::println!("snapshot last error: {error}");
         }
     }
 }
@@ -215,7 +215,7 @@ pub(super) async fn run_server_whoami_principal(
             server_control_principal_id: identity.server_control_principal_id,
             force_local_permitted: identity.force_local_permitted,
         };
-        println!(
+        switchy_process::println!(
             "{}",
             serde_json::to_string_pretty(&payload)
                 .context("failed encoding server whoami-principal json")?
@@ -223,12 +223,12 @@ pub(super) async fn run_server_whoami_principal(
         return Ok(0);
     }
 
-    println!("principal id: {}", identity.principal_id);
-    println!(
+    switchy_process::println!("principal id: {}", identity.principal_id);
+    switchy_process::println!(
         "server control principal id: {}",
         identity.server_control_principal_id
     );
-    println!(
+    switchy_process::println!(
         "force-local permitted: {}",
         if identity.force_local_permitted {
             "yes"
@@ -368,7 +368,7 @@ const OWNED_STOP_EXIT_BOUND: std::time::Duration = std::time::Duration::from_sec
 const OWNED_STOP_EXIT_BOUND_ENV: &str = "BMUX_SERVER_STOP_TIMEOUT_SECS";
 
 fn owned_stop_exit_bound() -> std::time::Duration {
-    std::env::var(OWNED_STOP_EXIT_BOUND_ENV)
+    switchy_env::var(OWNED_STOP_EXIT_BOUND_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|secs| *secs > 0)
@@ -410,7 +410,7 @@ fn cleanup_proof(
 }
 
 fn read_shutdown_receipt(path: &std::path::Path) -> Result<Option<ShutdownReceipt>> {
-    match std::fs::read(path) {
+    match switchy_fs::sync::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .with_context(|| format!("invalid shutdown completion record {}", path.display())),
@@ -427,24 +427,24 @@ fn read_shutdown_receipt(path: &std::path::Path) -> Result<Option<ShutdownReceip
 fn report_previous_shutdown(receipt: &ShutdownReceipt) -> Result<u8> {
     // Historical evidence only: without live metadata it cannot prove the
     // identity or outcome of a newly selected server instance.
-    eprintln!(
+    switchy_process::eprintln!(
         "Server is not reachable. Last recorded shutdown: PID {}, started at {} (historical result).",
         receipt.pid, receipt.started_at_epoch_ms
     );
     if let Some(error) = &receipt.error {
         bmux_error::bail!("last recorded shutdown cleanup failed: {error}");
     }
-    println!("Last recorded shutdown cleanup completed; no current server identity is available.");
+    switchy_process::println!("Last recorded shutdown cleanup completed; no current server identity is available.");
     Ok(0)
 }
 
 fn report_local_stop(proof: CleanupProof) -> Result<u8> {
     match proof {
-        CleanupProof::Complete => println!("bmux server stopped; cleanup completed"),
+        CleanupProof::Complete => switchy_process::println!("bmux server stopped; cleanup completed"),
         CleanupProof::Failed(error) => {
             bmux_error::bail!("bmux server exited, but cleanup failed: {error}")
         }
-        CleanupProof::Unavailable => println!(
+        CleanupProof::Unavailable => switchy_process::println!(
             "bmux server process stopped; cleanup completion is unverified (no matching completion record)"
         ),
     }
@@ -461,7 +461,7 @@ fn report_remote_completion() -> Result<u8> {
 pub(super) async fn run_server_stop(connection_context: ConnectionContext<'_>) -> Result<u8> {
     let mut notice = switchy_async::time::interval(std::time::Duration::from_secs(5));
     notice.tick().await;
-    let started = std::time::Instant::now();
+    let started = switchy_time::instant_now();
     let stop = run_server_stop_inner(connection_context);
     switchy_async::pin!(stop);
     loop {
@@ -469,11 +469,11 @@ pub(super) async fn run_server_stop(connection_context: ConnectionContext<'_>) -
             result = &mut stop => return result,
             result = switchy_async::signal::ctrl_c() => {
                 result.context("failed waiting for shutdown cancellation")?;
-                eprintln!("Stopped waiting for shutdown; an accepted shutdown continues. Run `bmux server stop` to observe it again.");
+                switchy_process::eprintln!("Stopped waiting for shutdown; an accepted shutdown continues. Run `bmux server stop` to observe it again.");
                 return Ok(130);
             }
             _ = notice.tick() => {
-                eprintln!("Still waiting for bmux shutdown ({}s); cleanup may be quiet. Ctrl-C stops waiting, not an accepted shutdown.", started.elapsed().as_secs());
+                switchy_process::eprintln!("Still waiting for bmux shutdown ({}s); cleanup may be quiet. Ctrl-C stops waiting, not an accepted shutdown.", switchy_time::instant_now().saturating_duration_since(started).as_secs());
             }
         }
     }
@@ -526,7 +526,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
                 Ok(Err(
                     bmux_client::ClientError::Transport(_) | bmux_client::ClientError::Timeout(_),
                 )) if local && process.is_some() => {
-                    eprintln!(
+                    switchy_process::eprintln!(
                         "Shutdown acknowledgment was lost; observing the selected server without repeating the request."
                     );
                 }
@@ -536,7 +536,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
                 Err(_) if local && process.is_some() => {
                     // The request may have been accepted. Observe the pinned
                     // instance rather than declaring failure or sending signals.
-                    eprintln!(
+                    switchy_process::eprintln!(
                         "Shutdown acknowledgment is delayed; observing the selected server without repeating the request."
                     );
                 }
@@ -576,7 +576,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
         {
             return report_previous_shutdown(&receipt);
         }
-        println!(
+        switchy_process::println!(
             "bmux server is not reachable; no local process identity or retained shutdown result is available"
         );
         return Ok(1);
@@ -609,13 +609,13 @@ async fn wait_for_shutdown_progress(
     // cleanup may take a while, yet a stuck server is reported, never awaited
     // forever. Keep validating provenance and monotonic observations; the CLI
     // notice timer never advances this state.
-    let started = std::time::Instant::now();
+    let started = switchy_time::instant_now();
     let mut observations = ShutdownIdleTimer::new(started, idle);
     loop {
         if process.exited()? {
             return Ok(());
         }
-        if started.elapsed() >= bound {
+        if switchy_time::instant_now().saturating_duration_since(started) >= bound {
             let step: String = observations
                 .last_step()
                 .chars()
@@ -626,7 +626,7 @@ async fn wait_for_shutdown_progress(
                 bound.as_secs()
             );
         }
-        match std::fs::read(path) {
+        match switchy_fs::sync::read(path) {
             Ok(bytes) => {
                 bmux_error::ensure!(
                     bytes.len() <= 4096,
@@ -642,7 +642,7 @@ async fn wait_for_shutdown_progress(
                             &snapshot,
                             metadata.pid,
                             metadata.started_at_epoch_ms,
-                            std::time::Instant::now(),
+                            switchy_time::instant_now(),
                         )
                         .map_err(bmux_error::Error::msg)?;
                     if accepted {
@@ -651,7 +651,7 @@ async fn wait_for_shutdown_progress(
                             .chars()
                             .map(|ch| if ch.is_control() { ' ' } else { ch })
                             .collect();
-                        eprintln!("Shutdown: {step}");
+                        switchy_process::eprintln!("Shutdown: {step}");
                     }
                 }
             }

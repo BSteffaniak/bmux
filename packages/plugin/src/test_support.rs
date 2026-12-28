@@ -68,6 +68,7 @@ pub type TestServiceRouter = Arc<
         + Sync,
 >;
 
+// simulation-safe: a test sets it, and takes it away again
 thread_local! {
     static CURRENT_ROUTER: RefCell<Option<TestServiceRouter>> = const { RefCell::new(None) };
 }

@@ -1,8 +1,9 @@
 //! Which old logs to delete, and which belong to a process that still runs.
 
-use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use switchy_fs::sync::{File, OpenOptions};
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, SystemTime};
 
 use crate::{DiagnosticLogManifest, MANIFEST_FILE_NAME, shared};
@@ -21,7 +22,7 @@ const UNFINISHED_AFTER: Duration = Duration::from_hours(24);
 
 /// Where bmux cannot ask whether a process runs, an unlocked run that never
 /// ended counts as dead this long after its last write.
-#[cfg(not(unix))]
+#[cfg(any(not(unix), feature = "simulator"))]
 const SILENT_AFTER: Duration = Duration::from_hours(30 * 24);
 
 /// What may stay.
@@ -67,7 +68,7 @@ pub fn lock_run(run_dir: &Path) -> Option<File> {
     if file.try_lock().is_ok() {
         return Some(file);
     }
-    let _ = std::fs::remove_file(path);
+    let _ = switchy_fs::sync::remove_file(path);
     None
 }
 
@@ -104,7 +105,7 @@ pub fn prune(
         let removed = if candidate.is_dir {
             delete_run(&candidate.path)
         } else {
-            std::fs::remove_file(&candidate.path)
+            switchy_fs::sync::remove_file(&candidate.path)
         };
         if removed.is_ok() {
             total = total.saturating_sub(candidate.bytes);
@@ -120,10 +121,10 @@ pub fn prune(
 /// killed halfway, the next one sees that the rest is to go too.
 fn delete_run(path: &Path) -> io::Result<()> {
     if is_being_deleted(path) {
-        return std::fs::remove_dir_all(path);
+        return switchy_fs::sync::remove_dir_all(path);
     }
     let doomed = path.with_added_extension(DELETED_EXTENSION);
-    std::fs::remove_dir_all(match std::fs::rename(path, &doomed) {
+    switchy_fs::sync::remove_dir_all(match switchy_fs::sync::rename(path, &doomed) {
         Ok(()) => &doomed,
         Err(_) => path,
     })
@@ -213,14 +214,14 @@ fn is_live(run: &Candidate) -> bool {
     }
     let recent = !older_than(run.last_write, UNFINISHED_AFTER);
     let manifest = run.path.join(MANIFEST_FILE_NAME);
-    if recent && !manifest.exists() {
+    if recent && !switchy_fs::exists(&manifest) {
         return true;
     }
     match File::open(run.path.join(LOCK_FILE_NAME)) {
         Ok(lock) => match lock.try_lock_shared() {
             Ok(()) => false,
             // When in doubt, it lives.
-            Err(TryLockError::WouldBlock | TryLockError::Error(_)) => true,
+            Err(_) => true,
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             is_live_without_lock(run, &manifest, recent)
@@ -233,7 +234,7 @@ fn is_live(run: &Candidate) -> bool {
 /// without locks. A later process with the same id keeps such a run until it
 /// ends too.
 fn is_live_without_lock(run: &Candidate, manifest: &Path, recent: bool) -> bool {
-    let manifest = std::fs::read(manifest)
+    let manifest = switchy_fs::sync::read(manifest)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<DiagnosticLogManifest>(&bytes).ok());
     match manifest {
@@ -243,7 +244,7 @@ fn is_live_without_lock(run: &Candidate, manifest: &Path, recent: bool) -> bool 
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 fn process_runs(pid: u32, _run: &Candidate) -> bool {
     use rustix::{io::Errno, process};
     i32::try_from(pid)
@@ -252,17 +253,19 @@ fn process_runs(pid: u32, _run: &Candidate) -> bool {
         .is_some_and(|pid| process::test_kill_process(pid) != Err(Errno::SRCH))
 }
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), feature = "simulator"))]
 fn process_runs(_pid: u32, run: &Candidate) -> bool {
     !older_than(run.last_write, SILENT_AFTER)
 }
 
 fn older_than(time: SystemTime, age: Duration) -> bool {
-    time.elapsed().is_ok_and(|elapsed| elapsed > age)
+    switchy_time::now()
+        .duration_since(time)
+        .is_ok_and(|elapsed| elapsed > age)
 }
 
 fn open_lock(path: &Path) -> io::Result<File> {
-    File::options()
+    OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
@@ -274,15 +277,15 @@ fn open_lock(path: &Path) -> io::Result<File> {
 /// files, and the time of the last write to one of them: appending to a file
 /// does not change its directory's own time.
 fn entries(dir: &Path) -> Vec<Candidate> {
-    std::fs::read_dir(dir)
+    switchy_fs::sync::read_dir_sorted(dir)
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .filter_map(|entry| candidate(entry.ok()?.path()))
+        .filter_map(|entry| candidate(entry.path()))
         .collect()
 }
 
 fn candidate(path: PathBuf) -> Option<Candidate> {
-    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    let metadata = switchy_fs::sync::symlink_metadata(&path).ok()?;
     let is_dir = metadata.is_dir();
     let mut last_write = metadata.modified().ok()?;
     let mut bytes = metadata.len();
@@ -353,11 +356,11 @@ mod tests {
         fn set_age(&self, name: &str, age: Duration) {
             let time = SystemTime::now() - age;
             for entry in std::fs::read_dir(self.dir(name)).unwrap() {
-                let file = File::options().write(true).open(entry.unwrap().path());
+                let file = std::fs::File::options().write(true).open(entry.unwrap().path());
                 file.unwrap().set_modified(time).unwrap();
             }
             #[cfg(unix)]
-            File::open(self.dir(name))
+            std::fs::File::open(self.dir(name))
                 .unwrap()
                 .set_modified(time)
                 .unwrap();
@@ -389,7 +392,7 @@ mod tests {
     /// The process id of a child that ended.
     #[cfg(unix)]
     fn ended_pid() -> u32 {
-        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let mut child = switchy_process::Command::new("true").spawn().unwrap();
         child.wait().unwrap();
         child.id()
     }
@@ -399,7 +402,7 @@ mod tests {
     #[test]
     fn a_live_run_stays_however_old_and_a_dead_one_goes_though_its_pid_is_in_use() {
         let runs = Runs::new();
-        let own_pid = std::process::id();
+        let own_pid = switchy_process::id();
         let live = runs.add("live", own_pid, false, true, DAY * 30);
         drop(runs.add("dead", own_pid, false, true, DAY * 30));
         drop(runs.add("recent", own_pid, false, true, DAY));
@@ -416,9 +419,9 @@ mod tests {
     #[test]
     fn a_run_from_before_the_lock_is_known_by_its_process() {
         let runs = Runs::new();
-        runs.add("ended", std::process::id(), true, false, DAY * 30);
+        runs.add("ended", switchy_process::id(), true, false, DAY * 30);
         runs.add("killed", ended_pid(), false, false, DAY * 30);
-        runs.add("live", std::process::id(), false, false, DAY * 30);
+        runs.add("live", switchy_process::id(), false, false, DAY * 30);
         runs.prune(Some(DAY * 7), 1);
         assert_eq!(runs.left(), ["live"]);
     }

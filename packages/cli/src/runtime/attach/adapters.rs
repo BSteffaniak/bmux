@@ -2,6 +2,7 @@ use super::input::{TerminalGeometry, TerminalInputEvent};
 use bmux_error::Result;
 use std::future::Future;
 use std::pin::Pin;
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
 
 pub type AttachAdapterFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
@@ -15,7 +16,7 @@ pub struct SystemAttachClock;
 
 impl AttachClock for SystemAttachClock {
     fn now(&self) -> Instant {
-        Instant::now()
+        switchy_time::instant_now()
     }
 }
 
@@ -113,11 +114,11 @@ pub trait AttachEventBus {
 #[cfg(test)]
 mod tests {
     use super::{AttachClock, FixedAttachClock};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn fixed_attach_clock_can_advance_deterministically() {
-        let start = Instant::now();
+        let start = switchy_time::instant_now();
         let mut clock = FixedAttachClock::new(start);
 
         assert_eq!(clock.now(), start);
