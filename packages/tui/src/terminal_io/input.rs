@@ -649,6 +649,29 @@ impl RawInput {
         }
     }
 
+    /// The next packet of what was read already, for a reader that hands the terminal over: `None`
+    /// once there is nothing left. What the terminal still has stays there, except the end of a
+    /// sequence that has begun, which is awaited as long as after an ESC.
+    /// # Errors
+    /// Returns read/poll/budget errors; no bytes are silently truncated.
+    pub fn next_read(&mut self) -> io::Result<Option<RawInputPacket>> {
+        loop {
+            let now = switchy_time::instant_now();
+            if let Some(packet) = self.decoder.next(now)? {
+                return Ok(Some(packet));
+            }
+            let Some(deadline) = self.decoder.deadline(now) else {
+                return Ok(None);
+            };
+            let mut bytes = bmux_wipe::WipeOnDrop::new([0u8; READ_BYTES]);
+            let timeout = Some(deadline.saturating_duration_since(now));
+            if let Waited::Read(count) = self.tty.wait(&mut bytes[..], timeout)? {
+                self.decoder
+                    .feed(&bytes[..count], switchy_time::instant_now())?;
+            }
+        }
+    }
+
     /// Feed whatever the tty has; `false` when nothing was there.
     fn read_available(&mut self, now: Instant) -> io::Result<bool> {
         let mut bytes = bmux_wipe::WipeOnDrop::new([0u8; READ_BYTES]);
