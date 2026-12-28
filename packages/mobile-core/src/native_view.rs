@@ -8,6 +8,11 @@
 //! ([`NativeTerminalView::detach_surface`]). The attachment starts with the first
 //! surface, sized from it, and outlives later surface losses: frames that arrive
 //! without a surface are kept, and the newest is drawn when a surface returns.
+//!
+//! An attachment that ended keeps no memory of its own. How much of it goes back to the
+//! system is up to the app's allocator: glibc keeps freed memory in an arena per thread, so
+//! a program on glibc that attaches again and again (Android has its own allocator) should
+//! limit them (`MALLOC_ARENA_MAX=2`).
 
 use std::{
     path::{Path, PathBuf},
