@@ -479,6 +479,24 @@ impl Runtime {
                     slow!(i);
                 }};
             }
+            // The same for `==`, `!=`, `===` and `!==`, on what `$equal` answers for: whether the
+            // two are equal.
+            macro_rules! jmp_equal {
+                ($W:literal, $at:expr, $op:expr, $jump_if:expr, |$x:ident, $y:ident| $equal:expr) => {{
+                    let i = dec!($W, $at, $op);
+                    let Instr::JmpCmp { a, b, target, .. } = i else {
+                        unreachable!()
+                    };
+                    let ($x, $y) = (&r!(a), &r!(b));
+                    if let Some(equal) = $equal {
+                        if equal == $jump_if {
+                            jump!(target);
+                        }
+                        continue;
+                    }
+                    slow!(i);
+                }};
+            }
             // The fast paths, for one operand width (`$o` is the opcode, at `$at`).
             macro_rules! fast_ops {
                 ($W:literal, $at:expr, $o:expr) => {
@@ -702,17 +720,29 @@ impl Runtime {
                     JMP_LT_EQ_IF => jmp_cmp!($W, $at, JMP_LT_EQ_IF, true, |x, y| x <= y),
                     JMP_GT_EQ => jmp_cmp!($W, $at, JMP_GT_EQ, false, |x, y| x >= y),
                     JMP_GT_EQ_IF => jmp_cmp!($W, $at, JMP_GT_EQ_IF, true, |x, y| x >= y),
-                    JMP_EQ => jmp_cmp!($W, $at, JMP_EQ, false, |x, y| x == y),
-                    JMP_EQ_IF => jmp_cmp!($W, $at, JMP_EQ_IF, true, |x, y| x == y),
-                    JMP_STRICT_EQ => jmp_cmp!($W, $at, JMP_STRICT_EQ, false, |x, y| x == y),
-                    JMP_STRICT_EQ_IF => jmp_cmp!($W, $at, JMP_STRICT_EQ_IF, true, |x, y| x == y),
-                    JMP_NOT_EQ => jmp_cmp!($W, $at, JMP_NOT_EQ, false, |x, y| x != y),
-                    JMP_NOT_EQ_IF => jmp_cmp!($W, $at, JMP_NOT_EQ_IF, true, |x, y| x != y),
+                    JMP_EQ => {
+                        jmp_equal!($W, $at, JMP_EQ, false, |x, y| x.loose_equals_fast(y))
+                    }
+                    JMP_EQ_IF => {
+                        jmp_equal!($W, $at, JMP_EQ_IF, true, |x, y| x.loose_equals_fast(y))
+                    }
+                    JMP_NOT_EQ => {
+                        jmp_equal!($W, $at, JMP_NOT_EQ, true, |x, y| x.loose_equals_fast(y))
+                    }
+                    JMP_NOT_EQ_IF => {
+                        jmp_equal!($W, $at, JMP_NOT_EQ_IF, false, |x, y| x.loose_equals_fast(y))
+                    }
+                    JMP_STRICT_EQ => {
+                        jmp_equal!($W, $at, JMP_STRICT_EQ, false, |x, y| Some(x.strict_equals(y, &self.heap)))
+                    }
+                    JMP_STRICT_EQ_IF => {
+                        jmp_equal!($W, $at, JMP_STRICT_EQ_IF, true, |x, y| Some(x.strict_equals(y, &self.heap)))
+                    }
                     JMP_STRICT_NOT_EQ => {
-                        jmp_cmp!($W, $at, JMP_STRICT_NOT_EQ, false, |x, y| x != y)
+                        jmp_equal!($W, $at, JMP_STRICT_NOT_EQ, true, |x, y| Some(x.strict_equals(y, &self.heap)))
                     }
                     JMP_STRICT_NOT_EQ_IF => {
-                        jmp_cmp!($W, $at, JMP_STRICT_NOT_EQ_IF, true, |x, y| x != y)
+                        jmp_equal!($W, $at, JMP_STRICT_NOT_EQ_IF, false, |x, y| Some(x.strict_equals(y, &self.heap)))
                     }
                     op::GetProp => {
                         let i = dec!($W, $at, op::GetProp);

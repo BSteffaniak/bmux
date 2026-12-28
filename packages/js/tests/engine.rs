@@ -2108,3 +2108,38 @@ fn arrays_and_the_like_keep_their_own_names() {
         "undefined,2,3,1,4,undefined g,2,3,1,4,g 9,2,3,1,4,9",
     );
 }
+
+#[test]
+fn comparisons_that_jump_agree_with_those_that_do_not() {
+    // Every pair of values, by all four operators, jumping if it holds and if it does not.
+    check(
+        "const object = {}, symbol = Symbol('s'), text = 'some text';
+         const values = [undefined, null, true, false, 0, -0, 1, NaN, '', '0', '1', text, ['some', 'text'].join(' '), 'other', 1n, 10n ** 30n, 10n ** 30n, object, {}, [], [1], symbol, Symbol('s'),
+             { valueOf: () => 1 }, () => 1];
+         const wrong = [];
+         const strict = (a, b) => a === undefined || a === null || typeof a !== 'object' && typeof a !== 'function' && typeof a !== 'symbol'
+             ? typeof a === typeof b && (a === null) === (b === null) && (typeof a === 'number' ? a <= b && a >= b : String(a) + '|' + 1 / Number(typeof a === 'string') === String(b) + '|' + 1 / Number(typeof b === 'string'))
+             : new Set([a]).has(b);
+         for (let turn = 0; turn < 3; turn++) for (const a of values) for (const b of values) {
+             const is = strict(a, b), all = [];
+             if (a === b) all.push(true); else all.push(false);
+             if (a !== b) all.push(false); else all.push(true);
+             if (!(a === b)) all.push(false); else all.push(true);
+             if (!(a !== b)) all.push(true); else all.push(false);
+             all.push(a === b, !(a !== b));
+             if (all.some((x) => x !== is)) wrong.push(String(a) + '===' + String(b) + all);
+             const same = a == b, loose = [];
+             if (a == b) loose.push(true); else loose.push(false);
+             if (a != b) loose.push(false); else loose.push(true);
+             if (!(a == b)) loose.push(false); else loose.push(true);
+             if (!(a != b)) loose.push(true); else loose.push(false);
+             if (loose.some((x) => x !== same) || is && !same) wrong.push(String(a) + '==' + String(b) + loose);
+         } wrong.join() || 'right'",
+        "right",
+    );
+    check(
+        "let calls = 0; const one = { valueOf() { calls++; return 1; } }; let equal = 0;
+         for (let i = 0; i < 5; i++) { if (one == 1) equal++; if (one != 1) equal--; if (one === 1) equal = NaN; } [calls, equal].join()",
+        "10,5",
+    );
+}
