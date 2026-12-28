@@ -25,8 +25,10 @@
 //!   session delegation.
 //! * [`relay`]: which relays an endpoint may use.
 //! * [`audit`]: the host's bounded audit log.
+//! * [`command`]: commands a device runs on a host.
 
 pub mod audit;
+pub mod command;
 pub mod identity;
 pub mod known_hosts;
 pub mod link;

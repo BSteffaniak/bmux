@@ -1690,6 +1690,8 @@ dependencies = [
  "switchy_fs",
  "switchy_log",
  "switchy_p2p",
+ "switchy_process",
+ "switchy_pty",
  "switchy_random",
  "switchy_thread",
  "switchy_time",
