@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 785f7de2966880448218762451575f4a0c6a6a489324e22affaf60d563d6b3d6 # shrinks to projection = Projection { matrix: [0.01800090995426609, 0.10828230591657236, -3.860755424266772, 0.19807340840204046, 1.1941267420810173, -0.14769231755573714, 0.3906807498211429, -0.02584970996764868, 1.0], kernel: Projective, class: Projective, pre: [0.0, 0.0], post: [0.0, 0.0] }, local = [0.0, 0.0]

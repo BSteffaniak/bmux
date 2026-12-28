@@ -538,11 +538,13 @@ impl Projection {
                 adjugate(m).map(|value| value / det)
             }
         };
-        let kernel = Self::from_matrix_within(inverse, limits)?;
         if !self.has_parts() {
-            return Ok(kernel);
+            return Self::from_matrix_within(inverse, limits);
         }
-        let inverse = Self::with_parts(kernel.matrix, kernel.kernel, self.post, self.pre);
+        // The budget is the whole map's: near its horizon the matrix between the pivot and the
+        // offset can exceed it alone.
+        let matrix = normalize(inverse)?;
+        let inverse = Self::with_parts(matrix, classify(&matrix), self.post, self.pre);
         check(&inverse.matrix(), limits)?;
         Ok(inverse)
     }

@@ -83,6 +83,24 @@ fn any_projection() -> impl Strategy<Value = Projection> {
     ]
 }
 
+/// Budgets that refuse only what `f64` cannot hold.
+const UNBOUNDED: ProjectionLimits = ProjectionLimits {
+    max_translation: f64::MAX,
+    max_linear: f64::MAX,
+    max_perspective: f64::MAX,
+    min_determinant: f64::MIN_POSITIVE,
+};
+
+/// The inverse of any projection. When the preimage of the root origin lies near the horizon,
+/// its coefficients exceed the default budget, and then [`Projection::inverse`] must refuse it
+/// for exactly that.
+fn inverse_of(projection: &Projection) -> Projection {
+    let inverse = projection.inverse_within(&UNBOUNDED).unwrap();
+    let within = inverse.validate(&ProjectionLimits::DEFAULT);
+    assert_eq!(projection.inverse(), within.map(|()| inverse));
+    inverse
+}
+
 /// Forward `w` at a local point (1 for affine classes).
 fn forward_w(projection: &Projection, local: [f64; 2]) -> f64 {
     let m = projection.matrix();
@@ -237,8 +255,8 @@ proptest! {
 
     #[test]
     fn inverse_composes_to_identity(projection in any_projection(), local in point()) {
-        let inverse = projection.inverse().unwrap();
-        let identity = projection.then(&inverse).unwrap();
+        let inverse = inverse_of(&projection);
+        let identity = projection.then_within(&inverse, &UNBOUNDED).unwrap();
         prop_assert!(matrix_close(&identity.matrix(), &Projection::IDENTITY.matrix(), 1e-6));
         if let Some(root) = projection.project(local)
             && well_conditioned(&projection, local)
@@ -590,7 +608,7 @@ proptest! {
             prop_assert!(close(projection.apply(local), combined.apply(local), 1e-9));
             let root = projection.apply(local);
             prop_assert!(close(projection.apply_inverse(root), local, 1e-6));
-            let inverse = projection.inverse().unwrap();
+            let inverse = inverse_of(&projection);
             prop_assert!(close(inverse.apply(root), local, 1e-6));
         }
     }
@@ -662,6 +680,45 @@ fn parts_keep_a_projective_horizon() {
     assert_eq!(projection.project([-2.0, 0.0]), Some([1.0, 1.0]));
     assert_eq!(projection.project([-4.0, 0.0]), None);
     assert_eq!(projection.unproject([1.0, 1.0]), Some([-2.0, 0.0]));
+}
+
+/// The root origin lies near this homography's horizon seen from the other side, so its inverse
+/// has large coefficients there, and small ones once an offset moves the origin away.
+#[test]
+fn an_inverse_is_refused_by_the_budget_of_the_whole_map() {
+    let projection = Projection::from_matrix([
+        0.018_000_909_954_266_09,
+        0.108_282_305_916_572_36,
+        -3.860_755_424_266_772,
+        0.198_073_408_402_040_46,
+        1.194_126_742_081_017_3,
+        -0.147_692_317_555_737_14,
+        0.390_680_749_821_142_9,
+        -0.025_849_709_967_648_68,
+        1.0,
+    ])
+    .unwrap();
+    assert_eq!(
+        projection.inverse(),
+        Err(ProjectionError::PerspectiveOutOfRange)
+    );
+    // Points still go both ways.
+    let local = [90.0, 3.0];
+    let root = projection.project(local).unwrap();
+    assert!(close(projection.unproject(root).unwrap(), local, 1e-9));
+
+    let moved = projection.offset_by(0, -1);
+    let inverse = moved.inverse().unwrap();
+    assert_eq!(
+        inverse.class(),
+        Projection::from_matrix(moved.matrix())
+            .unwrap()
+            .inverse()
+            .unwrap()
+            .class()
+    );
+    let root = moved.project(local).unwrap();
+    assert!(close(inverse.project(root).unwrap(), local, 1e-9));
 }
 
 #[test]
