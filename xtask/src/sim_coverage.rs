@@ -16,7 +16,10 @@ use std::{
     process::Command,
 };
 
-use crate::artifacts::{Result, error};
+use crate::{
+    artifacts::{Result, error},
+    sim_program,
+};
 
 /// Run the check for simulation `name` in the simulation workspace at `simulation`.
 pub fn check(
@@ -56,7 +59,8 @@ pub fn check(
     if !status.success() {
         return Err(error(format!("building {name} for coverage failed")));
     }
-    let binary = target.join("release").join(name);
+    let program = sim_program::program(&sim_program::metadata(cargo, simulation)?, name)?;
+    let binary = target.join("release").join(program);
 
     let ran = Command::new(&binary)
         .current_dir(simulation)

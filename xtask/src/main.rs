@@ -6,6 +6,7 @@ mod build;
 mod feature_inventory;
 mod sim_clock_reads;
 mod sim_coverage;
+mod sim_program;
 
 use artifacts::{Result, error};
 use std::{collections::BTreeMap, env, path::PathBuf};
