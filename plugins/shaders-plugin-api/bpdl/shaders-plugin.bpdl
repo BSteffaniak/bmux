@@ -1,0 +1,310 @@
+// Shaders of windows that draw with a GPU: what they draw, and changing it while they run.
+//
+// A window decides what it draws, and reads the shaders from its own machine. It registers here
+// and says what it draws; commands for it wait here until it says that it carried them out.
+// Clients that draw no shaders never register and are never sent anything.
+
+plugin bmux.shaders version 1;
+
+import attach_input = bmux.attach_input;
+
+capability SHADERS_READ = bmux.shaders.read;
+capability SHADERS_WRITE = bmux.shaders.write;
+
+interface shaders-types {
+    /// What a parameter holds.
+    enum parameter-kind { @default float, int, bool, color, vec2, vec3, vec4, choice }
+
+    record parameter {
+        @default name: string,
+        @default label: string,
+        @default about: string,
+        @default group: string,
+        @default unit: string,
+        @default kind: parameter-kind,
+        /// For numbers.
+        @default min: f64,
+        @default max: f64,
+        @default step: f64,
+        /// For `choice`.
+        @default choices: list<string>,
+        /// As configuration writes it.
+        @default value: string,
+        @default default-value: string,
+    }
+
+    enum animation-mode { @default static, on-change, animated }
+
+    /// How a shader moves. What is left out stays as it is.
+    record animation {
+        @default mode: animation-mode?,
+        @default fps: f64?,
+        @default settle-ms: u32?,
+        @default settle-after-idle-ms: u32?,
+        @default pause-unfocused: bool?,
+        @default battery-fps: f64?,
+        @default reduce-motion: bool?,
+        @default max-flicker-hz: f64?,
+    }
+
+    record pass-cost { @default name: string, @default gpu-us: u32 }
+
+    /// One shader of a window's stack.
+    record entry {
+        /// Names this entry where a command takes a shader.
+        @default key: string,
+        @default shader: string,
+        @default target: string,
+        @default targets: list<string>,
+        @default enabled: bool,
+        /// It is drawn now.
+        @default active: bool,
+        /// Who asked for it: theme, configuration, preset or command.
+        @default origin: string,
+        @default preset: string?,
+        @default presets: list<string>,
+        @default parameters: list<parameter>,
+        @default animation: animation,
+        @default moving: bool,
+        @default passes: list<pass-cost>,
+        /// Why it is not drawn, or what is wrong with it.
+        @default problems: list<string>,
+    }
+
+    record available { @default name: string, @default origin: string }
+
+    /// What a window draws.
+    record report {
+        /// The last command carried out.
+        @default done: u64,
+        /// Those of the commands since the last report that failed.
+        @default failed: list<failure>,
+        @default on: bool,
+        @default preset: string?,
+        @default presets: list<string>,
+        @default entries: list<entry>,
+        @default shaders: list<available>,
+        @default adapter: string,
+        /// Why the settings in the files are not the ones in use.
+        @default settings-problem: string?,
+        /// Counts reports of this window.
+        @default revision: u64,
+    }
+
+    record failure { sequence: u64, error: string }
+
+    record window {
+        client: uuid,
+        report: report,
+    }
+
+    record parameter-value {
+        name: string,
+        /// None takes it back to what the configuration says.
+        value: string?,
+    }
+
+    /// `shader` is a name, or an entry's key. Without a target, every entry of the shader.
+    variant shader-command {
+        enable { shader: string, target: string? },
+        disable { shader: string, target: string? },
+        toggle { shader: string, target: string? },
+        retarget { shader: string, from: string?, to: string },
+        move-entry { shader: string, target: string?, later: bool },
+        set { shader: string, target: string?, values: list<parameter-value> },
+        shader-preset { shader: string, target: string?, preset: string? },
+        animate { shader: string, target: string?, animation: animation },
+        all { on: bool? },
+        preset { name: string },
+        next-preset,
+        /// Keeps the stack as it is under a name, on the window's machine.
+        save-preset { name: string },
+        @default reset,
+    }
+
+    record numbered { sequence: u64, command: shader-command }
+
+    /// The commands a window has not carried out yet.
+    record orders {
+        /// Changes when the plugin starts again and counts anew.
+        @default epoch: u64,
+        @default commands: list<numbered>,
+    }
+}
+
+/// The shaders that a client's theme asks for. The theme plugin keeps it for each client; a window
+/// draws them below what its own configuration says.
+interface shaders-theme-v1 {
+    record theme-shader {
+        @default shader: string,
+        @default target: string?,
+        @default preset: string?,
+        /// As configuration writes them.
+        @default params: map<string, string>,
+        @default animation: shaders-types.animation,
+    }
+
+    record theme-shaders { @default stack: list<theme-shader> }
+
+    @state events theme-shaders;
+}
+
+/// Kept for each registered window alone.
+interface shaders-orders-v1 {
+    @state events shaders-types.orders;
+}
+
+/// For windows.
+@capability(SHADERS_WRITE)
+@access(input)
+interface shaders-window-v1 {
+    /// Registers the calling window, or says what it draws now.
+    command report(epoch: u64, report: shaders-types.report) -> shaders-types.orders;
+}
+
+@capability(SHADERS_READ)
+@access(observe)
+interface shaders-state-v1 {
+    query windows() -> list<shaders-types.window>;
+}
+
+@capability(SHADERS_WRITE)
+@access(input)
+interface shaders-control-v1 {
+    /// Has the window of the client `window`, or every window, carry out a command. Answers when they
+    /// did, with what went wrong.
+    command run(window: uuid?, command: shaders-types.shader-command)
+        -> result<list<shaders-types.window>, string>;
+    /// The same without waiting. A value waiting to be set is replaced by a newer one.
+    command send(window: uuid?, command: shaders-types.shader-command)
+        -> result<unit, string>;
+}
+
+world shaders {
+    provide shaders-window-v1;
+    provide shaders-state-v1;
+    provide shaders-control-v1;
+    // Keys and the pointer on the panel in each attached client.
+    provide capability bmux.shaders.panel;
+    // Says so when a shader breaks.
+    require optional capability bmux.tab_bar.notify;
+    publish "bmux.shaders/shaders-orders-v1" state;
+}
+
+component {
+    name "bmux Shaders";
+    description "Changes the shaders of bterm windows while they run";
+    roles backend frontend;
+    execution native-standard;
+}
+
+// `list` and `check` are bmux's own: they need no server.
+cli-shared-namespace shaders;
+
+cli-command panel "Tune the shaders of attached bterm windows" {
+    path shaders panel;
+    execution caller-process;
+    host-instance;
+}
+
+contribute attach_input.presentation@1 { order: 91 }
+
+cli-command status "Show what each bterm window draws, how long it takes and what is wrong" {
+    path shaders status;
+    execution caller-process;
+    option json: boolean summary "Print JSON";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command enable "Draw a shader" {
+    path shaders enable;
+    execution caller-process;
+    positional 0 shader: string required value-name "SHADER" summary "Its name in `bmux shaders list`";
+    option over: string value-name "TARGET" summary "What it is drawn over: window, focused-pane, unfocused-panes, all-panes or pane:NAME; every place it is drawn when left out";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command disable "Stop drawing a shader" {
+    path shaders disable;
+    execution caller-process;
+    positional 0 shader: string required value-name "SHADER" summary "Its name in `bmux shaders list`";
+    option over: string value-name "TARGET" summary "What it is drawn over: window, focused-pane, unfocused-panes, all-panes or pane:NAME; every place it is drawn when left out";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command toggle "Draw a shader, or stop; without one, switch all shaders on or off" {
+    path shaders toggle;
+    execution caller-process;
+    positional 0 shader: string value-name "SHADER" summary "Its name in `bmux shaders list`";
+    option over: string value-name "TARGET" summary "What it is drawn over: window, focused-pane, unfocused-panes, all-panes or pane:NAME; every place it is drawn when left out";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command set "Change parameters: SHADER.PARAMETER=VALUE" {
+    path shaders set;
+    execution caller-process;
+    positional 0 values: string multiple required value-name "SHADER.PARAMETER=VALUE" summary "For example crt.curvature=0.12";
+    option over: string value-name "TARGET" summary "What it is drawn over: window, focused-pane, unfocused-panes, all-panes or pane:NAME; every place it is drawn when left out";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command use-preset "Give a shader one of its own presets" {
+    path shaders use;
+    execution caller-process;
+    positional 0 shader: string required value-name "SHADER" summary "Its name in `bmux shaders list`";
+    positional 1 preset: string required value-name "PRESET" summary "One of the presets that `bmux shaders list` names";
+    option over: string value-name "TARGET" summary "What it is drawn over: window, focused-pane, unfocused-panes, all-panes or pane:NAME; every place it is drawn when left out";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command animate "Change how a shader moves" {
+    path shaders animate;
+    execution caller-process;
+    positional 0 shader: string required value-name "SHADER" summary "Its name in `bmux shaders list`";
+    option mode: choice values("static", "on-change", "animated") summary "When it moves";
+    option fps: string value-name "FPS" summary "Frames a second";
+    option over: string value-name "TARGET" summary "What it is drawn over: window, focused-pane, unfocused-panes, all-panes or pane:NAME; every place it is drawn when left out";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command preset-load "Draw a named stack" {
+    path shaders preset load;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command preset-save "Keep the stack as it is under a name" {
+    path shaders preset save;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command preset-next "Draw the next named stack" {
+    path shaders preset next;
+    execution caller-process;
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+cli-command preset-list "List the named stacks" {
+    path shaders preset list;
+    execution caller-process;
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command reset "Forget every change made while running" {
+    path shaders reset;
+    execution caller-process;
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}

@@ -1,0 +1,63 @@
+[shader]
+author      = "bmux"
+description = "Bright text glows"
+license     = "MPL-2.0"
+name        = "bloom"
+version     = "1"
+
+[[parameter]]
+default = 0.5
+max     = 2.0
+name    = "strength"
+type    = "float"
+
+[[parameter]]
+about   = "How bright something must be to glow"
+default = 0.2
+name    = "threshold"
+type    = "float"
+
+[[pass]]
+format = "rgba16f"
+name   = "half"
+scale  = 0.5
+source = "bright.wgsl"
+
+[[pass]]
+format = "rgba16f"
+inputs = [{ from = "half", as = "source" }]
+name   = "quarter"
+scale  = 0.25
+source = "down.wgsl"
+
+[[pass]]
+format = "rgba16f"
+inputs = [{ from = "quarter", as = "source" }]
+name   = "eighth"
+scale  = 0.125
+source = "down.wgsl"
+
+[[pass]]
+format = "rgba16f"
+inputs = [
+    { from = "eighth", as = "source" },
+    { from = "quarter", as = "sharper" },
+]
+name = "quarter_up"
+scale = 0.25
+source = "up.wgsl"
+
+[[pass]]
+format = "rgba16f"
+inputs = [
+    { from = "quarter_up", as = "source" },
+    { from = "half", as = "sharper" },
+]
+name = "light"
+scale = 0.5
+source = "up.wgsl"
+
+[[pass]]
+inputs = ["composition", "light"]
+name   = "add"
+source = "add.wgsl"

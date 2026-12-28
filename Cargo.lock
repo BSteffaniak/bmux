@@ -5531,6 +5531,7 @@ dependencies = [
  "bmux_recording_runtime",
  "bmux_remote_transport",
  "bmux_render_policy",
+ "bmux_render_shaders",
  "bmux_replay_marker",
  "bmux_sandbox_meta",
  "bmux_scene_protocol",
@@ -5539,6 +5540,7 @@ dependencies = [
  "bmux_session_terminal",
  "bmux_sessions_plugin",
  "bmux_sessions_plugin_api",
+ "bmux_shaders_plugin",
  "bmux_sidebar_plugin",
  "bmux_slots",
  "bmux_snapshot_plugin",
@@ -7860,6 +7862,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_render_shaders"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_test_tmp",
+ "bmux_toml",
+ "naga",
+ "proptest",
+ "serde",
+ "switchy_digest",
+ "switchy_error_derive",
+]
+
+[[package]]
 name = "bmux_replay_marker"
 version = "0.0.1-alpha.5"
 
@@ -8003,6 +8018,69 @@ dependencies = [
  "bmux_plugin_sdk",
  "serde",
  "serde_json",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_shader_control"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_render_shaders",
+ "bmux_test_tmp",
+ "bmux_toml",
+ "notify 9.0.0",
+ "serde",
+]
+
+[[package]]
+name = "bmux_shader_graph"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_gpu",
+ "bmux_raster",
+ "bmux_render_policy",
+ "bmux_render_shaders",
+ "switchy_async",
+ "wgpu",
+]
+
+[[package]]
+name = "bmux_shaders_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_appearance",
+ "bmux_attach_input_protocol",
+ "bmux_codec",
+ "bmux_color",
+ "bmux_ipc",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_plugin_test",
+ "bmux_plugin_ui",
+ "bmux_presentation_scene",
+ "bmux_shaders_plugin_api",
+ "bmux_tab_bar_plugin_api",
+ "bmux_tui",
+ "bmux_tui_components",
+ "bmux_unicode_segmentation",
+ "serde_json",
+ "switchy_async",
+ "switchy_log",
+ "switchy_time",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_shaders_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_attach_input_protocol",
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
  "switchy_uuid",
 ]
 
@@ -8407,6 +8485,7 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_plugin_test",
+ "bmux_shaders_plugin_api",
  "bmux_test_support",
  "bmux_theme_plugin_api",
  "bmux_toml",
@@ -8828,6 +8907,7 @@ dependencies = [
 name = "bterm"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_appearance",
  "bmux_attach_pipeline",
  "bmux_cli",
  "bmux_cli_args",
@@ -8839,6 +8919,10 @@ dependencies = [
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin_sdk",
  "bmux_render_policy",
+ "bmux_render_shaders",
+ "bmux_shader_control",
+ "bmux_shader_graph",
+ "bmux_shaders_plugin_api",
  "bmux_socket_path",
  "bmux_tabs_plugin_api",
  "bmux_terminal_protocol",
@@ -8857,6 +8941,7 @@ dependencies = [
  "switchy_error_derive",
  "switchy_fs 0.6.0",
  "switchy_uuid",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 
@@ -8891,6 +8976,8 @@ dependencies = [
  "bmux_raster",
  "bmux_raster3d_gpu",
  "bmux_render_policy",
+ "bmux_render_shaders",
+ "bmux_shader_graph",
  "bmux_tui",
  "bmux_tui_components",
  "bterm_native_platform",
@@ -14902,6 +14989,7 @@ dependencies = [
  "naga-types",
  "num-traits",
  "once_cell",
+ "pp-rs",
  "rustc-hash 1.1.0",
  "spirv",
  "thiserror 2.0.21",
@@ -16792,6 +16880,15 @@ name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
+
+[[package]]
+name = "pp-rs"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb458bb7f6e250e6eb79d5026badc10a3ebb8f9a15d1fff0f13d17c71f4d6dee"
+dependencies = [
+ "unicode-xid",
+]
 
 [[package]]
 name = "ppv-lite86"

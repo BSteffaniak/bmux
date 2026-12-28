@@ -27,6 +27,10 @@ const fn rendering(index: usize) -> EnvOverrideDoc {
     }
 }
 
+/// Names the directory of the user's shaders. bterm sets it for the bmux it starts, whose
+/// configuration directory is not the user's.
+pub const SHADERS_DIR_ENV: &str = "BMUX_SHADERS_DIR";
+
 /// Path and runtime environment overrides recognized by bmux.
 pub static ENV_OVERRIDE_DOCS: &[EnvOverrideDoc] = &[
     EnvOverrideDoc {
@@ -63,6 +67,11 @@ pub static ENV_OVERRIDE_DOCS: &[EnvOverrideDoc] = &[
         variable: "BMUX_LOG_DIR",
         scope: "logs",
         description: "Overrides the log directory used by bmux file logging.",
+    },
+    EnvOverrideDoc {
+        variable: SHADERS_DIR_ENV,
+        scope: "shaders",
+        description: "Overrides the directory of the user's shaders for bterm windows. Defaults to <config_dir>/shaders.",
     },
     EnvOverrideDoc {
         variable: crate::RECORDINGS_DIR_OVERRIDE_ENV,
@@ -205,6 +214,14 @@ impl ConfigPaths {
         if let Some(primary) = self.config_dir_candidates.first() {
             self.config_dir.clone_from(primary);
         }
+    }
+
+    /// Where the user keeps shaders for bterm windows.
+    #[must_use]
+    pub fn shaders_dir(&self) -> PathBuf {
+        switchy_env::var_os(SHADERS_DIR_ENV)
+            .filter(|directory| !directory.is_empty())
+            .map_or_else(|| self.resolve("shaders"), PathBuf::from)
     }
 
     /// Get the plugins directory path

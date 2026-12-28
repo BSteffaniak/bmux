@@ -149,6 +149,9 @@ members = [
     "packages/image",
     "packages/raster",
     "packages/render-policy",
+    "packages/render-shaders",
+    "packages/shader-control",
+    "packages/shader-graph",
     "packages/canvas",
     "packages/gif",
     "packages/gpu",
@@ -218,6 +221,8 @@ members = [
     "plugins/application-resurrection-plugin-api",
     "plugins/snapshot-plugin",
     "plugins/snapshot-plugin-api",
+    "plugins/shaders-plugin",
+    "plugins/shaders-plugin-api",
     "plugins/sidebar-plugin",
     "plugins/tab-bar-plugin",
     "plugins/tab-bar-plugin-api",
@@ -336,6 +341,12 @@ swash = { version = "0.2", default-features = false, features = [
     "scale",
     "render",
     "std",
+] }
+# The shader translator inside wgpu, at wgpu's version, for checking shaders without a GPU.
+naga = { version = "30.0.2", default-features = false, features = [
+    "glsl-in",
+    "wgsl-in",
+    "wgsl-out",
 ] }
 wgpu = { version = "30.0.2", default-features = false, features = [
     "std",
@@ -467,6 +478,7 @@ bmux_recording_protocol = { version = "0.0.1-alpha.5", default-features = false,
 bmux_recording_runtime = { version = "0.0.1-alpha.5", default-features = false, path = "packages/recording-runtime" }
 bmux_remote_transport = { version = "0.0.1-alpha.5", default-features = false, path = "packages/remote-transport" }
 bmux_render_policy = { version = "0.0.1-alpha.5", default-features = false, path = "packages/render-policy" }
+bmux_render_shaders = { version = "0.0.1-alpha.5", default-features = false, path = "packages/render-shaders" }
 bmux_sandbox_harness = { version = "0.0.1-alpha.5", default-features = false, path = "packages/sandbox-harness" }
 bmux_sandbox_meta = { version = "0.0.1-alpha.5", default-features = false, path = "packages/sandbox-meta" }
 bmux_scene_protocol = { version = "0.0.1-alpha.5", default-features = false, path = "packages/scene-protocol" }
@@ -475,6 +487,8 @@ bmux_server = { version = "0.0.1-alpha.5", default-features = false, path = "pac
 bmux_session_models = { version = "0.0.1-alpha.5", default-features = false, path = "packages/session/models" }
 bmux_session_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/session-state" }
 bmux_session_terminal = { version = "0.0.1-alpha.5", default-features = false, path = "packages/session-terminal" }
+bmux_shader_control = { version = "0.0.1-alpha.5", default-features = false, path = "packages/shader-control" }
+bmux_shader_graph = { version = "0.0.1-alpha.5", default-features = false, path = "packages/shader-graph" }
 bmux_share_relay = { version = "0.0.1-alpha.5", default-features = false, path = "packages/share-relay" }
 bmux_simvar_tui = { version = "0.0.1-alpha.5", default-features = false, path = "packages/simvar-tui" }
 bmux_slots = { version = "0.0.1-alpha.5", default-features = false, path = "packages/slots" }
@@ -544,6 +558,8 @@ bmux_recording_plugin                    = { version = "0.0.1-alpha.5", default-
 bmux_recording_plugin_api                = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/recording-plugin-api" }
 bmux_sessions_plugin                     = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/sessions-plugin" }
 bmux_sessions_plugin_api                 = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/sessions-plugin-api" }
+bmux_shaders_plugin                      = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/shaders-plugin" }
+bmux_shaders_plugin_api                  = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/shaders-plugin-api" }
 bmux_sidebar_plugin                      = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/sidebar-plugin" }
 bmux_snapshot_plugin                     = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/snapshot-plugin" }
 bmux_snapshot_plugin_api                 = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/snapshot-plugin-api" }

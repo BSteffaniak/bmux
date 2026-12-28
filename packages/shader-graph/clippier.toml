@@ -1,0 +1,7 @@
+# The tests need a GPU adapter and fail without one. Hosted Linux runners have no GPU: give
+# them Mesa's software Vulkan (lavapipe).
+[[config]]
+os = "ubuntu"
+
+[[config.dependencies]]
+command = "sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers"

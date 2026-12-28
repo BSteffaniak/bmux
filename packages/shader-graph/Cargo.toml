@@ -1,0 +1,34 @@
+[package]
+authors     = { workspace = true }
+categories  = ["graphics"]
+description = "Draws shader packages over textures with wgpu: chains per target, feedback, damage, GPU times"
+edition     = { workspace = true }
+keywords    = ["bmux", "gpu", "shader", "terminal", "wgpu"]
+license     = { workspace = true }
+name        = "bmux_shader_graph"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_gpu            = { workspace = true }
+bmux_raster         = { workspace = true }
+bmux_render_shaders = { workspace = true }
+switchy_async       = { workspace = true, features = ["owned-driver"] }
+wgpu                = { workspace = true }
+
+[dev-dependencies]
+bmux_render_policy = { workspace = true }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_gpu/fail-on-warnings",
+    "bmux_raster/fail-on-warnings",
+    "bmux_render_shaders/fail-on-warnings",
+]
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+reason = "Draws on a GPU for a window; nothing of it runs inside a simulation."
+runs   = false

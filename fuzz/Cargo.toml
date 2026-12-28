@@ -17,6 +17,7 @@ bmux_image = { path = "../packages/image" }
 bmux_ipc = { path = "../packages/ipc" }
 bmux_keyboard = { path = "../packages/keyboard" }
 bmux_recording_protocol = { path = "../packages/recording-protocol" }
+bmux_render_shaders = { path = "../packages/render-shaders" }
 bmux_terminal_grid = { path = "../packages/terminal-grid" }
 bmux_test_support = { path = "../packages/test-support" }
 bmux_web_renderer = { path = "../packages/web-renderer" }
@@ -43,6 +44,7 @@ bmux_image = { workspace = true, features = ["sixel", "kitty", "iterm2"] }
 bmux_ipc = { workspace = true }
 bmux_keyboard = { workspace = true, features = ["csi-u"] }
 bmux_recording_protocol = { workspace = true }
+bmux_render_shaders = { workspace = true }
 bmux_terminal_grid = { workspace = true }
 bmux_test_support = { workspace = true }
 bmux_web_renderer = { workspace = true }
@@ -116,6 +118,13 @@ bench = false
 [[bin]]
 name = "html_parser"
 path = "fuzz_targets/html_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shader_package"
+path = "fuzz_targets/shader_package.rs"
 test = false
 doc = false
 bench = false

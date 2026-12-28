@@ -1,0 +1,438 @@
+# A cathode ray tube. Written from scratch for bmux.
+[shader]
+author      = "bmux"
+description = "A cathode ray tube: curved glass, scanlines, phosphor glow and afterglow"
+license     = "MPL-2.0"
+name        = "crt"
+version     = "1"
+
+[animation]
+fps       = 30
+mode      = "on-change"
+settle_ms = 1500
+
+[[warp]]
+kind     = "scale-offset"
+offset_x = "offset_x"
+offset_y = "offset_y"
+scale    = "zoom"
+
+[[warp]]
+amount = "curvature"
+kind   = "barrel"
+
+[[warp]]
+amplitude = "jitter"
+kind      = "jitter"
+rate      = 20.0
+
+# --- Picture ---------------------------------------------------------------------------------
+
+[[parameter]]
+default = 1.1
+group   = "Picture"
+max     = 3.0
+min     = 0.2
+name    = "brightness"
+type    = "float"
+
+[[parameter]]
+default = 1.05
+group   = "Picture"
+max     = 2.0
+min     = 0.5
+name    = "contrast"
+type    = "float"
+
+[[parameter]]
+default = 1.0
+group   = "Picture"
+max     = 2.0
+min     = 0.0
+name    = "saturation"
+type    = "float"
+
+[[parameter]]
+about   = "How much of the picture is drawn in the phosphor's one colour"
+default = 0.0
+group   = "Picture"
+name    = "monochrome"
+type    = "float"
+
+[[parameter]]
+default = "#ffb000"
+group   = "Picture"
+name    = "phosphor_color"
+type    = "color"
+
+[[parameter]]
+about   = "How far black is from dark: the light of the phosphor's own colour where nothing is drawn"
+default = 0.02
+group   = "Picture"
+max     = 0.3
+name    = "background_glow"
+type    = "float"
+
+# --- Raster ----------------------------------------------------------------------------------
+
+[[parameter]]
+about   = "What the beam draws: whole lines, separate dots, or red, green and blue stripes in every dot"
+choices = ["none", "scanlines", "pixels", "subpixels"]
+default = "scanlines"
+group   = "Raster"
+name    = "raster"
+type    = "enum"
+
+[[parameter]]
+default = 0.35
+group   = "Raster"
+name    = "raster_strength"
+type    = "float"
+
+[[parameter]]
+about   = "Height of one line of the raster"
+default = 3.0
+group   = "Raster"
+max     = 12.0
+min     = 2.0
+name    = "line_height"
+step    = 0.5
+type    = "float"
+unit    = "px"
+
+[[parameter]]
+about   = "Show the content itself at the raster's resolution. Small text becomes hard to read"
+default = false
+group   = "Raster"
+name    = "low_resolution"
+type    = "bool"
+
+[[parameter]]
+about   = "The metal mask of a colour tube"
+choices = ["none", "aperture", "shadow", "slot"]
+default = "none"
+group   = "Raster"
+name    = "mask"
+type    = "enum"
+
+[[parameter]]
+default = 0.3
+group   = "Raster"
+name    = "mask_strength"
+type    = "float"
+
+[[parameter]]
+default = 1.0
+group   = "Raster"
+max     = 4.0
+min     = 1.0
+name    = "mask_size"
+step    = 0.5
+type    = "float"
+unit    = "px"
+
+# --- Phosphor --------------------------------------------------------------------------------
+
+[[parameter]]
+about   = "Light that spreads from bright text"
+default = 0.35
+group   = "Phosphor"
+max     = 2.0
+name    = "glow"
+type    = "float"
+
+[[parameter]]
+about   = "How long light stays after the text is gone"
+default = 0.0
+group   = "Phosphor"
+max     = 600.0
+name    = "persistence"
+step    = 10.0
+type    = "float"
+unit    = "ms"
+
+[[parameter]]
+about   = "A faint ghost of what stood on the screen for long"
+default = 0.0
+group   = "Phosphor"
+name    = "burn_in"
+type    = "float"
+
+[[parameter]]
+default = 30.0
+group   = "Phosphor"
+max     = 600.0
+min     = 1.0
+name    = "burn_in_time"
+step    = 1.0
+type    = "float"
+unit    = "s"
+
+# --- Tube ------------------------------------------------------------------------------------
+
+[[parameter]]
+default = 0.06
+group   = "Tube"
+max     = 0.3
+name    = "curvature"
+type    = "float"
+
+[[parameter]]
+default = 0.3
+group   = "Tube"
+name    = "vignette"
+type    = "float"
+
+[[parameter]]
+about   = "Red and blue drift apart towards the edges"
+default = 0.0
+group   = "Tube"
+max     = 8.0
+name    = "aberration"
+type    = "float"
+unit    = "px"
+
+[[parameter]]
+about   = "Red and blue are off to the sides everywhere"
+default = 0.0
+group   = "Tube"
+max     = 8.0
+name    = "rgb_shift"
+type    = "float"
+unit    = "px"
+
+[[parameter]]
+about   = "Light of the room on the glass"
+default = 0.1
+group   = "Tube"
+name    = "ambient"
+type    = "float"
+
+[[parameter]]
+about   = "Size of the picture; below 1 the bezel shows around it"
+default = 1.0
+group   = "Tube"
+max     = 1.0
+min     = 0.7
+name    = "zoom"
+type    = "float"
+
+[[parameter]]
+default = 0.0
+group   = "Tube"
+max     = 0.15
+min     = -0.15
+name    = "offset_x"
+type    = "float"
+
+[[parameter]]
+default = 0.0
+group   = "Tube"
+max     = 0.15
+min     = -0.15
+name    = "offset_y"
+type    = "float"
+
+[[parameter]]
+about   = "What surrounds the picture. Plastic is the image bezel.png"
+choices = ["none", "plain", "plastic"]
+default = "none"
+group   = "Tube"
+name    = "bezel"
+type    = "enum"
+
+[[parameter]]
+default = "#2a2824"
+group   = "Tube"
+name    = "bezel_color"
+type    = "color"
+
+# --- Interference ----------------------------------------------------------------------------
+
+[[parameter]]
+default = 0.0
+group   = "Interference"
+name    = "noise"
+type    = "float"
+
+[[parameter]]
+about   = "Slow changes of brightness, within the flicker limit"
+default = 0.0
+group   = "Interference"
+name    = "flicker"
+type    = "float"
+
+[[parameter]]
+about   = "The whole picture shakes"
+default = 0.0
+group   = "Interference"
+max     = 4.0
+name    = "jitter"
+type    = "float"
+unit    = "px"
+
+[[parameter]]
+about   = "Lines slide sideways, as with a weak horizontal sync"
+default = 0.0
+group   = "Interference"
+max     = 12.0
+name    = "sync_wobble"
+type    = "float"
+unit    = "px"
+
+[[parameter]]
+about   = "A bright band that wanders down the screen"
+default = 0.0
+group   = "Interference"
+name    = "sweep"
+type    = "float"
+
+# Values for people who ask for less motion.
+[reduced]
+flicker     = 0.0
+jitter      = 0.0
+sweep       = 0.0
+sync_wobble = 0.0
+
+# --- Textures and passes ---------------------------------------------------------------------
+
+[[asset]]
+name  = "grain"
+noise = 256
+seed  = 1
+
+[[asset]]
+name = "plastic"
+path = "bezel.png"
+
+[[feedback]]
+format = "rgba16f"
+name   = "phosphor"
+
+[[feedback]]
+format = "rgba16f"
+name   = "burned"
+scale  = 0.5
+
+[[pass]]
+inputs = [
+    "composition",
+    { from = "phosphor", as = "history", filter = "nearest" },
+]
+name = "afterglow"
+output = "phosphor"
+source = "afterglow.wgsl"
+when = ["persistence"]
+
+[[pass]]
+inputs = [
+    "composition",
+    { from = "burned", as = "history", filter = "nearest" },
+]
+name = "burn"
+output = "burned"
+source = "burn.wgsl"
+when = ["burn_in"]
+
+[[pass]]
+format = "rgba16f"
+inputs = [{ from = "phosphor", as = "source" }]
+name   = "half"
+scale  = 0.5
+source = "first.wgsl"
+when   = ["glow"]
+
+[[pass]]
+format = "rgba16f"
+inputs = [{ from = "half", as = "source" }]
+name   = "quarter"
+scale  = 0.25
+source = "down.wgsl"
+when   = ["glow"]
+
+[[pass]]
+format = "rgba16f"
+inputs = [{ from = "quarter", as = "source" }]
+name   = "eighth"
+scale  = 0.125
+source = "down.wgsl"
+when   = ["glow"]
+
+[[pass]]
+format = "rgba16f"
+inputs = [
+    { from = "eighth", as = "source" },
+    { from = "quarter", as = "sharper" },
+]
+name = "quarter_up"
+scale = 0.25
+source = "up.wgsl"
+when = ["glow"]
+
+[[pass]]
+format = "rgba16f"
+inputs = [
+    { from = "quarter_up", as = "source" },
+    { from = "half", as = "sharper" },
+]
+name = "light"
+scale = 0.5
+source = "up.wgsl"
+when = ["glow"]
+
+[[pass]]
+inputs = [
+    { from = "phosphor", as = "picture" },
+    "light",
+    "burned",
+    { from = "grain", address = "repeat", filter = "nearest" },
+    { from = "plastic", address = "repeat" },
+]
+name = "tube"
+source = "tube.wgsl"
+
+# --- Presets ---------------------------------------------------------------------------------
+
+[presets.subtle]
+about  = "Light scanlines and a little glow, for all-day work. Costs little and stands still"
+values = { curvature = 0.0, raster_strength = 0.15, glow = 0.2, vignette = 0.1, ambient = 0.0, brightness = 1.05, background_glow = 0.0 }
+
+[presets.amber]
+about     = "An amber monochrome monitor"
+animation = { mode = "animated", fps = 30.0 }
+values    = { monochrome = 1.0, phosphor_color = "#ffb000", glow = 0.7, persistence = 120.0, burn_in = 0.15, curvature = 0.08, raster_strength = 0.4, background_glow = 0.05, noise = 0.12, flicker = 0.08, vignette = 0.4 }
+
+[presets.green]
+about     = "P1 green phosphor with its long afterglow"
+animation = { mode = "animated", fps = 30.0 }
+values    = { monochrome = 1.0, phosphor_color = "#33ff57", glow = 0.8, persistence = 250.0, burn_in = 0.2, curvature = 0.1, raster_strength = 0.45, background_glow = 0.05, noise = 0.12, flicker = 0.08, vignette = 0.45 }
+
+[presets.white]
+about     = "P4 white phosphor, as in black and white televisions"
+animation = { mode = "animated", fps = 30.0 }
+values    = { monochrome = 1.0, phosphor_color = "#e8f0ff", glow = 0.6, persistence = 60.0, curvature = 0.09, raster_strength = 0.4, background_glow = 0.05, noise = 0.15, flicker = 0.06, vignette = 0.4 }
+
+[presets.apple2]
+about     = "A home computer on a green monitor: big dots in a plastic case"
+animation = { mode = "animated", fps = 30.0 }
+values    = { monochrome = 1.0, phosphor_color = "#40ff80", raster = "pixels", raster_strength = 0.55, line_height = 3.0, low_resolution = true, glow = 0.6, persistence = 120.0, curvature = 0.14, zoom = 0.94, bezel = "plastic", bezel_color = "#b8ad92", noise = 0.15, sync_wobble = 1.0, flicker = 0.1, background_glow = 0.04 }
+
+[presets.vt220]
+about     = "A sharp green office terminal"
+animation = { mode = "on-change", settle_ms = 1500 }
+values    = { monochrome = 1.0, phosphor_color = "#66ff99", raster_strength = 0.5, line_height = 2.0, glow = 0.45, persistence = 80.0, curvature = 0.05, zoom = 0.97, bezel = "plain", bezel_color = "#1c1b19", background_glow = 0.03 }
+
+[presets.ibm3278]
+about     = "Mainframe green: bright, steady, heavily curved, with a burned-in screen"
+animation = { mode = "on-change", settle_ms = 1500 }
+values    = { monochrome = 1.0, phosphor_color = "#20ff50", raster_strength = 0.25, glow = 0.9, persistence = 200.0, burn_in = 0.5, curvature = 0.16, zoom = 0.95, bezel = "plain", bezel_color = "#26282a", background_glow = 0.06, vignette = 0.5 }
+
+[presets.futuristic]
+about     = "Flat, cold and full of light, with a scanning band"
+animation = { mode = "animated", fps = 30.0 }
+values    = { monochrome = 0.6, phosphor_color = "#59d8ff", raster_strength = 0.25, line_height = 4.0, glow = 1.2, persistence = 150.0, curvature = 0.0, aberration = 2.0, rgb_shift = 0.5, sweep = 0.5, vignette = 0.35, background_glow = 0.08, ambient = 0.0 }
+
+[presets.off-axis]
+about     = "A colour television, pushed to one side, with a slot mask and poor reception"
+animation = { mode = "animated", fps = 30.0 }
+values    = { mask = "slot", mask_strength = 0.35, raster_strength = 0.3, curvature = 0.18, zoom = 0.9, offset_x = 0.03, offset_y = -0.02, bezel = "plastic", bezel_color = "#4a3b2c", aberration = 2.5, noise = 0.25, jitter = 0.4, sync_wobble = 2.0, glow = 0.5, saturation = 1.2, ambient = 0.3 }

@@ -1,0 +1,31 @@
+[package]
+authors     = { workspace = true }
+categories  = ["graphics"]
+description = "Shader packages for terminal windows: manifests, parameters, WGSL and Ghostty-style GLSL"
+edition     = { workspace = true }
+keywords    = ["bmux", "glsl", "shader", "terminal", "wgsl"]
+license     = { workspace = true }
+name        = "bmux_render_shaders"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_toml            = { workspace = true }
+naga                 = { workspace = true }
+serde                = { workspace = true, features = ["derive", "std"] }
+switchy_digest       = { workspace = true }
+switchy_error_derive = { workspace = true }
+
+[dev-dependencies]
+bmux_test_tmp = { workspace = true }
+proptest      = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = ["bmux_toml/fail-on-warnings"]
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+reason = "Compiles shaders for a GPU window and for `bmux shaders`; nothing of it runs inside a simulation."
+runs   = false
