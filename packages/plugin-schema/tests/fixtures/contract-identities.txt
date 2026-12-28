@@ -163,6 +163,7 @@ plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-float
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-floating-state-v1 360ccf2bb88273fe8943e62a36328843d34a9a47aaa8ab3a2064d3d7855e2f86
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-layout-v1 5e3ed58fc6adc5cfed5ddcbebeefaab7895b3a592dd340d3d0f2d3f23335da95
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-moves-v1 0472b897c38adc80fead9ce71f21d864bb012da3e6884866b6a58c9ba333173e
+plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-moves-state-v1 c586643ebfd05fd5893c5fcbcb0e62b7b87cc5b10c9b0058d7fc227d6aa67758
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-viewport-owner-v1 d5cf995eb2522fcb154b6febdc7784244e4e9a9fe649d7273490a82245ea6054
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-client-restrictions-v1 17f1b854f1dd83691200157d67002d386eaee89eda97330e1d20208c72af322c
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-detach-clients-v1 12198cb498ae013ee746d5539ef3d6ca776cc296ce52fc565f91e125dc729fd2

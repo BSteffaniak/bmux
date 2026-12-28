@@ -15,11 +15,14 @@ use bmux_client::BmuxClient;
 use bmux_contexts_plugin_api::{contexts_bindings_v1, contexts_state};
 use bmux_pane_runtime_plugin_api::attach_runtime_commands::{self, client as attach};
 use bmux_pane_runtime_plugin_api::attach_runtime_state::client as attach_state;
+use bmux_pane_runtime_plugin_api::pane_runtime_events::{EVENT_KIND, PaneEvent};
 use bmux_pane_runtime_plugin_api::pane_runtime_state::{self, PanePaddingSpec};
 use bmux_pane_runtime_plugin_api::{
     attach_viewport_owner_v1::client as viewport, pane_runtime_commands::client as pane_commands,
-    pane_runtime_moves_v1 as moves,
+    pane_runtime_floating_v1 as floating, pane_runtime_layout_v1 as layout,
+    pane_runtime_moves_state_v1 as moves_state, pane_runtime_moves_v1 as moves,
 };
+use bmux_tabs_plugin_api::tabs_pane_moves_v1::client as tab_moves;
 use switchy_uuid::Uuid;
 
 /// The program every pane runs until its terminal closes. `flood N` writes the
@@ -108,6 +111,31 @@ impl Fixture {
     /// Split the active pane of `session` to the right; the new pane.
     async fn split(&mut self, session: Uuid) -> Uuid {
         pane_commands::split_pane(&mut self.client, session, None, "vertical".to_owned(), 50)
+            .await
+            .unwrap()
+            .unwrap()
+            .pane_id
+    }
+
+    /// A new floating pane of `session` that every session shows.
+    async fn float_everywhere(&mut self, session: Uuid) -> Uuid {
+        let options = floating::FloatingPaneOptions {
+            target: None,
+            placement: floating::FloatingPlacement {
+                x: None,
+                y: None,
+                w: None,
+                h: None,
+            },
+            z: None,
+            layer: None,
+            scope: Some("server_global".to_owned()),
+            name: None,
+            program: None,
+            args: Vec::new(),
+            cwd: None,
+        };
+        floating::client::create_pane(&mut self.client, session, options)
             .await
             .unwrap()
             .unwrap()
@@ -265,6 +293,25 @@ impl Screen {
             .unwrap()
             .unwrap();
         Self { client, session }
+    }
+
+    /// Wait until it is told that its session looks different.
+    async fn sees_a_change(&mut self) {
+        let until = Instant::now() + support::HANG_GUARD;
+        loop {
+            for event in self.client.poll_events(64).await.unwrap() {
+                if let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event
+                    && kind == EVENT_KIND.as_str()
+                    && let Ok(PaneEvent::AttachViewChanged { session_id, .. }) =
+                        serde_json::from_slice(&payload)
+                    && session_id == self.session
+                {
+                    return;
+                }
+            }
+            assert!(Instant::now() < until, "not told of the change");
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// The panes on this screen, and the one with the focus.
@@ -670,5 +717,138 @@ async fn a_move_takes_rights_in_both_sessions() {
         .unwrap()
         .unwrap();
     assert_eq!(fixture.processes().await[&pane].0, other);
+    fixture.server.finish();
+}
+
+/// A floating pane of every session, in focus in a tab that is not its own: it moves, not the
+/// tiled pane behind it, and it is its own tab's rights and its own input that count.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pane_of_every_session_moves_out_of_the_tab_it_is_in() {
+    use bmux_pane_runtime_plugin_api::pane_runtime_commands::PaneCommandError;
+    use bmux_permissions_plugin_api::permissions_commands::client as permissions;
+    let mut fixture = Fixture::start("pane-moves-shared").await;
+    let dev = fixture.tab("dev").await;
+    let other = fixture.tab("other").await;
+    let third = fixture.tab("third").await;
+    let behind = fixture.split(other).await;
+    let shared = fixture.float_everywhere(dev).await;
+    let before = fixture.processes().await;
+    let mut viewer = Screen::attach(&fixture.server, other, 100, 30).await;
+    let mut watcher = Screen::attach(&fixture.server, third, 100, 30).await;
+    floating::client::activate_pane(&mut viewer.client, other, shared)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(viewer.shown().await.1, shared);
+    assert!(watcher.shown().await.0.contains_key(&shared));
+
+    // Whose focus counts: the caller's, or that of the client it names.
+    let id = bmux_clients_plugin_api::clients_state::client::current_client(&mut viewer.client)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let place = |session_id, pane_id| moves_state::PanePlace {
+        session_id,
+        pane_id,
+    };
+    let mine = moves_state::client::pane_to_move(&mut viewer.client, other, None, None).await;
+    assert_eq!(mine.unwrap().unwrap(), place(dev, shared));
+    for (of, expected) in [(Some(id), place(dev, shared)), (None, place(other, behind))] {
+        let client = &mut fixture.client;
+        let found = moves_state::client::pane_to_move(client, other, None, of).await;
+        assert_eq!(found.unwrap().unwrap(), expected);
+    }
+
+    // It has no place to exchange, and the pane behind it stays where it is.
+    let order = fixture.panes(other).await.0;
+    let side = layout::PaneSide::Previous;
+    let refused = layout::client::swap_pane(&mut viewer.client, other, None, side).await;
+    let refused = format!("{:?}", refused.unwrap().unwrap_err());
+    assert!(refused.contains("a floating pane"), "{refused}");
+    assert_eq!(fixture.panes(other).await.0, order);
+
+    // The rights in the tab the pane is in.
+    let side = moves::JoinSide::Right;
+    for (role, allowed) in [("observer", false), ("writer", true)] {
+        permissions::grant(
+            &mut fixture.client,
+            dev.to_string(),
+            id.to_string(),
+            role.to_owned(),
+        )
+        .await
+        .unwrap();
+        if allowed {
+            break;
+        }
+        let client = &mut viewer.client;
+        let denied = [
+            moves::client::break_pane(client, other, None, None, false).await,
+            moves::client::join_pane(client, other, None, third, None, side, false).await,
+        ];
+        for denied in denied {
+            let denied = denied.unwrap();
+            assert!(
+                matches!(denied, Err(PaneCommandError::Denied { .. })),
+                "{denied:?}"
+            );
+        }
+        assert_eq!(fixture.processes().await, before);
+    }
+
+    // What its program has not read yet.
+    let mut cursor = 0;
+    fixture.output_until(shared, &mut cursor, "ready\r\n").await;
+    let paste = format!("pause\n{}", "0123456789\n".repeat(5_000)).into_bytes();
+    let typing = switchy_async::task::spawn(async move {
+        let _ = attach::attach_input(&mut viewer.client, other, paste).await;
+        viewer
+    });
+    fixture
+        .output_until(shared, &mut cursor, "paused\r\n")
+        .await;
+    let pane_id = shared.to_string();
+    let named = [
+        "break-pane",
+        "--stay",
+        "--session",
+        "other",
+        "--pane-id",
+        &pane_id,
+    ];
+    fixture.refused(&named, "has not read all of its input");
+    std::fs::write(fixture.server.root().join("go"), "").unwrap();
+    let process = before[&shared].1;
+    assert_eq!(fixture.received(process, 5_000).await.len(), 5_000);
+    let mut viewer = typing.await.unwrap();
+
+    // Every tab that showed it hears of the move.
+    watcher.client.subscribe_events().await.unwrap();
+    while !watcher.client.poll_events(64).await.unwrap().is_empty() {}
+    let name = Some("own".to_owned());
+    let own = tab_moves::break_pane(&mut viewer.client, Some(other), None, name, false)
+        .await
+        .unwrap()
+        .unwrap()
+        .session_id;
+    watcher.sees_a_change().await;
+    assert_eq!(fixture.processes().await[&shared], (own, process));
+    assert_eq!(fixture.panes(own).await, (vec![shared], shared));
+    assert!(!watcher.shown().await.0.contains_key(&shared));
+    let (shown, focused) = viewer.shown().await;
+    assert!(!shown.contains_key(&shared));
+    assert_eq!(focused, behind);
+
+    // From a shell in such a pane, too.
+    let shared = fixture.float_everywhere(dev).await;
+    let process = fixture.processes().await[&shared].1;
+    let mut join = fixture.server.command(&["join-pane", "own", "--stay"]);
+    let output = join
+        .env("BMUX_PANE_ID", shared.to_string())
+        .output()
+        .unwrap();
+    support::assert_success(&output, "join-pane");
+    assert_eq!(fixture.processes().await[&shared], (own, process));
     fixture.server.finish();
 }

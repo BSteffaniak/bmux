@@ -15,7 +15,9 @@ use bmux_pane_runtime_plugin_api::pane_runtime_commands::PaneCommandError;
 use bmux_pane_runtime_plugin_api::pane_runtime_layout_v1::{
     self as layout, PaneArrangement, PaneSide, PaneStep,
 };
-use bmux_pane_runtime_plugin_api::pane_runtime_moves_v1 as moves;
+use bmux_pane_runtime_plugin_api::{
+    pane_runtime_moves_state_v1 as moves_state, pane_runtime_moves_v1 as moves,
+};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_tabs_plugin_api::tabs_pane_moves_v1::{self, JoinSide, PaneMoved, ShellMove};
 use switchy_uuid::Uuid;
@@ -128,6 +130,20 @@ pub async fn arrange_command(
 /// The session a pane is moved from: `session`, or the caller's.
 pub async fn source_session(caller: &impl Host, session: Option<Uuid>) -> Result<Uuid, String> {
     resolve_session_id(caller, session_scope::selector(session).as_ref()).await
+}
+
+/// The pane that a move of `pane` out of `session` takes: without `pane` the one that `client`,
+/// or else the caller, has in focus there. A floating pane of every session may be in another.
+pub async fn pane_to_move(
+    caller: &impl Host,
+    session: Uuid,
+    pane: Option<Uuid>,
+    client: Option<Uuid>,
+) -> Result<moves_state::PanePlace, String> {
+    moves_state::client::pane_to_move(&mut dispatch_client(caller), session, pane, client)
+        .await
+        .map_err(|error| typed_service_error("pane-runtime-moves-state-v1/pane-to-move", error))?
+        .map_err(|error| refused("pane-to-move", error))
 }
 
 /// What a move command asks for.
@@ -376,10 +392,17 @@ async fn run(
 ) -> Result<PaneMoved, String> {
     let state = &plugin.runtime_state;
     let follow = subject.filter(|_| request.follow);
+    // Before that client goes anywhere: what it has in focus changes with it.
+    let focused_by = match subject {
+        Some(Subject::Client(client)) => Some(client),
+        _ => None,
+    };
+    let from = pane_to_move(caller, session, request.pane, focused_by).await?;
     match request.kind {
         Kind::Break { name } => {
             let bound = plugin.attachments.bound_view(client);
-            break_pane(caller, state, session, request.pane, name, follow, bound).await
+            let pane = Some(from.pane_id);
+            break_pane(caller, state, session, pane, name, follow, bound).await
         }
         Kind::Join {
             target,
@@ -397,8 +420,7 @@ async fn run(
                 _ => named_tab(caller, subject, session, &target).await?,
             };
             let join = Join {
-                session,
-                pane: request.pane,
+                from,
                 tab,
                 beside,
                 side,
@@ -503,7 +525,7 @@ pub async fn break_pane(
                 &mut client,
                 moved.session_id,
                 Some(moved.pane_id),
-                session,
+                moved.source_session_id,
                 None,
                 moves::JoinSide::Right,
                 caller_follows,
@@ -515,7 +537,7 @@ pub async fn break_pane(
                      to the right of the active one"
                 ));
             }
-            let tab = session_scope::tabs(caller, Some(session)).await;
+            let tab = session_scope::tabs(caller, Some(moved.source_session_id)).await;
             let tab = tab.ok().and_then(|tabs| Some(tabs.first()?.id));
             return Err(stranded(&error, moved.session_id, tab));
         }
@@ -558,9 +580,7 @@ async fn show(caller: &impl Host, subject: Subject, tab: Uuid) -> Result<(), Str
 
 /// A pane to move, and where to.
 pub struct Join {
-    pub session: Uuid,
-    /// The session's active one if none is given.
-    pub pane: Option<Uuid>,
+    pub from: moves_state::PanePlace,
     pub tab: Uuid,
     /// The pane of that tab to go beside: its active one if none is given.
     pub beside: Option<Uuid>,
@@ -587,7 +607,7 @@ pub async fn join_pane(
     let target = session_scope::of_tab(caller, join.tab)
         .await?
         .ok_or_else(|| format!("tab {} runs no session", join.tab))?;
-    let source = session_scope::tabs(caller, Some(join.session)).await?;
+    let source = session_scope::tabs(caller, Some(join.from.session_id)).await?;
     // Another client goes there before the pane does: the tab the pane leaves may close with
     // it, and a client cannot leave a tab that is closing.
     let went = match join.follow {
@@ -605,8 +625,8 @@ pub async fn join_pane(
     let mut client = dispatch_client(caller);
     let moved = moves::client::join_pane(
         &mut client,
-        join.session,
-        join.pane,
+        join.from.session_id,
+        Some(join.from.pane_id),
         target,
         join.beside,
         match join.side {

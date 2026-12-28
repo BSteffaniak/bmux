@@ -204,7 +204,8 @@ To another tab:
 - A tab that loses its last pane closes, as when that pane is closed: whoever still
   looked at it goes on to another tab.
 - A floating pane that belongs to the pane goes along. A floating pane that is moved
-  itself gets a place in the layout.
+  itself gets a place in the layout. With one of every tab in focus, that one
+  moves, not the pane behind it, and it is in the one tab only from then on.
 - A move needs the rights to close panes in the one tab and to split in the other.
   One that is refused changes nothing.
 - While the program in the pane has not read all that was typed or pasted, the pane

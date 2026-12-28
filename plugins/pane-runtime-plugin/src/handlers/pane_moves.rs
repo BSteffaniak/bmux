@@ -1,11 +1,14 @@
 //! The generated async provider of `pane-runtime-moves-v1`: moving a running
-//! pane to another session. The rights are checked in both sessions before
+//! pane to another session, and `pane-runtime-moves-state-v1`. The rights are checked in both sessions before
 //! anything changes; then the pane goes over in one step
 //! (`crate::runtime::pane_moves`).
 
 use bmux_attach_layout_protocol::PaneSplitDirection;
 use bmux_pane_runtime_plugin_api::pane_runtime_commands::PaneCommandError;
 use bmux_pane_runtime_plugin_api::pane_runtime_events::PaneEvent;
+use bmux_pane_runtime_plugin_api::pane_runtime_moves_state_v1::{
+    PanePlace, v1::PaneRuntimeMovesStateV1,
+};
 use bmux_pane_runtime_plugin_api::pane_runtime_moves_v1::{
     JoinSide, PaneMoved, v1::PaneRuntimeMovesV1,
 };
@@ -18,8 +21,8 @@ use switchy_uuid::Uuid;
 use super::attach_commands::settled_admitted;
 use super::owners;
 use super::pane_commands::{
-    Answer, emit_attach_view_changed_scene, ensure_session_mutation_allowed, failed_command,
-    forget_ended_session,
+    Answer, addressed_by, emit_attach_view_changed_scene, emit_attach_view_changed_scene_all,
+    ensure_session_mutation_allowed, failed_command, forget_ended_session,
 };
 use crate::runtime::PaneRuntimeHost;
 use crate::runtime::pane_moves::{self, Destination, JoinPlace, MovedPane};
@@ -38,24 +41,48 @@ const fn place(side: JoinSide, beside: Option<Uuid>) -> JoinPlace {
     }
 }
 
+/// The session and pane that a move of `pane_id` out of `session_id` for `client` takes. The
+/// rights and the input that count are those of that session and pane.
+fn pane_to_move(
+    host: &PaneRuntimeHost,
+    client: Option<Uuid>,
+    session_id: Uuid,
+    pane_id: Option<Uuid>,
+) -> Result<(SessionId, Uuid), PaneCommandError> {
+    let handle = host
+        .registered_session_runtime()
+        .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
+    let (session, pane) = addressed_by(&handle, client, SessionId(session_id), pane_id);
+    let pane = match pane {
+        Some(pane) => pane,
+        None => pane_moves::focused_pane(host, session)
+            .map_err(|error| failed_command(error.to_string()))?,
+    };
+    Ok((session, pane))
+}
+
 /// Move the pane, show it to the clients of both sessions, and end the session
 /// it left if that has none now.
 async fn move_pane(
     host: PaneRuntimeHost,
     ctx: Arc<NativeServiceContext>,
     source: SessionId,
-    pane: Option<Uuid>,
+    pane: Uuid,
     target: SessionId,
     destination: Destination,
     follow: bool,
 ) -> Answer<PaneMoved> {
-    if let Err(error) = pane_moves::settle_queued_input(&host, source, pane).await {
+    if let Err(error) = pane_moves::settle_queued_input(&host, source, Some(pane)).await {
         return Ok(Err(failed_command(error.to_string())));
     }
     let caller = Arc::clone(&ctx);
     let moved = settled_admitted(host.clone(), ctx, move |host, _| {
-        let moved = pane_moves::move_pane(host, source, pane, target, destination, follow)
+        let moved = pane_moves::move_pane(host, source, Some(pane), target, destination, follow)
             .map_err(|error| failed_command(error.to_string()))?;
+        if moved.shared {
+            emit_attach_view_changed_scene_all(host);
+            return Ok(moved);
+        }
         if moved.ended.is_none() {
             emit_attach_view_changed_scene(host, source);
         }
@@ -63,7 +90,7 @@ async fn move_pane(
         Ok(moved)
     })
     .await?;
-    let MovedPane { pane_id, ended } = match moved {
+    let MovedPane { pane_id, ended, .. } = match moved {
         Ok(moved) => moved,
         Err(error) => return Ok(Err(error)),
     };
@@ -125,7 +152,10 @@ impl PaneRuntimeMovesV1 for crate::PaneRuntimePlugin {
         follow: bool,
     ) -> Answer<PaneMoved> {
         let (host, ctx) = self.admitted(cx).await?;
-        let source = SessionId(session_id);
+        let (source, pane) = match pane_to_move(&host, ctx.caller_client_id, session_id, pane_id) {
+            Ok(found) => found,
+            Err(error) => return Ok(Err(error)),
+        };
         let target = SessionId(crate::ids::new_uuid());
         if let Err(denied) = ensure_session_mutation_allowed(&ctx, source, "pane.close").await {
             return Ok(Err(denied));
@@ -151,7 +181,7 @@ impl PaneRuntimeMovesV1 for crate::PaneRuntimePlugin {
             host.clone(),
             ctx,
             source,
-            pane_id,
+            pane,
             target,
             Destination::New,
             follow,
@@ -177,13 +207,36 @@ impl PaneRuntimeMovesV1 for crate::PaneRuntimePlugin {
         follow: bool,
     ) -> Answer<PaneMoved> {
         let (host, ctx) = self.admitted(cx).await?;
-        let (source, target) = (SessionId(session_id), SessionId(target_session_id));
+        let (source, pane) = match pane_to_move(&host, ctx.caller_client_id, session_id, pane_id) {
+            Ok(found) => found,
+            Err(error) => return Ok(Err(error)),
+        };
+        let target = SessionId(target_session_id);
         for (session, action) in [(source, "pane.close"), (target, "pane.split")] {
             if let Err(denied) = ensure_session_mutation_allowed(&ctx, session, action).await {
                 return Ok(Err(denied));
             }
         }
         let destination = Destination::Existing(place(side, target_pane_id));
-        move_pane(host, ctx, source, pane_id, target, destination, follow).await
+        move_pane(host, ctx, source, pane, target, destination, follow).await
+    }
+}
+
+impl PaneRuntimeMovesStateV1 for crate::PaneRuntimePlugin {
+    async fn pane_to_move(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Option<Uuid>,
+        client_id: Option<Uuid>,
+    ) -> Answer<PanePlace> {
+        let (host, ctx) = self.admitted(cx).await?;
+        let client = client_id.or(ctx.caller_client_id);
+        Ok(
+            pane_to_move(&host, client, session_id, pane_id).map(|(session, pane_id)| PanePlace {
+                session_id: session.0,
+                pane_id,
+            }),
+        )
     }
 }

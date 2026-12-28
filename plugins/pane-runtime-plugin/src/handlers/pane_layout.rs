@@ -13,7 +13,9 @@ use bmux_plugin_sdk::author::Call;
 use bmux_session_models::SessionId;
 use switchy_uuid::Uuid;
 
-use super::pane_commands::{Answer, emit_attach_view_changed_scene, failed_command, mutating};
+use super::pane_commands::{
+    Answer, addressed_by, emit_attach_view_changed_scene, failed_command, mutating,
+};
 use crate::runtime::pane_moves::{self, Arrangement};
 
 /// Show every client the new places, if there are any, and answer what `arranged` says.
@@ -49,7 +51,17 @@ impl PaneRuntimeLayoutV1 for crate::PaneRuntimePlugin {
             PaneSide::Next => PaneFocusDirection::Next,
             PaneSide::Previous => PaneFocusDirection::Prev,
         };
-        mutating(self, cx, session_id, "pane.resize", move |host, _| {
+        mutating(self, cx, session_id, "pane.resize", move |host, ctx| {
+            // Not the tiled pane behind a floating one that lies in another session.
+            let (owner, pane_id) = match host.registered_session_runtime() {
+                Some(handle) => {
+                    addressed_by(&handle, ctx.caller_client_id, SessionId(session_id), pane_id)
+                }
+                None => (SessionId(session_id), pane_id),
+            };
+            if owner.0 != session_id {
+                return Err(failed_command(pane_moves::FLOATING_HAS_NO_PLACE));
+            }
             let swapped = pane_moves::swap_pane(host, SessionId(session_id), pane_id, side);
             answer(host, session_id, swapped)
         })
