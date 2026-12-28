@@ -81,6 +81,46 @@ fn keys_are_read_one_by_one_and_the_terminal_is_as_before() {
     drop(keys);
 }
 
+/// As `readline-sync` does.
+#[test]
+fn keys_are_read_without_events_with_the_handle_of_a_terminal() {
+    let (screen, path) = terminal();
+    let other = File::options().read(true).write(true).open(&path).unwrap();
+    let is_cooked = |file: &File| {
+        let modes = tcgetattr(file).unwrap().local_modes;
+        modes.contains(LocalModes::ICANON | LocalModes::ECHO)
+    };
+    let mut keys = File::from(screen);
+    let seen = other.try_clone().unwrap();
+    let typing = thread::spawn(move || {
+        keys.write_all(b"a line\n").unwrap();
+        while is_cooked(&seen) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        keys.write_all(b"k").unwrap();
+        keys
+    });
+    let run = run(
+        &path,
+        "const { TTY, isTTY } = process.binding('tty_wrap'); const fd = open(), terminal = new TTY(fd, false);
+         const bytes = Buffer.alloc(64), read = (size) => JSON.stringify(bytes.toString('utf8', 0, fs.readSync(fd, bytes, 0, size)));
+         const size = []; console.log(isTTY(fd), terminal.getWindowSize(size), size, read(64));
+         console.log(terminal.setRawMode(true), read(1), terminal.setRawMode(false));
+         const stream = new tty.ReadStream(open()); console.log(stream._handle instanceof TTY, stream._handle.setRawMode(false)); stream.destroy();
+         const context = {}, none = new TTY(99, context); console.log(context.code, none.setRawMode(true) < 0, none.getWindowSize([]) < 0);",
+    );
+    let keys = typing.join().unwrap();
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        (
+            "true 0 [ 80, 24 ] \"a line\\n\"\n0 \"k\" 0\ntrue 0\nEINVAL true true\n",
+            ""
+        )
+    );
+    assert!(is_cooked(&other));
+    drop(keys);
+}
+
 #[test]
 fn a_screen_has_a_size_and_takes_text() {
     let (screen, path) = terminal();

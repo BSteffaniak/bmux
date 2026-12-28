@@ -85,3 +85,10 @@ const steps = {
   },
 };
 (async () => { for (const step of Object.values(steps)) await step(); })();
+
+console.log("## process.binding");
+const { TTY, isTTY } = process.binding("tty_wrap");
+console.log(typeof TTY, TTY.name, isTTY(99), process.binding("tty_wrap") === process.binding("tty_wrap"));
+const { fs, os, zlib, crypto } = process.binding("constants");
+console.log(fs.O_RDWR === require("fs").constants.O_RDWR, os.signals.SIGINT, zlib.Z_FINISH, typeof crypto.RSA_PKCS1_PADDING);
+for (const name of ["nothing", "crypto", undefined, 5]) attempt(name, () => process.binding(name));

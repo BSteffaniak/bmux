@@ -238,6 +238,7 @@ What else differs from Node:
   signals are kept but never called: a signal ends the program.
 - After `uncaughtException`, the ticks and microtasks that are left run before
   the next timer (in Node, some come after it).
+- `binding`, which Node calls outdated, gives `constants` and `tty_wrap` only.
 - `stdout` and `stderr` write at once, to pipes too, and end the program when
   nobody reads `stdout` any longer, as `SIGPIPE` does others. Both get most
   properties when a script first asks for one that is not there yet.

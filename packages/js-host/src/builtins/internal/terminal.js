@@ -20,6 +20,35 @@
     setPrototypeOf(Class, Parent);
   };
 
+  // ---------- Handles ----------
+
+  // What Node has below its streams of terminals. Programs that read keys without waiting for
+  // events use it, as `stream._handle` or from `process.binding("tty_wrap")`.
+  class TTY {
+    constructor(fd, context) {
+      defineProperty(this, "fd", { value: fd, enumerable: false });
+      if (context && !natives.isTerminal(fd)) Object.assign(context, { errno: -22, code: "EINVAL", message: "invalid argument", syscall: "uv_tty_init" });
+    }
+    // These return 0, or the number of an error.
+    getWindowSize(size) {
+      const known = natives.terminalSize(this.fd);
+      if (typeof known === "number") return known;
+      [size[0], size[1]] = known;
+      return 0;
+    }
+    setRawMode(flag) { return natives.setRaw(this.fd, !!flag); }
+    // (All that is written here is written at once.)
+    setBlocking() { return 0; }
+    ref() {}
+    unref() {}
+    hasRef() { return true; }
+    close(callback) {
+      if (this.fd > 2) host.close(this.fd);
+      if (typeof callback === "function") process.nextTick(callback);
+    }
+  }
+  const handled = (stream) => defineProperty(stream, "_handle", { value: new TTY(stream.fd), writable: true, enumerable: false, configurable: true });
+
   // ---------- Reading ----------
 
   // The read that waits, if there is one: its number, and whether it was told to end.
@@ -100,6 +129,7 @@
     if (!(this instanceof ReadStream)) return new ReadStream(fd, options);
     checkedFile(fd);
     Input.call(this, fd, options);
+    handled(this);
     this.isRaw = false;
     this.isTTY = true;
   }
@@ -126,6 +156,7 @@
     if (!(this instanceof WriteStream)) return new WriteStream(fd);
     checkedFile(fd);
     this.fd = fd;
+    handled(this);
     Writable.call(this, { decodeStrings: false, emitClose: false });
     this[kSize] = undefined;
     this.on("newListener", watchSize);
@@ -194,5 +225,5 @@
     defineProperty(method, "length", { value: act.length - 1 });
     WriteStream.prototype[name] = method;
   }
-  return { Input, ReadStream, WriteStream };
+  return { Input, ReadStream, WriteStream, TTY };
 })

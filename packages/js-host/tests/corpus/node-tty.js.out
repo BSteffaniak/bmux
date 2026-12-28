@@ -81,6 +81,13 @@ write TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string
 write TypeError ERR_STREAM_NULL_VALUES May not write null values to stream undefined
 write TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope undefined
 one two three
+## process.binding
+function TTY false true
+true 2 4 number
+nothing Error undefined No such module: nothing undefined
+crypto Error undefined No such module: crypto undefined
+undefined Error undefined No such module: undefined undefined
+5 Error undefined No such module: 5 undefined
 written
 piped in
 > five

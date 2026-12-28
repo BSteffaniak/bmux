@@ -155,6 +155,25 @@
     wantString(id, "id");
     return natives.builtinModule(id);
   });
+  // What Node's own modules are made of. Old programs reach for some of it.
+  const BINDINGS = {
+    __proto__: null,
+    constants: () => require("internal/stand-ins").lazily({ os: require("os").constants, fs: require("fs").constants }, {
+      crypto: () => require("crypto").constants,
+      zlib: () => require("zlib").constants,
+    }),
+    tty_wrap: () => ({ isTTY: require("tty").isatty, TTY: require("internal/terminal").TTY }),
+  };
+  // The others that Node gives.
+  const NO_BINDINGS = "buffer cares_wrap config contextify fs fs_event_wrap icu inspector js_stream natives os pipe_wrap process_wrap spawn_sync stream_wrap tcp_wrap tls_wrap udp_wrap util uv zlib".split(" ");
+  const bindings = new Map();
+  add("binding", function binding(name) {
+    name = `${name}`;
+    if (NO_BINDINGS.includes(name)) throw require("internal/stand-ins").unavailable("process.binding", ` of "${name}"`);
+    if (!BINDINGS[name]) throw new Error(`No such module: ${name}`);
+    if (!bindings.has(name)) bindings.set(name, BINDINGS[name]());
+    return bindings.get(name);
+  });
   add("ref", function ref(value) { (value?.[Symbol.for("nodejs.ref")] ?? value?.ref)?.call(value); });
   add("unref", function unref(value) { (value?.[Symbol.for("nodejs.unref")] ?? value?.unref)?.call(value); });
   add("getActiveResourcesInfo", function getActiveResourcesInfo() { return []; });
