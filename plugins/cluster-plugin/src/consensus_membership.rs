@@ -448,6 +448,28 @@ async fn publish_members_impl(
     Ok(())
 }
 
+/// Publishes one signed membership record through `node` if it leads now.
+///
+/// # Errors
+///
+/// Returns why it was refused: with the leader, if `node` knows another.
+pub(crate) async fn publish_as_leader(
+    node: &ConsensusNode,
+    principal_id: &str,
+    member: ClusterMember,
+) -> Result<(), bmux_cluster_plugin_api::cluster_types::ControlServiceError> {
+    if node
+        .read_stale_view()
+        .is_ok_and(|view| view.members.contains(&member))
+    {
+        return Ok(());
+    }
+    let command = membership_command(member, principal_id).map_err(|reason| {
+        bmux_cluster_plugin_api::cluster_types::ControlServiceError::Internal { reason }
+    })?;
+    node.mutate(command).await.map(|_| ())
+}
+
 /// Commits one membership record through this node, which must lead: member
 /// records are never forwarded. Refused because it does not lead (nothing was
 /// proposed), it is submitted again, with the same command id, once this node

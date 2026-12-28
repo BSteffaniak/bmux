@@ -1276,8 +1276,9 @@ async fn lead_voter_transition(
 }
 
 /// The service error code of a voter change a leadership change interrupted:
-/// the joiner redeems its enrollment again (a fresh authorization for the
-/// current membership epoch) and asks once more.
+/// the joiner redeems its enrollment again, or the leaver reads the members
+/// again (a fresh authorization for the current membership epoch), and asks
+/// once more.
 pub(crate) const VOTER_CHANGE_LEADERSHIP_CHANGED: &str = "consensus_leadership_changed";
 
 /// Why a signed voter transition was not applied.
@@ -1299,10 +1300,11 @@ impl std::fmt::Display for VoterChangeFailure {
 }
 
 impl VoterChangeFailure {
-    const fn service_error(&self) -> &'static str {
+    /// The service error code of it, `refused` if it was refused.
+    const fn service_error(&self, refused: &'static str) -> &'static str {
         match self {
             Self::LeadershipChanged(_) => VOTER_CHANGE_LEADERSHIP_CHANGED,
-            Self::Refused(_) => "consensus_reconcile_failed",
+            Self::Refused(_) => refused,
         }
     }
 }
@@ -1489,14 +1491,18 @@ async fn remove_consensus_voter(
     nodes: &consensus_network::ConsensusNodeRegistry,
     trust: &member_trust::Passes,
     activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
-) -> Result<ClusterMemberList, String> {
+) -> Result<ClusterMemberList, VoterChangeFailure> {
     if req.authorization.action
         != bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Remove
     {
-        return Err("voter removal requires a remove authorization".into());
+        return Err(VoterChangeFailure::Refused(
+            "voter removal requires a remove authorization".into(),
+        ));
     }
     // The departing voter asks over its remote stream, and may itself lead.
-    let membership = authoritative_members_via(ctx, nodes, activation_caller).await?;
+    let membership = authoritative_members_via(ctx, nodes, activation_caller)
+        .await
+        .map_err(VoterChangeFailure::Refused)?;
     if let Some(cluster_id) = membership.cluster_id.as_deref()
         && consensus_membership::has_removed_itself(
             &req.authorization,
@@ -1514,7 +1520,8 @@ async fn remove_consensus_voter(
         &membership.members,
         &req.authorization.target_node_id,
         &req.authorization.actor_node_id,
-    )?;
+    )
+    .map_err(VoterChangeFailure::Refused)?;
     apply_signed_voter_transition(
         ctx,
         &req.authorization,
@@ -1524,7 +1531,62 @@ async fn remove_consensus_voter(
         activation_caller,
     )
     .await
-    .map_err(|failure| failure.to_string())
+}
+
+/// Commit `left`, the record of a member that asked to leave with `req`, at whichever node leads.
+///
+/// A leader that leaves can take itself out of the voters, but then no longer change its record,
+/// and whom it asks for that need not lead next. That one passes the request on, which the leaver
+/// signed, to the leader it knows, and asks the next one when there is none or it is replaced.
+///
+/// # Errors
+/// Fails when no leader committed it in time, or one refused it.
+async fn record_leave(
+    node: &consensus_runtime::ConsensusNode,
+    req: &ClusterCommandAcceptLeaveRequest,
+    left: ClusterMember,
+    forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
+) -> Result<(), String> {
+    use bmux_cluster_plugin_api::cluster_types::ControlServiceError;
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
+    loop {
+        let seen = node.status();
+        let refused =
+            match consensus_membership::publish_as_leader(node, &req.node_id, left.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(refused) => refused,
+            };
+        let ControlServiceError::NotLeader {
+            leader_endpoint, ..
+        } = &refused
+        else {
+            return Err(format!(
+                "replicated membership mutation failed: {refused:?}"
+            ));
+        };
+        let mut reason = format!("replicated membership mutation failed: {refused:?}");
+        if let (Some(endpoint), Some(forwarder)) = (leader_endpoint.as_deref(), forwarder) {
+            let mut leader = endpoint::EndpointDispatchClient::for_membership_transition(
+                forwarder.as_ref(),
+                endpoint,
+            );
+            match bmux_cluster_plugin_api::cluster_command::client::accept_leave(
+                &mut leader,
+                req.leave_id.clone(),
+                req.cluster_id.clone(),
+                req.node_id.clone(),
+                req.signature.clone(),
+            )
+            .await
+            {
+                Ok(_) => return Ok(()),
+                Err(error) => reason = format!("the leader did not accept it: {error}"),
+            }
+        }
+        if !node.await_new_leader(&seen, deadline).await {
+            return Err(reason);
+        }
+    }
 }
 
 /// Revoke the member `target` for the whole cluster, as this voter: out of the voters if it is

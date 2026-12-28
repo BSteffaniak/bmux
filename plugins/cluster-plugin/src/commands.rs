@@ -414,7 +414,31 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
     let prepared = bmux_cluster_plugin_api::cluster_command::client::leave_prepare(&mut local)
         .await
         .map_err(|error| format!("cluster leave prepare failed: {error}"))?;
+    let mut attempt = 1;
+    loop {
+        match leave_prepared(context, &prepared).await {
+            // The authorization to remove it names a membership epoch that may be gone.
+            Err(reason)
+                if attempt < LEAVE_ATTEMPTS
+                    && reason.contains(crate::VOTER_CHANGE_LEADERSHIP_CHANGED) =>
+            {
+                switchy_log::info!(%reason, attempt, "a leadership change interrupted leaving; asking again");
+                attempt += 1;
+            }
+            left => return left,
+        }
+    }
+}
 
+/// How many times a leave starts over after a leadership change interrupted it, as a join does
+/// (see [`JOIN_ATTEMPTS`]).
+const LEAVE_ATTEMPTS: u32 = JOIN_ATTEMPTS;
+
+/// Have the members take this machine out of the cluster as `prepared` asks, and forget it here.
+async fn leave_prepared(
+    context: &NativeCommandContext,
+    prepared: &ClusterLeaveRequest,
+) -> Result<i32, String> {
     // The members answer one that left no more, when the leave was interrupted and is asked
     // for again: they still say so to a request to remove it.
     let (committed, unanswered) = match read_authoritative_members(context).await {
@@ -428,7 +452,7 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
             member.node_id == prepared.node_id && member.state != ClusterMemberState::Active
         })
     {
-        return finish_cluster_leave(context, prepared.leave_id).await;
+        return finish_cluster_leave(context, prepared.leave_id.clone()).await;
     }
     let cluster_id = membership
         .first()
@@ -487,17 +511,17 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
             _ => false,
         };
         return if has_left || is_forgotten(context, &membership, &prepared.node_id).await {
-            finish_cluster_leave(context, prepared.leave_id).await
+            finish_cluster_leave(context, prepared.leave_id.clone()).await
         } else {
             Err(unanswered)
         };
     }
     if let Some(member) = through {
-        leave_at(context, member, &prepared, remove_authorization).await?;
+        leave_at(context, member, prepared, remove_authorization).await?;
     } else {
-        leave_here(context, &prepared, remove_authorization).await?;
+        leave_here(context, prepared, remove_authorization).await?;
     }
-    finish_cluster_leave(context, prepared.leave_id).await
+    finish_cluster_leave(context, prepared.leave_id.clone()).await
 }
 
 /// Whether most other `members` refuse the connection of this machine, `leaving`. They trust
@@ -576,7 +600,8 @@ async fn leave_at(
         .await
         .map_err(|error| format!("departing voter removal failed: {error}"))?;
     }
-    let mut remote = endpoint::EndpointDispatchClient::new(context, issuer);
+    // It may have to wait for the next leader, when this machine led.
+    let mut remote = endpoint::EndpointDispatchClient::for_membership_transition(context, issuer);
     bmux_cluster_plugin_api::cluster_command::client::accept_leave(
         &mut remote,
         prepared.leave_id.clone(),

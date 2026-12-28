@@ -441,7 +441,10 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
             reconcile_consensus_members(ctx, &req, nodes, trust, activation_caller)
                 .await
                 .map_err(|failure| {
-                    ServiceResponse::error(failure.service_error(), failure.to_string())
+                    ServiceResponse::error(
+                        failure.service_error("consensus_reconcile_failed"),
+                        failure.to_string(),
+                    )
                 })
         })
         .await
@@ -464,7 +467,12 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
         serving(ctx, async {
             remove_consensus_voter(ctx, &req, nodes, trust, activation_caller)
                 .await
-                .map_err(|error| ServiceResponse::error("consensus_remove_voter_failed", error))
+                .map_err(|failure| {
+                    ServiceResponse::error(
+                        failure.service_error("consensus_remove_voter_failed"),
+                        failure.to_string(),
+                    )
+                })
         })
         .await
     }
@@ -696,6 +704,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
             signature,
         };
         let nodes = &self.nodes;
+        let activation_caller = self.activation_caller().ok();
         serving(ctx, async {
             let prospective = accept_leave_prepare(ctx, &req)
                 .map_err(|error| ServiceResponse::error("accept_leave_failed", error))?;
@@ -704,8 +713,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                     .map_err(|error| ServiceResponse::error("accept_leave_failed", error))?
                     .node_id(),
             ) {
-                let principal_id = prospective.node_id.clone();
-                consensus_membership::publish_members(node, &principal_id, [prospective])
+                record_leave(&node, &req, prospective, activation_caller.as_ref())
                     .await
                     .map_err(|error| ServiceResponse::error("accept_leave_failed", error))?;
             }
