@@ -7823,6 +7823,8 @@ struct OutageChanges {
     suspended: Option<bool>,
     /// Buttons that were released: nothing goes on holding them.
     released: Vec<MouseButton>,
+    /// Something was typed, and there was nothing to send it to.
+    typed_input_dropped: bool,
 }
 
 struct OutageViewport {
@@ -8047,6 +8049,10 @@ impl<T: AttachHost + ?Sized> super::reconnect::ReconnectHost for ReconnectBanner
         }
         Ok(())
     }
+
+    fn typed_input_dropped(&mut self) {
+        self.outage.typed_input_dropped = true;
+    }
 }
 
 /// What a host event means while a modal connection banner shows, for
@@ -8069,31 +8075,20 @@ enum BannerInput {
 }
 
 fn banner_input(event: &AttachHostEvent) -> BannerInput {
-    use bmux_frontend_runtime::input::{InputEvent, KeyPhase};
+    use bmux_frontend_runtime::input::{ImeEvent, InputEvent, KeyPhase};
     match event {
-        AttachHostEvent::Terminal(Event::Key(KeyEvent {
-            kind: KeyEventKind::Release,
-            ..
-        }))
-        | AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Key(
-            bmux_frontend_runtime::input::KeyEvent {
-                phase: KeyPhase::Release,
-                ..
-            },
-        ))) => BannerInput::Drop,
-        AttachHostEvent::Terminal(Event::Key(key)) => {
-            banner_key(key).map_or(BannerInput::Typed, BannerInput::Key)
-        }
+        AttachHostEvent::Terminal(Event::Key(key)) => banner_key(key),
         AttachHostEvent::Terminal(Event::Resize(..) | Event::FocusGained)
         | AttachHostEvent::Native(
             NativeAttachEvent::Resize { .. } | NativeAttachEvent::Input(InputEvent::Focus(true)),
         ) => BannerInput::Repaint,
-        AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Key(key))) => {
+        AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Key(key)))
+            if key.phase != KeyPhase::Release =>
+        {
             TerminalKeyEvent::from_native(key)
                 .and_then(|key| key.to_terminal())
                 .as_ref()
-                .and_then(banner_key)
-                .map_or(BannerInput::Typed, BannerInput::Key)
+                .map_or(BannerInput::Typed, banner_key)
         }
         // Losing the keyboard is not input: a banner must not hide it.
         AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Focus(false))) => {
@@ -8101,7 +8096,10 @@ fn banner_input(event: &AttachHostEvent) -> BannerInput {
         }
         AttachHostEvent::Terminal(Event::Paste(_))
         | AttachHostEvent::Native(
-            NativeAttachEvent::Input(InputEvent::Ime(_)) | NativeAttachEvent::PasteFromClipboard,
+            NativeAttachEvent::Input(InputEvent::Ime(
+                ImeEvent::Preedit { .. } | ImeEvent::Commit(_),
+            ))
+            | NativeAttachEvent::PasteFromClipboard,
         ) => BannerInput::Typed,
         AttachHostEvent::Terminal(Event::Mouse(_))
         | AttachHostEvent::Native(
@@ -8120,16 +8118,17 @@ fn banner_input(event: &AttachHostEvent) -> BannerInput {
     }
 }
 
-/// The character of a plain key press a banner may answer.
-fn banner_key(key: &KeyEvent) -> Option<char> {
-    let KeyCode::Char(character) = key.code else {
-        return None;
-    };
-    (key.kind != KeyEventKind::Release
-        && !key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT))
-    .then_some(character)
+/// What a key means for a banner: a release types nothing, nor does a modifier by itself.
+fn banner_key(key: &KeyEvent) -> BannerInput {
+    let chord = key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    match key.code {
+        _ if key.kind == KeyEventKind::Release => BannerInput::Drop,
+        KeyCode::Modifier(_) => BannerInput::Drop,
+        KeyCode::Char(character) if !chord => BannerInput::Key(character),
+        _ => BannerInput::Typed,
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // One existing BMUX reducer, shared by output backends.
@@ -11120,6 +11119,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     view_state.local_transport = local_transport;
     outage.settle_viewport(terminal)?;
     let released = std::mem::take(&mut outage.released);
+    let typed_input_dropped = outage.typed_input_dropped;
     outage_resize = outage.apply(&mut view_state, terminal.geometry());
     // The new connection counts this client's view visible and its terminal focused until
     // told otherwise: tell it what is not so.
@@ -11135,7 +11135,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let notice = view_state
         .pane_transfers
         .connection_lost()
-        .or_else(|| paste_lost.then(|| "Paste stopped: the connection was lost".to_owned()));
+        .or_else(|| paste_lost.then(|| "Paste stopped: the connection was lost".to_owned()))
+        .or_else(|| {
+            typed_input_dropped
+                .then(|| "reconnected; what you typed meanwhile was not sent".to_owned())
+        });
     if let Some(notice) = notice {
         view_state.set_transient_status(notice, switchy_time::instant_now(), PASTE_STOPPED_STATUS_TTL);
     }

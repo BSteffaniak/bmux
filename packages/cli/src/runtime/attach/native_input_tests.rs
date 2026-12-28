@@ -1565,6 +1565,14 @@ fn native_and_terminal_keys_answer_the_banner_alike() {
         banner_input(&terminal('q', KeyEventKind::Release, KeyModifiers::NONE)),
         BannerInput::Drop
     );
+    // Shift, pressed by itself, types nothing.
+    assert_eq!(
+        banner_input(&AttachHostEvent::Terminal(Event::Key(KeyEvent::new(
+            KeyCode::Modifier(bmux_terminal::event::ModifierKeyCode::LeftShift),
+            KeyModifiers::SHIFT,
+        )))),
+        BannerInput::Drop
+    );
     assert_eq!(
         banner_input(&AttachHostEvent::Terminal(Event::Paste("q".to_owned()))),
         BannerInput::Typed

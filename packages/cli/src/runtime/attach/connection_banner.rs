@@ -119,6 +119,10 @@ pub const BANNER_SEEN: Duration = Duration::from_secs(1);
 /// is typed: a letter within text, typed or pasted, is not such a key.
 pub const PRESS_ALONE: Duration = Duration::from_millis(400);
 
+/// A key that leaves the attach client counts at once when pressed (or
+/// repeated) this often in a row: who does that wants out.
+const PRESSES_IN_A_ROW: u32 = 3;
+
 /// Which of the keys typed while a modal banner shows were pressed on purpose.
 #[derive(Debug, Default)]
 pub struct BannerPresses {
@@ -126,8 +130,11 @@ pub struct BannerPresses {
     shown_at: Option<Instant>,
     /// When something was typed last.
     typed_at: Option<Instant>,
-    /// What a key asked for, and when it counts if nothing follows it.
-    leaving: Option<(BannerAction, Instant)>,
+    /// The key that leaves which was typed last, first by itself and then as
+    /// often in a row.
+    leaving: Option<(BannerAction, u32)>,
+    /// Something was typed that no banner answered.
+    dropped: bool,
 }
 
 impl BannerPresses {
@@ -156,26 +163,37 @@ impl BannerPresses {
         let seen = self
             .shown_at
             .is_some_and(|shown| now.saturating_duration_since(shown) >= BANNER_SEEN);
-        self.leaving = None;
-        match banner.action_for(key?)? {
-            BannerAction::Retry => Some(BannerAction::Retry),
-            action @ (BannerAction::Quit | BannerAction::DetachLocal) => {
-                if alone && seen {
-                    self.leaving = Some((action, now + PRESS_ALONE));
-                }
-                None
-            }
+        let before = self.leaving.take();
+        let action = key.and_then(|key| banner.action_for(key));
+        if action == Some(BannerAction::Retry) {
+            return action;
         }
+        self.leaving = match (action, before) {
+            (Some(action), _) if alone => seen.then_some((action, 1)),
+            (Some(action), Some((same, times))) if action == same => Some((action, times + 1)),
+            _ => None,
+        };
+        self.dropped |= self.leaving.is_none();
+        None
     }
 
     /// Waits until a key that leaves the attach client counts, and returns
     /// what it asked for; forever without one.
     pub async fn leaving(&self) -> BannerAction {
-        let Some((action, due)) = self.leaving else {
-            return std::future::pending().await;
-        };
-        switchy_async::time::sleep_until(due).await;
-        action
+        match (self.leaving, self.typed_at) {
+            (Some((action, 1)), Some(typed_at)) => {
+                switchy_async::time::sleep_until(typed_at + PRESS_ALONE).await;
+                action
+            }
+            (Some((action, times)), _) if times >= PRESSES_IN_A_ROW => action,
+            _ => std::future::pending().await,
+        }
+    }
+
+    /// Whether something was typed that neither a pane nor the banner got.
+    #[must_use]
+    pub const fn dropped(&self) -> bool {
+        self.dropped
     }
 }
 

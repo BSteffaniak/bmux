@@ -1707,6 +1707,57 @@ fn screen(handle: &HeadlessAttachTerminalHandle) -> String {
     handle.output_screen_text(80, 24)
 }
 
+/// Who typed while the connection was lost is told that it went nowhere.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_while_the_connection_is_lost_is_said_to_be_dropped() {
+    let (client, first) = FakeAttachServer::connect(FakeSession::Present).await;
+    // Nothing answers until something was typed.
+    let slots: ServerSlots = Arc::new(Mutex::new(VecDeque::new()));
+    let (mut terminal, handle) = HeadlessAttachTerminal::new(80, 24);
+    let reconnect = scripted_reconnect(Arc::clone(&slots));
+    let attach = switchy_async::task::spawn(async move {
+        run_session_attach_with_terminal_reconnecting(
+            client,
+            Some(&FAKE_SESSION.to_string()),
+            None,
+            false,
+            None,
+            &mut terminal,
+            Some(BmuxConfig::default()),
+            None,
+            None,
+            Some(reconnect),
+        )
+        .await
+    });
+    eventually("the first hydrate", || {
+        first.served("attach-snapshot-state") > 0
+    })
+    .await;
+    first.kill.notify_one();
+    eventually("the reconnecting banner", || {
+        screen(&handle).contains("connection lost — reconnecting")
+    })
+    .await;
+    handle
+        .send_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE,
+        )))
+        .unwrap();
+    let second = Arc::new(Mutex::new(None::<FakeAttachServer>));
+    slots
+        .lock()
+        .unwrap()
+        .push_back(Some((FakeSession::Present, Arc::clone(&second))));
+    eventually("the notice", || {
+        screen(&handle).contains("reconnected; what you typed meanwhile was not sent")
+    })
+    .await;
+    assert!(!attach.is_finished());
+    attach.abort();
+}
+
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)] // One attachment's whole outage, step by step.
 async fn a_lost_connection_reconnects_in_place_and_rehydrates_the_view() {

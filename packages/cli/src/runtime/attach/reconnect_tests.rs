@@ -8,6 +8,7 @@ struct ScriptedHost {
     started: Instant,
     inputs: VecDeque<(Duration, ReconnectInput)>,
     shown: Vec<(Duration, ConnectionBanner)>,
+    typed_input_dropped: bool,
 }
 
 impl ScriptedHost {
@@ -19,6 +20,7 @@ impl ScriptedHost {
                 .map(|(at, input)| (Duration::from_millis(at), input))
                 .collect(),
             shown: Vec::new(),
+            typed_input_dropped: false,
         }
     }
 
@@ -55,6 +57,10 @@ impl ReconnectHost for ScriptedHost {
     fn show(&mut self, banner: &ConnectionBanner) -> bmux_error::Result<()> {
         self.shown.push((self.started.elapsed(), banner.clone()));
         Ok(())
+    }
+
+    fn typed_input_dropped(&mut self) {
+        self.typed_input_dropped = true;
     }
 }
 
@@ -245,7 +251,7 @@ async fn typed_text_with_the_banners_letters_does_not_leave() {
     assert_eq!(left(typed(0, 0, "d")).await, None);
     assert_eq!(left(typed(999, 0, "q")).await, None);
     // Under the banner: a word that begins, ends or consists of them, slowly and at once.
-    for word in ["quid", "add", "faq", "dd", "qqqq", "q\r", "d\r"] {
+    for word in ["quid", "add", "faq", "dd", "qq\r", "dqd", "q\r", "d\r"] {
         for every in [0, 30, 150, 399] {
             assert_eq!(left(typed(5_000, every, word)).await, None, "{word:?}");
         }
@@ -272,6 +278,11 @@ async fn a_banner_key_pressed_alone_leaves() {
     let mut inputs = typed(0, 100, "add quid");
     inputs.extend(typed(2_000, 0, "q"));
     assert_eq!(left(inputs).await, quit);
+    // Pressed again and again, or held, it leaves with the third.
+    let hammered = Some((2_200, AttachExitReason::Quit));
+    assert_eq!(left(typed(2_000, 100, "qqqqq")).await, hammered);
+    // Held since before the banner was seen, it was meant for a pane until it is let go.
+    assert_eq!(left(typed(0, 30, &"d".repeat(200))).await, None);
     // Input that is not typed does not count against it.
     let inputs = [
         (1_900, ReconnectInput::Ignored),
@@ -280,6 +291,29 @@ async fn a_banner_key_pressed_alone_leaves() {
         (2_100, ReconnectInput::Repaint),
     ];
     assert_eq!(left(inputs).await, quit);
+}
+
+/// Whether what was typed at `inputs` counts as dropped once the attachment is back, after 5.1 s.
+async fn drops(inputs: impl IntoIterator<Item = (u64, ReconnectInput)>) -> bool {
+    let mut host = ScriptedHost::new(inputs);
+    let end = reconnect_in_place(&mut host, &policy(), false, 0, failing_then_ok(13))
+        .await
+        .unwrap();
+    assert!(matches!(end, ReconnectEnd::Reattached(14)));
+    assert_eq!(host.started.elapsed(), Duration::from_millis(5_100));
+    host.typed_input_dropped
+}
+
+/// Only what was typed for a pane is said to be lost.
+#[switchy_async::test(start_paused = true)]
+async fn what_was_typed_and_dropped_is_known_once_the_attachment_is_back() {
+    assert!(!drops([]).await);
+    assert!(!drops([(50, ReconnectInput::Ignored), (60, ReconnectInput::Repaint)]).await);
+    assert!(drops(typed(50, 0, "x")).await);
+    assert!(drops([(50, ReconnectInput::Typed)]).await);
+    assert!(drops(typed(3_000, 100, "quid")).await);
+    // A key of the banner's that had not counted yet.
+    assert!(!drops(typed(5_000, 0, "q")).await);
 }
 
 /// The banner of a view that is out of sync: retrying is at once, leaving is not, and what was

@@ -285,6 +285,9 @@ pub trait ReconnectHost {
     /// # Errors
     /// Returns the terminal write failure.
     fn show(&mut self, banner: &ConnectionBanner) -> bmux_error::Result<()>;
+
+    /// The attachment is back, but something typed meanwhile was dropped.
+    fn typed_input_dropped(&mut self) {}
 }
 
 /// The exit a modal banner's action asks for.
@@ -443,8 +446,12 @@ where
                 switchy_log::info!(
                     attempt,
                     outage_ms = lost_at.elapsed().as_millis(),
+                    typed_input_dropped = presses.dropped(),
                     "attach.reconnect.reattached"
                 );
+                if presses.dropped() {
+                    host.typed_input_dropped();
+                }
                 return Ok(ReconnectEnd::Reattached(reattached));
             }
             Err(ReattachFailure::Gone) => {
