@@ -160,7 +160,7 @@ fn serve(machine: &Machine, port: u16) -> Result<super::serve::Server, Failure> 
         is_host_optional: false,
     };
     let local = Some(std::net::Ipv4Addr::LOCALHOST.into());
-    machine.serve(local, port, options, rules, Pool::default().signal(1))
+    machine.serve(local, port, options, rules, None, Pool::default().signal(1))
 }
 
 #[test]
@@ -402,6 +402,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "terminal.rs",
             "trust.rs",
             "watch.rs",
+            "wire.rs",
             "worker.rs"
         ]
     );

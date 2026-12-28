@@ -134,6 +134,12 @@
     for (let s = socket; s; s = s._parent) s[kIdle]?.refresh();
   }
 
+  // Forgets the timeout.
+  function calm(socket) {
+    clearTimeout(socket[kIdle]);
+    socket[kIdle] = null;
+  }
+
   function receive(socket) {
     const handle = socket._handle;
     if (handle.reading) return;
@@ -287,8 +293,7 @@
     },
     _destroy(error, callback) {
       this.connecting = false;
-      clearTimeout(this[kIdle]);
-      this[kIdle] = null;
+      calm(this);
       const handle = this._handle;
       const finish = () => { this.emit("close", Boolean(error)); };
       if (handle) {
@@ -666,5 +671,5 @@
     return connect(socket, options, callback);
   }
 
-  return { Socket, Server, createConnection, normalize, kServe, attach };
+  return { Socket, Server, createConnection, normalize, kServe, attach, calm };
 })

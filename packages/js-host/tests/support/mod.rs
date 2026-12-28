@@ -209,3 +209,24 @@ pub fn run(file: &Path, arguments: &[&str]) -> Run {
         .collect();
     run_with(Limits::default(), argv, |host| host.run_file(file))
 }
+
+/// Runs programs, and compares what they print with what Node 24 prints: `cases` has `### name`, the program, `---`
+/// and the lines, for each of them.
+#[allow(dead_code)] // Not every test file does.
+#[track_caller]
+pub fn check(cases: &str, run: impl Fn(&str) -> Run) {
+    let cases = cases.replace("\r\n", "\n");
+    let mut wrong = Vec::new();
+    for case in cases.split("### ").skip(1) {
+        let (name, rest) = case.split_once('\n').unwrap();
+        let (program, expected) = rest.split_once("---\n").unwrap();
+        let run = run(program);
+        if (run.out.as_str(), run.err.as_str()) != (expected, "") {
+            wrong.push(format!(
+                "{name}\nprinted:\n{}{}recorded:\n{expected}",
+                run.out, run.err
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

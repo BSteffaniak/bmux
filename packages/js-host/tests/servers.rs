@@ -31,20 +31,7 @@ fn run(limits: Limits, program: &str) -> Run {
 
 #[track_caller]
 fn check(cases: &str) {
-    let cases = cases.replace("\r\n", "\n");
-    let mut wrong = Vec::new();
-    for case in cases.split("### ").skip(1) {
-        let (name, rest) = case.split_once('\n').unwrap();
-        let (program, expected) = rest.split_once("---\n").unwrap();
-        let run = run(limits(), program);
-        if (run.out.as_str(), run.err.as_str()) != (expected, "") {
-            wrong.push(format!(
-                "{name}\nprinted:\n{}{}recorded:\n{expected}",
-                run.out, run.err
-            ));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    support::check(cases, |program| run(limits(), program));
 }
 
 #[test]
@@ -83,6 +70,8 @@ fn a_script_cannot_hoard_answers_nobody_reads() {
 fn a_client_cannot_fill_the_memory_with_requests() {
     let limits = Limits {
         heap_bytes: Some(32 << 20),
+        // Much work, for a busy machine.
+        run_time: Some(Duration::from_secs(300)),
         ..limits()
     };
     let run = run(

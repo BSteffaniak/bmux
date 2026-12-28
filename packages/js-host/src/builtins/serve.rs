@@ -10,14 +10,15 @@ use switchy_http_wire::{Headers, Limits, Version};
 
 use super::files::{Define, bits, done, flag, given, number_of};
 use super::sockets::{address, port, shown};
-use super::{copied, text};
+use super::{copied, text, tls};
 use crate::held::Held;
 use crate::host::State;
 use crate::machine::exchange::{Event, Rules, Trouble};
 use crate::machine::files::error_number;
 use crate::machine::replies::{Follows, Replies, Reply};
-use crate::machine::serve::{Ending, Said, Server};
+use crate::machine::serve::{Ending, Said, Secure, Server};
 use crate::machine::sockets::Listening;
+use crate::machine::tls::Side;
 
 /// The most fields of a head. Node drops those beyond as many.
 const MOST_FIELDS: usize = 2000;
@@ -43,6 +44,19 @@ fn rules(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Rules> {
     })
 }
 
+/// `[side, whether the script chooses by name, milliseconds for a handshake]`, from `at` on, if
+/// there is a side.
+fn secure(rt: &mut Runtime, state: &State, args: &[Value], at: usize) -> JsResult<Option<Secure>> {
+    let Some(side) = state.held.get::<std::sync::Arc<Side>>(rt, args.get(at)) else {
+        return Ok(None);
+    };
+    Ok(Some(Secure {
+        side: std::sync::Arc::clone(&side),
+        asks: flag(args, at + 1),
+        time: Duration::from_millis(bits(rt, args, at + 2)?.into()),
+    }))
+}
+
 /// Bytes of a text whose characters are all bytes. Others become `?`, and never by chance the end
 /// of a line.
 fn narrow(rt: &mut Runtime, value: &Value) -> JsResult<Vec<u8>> {
@@ -57,17 +71,30 @@ fn narrow(rt: &mut Runtime, value: &Value) -> JsResult<Vec<u8>> {
 }
 
 /// A list of values that are made one after the other.
-struct List<'a> {
+pub struct List<'a> {
     rt: &'a mut Runtime,
     all: Vec<bmux_js::host::Rooted>,
 }
 
-impl List<'_> {
-    fn add(&mut self, value: Value) {
+impl<'a> List<'a> {
+    pub const fn new(rt: &'a mut Runtime) -> Self {
+        Self {
+            rt,
+            all: Vec::new(),
+        }
+    }
+
+    pub fn add(&mut self, value: Value) {
         self.all.push(self.rt.root_table().root(value));
     }
 
-    fn add_text(&mut self, text: &[u8]) {
+    pub fn add_bytes(&mut self, bytes: Vec<u8>) -> JsResult<()> {
+        let bytes = self.rt.new_uint8_array_of(bytes)?;
+        self.add(bytes);
+        Ok(())
+    }
+
+    pub fn add_text(&mut self, text: &[u8]) {
         let text = self.rt.string_from_latin1(text);
         self.add(text);
     }
@@ -79,7 +106,7 @@ impl List<'_> {
         }
     }
 
-    fn finish(self) -> Value {
+    pub fn finish(self) -> Value {
         let list = self.all.iter().map(bmux_js::host::Rooted::value).collect();
         Value::Object(self.rt.new_array(list))
     }
@@ -92,16 +119,19 @@ fn hear(
     server: &Server,
     (id, said): (u64, Said),
 ) -> JsResult<Value> {
-    if let Said::Open(all) = &said {
-        return Ok(shown(rt, all, vec![number_of(id), Value::from(0_u32)]));
+    if let Said::Open(all, facts) = &said {
+        let facts = match facts {
+            None => Value::Undefined,
+            Some(facts) => tls::shown(rt, facts)?,
+        };
+        let facts = rt.root_table().root(facts);
+        let first = vec![number_of(id), Value::from(0_u32), facts.value()];
+        return Ok(shown(rt, all, first));
     }
-    let mut list = List {
-        rt,
-        all: Vec::new(),
-    };
+    let mut list = List::new(rt);
     list.add(number_of(id));
     let kind: u32 = match &said {
-        Said::Open(_) => 0,
+        Said::Open(..) => 0,
         Said::Came(Event::Request(_)) => 1,
         Said::Came(Event::Body(_)) => 2,
         Said::Came(Event::End(_)) => 3,
@@ -110,10 +140,12 @@ fn hear(
         Said::Sent => 6,
         Said::Closed(_) => 7,
         Said::Freed(..) => 8,
+        Said::Hello(_) => 9,
+        Said::Failed(_) => 10,
     };
     list.add(kind.into());
     match said {
-        Said::Open(_) | Said::Came(Event::Left) | Said::Sent => {}
+        Said::Open(..) | Said::Came(Event::Left) | Said::Sent => {}
         Said::Came(Event::Request(head)) => {
             // `method, target, whether HTTP/1.1, whether a body follows, whether it may stay`,
             // and the fields.
@@ -128,12 +160,27 @@ fn hear(
             let piece = list.rt.new_uint8_array_of(piece)?;
             list.add(piece);
         }
-        Said::Freed(stream, rest) => {
+        Said::Freed(stream, session, rest) => {
             let socket = objects.add(list.rt, Rc::new(server.socket(stream)));
             list.add(socket);
             let rest = list.rt.new_uint8_array_of(rest)?;
             list.add(rest);
+            if let Some(session) = session {
+                let session = objects.add(list.rt, Rc::new(RefCell::new(*session)));
+                list.add(session);
+            }
         }
+        Said::Hello(name) => list.add_text(name.as_bytes()),
+        // `[code, words]`, or the system's error.
+        Said::Failed(error) => match tls::of(&error) {
+            Some((code, words)) => {
+                list.add_text(code.as_bytes());
+                list.add_text(words.as_bytes());
+            }
+            None if error.kind() == std::io::ErrorKind::TimedOut => list.add_text(b"Late"),
+            None if error.kind() == std::io::ErrorKind::UnexpectedEof => list.add_text(b"Gone"),
+            None => list.add(Value::Number(error_number(&error).into())),
+        },
         Said::Came(Event::End(trailers)) => list.add_headers(&trailers),
         Said::Came(Event::Trouble(trouble)) => {
             // `[name, status]`
@@ -199,10 +246,7 @@ fn message(rt: &mut Runtime, args: &[Value], is_chunked: bool, ends: bool) -> Js
 
 /// A reply, as `[kind, ...]`.
 fn reply(rt: &mut Runtime, reply: Reply) -> JsResult<Value> {
-    let mut list = List {
-        rt,
-        all: Vec::new(),
-    };
+    let mut list = List::new(rt);
     match reply {
         // `status, reason, whether HTTP/1.1, what follows (0 another head, 1 a body, 2 a body and
         // maybe other answers, 3 no HTTP)`, and the fields.
@@ -289,7 +333,8 @@ fn define_replies(define: &mut Define<'_>) {
 
 pub fn define(define: &mut Define<'_>) {
     define_replies(define);
-    // `(tell, address or undefined, port, backlog, whether only IPv6, ...rules)`: `[number, handle,
+    tls::define(define);
+    // `(tell, address or undefined, port, backlog, whether only IPv6, ...rules, ...secure)`: `[number, handle,
     // address, port]`. `tell(undefined, said)` hears of all that `hear` lists.
     define.now("serve", |rt, state, args| {
         let tell = rt.root_table().root(given(args, 0));
@@ -303,8 +348,11 @@ pub fn define(define: &mut Define<'_>) {
             ipv6_only: flag(args, 4),
         };
         let rules = rules(rt, args, 5)?;
+        let secure = secure(rt, state, args, 10)?;
         let (id, signal) = state.works.signal();
-        let server = state.machine.serve(host, port, options, rules, signal);
+        let server = state
+            .machine
+            .serve(host, port, options, rules, secure, signal);
         done(rt, state, server, |rt, state, server| {
             let address = server.address();
             let server = Rc::new(server);
@@ -323,6 +371,22 @@ pub fn define(define: &mut Define<'_>) {
         let rules = rules(rt, args, 1)?;
         if let Some(server) = state.held.get::<Server>(rt, args.first()) {
             server.set_rules(rules);
+        }
+        Ok(Value::Undefined)
+    });
+    // `(handle, ...secure)`: the same.
+    define.now("setSecure", |rt, state, args| {
+        let secure = secure(rt, state, args, 1)?;
+        if let (Some(server), Some(secure)) = (state.held.get::<Server>(rt, args.first()), secure) {
+            server.set_secure(secure);
+        }
+        Ok(Value::Undefined)
+    });
+    // `(handle, connection, side or undefined)`: answers a client that asked for a name.
+    define.now("chooseSide", |rt, state, args| {
+        let side = state.held.get::<std::sync::Arc<Side>>(rt, args.get(2));
+        if let Some((_, line)) = line(rt, state, args)? {
+            line.choose(side.map(|side| std::sync::Arc::clone(&side)));
         }
         Ok(Value::Undefined)
     });

@@ -14,6 +14,7 @@ mod ports;
 mod serve;
 mod sockets;
 pub mod terminals;
+mod tls;
 mod zlib;
 
 use std::collections::BTreeMap;
@@ -102,6 +103,11 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/stream-tools.js"),
     ),
     ("internal/stand-ins", include_str!("internal/stand-ins.js")),
+    (
+        "internal/certificates",
+        include_str!("internal/certificates.js"),
+    ),
+    ("internal/secure", include_str!("internal/secure.js")),
     ("internal/sockets", include_str!("internal/sockets.js")),
     (
         "internal/small-globals",
@@ -250,9 +256,9 @@ pub fn costly(name: &str) -> &'static [&'static str] {
             "globalAgent",
         ],
         "http2" => &["Http2ServerRequest", "Http2ServerResponse", "constants"],
-        "https" => &["Server", "globalAgent"],
+        "https" => &["Agent", "Server", "globalAgent"],
         "net" => &["Server", "Socket", "Stream"],
-        "tls" => &["Server", "TLSSocket"],
+        "tls" => &["SecureContext", "Server", "TLSSocket"],
         "tty" => &["ReadStream", "WriteStream"],
         "worker_threads" => &["MessageChannel", "MessagePort", "receiveMessageOnPort"],
         _ => &[],

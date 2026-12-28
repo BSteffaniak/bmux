@@ -8,6 +8,7 @@
   const EventEmitter = require("events");
   const http = require("http");
   const { urlToHttpOptions } = require("url");
+  const { isIP } = require("net");
   const { nextTick } = process;
   const host = natives.sockets();
   const { defineProperties, getOwnPropertyDescriptors } = Object;
@@ -56,6 +57,15 @@
     return true;
   }
   const count = (lists, name) => lists[name]?.length ?? 0;
+
+  // Whom a certificate has to be for.
+  function nameServer(options, request) {
+    if (options.servername || options.servername === "") return;
+    const header = request.getHeader("host");
+    if (header && typeof header !== "string") throw invalidType("options.headers.host", "string", header);
+    const name = !header ? options.host : header.startsWith("[") ? header.slice(1).split("]", 1)[0] : header.split(":", 1)[0];
+    options.servername = isIP(name) ? "" : name;
+  }
 
   // A request is over, and its connection can be used again.
   function reuseOrClose(agent, socket, options) {
@@ -129,6 +139,7 @@
       if (typeof options === "string") options = { __proto__: null, host: options, port, localAddress };
       options = { __proto__: null, ...options, ...this.options };
       if (options.socketPath) options.path = options.socketPath;
+      nameServer(options, request);
       const name = this.getName(options);
       let socket;
       const free = this.freeSockets[name];
@@ -151,6 +162,7 @@
     createSocket(request, options, callback) {
       options = { __proto__: null, ...options, ...this.options };
       if (options.socketPath) options.path = options.socketPath;
+      nameServer(options, request);
       const name = this.getName(options);
       options._agentKey = name;
       options.encoding = null;

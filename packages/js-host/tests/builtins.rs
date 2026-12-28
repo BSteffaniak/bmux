@@ -85,14 +85,11 @@ fn what_cannot_act_yet_says_so() {
                 console.log(error.code, error.message.replace(/^Node's (.*)\(\)( .*)? is not available in bmux js$/, "$1$2"));
             }
         };
-        attempt(() => require("https").get("https://localhost"));
-        attempt(() => require("https").createServer().listen(0));
         attempt(() => net.connect("/path"));
         attempt(() => net.createServer().listen("/path"));
         attempt(() => new net.Socket({ fd: 1 }));
-        attempt(() => new (require("tls").TLSSocket)().connect(80));
-        attempt(() => require("tls").connect({ port: 1 }));
-        attempt(() => new (require("tls").TLSSocket)().getPeerCertificate());
+        attempt(() => new (require("tls").TLSSocket)().renegotiate());
+        attempt(() => require("tls").createServer().getTicketKeys());
         attempt(() => dns.reverse("127.0.0.1", () => {}));
         attempt(() => new dns.Resolver().resolve4("localhost", () => {}));
         attempt(() => require("child_process").spawnSync("true"));
@@ -110,14 +107,11 @@ fn what_cannot_act_yet_says_so() {
         dns.promises.resolve4("localhost").catch((error) => console.log("rejected", error.message));
     "#);
     let expected = [
-        "https.get",
-        "tls.Server.listen",
         "net.connect with a path",
         "net.Server.listen with a path",
         "net.Socket with fd or onread",
-        "tls.TLSSocket.connect",
-        "tls.connect",
-        "tls.TLSSocket.getPeerCertificate",
+        "tls.TLSSocket.renegotiate",
+        "tls.Server.getTicketKeys",
         "dns.reverse",
         "dns.Resolver.resolve4",
         "child_process.spawnSync",

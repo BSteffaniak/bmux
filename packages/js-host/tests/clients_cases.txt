@@ -194,7 +194,7 @@ const server = net.createServer((socket) => {
     const [response] = await events.once(http.get({ port: server.address().port, host: "127.0.0.1", agent }), "response");
     response.resume();
     await events.once(response, "end");
-    await new Promise((done) => setTimeout(done, 100));
+    do await new Promise((done) => setTimeout(done, 20)); while (agent.totalSocketCount > 0);
   }
   log(come, agent.totalSocketCount);
   server.close();

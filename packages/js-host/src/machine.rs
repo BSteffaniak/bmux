@@ -14,8 +14,10 @@ pub mod serve;
 pub mod sockets;
 pub mod tasks;
 mod terminal;
-mod trust;
+pub mod tls;
+pub mod trust;
 pub mod watch;
+mod wire;
 mod worker;
 
 use std::cell::OnceCell;
@@ -31,7 +33,7 @@ use bmux_js_resolve::FileKind;
 use exchange::Rules;
 use files::OpenFiles;
 use network::{Network, Times};
-use serve::Server;
+use serve::{Secure, Server};
 use sockets::{Found, Listener, Listening, Sockets};
 use tasks::{Signal, Task};
 use watch::Watcher;
@@ -440,6 +442,7 @@ impl Machine {
         port: u16,
         options: Listening,
         rules: Rules,
+        secure: Option<Secure>,
         signal: Signal,
     ) -> Result<Server, Failure> {
         self.may_listen(port)?;
@@ -449,6 +452,7 @@ impl Machine {
             port,
             options,
             rules,
+            secure,
             signal,
         )?)
     }

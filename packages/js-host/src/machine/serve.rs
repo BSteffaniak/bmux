@@ -1,6 +1,8 @@
 //! Servers of HTTP. Each connection is a task on the network's thread, which speaks HTTP by itself:
 //! the script hears of requests, not of bytes, and a client that is slow or wrong does not wake it.
 //!
+//! With TLS, the task also speaks that: a connection is told once its handshake is done.
+//!
 //! What the script answers comes as bytes, head and chunks included. A server's connections share
 //! one queue to the script. Only so many requests wait in it; the clients of others wait.
 
@@ -23,6 +25,8 @@ use super::disk;
 use super::exchange::{After, Event, Exchange, PIECE, Rules};
 use super::sockets::{Held, Listening, Socket, Sockets, Weighed, pause};
 use super::tasks::Signal;
+use super::tls::{Facts, Session, Side};
+use super::wire::{Handshake, Wire};
 
 /// The events that wait for the script; requests beyond them wait with their connections.
 const QUEUE: usize = 128;
@@ -43,14 +47,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What the script hears of a connection.
 #[derive(Debug)]
 pub enum Said {
-    /// It is there: its own address, and the client's.
-    Open([SocketAddr; 2]),
+    /// The client asks for this name, and waits for [`Line::choose`].
+    Hello(String),
+    /// There is no connection, as the handshake failed. This is the last.
+    Failed(io::Error),
+    /// It is there: its own address, and the client's; and what TLS tells of the client.
+    Open([SocketAddr; 2], Option<Box<Facts>>),
     Came(Event),
     /// The system has all that was written.
     Sent,
     /// It speaks HTTP no more, as the script asked: the connection, and what came after the
     /// request. This is the last.
-    Freed(TcpStream, Vec<u8>),
+    Freed(TcpStream, Option<Box<Session>>, Vec<u8>),
     /// It is closed, by an error or not. This is the last.
     Closed(Option<io::Error>),
 }
@@ -172,8 +180,16 @@ struct Orders {
     ending: Option<Ending>,
     /// The connection is to speak something else after what is written.
     frees: bool,
+    /// How to speak TLS with this client, or that it is refused.
+    side: Option<Choice>,
     /// The task, if it waits.
     waker: Option<Waker>,
+}
+
+/// How to speak TLS with a client.
+enum Choice {
+    Side(Arc<Side>),
+    Refused,
 }
 
 /// How the script ends a connection.
@@ -223,6 +239,25 @@ impl Line {
     /// Asks for the connection itself, after a request without a body.
     pub fn free(&self) {
         self.order(|orders| orders.frees = true);
+    }
+
+    /// Goes on with a handshake as `side`, or ends it.
+    pub fn choose(&self, side: Option<Arc<Side>>) {
+        self.order(|orders| orders.side = Some(side.map_or(Choice::Refused, Choice::Side)));
+    }
+
+    /// What [`Self::choose`] was told. `Ready(None)` if there is to be no connection.
+    pub fn poll_side(&self, cx: &Context<'_>) -> Poll<Option<Arc<Side>>> {
+        let mut orders = lock(&self.0);
+        if orders.ending == Some(Ending::Now) {
+            return Poll::Ready(None);
+        }
+        orders.waker = Some(cx.waker().clone());
+        match orders.side.take() {
+            None => Poll::Pending,
+            Some(Choice::Refused) => Poll::Ready(None),
+            Some(Choice::Side(side)) => Poll::Ready(Some(side)),
+        }
     }
 
     pub fn end(&self, ending: Ending) {
@@ -359,6 +394,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 written => self.written += written,
             }
         }
+        // (TLS keeps what the system did not take.)
+        ready!(Pin::new(&mut self.stream).poll_flush(cx))?;
         if std::mem::take(&mut self.tells) {
             self.desk.say(self.id, Said::Sent);
         }
@@ -501,7 +538,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 }
 
 /// Speaks HTTP until the connection is closed, or free for something else.
-async fn connection(mut connection: Connection<TcpStream>) {
+async fn connection(mut connection: Connection<Wire>) {
     let result = std::future::poll_fn(|cx| connection.poll_all(cx)).await;
     let Connection {
         id,
@@ -514,7 +551,8 @@ async fn connection(mut connection: Connection<TcpStream>) {
     } = connection;
     if result.is_ok() && matches!(closing, Closing::Free) {
         desk.close(id);
-        desk.say(id, Said::Freed(stream, exchange.leave()));
+        let (stream, session) = stream.apart();
+        desk.say(id, Said::Freed(stream, session, exchange.leave()));
         return;
     }
     // What was not sent is no longer held, and the client hears of the end before the script.
@@ -523,11 +561,99 @@ async fn connection(mut connection: Connection<TcpStream>) {
     desk.say(id, Said::Closed(result.err()));
 }
 
+/// How the server of `https` speaks TLS.
+#[derive(Clone)]
+pub struct Secure {
+    pub side: Arc<Side>,
+    /// The script chooses the certificates by the name that a client asks for.
+    pub asks: bool,
+    /// How long a handshake may take.
+    pub time: Duration,
+}
+
 /// What a server listens with, and the rules of new connections.
 struct Door {
     /// `None` when it is closed.
     listener: Option<TcpListener>,
     rules: Rules,
+    secure: Option<Secure>,
+}
+
+/// A connection that nobody has heard of.
+struct Visitor {
+    id: u64,
+    line: Arc<Line>,
+    addresses: [SocketAddr; 2],
+    rules: Rules,
+}
+
+/// Greets a client in TLS; then it is a connection like others.
+async fn greet(
+    visitor: Visitor,
+    stream: TcpStream,
+    secure: Secure,
+    desk: Arc<Desk>,
+    door: Arc<Mutex<Door>>,
+) {
+    let Visitor {
+        id,
+        line,
+        addresses,
+        rules,
+    } = visitor;
+    let mut handshake = Handshake::new(stream, secure.asks);
+    let mut asked = false;
+    let mut late = Box::pin(sleep(secure.time));
+    let done = std::future::poll_fn(|cx| {
+        let chosen = line.poll_side(cx);
+        if let Poll::Ready(side) = chosen {
+            match side {
+                None => return Poll::Ready(Ok(None)),
+                Some(side) => handshake.choose(&side),
+            }
+        }
+        if late.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+        }
+        loop {
+            match ready!(handshake.poll(cx, &secure.side))? {
+                None if handshake.is_done() => return Poll::Ready(Ok(Some(()))),
+                None => return Poll::Pending,
+                // (Who asks for no name gets what is usual.)
+                Some(name) if name.is_empty() => handshake.choose(&secure.side),
+                Some(name) => {
+                    if !std::mem::replace(&mut asked, true) {
+                        desk.say(id, Said::Hello(name));
+                    }
+                    return Poll::Pending;
+                }
+            }
+        }
+    })
+    .await;
+    let is_open = lock(&door).listener.is_some();
+    let wire = match done {
+        // Nobody hears of those that come after the server closed.
+        Ok(Some(())) if is_open => handshake.wire(),
+        Ok(_) => None,
+        Err(error) => {
+            drop(handshake);
+            desk.close(id);
+            if is_open {
+                desk.say(id, Said::Failed(error));
+            }
+            return;
+        }
+    };
+    let Some((wire, facts)) = wire else {
+        desk.close(id);
+        return;
+    };
+    // (A connection is told of only while there is room.)
+    std::future::poll_fn(|cx| desk.poll_room(id, cx)).await;
+    desk.say(id, Said::Open(addresses, Some(Box::new(facts))));
+    let one = Connection::new(id, wire, line, desk, rules);
+    connection(one).await;
 }
 
 /// A server of HTTP. It ends with its connections when this goes.
@@ -540,13 +666,15 @@ pub struct Server {
 }
 
 impl Server {
-    /// Listens as [`Sockets::listen`] does; `signal` tells of what is said.
+    /// Listens as [`Sockets::listen`] does; `signal` tells of what is said. It speaks TLS if
+    /// `secure` says how.
     pub fn new(
         sockets: &Sockets,
         address: Option<IpAddr>,
         port: u16,
         options: Listening,
         rules: Rules,
+        secure: Option<Secure>,
         signal: Signal,
     ) -> io::Result<Self> {
         let listener = sockets.listener(address, port, options)?;
@@ -554,6 +682,7 @@ impl Server {
         let door = Arc::new(Mutex::new(Door {
             listener: Some(listener),
             rules,
+            secure,
         }));
         let desk = Arc::new(Desk::new(signal));
         let accepting = accept(Arc::clone(&door), Arc::clone(&desk), disk::most_open() / 2);
@@ -593,6 +722,14 @@ impl Server {
         lock(&self.door).rules = rules;
     }
 
+    /// Sets how it speaks TLS with those that come from now on. A server without stays so.
+    pub fn set_secure(&self, secure: Secure) {
+        let mut door = lock(&self.door);
+        if door.secure.is_some() {
+            door.secure = Some(secure);
+        }
+    }
+
     /// Takes no more connections. The address is free again.
     pub fn close(&self) {
         let listener = lock(&self.door).listener.take();
@@ -625,19 +762,31 @@ async fn accept(door: Arc<Mutex<Door>>, desk: Arc<Desk>, most: usize) {
                 return Poll::Ready(None);
             };
             let accepted = ready!(listener.poll_accept(cx));
-            let rules = door.rules;
+            let (rules, secure) = (door.rules, door.secure.clone());
             drop(door);
-            Poll::Ready(Some(accepted.map(|(stream, _)| (stream, rules))))
+            Poll::Ready(Some(accepted.map(|(stream, _)| (stream, rules, secure))))
         });
         let error = match accepted.await {
             None => return,
             Some(Err(error)) => error,
-            Some(Ok((stream, rules))) => match (stream.local_addr(), stream.peer_addr()) {
+            Some(Ok((stream, rules, secure))) => match (stream.local_addr(), stream.peer_addr()) {
                 (Ok(own), Ok(peer)) => {
                     // (Without it, answers are slower, not wrong.)
                     let _ = stream.set_nodelay(true);
                     let (id, line) = desk.open();
-                    desk.say(id, Said::Open([own, peer]));
+                    if let Some(secure) = secure {
+                        let visitor = Visitor {
+                            id,
+                            line,
+                            addresses: [own, peer],
+                            rules,
+                        };
+                        let (desk, door) = (Arc::clone(&desk), Arc::clone(&door));
+                        drop(spawn(greet(visitor, stream, secure, desk, door)));
+                        continue;
+                    }
+                    desk.say(id, Said::Open([own, peer], None));
+                    let stream = Wire::Plain(stream);
                     let one = Connection::new(id, stream, line, Arc::clone(&desk), rules);
                     drop(spawn(connection(one)));
                     continue;
@@ -662,6 +811,7 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use crate::machine::wire::Wire;
     use switchy_async::net;
     use switchy_http_wire::Limits;
 
@@ -709,7 +859,7 @@ mod tests {
             let line = Arc::new(Line::default());
             let desk = Arc::clone(&self.desk);
             self.worker.within(|| {
-                let stream = net::TcpStream::from_std(stream).unwrap();
+                let stream = Wire::Plain(net::TcpStream::from_std(stream).unwrap());
                 let one = Connection::new(id, stream, Arc::clone(&line), desk, self.rules);
                 self.worker.spawn(connection(one));
             });
@@ -913,7 +1063,7 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         assert!(site.desk.next().is_none());
         (&client).read_exact(&mut vec![0; SIZE]).unwrap();
-        let (4, Said::Freed(stream, rest)) = site.hear() else {
+        let (4, Said::Freed(stream, None, rest)) = site.hear() else {
             panic!("it is not free");
         };
         // (Or it is still in the connection.)
@@ -930,13 +1080,14 @@ mod tests {
         let door = Arc::new(Mutex::new(Door {
             listener: Some(listener.unwrap()),
             rules: site.rules,
+            secure: None,
         }));
         site.worker.spawn(accept(door, Arc::clone(&site.desk), 2));
         let address = site.listener.local_addr().unwrap();
         let connect = || TcpStream::connect(address).unwrap();
         let clients = [connect(), connect()];
-        assert!(matches!(site.hear(), (0, Said::Open(_))));
-        assert!(matches!(site.hear(), (1, Said::Open(_))));
+        assert!(matches!(site.hear(), (0, Said::Open(..))));
+        assert!(matches!(site.hear(), (1, Said::Open(..))));
         let third = connect();
         thread::sleep(Duration::from_millis(100));
         assert!(site.desk.next().is_none());
@@ -946,7 +1097,7 @@ mod tests {
         others.sort_by_key(|(id, _)| *id);
         assert!(matches!(
             others,
-            [(0 | 1, Said::Closed(None)), (2, Said::Open(_))]
+            [(0 | 1, Said::Closed(None)), (2, Said::Open(..))]
         ));
         drop(third);
         assert!(matches!(site.hear(), (2, Said::Closed(None))));
@@ -965,7 +1116,7 @@ mod tests {
         };
         let local = Some(Ipv4Addr::LOCALHOST.into());
         let signal = Pool::default().signal(1);
-        let server = Server::new(&sockets, local, 0, options, site.rules, signal).unwrap();
+        let server = Server::new(&sockets, local, 0, options, site.rules, None, signal).unwrap();
         let address = server.address();
         let clients = thread::spawn(move || {
             for _ in 0..ALL {
@@ -985,7 +1136,7 @@ mod tests {
         while closed < ALL {
             assert!(start.elapsed() < LONG, "{open} came, {closed} went");
             match server.next() {
-                Some((_, Said::Open(_))) => open += 1,
+                Some((_, Said::Open(..))) => open += 1,
                 Some((_, Said::Closed(_))) => closed += 1,
                 Some(said) => panic!("{said:?}"),
                 None => thread::sleep(Duration::from_millis(1)),

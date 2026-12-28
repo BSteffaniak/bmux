@@ -6,7 +6,7 @@
   const { inherit } = require("internal/stand-ins");
   const { Readable, Stream } = require("internal/streams");
   const net = require("net");
-  const { Socket, kServe, attach } = require("internal/sockets");
+  const { Socket, kServe, attach, calm } = require("internal/sockets");
   const { STATUS_CODES, validateHeaderName, validateHeaderValue } = require("http");
   const { nextTick } = process;
   const host = natives.sockets();
@@ -16,11 +16,12 @@
   const CHUNK = 1, LAST = 2, STAYS = 4, TELLS = 8;
   const IF_IDLE = 0, WHEN_SENT = 1, AT_ONCE = 2;
   // The kinds of what it says.
-  const OPEN = 0, REQUEST = 1, BODY = 2, END = 3, TROUBLE = 4, LEFT = 5, SENT = 6, CLOSED = 7, FREED = 8;
+  const OPEN = 0, REQUEST = 1, BODY = 2, END = 3, TROUBLE = 4, LEFT = 5, SENT = 6, CLOSED = 7, FREED = 8, HELLO = 9, FAILED = 10;
   const HIGH = 64 * 1024;
 
   const kLine = Symbol("connection"), kHeaders = Symbol("headers"), kTrailers = Symbol("trailers"), kDistinct = Symbol("headersDistinct"), kTrailersDistinct = Symbol("trailersDistinct");
   const kOut = Symbol("outHeaders"), kCorked = Symbol("corked"), kDrain = Symbol("needDrain"), kUnsent = Symbol("unsent"), kSocket = Symbol("socket"), kErrored = Symbol("errored"), kBytes = Symbol("bytesWritten"), kRejects = Symbol("rejectNonStandardBodyWrites");
+  const kAsks = Symbol("requestCert"), kSecurity = Symbol("security");
   const kLines = Symbol("connections"), kHandle = Symbol("handle"), kWork = Symbol("work");
 
   const sentAlready = (what) => fail(Error, "ERR_HTTP_HEADERS_SENT", `Cannot ${what} headers after they are sent to the client`);
@@ -658,10 +659,12 @@
       this.own = null;
       // The event that gets the connection itself.
       this.leaves = undefined;
+      // What TLS tells of the client.
+      this.facts = undefined;
     }
 
     // Most programs never look at it.
-    get socket() { return this.own ??= new LineSocket(this); }
+    get socket() { return this.own ??= this.facts ? new (secureSocket())(this) : new LineSocket(this); }
 
     touch() { this.own?._refresh(); }
 
@@ -769,7 +772,7 @@
     },
     _destroy(error, callback) {
       const line = this[kLine];
-      this.setTimeout(0);
+      calm(this);
       if (!line.isOver) line.hangUp(AT_ONCE);
       this._handle = null;
       line.whenOver(() => this.emit("close", Boolean(error)));
@@ -777,6 +780,23 @@
     },
     resetAndDestroy() { return this.destroy(); },
   }));
+  let SecureLineSocket;
+  function secureSocket() {
+    if (SecureLineSocket) return SecureLineSocket;
+    const { TLSSocket, dress } = require("internal/secure");
+    SecureLineSocket = function TLSSocket(line) {
+      LineSocket.call(this, line);
+      dress(this, line.facts);
+      this.authorized = line.server[kAsks] && this.authorizationError === null;
+      this.secureConnecting = false;
+    };
+    inherit(SecureLineSocket, TLSSocket);
+    defineProperties(SecureLineSocket.prototype, {
+      ...getOwnPropertyDescriptors(LineSocket.prototype),
+      constructor: { value: TLSSocket, writable: true, configurable: true }, pending: { value: false, configurable: true },
+    });
+    return SecureLineSocket;
+  }
   Line.prototype.whenOver = function whenOver(callback) {
     if (this.isOver) nextTick(callback);
     else (this.enders ??= []).push(callback);
@@ -788,42 +808,48 @@
   function Server(options, listener) {
     if (!(this instanceof Server)) return new Server(options, listener);
     if (typeof options === "function") [options, listener] = [{}, options];
-    else if (options === undefined || options === null) options = {};
+    setUp(this, options, listener);
+  }
+  inherit(Server, net.Server);
+
+  // Makes `server` one that speaks HTTP.
+  function setUp(server, options, listener) {
+    if (options === undefined || options === null) options = {};
     else if (typeof options !== "object") throw invalidType("options", "Object", options);
-    net.Server.call(this, { allowHalfOpen: true, noDelay: options.noDelay ?? true, keepAlive: options.keepAlive, keepAliveInitialDelay: options.keepAliveInitialDelay, highWaterMark: options.highWaterMark });
-    this._incoming = options.IncomingMessage ?? IncomingMessage;
-    this._response = options.ServerResponse ?? ServerResponse;
+    net.Server.call(server, { allowHalfOpen: true, noDelay: options.noDelay ?? true, keepAlive: options.keepAlive, keepAliveInitialDelay: options.keepAliveInitialDelay, highWaterMark: options.highWaterMark });
+    server._incoming = options.IncomingMessage ?? IncomingMessage;
+    server._response = options.ServerResponse ?? ServerResponse;
     const { maxHeaderSize, requireHostHeader, joinDuplicateHeaders, rejectNonStandardBodyWrites, requestTimeout, headersTimeout, keepAliveTimeout, connectionsCheckingInterval } = options;
     if (maxHeaderSize !== undefined) wantInteger(maxHeaderSize, "maxHeaderSize", 0);
-    this.maxHeaderSize = maxHeaderSize;
+    server.maxHeaderSize = maxHeaderSize;
     if (requestTimeout !== undefined) wantTime(requestTimeout, "requestTimeout");
-    this.requestTimeout = requestTimeout ?? 300_000;
+    server.requestTimeout = requestTimeout ?? 300_000;
     if (headersTimeout !== undefined) wantTime(headersTimeout, "headersTimeout");
-    this.headersTimeout = headersTimeout ?? (this.requestTimeout > 0 ? Math.min(60_000, this.requestTimeout) : 60_000);
-    if (this.requestTimeout > 0 && this.headersTimeout > 0 && this.headersTimeout > this.requestTimeout) {
+    server.headersTimeout = headersTimeout ?? (server.requestTimeout > 0 ? Math.min(60_000, server.requestTimeout) : 60_000);
+    if (server.requestTimeout > 0 && server.headersTimeout > 0 && server.headersTimeout > server.requestTimeout) {
       throw fail(RangeError, "ERR_OUT_OF_RANGE", `The value of "headersTimeout" is out of range. It must be <= requestTimeout. Received ${headersTimeout}`);
     }
     if (keepAliveTimeout !== undefined) wantTime(keepAliveTimeout, "keepAliveTimeout");
-    this.keepAliveTimeout = keepAliveTimeout ?? 5000;
+    server.keepAliveTimeout = keepAliveTimeout ?? 5000;
     if (connectionsCheckingInterval !== undefined) wantTime(connectionsCheckingInterval, "connectionsCheckingInterval");
     if (requireHostHeader !== undefined) wantBoolean(requireHostHeader, "options.requireHostHeader");
-    this.requireHostHeader = requireHostHeader ?? true;
+    server.requireHostHeader = requireHostHeader ?? true;
     if (joinDuplicateHeaders !== undefined) wantBoolean(joinDuplicateHeaders, "options.joinDuplicateHeaders");
-    this.joinDuplicateHeaders = joinDuplicateHeaders ?? false;
+    server.joinDuplicateHeaders = joinDuplicateHeaders ?? false;
     if (rejectNonStandardBodyWrites !== undefined) wantBoolean(rejectNonStandardBodyWrites, "options.rejectNonStandardBodyWrites");
-    this.rejectNonStandardBodyWrites = rejectNonStandardBodyWrites ?? false;
+    server.rejectNonStandardBodyWrites = rejectNonStandardBodyWrites ?? false;
     const { shouldUpgradeCallback } = options;
     if (shouldUpgradeCallback !== undefined) wantFunction(shouldUpgradeCallback, "options.shouldUpgradeCallback");
-    this.shouldUpgradeCallback = shouldUpgradeCallback ?? function () { return this.listenerCount("upgrade") > 0; };
-    if (listener) this.on("request", listener);
-    this.httpAllowHalfOpen = false;
-    this.timeout = 0;
-    this.maxHeadersCount = null;
-    this.maxRequestsPerSocket = 0;
-    this[kLines] = new Map();
-    this[kHandle] = undefined;
+    server.shouldUpgradeCallback = shouldUpgradeCallback ?? function () { return this.listenerCount("upgrade") > 0; };
+    if (listener) server.on("request", listener);
+    server.httpAllowHalfOpen = false;
+    server.timeout = 0;
+    server.maxHeadersCount = null;
+    server.maxRequestsPerSocket = 0;
+    server[kLines] = new Map();
+    server[kHandle] = undefined;
+    server[kAsks] = Boolean(options.requestCert);
   }
-  inherit(Server, net.Server);
 
   const rules = (server) => [
     server.maxHeaderSize || require("http").maxHeaderSize, clamp(server.headersTimeout), clamp(server.requestTimeout),
@@ -833,22 +859,24 @@
   const clamp = (time) => Math.min(Math.max(Math.trunc(time) || 0, 0), 2 ** 31 - 1);
 
   // Servers may get other times also while they listen.
-  for (const name of ["headersTimeout", "requestTimeout", "keepAliveTimeout"]) {
-    const key = Symbol(name);
-    Object.defineProperty(Server.prototype, name, {
-      get() { return this[key]; },
-      set(value) {
-        this[key] = value;
-        if (this._handle && this[kHandle]) host.setRules(this[kHandle], ...rules(this));
-      },
-      configurable: true, enumerable: true,
-    });
+  function times(Class) {
+    for (const name of ["headersTimeout", "requestTimeout", "keepAliveTimeout"]) {
+      const key = Symbol(name);
+      Object.defineProperty(Class.prototype, name, {
+        get() { return this[key]; },
+        set(value) {
+          this[key] = value;
+          if (this._handle && this[kHandle]) host.setRules(this[kHandle], ...rules(this));
+        },
+        configurable: true, enumerable: true,
+      });
+    }
   }
 
-  defineProperties(Server.prototype, getOwnPropertyDescriptors({
+  const serving = getOwnPropertyDescriptors({
     [kServe](address, port, backlog, ipv6Only) {
       const tell = (error, said) => { if (said) hear(this, said); };
-      const found = host.serve(tell, address, port, backlog, ipv6Only, ...rules(this));
+      const found = host.serve(tell, address, port, backlog, ipv6Only, ...rules(this), ...(this[kSecurity]?.() ?? []));
       if (typeof found === "number") return found;
       const [id, handle, own, ownPort] = found;
       this[kHandle] = handle;
@@ -891,7 +919,20 @@
       }
       return this;
     },
-  }));
+  });
+  times(Server);
+  defineProperties(Server.prototype, serving);
+
+  // Gives `Class`, whose servers have certificates, what servers of HTTP can do.
+  function methods(Class) {
+    const { securityOf } = require("internal/secure");
+    times(Class);
+    defineProperties(Class.prototype, serving);
+    defineProperties(Class.prototype, getOwnPropertyDescriptors({
+      [kSecurity]() { return securityOf(this); },
+      _secured() { if (this._handle) host.setSecure(this[kHandle], ...securityOf(this)); },
+    }));
+  }
 
   // The program goes on for a server that listens, and for connections.
   function settle(server) {
@@ -906,6 +947,8 @@
   function hear(server, said) {
     const [id, kind] = said;
     if (kind === OPEN) return open(server, id, said);
+    if (kind === HELLO) return choose(server, id, said[2]);
+    if (kind === FAILED) return noHandshake(server, said[2], said[3]);
     const line = server[kLines].get(id);
     if (!line) return;
     switch (kind) {
@@ -925,7 +968,7 @@
         return;
       }
       case TROUBLE: return trouble(server, line, said[2], said[3]);
-      case FREED: return free(server, line, said[2], said[3]);
+      case FREED: return free(server, line, said[2], said[3], said[4]);
       case LEFT:
         // (Who gets the connection hears it by itself.)
         if (line.leaves) return;
@@ -938,7 +981,8 @@
   }
 
   function open(server, id, said) {
-    const line = new Line(server, id, said.slice(2));
+    const line = new Line(server, id, said.slice(3));
+    line.facts = said[2];
     const { maxConnections } = server;
     if (typeof maxConnections === "number" && server._connections >= maxConnections) {
       host.hangUp(server[kHandle], id, AT_ONCE);
@@ -951,6 +995,35 @@
     if (server._unref || !server._handle) settle(server);
     if (server.timeout) line.socket.setTimeout(server.timeout);
     if (server.listenerCount("connection") > 0) server.emit("connection", line.socket);
+    if (line.facts && server.listenerCount("secureConnection") > 0) server.emit("secureConnection", line.socket);
+  }
+
+  // A client asks for the certificate of `name`.
+  function choose(server, id, name) {
+    try {
+      require("internal/secure").pick(server, name, (error, side) => {
+        host.chooseSide(server[kHandle], id, side);
+        if (error) server.emit("tlsClientError", error, closedSocket());
+      });
+    } catch (error) {
+      host.chooseSide(server[kHandle], id, undefined);
+      throw error;
+    }
+  }
+  function noHandshake(server, code, words) {
+    if (server.listenerCount("tlsClientError") === 0) return;
+    let error;
+    if (typeof code === "number") error = require("util")._errnoException(code, "read");
+    else if (code === "Late") error = fail(Error, "ERR_TLS_HANDSHAKE_TIMEOUT", "TLS handshake timeout");
+    else if (code === "Gone") error = reset("socket hang up");
+    else error = require("internal/secure").failure(code, words);
+    server.emit("tlsClientError", error, closedSocket());
+  }
+  // There is no connection any more, but programs may want to end it.
+  function closedSocket() {
+    const socket = new Socket();
+    require("internal/secure").dress(socket, undefined);
+    return socket.on("error", nothing).destroy();
   }
 
   function complete(line) {
@@ -1033,15 +1106,16 @@
   }
 
   // The connection is only bytes from here on, and its socket like any other.
-  function free(server, line, native, rest) {
+  function free(server, line, native, rest, session) {
     const { socket, request, leaves } = line;
     server[kLines].delete(line.id);
     line.request = null;
-    Object.setPrototypeOf(socket, Socket.prototype);
     socket.off("timeout", late).off("error", broke);
-    socket._server = server;
     socket[kLine] = null;
-    attach(socket, { native, reading: 0, keeps: true }, line.read + rest.length, line.written);
+    const raw = session ? new Socket({ allowHalfOpen: true }) : Object.setPrototypeOf(socket, Socket.prototype);
+    raw._server = server;
+    attach(raw, { native, reading: 0, keeps: true }, line.read + rest.length, line.written);
+    if (session) require("internal/secure").adopt(socket, raw, session);
     request.socket = socket;
     settle(server);
     if (socket._readableState.reading) socket._read();
@@ -1126,5 +1200,5 @@
     server._emitCloseIfDrained();
   }
 
-  return { IncomingMessage, OutgoingMessage, ServerResponse, Server, parseError };
+  return { IncomingMessage, OutgoingMessage, ServerResponse, Server, parseError, setUp, methods };
 })

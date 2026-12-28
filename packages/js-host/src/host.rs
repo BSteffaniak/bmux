@@ -170,6 +170,8 @@ pub struct State {
     pub works: Works,
     /// What is kept for objects of Node's modules.
     pub held: Rc<Held>,
+    /// Whether the file of `NODE_EXTRA_CA_CERTS` was looked at, and a warning given if there is one.
+    pub is_extra_told: Cell<bool>,
     /// Node's modules that a script used.
     pub builtins: RefCell<Builtins>,
     /// This.
@@ -362,6 +364,7 @@ impl Host {
             outputs: RefCell::default(),
             works: Works::default(),
             held: Rc::default(),
+            is_extra_told: Cell::default(),
             builtins: RefCell::default(),
             resolver: Resolver::new(ModuleFiles::new(Rc::clone(&machine))),
             machine,

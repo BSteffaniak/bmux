@@ -89,8 +89,8 @@ output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
 act yet: `child_process`, `console`, `dns`, `dns/promises`, `http2`,
-`https`, `perf_hooks`, `readline`, `readline/promises`, `tls`, `v8`, `vm`
-and `worker_threads`.
+`perf_hooks`, `readline`, `readline/promises`, `v8`, `vm` and
+`worker_threads`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
 The rest cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'cluster'
@@ -267,7 +267,7 @@ What else differs from Node:
   as in Node. To another origin, `Authorization`, `Proxy-Authorization`, `Cookie` and
   `Host` are not sent on.
 - Certificates are checked against those of the system; on Linux `SSL_CERT_FILE` and
-  `SSL_CERT_DIR` name others. `NODE_EXTRA_CA_CERTS` does nothing. Without any, only
+  `SSL_CERT_DIR` name others, and `NODE_EXTRA_CA_CERTS` more. Without any, only
   `https:` fails. A server that is not trusted gives the codes of Node, such as
   `DEPTH_ZERO_SELF_SIGNED_CERT`.
 - `dispatcher`, `WebSocket` and `EventSource` are not there.
@@ -328,9 +328,49 @@ What else differs from Node:
 - The rest of a body that nobody reads is taken up to 64 KiB; after more, the
   connection closes with the answer.
 
+**`https`**
+
+- What is said of `http` and `tls` counts here, too.
+- A connection is handshaken with on another thread. The script hears of it once that is
+  done: `connection` comes with `secureConnection`, and with the same `TLSSocket`.
+  The socket of a `tlsClientError` is closed already.
+- A session is never resumed, so `maxCachedSessions` does nothing.
+
 **`timers`**
 
 - Timers show themselves without the lists Node keeps them in.
+
+**`tls`**
+
+- [`rustls`](https://github.com/rustls/rustls) does the cryptography. It knows TLS 1.2 and
+  1.3, AES-GCM and ChaCha20-Poly1305, always with a new key for each connection.
+- Certificates and keys are PEM. A key that is encrypted (`passphrase`) and `pfx` are
+  refused, and so are `ciphers`, `crl`, `dhparam`, `ecdhCurve`, `sigalgs`,
+  `secureOptions`, `secureProtocol`, `pskCallback`, `ALPNCallback` and `enableTrace`:
+  each throws, so that nobody believes in a setting that does nothing.
+  `honorCipherOrder`, `sessionIdContext`, `ticketKeys` and `sessionTimeout` do nothing.
+- Without `ca`, a client trusts whom the system trusts, not a list of its own as Node does;
+  `rootCertificates` is empty. The certificates in the file that the variable
+  `NODE_EXTRA_CA_CERTS` of the process names are trusted besides, by `fetch`, too.
+  `NODE_TLS_REJECT_UNAUTHORIZED` does nothing:
+  only the script can say `rejectUnauthorized: false`, for one connection.
+- A certificate in `ca` that may sign others counts also if another one signed it. A
+  certificate for a server needs its name among the alternative names; the `CN` alone is
+  not enough. If more than one thing is wrong, another code than Node's can come. On
+  Windows and macOS, a `checkServerIdentity` of the script does not make a name good that
+  the system refuses.
+- Without `ca`, a server that asks for certificates of clients (`requestCert`) trusts none.
+- A client whose certificate is refused is told so. Its server hears that, and not only
+  that the connection ended.
+- A server closes the connection of a client that is not done after `handshakeTimeout`, once
+  `tlsClientError` told of it. Node leaves that to the script.
+- `checkServerIdentity` accepts an IPv6 address that the certificate names. Node 24.18 says
+  that there is no name in it.
+- `getPeerCertificate` tells nothing of the key, and has no `infoAccess` and no
+  `ext_key_usage`. `issuerCertificate` is there for what the other side sent.
+- There is no resumption of sessions, no renegotiation, and no `exportKeyingMaterial`,
+  `getFinished`, `getEphemeralKeyInfo`, `getX509Certificate`, `setKeyCert` or
+  `getTicketKeys`. Each of these throws. `getSession` gives `undefined`.
 
 **`tty`**
 
@@ -383,14 +423,9 @@ reject with it. This works:
 - **`dns`**: `lookup`, `setDefaultResultOrder` and `Resolver` objects. The system
   tells why it knows no address only in words, so each error but `EAI_AGAIN` is
   `ENOTFOUND`; `hints` change nothing.
-- **`https`**: agents with their settings, without connections. Servers can be made,
-  but `listen` throws. For requests, there is `fetch`.
 - **`http2`**: `constants` and `getDefaultSettings`.
 - **`perf_hooks`**: `performance`, with `now` and `timeOrigin` alone.
 - **`readline`**: `cursorTo`, `moveCursor`, `clearLine` and `clearScreenDown`.
-- **`tls`**: servers that cannot `listen`, and `TLSSocket` objects that cannot be
-  read or written. Servers look at no certificates, and `rootCertificates` is
-  empty.
 - **`v8`**: `startupSnapshot.isBuildingSnapshot`.
 - **`vm`**: `isContext`.
 - **`worker_threads`**: what the main thread is told of itself,

@@ -1,0 +1,575 @@
+### a server and a client of tls
+const server = tls.createServer({ ...certs.leaf }, (socket) => {
+  log("server", socket instanceof tls.TLSSocket, socket.encrypted, socket.authorized, socket.authorizationError, socket.servername, socket.alpnProtocol, socket.getProtocol(), socket.remoteAddress);
+  socket.setEncoding("utf8").on("data", (text) => socket.write(text.toUpperCase())).on("close", (bad) => { log("server", heard, "close", bad); server.close(() => log("closed")); }).on("end", () => heard.push("end"));
+  const heard = [];
+}).listen(0, "127.0.0.1", () => {
+  const socket = tls.connect({ port: server.address().port, host: "127.0.0.1", ca: certs.root.cert }, () => log("callback"));
+  const seen = [];
+  for (const name of ["connect", "ready", "secureConnect", "end", "close"]) socket.on(name, () => seen.push(name));
+  log(socket.connecting, socket.secureConnecting, socket.encrypted, socket.authorized, socket.getProtocol());
+  socket.write("early ");
+  socket.once("secureConnect", () => {
+    log(socket.authorized, socket.authorizationError, socket.getProtocol(), socket.getCipher().version, socket.alpnProtocol, socket.servername, socket.remotePort === server.address().port, socket.isSessionReused());
+    const cert = socket.getPeerCertificate();
+    log(cert.subject.CN, cert.issuer.CN, cert.subjectaltname, cert.ca, /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(cert.fingerprint256), Buffer.isBuffer(cert.raw), cert.valid_to.endsWith(" GMT"));
+    log(cert.fingerprint === require("crypto").createHash("sha1").update(cert.raw).digest("hex").toUpperCase().replace(/..(?!$)/g, "$&:"));
+  });
+  let text = "";
+  socket.setEncoding("utf8").on("data", (piece) => { text += piece; if (text === "EARLY ") socket.end("late"); if (text === "EARLY LATE") log(text); });
+  process.on("exit", () => log(seen));
+});
+---
+true true true false TLSv1.3
+callback
+true null TLSv1.3 TLSv1.3 false false true false
+leaf root DNS:localhost, DNS:*.any.test, IP Address:127.0.0.1 false true true true
+true
+server true true false null false false TLSv1.3 127.0.0.1
+EARLY LATE
+server [ 'end' ] close false
+closed
+[ 'connect', 'ready', 'secureConnect', 'end', 'close' ]
+### whom a client trusts
+(async () => {
+const wait = (server) => new Promise((done) => server.listen(0, "127.0.0.1", () => done(server.address().port)));
+const { root, leaf, other, old, own } = certs;
+for (const [name, side] of Object.entries({ leaf, other, old, own })) {
+  const heard = [];
+  const server = tls.createServer({ ...side }, (socket) => { socket.on("error", () => {}); socket.end("hi"); }).on("tlsClientError", () => {});
+  const port = await wait(server);
+  for (const [how, options] of Object.entries({
+    root: { ca: root.cert }, "two roots": { ca: [other.cert, Buffer.from(root.cert)] }, wrong: { ca: other.cert }, none: {}, itself: { ca: side.cert },
+    told: { rejectUnauthorized: false }, "told name": { ca: root.cert, servername: "x.any.test", rejectUnauthorized: false }, "name": { ca: root.cert, servername: "x.any.test" }, "no name": { ca: root.cert, servername: "a.x.any.test" },
+    "own check": { ca: root.cert, checkServerIdentity: (host, cert) => { log("check", host, cert.subject.CN); } }, "bad check": { ca: root.cert, checkServerIdentity: () => Object.assign(new Error("no"), { code: "MINE" }) },
+    "told check": { ca: root.cert, rejectUnauthorized: false, checkServerIdentity: () => new Error("no") }, "own check, wrong": { ca: other.cert, checkServerIdentity: () => undefined },
+  })) {
+    await new Promise((done) => {
+      let text = "";
+      const socket = tls.connect({ port, host: "localhost", ...options }, () => log(name, how, socket.authorized, socket.authorizationError));
+      socket.on("data", (piece) => { text += piece; }).on("error", (error) => log(name, how, "error", error.code, error.message.split(";")[0], error.host, error.cert?.subject.CN)).on("close", () => { if (text) log(text); done(); });
+    });
+  }
+  await new Promise((done) => server.close(done));
+}
+})();
+---
+leaf root true null
+hi
+leaf two roots true null
+hi
+leaf wrong error UNABLE_TO_VERIFY_LEAF_SIGNATURE unable to verify the first certificate undefined undefined
+leaf none error UNABLE_TO_VERIFY_LEAF_SIGNATURE unable to verify the first certificate undefined undefined
+leaf itself error UNABLE_TO_VERIFY_LEAF_SIGNATURE unable to verify the first certificate undefined undefined
+leaf told false UNABLE_TO_VERIFY_LEAF_SIGNATURE
+hi
+leaf told name true null
+hi
+leaf name true null
+hi
+leaf no name error ERR_TLS_CERT_ALTNAME_INVALID Hostname/IP does not match certificate's altnames: Host: a.x.any.test. is not in the cert's altnames: DNS:localhost, DNS:*.any.test, IP Address:127.0.0.1 a.x.any.test leaf
+check localhost leaf
+leaf own check true null
+hi
+leaf bad check error MINE no undefined undefined
+leaf told check false no
+hi
+leaf own check, wrong error UNABLE_TO_VERIFY_LEAF_SIGNATURE unable to verify the first certificate undefined undefined
+other root error ERR_TLS_CERT_ALTNAME_INVALID Hostname/IP does not match certificate's altnames: Host: localhost. is not in the cert's altnames: DNS:other.test localhost other
+other two roots error ERR_TLS_CERT_ALTNAME_INVALID Hostname/IP does not match certificate's altnames: Host: localhost. is not in the cert's altnames: DNS:other.test localhost other
+other wrong error UNABLE_TO_VERIFY_LEAF_SIGNATURE unable to verify the first certificate undefined undefined
+other none error UNABLE_TO_VERIFY_LEAF_SIGNATURE unable to verify the first certificate undefined undefined
+other itself error UNABLE_TO_VERIFY_LEAF_SIGNATURE unable to verify the first certificate undefined undefined
+other told false UNABLE_TO_VERIFY_LEAF_SIGNATURE
+hi
+other told name false ERR_TLS_CERT_ALTNAME_INVALID
+hi
+other name error ERR_TLS_CERT_ALTNAME_INVALID Hostname/IP does not match certificate's altnames: Host: x.any.test. is not in the cert's altnames: DNS:other.test x.any.test other
+other no name error ERR_TLS_CERT_ALTNAME_INVALID Hostname/IP does not match certificate's altnames: Host: a.x.any.test. is not in the cert's altnames: DNS:other.test a.x.any.test other
+check localhost other
+other own check true null
+hi
+other bad check error MINE no undefined undefined
+other told check false no
+hi
+other own check, wrong error UNABLE_TO_VERIFY_LEAF_SIGNATURE unable to verify the first certificate undefined undefined
+old root error CERT_HAS_EXPIRED certificate has expired undefined undefined
+old two roots error CERT_HAS_EXPIRED certificate has expired undefined undefined
+old wrong error CERT_HAS_EXPIRED certificate has expired undefined undefined
+old none error CERT_HAS_EXPIRED certificate has expired undefined undefined
+old itself error CERT_HAS_EXPIRED certificate has expired undefined undefined
+old told false CERT_HAS_EXPIRED
+hi
+old told name false CERT_HAS_EXPIRED
+hi
+old name error CERT_HAS_EXPIRED certificate has expired undefined undefined
+old no name error CERT_HAS_EXPIRED certificate has expired undefined undefined
+old own check error CERT_HAS_EXPIRED certificate has expired undefined undefined
+old bad check error CERT_HAS_EXPIRED certificate has expired undefined undefined
+old told check false CERT_HAS_EXPIRED
+hi
+old own check, wrong error CERT_HAS_EXPIRED certificate has expired undefined undefined
+own root error DEPTH_ZERO_SELF_SIGNED_CERT self-signed certificate undefined undefined
+own two roots error DEPTH_ZERO_SELF_SIGNED_CERT self-signed certificate undefined undefined
+own wrong error DEPTH_ZERO_SELF_SIGNED_CERT self-signed certificate undefined undefined
+own none error DEPTH_ZERO_SELF_SIGNED_CERT self-signed certificate undefined undefined
+own itself true null
+hi
+own told false DEPTH_ZERO_SELF_SIGNED_CERT
+hi
+own told name false DEPTH_ZERO_SELF_SIGNED_CERT
+hi
+own name error DEPTH_ZERO_SELF_SIGNED_CERT self-signed certificate undefined undefined
+own no name error DEPTH_ZERO_SELF_SIGNED_CERT self-signed certificate undefined undefined
+own own check error DEPTH_ZERO_SELF_SIGNED_CERT self-signed certificate undefined undefined
+own bad check error DEPTH_ZERO_SELF_SIGNED_CERT self-signed certificate undefined undefined
+own told check false DEPTH_ZERO_SELF_SIGNED_CERT
+hi
+own own check, wrong error DEPTH_ZERO_SELF_SIGNED_CERT self-signed certificate undefined undefined
+### clients that prove who they are
+(async () => {
+const { root, leaf, other, client, own } = certs;
+for (const rejectUnauthorized of [true, false]) {
+  const server = tls.createServer({ ...leaf, ca: root.cert, requestCert: true, rejectUnauthorized }, (socket) => {
+    log("server", socket.authorized, socket.authorizationError, socket.getPeerCertificate().subject?.CN);
+    socket.on("error", () => {}).end("hi");
+  }).on("tlsClientError", (error) => log("tlsClientError"));
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  for (const [name, one] of Object.entries({ client, own, none: {} })) {
+    log("#", name, rejectUnauthorized);
+    await new Promise((done) => {
+      const socket = tls.connect({ port: server.address().port, host: "127.0.0.1", ca: root.cert, ...one });
+      socket.on("data", (text) => log(String(text))).on("error", () => {}).on("close", () => setTimeout(done, 20));
+    });
+  }
+  await new Promise((done) => server.close(done));
+}
+})();
+---
+# client true
+server true null client
+hi
+# own true
+tlsClientError
+# none true
+tlsClientError
+# client false
+server true null client
+hi
+# own false
+server false DEPTH_ZERO_SELF_SIGNED_CERT own
+hi
+# none false
+server false UNABLE_TO_GET_ISSUER_CERT undefined
+hi
+### names and protocols
+(async () => {
+const { root, leaf, other } = certs;
+const calls = [];
+const server = tls.createServer({ ...leaf, ALPNProtocols: ["b", "a"], SNICallback(name, done) { log("SNICallback", name); if (name === "bad.test") done(new Error("no")); else setTimeout(() => done(null, name === "other.test" ? tls.createSecureContext(other) : undefined), 5); } }, (socket) => { log("server", socket.servername, socket.alpnProtocol); socket.on("error", () => {}).end(); });
+server.on("tlsClientError", (error) => log("tlsClientError", error.message));
+const plain = tls.createServer({ ...leaf }, (socket) => { log("server", socket.servername, socket.alpnProtocol); socket.on("error", () => {}).end(); });
+plain.addContext("*.test", other); plain.addContext("one.test", tls.createSecureContext(leaf));
+await Promise.all([server, plain].map((one) => new Promise((done) => one.listen(0, "127.0.0.1", done))));
+for (const [one, options] of [[server, { servername: "other.test" }], [server, { servername: "localhost", ALPNProtocols: ["a", "b"] }], [server, { ALPNProtocols: ["a"] }], [server, { servername: "bad.test" }], [plain, { servername: "other.test", ALPNProtocols: ["a"] }], [plain, { servername: "one.test" }], [plain, {}]]) {
+  await new Promise((done) => {
+    const socket = tls.connect({ port: one.address().port, host: "127.0.0.1", ca: root.cert, rejectUnauthorized: false, ...options }, () => log("client", socket.getPeerCertificate().subject.CN, socket.alpnProtocol, socket.authorizationError));
+    socket.on("error", (error) => log("error", error.code)).on("close", () => setTimeout(done, 10)).resume();
+  });
+}
+server.close(); plain.close();
+})();
+---
+SNICallback other.test
+client other false null
+server other.test false
+SNICallback localhost
+client leaf b null
+server localhost b
+client leaf a null
+server false a
+SNICallback bad.test
+tlsClientError no
+error ECONNRESET
+client other false null
+server other.test false
+client leaf false ERR_TLS_CERT_ALTNAME_INVALID
+server one.test false
+client leaf false null
+server false false
+### what is no tls
+(async () => {
+const [server, hasty] = [{}, { handshakeTimeout: 50 }].map((options) => tls.createServer({ ...certs.leaf, ...options }, () => log("never")).on("tlsClientError", (error, socket) => { log("tlsClientError", error.code, socket.destroyed, socket.writable); socket.destroy(); }));
+for (const one of [server, hasty]) await new Promise((done) => one.listen(0, "127.0.0.1", done));
+for (const [to, act] of [[server, (socket) => socket.write("GET / HTTP/1.1\r\n\r\n")], [server, (socket) => socket.end()], [server, (socket) => socket.end(Buffer.from([22, 3, 1]))], [hasty, () => {}]]) {
+  await new Promise((done) => {
+    const socket = net.connect(to.address().port, "127.0.0.1", () => act(socket));
+    socket.on("error", () => {}).on("close", () => setTimeout(done, 10)).resume();
+  });
+}
+server.close();
+hasty.close();
+const plain = net.createServer((socket) => socket.on("error", () => {}).once("data", () => socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"))).listen(0, "127.0.0.1", () => {
+  tls.connect(plain.address().port, "127.0.0.1").on("error", (error) => { log("error", error.code); plain.close(); });
+});
+const closing = net.createServer((socket) => socket.resume().end()).listen(0, "127.0.0.1", () => {
+  tls.connect(closing.address().port, "127.0.0.1").on("error", (error) => { log("error", error.code, error.message); closing.close(); });
+});
+})();
+---
+tlsClientError ERR_SSL_HTTP_REQUEST true false
+tlsClientError ECONNRESET true false
+tlsClientError ECONNRESET true false
+tlsClientError ERR_TLS_HANDSHAKE_TIMEOUT false true
+error ECONNRESET Client network socket disconnected before secure TLS connection was established
+error ERR_SSL_WRONG_VERSION_NUMBER
+### over another stream
+const { Duplex } = require("stream");
+const pair = () => { const all = [0, 1].map((at) => new Duplex({ read() {}, write(piece, encoding, done) { setImmediate(() => all[1 - at].push(piece)); done(); }, final(done) { setImmediate(() => all[1 - at].push(null)); done(); } })); return all; };
+const [a, b] = pair();
+const server = new tls.TLSSocket(a, { isServer: true, ...certs.leaf });
+const client = tls.connect({ socket: b, ca: certs.root.cert, servername: "localhost" }, () => log("secure", client.authorized));
+server.on("secure", () => log("server secure")).on("data", (text) => { log(String(text)); server.end("bye"); });
+client.on("data", (text) => log(String(text))).on("end", () => log("end"));
+client.write("hi");
+---
+secure true
+server secure
+hi
+bye
+end
+### keys and settings that are wrong
+const { leaf, other } = certs;
+const tries = {
+  mismatch: { cert: leaf.cert, key: other.key }, "no such version": { minVersion: "TLSv9" }, "too old": { ...leaf, minVersion: "x" }, "wrong type": { ...leaf, key: 5 },
+};
+for (const [name, options] of Object.entries(tries)) try { tls.createSecureContext(options); log(name, "fine"); } catch (error) { log(name, error.name, error.code); }
+try { tls.createServer({ ...leaf, SNICallback: 5 }); } catch (error) { log(error.name, error.code, error.message); }
+try { tls.connect({ checkServerIdentity: 5 }); } catch (error) { log(error.name, error.code); }
+try { tls.createServer(leaf).addContext("", leaf); } catch (error) { log(error.name, error.code, error.message); }
+log(tls.createSecureContext(leaf) instanceof tls.SecureContext);
+const out = {}; tls.convertALPNProtocols(["ab", "c"], out); log(out);
+---
+mismatch Error ERR_OSSL_X509_KEY_VALUES_MISMATCH
+no such version TypeError ERR_TLS_INVALID_PROTOCOL_VERSION
+too old TypeError ERR_TLS_INVALID_PROTOCOL_VERSION
+wrong type TypeError ERR_INVALID_ARG_TYPE
+TypeError ERR_INVALID_ARG_TYPE The "options.SNICallback" property must be of type function. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE
+Error ERR_TLS_REQUIRED_SERVER_NAME "servername" is required parameter for Server.addContext
+true
+{ ALPNProtocols: <Buffer 02 61 62 01 63> }
+### names in certificates
+for (const [host, cert] of [
+  ["a.test", { subjectaltname: "DNS:a.test, DNS:b.test" }], ["A.TEST.", { subjectaltname: "DNS:a.test" }], ["x.a.test", { subjectaltname: "DNS:*.a.test" }], ["y.x.a.test", { subjectaltname: "DNS:*.a.test" }], ["a.test", { subjectaltname: "DNS:*.test" }],
+  ["fox.a.test", { subjectaltname: "DNS:f*.a.test" }], ["a.test", { subject: { CN: "a.test" } }], ["a.test", { subject: { CN: "a.test" }, subjectaltname: "DNS:b.test" }], ["a.test", { subject: { CN: "a.test" }, subjectaltname: "IP Address:1.2.3.4" }],
+  ["1.2.3.4", { subjectaltname: "IP Address:1.2.3.4" }], ["1.2.3.4", { subject: { CN: "1.2.3.4" } }], ["a.test", { subject: {} }], ["a.test", { subjectaltname: 'DNS:"b.test, DNS:a.test"' }], ["a.test", { subjectaltname: "URI:http://a.test/" }],
+]) log(host, cert.subjectaltname, tls.checkServerIdentity(host, { subject: {}, ...cert })?.reason);
+---
+a.test DNS:a.test, DNS:b.test undefined
+A.TEST. DNS:a.test undefined
+x.a.test DNS:*.a.test undefined
+y.x.a.test DNS:*.a.test Host: y.x.a.test. is not in the cert's altnames: DNS:*.a.test
+a.test DNS:*.test Host: a.test. is not in the cert's altnames: DNS:*.test
+fox.a.test DNS:f*.a.test undefined
+a.test undefined undefined
+a.test DNS:b.test Host: a.test. is not in the cert's altnames: DNS:b.test
+a.test IP Address:1.2.3.4 undefined
+1.2.3.4 IP Address:1.2.3.4 undefined
+1.2.3.4 undefined IP: 1.2.3.4 is not in the cert's list: 
+a.test undefined Cert does not contain a DNS name
+a.test DNS:"b.test, DNS:a.test" Host: a.test. is not in the cert's altnames: DNS:"b.test, DNS:a.test"
+a.test URI:http://a.test/ Cert does not contain a DNS name
+### a server and requests of https
+(async () => {
+const server = https.createServer({ ...certs.leaf }, (q, r) => {
+  log(q.method, q.url, q.socket instanceof tls.TLSSocket, q.socket.encrypted, q.socket.authorized, q.socket.servername, q.socket.getProtocol(), q.socket.getPeerCertificate());
+  q.setEncoding("utf8"); let text = ""; q.on("data", (piece) => { text += piece; }).on("end", () => r.end(`${text.length} ${text.slice(0, 5)}`));
+});
+log(server instanceof tls.Server, server instanceof http.Server, server.keepAliveTimeout, server.timeout);
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const { port } = server.address(), agent = new https.Agent({ keepAlive: true, ca: certs.root.cert });
+const ask = (options, body) => new Promise((done, failed) => {
+  const request = https.request({ port, host: "127.0.0.1", agent, ...options }, async (response) => { const { authorized, alpnProtocol } = response.socket; let text = ""; for await (const piece of response) text += piece; done([response.statusCode, text, request.reusedSocket, authorized, alpnProtocol]); });
+  request.on("error", failed).end(body);
+});
+log(await ask({ path: "/a" }));
+await new Promise((done) => setTimeout(done, 10));
+log(await ask({ path: "/b", method: "POST" }, "x".repeat(300000)));
+await new Promise((done) => setTimeout(done, 10));
+log(await ask({ path: "/c", host: "localhost" }));
+log(Object.keys(agent.freeSockets).length + Object.keys(agent.sockets).length, agent.totalSocketCount);
+for (const options of [{ agent: undefined }, { agent: false, ca: certs.other.cert }, { agent: undefined, ca: certs.root.cert, headers: { Host: "evil.test" } }]) await ask(options).then(log, (error) => log("error", error.code));
+log(await ask({ agent: undefined, rejectUnauthorized: false, path: "/told" }));
+const url = `https://localhost:${port}/url?x`;
+https.get(url, { ca: certs.root.cert, agent: false }, (response) => { log(response.statusCode); response.resume(); https.get(new URL(url), (never) => log("never")).on("error", (error) => { log(error.code); agent.destroy(); server.close(() => log("closed")); server.closeAllConnections(); }); });
+})();
+---
+true false 5000 0
+GET /a true true false false TLSv1.3 {}
+[ 200, '0 ', false, true, false ]
+POST /b true true false false TLSv1.3 {}
+[ 200, '300000 xxxxx', true, true, false ]
+GET /c true true false localhost TLSv1.3 {}
+[ 200, '0 ', false, true, false ]
+2 2
+error UNABLE_TO_VERIFY_LEAF_SIGNATURE
+error UNABLE_TO_VERIFY_LEAF_SIGNATURE
+error ERR_TLS_CERT_ALTNAME_INVALID
+GET /told true true false false TLSv1.3 {}
+[ 200, '0 ', false, false, false ]
+GET /url?x true true false localhost TLSv1.3 {}
+200
+UNABLE_TO_VERIFY_LEAF_SIGNATURE
+closed
+### names of agents
+const agent = new https.Agent();
+log(agent.getName({ host: "a", port: 1 }), agent.getName({ host: "a", port: 1, ca: "x", rejectUnauthorized: false, servername: "b", key: "k" }), agent.getName({ host: "a", servername: "a", rejectUnauthorized: true }));
+log(https.globalAgent.defaultPort, https.globalAgent.protocol, https.globalAgent instanceof http.Agent, https.globalAgent.maxCachedSessions);
+try { https.request("http://a.test"); } catch (error) { log(error.code, error.message); }
+try { http.request({ agent: https.globalAgent }); } catch (error) { log(error.code, error.message); }
+---
+a:1::::::::::::::::::::: a:1::x::::k::false:b:::::::::::: a:::::::::true:::::::::::::
+443 https: true 100
+ERR_INVALID_PROTOCOL Protocol "http:" not supported. Expected "https:"
+ERR_INVALID_PROTOCOL Protocol "http:" not supported. Expected "https:"
+### upgrades over https
+(async () => {
+const server = https.createServer({ ...certs.leaf }).on("upgrade", (q, socket, head) => { log("upgrade", socket instanceof tls.TLSSocket, socket.encrypted, String(head)); socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\nfirst"); socket.on("data", (text) => socket.write(`<${text}>`)).on("end", () => socket.end("last")).on("close", () => log("server close")); });
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const request = https.get({ port: server.address().port, host: "127.0.0.1", ca: certs.root.cert, agent: false, headers: { Connection: "Upgrade", Upgrade: "x" } });
+const [response, socket, head] = await events.once(request, "upgrade");
+log(response.statusCode, String(head), socket instanceof tls.TLSSocket);
+for (const size of [3, 100000]) { let got = 0; socket.write("x".repeat(size)); while (got < size + 2) { const [piece] = await events.once(socket, "data"); got += piece.length - (piece.length > size + 2 ? 0 : 0); if (size > 3 && got >= size) break; } log(got >= size); }
+socket.end(); socket.resume();
+await events.once(socket, "close");
+server.close(() => log("closed"));
+})();
+---
+upgrade true true 
+101 first true
+true
+true
+closed
+server close
+### a server of https with names, other certificates and wrong clients
+(async () => {
+const { root, leaf, other, client } = certs;
+const server = https.createServer({ ...leaf, SNICallback: (name, done) => done(name === "bad.test" ? new Error("no") : null, name === "other.test" ? tls.createSecureContext(other) : null) }, (q, r) => r.end("ok"));
+server.on("tlsClientError", (error, socket) => log("tlsClientError", error.code, socket.destroyed)).on("secureConnection", (socket) => log("secureConnection", socket.servername));
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const { port } = server.address();
+const ask = (options) => new Promise((done) => https.get({ port, host: "127.0.0.1", agent: false, ca: root.cert, ...options }, (response) => { log(response.statusCode, response.socket.getPeerCertificate().subject.CN); response.resume().on("end", () => setTimeout(done, 10)); }).on("error", (error) => { log("error", error.code); setTimeout(done, 10); }));
+await ask({ servername: "other.test" }); await ask({}); await ask({ servername: "bad.test" });
+const hasty = https.createServer({ ...leaf, handshakeTimeout: 60 }).on("tlsClientError", (error, socket) => log("tlsClientError", error.code, socket.destroyed));
+await new Promise((done) => hasty.listen(0, "127.0.0.1", done));
+for (const [to, act] of [[port, (socket) => socket.write("GET / HTTP/1.1\r\n\r\n")], [port, (socket) => socket.end()], [hasty.address().port, () => {}]]) await new Promise((done) => { const socket = net.connect(to, "127.0.0.1", () => act(socket)); socket.on("error", () => {}).on("close", () => setTimeout(done, 10)).resume(); });
+hasty.close();
+server.setSecureContext(other); await ask({ servername: "other.test", rejectUnauthorized: true }); await ask({ rejectUnauthorized: false });
+server.close(() => log("closed")); server.closeAllConnections();
+})();
+---
+secureConnection other.test
+200 other
+secureConnection false
+200 leaf
+tlsClientError undefined true
+error ECONNRESET
+tlsClientError ERR_SSL_HTTP_REQUEST true
+tlsClientError ECONNRESET true
+tlsClientError ERR_TLS_HANDSHAKE_TIMEOUT true
+secureConnection other.test
+200 other
+secureConnection false
+200 other
+closed
+### clients of https that prove who they are
+(async () => {
+const { root, leaf, other, client } = certs;
+for (const rejectUnauthorized of [undefined, false]) {
+  const server = https.createServer({ ...leaf, ca: root.cert, requestCert: true, rejectUnauthorized }, (q, r) => r.end(`${q.socket.authorized} ${q.socket.authorizationError} ${q.socket.getPeerCertificate().subject?.CN}`)).on("tlsClientError", () => log("tlsClientError"));
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  for (const one of [client, {}]) await new Promise((done) => https.get({ port: server.address().port, host: "127.0.0.1", agent: false, ca: root.cert, ...one }, async (response) => { for await (const piece of response) log(String(piece)); done(); }).on("error", () => { log("error"); done(); }));
+  await new Promise((done) => server.close(done));
+}
+})();
+---
+true null client
+tlsClientError
+error
+true null client
+false UNABLE_TO_GET_ISSUER_CERT undefined
+### much in both directions
+const { createHash } = require("crypto");
+const size = 6 << 20, big = Buffer.alloc(size, "0123456789abcdef-");
+const hash = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+log(hash(big));
+const read = async (stream, slow) => { const all = []; for await (const piece of stream) { all.push(piece); if (slow && all.length % 50 === 0) await new Promise((done) => setTimeout(done, 1)); } return hash(Buffer.concat(all)); };
+const raw = tls.createServer({ ...certs.leaf, allowHalfOpen: true }, async (socket) => { socket.write(big); socket.end(await read(socket, true)); }).listen(0, "127.0.0.1", async () => {
+  const socket = tls.connect({ port: raw.address().port, host: "127.0.0.1", ca: certs.root.cert, allowHalfOpen: true });
+  let fast = 0;
+  for (let at = 0; at < size; at += 1 << 20) if (!socket.write(big.subarray(at, at + (1 << 20)))) { fast++; await events.once(socket, "drain"); }
+  socket.end();
+  const all = []; for await (const piece of socket) all.push(piece);
+  const text = Buffer.concat(all);
+  log(fast, hash(text.subarray(0, size)), text.subarray(size).toString());
+  raw.close();
+});
+const server = https.createServer(certs.leaf, async (q, r) => { const got = await read(q, true); r.setHeader("x-got", got); r.write(big); r.end(); }).listen(0, "127.0.0.1", () => {
+  const request = https.request({ port: server.address().port, host: "127.0.0.1", ca: certs.root.cert, agent: false, method: "POST" }, async (response) => {
+    const got = await read(response, true);
+    process.on("exit", () => log("https", response.headers["x-got"], got));
+    server.close();
+  });
+  request.write(big); request.end();
+});
+---
+fe8799824bd13de9
+6 fe8799824bd13de9 
+https fe8799824bd13de9 fe8799824bd13de9
+### nobody there
+const closed = net.createServer().listen(0, "127.0.0.1", () => {
+  const { port } = closed.address();
+  closed.close(async () => {
+    for (const make of [() => tls.connect(port, "127.0.0.1"), () => https.get({ port, host: "127.0.0.1" }), () => https.get({ port, host: "127.0.0.1", agent: false }), () => tls.connect(port, "127.0.0.1").destroy(), () => https.get({ port, host: "127.0.0.1" }).destroy(new Error("mine"))]) {
+      const heard = [];
+      const one = make();
+      for (const name of ["error", "close"]) one.on(name, (what) => heard.push(name, what?.code ?? what?.message ?? what));
+      await new Promise((done) => one.on("close", done));
+      log(heard.join(" "));
+    }
+  });
+});
+---
+error ECONNREFUSED close true
+error ECONNREFUSED close 
+error ECONNREFUSED close 
+close false
+error mine close 
+### ends and errors
+const server = tls.createServer({ ...certs.leaf }, (socket) => {
+  const heard = [];
+  socket.on("error", () => {});
+  socket.on("data", (text) => { if (String(text) === "destroy") socket.destroy(); if (String(text) === "end") socket.end("bye"); });
+}).listen(0, "127.0.0.1", async () => {
+  for (const [name, act] of Object.entries({
+    end: (socket) => socket.end(), destroy: (socket) => socket.destroy(), "destroy with an error": (socket) => socket.destroy(new Error("mine")), "the other destroys": (socket) => socket.write("destroy"), "the other ends": (socket) => socket.write("end"),
+    timeout: (socket) => socket.setTimeout(20, () => { log("timeout"); socket.destroy(); }), "write after end": (socket) => { socket.end(); socket.write("x"); },
+  })) await new Promise((done) => {
+    const heard = [], socket = tls.connect({ port: server.address().port, host: "127.0.0.1", ca: certs.root.cert }, () => act(socket));
+    for (const name of ["end", "finish", "error", "close"]) socket.on(name, (what) => heard.push(name, what?.code ?? what?.message ?? what));
+    socket.on("data", (text) => heard.push(String(text))).on("close", () => setTimeout(() => { log(name, heard.join(" ")); done(); }, 20));
+  });
+  server.close();
+});
+---
+end finish  end  close false
+destroy close false
+destroy with an error error mine close true
+the other destroys end  finish  close false
+the other ends bye end  finish  close false
+timeout
+timeout close false
+write after end error ERR_STREAM_WRITE_AFTER_END close true
+### clients by the name they ask for
+(async () => {
+const { root, leaf, other, client, own, guest } = certs;
+const context = { ...other, ca: own.cert };
+for (const rejectUnauthorized of [true, false]) for (const [how, make] of Object.entries({ tls: tls.createServer, https: https.createServer })) for (const [way, options] of Object.entries({
+  added: {}, asked: { SNICallback: (name, done) => done(null, name === "other.test" ? tls.createSecureContext(context) : null) }, "asked, and nothing found": { SNICallback: (name, done) => done(null, null) },
+})) {
+  let heard;
+  const server = make({ ...leaf, ca: root.cert, requestCert: true, rejectUnauthorized, ...options }).on("tlsClientError", () => {});
+  server.on("secureConnection", (socket) => { heard = [socket.authorized, socket.authorizationError, socket.getPeerCertificate().subject?.CN]; socket.on("error", () => {}); if (how === "tls") socket.end(); });
+  if (how === "https") server.on("request", (q, r) => { heard.push(q.socket.authorized); r.end(); });
+  if (way !== "asked") server.addContext("other.test", context);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  for (const servername of ["other.test", "localhost"]) for (const [who, one] of Object.entries({ client, guest })) {
+    heard = "refused";
+    let name;
+    await new Promise((done) => {
+      const all = { port: server.address().port, host: "127.0.0.1", servername, rejectUnauthorized: false, agent: false, ...one };
+      if (how === "tls") { const socket = tls.connect(all, () => { name = socket.getPeerCertificate().subject.CN; }); socket.on("error", () => {}).on("close", () => setTimeout(done, 10)).resume(); }
+      else https.get(all, (response) => { name = response.socket.getPeerCertificate().subject.CN; response.resume().on("end", () => setTimeout(done, 10)); }).on("error", () => setTimeout(done, 10));
+    });
+    log(rejectUnauthorized, how, way, servername, who, heard === "refused" ? heard : [name, ...heard].join(" "));
+  }
+  await new Promise((done) => { server.close(done); server.closeAllConnections?.(); });
+}
+})();
+---
+true tls added other.test client refused
+true tls added other.test guest other true  guest
+true tls added localhost client leaf true  client
+true tls added localhost guest refused
+true tls asked other.test client refused
+true tls asked other.test guest other true  guest
+true tls asked localhost client leaf true  client
+true tls asked localhost guest refused
+true tls asked, and nothing found other.test client leaf true  client
+true tls asked, and nothing found other.test guest refused
+true tls asked, and nothing found localhost client leaf true  client
+true tls asked, and nothing found localhost guest refused
+true https added other.test client refused
+true https added other.test guest other true  guest true
+true https added localhost client leaf true  client true
+true https added localhost guest refused
+true https asked other.test client refused
+true https asked other.test guest other true  guest true
+true https asked localhost client leaf true  client true
+true https asked localhost guest refused
+true https asked, and nothing found other.test client leaf true  client true
+true https asked, and nothing found other.test guest refused
+true https asked, and nothing found localhost client leaf true  client true
+true https asked, and nothing found localhost guest refused
+false tls added other.test client other false UNABLE_TO_VERIFY_LEAF_SIGNATURE client
+false tls added other.test guest other true  guest
+false tls added localhost client leaf true  client
+false tls added localhost guest leaf false UNABLE_TO_VERIFY_LEAF_SIGNATURE guest
+false tls asked other.test client other false UNABLE_TO_VERIFY_LEAF_SIGNATURE client
+false tls asked other.test guest other true  guest
+false tls asked localhost client leaf true  client
+false tls asked localhost guest leaf false UNABLE_TO_VERIFY_LEAF_SIGNATURE guest
+false tls asked, and nothing found other.test client leaf true  client
+false tls asked, and nothing found other.test guest leaf false UNABLE_TO_VERIFY_LEAF_SIGNATURE guest
+false tls asked, and nothing found localhost client leaf true  client
+false tls asked, and nothing found localhost guest leaf false UNABLE_TO_VERIFY_LEAF_SIGNATURE guest
+false https added other.test client other false UNABLE_TO_VERIFY_LEAF_SIGNATURE client false
+false https added other.test guest other true  guest true
+false https added localhost client leaf true  client true
+false https added localhost guest leaf false UNABLE_TO_VERIFY_LEAF_SIGNATURE guest false
+false https asked other.test client other false UNABLE_TO_VERIFY_LEAF_SIGNATURE client false
+false https asked other.test guest other true  guest true
+false https asked localhost client leaf true  client true
+false https asked localhost guest leaf false UNABLE_TO_VERIFY_LEAF_SIGNATURE guest false
+false https asked, and nothing found other.test client leaf true  client true
+false https asked, and nothing found other.test guest leaf false UNABLE_TO_VERIFY_LEAF_SIGNATURE guest false
+false https asked, and nothing found localhost client leaf true  client true
+false https asked, and nothing found localhost guest leaf false UNABLE_TO_VERIFY_LEAF_SIGNATURE guest false
+### no version in common
+(async () => {
+const { leaf, other } = certs;
+for (const [how, make] of Object.entries({ tls: tls.createServer, https: https.createServer })) for (const [name, options, asks] of [["new server", { minVersion: "TLSv1.3" }, { maxVersion: "TLSv1.2" }], ["old server", { maxVersion: "TLSv1.2" }, { minVersion: "TLSv1.3" }], ["name", { minVersion: "TLSv1.3" }, { maxVersion: "TLSv1.2", servername: "other.test" }], ["callback", { minVersion: "TLSv1.3", SNICallback: (name, done) => done(null, tls.createSecureContext(other)) }, { maxVersion: "TLSv1.2", servername: "other.test" }], ["name, the other way", { added: { minVersion: "TLSv1.3" } }, { maxVersion: "TLSv1.2", servername: "other.test" }]]) {
+  const heard = [], { added, ...own } = options;
+  const server = make({ ...leaf, ...own }).on("tlsClientError", (error) => heard.push("server " + error.code)).on("secureConnection", (socket) => { heard.push("server " + socket.getProtocol()); socket.on("error", () => {}).end(); });
+  server.addContext("other.test", { ...other, ...added });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  await new Promise((done) => {
+    const socket = tls.connect({ port: server.address().port, host: "127.0.0.1", rejectUnauthorized: false, ...asks }, () => heard.push("client " + socket.getProtocol()));
+    socket.on("error", (error) => heard.push("client " + error.code)).on("close", () => setTimeout(done, 20)).resume();
+  });
+  log(how, name, heard.sort().join(", "));
+  await new Promise((done) => { server.close(done); server.closeAllConnections?.(); });
+}
+})();
+---
+tls new server client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
+tls old server client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
+tls name client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
+tls callback client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
+tls name, the other way client TLSv1.2, server TLSv1.2
+https new server client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
+https old server client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
+https name client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
+https callback client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
+https name, the other way client TLSv1.2, server TLSv1.2

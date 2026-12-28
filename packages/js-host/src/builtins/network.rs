@@ -7,6 +7,7 @@ use bmux_js::{JsResult, Runtime, Value};
 use switchy_http_wire::Response;
 
 use super::files::Define;
+use super::tls::warn_of_extra;
 use super::{copied, text};
 use crate::host::State;
 use crate::machine::Failure;
@@ -49,6 +50,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
                     return Err(bmux_js::value::Throw::Value(error));
                 }
             };
+            warn_of_extra(rt, state)?;
             Ok(state.held.add(rt, Rc::new(exchange)))
         });
         define.now("close", |rt, state, args| {

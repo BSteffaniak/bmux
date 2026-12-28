@@ -4,6 +4,7 @@
 
 use std::io;
 use std::net::IpAddr;
+use std::path::PathBuf;
 
 /// Memory in bytes.
 #[derive(Debug, Default, Clone, Copy)]
@@ -46,6 +47,15 @@ pub struct User {
     pub name: Option<String>,
     pub home: Option<String>,
     pub shell: Option<String>,
+}
+
+/// The certificates that the user trusts besides those of the system: the file that
+/// `NODE_EXTRA_CA_CERTS` names, as for Node. The user says so, not the script.
+pub fn extra_certificates() -> Option<(PathBuf, io::Result<Vec<u8>>)> {
+    let file = std::env::var_os("NODE_EXTRA_CA_CERTS").filter(|file| !file.is_empty())?;
+    let file = PathBuf::from(file);
+    let bytes = std::fs::read(&file);
+    Some((file, bytes))
 }
 
 pub fn memory() -> Memory {
