@@ -4492,8 +4492,42 @@ fn scroll_host_rows(
     (u64::try_from(height - lines).unwrap_or(u64::MAX), exposed)
 }
 
-#[allow(clippy::too_many_lines)] // Preserve pane-row byte emission order while extracting the content stage.
+/// Draw a pane's rows at the size its surface has.
+///
+/// A grid kept by the server's frames stays at the server's size, or the next frame would not
+/// apply to it: while the surface has another one (the resize is on its way, or another viewer
+/// sized the pane) a resized copy is drawn.
 fn queue_pane_content_for_surface(
+    canvas: &mut Canvas<'_, '_, '_>,
+    pane_buffers: &mut BTreeMap<Uuid, PaneRenderBuffer>,
+    stage: &PaneContentRenderStage<'_>,
+    render_stats: &mut Option<&mut AttachSceneRenderStats>,
+    render_trace: &mut Option<&mut AttachRenderTrace>,
+) -> Option<AttachCursorState> {
+    let size = (stage.content.w.max(1), stage.content.h.max(1));
+    let kept = pane_buffers.get_mut(&stage.pane_id).and_then(|entry| {
+        let grid = entry.terminal_grid.grid();
+        let differs = (grid.width(), grid.height()) != (size.0.into(), size.1.into());
+        if entry.replica.epoch == 0 || !differs {
+            return None;
+        }
+        let copy = grid.try_clone_with_budget(usize::MAX)?;
+        let copy = bmux_terminal_grid::TerminalGridStream::from_grid(copy);
+        Some(std::mem::replace(&mut entry.terminal_grid, copy))
+    });
+    let cursor = draw_pane_content(canvas, pane_buffers, stage, render_stats, render_trace);
+    if let Some(kept) = kept
+        && let Some(entry) = pane_buffers.get_mut(&stage.pane_id)
+    {
+        entry.terminal_grid = kept;
+        // The host shows the copy's rows.
+        entry.forget_drawn_rows();
+    }
+    cursor
+}
+
+#[allow(clippy::too_many_lines)] // Preserve pane-row byte emission order while extracting the content stage.
+fn draw_pane_content(
     canvas: &mut Canvas<'_, '_, '_>,
     pane_buffers: &mut BTreeMap<Uuid, PaneRenderBuffer>,
     stage: &PaneContentRenderStage<'_>,
@@ -10855,6 +10889,80 @@ mod tests {
             .expect("render should succeed")
         })
         .result
+    }
+
+    /// A pane is drawn at its surface's size before the server resized it, and output it had
+    /// before that still arrives in frames of the old size: they apply. The rows shown are the
+    /// ones a resized grid has.
+    #[test]
+    fn frames_of_the_servers_size_apply_after_a_draw_at_another_size() {
+        let pane_id = Uuid::from_u128(441);
+        let scene = |w, h| {
+            let rect = AttachRect { x: 0, y: 0, w, h };
+            AttachScene {
+                session_id: Uuid::from_u128(451),
+                focus: AttachFocusTarget::Pane { pane_id },
+                surfaces: vec![AttachSurface {
+                    id: pane_id,
+                    kind: AttachSurfaceKind::Pane,
+                    layer: bmux_attach_layout_protocol::AttachLayer::Pane,
+                    z: 0,
+                    rect,
+                    content_rect: rect,
+                    interactive_regions: Vec::new(),
+                    opaque: true,
+                    visible: true,
+                    accepts_input: true,
+                    cursor_owner: true,
+                    pane_id: Some(pane_id),
+                }],
+            }
+        };
+        for (w, h) in [(20, 8), (12, 3), (12, 8), (20, 3)] {
+            let mut server = bmux_terminal_grid::TerminalGridStream::new(
+                16,
+                5,
+                bmux_terminal_grid::GridLimits::default(),
+            )
+            .unwrap();
+            let mut sent = bmux_terminal_grid::ReplicaCursor::default();
+            let mut pane_buffers: BTreeMap<Uuid, PaneRenderBuffer> = BTreeMap::new();
+            let mut host = TestHost::new(20, 8);
+            for (step, output) in ["one\r\ntwo\r\nthree\r\nfour", "\r\nfive", "\r\nsix"]
+                .into_iter()
+                .enumerate()
+            {
+                server.process(output.as_bytes());
+                let mut frame = Vec::new();
+                let summary = server
+                    .grid_mut()
+                    .write_frame_since(sent, usize::MAX, &mut frame);
+                sent = summary.next;
+                assert_eq!(summary.reset, step == 0);
+                let buffer = pane_buffers.entry(pane_id).or_default();
+                super::apply_pane_frame(buffer, &frame).unwrap();
+                let cursor = render_test_cursor_step(
+                    &mut host,
+                    &scene(w, h),
+                    &mut pane_buffers,
+                    step == 0,
+                    &content_damage(pane_id),
+                );
+
+                let mut resized = bmux_terminal_grid::TerminalGridStream::from_grid(
+                    server.grid().try_clone_with_budget(usize::MAX).unwrap(),
+                );
+                resized.resize(w, h).unwrap();
+                let expected = resized.grid().cursor();
+                let cursor = cursor.map(|cursor| (usize::from(cursor.x), usize::from(cursor.y)));
+                assert_eq!(cursor, Some((expected.col, expected.row)), "{w}x{h} {step}");
+                let rows = bmux_terminal_grid::visible_text(resized.grid(), 0, usize::from(h));
+                for (index, row) in rows.lines().enumerate() {
+                    let shown = host.row(u16::try_from(index).unwrap());
+                    assert_eq!(shown.trim_end(), row.trim_end(), "{w}x{h} {step}");
+                }
+            }
+        }
     }
 
     #[test]

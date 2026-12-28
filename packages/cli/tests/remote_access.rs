@@ -2357,6 +2357,12 @@ const LOST: &str = "connection lost";
 #[cfg(feature = "bundled-plugin-cluster")]
 fn echo_workspace(ingress: &Host, name: &str, worker: &str) {
     let script = "echo ready; while read line; do printf 'seen:%s.\n' \"$line\" | tr a-z A-Z; done";
+    script_workspace(ingress, name, worker, script);
+}
+
+/// Creates workspace `name` with one pane on `worker` that runs `script`.
+#[cfg(feature = "bundled-plugin-cluster")]
+fn script_workspace(ingress: &Host, name: &str, worker: &str, script: &str) {
     let create = [
         "cluster",
         "workspace",
@@ -2513,6 +2519,43 @@ fn gate10_cluster_viewers_on_two_ingresses_type_in_turn() {
         answered(second, &format!("SECOND{turn}"));
         answered(first, &format!("AGAIN{turn}"));
     }
+}
+
+/// The highest number a pane that counts (`tick:<number>.`) shows on `screen`.
+#[cfg(feature = "bundled-plugin-cluster")]
+fn last_tick(screen: &str) -> u64 {
+    screen
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("tick:")?.strip_suffix('.'))
+        .filter_map(|number| number.parse().ok())
+        .max()
+        .unwrap_or_default()
+}
+
+/// Two viewers whose windows differ in size share a pane that prints all the time. It takes the
+/// size of the last one resized, and the other stays attached and goes on showing its output.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_cluster_viewers_of_different_sizes_stay_attached() {
+    let (node_a, node_b) = cluster_home("sizes");
+    let script = "i=0; while :; do i=$((i+1)); echo \"tick:$i.\"; sleep 0.02; done";
+    script_workspace(&node_a, "dev", "node-a", script);
+    let [mut first, mut second] = [&node_a, &node_b]
+        .map(|node| node.terminal("sizes-attach", &["attach", "cluster://home/dev"]));
+    for viewer in [&mut first, &mut second] {
+        viewer.wait_screen("a tick", STEP, |screen| last_tick(screen) > 0);
+    }
+    // Smaller than the first one's window, larger, and mixed.
+    for (cols, rows) in [(70, 20), (140, 45), (60, 40), (130, 12)].repeat(3) {
+        second.resize(cols, rows);
+        for viewer in [&mut first, &mut second] {
+            // What came before the resize, while it was on its way, and well after it.
+            let shown = last_tick(&viewer.text());
+            viewer.wait_screen("later ticks", STEP, |screen| last_tick(screen) > shown + 25);
+            assert!(!viewer.text().contains(LOST), "{}", viewer.text());
+        }
+    }
+    assert!(!first.has_exited() && !second.has_exited());
 }
 
 /// A saved host that has the cluster's name, and is no member of it, is never taken for

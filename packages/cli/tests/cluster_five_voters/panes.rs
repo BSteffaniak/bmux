@@ -1,6 +1,6 @@
 //! Cluster panes whose program says when it saw what was typed, and `bmux attach` on a terminal.
 use super::nodes::{Node, block_on, command, connect, mutate, read};
-use crate::harness::Term;
+use crate::harness::{ROWS, Term};
 use crate::support::HANG_GUARD;
 use bmux_attach_layout_protocol::{PaneLayoutNode, PaneSplitDirection};
 use bmux_client::BmuxClient;
@@ -129,7 +129,7 @@ impl Pane {
         }
         attach.pump(Duration::from_millis(200));
         let sent = now();
-        attach.resize(columns);
+        attach.resize(columns, ROWS);
         let deadline = Instant::now() + patience;
         while Instant::now() < deadline {
             let text = attach.text();

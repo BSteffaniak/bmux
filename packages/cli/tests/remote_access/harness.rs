@@ -715,21 +715,19 @@ impl Term {
         }
     }
 
+    /// Gives the terminal another size, as a user who resizes its window.
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.screen.resize(cols, rows).expect("resize the screen");
+        self.process
+            .resize(PtySize { rows, cols })
+            .expect("resize the terminal");
+    }
+
     /// Writes bytes as typed input, and returns at once.
     pub fn write(&self, bytes: &[u8]) {
         self.writer
             .write(bytes.to_vec())
             .unwrap_or_else(|_| panic!("{}: terminal closed; {}", self.name, self.diagnostic()));
-    }
-
-    /// Gives the terminal another width.
-    // Two test binaries share this file, and only the cluster's budgets need this.
-    #[allow(dead_code)]
-    pub fn resize(&mut self, cols: u16) {
-        self.process
-            .resize(PtySize { rows: ROWS, cols })
-            .expect("resize the terminal");
-        self.screen.resize(cols, ROWS).expect("resize the screen");
     }
 
     /// Sends bytes as typed input.
@@ -776,7 +774,8 @@ impl Term {
     /// The visible screen, one string per row.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
-        visible_text_lines(self.screen.grid(), 0, usize::from(ROWS))
+        let screen = self.screen.grid();
+        visible_text_lines(screen, 0, screen.height())
     }
 
     #[must_use]
