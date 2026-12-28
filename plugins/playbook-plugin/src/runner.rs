@@ -189,9 +189,13 @@ impl Owner {
                 break;
             }
         }
-        let root = attempts_root.join(format!("playbook-{}", switchy_uuid::Uuid::new_v4()));
+        let root = switchy_fs::join(
+            &attempts_root,
+            format!("playbook-{}", switchy_uuid::Uuid::new_v4()),
+        );
         create_private_directory(&root).map_err(message)?;
-        let sandbox = root.join("sandbox");
+        let sandbox = switchy_fs::join(&root, "sandbox");
+        let sources = switchy_fs::join(&root, "sources");
         let mut temporary = switchy_fs::temp_dir::Builder::new();
         temporary.prefix("bpr-");
         let temporary = temporary.tempdir().map_err(message)?;
@@ -226,21 +230,27 @@ impl Owner {
             cleanup_acknowledged: true,
             root: root.to_string_lossy().into_owned(),
             runtime_dir: runtime.to_string_lossy().into_owned(),
-            config_dir: sandbox.join("c").to_string_lossy().into_owned(),
-            data_dir: sandbox.join("d").to_string_lossy().into_owned(),
-            state_dir: sandbox.join("s").to_string_lossy().into_owned(),
+            config_dir: switchy_fs::join(&sandbox, "c")
+                .to_string_lossy()
+                .into_owned(),
+            data_dir: switchy_fs::join(&sandbox, "d")
+                .to_string_lossy()
+                .into_owned(),
+            state_dir: switchy_fs::join(&sandbox, "s")
+                .to_string_lossy()
+                .into_owned(),
             session_id: None,
             diagnostic: None,
         };
         let frozen = bmux_playbook::parser::freeze_sources_verified(
             &source,
             &allowed,
-            &root.join("sources"),
+            &sources,
             &spec.expected_closure_sha256,
         )
         .map_err(message)?;
-        let deck = bmux_playbook::parser::parse_file_scoped(&frozen, Some(&root.join("sources")))
-            .map_err(message)?;
+        let deck =
+            bmux_playbook::parser::parse_file_scoped(&frozen, Some(&sources)).map_err(message)?;
         if !matches!(
             deck.config.driver,
             bmux_playbook::types::PlaybookDriver::Sandbox
@@ -263,7 +273,7 @@ impl Owner {
         snapshot.viewport_rows = deck.config.viewport.rows;
         snapshot.action_count = u64::try_from(deck.steps.len()).map_err(message)?;
         spec.source = frozen.to_string_lossy().into_owned();
-        spec.allowed_root = root.join("sources").to_string_lossy().into_owned();
+        spec.allowed_root = sources.to_string_lossy().into_owned();
         let manifest = serde_json::to_vec(&RuntimeOwnership {
             generation: self.generation,
             attempt_root: snapshot.root.clone(),
@@ -314,9 +324,11 @@ impl Owner {
         }
         // The private probe negotiates this exact worker protocol before any
         // deck is parsed or runtime launched. No PATH or daemon-default binary.
-        let probe = Path::new(&run.snapshot.root).join("probe.json");
-        let mut probe_command = run
-            .command_with_source(&Path::new(&run.snapshot.root).join("protocol-probe-not-a-deck"));
+        let probe = switchy_fs::join(&run.snapshot.root, "probe.json");
+        let mut probe_command = run.command_with_source(&switchy_fs::join(
+            &run.snapshot.root,
+            "protocol-probe-not-a-deck",
+        ));
         // An incompatible executable must encounter a missing input, never the
         // trusted deck: older versions do not know the probe environment flag.
         let child = probe_command
@@ -514,7 +526,7 @@ impl Run {
                 cmd.env(key, value);
             }
         }
-        let bootstrap = Path::new(&self.snapshot.root).join("worker");
+        let bootstrap = switchy_fs::join(&self.snapshot.root, "worker");
         cmd.env("HOME", &self.snapshot.root);
         cmd.args(["playbook", "run"])
             .arg(source)
@@ -529,11 +541,11 @@ impl Run {
                 self.snapshot.generation.to_string(),
             )
             .env("BMUX_PLAYBOOK_ALLOWED_ROOT", &self.spec.allowed_root)
-            .env("BMUX_CONFIG_DIR", bootstrap.join("c"))
-            .env("BMUX_RUNTIME_DIR", bootstrap.join("r"))
-            .env("BMUX_DATA_DIR", bootstrap.join("d"))
-            .env("BMUX_STATE_DIR", bootstrap.join("s"))
-            .env("BMUX_LOG_DIR", bootstrap.join("logs"))
+            .env("BMUX_CONFIG_DIR", switchy_fs::join(&bootstrap, "c"))
+            .env("BMUX_RUNTIME_DIR", switchy_fs::join(&bootstrap, "r"))
+            .env("BMUX_DATA_DIR", switchy_fs::join(&bootstrap, "d"))
+            .env("BMUX_STATE_DIR", switchy_fs::join(&bootstrap, "s"))
+            .env("BMUX_LOG_DIR", switchy_fs::join(&bootstrap, "logs"))
             .env("BMUX_NO_BASE_CONFIG", "1")
             .env_remove("BMUX_SLOT")
             .env_remove("BMUX_RUNTIME")

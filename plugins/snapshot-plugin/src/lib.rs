@@ -352,11 +352,8 @@ fn build_orchestrator(
     managed_target: Option<(String, String)>,
     contributions: Option<bmux_plugin::owned_extensions::OwnedExtensions>,
 ) -> std::result::Result<BmuxSnapshotOrchestrator, PluginCommandError> {
-    let path = (settings.enabled && !data_dir.is_empty()).then(|| {
-        std::path::Path::new(data_dir)
-            .join("runtime")
-            .join(SNAPSHOT_FILE_NAME)
-    });
+    let path = (settings.enabled && !data_dir.is_empty())
+        .then(|| switchy_fs::join(switchy_fs::join(data_dir, "runtime"), SNAPSHOT_FILE_NAME));
     let managed_catalog = match (&path, managed_target) {
         (Some(path), Some((target, identity))) => Some(
             managed_catalog::ManagedCatalog::new(path, target, &identity)

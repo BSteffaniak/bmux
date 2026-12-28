@@ -260,7 +260,7 @@ impl ConfigPaths {
     /// Get recordings root directory path
     #[must_use]
     pub fn recordings_dir(&self) -> PathBuf {
-        self.state_dir().join("runtime").join("recordings")
+        switchy_fs::join(switchy_fs::join(self.state_dir(), "runtime"), "recordings")
     }
 
     /// Get hidden rolling-recording root directory path scoped to this runtime.
@@ -273,7 +273,7 @@ impl ConfigPaths {
             "{:016x}",
             stable_fnv1a64(self.runtime_dir.to_string_lossy().as_bytes())
         );
-        self.recordings_dir().join(".rolling").join(scope)
+        switchy_fs::join(switchy_fs::join(self.recordings_dir(), ".rolling"), scope)
     }
 
     /// Get persisted terminfo prompt state file path
