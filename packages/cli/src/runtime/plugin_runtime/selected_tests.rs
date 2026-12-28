@@ -583,9 +583,9 @@ mod tests {
         .unwrap()
         .to_declaration()
         .unwrap();
-        let context = server.host_service_context().with_request_deadline(
-            client.map(|remaining| switchy_time::instant_now() + remaining),
-        );
+        let context = server
+            .host_service_context()
+            .with_request_deadline(client.map(|remaining| switchy_time::instant_now() + remaining));
         let request = bmux_plugin_sdk::HostServiceOwnedRequest::new(
             "example.slow",
             bmux_plugin_sdk::ServiceKind::Query,

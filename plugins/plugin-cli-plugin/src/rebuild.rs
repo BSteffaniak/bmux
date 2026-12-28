@@ -577,7 +577,9 @@ fn print_discovered_plugins(bundled: &[BundledPlugin], workspace_crates: &[Strin
         for entry in bundled {
             switchy_process::println!(
                 "  - {} short={} crate={}",
-                entry.plugin_id, entry.short_name, entry.crate_name
+                entry.plugin_id,
+                entry.short_name,
+                entry.crate_name
             );
         }
     }

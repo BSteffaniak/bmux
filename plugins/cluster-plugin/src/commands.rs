@@ -662,7 +662,8 @@ pub async fn run_cluster_credential_rotate(context: &NativeCommandContext) -> Re
     .map_err(|error| format!("credential rotation commit failed: {error}"))?;
     switchy_process::println!(
         "credential rotated: node_id={} serial={}",
-        committed.member.node_id, committed.member.credential_serial
+        committed.member.node_id,
+        committed.member.credential_serial
     );
     Ok(EXIT_OK)
 }
@@ -755,7 +756,9 @@ pub async fn run_cluster_hosts(context: &NativeCommandContext) -> Result<i32, St
     let selected = positional_argument(&context.arguments);
 
     if inventory.clusters.is_empty() {
-        switchy_process::println!("no clusters configured in [plugins.settings.\"bmux.cluster\"].clusters");
+        switchy_process::println!(
+            "no clusters configured in [plugins.settings.\"bmux.cluster\"].clusters"
+        );
         return Ok(EXIT_OK);
     }
 
@@ -1063,7 +1066,9 @@ pub async fn run_cluster_pane_new(context: &NativeCommandContext) -> Result<i32,
 
     switchy_process::println!(
         "cluster pane new: target={} pane_id={} session_id={}",
-        response.target, response.new_pane_id, response.session_id
+        response.target,
+        response.new_pane_id,
+        response.session_id
     );
     Ok(EXIT_OK)
 }
@@ -1127,12 +1132,17 @@ pub fn print_status_summary(statuses: &[ClusterHostStatus], mode: &str) {
         if let Some(reason) = status.reason.as_deref() {
             switchy_process::println!(
                 "  - cluster={} target={} state={} reason={}",
-                status.cluster, status.target, state, reason
+                status.cluster,
+                status.target,
+                state,
+                reason
             );
         } else {
             switchy_process::println!(
                 "  - cluster={} target={} state={}",
-                status.cluster, status.target, state
+                status.cluster,
+                status.target,
+                state
             );
         }
     }
@@ -1155,14 +1165,18 @@ pub fn print_cluster_up_summary(cluster: &str, session_id: &str, statuses: &[Clu
         if let Some(pane_id) = status.pane_id.as_deref() {
             switchy_process::println!(
                 "  - target={} state={} pane_id={}",
-                status.target, state, pane_id
+                status.target,
+                state,
+                pane_id
             );
             continue;
         }
         if let Some(reason) = status.reason.as_deref() {
             switchy_process::println!(
                 "  - target={} state={} reason={}",
-                status.target, state, reason
+                status.target,
+                state,
+                reason
             );
         } else {
             switchy_process::println!("  - target={} state={}", status.target, state);

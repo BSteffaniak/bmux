@@ -6,9 +6,9 @@ use bmux_plugin_sdk::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use switchy_process::IsTerminal;
 use std::path::PathBuf;
 use std::time::Duration;
+use switchy_process::IsTerminal;
 use switchy_thread::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -1445,7 +1445,9 @@ fn print_gateway_dry_run_text(
         switchy_process::println!("selection result: no executable gateway candidate");
         switchy_process::println!("failures: {}", format_gateway_failures(failures));
     }
-    switchy_process::println!("would mutate: last_good=false cooldown=false breaker=false persistence_write=false");
+    switchy_process::println!(
+        "would mutate: last_good=false cooldown=false breaker=false persistence_write=false"
+    );
     if request.why {
         print_gateway_decision_summary_text(
             selected.map(|value| value.candidate.as_str()),
@@ -2510,7 +2512,10 @@ fn run_cluster_gateway_history_command(
     );
     switchy_process::println!(
         "{:<16}  {:<24}  {:<8}  {:<24}  reason",
-        "observed_unix_ms", "command", "result", "candidate"
+        "observed_unix_ms",
+        "command",
+        "result",
+        "candidate"
     );
     if entries.is_empty() {
         switchy_process::println!("(no entries)");
@@ -3096,7 +3101,8 @@ fn print_cluster_gateway_status_text(
 
     switchy_process::println!(
         "cluster gateway status: cluster='{cluster_name}' mode={:?} no_failover={}",
-        definition.gateway_mode, overrides.no_failover
+        definition.gateway_mode,
+        overrides.no_failover
     );
     switchy_process::println!(
         "policy: preset={} breaker_open_after_failures={} breaker_half_open_after_ms={} breaker_half_open_required_successes={} probe_timeout_ms={} cooldown_ms={} cooldown_max_ms={} cooldown_jitter_pct={} success_ttl_ms={} history_max_entries={} history_retention_ms={}",
@@ -3117,7 +3123,8 @@ fn print_cluster_gateway_status_text(
     if overrides.gateway_mode.is_some() || overrides.gateway_target.is_some() {
         switchy_process::println!(
             "overrides: mode={:?} gateway={:?}",
-            overrides.gateway_mode, overrides.gateway_target
+            overrides.gateway_mode,
+            overrides.gateway_target
         );
     }
     switchy_process::println!(
@@ -3193,7 +3200,9 @@ async fn run_cluster_gateway_explain(
     );
     if selected.is_none() && !attempted && definition.gateway_mode == ClusterGatewayMode::Auto {
         if output_format == GatewayOutputFormat::Text {
-            switchy_process::println!("selection note: all candidates in cooldown; simulating immediate retry");
+            switchy_process::println!(
+                "selection note: all candidates in cooldown; simulating immediate retry"
+            );
         }
         let (retry_selected, _) = evaluate_gateway_explain_selection(
             &probes,
@@ -3334,7 +3343,10 @@ async fn run_cluster_gateway_doctor(
         );
         switchy_process::println!(
             "slo(5m): success_rate={:.2}% failover_rate={:.2}% p95_probe_latency_ms={} breaker_open_ratio={:.2}%",
-            slo.success_rate, slo.failover_rate, slo.p95_probe_latency_ms, slo.breaker_open_ratio
+            slo.success_rate,
+            slo.failover_rate,
+            slo.p95_probe_latency_ms,
+            slo.breaker_open_ratio
         );
         if findings.is_empty() {
             switchy_process::println!("doctor result: healthy");
@@ -3442,7 +3454,10 @@ async fn run_cluster_gateway_why_command(
         );
         switchy_process::println!(
             "slo(5m): success_rate={:.2}% failover_rate={:.2}% p95_probe_latency_ms={} breaker_open_ratio={:.2}%",
-            slo.success_rate, slo.failover_rate, slo.p95_probe_latency_ms, slo.breaker_open_ratio
+            slo.success_rate,
+            slo.failover_rate,
+            slo.p95_probe_latency_ms,
+            slo.breaker_open_ratio
         );
         if findings.is_empty() {
             switchy_process::println!("actions: none (healthy)");

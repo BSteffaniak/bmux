@@ -74,7 +74,10 @@ pub(super) fn print_devices(devices: &[Device], live_keys: &[&str]) {
     }
     switchy_process::println!(
         "{:<20} {:<8} {:<10} {:<13} LAST SEEN",
-        "NAME", "STATE", "ROLE", "KEY"
+        "NAME",
+        "STATE",
+        "ROLE",
+        "KEY"
     );
     for device in devices {
         switchy_process::println!(
@@ -290,7 +293,9 @@ async fn wait_for_requests(
         match event.kind {
             PairingEventKind::Idle => {}
             PairingEventKind::Withdrawn if json => {}
-            PairingEventKind::Withdrawn => switchy_process::println!("The waiting device disconnected."),
+            PairingEventKind::Withdrawn => {
+                switchy_process::println!("The waiting device disconnected.");
+            }
             PairingEventKind::Ended => {
                 if event.reason.as_deref() == Some("contested") {
                     bail!(

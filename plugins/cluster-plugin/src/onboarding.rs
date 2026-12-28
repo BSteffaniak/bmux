@@ -171,7 +171,9 @@ pub async fn run_cluster_create(context: &NativeCommandContext) -> Result<i32, S
         cluster_command::client::init(&mut client, Some(node.clone()), Some(name.clone()))
             .await
             .map_err(|error| format!("creating the cluster failed: {error}"))?;
-    switchy_process::println!("Cluster '{name}' is ready; this machine ('{node}') is its first member.");
+    switchy_process::println!(
+        "Cluster '{name}' is ready; this machine ('{node}') is its first member."
+    );
     switchy_process::println!();
     switchy_process::println!("Add a machine:       bmux cluster invite");
     switchy_process::println!("Create a workspace:  bmux cluster workspace create <name> --attach");
@@ -610,7 +612,9 @@ pub async fn run_cluster_workspace_list(context: &NativeCommandContext) -> Resul
         .map_err(|error| format!("listing workspaces failed: {error}"))?
         .map_err(|error| describe(&error, ""))?;
     if workspaces.is_empty() {
-        switchy_process::println!("No workspaces yet. Create one: bmux cluster workspace create <name> --attach");
+        switchy_process::println!(
+            "No workspaces yet. Create one: bmux cluster workspace create <name> --attach"
+        );
         return Ok(EXIT_OK);
     }
     switchy_process::println!("{:<24} {:>5} {:>5}  NODES", "NAME", "PANES", "READY");

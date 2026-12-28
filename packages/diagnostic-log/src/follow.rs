@@ -1,8 +1,8 @@
 //! Reads a log on while it is written, from segment to segment.
 
-use switchy_fs::sync::{self as fs, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use switchy_fs::sync::{self as fs, File};
 
 use crate::{LATEST_LINK_NAME, shared};
 
@@ -291,7 +291,9 @@ mod tests {
         let next = logs.0.path().join("bmux.1.log");
         fs::write(&next, "new 1\n").unwrap();
         fs::write(logs.0.path().join("bmux.10.log"), "new 2\n").unwrap();
-        let old = std::fs::File::options().append(true).open(logs.command_log());
+        let old = std::fs::File::options()
+            .append(true)
+            .open(logs.command_log());
         old.unwrap()
             .set_modified(SystemTime::now() + Duration::from_secs(60))
             .unwrap();

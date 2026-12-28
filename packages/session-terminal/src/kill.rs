@@ -156,9 +156,12 @@ async fn print_bulk_kill_preflight(
 
     switchy_process::println!(
         "kill-all {noun}: principal {} (server control: {})",
-        identity.principal_id, identity.server_control_principal_id
+        identity.principal_id,
+        identity.server_control_principal_id
     );
-    switchy_process::println!("note: {noun} operations may fail depending on active session policy provider");
+    switchy_process::println!(
+        "note: {noun} operations may fail depending on active session policy provider"
+    );
     Ok(Some(identity))
 }
 
@@ -168,7 +171,9 @@ fn print_bulk_kill_failure_summary(noun: &str, summary: KillFailureSummary) {
     }
     switchy_process::println!(
         "{noun} kill failures: policy_denied={}, not_found={}, other={}",
-        summary.policy_denied, summary.not_found, summary.other
+        summary.policy_denied,
+        summary.not_found,
+        summary.other
     );
     if summary.policy_denied > 0 {
         switchy_process::println!(
@@ -260,7 +265,9 @@ pub(crate) async fn run_session_kill_all(force_local: bool, host: &TerminalClien
         }
     }
 
-    switchy_process::println!("kill-all-sessions complete: killed {killed_count}, failed {failed_count}");
+    switchy_process::println!(
+        "kill-all-sessions complete: killed {killed_count}, failed {failed_count}"
+    );
     print_bulk_kill_failure_summary("session", failure_summary);
     Ok(u8::from(failed_count != 0))
 }

@@ -1646,6 +1646,16 @@ pub(super) enum LogProcessScope {
     Command,
 }
 
+fn log_initialized(scope: LogProcessScope, mode: DiagnosticLogMode, file_only: bool) {
+    switchy_log::info!(
+        scope = ?scope,
+        mode = ?mode,
+        file_only,
+        pid = switchy_process::id(),
+        "logging.initialized"
+    );
+}
+
 /// Start logging as `config` says, or as the configuration on disk does.
 pub(super) fn init_logging(
     config: Option<&BmuxConfig>,
@@ -1691,17 +1701,13 @@ pub(super) fn init_logging(
                 {
                     let _ = LOG_CONTROL.with(|control| control.set(control_handle.control()));
                 }
-                switchy_log::info!(
-                    scope = ?scope,
-                    mode = ?mode,
-                    file_only,
-                    pid = switchy_process::id(),
-                    "logging.initialized"
-                );
+                log_initialized(scope, mode, file_only);
                 return Some(handle);
             }
             Err(error) => {
-                switchy_process::eprintln!("bmux warning: failed to initialize segmented logging: {error}");
+                switchy_process::eprintln!(
+                    "bmux warning: failed to initialize segmented logging: {error}"
+                );
             }
         }
         return None;
@@ -1725,7 +1731,9 @@ pub(super) fn init_logging(
                 file = Some(handle);
             }
             Err(error) => {
-                switchy_process::eprintln!("bmux warning: failed to initialize file logging: {error}");
+                switchy_process::eprintln!(
+                    "bmux warning: failed to initialize file logging: {error}"
+                );
                 return None;
             }
         }
@@ -1739,13 +1747,7 @@ pub(super) fn init_logging(
     match moosicbox_log_runtime::switchy_init::init(log_config) {
         Ok(handle) => {
             flush_on_panic(writers);
-            switchy_log::info!(
-                scope = ?scope,
-                mode = ?mode,
-                file_only,
-                pid = switchy_process::id(),
-                "logging.initialized"
-            );
+            log_initialized(scope, mode, file_only);
             return Some(RuntimeLoggingHandle::Moosicbox {
                 _handle: handle,
                 _file: file,

@@ -19104,7 +19104,8 @@ async fn handle_attach_mouse_scrollback_with_window(
         && !was_active
         && view_state.scrollback_active_for(pane_id)
     {
-        pin_scrollback_if_configured(client, view_state, pane_id, switchy_time::instant_now()).await;
+        pin_scrollback_if_configured(client, view_state, pane_id, switchy_time::instant_now())
+            .await;
     }
 
     ensure_pane_scrollback_windows(client, view_state, false)?;

@@ -56,11 +56,9 @@ fn run_terminal_install_terminfo_configured(
         switchy_process::println!("bmux-256color terminfo is missing.");
         switchy_process::println!("Install now? [Y/n]");
         let mut answer = String::new();
-        std::io::BufRead::read_line(
-            &mut std::io::BufReader::new(switchy_process::stdin()),
-            &mut answer,
-        )
-        .context("failed reading install confirmation")?;
+        switchy_process::stdin()
+            .read_line(&mut answer)
+            .context("failed reading install confirmation")?;
         let trimmed = answer.trim().to_ascii_lowercase();
         if trimmed == "n" || trimmed == "no" {
             switchy_process::println!("skipped terminfo installation");

@@ -234,10 +234,7 @@ impl TerminalProfileProvider for GhosttyProvider {
         {
             return 90;
         }
-        if Self::config_paths(env)
-            .iter()
-            .any(switchy_fs::exists)
-        {
+        if Self::config_paths(env).iter().any(switchy_fs::exists) {
             return 30;
         }
         0

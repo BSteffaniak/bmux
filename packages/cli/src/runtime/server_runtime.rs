@@ -1,6 +1,6 @@
 use bmux_error::{Context, Result};
 use std::path::PathBuf;
-#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 use std::time::Duration;
 
 #[cfg(any(
@@ -84,7 +84,10 @@ pub(super) async fn wait_until_server_stopped(
     }
 }
 
-#[cfg_attr(feature = "simulator", path = "server_runtime/simulated_observation.rs")]
+#[cfg_attr(
+    feature = "simulator",
+    path = "server_runtime/simulated_observation.rs"
+)]
 mod observation;
 pub(super) use observation::ProcessObservation;
 
@@ -246,8 +249,8 @@ mod tests {
 
     #[test]
     fn pid_publication_never_exposes_partial_contents() {
-        let root =
-            switchy_env::temp_dir().join(format!("bmux-pid-publish-{}", switchy_uuid::Uuid::new_v4()));
+        let root = switchy_env::temp_dir()
+            .join(format!("bmux-pid-publish-{}", switchy_uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("server.pid");
         publish_server_pid_file(&path, 111).unwrap();

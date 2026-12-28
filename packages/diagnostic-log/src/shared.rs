@@ -1,8 +1,8 @@
 //! A size-limited log that several processes append to.
 
-use switchy_fs::sync::{self as fs, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use switchy_fs::sync::{self as fs, File, OpenOptions};
 
 /// How much a [`SharedLog`] keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

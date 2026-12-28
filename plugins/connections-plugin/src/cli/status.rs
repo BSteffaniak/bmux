@@ -292,7 +292,9 @@ fn print_live_observations(live: &[LiveObservation]) {
 fn print_status(host: &HostView, client: &ClientView) {
     let status = &host.status;
     if !host.server_running {
-        switchy_process::println!("bmux server: not running for this runtime (showing stored state)");
+        switchy_process::println!(
+            "bmux server: not running for this runtime (showing stored state)"
+        );
     }
     switchy_process::println!(
         "Remote access: {} ({})",
@@ -370,7 +372,9 @@ fn print_status(host: &HostView, client: &ClientView) {
     switchy_process::println!();
     match &client.device_key {
         Some(key) => switchy_process::println!("This device: {key}"),
-        None => switchy_process::println!("This device: no device key yet (created when it first pairs)"),
+        None => switchy_process::println!(
+            "This device: no device key yet (created when it first pairs)"
+        ),
     }
     if client.saved_hosts.is_empty() {
         switchy_process::println!("No saved hosts. Pair one with `bmux connect --pair`.");
@@ -420,7 +424,10 @@ pub async fn log(context: &NativeCommandContext) -> Result<i32> {
     }
     switchy_process::println!(
         "{:<10} {:<14} {:<20} {:<10} DETAIL",
-        "WHEN", "EVENT", "DEVICE", "ROLE"
+        "WHEN",
+        "EVENT",
+        "DEVICE",
+        "ROLE"
     );
     for event in &events {
         switchy_process::println!(

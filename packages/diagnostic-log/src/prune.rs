@@ -356,7 +356,9 @@ mod tests {
         fn set_age(&self, name: &str, age: Duration) {
             let time = SystemTime::now() - age;
             for entry in std::fs::read_dir(self.dir(name)).unwrap() {
-                let file = std::fs::File::options().write(true).open(entry.unwrap().path());
+                let file = std::fs::File::options()
+                    .write(true)
+                    .open(entry.unwrap().path());
                 file.unwrap().set_modified(time).unwrap();
             }
             #[cfg(unix)]

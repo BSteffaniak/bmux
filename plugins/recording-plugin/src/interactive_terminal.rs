@@ -1,7 +1,7 @@
 //! Undecorated recorded-execution frontend. The server owns parsing and query replies.
 use bmux_plugin_sdk::rt;
-use switchy_process::IsTerminal;
 use std::time::Duration;
+use switchy_process::IsTerminal;
 
 use bmux_attach_pipeline::scene_pipeline::UndecoratedGridPresenter;
 use bmux_attach_pipeline::terminal::{TerminalIo, TerminalOptions};

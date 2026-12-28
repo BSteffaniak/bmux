@@ -7,7 +7,7 @@ use std::io::Write;
 #[derive(Debug)]
 pub(super) struct Lease {
     #[cfg(target_os = "linux")]
-    path: std::path::PathBuf,
+    pub(super) path: std::path::PathBuf,
     #[cfg(target_os = "linux")]
     identity: (u64, u64),
     #[cfg(target_os = "linux")]

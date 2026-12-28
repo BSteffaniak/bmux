@@ -73,7 +73,8 @@ pub fn run_logs_profiles_list(state_dir: &std::path::Path, as_json: bool) -> Res
         let marker = if summary.active { "*" } else { " " };
         switchy_process::println!(
             "{marker} {} ({} filters)",
-            summary.name, summary.filter_count
+            summary.name,
+            summary.filter_count
         );
     }
     Ok(0)
@@ -203,8 +204,7 @@ fn active_log_watch_prefix() -> &'static str {
             .logs_dir()
             .join("server")
             .join("latest"),
-    )
-    {
+    ) {
         "server"
     } else {
         BMUX_LOG_FILE_PREFIX

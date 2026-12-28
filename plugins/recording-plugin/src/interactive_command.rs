@@ -2,8 +2,8 @@
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_recording_plugin_api::recording_process_v4 as process;
-use switchy_process::IsTerminal;
 use std::path::{Path, PathBuf};
+use switchy_process::IsTerminal;
 use switchy_uuid::Uuid;
 
 #[derive(Default)]

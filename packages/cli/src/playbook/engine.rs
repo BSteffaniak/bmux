@@ -306,8 +306,10 @@ impl RealAttachPlaybookRuntime {
             .as_ref()
             .and_then(crate::runtime::attach::observer::AttachObserver::latest)
         {
-            self.required_frame_after
-                .store(snapshot.revision, switchy_thread::sync::atomic::Ordering::Release);
+            self.required_frame_after.store(
+                snapshot.revision,
+                switchy_thread::sync::atomic::Ordering::Release,
+            );
         }
         self.input_resolved
             .store(false, switchy_thread::sync::atomic::Ordering::Release);
@@ -320,9 +322,9 @@ impl RealAttachPlaybookRuntime {
             })
             .map_err(|_| bmux_error::err!("real attachment exited before accepting input"))?;
         let committed = switchy_async::time::timeout_at(deadline.into(), completion)
-        .await
-        .context("real attachment action completion timed out; input target is unresolved")?
-        .context("real attachment exited before committing the submitted action")?;
+            .await
+            .context("real attachment action completion timed out; input target is unresolved")?
+            .context("real attachment exited before committing the submitted action")?;
         self.input_resolved
             .store(true, switchy_thread::sync::atomic::Ordering::Release);
         Ok(committed)

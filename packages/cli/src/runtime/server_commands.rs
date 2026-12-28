@@ -429,18 +429,23 @@ fn report_previous_shutdown(receipt: &ShutdownReceipt) -> Result<u8> {
     // identity or outcome of a newly selected server instance.
     switchy_process::eprintln!(
         "Server is not reachable. Last recorded shutdown: PID {}, started at {} (historical result).",
-        receipt.pid, receipt.started_at_epoch_ms
+        receipt.pid,
+        receipt.started_at_epoch_ms
     );
     if let Some(error) = &receipt.error {
         bmux_error::bail!("last recorded shutdown cleanup failed: {error}");
     }
-    switchy_process::println!("Last recorded shutdown cleanup completed; no current server identity is available.");
+    switchy_process::println!(
+        "Last recorded shutdown cleanup completed; no current server identity is available."
+    );
     Ok(0)
 }
 
 fn report_local_stop(proof: CleanupProof) -> Result<u8> {
     match proof {
-        CleanupProof::Complete => switchy_process::println!("bmux server stopped; cleanup completed"),
+        CleanupProof::Complete => {
+            switchy_process::println!("bmux server stopped; cleanup completed");
+        }
         CleanupProof::Failed(error) => {
             bmux_error::bail!("bmux server exited, but cleanup failed: {error}")
         }

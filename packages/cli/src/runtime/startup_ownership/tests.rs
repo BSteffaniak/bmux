@@ -46,7 +46,13 @@ fn clean_release_is_not_extended_by_an_inherited_open_description() {
     let first = StartupOwnership::acquire(&paths).unwrap();
     // try_clone shares the same open file description as a descriptor inherited
     // by fork, without racing another thread or relying on exec timing.
-    let inherited = first.claim_file.lock().unwrap().inner().try_clone().unwrap();
+    let inherited = first
+        .claim_file
+        .lock()
+        .unwrap()
+        .inner()
+        .try_clone()
+        .unwrap();
     assert!(StartupOwnership::acquire(&paths).is_err());
     drop(first);
     let replacement = StartupOwnership::acquire(&paths).unwrap();
@@ -91,7 +97,6 @@ fn simultaneous_server_starts_have_one_lifetime_owner() {
 #[cfg(unix)]
 #[test]
 fn clean_stop_socket_owner_fixture() {
-
     let Some(root) = switchy_env::var_os("BMUX_CLEAN_STOP_FIXTURE_ROOT") else {
         return;
     };
@@ -416,16 +421,17 @@ fn companion_started_through_a_descriptor_keeps_its_process_name() {
 
     let image = File::open(switchy_env::current_exe().unwrap()).unwrap();
     // The child resolves this in its own table, before close-on-exec applies.
-    let output = switchy_process::Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()))
-        .arg0("/opt/bmux/bmux-companion-name")
-        .args([
-            "--exact",
-            "runtime::startup_ownership::tests::process_name_fixture",
-        ])
-        .env("BMUX_PROCESS_NAME_TEST", "1")
-        .stdin(switchy_process::Stdio::null())
-        .output()
-        .unwrap();
+    let output =
+        switchy_process::Command::new(format!("/proc/self/fd/{}", image.inner().as_raw_fd()))
+            .arg0("/opt/bmux/bmux-companion-name")
+            .args([
+                "--exact",
+                "runtime::startup_ownership::tests::process_name_fixture",
+            ])
+            .env("BMUX_PROCESS_NAME_TEST", "1")
+            .stdin(switchy_process::Stdio::null())
+            .output()
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

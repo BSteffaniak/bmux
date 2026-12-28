@@ -2,8 +2,8 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use switchy_thread::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use switchy_thread::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use switchy_time::Instant;
 
 /// How long dropping a [`BackgroundGuard`] waits for the queued lines.

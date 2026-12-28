@@ -14,9 +14,9 @@ use bmux_recording_protocol::{
     RecordingRollingStatus, RecordingStatus, RecordingSummary, read_frames,
 };
 use std::collections::{BTreeMap, HashSet};
-use switchy_process::IsTerminal;
 use std::path::Path;
 use std::time::Duration;
+use switchy_process::IsTerminal;
 use switchy_uuid::Uuid;
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
@@ -297,7 +297,9 @@ fn outcome_of(
 fn print_failure(failure: &RecordingFailure) {
     switchy_process::println!(
         "failed recording: {} reason={} path={}",
-        failure.recording_id, failure.reason, failure.path
+        failure.recording_id,
+        failure.reason,
+        failure.path
     );
 }
 
@@ -852,7 +854,11 @@ async fn run_list(
     }
     switchy_process::println!(
         "{:<36} {:<18} {:<11} {:>8} {:>10}",
-        "ID", "NAME", "STATUS", "EVENTS", "SIZE"
+        "ID",
+        "NAME",
+        "STATUS",
+        "EVENTS",
+        "SIZE"
     );
     for recording in &recordings {
         switchy_process::println!(
@@ -949,7 +955,9 @@ async fn run_cut(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i32>
         }
         recording_types::RecordingJobStatus::Failed if job.recording_id.is_some() => {
             let reason = job.error.as_deref().unwrap_or("recording export failed");
-            switchy_process::eprintln!("bmux warning: recording cut created but export failed: {reason}");
+            switchy_process::eprintln!(
+                "bmux warning: recording cut created but export failed: {reason}"
+            );
             switchy_process::println!("recording cut created: {recording_path}");
             Ok(0)
         }
@@ -1144,7 +1152,12 @@ async fn run_inspect(
     for event in filtered {
         switchy_process::println!(
             "seq={} t={} kind={:?} session={:?} pane={:?} client={:?}",
-            event.seq, event.mono_ns, event.kind, event.session_id, event.pane_id, event.client_id
+            event.seq,
+            event.mono_ns,
+            event.kind,
+            event.session_id,
+            event.pane_id,
+            event.client_id
         );
     }
     Ok(0)
@@ -1876,7 +1889,8 @@ fn print_perf_analysis_text(report: &PerfAnalysisReport) {
     switchy_process::println!("recording perf analysis");
     switchy_process::println!(
         "events: total={} custom={}",
-        report.total_events, report.custom_events
+        report.total_events,
+        report.custom_events
     );
     if !report.counters.is_empty() {
         switchy_process::println!("counters:");

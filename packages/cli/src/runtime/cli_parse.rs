@@ -200,7 +200,9 @@ fn repair_or(
 ) -> Result<ParsedRuntimeCli> {
     if let Some(cli) = repair_command(argv) {
         // Not only what the command itself finds may be wrong.
-        switchy_process::eprintln!("bmux warning: bmux cannot start with its configuration: {error:#}");
+        switchy_process::eprintln!(
+            "bmux warning: bmux cannot start with its configuration: {error:#}"
+        );
         return Ok(without_plugins(cli, config_overrides));
     }
     Err(error.context(

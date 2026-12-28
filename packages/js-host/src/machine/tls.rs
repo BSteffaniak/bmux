@@ -444,7 +444,7 @@ impl Facts {
                 Some(ProtocolVersion::TLSv1_2) => "TLSv1.2",
                 _ => "TLSv1.3",
             },
-            cipher: suite.map(cipher).unwrap_or_default(),
+            cipher: suite.map_or_default(cipher),
             protocol: protocol.map(<[u8]>::to_vec),
             name,
             problem,

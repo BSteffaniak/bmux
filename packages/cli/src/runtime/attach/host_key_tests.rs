@@ -56,7 +56,7 @@ mod linux {
     /// A pty whose slave an attach's input thread reads.
     pub struct Tty {
         input: RawFencedInput,
-        master: switchy_fs::sync::File,
+        master: std::fs::File,
         _owner: MutexGuard<'static, ()>,
     }
 
@@ -78,8 +78,8 @@ mod linux {
             // SAFETY: `openpty` returned two distinct descriptors this test owns.
             let (master, slave) = unsafe {
                 (
-                    switchy_fs::sync::File::from_raw_fd(master),
-                    switchy_fs::sync::File::from_raw_fd(slave),
+                    std::fs::File::from_raw_fd(master),
+                    std::fs::File::from_raw_fd(slave),
                 )
             };
             let mut attributes = std::mem::MaybeUninit::<libc::termios>::uninit();

@@ -736,7 +736,8 @@ fn surface_metrics() {
             .join(" | ");
         switchy_process::println!(
             "{}: {phases} | {} B out/frame",
-            scenario.name, scenario.output_bytes_per_frame
+            scenario.name,
+            scenario.output_bytes_per_frame
         );
     }
     report.write_and_check();

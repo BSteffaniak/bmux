@@ -3298,9 +3298,13 @@ async fn run_interactive_dsl_command(
         Ok(detail) => {
             let elapsed_ms = started.elapsed().as_millis();
             if let Some(detail) = detail {
-                switchy_process::eprintln!("interactive command ok: {action_name} ({elapsed_ms}ms) - {detail}");
+                switchy_process::eprintln!(
+                    "interactive command ok: {action_name} ({elapsed_ms}ms) - {detail}"
+                );
             } else {
-                switchy_process::eprintln!("interactive command ok: {action_name} ({elapsed_ms}ms)");
+                switchy_process::eprintln!(
+                    "interactive command ok: {action_name} ({elapsed_ms}ms)"
+                );
             }
         }
         Err(err) => {

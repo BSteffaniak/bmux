@@ -312,11 +312,11 @@ mod platform {
     }
 
     fn elevate_primary_runtime_workers(target_nice: Option<libc::c_int>) -> usize {
-        let Ok(entries) = switchy_fs::sync::read_dir("/proc/self/task") else {
+        let Ok(entries) = switchy_fs::sync::read_dir_sorted("/proc/self/task") else {
             return 0;
         };
         let mut updated = 0usize;
-        for entry in entries.flatten() {
+        for entry in entries {
             let Some(tid_str) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };

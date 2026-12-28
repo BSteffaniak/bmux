@@ -895,7 +895,11 @@ fn print_sandbox_status_text(snapshot: &SandboxStatusSnapshot) {
         for source in &snapshot.by_source {
             switchy_process::println!(
                 "  {:<17} total={} running={} failed={} stopped={}",
-                source.source, source.total, source.running, source.failed, source.stopped
+                source.source,
+                source.total,
+                source.running,
+                source.failed,
+                source.stopped
             );
         }
     }
@@ -1313,7 +1317,10 @@ fn print_triage_text(snapshot: &TriageSnapshot) {
     );
     switchy_process::println!(
         "triage_target: {} source={} status={} running={}",
-        snapshot.target.id, snapshot.target.source, snapshot.target.status, snapshot.target.running
+        snapshot.target.id,
+        snapshot.target.source,
+        snapshot.target.status,
+        snapshot.target.running
     );
     if snapshot.selection.defaulted_to_latest_failed {
         switchy_process::println!("selection: defaulted to --latest-failed");
@@ -1949,7 +1956,10 @@ fn print_bundle_verify_text(report: &BundleVerifyReport) {
         for issue in &report.issues {
             switchy_process::println!(
                 "  path={} field={} expected={} actual={}",
-                issue.path, issue.field, issue.expected, issue.actual
+                issue.path,
+                issue.field,
+                issue.expected,
+                issue.actual
             );
         }
     }
@@ -2504,11 +2514,17 @@ pub(super) fn run_sandbox_cleanup(
             let status = if entry.removed { "removed" } else { "kept" };
             switchy_process::println!(
                 "  {status}: {} (source: {}, status: {}, age: {}s, reason: {})",
-                entry.path, entry.source, entry.status, entry.age_secs, entry.reason
+                entry.path,
+                entry.source,
+                entry.status,
+                entry.age_secs,
+                entry.reason
             );
         }
         if dry_run {
-            switchy_process::println!("{orphaned} orphaned sandbox(es) found (dry run, not removed)");
+            switchy_process::println!(
+                "{orphaned} orphaned sandbox(es) found (dry run, not removed)"
+            );
         } else {
             let removed = scan.entries.iter().filter(|entry| entry.removed).count();
             switchy_process::println!(

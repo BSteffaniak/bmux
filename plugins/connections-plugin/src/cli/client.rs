@@ -10,9 +10,9 @@ use bmux_connections_plugin_api::pair_json::DeviceLine;
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin::{HostRuntimeApi, TypedServiceCaller};
 use bmux_plugin_sdk::{CoreCliCommandRequest, NativeCommandContext};
-use switchy_process::IsTerminal;
 use std::sync::Arc;
 use std::time::Duration;
+use switchy_process::IsTerminal;
 
 const CONNECT_VALUE_FLAGS: &[&str] = &["--name", "--device-name"];
 

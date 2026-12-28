@@ -505,7 +505,9 @@ async fn command_send(
         }
         if args.flag("stdin") {
             inputs += 1;
-            switchy_process::stdin().take(1_048_577).read_to_end(&mut data)?;
+            switchy_process::stdin()
+                .take(1_048_577)
+                .read_to_end(&mut data)?;
         }
         ensure!(
             inputs == 1,

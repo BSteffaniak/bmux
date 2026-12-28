@@ -6,8 +6,8 @@ use bmux_attach_pipeline::terminal::{TerminalIo, TerminalOptions};
 use bmux_error::{Context, Result, bail};
 use bmux_plugin_sdk::rt;
 use bmux_terminal::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use switchy_process::IsTerminal;
 use std::time::{Duration, Instant};
+use switchy_process::IsTerminal;
 
 pub(crate) const SPEED_MIN: f64 = 0.125;
 pub(crate) const SPEED_MAX: f64 = 32.0;
