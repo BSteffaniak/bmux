@@ -1176,6 +1176,40 @@ impl BmuxSnapshotOrchestrator {
         Ok(LiveRestore { summary, changes })
     }
 
+    /// [`Self::restore_apply`] in a task of its own, which ends the restore even
+    /// if whoever asked for it leaves: one that is abandoned halfway leaves
+    /// nothing saved. One that hangs is, `limit` after they left, as it keeps
+    /// every save waiting, the final one too.
+    ///
+    /// # Errors
+    /// As [`Self::restore_apply`], or the restore was abandoned.
+    pub async fn restore_to_the_end(
+        self: &Arc<Self>,
+        limit: std::time::Duration,
+    ) -> SnapshotOrchestratorResult<LiveRestore> {
+        let (asking, left) = switchy_async::sync::oneshot::channel::<()>();
+        let orchestrator = Arc::clone(self);
+        let restoring = bmux_plugin_sdk::rt::spawn_named("snapshot-restore", async move {
+            let hangs = async {
+                let _ = left.await;
+                bmux_plugin_sdk::rt::time::sleep(limit).await;
+            };
+            switchy_async::select! {
+                restored = orchestrator.restore_apply() => restored,
+                () = hangs => {
+                    warn!("{UNFINISHED} within {limit:?} after whoever asked for it left");
+                    orchestrator.record_saving(None);
+                    Err(SnapshotOrchestratorError::Other(UNFINISHED.into()))
+                }
+            }
+        });
+        let restored = restoring
+            .await
+            .map_err(|error| SnapshotOrchestratorError::Other(format!("{UNFINISHED}: {error}")))?;
+        drop(asking);
+        restored
+    }
+
     // Caller holds the lifecycle lock until every participant has restored.
     async fn restore_locked(&self, saving: bool) -> SnapshotOrchestratorResult<RestoreSummary> {
         self.block_writes()?;
@@ -2267,32 +2301,34 @@ mod tests {
         orchestrator.stop_debounce().await.unwrap();
     }
 
+    /// Restores once it is released, as it is told to.
+    struct Restoring {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<bool>>,
+    }
+    impl StatefulPlugin for Restoring {
+        fn id(&self) -> PluginEventKind {
+            TEST_ID
+        }
+        fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
+            Ok(StatefulPluginSnapshot::new(TEST_ID, 1, vec![7]))
+        }
+        fn restore_snapshot(&self, _: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
+            self.entered.send(()).unwrap();
+            if self.release.lock().unwrap().recv().unwrap() {
+                return Ok(());
+            }
+            Err(StatefulPluginError::RestoreFailed {
+                plugin: TEST_ID.to_string(),
+                details: "simulated restore failure".into(),
+            })
+        }
+    }
+
     /// What a restore has changed so far is never saved over the file it
     /// restores from. After a failed one, a copy of that file is kept first.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_save_waits_for_a_restore_and_follows_a_copy_after_one_that_failed() {
-        struct Restoring {
-            entered: std::sync::mpsc::Sender<()>,
-            release: Mutex<std::sync::mpsc::Receiver<bool>>,
-        }
-        impl StatefulPlugin for Restoring {
-            fn id(&self) -> PluginEventKind {
-                TEST_ID
-            }
-            fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
-                Ok(StatefulPluginSnapshot::new(TEST_ID, 1, vec![7]))
-            }
-            fn restore_snapshot(&self, _: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
-                self.entered.send(()).unwrap();
-                if self.release.lock().unwrap().recv().unwrap() {
-                    return Ok(());
-                }
-                Err(StatefulPluginError::RestoreFailed {
-                    plugin: TEST_ID.to_string(),
-                    details: "simulated restore failure".into(),
-                })
-            }
-        }
         for succeeds in [true, false] {
             let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
@@ -2752,6 +2788,88 @@ mod tests {
                 return Box::pin(std::future::pending());
             }
             self.0.invoke(operation, payload)
+        }
+    }
+
+    /// Whoever asked for a restore leaves: it goes on to its end all the same,
+    /// and saving after it. One that hangs is given up, and people are told.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restore_ends_though_whoever_asked_for_it_leaves() {
+        for hangs in [false, true] {
+            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let mut limit = bmux_test_support::wait::HANG_GUARD;
+            let orchestrator = Arc::new(if hangs {
+                limit = std::time::Duration::from_millis(50);
+                let (registry, _) = new_registry_with_counter(5);
+                let handle = registry.read().unwrap().0[0].clone();
+                let points = Arc::new(bmux_plugin::ExtensionPoints::new());
+                points.adopt_owner("bmux.snapshot");
+                contribute(
+                    &points,
+                    "test.stalls",
+                    vec![TEST_ID.as_str().to_owned()],
+                    Arc::new(Stalls(Handle(handle), entered_tx)),
+                );
+                BmuxSnapshotOrchestrator::new(Some(path.clone())).with_contributions(Some(
+                    bmux_plugin::owned_extensions::OwnedExtensions::local(
+                        points,
+                        "bmux.snapshot".into(),
+                    ),
+                ))
+            } else {
+                let mut registry = StatefulPluginRegistry::new();
+                registry.push(StatefulPluginHandle::new(Restoring {
+                    entered: entered_tx,
+                    release: Mutex::new(released),
+                }));
+                orchestrator_over(
+                    Some(path.clone()),
+                    Arc::new(SnapshotDirtyFlag::new()),
+                    Arc::new(RwLock::new(registry)),
+                )
+            });
+            orchestrator.restore_if_present().await.unwrap();
+            orchestrator.save_now().await.unwrap();
+
+            let restoring = Arc::clone(&orchestrator);
+            let asking =
+                switchy_async::task::spawn(
+                    async move { restoring.restore_to_the_end(limit).await },
+                );
+            switchy_async::task::spawn_blocking(move || {
+                entered_rx.recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            asking.abort();
+            // It leaves at once, and does not wait for the restore.
+            let left = switchy_async::time::timeout(std::time::Duration::from_secs(10), asking);
+            assert!(left.await.expect("it leaves").is_err());
+            if !hangs {
+                release.send(true).unwrap();
+            }
+            // Only once the restore is over.
+            let lock = switchy_async::time::timeout(
+                bmux_test_support::wait::HANG_GUARD,
+                orchestrator.finalized.lock(),
+            );
+            drop(lock.await.expect("saves wait for ever"));
+            assert_eq!(orchestrator.writes_allowed().unwrap(), !hangs);
+            if hangs {
+                switchy_async::time::timeout(
+                    bmux_test_support::wait::HANG_GUARD,
+                    orchestrator.not_saved().wait_for(Option::is_some),
+                )
+                .await
+                .expect("people are told")
+                .unwrap();
+            }
+            orchestrator.save_now().await.unwrap();
+            assert!(orchestrator.writes_allowed().unwrap());
         }
     }
 

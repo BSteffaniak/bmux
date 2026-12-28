@@ -70,6 +70,8 @@ const DEFAULT_DEBOUNCE_MS: u64 = 1_000;
 /// further failure up to [`LONGEST_SAVE_RETRY_PAUSE`].
 const SAVE_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 const LONGEST_SAVE_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a restore goes on once whoever asked for it left.
+const RESTORE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Most participants one snapshot serves through its participant services.
 const MAX_PARTICIPANTS: usize = 256;
 
@@ -459,7 +461,7 @@ impl snapshot_commands::v2::SnapshotCommands for SnapshotPlugin {
             Ok(orchestrator) => orchestrator,
             Err(error) => return Ok(Err(error)),
         };
-        let restored = orchestrator.restore_apply().await;
+        let restored = orchestrator.restore_to_the_end(RESTORE_LIMIT).await;
         Ok(restored
             .map(|restored| {
                 let (brought_back, left) = restored

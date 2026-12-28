@@ -585,7 +585,8 @@ collection, replacement and finalization.
   is: sessions and their contexts, workspaces, the places of tabs, personal views.
   It is refused, before it changes anything, when a participant rejects its
   section. It keeps saves waiting until it is done. After one that failed or was
-  abandoned, nothing is saved before a copy of the file it read is kept.
+  abandoned, nothing is saved before a copy of the file it read is kept. Whoever
+  asked for it may leave: it goes on, for 30 seconds at most if it hangs.
 - At startup, workspaces, places and personal views are added in the same way to
   those in the plugins' own storage.
 - The plugin's host lifecycle startup step restores the saved file after
