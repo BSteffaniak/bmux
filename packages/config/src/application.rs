@@ -527,9 +527,7 @@ fn resolve_family(
     target: Option<&ConfigScopeTarget>,
     context: &ConfigEvaluationContext,
 ) -> Result<(bmux_toml::Value, ConfigFamilyResolution)> {
-    use bmux_config_composition::{
-        ConfigValue, Document, MergePolicy, PathSegment, SourceId, TomlCodec,
-    };
+    use bmux_config_composition::{ConfigValue, Document, PathSegment, SourceId, TomlCodec};
     let mut merged_document = Document::new(ConfigValue::Table(BTreeMap::new()), SourceId(0));
     for (index, document) in family.documents.iter().enumerate() {
         let Some(mut value) = document.value.clone() else {
@@ -557,14 +555,13 @@ fn resolve_family(
         let value = TomlCodec::from_toml(value).map_err(|error| ConfigError::ParseError {
             error: error.to_string(),
         })?;
-        merged_document
-            .merge(
-                Document::new(value, SourceId(index + 1)),
-                &MergePolicy::default(),
-            )
-            .map_err(|error| ConfigError::ParseError {
-                error: error.to_string(),
-            })?;
+        super::rebound::merge(
+            &mut merged_document,
+            Document::new(value, SourceId(index + 1)),
+        )
+        .map_err(|error| ConfigError::ParseError {
+            error: error.to_string(),
+        })?;
     }
     let (document, resolution, _) = super::resolve_composed_document_with_context(
         merged_document,

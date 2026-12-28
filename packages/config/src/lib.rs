@@ -19,6 +19,7 @@ mod atomic_write;
 mod check;
 mod document_composition;
 mod engine;
+mod rebound;
 
 #[cfg(test)]
 mod compatibility_tests;
@@ -1030,7 +1031,7 @@ fn resolve_composed_document_with_context(
     CompositionResolution,
     Vec<CompositionLayerChange>,
 )> {
-    use bmux_config_composition::{MergePolicy, TomlCodec};
+    use bmux_config_composition::TomlCodec;
     let raw = TomlCodec::to_toml(&raw_document.value).map_err(document_composition::error)?;
     is_startup_snapshot(&raw)?;
     let mut raw_table = raw
@@ -1089,8 +1090,7 @@ fn resolve_composed_document_with_context(
         match layer.as_str() {
             "defaults" => {}
             "config" => {
-                resolved
-                    .merge(raw_document.clone(), &MergePolicy::default())
+                rebound::merge(&mut resolved, raw_document.clone())
                     .map_err(document_composition::error)?;
             }
             "profile:active" => {
@@ -1102,16 +1102,12 @@ fn resolve_composed_document_with_context(
                     });
                 };
                 let patch = document_composition::profile(active_profile, &profiles)?;
-                resolved
-                    .merge(patch, &MergePolicy::default())
-                    .map_err(document_composition::error)?;
+                rebound::merge(&mut resolved, patch).map_err(document_composition::error)?;
             }
             _ if layer.starts_with("profile:") => {
                 let profile_id = layer.trim_start_matches("profile:");
                 let patch = document_composition::profile(profile_id, &profiles)?;
-                resolved
-                    .merge(patch, &MergePolicy::default())
-                    .map_err(document_composition::error)?;
+                rebound::merge(&mut resolved, patch).map_err(document_composition::error)?;
             }
             unknown => {
                 return Err(ConfigError::InvalidValue {

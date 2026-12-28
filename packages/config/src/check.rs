@@ -1076,6 +1076,17 @@ mod tests {
     }
 
     #[test]
+    fn another_name_of_a_default_key_is_no_problem() {
+        let keys = "[keybindings.scroll]\n\"down\" = \"scroll_down_line\"\n\
+                    \"up\" = \"scroll_up_line\"\n\"left\" = \"scroll_up_page\"\n";
+        assert_eq!(check(keys), [""; 0]);
+        assert_eq!(
+            check(&format!("{keys}\"arrow_down\" = \"scroll_bottom\"\n")),
+            ["line 2: keybindings.scroll.down: the same keys as `arrow_down`"]
+        );
+    }
+
+    #[test]
     fn a_profile_that_turns_off_the_prefix_of_another_is_named() {
         let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let file = dir.path().join("bmux.toml");

@@ -1,10 +1,10 @@
 //! BMUX profile syntax adapted to the shared provenance-preserving graph resolver.
 use crate::{
     ConfigError, Result, built_in_composition_profiles, canonical_profile_id,
-    parse_composition_config,
+    parse_composition_config, rebound,
 };
 use bmux_config_composition::{
-    ConfigValue, Document, MergePolicy, PathSegment, Profile, ProfileLimits, SourceId, TomlCodec,
+    ConfigValue, Document, PathSegment, Profile, ProfileLimits, SourceId, TomlCodec,
 };
 use std::collections::BTreeMap;
 
@@ -70,7 +70,7 @@ pub fn profile(name: &str, profiles: &BTreeMap<String, Profile<Document>>) -> Re
             max_depth: usize::MAX,
             max_expansions: usize::MAX,
         },
-        |base, incoming| base.merge(incoming, &MergePolicy::default()),
+        rebound::merge,
     )
     .map_err(|error| ConfigError::InvalidValue {
         field: if error.kind == bmux_config_composition::ErrorKind::ProfileCycle {

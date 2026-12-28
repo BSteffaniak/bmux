@@ -19,7 +19,9 @@ fn from_engine(value: &ConfigValue) -> bmux_toml::Value {
 
 pub fn merge(base: &mut bmux_toml::Value, overlay: bmux_toml::Value) {
     let mut merged = into_engine(base.clone());
-    bmux_config_composition::merge_recursive_replace(&mut merged, into_engine(overlay));
+    let overlay = into_engine(overlay);
+    crate::rebound::give_way(&mut merged, &overlay);
+    bmux_config_composition::merge_recursive_replace(&mut merged, overlay);
     *base = from_engine(&merged);
 }
 
