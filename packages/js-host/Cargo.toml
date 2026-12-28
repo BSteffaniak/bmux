@@ -61,6 +61,10 @@ signal-hook = { workspace = true, features = ["iterator"] }
 [target.'cfg(windows)'.dependencies]
 bmux_terminal = { workspace = true }
 switchy_async = { workspace = true, features = ["signal"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
 
 # Elsewhere `rustix` has what hears of changes in files.
 [target.'cfg(not(any(target_os = "linux", target_os = "android")))'.dependencies]

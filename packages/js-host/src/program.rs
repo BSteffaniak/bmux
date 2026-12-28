@@ -65,6 +65,11 @@ impl Program {
         self.found().unwrap_or(&self.own)
     }
 
+    /// Whether `file` is this program, by either of its names.
+    pub fn is_own(&self, file: &str) -> bool {
+        file == self.own || file == self.path()
+    }
+
     /// What has to be the first argument if `file` is started to run a script: something only if
     /// the program has no other path for that.
     pub fn command_of(&self, file: &str) -> Option<&'static str> {
@@ -94,6 +99,8 @@ mod tests {
         assert_eq!(linked.command_of("/bin/true"), None);
         assert_eq!(count.get(), 0);
         assert_eq!(linked.path(), "/data/other");
+        assert!(linked.is_own("/data/other") && linked.is_own("/bin/own"));
+        assert!(!linked.is_own("own") && !linked.is_own("/bin/true"));
         // Who starts it by its own name means that.
         assert_eq!(linked.command_of("/bin/own"), None);
         assert_eq!(count.get(), 1);

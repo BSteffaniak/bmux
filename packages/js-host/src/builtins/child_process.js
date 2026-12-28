@@ -148,7 +148,6 @@
       else if (one === "ipc") {
         if (sync) throw fail(Error, "ERR_IPC_SYNC_FORK", "IPC cannot be used with synchronous forks");
         if (hasChannel) throw fail(Error, "ERR_IPC_ONE_PIPE", "Child process can have only one IPC pipe");
-        if (isWindows) throw unavailable("child_process.fork", " on Windows");
         hasChannel = true;
         return CHANNEL;
       } else if (one === "inherit") to = i;
@@ -348,6 +347,8 @@
       const streams = streamsOf(options.stdio || "pipe", false);
       const hasChannel = streams.includes(CHANNEL);
       wantString(options.file, "options.file");
+      // Node's channels are something else there.
+      if (hasChannel && isWindows && !natives.isOwn(options.file)) throw unavailable("child_process.fork", " of other programs than bmux js on Windows");
       const { args } = options;
       if (args != null && !isArray(args)) throw invalidType("options.args", "Array", args);
       this.spawnfile = options.file;
