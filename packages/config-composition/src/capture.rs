@@ -21,7 +21,7 @@ impl std::fmt::Debug for LoadContext {
 impl LoadContext {
     /// Construct from explicit inputs; invalid context returns InvalidContext.
     pub fn new(cwd: PathBuf, environment: BTreeMap<String, String>) -> Result<Self> {
-        if !cwd.is_absolute() {
+        if !fs::is_absolute(&cwd) {
             return Err(Error::new(ErrorKind::InvalidContext));
         }
         Ok(Self {
@@ -38,7 +38,7 @@ impl LoadContext {
         &self.environment
     }
     fn path(&self, path: &Path) -> PathBuf {
-        normalize(&if path.is_absolute() {
+        normalize(&if fs::is_absolute(path) {
             path.to_owned()
         } else {
             self.cwd.join(path)
@@ -1069,7 +1069,7 @@ impl CaptureState<'_> {
 /// Missing files are explicit errors; optional-file semantics belong to the caller.
 /// Contents are returned intentionally and must not be logged as diagnostics.
 pub fn capture_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
-    if !path.is_absolute() {
+    if !fs::is_absolute(path) {
         return Err(Error::new(ErrorKind::InvalidContext));
     }
     let canonical = fs::canonicalize(path).map_err(io_error)?;

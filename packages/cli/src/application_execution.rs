@@ -124,7 +124,7 @@ pub fn capture_slot(
     captured: &CapturedEnvironment,
 ) -> Result<ValidatedSlotContext> {
     ensure!(
-        manifest.is_absolute(),
+        switchy_fs::is_absolute(manifest),
         "slot manifest must be explicitly absolute"
     );
     bmux_slots::validate_slot_name(name)?;
@@ -145,7 +145,7 @@ pub fn capture_slot(
         &slot.log_dir,
     ] {
         ensure!(
-            path.is_absolute()
+            switchy_fs::is_absolute(path)
                 && !path
                     .components()
                     .any(|part| matches!(part, std::path::Component::ParentDir)),
@@ -155,7 +155,7 @@ pub fn capture_slot(
         ensure!(path.is_dir(), "missing slot directory: {}", path.display());
     }
     ensure!(
-        slot.binary.is_absolute()
+        switchy_fs::is_absolute(&slot.binary)
             && !slot
                 .binary
                 .components()
@@ -192,7 +192,7 @@ pub fn capture_slot(
         (slot.inherit_base && !no_base).then(bmux_slots::default_base_config_path);
     if let Some(path) = &base_config_path {
         ensure!(
-            path.is_absolute(),
+            switchy_fs::is_absolute(path),
             "slot base configuration path must be absolute"
         );
     }
@@ -272,7 +272,7 @@ fn digest(path: &Path) -> Result<String> {
 // symlinked owned directories, and missing directories rather than guessing.
 fn exact_directory(path: &Path) -> Result<()> {
     ensure!(
-        path.is_absolute() && path.is_dir(),
+        switchy_fs::is_absolute(path) && path.is_dir(),
         "missing absolute sandbox directory: {}",
         path.display()
     );
@@ -286,7 +286,7 @@ fn exact_directory(path: &Path) -> Result<()> {
 
 fn exact_file(path: &Path) -> Result<()> {
     ensure!(
-        path.is_absolute() && path.is_file(),
+        switchy_fs::is_absolute(path) && path.is_file(),
         "missing absolute sandbox file: {}",
         path.display()
     );
@@ -515,7 +515,7 @@ pub(crate) fn capture_bterm_snapshot(
         });
     }
     for source in &mut sources {
-        if !source.path.is_absolute() {
+        if !switchy_fs::is_absolute(&source.path) {
             source.path = cwd.join(&source.path);
         }
     }
@@ -611,7 +611,7 @@ fn read_bterm_snapshot(
     ensure!(
         documents
             .iter()
-            .all(|document| document.origin.is_absolute()
+            .all(|document| switchy_fs::is_absolute(&document.origin)
                 && (!document.required || document.value.is_some())),
         "invalid frozen Bterm source"
     );
@@ -656,7 +656,7 @@ fn validate_membership(descriptor: &Descriptor, path: &Path) -> Result<()> {
         "sandbox manifest root contains traversal"
     );
     ensure!(
-        Path::new(&manifest.paths.root).is_absolute()
+        switchy_fs::is_absolute(&manifest.paths.root)
             && switchy_fs::sync::canonicalize(&manifest.paths.root)? == *root,
         "sandbox manifest root mismatch"
     );
@@ -726,7 +726,7 @@ fn validate_configuration(descriptor: &Descriptor) -> Result<()> {
             let development: Development =
                 serde_json::from_slice(&switchy_fs::sync::read(development_path)?)?;
             ensure!(
-                development.version == 1 && development.cwd.is_absolute(),
+                development.version == 1 && switchy_fs::is_absolute(&development.cwd),
                 "invalid development descriptor"
             );
             ensure!(
@@ -775,7 +775,7 @@ fn validate_selectors(captured: &CapturedEnvironment, descriptor: &Descriptor) -
             "sandbox selector contains traversal: {key}"
         );
         ensure!(
-            selected.is_absolute()
+            switchy_fs::is_absolute(selected)
                 && switchy_fs::sync::canonicalize(selected)? == descriptor.root.join(relative),
             "conflicting sandbox path selector: {key}"
         );

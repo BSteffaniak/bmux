@@ -48,7 +48,7 @@ pub fn check_installation(root: Option<&Path>, data_dir: &str) -> Result<(), Str
 }
 
 fn validate_data_dir(data_dir: &str) -> Result<(), String> {
-    if !Path::new(data_dir).is_absolute() {
+    if !switchy_fs::is_absolute(data_dir) {
         return Err("tabs durable data directory must be nonempty and absolute".into());
     }
     Ok(())

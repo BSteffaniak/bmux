@@ -361,7 +361,7 @@ impl PluginManifest {
     #[must_use]
     pub fn resolve_entry_path(&self, base_dir: &Path) -> Option<PathBuf> {
         let entry = self.entry.as_ref()?;
-        if entry.is_absolute() {
+        if switchy_fs::is_absolute(entry) {
             Some(entry.clone())
         } else {
             Some(base_dir.join(entry))

@@ -1015,7 +1015,7 @@ pub(super) fn resolve_plugin_search_paths(
     // other configured paths are, never to wherever bmux happens to start:
     // a checked-out repository's `plugins/` must not become loadable code.
     for search_path in &config.plugins.search_paths {
-        let absolute = if search_path.is_absolute() {
+        let absolute = if switchy_fs::is_absolute(search_path) {
             search_path.clone()
         } else {
             paths.config_dir.join(search_path)

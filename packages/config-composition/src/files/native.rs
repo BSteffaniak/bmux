@@ -9,6 +9,11 @@ use std::path::Path;
 use std::fs::OpenOptions;
 pub use std::fs::{DirEntry, File, Metadata, canonicalize, metadata, read_dir, symlink_metadata};
 
+/// Whether `path` is absolute.
+pub fn is_absolute(path: &Path) -> bool {
+    path.is_absolute()
+}
+
 /// Open the regular file at `path`, never blocking on a special file.
 #[cfg(unix)]
 pub fn open(path: &Path) -> Result<File> {

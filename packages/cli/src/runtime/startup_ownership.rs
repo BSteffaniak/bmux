@@ -71,7 +71,7 @@ pub(super) fn inherit_companion_startup_fence(
     );
     let path = std::path::PathBuf::from(selected.context("missing companion startup fence path")?);
     ensure!(
-        path.is_absolute() && path == paths.runtime_dir.join("companion-startup.lock"),
+        switchy_fs::is_absolute(&path) && path == paths.runtime_dir.join("companion-startup.lock"),
         "companion startup fence selects different runtime"
     );
     #[cfg(all(unix, not(feature = "simulator")))]

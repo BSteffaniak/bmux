@@ -59,6 +59,7 @@ pub(crate) fn load(
 fn named_path(data: &[u8]) -> Result<PathBuf, &'static str> {
     let path = std::str::from_utf8(data).map_err(|_| "EINVAL: path is not UTF-8")?;
     let path = Path::new(path);
+    // simulation-safe: no simulated program names a file
     if !path.is_absolute() {
         return Err("EINVAL: path is not absolute");
     }

@@ -162,7 +162,7 @@ pub(crate) fn activate(
         .capture_limit_bytes
         .store(settings.capture_limit_bytes, Ordering::SeqCst);
     let runtime_dir = Path::new(&context.connection.runtime_dir);
-    if runtime_dir.is_absolute() {
+    if switchy_fs::is_absolute(runtime_dir) {
         authority.install_records(runtime_dir.join(RECORDS));
         remove_legacy_supervisor_state(runtime_dir, Path::new(&context.connection.state_dir));
     }
@@ -229,7 +229,7 @@ fn remove_legacy_supervisor_state(runtime_dir: &Path, state_dir: &Path) {
             }
         }
     }
-    if state_dir.is_absolute() {
+    if switchy_fs::is_absolute(state_dir) {
         let _ = switchy_fs::sync::remove_dir_all(state_dir.join("auxiliary-images"));
     }
 }

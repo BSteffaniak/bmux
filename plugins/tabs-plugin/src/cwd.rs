@@ -6,7 +6,6 @@
 use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::{self, InitialShellOptions, SpawnError};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
-use std::path::Path;
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -184,7 +183,7 @@ impl DirectoryPolicy {
 
     fn validate(&self, operation: &str) -> Result<(), String> {
         if let Self::Path { path } = self
-            && (!Path::new(path).is_absolute() || path.contains('\0'))
+            && (!switchy_fs::is_absolute(path) || path.contains('\0'))
         {
             return Err(format!(
                 "tabs cwd.{operation}.path must be an absolute path without NUL bytes"

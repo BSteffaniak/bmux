@@ -68,7 +68,9 @@ pub fn compose(
             layers
                 .iter()
                 .find_map(|(_, layer)| match layer {
-                    bmux_config_composition::Layer::File { path, .. } if path.is_absolute() => {
+                    bmux_config_composition::Layer::File { path, .. }
+                        if switchy_fs::is_absolute(path) =>
+                    {
                         path.parent().map(std::path::Path::to_owned)
                     }
                     _ => None,

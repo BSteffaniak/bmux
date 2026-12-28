@@ -60,8 +60,8 @@ impl Scoped {
             *activation = Some(context.activation);
         }
         let selected = (self.bind)(context, services)?;
-        if !selected.config.recordings_dir.is_absolute()
-            || !selected.config.rolling_recordings_dir.is_absolute()
+        if !switchy_fs::is_absolute(&selected.config.recordings_dir)
+            || !switchy_fs::is_absolute(&selected.config.rolling_recordings_dir)
         {
             return Err(PluginCommandError::failed(
                 "recording roots must be explicitly selected absolute paths",

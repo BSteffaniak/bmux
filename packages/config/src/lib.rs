@@ -707,7 +707,7 @@ fn changed_paths(before: &bmux_toml::Value, after: &bmux_toml::Value) -> Vec<Str
 
 fn resolve_config_override_path(value: &std::ffi::OsStr) -> PathBuf {
     let path = PathBuf::from(value);
-    if path.is_absolute() {
+    if switchy_fs::is_absolute(&path) {
         return path;
     }
     std::env::current_dir().map_or_else(|_| path.clone(), |cwd| cwd.join(path.clone()))
@@ -3378,7 +3378,7 @@ impl BmuxConfig {
     }
 
     fn resolve_relative_to_config_dir(paths: &ConfigPaths, value: &std::path::Path) -> PathBuf {
-        if value.is_absolute() {
+        if switchy_fs::is_absolute(value) {
             return value.to_path_buf();
         }
         let base = paths
@@ -3394,7 +3394,7 @@ impl BmuxConfig {
             return None;
         }
         let path = PathBuf::from(raw);
-        if path.is_absolute() {
+        if switchy_fs::is_absolute(&path) {
             return Some(path);
         }
         match std::env::current_dir() {

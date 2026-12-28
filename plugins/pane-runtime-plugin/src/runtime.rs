@@ -753,7 +753,7 @@ struct ResolvedPaneLaunch {
 
 fn path_like_program(program: &str) -> bool {
     let path = Path::new(program);
-    path.is_absolute() || path.components().count() > 1
+    switchy_fs::is_absolute(path) || path.components().count() > 1
 }
 
 fn program_is_usable(program: &str) -> bool {
@@ -8494,7 +8494,7 @@ fn validate_initial_shell_options(
     options: Option<&bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::InitialShellOptions>,
 ) -> Result<()> {
     if let Some(cwd) = options.and_then(|options| options.cwd.as_deref())
-        && (!Path::new(cwd).is_absolute() || !crate::files::is_dir(Path::new(cwd)))
+        && (!switchy_fs::is_absolute(cwd) || !crate::files::is_dir(Path::new(cwd)))
     {
         bmux_error::bail!("initial shell directory must be an available absolute directory: {cwd}");
     }

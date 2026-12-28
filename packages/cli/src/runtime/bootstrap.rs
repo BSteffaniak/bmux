@@ -1424,7 +1424,7 @@ fn windows_default_shell(
         path.into_iter()
             .flat_map(std::env::split_paths)
             .map(|directory| directory.join(program))
-            .find(|candidate| candidate.is_absolute() && candidate.is_file())
+            .find(|candidate| switchy_fs::is_absolute(candidate) && candidate.is_file())
     };
     ["pwsh.exe", "powershell.exe"]
         .into_iter()

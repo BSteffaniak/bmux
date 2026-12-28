@@ -17,9 +17,9 @@
 //! Base Directory specification requires.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use crate::{Error, ErrorKind, Result};
+use crate::{Error, ErrorKind, Result, files};
 
 /// Directory conventions to resolve [`AppDirs`] for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -180,5 +180,5 @@ pub(crate) fn absolute_var(
         .get(variable)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .filter(|path| Path::is_absolute(path))
+        .filter(|path| files::is_absolute(path))
 }

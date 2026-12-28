@@ -138,7 +138,10 @@ impl ManagedRun {
         generation: u64,
         owner: OwnerGone,
     ) -> Result<Self> {
-        ensure!(root.is_absolute(), "managed root must be absolute");
+        ensure!(
+            switchy_fs::is_absolute(&root),
+            "managed root must be absolute"
+        );
         Ok(Self {
             root,
             runtime,

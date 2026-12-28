@@ -396,7 +396,7 @@ fn resolve_cli_path_override(value: &str, flag: &str) -> Result<String> {
         bmux_error::bail!("{flag} requires a non-empty path")
     }
     let path = std::path::PathBuf::from(trimmed);
-    let resolved = if path.is_absolute() {
+    let resolved = if switchy_fs::is_absolute(&path) {
         path
     } else {
         std::env::current_dir()
