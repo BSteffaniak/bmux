@@ -4,6 +4,28 @@ Owns attachment-local theme selection for bmux. Declare the baseline theme in
 `[plugins.settings."bmux.theme"]`; use the picker for a temporary per-view
 selection and explicit default control to save a startup preference.
 
+## The Appearance Panel
+
+`theme pick` opens the panel in the attached client. It shows every theme as a
+small bmux in the theme's own colors, and changes borders. Moving through it
+changes the real window at once; Enter keeps the look and Esc puts back exactly
+what was there.
+
+- **All windows** (the usual choice) saves the look as the one windows start with
+  and brings it to every attached window that has none of its own. **This
+  window** (Ctrl+T) keeps it in the caller's window until that detaches.
+- Changes to borders lie on top of whatever theme is in use.
+- **Edit** changes a theme's colors, with a warning where text would be hard to
+  read, and saves it as an ordinary file in the `themes` folder.
+- Ctrl+P takes the panel out of the way to look at the window.
+- `reduced_motion = true` in `[plugins.settings."bmux.theme"]` changes the panel's
+  colors at once instead of fading them.
+
+The panel uses `appearance-v1` for what it shows and keeps, on top of the
+preview of `theme-control-v1`: whatever ends the preview, also a lost client,
+restores the window. A closed panel does nothing. Hosts that keep no
+presentation for the plugin get the prompt described below.
+
 A theme's settings provider marked `external = true` belongs to the plugin
 serving the settings-provider protocol (`bmux_theme_plugin_api`:
 `theme-settings-form` and `theme-settings-commands`), which builds its form and
@@ -31,15 +53,17 @@ control values.
 
 Selection and preview are attachment-local, keyed only by authenticated
 `caller_client_id`. Normal selection, confirmation, refresh, and component
-settings never persist a preference or publish global appearance. Missing caller
+settings of `theme-control-v1` never persist a preference or publish global
+appearance. Missing caller
 identity is rejected for view mutations. Appearance queries return that caller's
 effective preview/selection over its scoped configuration; unattached queries
 inspect the baseline without applying decorations.
 
 `theme-control-v1.current-default` and `select-default` inspect and explicitly
 save the durable startup default. `reset-view` returns the caller to its latest
-requested scoped baseline/default. Default changes affect new/reset views, not
-existing views. The explicit `default_theme` preference uses the version-1 JSON
+requested scoped baseline/default. Default changes made there affect new/reset
+views, not existing views; `appearance-v1.keep` for all windows changes the
+views that follow the default as well. The explicit `default_theme` preference uses the version-1 JSON
 nullable `preset` representation and applies independently of the legacy
 `persistence` setting. Legacy `selected_theme` records remain readable under
 `persist_between_connects`, are not rewritten, and are superseded only when an

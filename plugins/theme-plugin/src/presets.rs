@@ -33,7 +33,10 @@ mod tests {
         for (name, text) in GALLERY {
             let theme: ThemeConfig = bmux_toml::from_str(text).expect(name);
             assert_eq!(theme.name, *name);
-            assert!(theme.description.is_some_and(|text| text.len() <= 40), "{name}");
+            assert!(
+                theme.description.is_some_and(|text| text.len() <= 40),
+                "{name}"
+            );
             let ground = color(theme.background.as_ref());
             let bar = color(theme.status.background.as_ref());
             light += usize::from(ground.relative_luminance() > 0.3);
@@ -48,10 +51,20 @@ mod tests {
                 ),
                 ("cursor", color(theme.cursor.as_ref()), ground, 3.0),
                 ("border", color(theme.border.active.as_ref()), ground, 3.0),
-                ("quiet border", color(theme.border.inactive.as_ref()), ground, 1.4),
+                (
+                    "quiet border",
+                    color(theme.border.inactive.as_ref()),
+                    ground,
+                    1.4,
+                ),
                 ("status", color(theme.status.foreground.as_ref()), bar, 4.5),
                 ("tab", color(theme.status.active_window.as_ref()), bar, 4.5),
-                ("mode", color(theme.status.mode_indicator.as_ref()), bar, 4.5),
+                (
+                    "mode",
+                    color(theme.status.mode_indicator.as_ref()),
+                    bar,
+                    4.5,
+                ),
             ] {
                 let ratio = color.contrast_ratio(under);
                 assert!(ratio >= least, "{name}: {what} has only {ratio:.2}");

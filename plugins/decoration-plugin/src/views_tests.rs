@@ -471,6 +471,45 @@ fn subscriptions_cancel_on_reapply_empty_clear_and_checkpoint_without_events() {
     assert_eq!(sender.receiver_count(), 0);
 }
 
+/// `apply-view-theme-extension-for`: the theme coordinator themes a client's
+/// view without a call from that client, and only one that exists.
+#[test]
+fn only_the_theme_themes_a_clients_view_for_it() {
+    let plugin = DecorationPlugin::new();
+    let (views, state) = (&plugin.views, &plugin.state);
+    let (watching, unknown) = (id(911), id(912));
+    let _ = call(
+        &plugin,
+        watching,
+        "decoration-view-v1",
+        "update-layout",
+        &layout(id(913), id(914), 20, 1),
+    );
+    let apply = |caller, client| {
+        views.apply_theme_for_client(
+            caller,
+            client,
+            state,
+            commands::ApplyViewThemeExtensionRequest {
+                toml: "[focused]\nstyle = 'thick'\nfg = '#ff0000'".into(),
+                config_dir_candidates: Vec::new(),
+            },
+            &crate::ScriptHostAccess::default(),
+        )
+    };
+    assert!(apply(Some("example.other"), watching).is_err());
+    assert!(apply(None, watching).is_err());
+    assert!(apply(Some("bmux.theme"), unknown).is_err());
+    assert!(views.entries.lock().unwrap().get(&unknown).is_none());
+    assert_eq!(apply(Some("bmux.theme"), watching), Ok(Ok(())));
+    let shown = views.entries.lock().unwrap()[&watching]
+        .lock()
+        .unwrap()
+        .state
+        .read_model(|model| model.current_theme.clone());
+    assert_eq!(shown.expect("theme").focused.style, "thick");
+}
+
 /// `restore-view-script-state-for`: the theme coordinator restores a
 /// client's checkpoint it made, without a call from that client; every other
 /// case is refused and leaves the checkpoint in place.

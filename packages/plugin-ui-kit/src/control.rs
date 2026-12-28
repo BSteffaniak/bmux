@@ -1,7 +1,7 @@
 //! Buttons, choices, fields and scrollbars.
 
 use bmux_color::{Rgb, lighten, mix};
-use bmux_plugin::{AttachInputModifiers, ExtensionRect as Rect};
+use bmux_plugin::{AttachInputModifiers, BorderGlyphs, ExtensionRect as Rect};
 use bmux_plugin_ui::Element;
 use bmux_text_edit::{TextDelete, TextEditBuffer, TextMotion};
 
@@ -62,7 +62,6 @@ impl<Msg: Clone> Button<Msg> {
         let end = out.text(2, 0, self.label.as_str(), on(fg, bg).bold());
         out.text(end + 1, 0, self.key, on(key, bg));
         hover(out.done(), lighten(bg, 0.14))
-            .key(format!("button-{}", self.label))
             .on_activate(self.msg.clone())
             .role("button")
     }
@@ -98,7 +97,10 @@ pub fn buttons<Msg: Clone>(
     let places = arrange(buttons, at.w);
     for (button, (x, y, wide)) in buttons.iter().zip(&places) {
         if *y < at.h {
-            parts.push((Rect::new(at.x + x, at.y + y, *wide, 1), button.draw(look)));
+            // Its place is in its name: a dialog may have the same button as what is under it.
+            let at = Rect::new(at.x + x, at.y + y, *wide, 1);
+            let key = format!("button-{}-{}-{}", at.x, at.y, button.label);
+            parts.push((at, button.draw(look).key(key)));
         }
     }
     places.last().map_or(0, |(_, y, _)| y + 1)
@@ -134,13 +136,10 @@ pub fn choice<Msg: Clone>(
         out.text(0, 0, format!(" {label} "), style);
         parts.push((
             Rect::new(at.x + x, at.y, wide, 1),
-            hover(
-                out.done(),
-                if index == chosen { bg } else { look.hover },
-            )
-            .key(format!("choice-{label}"))
-            .on_click(msg.clone())
-            .role("radio"),
+            hover(out.done(), if index == chosen { bg } else { look.hover })
+                .key(format!("choice-{}-{label}", at.y))
+                .on_click(msg.clone())
+                .role("radio"),
         ));
         x += wide;
     }
@@ -158,7 +157,7 @@ pub fn switch(out: &mut Paint, x: u16, y: u16, is_on: bool, look: &Palette, unde
     }
 }
 
-/// A one-line field over `under`: three rows with soft edges when `at` has them, or one.
+/// A one-line field over `under`: in a box of three rows when `at` has them, or one.
 /// Returns the caret's cell.
 pub fn field<Msg: Clone>(
     text: &TextEditBuffer,
@@ -169,12 +168,15 @@ pub fn field<Msg: Clone>(
     parts: &mut Placed<Msg>,
 ) -> (u16, u16) {
     let mut out = Paint::new();
-    let y = if at.h >= 3 { 1 } else { 0 };
-    out.fill(Rect::new(0, y, at.w, 1), bg);
+    let (y, bg) = if at.h >= 3 { (1, under) } else { (0, bg) };
     if at.h >= 3 {
-        let edge = on(bg, under);
-        out.text(0, 0, "▄".repeat(usize::from(at.w)), edge);
-        out.text(0, 2, "▀".repeat(usize::from(at.w)), edge);
+        out.border(
+            Rect::new(0, 0, at.w, 3),
+            BorderGlyphs::rounded(),
+            on(look.line, under),
+        );
+    } else {
+        out.fill(Rect::new(0, 0, at.w, 1), bg);
     }
     let start = out.text(2.min(at.w), y, icon, on(look.accent, bg));
     let cells = at.w.saturating_sub(start + 1);

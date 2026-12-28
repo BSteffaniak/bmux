@@ -31,12 +31,13 @@ fn router(preferences: &Preferences, writes: &Arc<Mutex<usize>>) -> TestServiceR
                 *writes.lock().expect("writes") += 1;
                 encode_service_message(&())
             }
-            ("bmux.decoration.write", "apply-view-theme-extension") => {
-                encode_service_message(&Ok::<
-                    (),
-                    bmux_decoration_plugin_api::decoration_state::ValidationResult,
-                >(()))
-            }
+            (
+                "bmux.decoration.write",
+                "apply-view-theme-extension" | "apply-view-theme-extension-for",
+            ) => encode_service_message(&Ok::<
+                (),
+                bmux_decoration_plugin_api::decoration_state::ValidationResult,
+            >(())),
             (
                 "bmux.decoration.write",
                 "checkpoint-view-script-state"
@@ -99,6 +100,8 @@ async fn serve(plugin: &ThemePlugin, context: NativeServiceContext) -> ServiceRe
     );
     let result = if context.request.service.interface_id == "theme-state" {
         control_contract::theme_state::v1::dispatch(plugin, call, context).await
+    } else if context.request.service.interface_id == "appearance-v1" {
+        control_contract::appearance_v1::v1::dispatch(plugin, call, context).await
     } else {
         control_contract::theme_control_v1::v1::dispatch(plugin, call, context).await
     };
@@ -846,4 +849,322 @@ fn an_expired_preview_with_no_owner_call_is_restored() {
             .recovery_required
             .load(std::sync::atomic::Ordering::Acquire)
     );
+}
+
+mod looks {
+    use super::*;
+    use control_contract::appearance_v1::client::{
+        DeleteThemeRequest, KeepRequest, SaveThemeRequest, ShowRequest,
+    };
+    use control_contract::appearance_v1::{BorderChanges, Draft, Gallery, LineChange};
+    use control_contract::theme_control_v1::client::{BeginPreviewRequest, CancelPreviewRequest};
+
+    fn preset(name: &str) -> ThemeSelection {
+        ThemeSelection::Preset { name: name.into() }
+    }
+
+    fn thick() -> BorderChanges {
+        BorderChanges {
+            focused: LineChange {
+                style: Some("thick".into()),
+                ..LineChange::default()
+            },
+            ..BorderChanges::default()
+        }
+    }
+
+    fn begin(plugin: &ThemePlugin, context: &NativeServiceContext) -> u64 {
+        let expected_revision = current(plugin, context).revision;
+        let token: Result<u64, String> = invoke(
+            plugin,
+            context,
+            "theme-control-v1",
+            "begin-preview",
+            &BeginPreviewRequest { expected_revision },
+        );
+        token.expect("preview")
+    }
+
+    fn show(
+        plugin: &ThemePlugin,
+        context: &NativeServiceContext,
+        token: u64,
+        (selection, changes): (ThemeSelection, BorderChanges),
+        draft: Option<Draft>,
+    ) -> Result<(), String> {
+        let request = ShowRequest {
+            token,
+            selection,
+            changes,
+            draft,
+        };
+        invoke(plugin, context, "appearance-v1", "show", &request)
+    }
+
+    fn keep(
+        plugin: &ThemePlugin,
+        context: &NativeServiceContext,
+        (selection, changes): (ThemeSelection, BorderChanges),
+        window_only: bool,
+    ) {
+        let token = begin(plugin, context);
+        let request = KeepRequest {
+            token,
+            selection,
+            changes,
+            window_only,
+        };
+        let kept: Result<Snapshot, String> =
+            invoke(plugin, context, "appearance-v1", "keep", &request);
+        kept.expect("kept");
+    }
+
+    fn gallery(plugin: &ThemePlugin, context: &NativeServiceContext) -> Gallery {
+        let gallery: Result<Gallery, String> =
+            invoke(plugin, context, "appearance-v1", "gallery", &());
+        gallery.expect("gallery")
+    }
+
+    /// The foreground, and the style of the border with the focus.
+    fn shown(plugin: &ThemePlugin, context: &NativeServiceContext) -> (String, String) {
+        let view = plugin.view(&crate::tests::host(context)).expect("view");
+        let theme = block(view.effective()).expect("theme");
+        let style = theme
+            .plugins
+            .get("bmux.decoration")
+            .and_then(|table| table.get("focused"))
+            .and_then(|table| table.get("style"))
+            .and_then(bmux_toml::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        (theme.appearance.foreground, style)
+    }
+
+    /// A plugin with an activation's own services, as a server has.
+    fn activated() -> ThemePlugin {
+        let plugin = ThemePlugin::default();
+        *plugin.activation_host.write().expect("host") = Some(crate::tests::routed_services(
+            bmux_plugin::test_support::test_service_router(),
+        ));
+        plugin
+    }
+
+    /// A theme's shaders come and go with the look it is shown in: also with one that is only
+    /// tried, and with one whose window went away meanwhile.
+    #[test]
+    fn a_themes_shaders_follow_what_is_shown_kept_and_put_back() {
+        let preferences = Preferences::default();
+        let _router = install_test_service_router(router(&preferences, &Arc::new(Mutex::new(0))));
+        let capture = Arc::new(Capture::default());
+        let events = Arc::new(bmux_plugin::EventBus::new());
+        let plugin = ThemePlugin::with_runtime(events, capture.clone());
+        let a = context(94);
+        let sent = || {
+            let sent = capture.shaders.lock().expect("shaders");
+            sent.get(&a.caller_client_id.expect("caller"))
+                .map(|bytes| serde_json::from_slice::<ThemeShaders>(bytes).expect("shaders"))
+                .map_or(0, |shaders| shaders.stack.len())
+        };
+        current(&plugin, &a);
+        select(&plugin, &a, 0, "hacker");
+        let retro = || (preset("retro"), thick());
+
+        let token = begin(&plugin, &a);
+        show(&plugin, &a, token, retro(), None).expect("shown");
+        assert_eq!(sent(), 1, "shown");
+        show(&plugin, &a, token, (preset("paper"), thick()), None).expect("shown");
+        assert_eq!(sent(), 0, "the next theme has none");
+        show(&plugin, &a, token, retro(), None).expect("shown");
+        let cancelled: Result<(), String> = invoke(
+            &plugin,
+            &a,
+            "theme-control-v1",
+            "cancel-preview",
+            &CancelPreviewRequest { token },
+        );
+        cancelled.expect("cancelled");
+        assert_eq!(sent(), 0, "put back");
+
+        // Nobody is there to put it back.
+        let token = begin(&plugin, &a);
+        show(&plugin, &a, token, retro(), None).expect("shown");
+        assert_eq!(sent(), 1);
+        let view = plugin.view(&host(&a)).expect("view");
+        block(async {
+            let mut preview = view.state.preview.lock().await;
+            preview.as_mut().expect("preview").expires_at = std::time::Instant::now();
+        });
+        let services =
+            crate::tests::routed_services(bmux_plugin::test_support::test_service_router());
+        block(expire_unattended_previews(&plugin.views, &services));
+        assert_eq!(sent(), 0, "put back once the preview ran out");
+
+        keep(&plugin, &a, retro(), true);
+        assert_eq!(sent(), 1, "kept");
+    }
+
+    #[test]
+    fn a_look_kept_for_all_windows_reaches_those_that_follow() {
+        let preferences = Preferences::default();
+        let _router = install_test_service_router(router(&preferences, &Arc::new(Mutex::new(0))));
+        let plugin = activated();
+        let (a, b, own) = (context(1), context(2), context(3));
+        for window in [&a, &b] {
+            current(&plugin, window);
+        }
+        keep(
+            &plugin,
+            &own,
+            (preset("paper"), BorderChanges::default()),
+            true,
+        );
+        assert!(preferences.lock().expect("preferences").is_empty());
+        let before = shown(&plugin, &own);
+
+        keep(&plugin, &a, (preset("ember"), thick()), false);
+        let ember = ("#eaddd3".to_owned(), "thick".to_owned());
+        assert_eq!(shown(&plugin, &a), ember);
+        assert_eq!(shown(&plugin, &b), ember, "without a call from that window");
+        assert_eq!(shown(&plugin, &own), before, "it kept a look of its own");
+        assert_eq!(current(&plugin, &b).selection, preset("ember"));
+        // A window that attaches later starts with it.
+        assert_eq!(
+            shown(&plugin, &{
+                let new = context(4);
+                current(&plugin, &new);
+                new
+            }),
+            ember
+        );
+        let all = gallery(&plugin, &b);
+        assert_eq!(all.changes, thick());
+        assert!(!all.window_only);
+        let one = gallery(&plugin, &own);
+        assert_eq!(one.changes, BorderChanges::default());
+        assert!(one.window_only);
+    }
+
+    #[test]
+    fn cancelling_restores_the_theme_and_the_borders() {
+        let preferences = Preferences::default();
+        let _router = install_test_service_router(router(&preferences, &Arc::new(Mutex::new(0))));
+        let plugin = activated();
+        let a = context(1);
+        current(&plugin, &a);
+        let before = shown(&plugin, &a);
+        let token = begin(&plugin, &a);
+        show(&plugin, &a, token, (preset("aurora"), thick()), None).expect("shown");
+        assert_ne!(shown(&plugin, &a), before);
+        let refused = LineChange {
+            color: Some("red".into()),
+            ..LineChange::default()
+        };
+        let refused = BorderChanges {
+            zoomed: refused,
+            ..BorderChanges::default()
+        };
+        show(&plugin, &a, token, (preset("aurora"), refused), None).expect_err("not a color");
+        let cancelled: Result<(), String> = invoke(
+            &plugin,
+            &a,
+            "theme-control-v1",
+            "cancel-preview",
+            &CancelPreviewRequest { token },
+        );
+        cancelled.expect("cancelled");
+        assert_eq!(shown(&plugin, &a), before);
+        assert!(preferences.lock().expect("preferences").is_empty());
+    }
+
+    #[test]
+    fn a_window_trying_a_look_takes_the_chosen_one_afterwards() {
+        let preferences = Preferences::default();
+        let _router = install_test_service_router(router(&preferences, &Arc::new(Mutex::new(0))));
+        let plugin = activated();
+        let (a, b) = (context(1), context(2));
+        for window in [&a, &b] {
+            current(&plugin, window);
+        }
+        let token = begin(&plugin, &b);
+        show(
+            &plugin,
+            &b,
+            token,
+            (preset("moss"), BorderChanges::default()),
+            None,
+        )
+        .expect("shown");
+        let trying = shown(&plugin, &b);
+        keep(
+            &plugin,
+            &a,
+            (preset("dune"), BorderChanges::default()),
+            false,
+        );
+        assert_eq!(shown(&plugin, &b), trying);
+        let cancelled: Result<(), String> = invoke(
+            &plugin,
+            &b,
+            "theme-control-v1",
+            "cancel-preview",
+            &CancelPreviewRequest { token },
+        );
+        cancelled.expect("cancelled");
+        assert_eq!(shown(&plugin, &b), shown(&plugin, &a));
+    }
+
+    #[test]
+    fn a_draft_shows_is_saved_and_deleted() {
+        let preferences = Preferences::default();
+        let _router = install_test_service_router(router(&preferences, &Arc::new(Mutex::new(0))));
+        let folder = crate::tests::temp_theme_dir("saved-look");
+        let plugin = activated();
+        let mut a = context(1);
+        a.connection.config_dir_candidates = vec![folder.display().to_string()];
+        current(&plugin, &a);
+        let base = gallery(&plugin, &a)
+            .themes
+            .into_iter()
+            .find(|theme| theme.name == "harbor")
+            .expect("harbor");
+        let mut draft = Draft {
+            name: base.name,
+            colors: base.colors,
+        };
+        draft.colors.foreground = "#ffffff".into();
+        let token = begin(&plugin, &a);
+        let plain = BorderChanges::default;
+        show(
+            &plugin,
+            &a,
+            token,
+            (preset("harbor"), plain()),
+            Some(draft.clone()),
+        )
+        .expect("shown");
+        assert_eq!(shown(&plugin, &a).0, "#ffffff");
+        let save = |name: &str, replace| -> Result<(), String> {
+            let request = SaveThemeRequest {
+                name: name.into(),
+                draft: draft.clone(),
+                replace,
+            };
+            invoke(&plugin, &a, "appearance-v1", "save-theme", &request)
+        };
+        save("harbor", false).expect_err("bundled");
+        save("../harbor", false).expect_err("outside");
+        save("mine", false).expect("saved");
+        save("mine", false).expect_err("there is one");
+        save("mine", true).expect("replaced");
+        let file = std::fs::read_to_string(folder.join("themes/mine.toml")).expect("file");
+        assert!(file.contains("\"#ffffff\"") && file.contains("\"mine\""));
+        assert!(file.starts_with("# Harbor theme"), "comments stay: {file}");
+        let delete = |name: &str| -> Result<(), String> {
+            let request = DeleteThemeRequest { name: name.into() };
+            invoke(&plugin, &a, "appearance-v1", "delete-theme", &request)
+        };
+        delete("harbor").expect_err("bundled");
+        delete("mine").expect("deleted");
+        assert!(!gallery(&plugin, &a).themes.iter().any(|theme| theme.own));
+    }
 }

@@ -2,6 +2,7 @@
 
 background           = "#050510"
 cursor               = "#ffffff"
+description          = "The border plays Pong"
 foreground           = "#d8e8ff"
 name                 = "pong"
 selection_background = "#26324a"

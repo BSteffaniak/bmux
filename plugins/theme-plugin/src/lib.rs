@@ -24,6 +24,8 @@ use std::path::Path;
 use switchy_log::{info, warn};
 
 mod appearance_wire;
+mod looks;
+mod panel;
 mod presets;
 mod providers;
 mod shaders;
@@ -37,6 +39,10 @@ pub mod control_contract {
         source: "bpdl/theme-plugin.bpdl",
         manifest: true,
         imports: {
+            attach_input: {
+                schema: ::bmux_attach_input_protocol::export_schema,
+                crate_path: ::bmux_attach_input_protocol,
+            },
             theme_settings: {
                 schema: ::bmux_theme_plugin_api::export_schema,
                 crate_path: ::bmux_theme_plugin_api,
@@ -155,6 +161,8 @@ struct ThemeHost {
     caller_client_id: Option<switchy_uuid::Uuid>,
     settings: Option<bmux_toml::Value>,
     connection: HostConnectionInfo,
+    /// What the invocation shows besides a selection.
+    look: looks::Overrides,
 }
 
 impl ServiceCaller for ThemeHost {
@@ -231,8 +239,11 @@ impl ThemeHost {
         settings: ThemePluginSettings,
     ) -> Result<(Vec<ThemeCatalogEntry>, ResolvedTheme), String> {
         self.blocking("theme-resolve", move |host| {
-            let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
-            let theme = resolve_live_selection(host, &catalog, &selection, &settings)?;
+            let mut catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+            if let Some(draft) = &host.look.draft {
+                looks::apply_draft(host, &mut catalog, draft)?;
+            }
+            let theme = looks::resolve(host, &catalog, &selection, &settings)?;
             Ok((catalog, theme))
         })
         .await?
@@ -388,7 +399,7 @@ impl ThemeView {
                         .ok_or("theme selection requires recovery")?;
                     let value = ThemeSelection::from_picker_value(&picker_selection_name(&active))
                         .ok_or("invalid startup selection")?;
-                    let resolved = resolve_live_selection(host, &catalog, &value, &settings)?;
+                    let resolved = looks::resolve(host, &catalog, &value, &settings)?;
                     Ok::<_, String>((value, resolved))
                 })
                 .await??;
@@ -711,7 +722,7 @@ impl ThemeView {
                     .map_err(|error| format!("invalid theme settings: {error}"))?
                     .unwrap_or_default();
                 let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
-                let theme = resolve_live_selection(host, &catalog, &selection, &settings)?;
+                let theme = looks::resolve(host, &catalog, &selection, &settings)?;
                 Ok::<_, String>((settings_value, theme))
             })
             .await??;
@@ -1041,6 +1052,9 @@ struct ThemePluginSettings {
     component_themes: Vec<String>,
     #[serde(default)]
     persistence: ThemePersistence,
+    /// The appearance panel changes its colors at once instead of fading.
+    #[serde(default)]
+    reduced_motion: bool,
     #[serde(default)]
     components: BTreeMap<String, bmux_toml::Value>,
     #[serde(default)]
@@ -3070,10 +3084,21 @@ async fn execute_theme_extension_apply(
     if capability == "bmux.decoration.write" {
         let request: ApplyThemeExtensionArgs =
             bmux_plugin_sdk::decode_service_message(&payload).map_err(|error| error.to_string())?;
-        return host
-            .decoration()
-            .apply_view_theme_extension(request.toml, request.config_dir_candidates)
-            .await
+        let applied = match (host.look.unattended, host.caller_client_id) {
+            (true, Some(client)) => {
+                bmux_decoration_plugin_api::decoration_coordination_v1::v1::Client::remote(
+                    host.services.clone(),
+                )
+                .apply_view_theme_extension_for(client, request.toml, request.config_dir_candidates)
+                .await
+            }
+            _ => {
+                host.decoration()
+                    .apply_view_theme_extension(request.toml, request.config_dir_candidates)
+                    .await
+            }
+        };
+        return applied
             .map_err(|error| error.to_string())?
             .map_err(|error| format!("decoration rejected theme: {error:?}"));
     }
@@ -3137,6 +3162,24 @@ mod tests {
                 Ok(bmux_plugin_sdk::service_contract::encode_response(
                     &response,
                 ))
+            },
+        )
+    }
+
+    /// `router`, with no changes to borders stored: resolving a theme reads them.
+    fn plain_borders(router: TestServiceRouter) -> TestServiceRouter {
+        Arc::new(
+            #[allow(clippy::result_large_err)] // The test router's signature.
+            move |caller, client, capability, kind, interface, operation, payload| {
+                if capability == "bmux.storage" && operation == "get" {
+                    let request: StorageGetRequest = decode_service_message(&payload)?;
+                    if request.key.as_str() == "border_changes" {
+                        return encode_service_message(&StorageGetResponse { value: None });
+                    }
+                }
+                router(
+                    caller, client, capability, kind, interface, operation, payload,
+                )
             },
         )
     }
@@ -3343,7 +3386,7 @@ mod tests {
         );
     }
 
-    fn temp_theme_dir(label: &str) -> std::path::PathBuf {
+    pub fn temp_theme_dir(label: &str) -> std::path::PathBuf {
         bmux_test_support::scratch_dir(&format!("bmux-theme-{label}"))
     }
 
@@ -3420,6 +3463,7 @@ mod tests {
             caller_client_id: context.caller_client_id,
             settings: context.settings.clone(),
             connection: context.connection.clone(),
+            look: crate::looks::Overrides::default(),
         }
     }
 
@@ -3443,6 +3487,7 @@ mod tests {
             caller_client_id: context.caller_client_id,
             settings: context.settings.clone(),
             connection: context.connection.clone(),
+            look: crate::looks::Overrides::default(),
         }
     }
 
@@ -4122,7 +4167,7 @@ mod tests {
                 },
             ))
         });
-        let _router = install_test_service_router(checked_test_router(router));
+        let _router = install_test_service_router(checked_test_router(plain_borders(router)));
         let payload = encode_service_message(&ApplyThemeExtensionArgs {
             toml: String::new(),
             config_dir_candidates: Vec::new(),
@@ -4383,7 +4428,7 @@ mod tests {
                 bmux_decoration_plugin_api::decoration_state::ValidationResult,
             >(()))
         });
-        let _router = install_test_service_router(checked_test_router(router));
+        let _router = install_test_service_router(checked_test_router(plain_borders(router)));
         let snapshot = plugin
             .refresh_live_theme(&host(&context), 4)
             .now()
@@ -4440,7 +4485,7 @@ mod tests {
                 bmux_decoration_plugin_api::decoration_state::ValidationResult,
             >(()))
         });
-        let _router = install_test_service_router(checked_test_router(router));
+        let _router = install_test_service_router(checked_test_router(plain_borders(router)));
         plugin
             .refresh_live_theme(&host(&context), 1)
             .now()
@@ -4534,7 +4579,7 @@ mod tests {
                 bmux_decoration_plugin_api::decoration_state::ValidationResult,
             >(()))
         });
-        let _router = install_test_service_router(checked_test_router(router));
+        let _router = install_test_service_router(checked_test_router(plain_borders(router)));
         let choice = ThemeSelection::Preset {
             name: "hacker".into(),
         };
@@ -4735,7 +4780,7 @@ mod tests {
                 };
             encode_service_message(&result)
         });
-        let _router = install_test_service_router(checked_test_router(router));
+        let _router = install_test_service_router(checked_test_router(plain_borders(router)));
         assert!(
             plugin
                 .preview_theme(
@@ -5063,7 +5108,7 @@ mod tests {
                     bmux_decoration_plugin_api::decoration_state::ValidationResult,
                 >(()))
             });
-        let _router = install_test_service_router(checked_test_router(router));
+        let _router = install_test_service_router(checked_test_router(plain_borders(router)));
         block(restore_preview_checkpoint(&host(&service_context(None)))).expect("restore");
         assert_eq!(*calls.lock().expect("calls"), 1);
     }
@@ -5366,7 +5411,7 @@ mod tests {
                         other => panic!("unexpected service call: {other:?}"),
                     }
                 });
-            install_test_service_router(checked_test_router(router))
+            install_test_service_router(checked_test_router(plain_borders(router)))
         }
     }
 
@@ -5796,6 +5841,7 @@ mod tests {
             caller_client_id: None,
             settings: context.settings,
             connection: context.connection,
+            look: crate::looks::Overrides::default(),
         })
         .now();
 

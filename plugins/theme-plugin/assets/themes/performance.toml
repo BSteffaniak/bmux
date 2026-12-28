@@ -2,6 +2,7 @@
 
 background           = "#050505"
 cursor               = "#ffd75f"
+description          = "Borders show how busy panes are"
 foreground           = "#f4f1e8"
 name                 = "performance"
 selection_background = "#3a2512"

@@ -1,21 +1,28 @@
-//! Attachment-local ownership. The default is a preference, never a live view.
+//! Attachment-local ownership. The default is a preference, never a live view: only a look kept
+//! for all windows ([`appearance`]) is brought to the views that follow the default.
 use super::{
     ActiveThemeSource, ConfigScopeTarget, DetachTask, LiveTheme, NativeCommandContext,
     PluginCommandError, ResolvedTheme, ThemeHost, ThemeSelection, ThemeView, active_theme_stack,
-    control_contract, load_theme_catalog, picker_selection_name, resolve_live_selection,
-    scoped_theme_settings_for_target, try_parse_settings,
+    control_contract, load_theme_catalog, looks::Overrides, picker_selection_name,
+    resolve_live_selection, scoped_theme_settings_for_target, try_parse_settings,
 };
+use bmux_attach_input_protocol::extension_points::presentation_v1;
+use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationContributor};
 use bmux_clients_plugin_api::clients_watching_v1::{self, Watching};
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::HostConnectionInfo;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_shaders_plugin_api::shaders_theme_v1::{self, ThemeShaders};
+use control_contract::appearance_v1::BorderChanges;
+use control_contract::provides::appearance_v1::v1::AppearanceV1;
 use control_contract::provides::theme_control_v1::v1::ThemeControlV1;
 use control_contract::provides::theme_state::v1::ThemeState;
 use control_contract::theme_control_v1::Snapshot;
 use control_contract::theme_state::Appearance;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+
+mod appearance;
 
 /// The plugin settings and connection roots an activation was handed; every
 /// provider body resolves themes with them.
@@ -51,6 +58,15 @@ pub struct ThemePlugin {
     /// attachment), held for the activation's lifetime. Expiry of a preview
     /// whose owner stopped renewing it restores through them.
     activation_host: std::sync::RwLock<Option<bmux_plugin_sdk::PluginHostServices>>,
+    /// The appearance panel of the attachment that keeps this instance, if one does.
+    panel: KeptSlot<super::panel::Shown>,
+    tasks: std::sync::OnceLock<bmux_plugin_sdk::HostAsyncHandle>,
+}
+
+impl PresentationContributor for ThemePlugin {
+    fn kept_presentation(&self) -> Option<Arc<KeptPresentation>> {
+        self.panel.presentation()
+    }
 }
 
 fn slot_mut<T>(
@@ -82,6 +98,10 @@ struct View {
     /// The plugin settings this view last took its theme from. While they are
     /// not the plugin's, the owner's next call brings the view up to date.
     settings: Mutex<Option<bmux_toml::Value>>,
+    /// Border changes this view keeps for itself; otherwise those of all windows.
+    changes: Mutex<Option<BorderChanges>>,
+    /// Another look was chosen for all windows while this view had a preview.
+    behind: std::sync::atomic::AtomicBool,
 }
 
 impl ThemePlugin {
@@ -137,6 +157,7 @@ impl ThemePlugin {
             caller_client_id: cx.caller_client_id(),
             settings: roots.settings,
             connection: roots.connection,
+            look: Overrides::default(),
         })
     }
 
@@ -167,6 +188,8 @@ impl ThemePlugin {
                 explicit: std::sync::atomic::AtomicBool::new(false),
                 scope: Mutex::new(None),
                 settings: Mutex::new(host.settings.clone()),
+                changes: Mutex::new(None),
+                behind: std::sync::atomic::AtomicBool::new(false),
             })
         })))
     }
@@ -181,12 +204,18 @@ impl ThemePlugin {
         ThemeHost,
         switchy_async::sync::OwnedMutexGuard<()>,
     )> {
-        let host = self.host(cx)?;
+        let mut host = self.host(cx)?;
         let view = self.view(&host)?;
         let operation = Arc::clone(&view.operation).lock_owned().await;
         if view.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(author::Error::failed("theme view is closed"));
         }
+        host.look.borders.clone_from(
+            &*view
+                .changes
+                .lock()
+                .map_err(|_| author::Error::failed("theme view requires recovery"))?,
+        );
         view.expire(&host).await;
         Ok((view, host, operation))
     }
@@ -252,6 +281,7 @@ impl ThemePlugin {
                 caller_client_id: None,
                 settings: settings.clone(),
                 connection,
+                look: Overrides::default(),
             };
             host.blocking("theme-check-settings", check_theme)
                 .await
@@ -344,6 +374,9 @@ impl Plugin for ThemePlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn ThemeState>()
             .provide::<dyn ThemeControlV1>()
+            .provide::<dyn AppearanceV1>()
+            // Each attachment keeps an instance for its panel.
+            .extend::<presentation_v1::Point>()
             .commands::<dyn control_contract::Commands>()
             .on_settings(Self::settings_changed);
     }
@@ -375,6 +408,10 @@ impl Plugin for ThemePlugin {
         if let Err(error) = self.frontend.activate(cx.lifecycle()) {
             switchy_log::debug!(error = %error.message, "theme activation has no prompt ports");
         }
+        if let Some(tasks) = cx.tasks() {
+            let _ = self.tasks.set(tasks.clone());
+        }
+        self.mount_panel(cx)?;
         self.watch_detach();
         Ok(())
     }
@@ -392,6 +429,7 @@ impl Plugin for ThemePlugin {
             .frontend
             .close(cx.lifecycle())
             .and_then(|()| self.frontend.drained(cx.lifecycle()));
+        self.panel.clear();
         let pending = self.pending_restores.clone();
         let providers = Arc::clone(&self.providers);
         let activation_host = self
@@ -430,6 +468,9 @@ impl control_contract::Commands for ThemePlugin {
                 error.message
             ))
         })?;
+        if self.panel.presentation().is_some() {
+            return self.open_panel(cx, &context, ports).await;
+        }
         super::pick_theme(cx, context, ports, self.pending_restores.clone()).await
     }
 
@@ -526,7 +567,8 @@ impl ThemeControlV1 for ThemePlugin {
         cx: &Call,
         expected_revision: u64,
     ) -> author::Result<Result<Snapshot, String>> {
-        let (view, host, _operation) = self.enter_view(cx).await?;
+        let (view, mut host, _operation) = self.enter_view(cx).await?;
+        view.forget_changes(&mut host);
         view.initialize(&host, None)
             .await
             .map_err(author::Error::failed)?;
@@ -622,6 +664,7 @@ impl ThemeControlV1 for ThemePlugin {
     async fn cancel_preview(&self, cx: &Call, token: u64) -> author::Result<Result<(), String>> {
         let (view, host, _operation) = self.enter_control(cx).await?;
         let result = view.state.cancel_preview(&host, token).await;
+        view.catch_up(&host).await;
         view.publish().await;
         Ok(result)
     }
@@ -917,10 +960,11 @@ impl View {
         target: Option<ConfigScopeTarget>,
     ) -> Result<(), String> {
         let stale = self.state.selection.lock().await.is_some()
-            && self
-                .settings
-                .lock()
-                .is_ok_and(|settings| *settings != host.settings)
+            && (self.behind.load(std::sync::atomic::Ordering::Acquire)
+                || self
+                    .settings
+                    .lock()
+                    .is_ok_and(|settings| *settings != host.settings))
             // A preview goes back to what it was opened on; the settings
             // wait until then.
             && self.state.preview.lock().await.is_none();
@@ -935,6 +979,8 @@ impl View {
         };
         let previous = lock()?.clone();
         let settled = self.settle(host, target, true).await;
+        self.behind
+            .store(false, std::sync::atomic::Ordering::Release);
         self.settings
             .lock()
             .map_err(|_| "settings require recovery")?
@@ -1025,7 +1071,7 @@ impl View {
                     Some(selection) => selection,
                     None => baseline_selection(host, &settings, &catalog)?,
                 };
-                let resolved = resolve_live_selection(host, &catalog, &selection, &settings)?;
+                let resolved = super::looks::resolve(host, &catalog, &selection, &settings)?;
                 Ok::<_, String>((selection, resolved))
             })
             .await??;

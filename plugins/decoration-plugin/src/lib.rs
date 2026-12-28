@@ -62,6 +62,7 @@ use bmux_scene_protocol::scene_protocol::{
 };
 use declaration::provides::decoration_checkpoint_recovery::v1::DecorationCheckpointRecovery;
 use declaration::provides::decoration_commands::v1::DecorationCommands;
+use declaration::provides::decoration_coordination_v1::v1::DecorationCoordinationV1;
 use declaration::provides::decoration_input_hooks::v3::DecorationInputHooks;
 use declaration::provides::decoration_state::v1::DecorationState;
 use declaration::provides::decoration_view_v1::v1::DecorationViewV1;
@@ -3182,6 +3183,7 @@ impl Plugin for DecorationPlugin {
             .provide::<dyn DecorationState>()
             .provide::<dyn DecorationCommands>()
             .provide::<dyn DecorationCheckpointRecovery>()
+            .provide::<dyn DecorationCoordinationV1>()
             .provide::<dyn DecorationInputHooks>();
     }
 
@@ -3367,6 +3369,33 @@ impl DecorationCheckpointRecovery for DecorationPlugin {
         let caller_plugin = cx.caller_plugin_id().map(str::to_string);
         self.on_views("decoration-view-restore-for", move |views, state| {
             views.restore_for_client(caller_plugin.as_deref(), client_id, state)
+        })
+        .await
+    }
+}
+
+impl DecorationCoordinationV1 for DecorationPlugin {
+    async fn apply_view_theme_extension_for(
+        &self,
+        cx: &Call,
+        client_id: Uuid,
+        toml: String,
+        config_dir_candidates: Vec<String>,
+    ) -> author::Result<Result<(), ValidationResult>> {
+        let caller_plugin = cx.caller_plugin_id().map(str::to_string);
+        let access = script_host_access_from_host(cx.host().cloned());
+        let request = bmux_decoration_plugin_api::decoration_commands::client::ApplyViewThemeExtensionRequest {
+            toml,
+            config_dir_candidates,
+        };
+        self.on_views("decoration-apply-view-theme-for", move |views, state| {
+            views.apply_theme_for_client(
+                caller_plugin.as_deref(),
+                client_id,
+                state,
+                request,
+                &access,
+            )
         })
         .await
     }

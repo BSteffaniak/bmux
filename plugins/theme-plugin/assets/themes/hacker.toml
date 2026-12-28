@@ -5,6 +5,7 @@
 
 background           = "#000000"
 cursor               = "#39ff14"
+description          = "Lime green on black"
 foreground           = "#39ff14"
 name                 = "hacker"
 selection_background = "#004400"

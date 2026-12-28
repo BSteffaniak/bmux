@@ -7387,6 +7387,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_plugin_ui_kit"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_appearance",
+ "bmux_color",
+ "bmux_plugin",
+ "bmux_plugin_ui",
+ "bmux_presentation_scene",
+ "bmux_text_edit",
+ "bmux_unicode_segmentation",
+]
+
+[[package]]
 name = "bmux_ports_cli"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -8477,8 +8490,10 @@ name = "bmux_theme_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_appearance",
+ "bmux_attach_input_protocol",
  "bmux_clients_plugin_api",
  "bmux_codec",
+ "bmux_color",
  "bmux_config",
  "bmux_config_composition",
  "bmux_decoration_plugin",
@@ -8491,8 +8506,13 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_plugin_test",
+ "bmux_plugin_ui",
+ "bmux_plugin_ui_kit",
+ "bmux_presentation_scene",
+ "bmux_scene_protocol",
  "bmux_shaders_plugin_api",
  "bmux_test_support",
+ "bmux_text_edit",
  "bmux_theme_plugin_api",
  "bmux_toml",
  "serde",

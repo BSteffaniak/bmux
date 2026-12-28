@@ -12,6 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_appearance = { workspace = true }
+bmux_attach_input_protocol = { workspace = true }
 bmux_clients_plugin_api = { workspace = true }
 bmux_codec = { workspace = true }
 bmux_color = { workspace = true }
@@ -22,7 +23,12 @@ bmux_ipc = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
+bmux_plugin_ui = { workspace = true }
+bmux_plugin_ui_kit = { workspace = true }
+bmux_presentation_scene = { workspace = true }
+bmux_scene_protocol = { workspace = true }
 bmux_shaders_plugin_api = { workspace = true }
+bmux_text_edit = { workspace = true }
 bmux_theme_plugin_api = { workspace = true }
 bmux_toml = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
@@ -65,6 +71,7 @@ dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
     "bmux_appearance/fail-on-warnings",
+    "bmux_attach_input_protocol/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_clients_plugin_api/fail-on-warnings",
     "bmux_codec/fail-on-warnings",
@@ -74,7 +81,12 @@ fail-on-warnings = [
     "bmux_ipc/fail-on-warnings",
     "bmux_plugin/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
+    "bmux_plugin_ui/fail-on-warnings",
+    "bmux_plugin_ui_kit/fail-on-warnings",
+    "bmux_presentation_scene/fail-on-warnings",
+    "bmux_scene_protocol/fail-on-warnings",
     "bmux_shaders_plugin_api/fail-on-warnings",
+    "bmux_text_edit/fail-on-warnings",
     "bmux_theme_plugin_api/fail-on-warnings",
     "bmux_config_composition/fail-on-warnings",
     "bmux_toml/fail-on-warnings",

@@ -467,6 +467,29 @@ impl ViewRegistry {
         })
     }
 
+    /// `apply-view-theme-extension-for`: [`Self::apply_theme_for`] without a
+    /// call from `client`, for the theme coordinator only. A client without a
+    /// view gets none here.
+    pub(super) fn apply_theme_for_client(
+        &self,
+        caller_plugin: Option<&str>,
+        client: Uuid,
+        shared: &SharedState,
+        req: commands::ApplyViewThemeExtensionRequest,
+        access: &crate::ScriptHostAccess,
+    ) -> Result<Result<(), crate::ValidationResult>, String> {
+        Self::require_checkpoint_owner(caller_plugin)?;
+        let known = self
+            .entries
+            .lock()
+            .map_err(|_| "view registry poisoned".to_string())?
+            .contains_key(&client);
+        if !known {
+            return Err("client has no view".to_string());
+        }
+        self.apply_theme_for(Some(client), shared, req, access)
+    }
+
     /// The view checkpoint operations, for the theme coordinator only.
     pub(super) fn checkpoint_for(
         &self,

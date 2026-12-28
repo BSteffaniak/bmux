@@ -113,7 +113,7 @@ impl Picker {
     /// The three sliders below each other in `at`, which has three rows or more; with room for
     /// it there is a free one between them. `focused` is the one the keys move. Returns the
     /// rows taken.
-    pub fn draw<Msg: Clone>(
+    pub fn draw<Msg: Clone + 'static>(
         &self,
         focused: Option<Part>,
         look: &Palette,

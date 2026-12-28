@@ -2,6 +2,7 @@
 
 background           = "#000000"
 cursor               = "#e0e0e0"
+description          = "Black and gray, nothing else"
 foreground           = "#e0e0e0"
 name                 = "minimal"
 selection_background = "#3a3a3a"

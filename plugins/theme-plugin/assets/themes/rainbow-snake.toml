@@ -2,6 +2,7 @@
 
 background           = "#050510"
 cursor               = "#ffffff"
+description          = "A rainbow runs around the pane"
 foreground           = "#d8e8ff"
 name                 = "rainbow-snake"
 selection_background = "#26324a"

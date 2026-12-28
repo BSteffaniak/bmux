@@ -3,6 +3,7 @@
 plugin bmux.theme version 1;
 
 import theme_settings = bmux.theme_settings;
+import attach_input = bmux.attach_input;
 
 capability THEME_CONTROL = bmux.theme.write;
 capability THEME_READ = bmux.theme.read;
@@ -97,10 +98,98 @@ interface theme-control-v1 {
     command set-component-settings(expected-revision: u64, provider: string, json: list<u8>) -> result<snapshot, string>;
 }
 
+// What the Appearance panel shows and chooses. A look is a theme with changes
+// to its borders; it is tried through theme-control-v1's preview, which is
+// begun, renewed and cancelled there.
+@capability(THEME_CONTROL)
+@access(manage)
+interface appearance-v1 {
+    // As #rrggbb. The gradient is that of the focused pane's border, and may
+    // be empty.
+    record colors {
+        foreground: string, background: string, cursor: string, selection: string,
+        border: string, quiet-border: string,
+        gradient-from: string, gradient-to: string,
+        status-background: string, status-foreground: string, tab: string,
+    }
+
+    // A border as it is drawn. Without a gradient both its colors are empty.
+    record line {
+        style: string, color: string,
+        gradient-from: string, gradient-to: string, gradient-axis: string,
+    }
+
+    record borders { focused: line, unfocused: line, zoomed: line }
+
+    // What replaces a part of a theme's border; nothing keeps the theme's.
+    record line-change {
+        style: string?, color: string?,
+        gradient-from: string?, gradient-to: string?, gradient-axis: string?,
+    }
+
+    record border-changes { focused: line-change, unfocused: line-change, zoomed: line-change }
+
+    record entry {
+        name: string,
+        description: string,
+        // A file of the user's, which can be changed and deleted.
+        own: bool,
+        // Its borders move or show something live.
+        animated: bool,
+        // It changes more than colors and borders.
+        effects: bool,
+        colors: colors,
+        // Behind the name of the input mode in the bar, while typing.
+        mode: string,
+        borders: borders,
+    }
+
+    record gallery {
+        themes: list<entry>,
+        // What the configuration names.
+        configured: entry,
+        favorites: list<string>,
+        // Of the caller's window.
+        current: theme-control-v1.snapshot,
+        changes: border-changes,
+        // The window keeps its look when another one is chosen for all.
+        window-only: bool,
+        reduced-motion: bool,
+    }
+
+    // The theme `name` with other colors.
+    record draft { name: string, colors: colors }
+
+    // What a window has kept, whatever it is trying now.
+    record window {
+        // Another one after its connection was lost: then the look that it
+        // had kept for itself is gone, and is to be kept again.
+        id: string,
+        window-only: bool,
+        selection: theme-control-v1.selection,
+        changes: border-changes,
+    }
+
+    @access(observe) command gallery() -> result<gallery, string>;
+    @access(observe) command window() -> result<window, string>;
+    // Show a look in the caller's window, as part of the preview `token`.
+    @access(input) command show(token: u64, selection: theme-control-v1.selection, changes: border-changes, draft: draft?) -> result<unit, string>;
+    // End the preview and keep a look: in the caller's window only, or in all
+    // windows that have not kept one of their own.
+    command keep(token: u64, selection: theme-control-v1.selection, changes: border-changes, window-only: bool) -> result<theme-control-v1.snapshot, string>;
+    command set-favorite(name: string, favorite: bool) -> result<unit, string>;
+    // Write a draft to the user's themes as `name`.
+    command save-theme(name: string, draft: draft, replace: bool) -> result<unit, string>;
+    command delete-theme(name: string) -> result<unit, string>;
+}
+
 /// What `bmux.theme` provides to and requires from the host and other plugins.
 world theme {
     provide theme-state;
     provide theme-control-v1;
+    provide appearance-v1;
+    // Keys and the pointer on the panel in each attached client.
+    provide capability bmux.theme.panel;
     require capability bmux.storage;
     require capability bmux.decoration.write;
     // External settings providers (`external = true` in a theme's
@@ -126,9 +215,11 @@ component {
     execution native-fast;
 }
 
+contribute attach_input.presentation@1 { order: 80 }
+
 // The picker outlives the command that opens it, so it runs on the
 // attachment's kept instance and is joined by that activation.
-cli-command pick-theme "Open the runtime theme picker" {
+cli-command pick-theme "Appearance: themes and borders" {
     path theme pick;
     execution caller-process;
     host-instance;

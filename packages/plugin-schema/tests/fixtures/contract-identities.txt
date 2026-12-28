@@ -135,6 +135,7 @@ plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-commands 94
 plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-events d3f0bf3648f0c3bdb77e4dc59b3840c49c0d735629dd8f8f37af695b08c051a9
 plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-input-hooks/v3 c368c9a1471ea947842dc45fadfd6fee4cce4ca2e719d31056c57e4b6947e2e2
 plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-checkpoint-recovery 16b0c01511346ba50edd6b78898ceb9791a920b7178fc4931cff9d62352e90f5
+plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-coordination-v1 2d9de2189c0c2f7717e9f63a0fc4c7157cfb1476d8df4205827b92ab6e4830b9
 plugins/feedback-plugin/bpdl/feedback-plugin.bpdl feedback-commands/v1 dd7d57ee47a56366ce03387c1e4343b208c83f7f165b2bf0d567772f550ae511
 plugins/machines-plugin-api/bpdl/machines-plugin.bpdl machine-types 58854d19de1e423d5c32d9d8d0258867fd41d45b948f40aa46fd37cf7d70b64d
 plugins/machines-plugin-api/bpdl/machines-plugin.bpdl provider-types b5085f9ad6d5e80a5976780d77322844c46794a58c079bc6ac02a0ffab8414f1
@@ -271,6 +272,7 @@ plugins/theme-plugin-api/bpdl/theme-settings.bpdl theme-settings-form ab25f4d0ae
 plugins/theme-plugin-api/bpdl/theme-settings.bpdl theme-settings-commands 8011705b0a285a6493eefc2196a94d4649c366f501cb6d3f032c58bdec0b41e8
 plugins/theme-plugin/bpdl/theme-plugin.bpdl theme-state 39f0c6f53db098043cfcbc02cffe58396dcdcab4ebbbf86852c6f1dda99b245a
 plugins/theme-plugin/bpdl/theme-plugin.bpdl theme-control-v1 263c203111698b4a7b62c3a051bf7c2a5181b02aee46d505225f562807996c70
+plugins/theme-plugin/bpdl/theme-plugin.bpdl appearance-v1 d374452c62565e6830daba2ea8e020dae1e6d186c81c4a8c456028311fdb891f
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-state b69080a80eb280b3041320c62c4bb43885f055a42ff0cb11ea1108e069c0d156
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-commands 4ea9850c2819369330f297cde81de4472f332be0db7849d6c835f4a03ce422e5
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-activation-v1 861ee1b55624322946ba2d2d99f7ca5a315bdab6ae481e1a057435acaac5c231

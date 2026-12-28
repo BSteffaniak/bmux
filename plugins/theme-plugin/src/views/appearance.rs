@@ -1,0 +1,401 @@
+//! The looks the Appearance panel shows, tries and keeps.
+//!
+//! A look is tried through the view's one preview, so whatever ends the preview (Esc, a lost
+//! client, its lease) puts back what was there. Keeping it for all windows makes it the default
+//! and brings it to every view that follows the default, at once and without a call from its
+//! client; a view that kept a look of its own stays as it is.
+
+use super::{ThemePlugin, View, default_snapshot, select_default};
+use crate::control_contract::appearance_v1::{BorderChanges, Draft, Gallery, Window};
+use crate::control_contract::provides::appearance_v1::v1::AppearanceV1;
+use crate::control_contract::theme_control_v1::Snapshot;
+use crate::looks::{self, Overrides};
+use crate::panel::{Opened, Shown};
+use crate::{
+    NativeCommandContext, Ports, ThemeHost, ThemeSelection, load_theme_catalog,
+    resolve_live_selection,
+};
+use bmux_attach_input_protocol::kept::KeptPresentation;
+use bmux_plugin_sdk::author::{self, Activation, Call};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+
+impl View {
+    /// Take the border changes of all windows again.
+    pub(super) fn forget_changes(&self, host: &mut ThemeHost) {
+        self.set_changes(None);
+        host.look.borders = None;
+    }
+
+    fn set_changes(&self, changes: Option<BorderChanges>) {
+        *self.changes.lock().unwrap_or_else(PoisonError::into_inner) = changes;
+    }
+
+    /// Take the look chosen for all windows while this view had a preview.
+    pub(super) async fn catch_up(&self, host: &ThemeHost) {
+        if !self.behind.load(Ordering::Acquire) || self.state.preview.lock().await.is_some() {
+            return;
+        }
+        self.behind.store(false, Ordering::Release);
+        if let Err(error) = self.settle(host, None, true).await {
+            switchy_log::warn!(%error, "the look chosen for all windows was not applied");
+        }
+    }
+}
+
+impl ThemePlugin {
+    /// Bring the default to the views that follow it, except `chosen_in`.
+    async fn bring_default(
+        views: Vec<Arc<View>>,
+        host: ThemeHost,
+        chosen_in: Option<switchy_uuid::Uuid>,
+    ) {
+        for view in views {
+            if Some(view.owner) == chosen_in {
+                continue;
+            }
+            let _operation = view.operation.lock().await;
+            if view.closed.load(Ordering::Acquire)
+                || view.explicit.load(Ordering::Acquire)
+                || view.state.check_recovery().is_err()
+                || view.state.selection.lock().await.is_none()
+            {
+                continue;
+            }
+            view.behind.store(true, Ordering::Release);
+            let host = ThemeHost {
+                caller_client_id: Some(view.owner),
+                ..host.clone()
+            };
+            view.catch_up(&host).await;
+        }
+    }
+
+    /// [`Self::bring_default`], beside the call that chose it where the host runs tasks.
+    async fn spread_default(&self, chosen_in: Option<switchy_uuid::Uuid>) {
+        let services = self
+            .activation_host
+            .read()
+            .ok()
+            .and_then(|host| host.clone());
+        let roots = self.roots.read().ok().and_then(|roots| roots.clone());
+        let (Some(services), Some(roots)) = (services, roots) else {
+            return;
+        };
+        let Ok(views) = self
+            .views
+            .lock()
+            .map(|views| views.values().cloned().collect::<Vec<_>>())
+        else {
+            return;
+        };
+        if views.iter().all(|view| Some(view.owner) == chosen_in) {
+            return;
+        }
+        let host = ThemeHost {
+            services,
+            caller_client_id: None,
+            settings: roots.settings,
+            connection: roots.connection,
+            look: Overrides {
+                unattended: true,
+                ..Overrides::default()
+            },
+        };
+        let work = Self::bring_default(views, host, chosen_in);
+        match self.tasks.get() {
+            Some(tasks) => drop(tasks.spawn_with_name("theme for all windows", work)),
+            None => work.await,
+        }
+    }
+
+    /// Make a look the one new windows start with.
+    async fn make_default(
+        &self,
+        host: &ThemeHost,
+        selection: ThemeSelection,
+        changes: BorderChanges,
+    ) -> Result<(), String> {
+        let default = Arc::clone(&self.default);
+        host.blocking("theme-make-default", move |host| {
+            let before = looks::stored_changes(host);
+            looks::store_changes(host, &changes)?;
+            let kept = default_snapshot(&default, host)
+                .and_then(|now| select_default(&default, host, now.revision, selection));
+            if let Err(error) = kept {
+                looks::store_changes(host, &before)?;
+                return Err(error);
+            }
+            Ok(())
+        })
+        .await?
+    }
+
+    /// Mount the panel on the attachment that keeps this instance.
+    pub(super) fn mount_panel(&self, cx: &Activation) -> author::Result<()> {
+        let Some(presentation) =
+            KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities())
+        else {
+            return Ok(());
+        };
+        let (panel, work) = Shown::mount(&presentation, self.pending_restores.clone());
+        cx.spawn("appearance panel", work)?;
+        match cx.host().map(|host| panel.follow_theme(&host)) {
+            Ok(Ok(theme)) => cx.spawn("appearance panel colors", theme)?,
+            Ok(Err(error)) => {
+                switchy_log::warn!(%error, "the appearance panel shows its own colors");
+            }
+            Err(_) => {}
+        }
+        self.panel.set(presentation, panel);
+        Ok(())
+    }
+
+    pub(super) async fn open_panel(
+        &self,
+        cx: &Call,
+        context: &NativeCommandContext,
+        (prompt, actions): Ports,
+    ) -> author::Result<i32> {
+        // The panel outlives this command, and with it the command's host.
+        let context = context.clone();
+        let opened = cx
+            .blocking_entered("appearance-panel", move || {
+                let route =
+                    bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
+                        .map_err(author::Error::unavailable)?;
+                let inputs =
+                    crate::PickerInputs::gather(&context).map_err(author::Error::failed)?;
+                Ok::<_, author::Error>(Opened {
+                    transport: crate::PickerTransport::Route(route),
+                    inputs: Arc::new(inputs),
+                    prompt,
+                    actions,
+                })
+            })
+            .await??;
+        self.panel
+            .with(|panel| panel.open(opened))
+            .ok_or_else(|| author::Error::unavailable("the appearance panel is closed"))?;
+        Ok(crate::EXIT_OK)
+    }
+}
+
+/// Everything the gallery shows, for the window `view` belongs to.
+fn gallery(
+    host: &ThemeHost,
+    settings: &crate::ThemePluginSettings,
+    current: Snapshot,
+    window_only: bool,
+) -> Result<Gallery, String> {
+    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+    let show = |name: &str, description, own, selection: &ThemeSelection| {
+        // Without the changes to borders: they are the same for every theme.
+        resolve_live_selection(host, &catalog, selection, settings)
+            .map(|theme| looks::entry(name, description, own, &theme))
+    };
+    let mut themes = Vec::with_capacity(catalog.len());
+    for theme in &catalog {
+        // A layer that only colors the input modes is no look.
+        if theme.name == "mode-aware" {
+            continue;
+        }
+        let own = looks::own_file(host, &theme.name).is_some();
+        let selection = ThemeSelection::Preset {
+            name: theme.name.clone(),
+        };
+        match show(
+            &theme.name,
+            theme.theme.description.as_ref(),
+            own,
+            &selection,
+        ) {
+            Ok(entry) => themes.push(entry),
+            Err(error) => switchy_log::warn!(theme = %theme.name, %error, "theme not shown"),
+        }
+    }
+    Ok(Gallery {
+        themes,
+        configured: show("", None, false, &ThemeSelection::Configured)?,
+        favorites: looks::favorites(host),
+        current,
+        changes: host
+            .look
+            .borders
+            .clone()
+            .unwrap_or_else(|| looks::stored_changes(host)),
+        window_only,
+        reduced_motion: settings.reduced_motion,
+    })
+}
+
+impl AppearanceV1 for ThemePlugin {
+    async fn gallery(&self, cx: &Call) -> author::Result<Result<Gallery, String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let current = view
+            .state
+            .current(&host)
+            .await
+            .map_err(author::Error::failed)?;
+        let window_only = view.explicit.load(Ordering::Acquire);
+        let settings = view
+            .state
+            .current_settings(&host)
+            .map_err(author::Error::failed)?;
+        let gallery = host
+            .blocking("theme-gallery", move |host| {
+                gallery(host, &settings, current, window_only)
+            })
+            .await
+            .and_then(|gallery| gallery);
+        view.publish().await;
+        Ok(gallery)
+    }
+
+    async fn window(&self, cx: &Call) -> author::Result<Result<Window, String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let current = view
+            .state
+            .current(&host)
+            .await
+            .map_err(author::Error::failed)?;
+        let own = host.look.borders.clone();
+        let changes = match own {
+            Some(changes) => Ok(changes),
+            None => host
+                .blocking("theme-border-changes", looks::stored_changes)
+                .await
+                .map_err(author::Error::failed),
+        }?;
+        Ok(Ok(Window {
+            id: view.owner.to_string(),
+            window_only: view.explicit.load(Ordering::Acquire),
+            selection: current.selection,
+            changes,
+        }))
+    }
+
+    async fn show(
+        &self,
+        cx: &Call,
+        token: u64,
+        selection: ThemeSelection,
+        changes: BorderChanges,
+        draft: Option<Draft>,
+    ) -> author::Result<Result<(), String>> {
+        if let Err(error) = looks::check_changes(&changes) {
+            return Ok(Err(error));
+        }
+        let (view, mut host, _operation) = self.enter_control(cx).await?;
+        host.look.borders = Some(changes);
+        host.look.draft = draft;
+        let result = view.state.preview_theme(&host, token, &selection).await;
+        view.publish().await;
+        Ok(result)
+    }
+
+    async fn keep(
+        &self,
+        cx: &Call,
+        token: u64,
+        selection: ThemeSelection,
+        changes: BorderChanges,
+        window_only: bool,
+    ) -> author::Result<Result<Snapshot, String>> {
+        if let Err(error) = looks::check_changes(&changes) {
+            return Ok(Err(error));
+        }
+        let (view, mut host, operation) = self.enter_control(cx).await?;
+        host.look.borders = Some(changes.clone());
+        let kept = view
+            .state
+            .confirm_preview(&host, token, selection.clone())
+            .await;
+        let result = match kept {
+            Ok(snapshot) => {
+                view.behind.store(false, Ordering::Release);
+                let shared = if window_only {
+                    Ok(false)
+                } else {
+                    self.make_default(&host, selection, changes.clone())
+                        .await
+                        .map(|()| true)
+                };
+                let follows = matches!(shared, Ok(true));
+                view.explicit.store(!follows, Ordering::Release);
+                view.set_changes((!follows).then_some(changes));
+                shared.map(|_| snapshot).map_err(|error| {
+                    format!("this window has it, but it could not be saved for the others: {error}")
+                })
+            }
+            Err(error) => {
+                view.catch_up(&host).await;
+                Err(error)
+            }
+        };
+        view.publish().await;
+        drop(operation);
+        if result.is_ok() && !window_only {
+            self.spread_default(Some(view.owner)).await;
+        }
+        Ok(result)
+    }
+
+    async fn set_favorite(
+        &self,
+        cx: &Call,
+        name: String,
+        favorite: bool,
+    ) -> author::Result<Result<(), String>> {
+        let host = self.host(cx)?;
+        host.blocking("theme-favorite", move |host| {
+            looks::set_favorite(host, &name, favorite)
+        })
+        .await
+        .map_err(author::Error::failed)
+    }
+
+    async fn save_theme(
+        &self,
+        cx: &Call,
+        name: String,
+        draft: Draft,
+        replace: bool,
+    ) -> author::Result<Result<(), String>> {
+        let host = self.host(cx)?;
+        host.blocking("theme-save", move |host| {
+            looks::save(host, &name, &draft, replace)
+        })
+        .await
+        .map_err(author::Error::failed)
+    }
+
+    async fn delete_theme(&self, cx: &Call, name: String) -> author::Result<Result<(), String>> {
+        let host = self.host(cx)?;
+        let selected = |snapshot: &Snapshot| matches!(&snapshot.selection, ThemeSelection::Preset { name: used } if *used == name);
+        // Taken first: a view's state is locked across what it does.
+        let views = self
+            .views
+            .lock()
+            .map(|views| views.values().cloned().collect::<Vec<_>>())
+            .map_err(|_| author::Error::failed("theme view registry requires recovery"))?;
+        for view in views {
+            let live = view.state.selection.lock().await;
+            if live.as_ref().is_some_and(|live| selected(&live.snapshot)) {
+                return Ok(Err(format!("{name} is in use; choose another theme first")));
+            }
+        }
+        let default = Arc::clone(&self.default);
+        host.blocking("theme-delete", move |host| {
+            let used = default_snapshot(&default, host)?.selection;
+            if matches!(used, ThemeSelection::Preset { name: used } if used == name) {
+                return Err(format!(
+                    "{name} is what windows start with; choose another theme first"
+                ));
+            }
+            looks::delete(host, &name)
+        })
+        .await
+        .map_err(author::Error::failed)
+    }
+}

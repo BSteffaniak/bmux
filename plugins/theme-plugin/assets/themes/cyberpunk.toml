@@ -2,6 +2,7 @@
 
 background           = "#0a001a"
 cursor               = "#00ffff"
+description          = "Magenta and cyan neon"
 foreground           = "#ff00aa"
 name                 = "cyberpunk"
 selection_background = "#2a1044"

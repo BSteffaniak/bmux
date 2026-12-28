@@ -450,12 +450,22 @@ interface decoration-checkpoint-recovery {
     command restore-view-script-state-for(client-id: uuid) -> result<unit, string>;
 }
 
+@capability(DECORATION_WRITE)
+@access(input)
+interface decoration-coordination-v1 {
+    // Apply a theme extension to `client-id`'s personal view without a call
+    // from that client: another window chose the theme for all of them. Only
+    // the theme coordinator may call it, and only for a client that has a view.
+    command apply-view-theme-extension-for(client-id: uuid, toml: string, config-dir-candidates: list<string>) -> result<unit, decoration-state.validation-result>;
+}
+
 /// What `bmux.decoration` provides to and requires from the host and other plugins.
 world decoration {
     provide decoration-view-v1;
     provide decoration-state;
     provide decoration-commands;
     provide decoration-checkpoint-recovery;
+    provide decoration-coordination-v1;
     provide decoration-input-hooks;
     provide scene.scene-protocol capability bmux.decoration.read;
     require capability bmux.events.subscribe;

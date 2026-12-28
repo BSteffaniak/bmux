@@ -1,0 +1,620 @@
+//! The Appearance panel in an attached client: themes and borders, tried in the window itself.
+//!
+//! The panel ([`screen`], drawn by [`view`]) never waits. What it asks for is carried out here,
+//! in one task per attachment, through the route of the command that opened it. The task sleeps
+//! until something is asked; only while a look is being tried does it renew the server's lease
+//! on that preview. Whatever ends the preview without keeping it puts back what was there: Esc,
+//! the plugin's end ([`PendingRestores`]), or the lease running out when the client is lost.
+//!
+//! A client that loses its connection comes back as another window to the server, which gives it
+//! the look of all windows. If this one had kept a look of its own, the task keeps it again.
+
+mod mini;
+mod screen;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bmux_attach_input_protocol::kept::{KeptPresentation, follow_state};
+use bmux_plugin::action_dispatch::ActionDispatchPort;
+use bmux_plugin::layout::{PluginLayoutId, PluginLayoutRequest};
+use bmux_plugin::prompt::PromptPort;
+use bmux_plugin::surface::PluginSurfaceTarget;
+use bmux_plugin_sdk::PluginHostServices;
+use bmux_plugin_sdk::rt::time::sleep;
+use bmux_plugin_ui::{Mount, MountedUi, UiHandle};
+use bmux_plugin_ui_kit::Palette;
+use switchy_async::sync::{Notify, mpsc};
+use switchy_log::warn;
+
+use crate::control_contract::appearance_v1::Window;
+use crate::control_contract::appearance_v1::{Gallery, client as looks};
+use crate::control_contract::theme_control_v1::client as control;
+use crate::{
+    CONFIGURED_SELECTION, PendingRestores, PickerControl, PickerInputs, PickerPreviewGuard,
+    PickerTransport,
+};
+use screen::{Ask, Look, Screen};
+
+/// The window follows this long after the last change, so that passing by a look costs nothing.
+const SETTLE: Duration = Duration::from_millis(70);
+/// While changes keep coming, as from a slider being dragged, it follows this often.
+const AT_LEAST: Duration = Duration::from_millis(250);
+/// Well within the 30 seconds that the server waits for the next.
+const RENEW: Duration = Duration::from_secs(5);
+/// Colors announced later than this after a look was shown are not that look's.
+const ANNOUNCED: Duration = Duration::from_millis(500);
+/// A fade between two themes: its steps, and how long each is shown.
+const FADE_STEPS: u8 = 6;
+const FADE_STEP: Duration = Duration::from_millis(27);
+
+/// What the panel gets from the command that opens it.
+pub struct Opened {
+    pub transport: PickerTransport,
+    pub inputs: Arc<PickerInputs>,
+    pub prompt: PromptPort,
+    pub actions: ActionDispatchPort,
+}
+
+#[allow(clippy::large_enum_variant)] // One at a time, handled as it comes and never stored.
+enum Event {
+    Open(Opened),
+    /// The window's colors were announced: also the first thing a new connection does.
+    Themed,
+    Ask(Ask),
+}
+
+/// The panel of one attachment, taken down when dropped.
+pub struct Shown {
+    screen: MountedUi<Screen>,
+    opened: mpsc::UnboundedSender<Opened>,
+    themed: Arc<Notify>,
+}
+
+impl Shown {
+    /// Mount the panel, closed. The returned task does what it is asked.
+    pub fn mount(
+        presentation: &KeptPresentation,
+        pending: PendingRestores,
+    ) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        let (asks, asked) = mpsc::unbounded_channel();
+        let (opened, openings) = mpsc::unbounded_channel();
+        let id = presentation.plugin_id();
+        let layout = PluginLayoutId::new(id, "panel");
+        let target = PluginSurfaceTarget::Layout(layout.clone());
+        let screen = MountedUi::mount(
+            &presentation.scope(),
+            Screen::new(asks),
+            Mount::new(id, "appearance", target)
+                .input(bmux_attach_input_protocol::endpoint("bmux.theme.panel")),
+            Some(PluginLayoutRequest::overlay(layout, 0)),
+        );
+        let themed = Arc::new(Notify::new());
+        let work = Work {
+            screen: screen.handle(),
+            opened: None,
+            window: None,
+            themed: Arc::clone(&themed),
+            shown: std::time::Instant::now(),
+            preview: None,
+            pending,
+        };
+        (
+            Self {
+                screen,
+                opened,
+                themed,
+            },
+            work.run(openings, asked),
+        )
+    }
+
+    /// Open the panel; when it is open already, bring it back into sight.
+    pub fn open(&self, opened: Opened) {
+        let mut first = false;
+        self.screen.update(|screen| {
+            first = !screen.open;
+            if first {
+                screen.show();
+            } else {
+                screen.hidden = false;
+            }
+        });
+        if first {
+            // Fails only once the task ended with its attachment.
+            let _ = self.opened.send(opened);
+        }
+    }
+
+    /// Take the window's colors, fading from one theme to the next while the panel is open,
+    /// until the activation `host` belongs to ends.
+    pub fn follow_theme(
+        &self,
+        host: &PluginHostServices,
+    ) -> Result<impl Future<Output = ()> + Send + 'static + use<>, String> {
+        let mut theme = follow_state(
+            host,
+            bmux_appearance::RUNTIME_APPEARANCE_STATE_KIND.as_str(),
+            bmux_appearance::RuntimeAppearance::default(),
+        )?;
+        let screen = self.screen.handle();
+        let themed = Arc::clone(&self.themed);
+        Ok(async move {
+            loop {
+                let look = Palette::from_appearance(&theme.borrow_and_update());
+                if !fade(&screen, look, &mut theme).await && theme.changed().await.is_err() {
+                    return;
+                }
+                themed.notify_one();
+            }
+        })
+    }
+}
+
+/// Bring the panel to `look`. Returns whether another theme came meanwhile.
+async fn fade(
+    screen: &UiHandle<Screen>,
+    look: Palette,
+    theme: &mut switchy_async::sync::watch::Receiver<Arc<bmux_appearance::RuntimeAppearance>>,
+) -> bool {
+    let Some((from, moves)) = screen.read(|screen| {
+        let still = screen
+            .gallery
+            .as_ref()
+            .is_none_or(|gallery| gallery.reduced_motion);
+        (screen.look, screen.open && !screen.hidden && !still)
+    }) else {
+        return false;
+    };
+    if from == look {
+        return false;
+    }
+    let steps = if moves { FADE_STEPS } else { 1 };
+    for step in 1..=steps {
+        let left = 1.0 - f64::from(step) / f64::from(steps);
+        // Fast at first, then slower.
+        let part = left.mul_add(-left, 1.0);
+        screen.update_if(|screen| {
+            screen.look = from.toward(&look, part);
+            screen.open
+        });
+        if step < steps {
+            switchy_async::select! {
+                () = sleep(FADE_STEP) => {}
+                changed = theme.changed() => if changed.is_ok() { return true; },
+            }
+        }
+    }
+    false
+}
+
+/// A preview on the server: its number, and what restores it if this ends.
+struct Preview {
+    token: u64,
+    guard: PickerPreviewGuard,
+}
+
+/// The window as the server knew it last.
+struct Known {
+    id: String,
+    /// The look it kept for itself.
+    own: Option<Look>,
+    /// The way to the server, also while the panel is closed.
+    transport: PickerTransport,
+}
+
+struct Work {
+    screen: UiHandle<Screen>,
+    opened: Option<Opened>,
+    /// While the panel is open, and as long as the window has a look of its own.
+    window: Option<Known>,
+    themed: Arc<Notify>,
+    /// When the window was last given a look: it is announced right after.
+    shown: std::time::Instant,
+    preview: Option<Preview>,
+    pending: PendingRestores,
+}
+
+impl Work {
+    async fn run(
+        mut self,
+        mut openings: mpsc::UnboundedReceiver<Opened>,
+        mut asked: mpsc::UnboundedReceiver<Ask>,
+    ) {
+        // The look the window does not show yet, and until when it may wait.
+        let mut waiting: Option<Look> = None;
+        let mut settled = std::time::Instant::now();
+        let mut latest = settled;
+        loop {
+            let now = std::time::Instant::now();
+            let left = settled.min(latest).saturating_duration_since(now);
+            let event = switchy_async::select! {
+                biased;
+                opened = openings.recv() => match opened {
+                    Some(opened) => Some(Event::Open(opened)),
+                    None => return,
+                },
+                ask = asked.recv() => match ask {
+                    Some(ask) => Some(Event::Ask(ask)),
+                    None => return,
+                },
+                () = self.themed.notified(), if self.window.is_some() => Some(Event::Themed),
+                () = sleep(left), if waiting.is_some() => None,
+                () = sleep(RENEW), if self.preview.is_some() && waiting.is_none() => {
+                    self.renew().await;
+                    continue;
+                }
+            };
+            match event {
+                Some(Event::Open(opened)) => {
+                    waiting = None;
+                    self.open(opened).await;
+                }
+                Some(Event::Themed) => {
+                    if self.preview.is_none() {
+                        self.look_after_window().await;
+                    } else if self.shown.elapsed() > ANNOUNCED {
+                        self.renew().await;
+                    }
+                }
+                Some(Event::Ask(Ask::Show(look))) => {
+                    let now = std::time::Instant::now();
+                    if waiting.is_none() {
+                        latest = now + AT_LEAST;
+                    }
+                    settled = now + SETTLE;
+                    waiting = Some(look);
+                }
+                // It brings its own look, or ends the preview.
+                Some(Event::Ask(ask @ (Ask::Keep(_) | Ask::Save { .. } | Ask::Restore))) => {
+                    waiting = None;
+                    self.carry_out(ask).await;
+                }
+                Some(Event::Ask(ask)) => {
+                    if let Some(look) = waiting.take() {
+                        self.show(&look).await;
+                    }
+                    self.carry_out(ask).await;
+                }
+                None => {
+                    if let Some(look) = waiting.take() {
+                        self.show(&look).await;
+                    }
+                }
+            }
+        }
+    }
+
+    fn control(&self) -> Result<PickerControl, String> {
+        let opened = self.opened.as_ref().map(|opened| &opened.transport);
+        opened
+            .or_else(|| self.window.as_ref().map(|window| &window.transport))
+            .map(|transport| PickerControl {
+                transport: transport.clone(),
+            })
+            .ok_or_else(|| "the panel is closed".to_owned())
+    }
+
+    async fn ask_window(&self) -> Result<Window, String> {
+        looks::window(&mut self.control()?).await.map_err(text)?
+    }
+
+    /// Take note of what the window has kept. If its connection was lost since, put back what
+    /// that window had; returns whether it was.
+    async fn look_after_window(&mut self) -> bool {
+        let Ok(control) = self.control() else {
+            return false;
+        };
+        // Without an answer there is no connection; the next one announces the colors again.
+        let Ok(now) = self.ask_window().await else {
+            return false;
+        };
+        let before = self.window.replace(Known {
+            own: now
+                .window_only
+                .then(|| Look::kept(&now.selection, now.changes, true)),
+            id: now.id,
+            transport: control.transport,
+        });
+        let lost = before
+            .as_ref()
+            .zip(self.window.as_ref())
+            .is_some_and(|(before, now)| before.id != now.id);
+        if lost {
+            // The preview went with the connection, and its number may be used again.
+            if let Some(mut preview) = self.preview.take() {
+                preview.guard.token = None;
+            }
+            if let Some(own) = before.and_then(|before| before.own)
+                && let Err(error) = self.keep(&own).await
+            {
+                self.fail(error);
+            }
+            if self.opened.is_some() {
+                match self.gallery().await {
+                    Ok(gallery) => self.screen.update(|screen| {
+                        screen.take(gallery, true);
+                        // To be seen, if only the window is looked at.
+                        screen.hidden = false;
+                        screen.tell("Connected again, with the look from before", false);
+                    }),
+                    Err(error) => self.fail(error),
+                }
+            }
+        }
+        self.forget_window();
+        lost
+    }
+
+    /// Nothing is left to look after once the panel is closed, unless the window has a look of
+    /// its own.
+    fn forget_window(&mut self) {
+        if self.opened.is_none() {
+            self.window.take_if(|window| window.own.is_none());
+        }
+    }
+
+    /// A preview could not go on: because the connection was lost, or for `error`.
+    async fn ended(&mut self, error: String) {
+        if !self.look_after_window().await {
+            // The server gives up a preview that fails; if not, the guard cancels it.
+            self.preview = None;
+            self.fail(error);
+        }
+    }
+
+    fn fail(&self, error: String) {
+        warn!(%error, "appearance panel");
+        self.screen.update(|screen| screen.failed(error));
+    }
+
+    async fn open(&mut self, opened: Opened) {
+        // One left by a panel that ended without a word.
+        self.restore().await;
+        self.opened = Some(opened);
+        self.window = None;
+        self.look_after_window().await;
+        match self.gallery().await {
+            Ok(gallery) => self.screen.update(|screen| screen.take(gallery, true)),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    async fn gallery(&self) -> Result<Gallery, String> {
+        looks::gallery(&mut self.control()?).await.map_err(text)?
+    }
+
+    /// Read the gallery again, leaving the look on show.
+    async fn read(&self) {
+        match self.gallery().await {
+            Ok(gallery) => self.screen.update(|screen| screen.take(gallery, false)),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// The preview in progress, or a new one.
+    async fn token(&mut self) -> Result<u64, String> {
+        if let Some(preview) = &self.preview {
+            return Ok(preview.token);
+        }
+        let mut control = self.control()?;
+        // Another window may choose a look between the two calls; then there is a new revision.
+        let mut attempts = 0;
+        let token = loop {
+            attempts += 1;
+            let now = control::current(&mut control).await.map_err(text)?;
+            match control::begin_preview(&mut control, now.revision)
+                .await
+                .map_err(text)?
+            {
+                Ok(token) => break token,
+                Err(_) if attempts < 3 => {}
+                Err(error) => return Err(error),
+            }
+        };
+        self.preview = Some(Preview {
+            token,
+            guard: PickerPreviewGuard {
+                transport: control.transport,
+                token: Some(token),
+                pending: self.pending.clone(),
+            },
+        });
+        Ok(token)
+    }
+
+    async fn show(&mut self, look: &Look) {
+        let shown = async {
+            let token = self.token().await?;
+            looks::show(
+                &mut self.control()?,
+                token,
+                look.selection(),
+                look.changes.clone(),
+                look.draft.clone(),
+            )
+            .await
+            .map_err(text)?
+        };
+        let shown = shown.await;
+        self.shown = std::time::Instant::now();
+        if let Err(error) = shown {
+            self.ended(error).await;
+        }
+    }
+
+    async fn renew(&mut self) {
+        let Some(preview) = &self.preview else {
+            return;
+        };
+        let renewed = match self.control() {
+            Ok(mut control) => control::renew_preview(&mut control, preview.token)
+                .await
+                .map_err(text)
+                .and_then(|renewed| renewed),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = renewed {
+            self.ended(format!("the preview ended: {error}")).await;
+        }
+    }
+
+    /// Put back what was there. Returns whether something else was on show.
+    async fn restore(&mut self) -> bool {
+        let Some(mut preview) = self.preview.take() else {
+            return false;
+        };
+        let Ok(mut control) = self.control() else {
+            return false;
+        };
+        if crate::cancel_picker_preview(&mut control, preview.token).await {
+            preview.guard.token = None;
+        }
+        true
+    }
+
+    async fn carry_out(&mut self, ask: Ask) {
+        match ask {
+            Ask::Show(look) => self.show(&look).await,
+            Ask::Restore => {
+                if self.restore().await {
+                    self.report(Some("preview restored"));
+                }
+                self.close();
+            }
+            Ask::Keep(look) => match self.keep(&look).await {
+                Ok(()) => {
+                    self.screen.update(Screen::done);
+                    self.report(None);
+                    self.settings_of(&look).await;
+                    self.close();
+                }
+                Err(error) => self.fail(error),
+            },
+            Ask::Favorite(name, favorite) => {
+                let done = match self.control() {
+                    Ok(mut control) => looks::set_favorite(&mut control, name, favorite)
+                        .await
+                        .map_err(text)
+                        .and_then(|done| done),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = done {
+                    self.fail(error);
+                    self.read().await;
+                }
+            }
+            Ask::Save {
+                name,
+                replace,
+                look,
+            } => match self.save(&name, replace, look).await {
+                Ok(()) => {
+                    self.read().await;
+                    self.screen.update(|screen| {
+                        screen.saved(name);
+                        screen.tell("Saved, and in use", false);
+                    });
+                }
+                Err(error) => {
+                    self.fail(error);
+                    self.read().await;
+                }
+            },
+            Ask::Delete(name) => {
+                let done = match self.control() {
+                    Ok(mut control) => looks::delete_theme(&mut control, name)
+                        .await
+                        .map_err(text)
+                        .and_then(|done| done),
+                    Err(error) => Err(error),
+                };
+                match done {
+                    Ok(()) => {
+                        self.read().await;
+                        self.screen.update(|screen| screen.tell("Deleted", false));
+                    }
+                    Err(error) => self.fail(error),
+                }
+            }
+        }
+    }
+
+    async fn keep(&mut self, look: &Look) -> Result<(), String> {
+        let token = self.token().await?;
+        let kept = looks::keep(
+            &mut self.control()?,
+            token,
+            look.selection(),
+            look.changes.clone(),
+            look.window_only,
+        )
+        .await
+        .map_err(text);
+        // The answer says that the preview ended, whether the look was kept or not. Without one,
+        // the guard sees to it.
+        if let Some(mut preview) = self.preview.take()
+            && kept.is_ok()
+        {
+            preview.guard.token = None;
+        }
+        kept??;
+        if let Some(window) = &mut self.window {
+            window.own = look.window_only.then(|| look.clone());
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.opened = None;
+        self.forget_window();
+    }
+
+    async fn save(&mut self, name: &str, replace: bool, mut look: Look) -> Result<(), String> {
+        let draft = look.draft.take().ok_or("there is nothing to save")?;
+        looks::save_theme(&mut self.control()?, name.to_owned(), draft, replace)
+            .await
+            .map_err(text)??;
+        name.clone_into(&mut look.theme);
+        self.keep(&look).await
+    }
+
+    fn report(&self, note: Option<&str>) {
+        if let Some(opened) = &self.opened {
+            crate::report_theme_in_effect(&opened.actions, note);
+        }
+    }
+
+    /// Ask for the settings of a theme that has some, such as the games.
+    async fn settings_of(&self, look: &Look) {
+        let value = look.selection().picker_value();
+        let (Some(opened), Ok(mut control)) = (&self.opened, self.control()) else {
+            return;
+        };
+        if value == CONFIGURED_SELECTION {
+            return;
+        }
+        let inputs = &opened.inputs;
+        // A theme made since the panel was opened has none that were asked for.
+        if let Some(theme) = crate::resolve_picker_value(&inputs.catalog, &value, &inputs.settings)
+        {
+            crate::configure_theme_settings_providers(
+                &opened.prompt,
+                inputs,
+                &theme,
+                &inputs.settings,
+                &mut control,
+            )
+            .await;
+        }
+    }
+}
+
+// By value, for `map_err`.
+#[allow(clippy::needless_pass_by_value)]
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}

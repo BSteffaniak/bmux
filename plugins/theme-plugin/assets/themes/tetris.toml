@@ -2,6 +2,7 @@
 
 background           = "#050510"
 cursor               = "#ffffff"
+description          = "Tetris plays itself behind the pane"
 foreground           = "#d8e8ff"
 name                 = "tetris"
 selection_background = "#26324a"

@@ -1,8 +1,8 @@
 //! Cards in a grid, the one with the focus in a ring.
 //!
 //! A card takes its content's cells and one more around them for the ring, which is always
-//! there: moving the focus moves nothing else. The ring is made of blocks that reach half-way
-//! into those cells, so it hugs the card and its corners look round.
+//! there: moving the focus moves nothing else. The ring is a line, which every terminal draws
+//! without gaps; blocks may leave some.
 
 use bmux_color::Rgb;
 use bmux_plugin::ExtensionRect as Rect;
@@ -15,21 +15,14 @@ pub fn ring(out: &mut Paint, rect: Rect, color: Rgb, under: Rgb) {
         return;
     }
     let style = on(color, under);
-    let across = usize::from(rect.w - 2);
-    out.text(rect.x + 1, rect.y, "▄".repeat(across), style);
-    out.text(rect.x + 1, rect.y + rect.h - 1, "▀".repeat(across), style);
-    for y in rect.y + 1..rect.y + rect.h - 1 {
-        out.text(rect.x, y, "▐", style);
-        out.text(rect.x + rect.w - 1, y, "▌", style);
+    let across = "━".repeat(usize::from(rect.w - 2));
+    let (right, bottom) = (rect.x + rect.w - 1, rect.y + rect.h - 1);
+    out.text(rect.x, rect.y, format!("┏{across}┓"), style);
+    for y in rect.y + 1..bottom {
+        out.text(rect.x, y, "┃", style);
+        out.text(right, y, "┃", style);
     }
-    for (x, y, corner) in [
-        (rect.x, rect.y, "▗"),
-        (rect.x + rect.w - 1, rect.y, "▖"),
-        (rect.x, rect.y + rect.h - 1, "▝"),
-        (rect.x + rect.w - 1, rect.y + rect.h - 1, "▘"),
-    ] {
-        out.text(x, y, corner, style);
-    }
+    out.text(rect.x, bottom, format!("┗{across}┛"), style);
 }
 
 /// Where the cards of a grid are, in cells of its area.

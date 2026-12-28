@@ -4,6 +4,7 @@
 
 background           = "#000000"
 cursor               = "#39ff14"
+description          = "A border that breathes"
 foreground           = "#e6ffe6"
 name                 = "pulse-border"
 selection_background = "#003311"
