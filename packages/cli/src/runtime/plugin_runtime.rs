@@ -4518,6 +4518,25 @@ enabled_by_default = false
         assert!(effective_enabled_plugins(&config, &registry).contains(&"test.opt_in".to_string()));
     }
 
+    /// Every event costs a job for each plugin that receives it, so what an
+    /// opened or closed session costs must not grow with the number of plugins.
+    #[cfg(feature = "bundled-plugins")]
+    #[test]
+    fn events_go_only_to_the_bundled_plugins_that_handle_them() {
+        let mut registry = PluginRegistry::new();
+        register_static_bundled_plugins(&mut registry);
+        let receivers: Vec<_> = registry
+            .iter()
+            .map(|plugin| plugin.declaration.id.as_str())
+            .filter(|id| {
+                let manifest = super::registered_bundled_manifest(id).unwrap().unwrap();
+                let manifest: bmux_toml::Table = bmux_toml::from_str(&manifest).unwrap();
+                manifest.get("ignores_events") != Some(&bmux_toml::Value::Boolean(true))
+            })
+            .collect();
+        assert_eq!(receivers, ["bmux.pane_runtime"]);
+    }
+
     #[test]
     fn presentation_defaults_enable_tab_bar_and_sidebar() {
         let mut registry = PluginRegistry::new();

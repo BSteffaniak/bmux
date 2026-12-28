@@ -491,7 +491,8 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         self
     }
 
-    /// Receive host events delivered to this plugin.
+    /// Receive host events delivered to this plugin. A plugin that does not
+    /// call this gets none.
     pub fn on_event<F>(&mut self, handler: F) -> &mut Self
     where
         F: for<'a> EventHandler<'a, P> + Copy + 'static,
@@ -1482,7 +1483,12 @@ pub fn definition<P: Plugin>(
     let metadata = {
         let mut declarations = Declarations::<P>::default();
         P::declare(&mut declarations);
-        super::metadata_with_host_io(manifest, services, &declarations.host_io)?
+        super::metadata_with_declared(
+            manifest,
+            services,
+            &declarations.host_io,
+            declarations.events.is_none(),
+        )?
     };
     let definition =
         crate::definition::PluginDefinition::new(metadata, move |scope: PluginCreateContext| {

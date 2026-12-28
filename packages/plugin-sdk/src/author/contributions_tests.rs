@@ -65,6 +65,21 @@ fn manifest(contributions: &[(&str, &[u8])]) -> String {
     text
 }
 
+/// Handles host events.
+struct Listener;
+impl Listener {
+    // Event handlers are `async fn(&self, ...)` by signature.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn heard(&self, _: crate::PluginEvent) -> Result<()> {
+        Ok(())
+    }
+}
+impl Plugin for Listener {
+    fn declare(d: &mut Declarations<Self>) {
+        d.on_event(Self::heard);
+    }
+}
+
 fn declarations<P: Plugin>(manifest: &str) -> std::result::Result<Declarations<P>, String> {
     let mut declarations = Declarations::<P>::default();
     P::declare(&mut declarations);
@@ -72,6 +87,26 @@ fn declarations<P: Plugin>(manifest: &str) -> std::result::Result<Declarations<P
         .validate(manifest, &[])
         .map_err(|error| error.to_string())?;
     Ok(declarations)
+}
+
+#[test]
+fn a_definition_says_whether_the_plugin_handles_events() {
+    fn ignores<P: Plugin>(create: fn() -> P) -> bool {
+        super::plugin::definition(HEADER, &[], move |_| Ok(create()))
+            .unwrap()
+            .declarations()
+            .unwrap()
+            .ignores_events
+    }
+    assert!(ignores(|| Silent));
+    assert!(!ignores(|| Listener));
+
+    // Without the plugin's code nothing is claimed.
+    let unknown =
+        crate::definition::PluginDefinition::new(super::metadata(HEADER, &[]).unwrap(), |_| {
+            Err(crate::PluginCommandError::failed("never created"))
+        });
+    assert!(!unknown.declarations().unwrap().ignores_events);
 }
 
 #[test]

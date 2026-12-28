@@ -305,6 +305,8 @@ struct DynamicArtifact {
     bundled_only: Option<String>,
     // Host IO the library's validated declaration grants its scopes.
     host_io: bmux_plugin_runtime::rt::io::HostIoSet,
+    // Whether the library declares that it has no handler for host events.
+    ignores_events: bool,
     // Copied once from this retained library's validated v3 declaration export.
     // Never substitute discovery metadata or another implementation's contracts.
     service_contracts: Vec<bmux_plugin_sdk::definition::DeclaredServiceContract>,
@@ -422,6 +424,7 @@ impl DefinitionArtifact {
         }
         let mut bundled_only = None;
         let mut host_io = bmux_plugin_runtime::rt::io::HostIoSet::NONE;
+        let mut ignores_events = false;
         let service_contracts = if descriptor.version == abi::ABI_VERSION {
             let extension = unsafe { abi::validate_descriptor_v3(pointer) }
                 .map_err(|code| failure(format!("unsupported native v3 descriptor: {code}")))?;
@@ -435,6 +438,7 @@ impl DefinitionArtifact {
             validate_native_service_contracts(&declarations.modeled_service_contracts)?;
             bundled_only = declarations.bundled_only;
             host_io = declarations.host_io.iter().collect();
+            ignores_events = declarations.ignores_events;
             declarations.modeled_service_contracts
         } else {
             Vec::new()
@@ -449,6 +453,7 @@ impl DefinitionArtifact {
                 plug_rt: None,
                 bundled_only,
                 host_io,
+                ignores_events,
                 service_contracts,
             })),
             bundled_executable: None,
@@ -633,14 +638,14 @@ impl DefinitionArtifact {
         self.require_capabilities(available_capabilities)?;
         let scope = InstanceScope::new(runtime);
         // Plug-rt grants the instance exactly the host IO its plugin declared.
-        let host_io = match &self.backend {
-            ArtifactBackend::Static(definition) => definition
-                .declarations()
-                .map_err(|error| failure(error.message))?
-                .host_io
-                .iter()
-                .collect(),
-            ArtifactBackend::Dynamic(artifact) => artifact.host_io,
+        let (host_io, ignores_events) = match &self.backend {
+            ArtifactBackend::Static(definition) => {
+                let declared = definition
+                    .declarations()
+                    .map_err(|error| failure(error.message))?;
+                (declared.host_io.iter().collect(), declared.ignores_events)
+            }
+            ArtifactBackend::Dynamic(artifact) => (artifact.host_io, artifact.ignores_events),
         };
         let background = bmux_plugin_runtime::background::BackgroundTasks::new()
             .with_host_io(host_io)
@@ -693,6 +698,7 @@ impl DefinitionArtifact {
             scope,
             context,
             backend,
+            ignores_events,
             _bundled_executable: self.bundled_executable.clone(),
             control: AtomicBool::new(false),
             operation_admissions: AtomicUsize::new(0),
@@ -834,6 +840,7 @@ pub struct LoadedExecution {
     scope: InstanceScope,
     context: PluginCreateContext,
     backend: ExecutionBackend,
+    ignores_events: bool,
     _bundled_executable: Option<Arc<BundledExecutableArtifact>>,
     control: AtomicBool,
     operation_admissions: AtomicUsize,
@@ -962,6 +969,13 @@ enum CallState {
 }
 
 impl LoadedExecution {
+    /// Whether the implementation declares that it has no handler for host
+    /// events, so delivering one would change nothing.
+    #[must_use]
+    pub const fn ignores_events(&self) -> bool {
+        self.ignores_events
+    }
+
     /// Bind the trusted owner factory once, before activation.
     /// # Errors
     /// Rejects rebinding and binding after activation begins.

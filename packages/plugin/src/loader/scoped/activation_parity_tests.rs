@@ -326,3 +326,37 @@ fn dynamic_guest_with_unknown_capability_bits_is_rejected_at_load() {
     .to_string();
     assert!(error.contains("unsupported native descriptor"), "{error}");
 }
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_an_implementation_that_says_so_ignores_events() {
+    let declared = |manifest: Option<&str>| {
+        let metadata = PluginMetadata {
+            manifest_toml: manifest.map(str::to_owned),
+            ..metadata()
+        };
+        DefinitionArtifact::from_definition(PluginDefinition::new(metadata, |_| {
+            Ok(Arc::new(Retainer(Captured::default())) as Arc<dyn PluginInstance>)
+        }))
+    };
+    let identity = "id='test.activation-parity'\nname='Parity'\nversion='1'\n";
+    // SAFETY: as above; same in-process adapter. It was built without the field.
+    let native = unsafe {
+        DefinitionArtifact::from_process_descriptor(&raw const native::DESCRIPTOR.base.base)
+    }
+    .unwrap();
+    for (artifact, ignores) in [
+        (declared(None), false),
+        (declared(Some(identity)), false),
+        (native, false),
+        (
+            declared(Some(&format!("{identity}ignores_events=true\n"))),
+            true,
+        ),
+    ] {
+        let execution = artifact
+            .create(PluginRuntimeScopeId::new(), ComponentRole::Backend, &[])
+            .unwrap();
+        assert_eq!(execution.ignores_events(), ignores);
+        execution.destroy().await.unwrap();
+    }
+}

@@ -714,19 +714,22 @@ pub fn metadata(
     manifest: &str,
     services: &[ServiceInterfaceDescriptor],
 ) -> Result<crate::definition::PluginMetadata> {
-    metadata_with_host_io(manifest, services, &[])
+    metadata_with_declared(manifest, services, &[], false)
 }
 
-/// [`metadata`] plus the host IO the plugin declared
-/// (`Declarations::host_io`), embedded as the manifest's `host_io` so both
-/// packaging modes hand the host the same grant.
+/// [`metadata`] plus what the plugin's code declared.
+///
+/// Embedded in the manifest, it reaches the host the same way in both packaging
+/// modes: the host IO the plugin uses (`Declarations::host_io`) and whether it
+/// has no handler for host events (`Declarations::on_event`).
 ///
 /// # Errors
 /// As [`metadata`].
-pub fn metadata_with_host_io(
+pub fn metadata_with_declared(
     manifest: &str,
     services: &[ServiceInterfaceDescriptor],
     host_io: &[crate::rt::io::HostIo],
+    ignores_events: bool,
 ) -> Result<crate::definition::PluginMetadata> {
     let mut value: bmux_toml::Table =
         bmux_toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
@@ -738,6 +741,9 @@ pub fn metadata_with_host_io(
             "host_io".into(),
             bmux_toml::to_value(&declared).map_err(|error| Error::failed(error.to_string()))?,
         );
+    }
+    if ignores_events {
+        value.insert("ignores_events".into(), true.into());
     }
     let modeled = services
         .iter()

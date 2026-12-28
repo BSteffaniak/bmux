@@ -1869,6 +1869,9 @@ impl super::event_queue::EventTarget for ProductionPlugin {
     }
 
     fn receives(&self, event: &PluginEvent) -> bool {
+        if matches!(&self.backend, Backend::Scoped(execution) if execution.ignores_events()) {
+            return false;
+        }
         let subscriptions = &self.declaration.event_subscriptions;
         subscriptions.is_empty()
             || subscriptions

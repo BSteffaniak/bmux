@@ -1026,6 +1026,11 @@ pub struct PluginDeclarations {
     /// the plugin's scopes and refuses every other socket or process use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub host_io: Vec<crate::rt::io::HostIo>,
+    /// Whether the plugin has no handler for host events, so the host need not
+    /// deliver any. The SDK derives it from the code (`Declarations::on_event`);
+    /// a plugin that says nothing gets every event it subscribes to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignores_events: bool,
 }
 /// Owned portable representation of a generated modeled contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
