@@ -27333,6 +27333,182 @@ exit 7"#
         assert_eq!(position(), (1, 0));
     }
 
+    /// Ordinary output with images in between: every image follows its text to the new width,
+    /// however much history the pane keeps and however many images it has.
+    #[cfg(feature = "image-registry")]
+    #[switchy_async::test]
+    async fn width_resize_moves_every_image_of_a_long_history() {
+        const IMAGES: usize = 40;
+        const LINES: usize = 100;
+        let pane_id = crate::ids::new_uuid();
+        let runtime = runtime_with_panes(&[pane_id]);
+        let pane = runtime.panes.get(&pane_id).unwrap();
+        pane.resize_pty(24, 80);
+        let mut output = Vec::new();
+        for image in 0..IMAGES {
+            for line in 0..LINES {
+                // 130 columns: two rows at 80 columns, one at 160.
+                output.extend_from_slice(format!("{image:04} {line:04} ").as_bytes());
+                output.extend_from_slice("\x1b[32mok\x1b[m some text ".repeat(9).as_bytes());
+                output.extend_from_slice(b"end\r\n");
+            }
+            output.extend_from_slice(b"\x1bPq\"1;1;1;6#1;2;100;0;0~\x1b\\\r\n");
+        }
+        // Past the screen's height, so that the last image is in the history too.
+        output.extend_from_slice("last\r\n".repeat(30).as_bytes());
+        follow_image_chunk(
+            &mut PaneReader::new(ProtocolProfile::Bmux, None),
+            &mut pane.terminal_grid.lock().unwrap(),
+            &mut TerminalProtocolEngine::new(ProtocolProfile::Bmux),
+            &mut pane.image_registry.lock().unwrap(),
+            &mut image_collector(),
+            &output,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        // How far above the end of the text each image is, lowest first.
+        let distances = || {
+            let images = pane.image_registry.lock().unwrap();
+            (0..=IMAGES * (2 * LINES + 2))
+                .filter(|&offset| {
+                    images
+                        .project_viewport(offset, 1)
+                        .unwrap()
+                        .iter()
+                        .any(|image| image.position.row == 0)
+                })
+                .collect::<Vec<_>>()
+        };
+        let apart = |distances: &[usize]| {
+            distances
+                .windows(2)
+                .map(|pair| pair[1] - pair[0])
+                .collect::<Vec<_>>()
+        };
+        let before = distances();
+        assert_eq!(before.len(), IMAGES);
+        let first = apart(&before)[0];
+        assert_eq!(apart(&before), vec![first; IMAGES - 1]);
+        assert!(first > 2 * LINES, "each line takes two rows");
+        pane.resize_pty(24, 160);
+        assert_eq!(*pane.last_requested_size.lock().unwrap(), (24, 160));
+        assert_eq!(pane.terminal_grid.lock().unwrap().grid().width(), 160);
+        assert_eq!(apart(&distances()), vec![first - LINES; IMAGES - 1]);
+        pane.resize_pty(24, 80);
+        assert_eq!(distances(), before);
+    }
+
+    /// An image that is no longer whole on the smaller screen is cut, for which it is decoded.
+    /// One with damaged bytes is not shown; the pane takes its size.
+    #[cfg(feature = "image-registry")]
+    #[switchy_async::test]
+    async fn a_damaged_image_does_not_keep_a_pane_from_its_size() {
+        for screen in ["", "\x1b[?1049h"] {
+            let pane_id = crate::ids::new_uuid();
+            let runtime = runtime_with_panes(&[pane_id]);
+            let pane = runtime.panes.get(&pane_id).unwrap();
+            pane.resize_pty(10, 20);
+            // Two rows of text above an image of four rows: a PNG that ends after its header.
+            let output = format!(
+                "{screen}\x1b[Ha\r\nb\r\n\
+                 \x1b]1337;File=inline=1;width=4;height=4:iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkp\x07\x1b[H"
+            );
+            follow_image_chunk(
+                &mut PaneReader::new(ProtocolProfile::Bmux, None),
+                &mut pane.terminal_grid.lock().unwrap(),
+                &mut TerminalProtocolEngine::new(ProtocolProfile::Bmux),
+                &mut pane.image_registry.lock().unwrap(),
+                &mut image_collector(),
+                output.as_bytes(),
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(pane.image_registry.lock().unwrap().images().len(), 1);
+            pane.resize_pty(4, 20);
+            assert_eq!(*pane.last_requested_size.lock().unwrap(), (4, 20));
+            assert_eq!(pane.terminal_grid.lock().unwrap().grid().height(), 4);
+            assert_eq!(pane.image_registry.lock().unwrap().images(), []);
+            // Not cut, it is what the program sent again.
+            pane.resize_pty(10, 20);
+            assert_eq!(pane.image_registry.lock().unwrap().images().len(), 1);
+        }
+    }
+
+    /// A panic while the images were changed does not keep a pane from its size either.
+    #[cfg(feature = "image-registry")]
+    #[switchy_async::test]
+    async fn a_poisoned_image_registry_does_not_keep_a_pane_from_its_size() {
+        let pane_id = crate::ids::new_uuid();
+        let runtime = runtime_with_panes(&[pane_id]);
+        let pane = runtime.panes.get(&pane_id).unwrap();
+        pane.resize_pty(10, 20);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _images = pane.image_registry.lock().unwrap();
+            panic!("while the images are locked");
+        }));
+        assert!(panicked.is_err() && pane.image_registry.lock().is_err());
+        pane.resize_pty(4, 20);
+        assert_eq!(pane.terminal_grid.lock().unwrap().grid().height(), 4);
+    }
+
+    /// What one step of dragging a window's edge costs a pane.
+    ///
+    /// `cargo test --release -p bmux_pane_runtime_plugin --lib bench_resize -- --ignored --nocapture`
+    #[cfg(feature = "image-registry")]
+    #[switchy_async::test]
+    #[ignore = "benchmark"]
+    async fn bench_resize() {
+        let words = format!("{}\r\n", "the quick brown fox jumps ".repeat(5));
+        let long = format!("{}\r\n", "x".repeat(400_000));
+        for (what, line, lines) in [("10,000 lines", words, 10_000), ("long lines", long, 40)] {
+            for images in [0, 1, 40] {
+                let pane_id = crate::ids::new_uuid();
+                let runtime = runtime_with_panes(&[pane_id]);
+                let pane = runtime.panes.get(&pane_id).unwrap();
+                pane.resize_pty(50, 190);
+                let mut reader = PaneReader::new(ProtocolProfile::Bmux, None);
+                let mut protocol = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+                let mut collector = image_collector();
+                for index in 0..lines {
+                    let mut output = line.clone().into_bytes();
+                    if (lines - index) * images % lines < images {
+                        output.extend_from_slice(b"\x1bPq\"1;1;1;6#1;2;100;0;0~\x1b\\\r\n");
+                    }
+                    follow_image_chunk(
+                        &mut reader,
+                        &mut pane.terminal_grid.lock().unwrap(),
+                        &mut protocol,
+                        &mut pane.image_registry.lock().unwrap(),
+                        &mut collector,
+                        &output,
+                        &mut Vec::new(),
+                    )
+                    .unwrap();
+                }
+                for (edge, sizes) in [("side", [(50, 189), (50, 190)]), ("bottom", [(49, 190), (50, 190)])]
+                {
+                    let mut refused = 0;
+                    let mut times = Vec::new();
+                    for step in 0..20 {
+                        let (rows, cols) = sizes[step % 2];
+                        let start = std::time::Instant::now(); // simulation-safe: a benchmark
+                        pane.resize_pty(rows, cols);
+                        times.push(start.elapsed().as_secs_f64() * 1000.0);
+                        let grid = pane.terminal_grid.lock().unwrap();
+                        let size = (grid.grid().height(), grid.grid().width());
+                        refused += usize::from(size != (rows.into(), cols.into()));
+                    }
+                    times.sort_by(f64::total_cmp);
+                    println!(
+                        "{what}, {images:2} images, {edge:6}: median {:8.3} ms, worst {:8.3} ms, \
+                         {refused} of 20 refused",
+                        times[10], times[19]
+                    );
+                }
+            }
+        }
+    }
+
     /// The top of a tall image can be past the end of the history while its lower rows are not.
     #[cfg(feature = "image-registry")]
     #[switchy_async::test]
