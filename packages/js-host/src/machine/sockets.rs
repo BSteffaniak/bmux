@@ -55,6 +55,15 @@ pub fn addresses(host: &str) -> io::Result<Vec<IpAddr>> {
     Ok(all)
 }
 
+/// How much of `bytes` to hand to the system at once. Windows takes any number of bytes as long as
+/// it has few: all would count as sent, and none as held, before the other side reads.
+pub const fn portion(bytes: &[u8]) -> &[u8] {
+    match bytes.split_at_checked(PIECE) {
+        Some((first, _)) if cfg!(windows) => first,
+        _ => bytes,
+    }
+}
+
 /// What sockets are made with.
 #[derive(Clone)]
 pub struct Sockets {
@@ -325,6 +334,7 @@ impl Socket {
             let mut at = 0;
             let write = poll_fn(|cx| {
                 while let Some(rest) = bytes.bytes.get(at..).filter(|rest| !rest.is_empty()) {
+                    let rest = portion(rest);
                     let written = attempt(&stream, |stream| stream.poll_write(cx, rest));
                     match ready!(written)? {
                         0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
