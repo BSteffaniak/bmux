@@ -1291,6 +1291,14 @@ impl StreamingClientReader {
 }
 
 impl StreamingBmuxClient {
+    /// Set the response deadline for subsequent requests, and return the one before, as
+    /// [`BmuxClient::set_request_timeout`] does.
+    pub const fn set_request_timeout(&mut self, timeout: Duration) -> Duration {
+        let previous = self.timeout;
+        self.timeout = timeout;
+        previous
+    }
+
     /// Upgrade an existing [`BmuxClient`] (already handshaken) into a streaming
     /// client. The `BmuxClient` is consumed; its socket is split and a reader
     /// task is spawned on the current tokio runtime.

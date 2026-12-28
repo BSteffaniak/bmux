@@ -8,12 +8,15 @@ use bmux_ipc::{InvokeServiceKind, Request, Response, ResponsePayload, transport}
 use bmux_plugin_sdk::{
     TransportFailure, TypedDispatchClient, TypedDispatchClientError, TypedDispatchClientResult,
 };
+use std::time::Duration;
 use switchy_async::sync::{mpsc, oneshot};
 
 /// A request to the ingress, and where its answer goes.
 pub struct Invocation {
     pub request: Request,
     pub reply: oneshot::Sender<Result<Response, ClientError>>,
+    /// How long to wait for the answer, if not as long as the connection usually does.
+    limit: Option<Duration>,
 }
 
 /// Requests to the ingress. The connection closes once no copy of this is left.
@@ -21,9 +24,18 @@ pub struct Invocation {
 pub struct Ingress {
     invocations: mpsc::UnboundedSender<Invocation>,
     checked_contracts: bool,
+    limit: Option<Duration>,
 }
 
 impl Ingress {
+    /// Another copy, whose requests wait up to `limit` for their answers.
+    pub fn waiting(&self, limit: Duration) -> Self {
+        Self {
+            limit: Some(limit),
+            ..self.clone()
+        }
+    }
+
     /// Shares `client`. The receiver gets each control revision the ingress applies (once
     /// watched, see `cluster-control-watch`), and ends when the connection does.
     pub fn share(client: StreamingBmuxClient) -> (Self, mpsc::UnboundedReceiver<u64>) {
@@ -32,6 +44,7 @@ impl Ingress {
         let ingress = Self {
             invocations,
             checked_contracts: client.requires_service_contracts(),
+            limit: None,
         };
         drop(switchy_async::task::spawn(run(client, receiver, revisions)));
         (ingress, revision_receiver)
@@ -46,10 +59,15 @@ async fn run(
     loop {
         switchy_async::select! {
             invocation = invocations.recv() => {
-                let Some(Invocation { request, reply }) = invocation else {
+                let Some(Invocation { request, reply, limit }) = invocation else {
                     return;
                 };
-                match client.start_request(request).await {
+                let usual = limit.map(|limit| client.set_request_timeout(limit));
+                let started = client.start_request(request).await;
+                if let Some(usual) = usual {
+                    client.set_request_timeout(usual);
+                }
+                match started {
                     Ok(response) => drop(switchy_async::task::spawn(async move {
                         let _ = reply.send(response.await);
                     })),
@@ -99,6 +117,7 @@ impl TypedDispatchClient for Ingress {
                 payload,
             },
             reply,
+            limit: self.limit,
         });
         async move {
             let response = replied.await.unwrap_or_else(|_| {
@@ -153,6 +172,7 @@ impl Ingress {
         let ingress = Self {
             invocations,
             checked_contracts: false,
+            limit: None,
         };
         (ingress, receiver)
     }

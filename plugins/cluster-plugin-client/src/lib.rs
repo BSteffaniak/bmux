@@ -70,6 +70,11 @@ const NEXT_INPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a pane shows over its screen that input did not reach it.
 const MARK_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long the ingress may take over each answer while a workspace opens. The cluster waits half
+/// a minute for a quorum (an election, say, over slow links) and then says that it has none, which
+/// tells whoever opens it more than giving up before.
+const OPEN_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(40);
+
 /// How long selecting a tab may take; the view waits meanwhile.
 const SELECT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -860,6 +865,7 @@ impl ClusterAttachSession {
         // is read when it changes.
         let mut client =
             bmux_client::StreamingBmuxClient::from_client(client).map_err(provider_error)?;
+        let usual_limit = client.set_request_timeout(OPEN_ANSWER_LIMIT);
         client.enable_event_push().await?;
         let identity = bmux_cluster_plugin_api::cluster_query::client::identity(&mut client)
             .await
@@ -890,6 +896,7 @@ impl ClusterAttachSession {
         .await
         .map_err(|error| ClientError::from_typed_service_error("logical layout", &error))?
         .map_err(|error| provider_reason(format!("logical layout failed: {error:?}")))?;
+        client.set_request_timeout(usual_limit);
         let (ingress, revisions) = Ingress::share(client);
         let (resized_tx, resized) = mpsc::unbounded_channel();
         let mut session = Self {
@@ -899,7 +906,7 @@ impl ClusterAttachSession {
                 record.workspace_id.clone(),
                 principal_id.clone(),
             ),
-            ingress,
+            ingress: ingress.waiting(OPEN_ANSWER_LIMIT),
             revisions,
             panes: BTreeMap::new(),
             machines: machine_names(&view),
@@ -934,6 +941,7 @@ impl ClusterAttachSession {
             detached: false,
         };
         let (layout, built) = session.build_consistent_snapshot(layout).await?;
+        session.ingress = ingress;
         let built = initial_snapshot_for_resume(built, layout.control_revision, resume);
         session.view_revision = built.view_revision;
         session.event_sequence = built.event_sequence;
