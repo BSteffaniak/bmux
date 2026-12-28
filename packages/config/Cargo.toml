@@ -32,6 +32,7 @@ serde                = { workspace = true, features = ["derive"] }
 switchy              = { workspace = true, features = ["fs-native-directories"] }
 switchy_error_derive = { workspace = true }
 switchy_log          = { workspace = true }
+switchy_thread       = { workspace = true, features = ["std"] }
 switchy_uuid         = { workspace = true, features = ["native"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -66,19 +67,27 @@ simulator = [
     "switchy_fs/simulator",
     "switchy_uuid/simulator",
     "switchy_process/simulator",
+    "switchy_thread/simulator",
 ]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-os-named-in = ["paths.rs"]
-# Configuration a server or client loads. Application startup, artifact approval and web
-# settings are read only by the CLI and the web host, and checking and replacing the file is
-# the `config` commands' work; no simulation runs them.
+# Systems tell who owns a file in their own ways; a simulated machine has no owners.
+os-named-in = ["application.rs", "artifact_approval.rs", "paths.rs"]
+# Configuration a server or client loads, checks and reloads. Web settings are read only by the
+# web host, and replacing the file is the `config` commands' work; no simulation runs them.
+# (`cargo sim bmux --coverage` fails if a line of another file runs.)
 only = [
+    "application.rs",
+    "artifact_approval.rs",
+    "check.rs",
+    "document_composition.rs",
     "engine.rs",
     "keybind.rs",
     "lib.rs",
+    "live.rs",
     "paths.rs",
     "principal_id.rs",
+    "rebound.rs",
     "rendering.rs",
 ]

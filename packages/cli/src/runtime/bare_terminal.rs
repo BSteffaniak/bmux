@@ -29,18 +29,6 @@ use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
 use bmux_local_terminal::{HELLO, LIMIT, serve_attachment};
 
-/// Unknown and dynamically supplied plugins cannot opt into an unmediated
-/// local shell. The coexistence declaration must come from packaged metadata.
-pub(super) fn compatible(plugin: &super::plugin_runtime::ProductionPlugin) -> bool {
-    plugin.registered.bundled_static
-        && plugin
-            .registered
-            .manifest
-            .provided_features
-            .iter()
-            .any(|f| f.as_str() == "core.local_terminal.compatible.v1")
-}
-
 pub(super) struct Listener {
     listener: LocalIpcListener,
     path: PathBuf,

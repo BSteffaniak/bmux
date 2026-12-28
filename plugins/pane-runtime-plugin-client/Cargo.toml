@@ -44,6 +44,14 @@ fail-on-warnings = [
     "bmux_session_models/fail-on-warnings",
 ]
 
+# The terminal of a simulated process, which reports no pixels, and its connection.
+simulator = [
+    "bmux_client/simulator",
+    "bmux_ipc/simulator",
+    "bmux_plugin_sdk/simulator",
+    "switchy_uuid/simulator",
+]
+
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-native = ["cell_pixels.rs"]
+native = ["cell_pixels/native.rs"]

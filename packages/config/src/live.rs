@@ -21,7 +21,8 @@ use bmux_config_composition::{
 use bmux_config_doc::{ReloadClass, ReloadSchema};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
+use switchy_thread::sync::{PoisonError, RwLock};
 
 /// The current configuration of this process.
 pub type LiveBmuxConfig = bmux_config_composition::Live<BmuxConfig>;
@@ -175,7 +176,7 @@ impl BmuxConfigSource {
             .evaluation
             .cwd
             .clone()
-            .filter(|cwd| cwd.is_absolute())
+            .filter(|cwd| switchy_fs::is_absolute(cwd))
             .unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR_STR));
         let mut builder = Loader::builder().duplicates(DuplicatePolicy::Allow);
         for (name, layer) in &self.layers {

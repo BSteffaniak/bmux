@@ -324,6 +324,7 @@ impl RemoteEvents {
                     RtStr::new(kind),
                     RtStr::new(schema),
                     u32::from(state),
+                    // simulation-safe: only the bytes there reach the host, not the address
                     initial.as_ptr(),
                     initial.len(),
                 )
@@ -349,6 +350,7 @@ impl RemoteEvents {
                     self.scope,
                     RtStr::new(kind),
                     RtStr::new(schema.unwrap_or_default()),
+                    // simulation-safe: only the bytes there reach the host, not the address
                     payload.as_ptr(),
                     payload.len(),
                 )

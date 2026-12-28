@@ -1209,9 +1209,9 @@ reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simu
 
 [[audit]]
 name = "moosicbox_log_runtime"
-version = "^0.6"
-verdict = "not-run"
-reason = "Linked through switchy_telemetry; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly. 0.6.0 (MoosicBox d0eb3ba5) changes only the version from the 0.5.0 that was audited (2026-12-15)."
+version = "=0.6.0"
+verdict = "pure"
+reason = "A program's log file and its writer thread, read whole (2026-12-28, MoosicBox 06990bc). Its paths, files, environment, clock, thread, channels, atomics and standard streams are all switchy's, so a run's are the run's; it keeps no state of its own. Its `init` over tracing, which has the process's subscriber, is not built. Every simulated bmux program runs it."
 
 [[audit]]
 name = "moosicbox_log_watch"

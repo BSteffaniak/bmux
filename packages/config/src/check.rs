@@ -147,7 +147,7 @@ pub fn check_config_files(
         .into_iter()
         .filter_map(|(name, layer)| match layer {
             Layer::File { path, requirement } if name != PRIMARY_LAYER => {
-                (requirement == Requirement::Required || path.exists()).then_some(path)
+                (requirement == Requirement::Required || switchy_fs::exists(&path)).then_some(path)
             }
             _ => None,
         })
@@ -165,7 +165,7 @@ pub fn check_config_files(
             (path, problems)
         })
         .collect();
-    let mut problems = if main.exists() {
+    let mut problems = if switchy_fs::exists(&main) {
         read(&main).map_or_else(
             |problem| vec![problem],
             |text| check_config_text(&main, &text, Some(overrides)).problems,
@@ -187,7 +187,7 @@ pub fn check_config_files(
 }
 
 fn read(path: &Path) -> Result<String, ConfigProblem> {
-    std::fs::read_to_string(path).map_err(|error| ConfigProblem {
+    switchy_fs::sync::read_to_string(path).map_err(|error| ConfigProblem {
         kind: ConfigProblemKind::Invalid,
         path: Vec::new(),
         line: None,

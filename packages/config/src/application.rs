@@ -12,6 +12,17 @@ use super::{
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+#[cfg(all(unix, not(feature = "simulator")))]
+mod trust;
+#[cfg(all(unix, not(feature = "simulator")))]
+pub(crate) use trust::ancestor_document_is_trusted;
+
+/// A simulated machine has one user, who owns every file; other systems do not tell.
+#[cfg(any(not(unix), feature = "simulator"))]
+pub(crate) const fn ancestor_document_is_trusted(_path: &std::path::Path) -> bool {
+    true
+}
+
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]
@@ -37,7 +48,8 @@ impl ConfigEvaluationContext {
     pub fn capture() -> Self {
         Self {
             cwd: std::env::current_dir().ok(),
-            environment: std::env::vars_os()
+            environment: switchy_env::vars_os()
+                .into_iter()
                 .filter_map(|(key, value)| key.into_string().ok().map(|key| (key, value)))
                 .collect(),
         }
@@ -112,7 +124,7 @@ impl ConfigFamily {
         let selected: Vec<_> = sources
             .iter()
             .map(|source| ConfigSource {
-                path: if source.path.is_absolute() {
+                path: if switchy_fs::is_absolute(&source.path) {
                     source.path.clone()
                 } else {
                     cwd.join(&source.path)
@@ -281,7 +293,7 @@ impl ConfigFamily {
                         name,
                         ConfigDocument {
                             source: ConfigSource {
-                                path: if path.is_absolute() {
+                                path: if switchy_fs::is_absolute(&path) {
                                     path
                                 } else {
                                     context.cwd().join(path)
@@ -301,50 +313,6 @@ impl ConfigFamily {
         }
         Ok(ordered)
     }
-}
-
-/// Whether a discovered ancestor document can only have been written by the
-/// current user or root. Any other document is skipped (with a warning): a
-/// `bmux.toml` another local user planted above the working directory must
-/// not configure this user's panes.
-///
-/// The file and its directory must be owned by the effective user or root and
-/// not writable by other users. A sticky directory (`/tmp`, a shared volume
-/// root) stays acceptable: others can create files there but not replace one
-/// this user owns. Group write is accepted only for the user's own primary
-/// group, which is private under the common user-private-group layout.
-#[cfg(unix)]
-pub(crate) fn ancestor_document_is_trusted(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    // SAFETY: geteuid and getegid have no preconditions and cannot fail.
-    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
-    let protected = |metadata: &std::fs::Metadata, sticky_ok: bool| {
-        let mode = metadata.mode();
-        let owner = metadata.uid() == user || metadata.uid() == 0;
-        let sticky = sticky_ok && mode & 0o1000 != 0;
-        let group_ok = mode & 0o020 == 0 || metadata.gid() == group || sticky;
-        let other_ok = mode & 0o002 == 0 || sticky;
-        owner && group_ok && other_ok
-    };
-    let trusted = std::fs::symlink_metadata(path)
-        .is_ok_and(|link| link.uid() == user || link.uid() == 0)
-        && std::fs::metadata(path).is_ok_and(|file| protected(&file, false))
-        && path
-            .parent()
-            .and_then(|parent| std::fs::metadata(parent).ok())
-            .is_some_and(|parent| protected(&parent, true));
-    if !trusted {
-        switchy_log::warn!(
-            path = %path.display(),
-            "ignoring local configuration not owned by this user or writable by others",
-        );
-    }
-    trusted
-}
-
-#[cfg(not(unix))]
-pub(crate) const fn ancestor_document_is_trusted(_path: &std::path::Path) -> bool {
-    true
 }
 
 /// Deliberately capture host BMUX discovery separately from explicit resolution.

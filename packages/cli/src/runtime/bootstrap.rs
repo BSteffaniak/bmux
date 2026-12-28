@@ -501,6 +501,19 @@ pub(super) fn run_server_start(
     ))
 }
 
+/// Unknown and dynamically supplied plugins cannot opt into an unmediated
+/// local shell. The coexistence declaration must come from packaged metadata.
+#[cfg(unix)]
+fn keeps_a_local_shell(plugin: &super::plugin_runtime::ProductionPlugin) -> bool {
+    plugin.registered.bundled_static
+        && plugin
+            .registered
+            .manifest
+            .provided_features
+            .iter()
+            .any(|f| f.as_str() == "core.local_terminal.compatible.v1")
+}
+
 #[allow(clippy::too_many_lines)]
 async fn run_server_start_inner(
     daemon: bool,
@@ -933,11 +946,7 @@ async fn run_server_start_inner(
     switchy_async::pin!(owner_exit);
     let listener = ownership.bind_endpoint(server.endpoint())?;
     #[cfg(unix)]
-    let neutral = if live_plugins
-        .snapshot()
-        .iter()
-        .all(super::bare_terminal::compatible)
-    {
+    let neutral = if live_plugins.snapshot().iter().all(keeps_a_local_shell) {
         Some(super::bare_terminal::Listener::bind(&paths)?)
     } else {
         None

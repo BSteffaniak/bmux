@@ -305,6 +305,7 @@ simulator = [
     "bmux_ipc/simulator",
     "bmux_local_terminal/simulator",
     "bmux_pane_runtime_plugin?/simulator",
+    "bmux_pane_runtime_plugin_client/simulator",
     "bmux_permissions_plugin?/simulator",
     "bmux_playbook?/simulator",
     "bmux_playbook_plugin?/simulator",

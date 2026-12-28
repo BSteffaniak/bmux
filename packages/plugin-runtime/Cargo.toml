@@ -90,6 +90,7 @@ only = [
     "identity.rs",
     "lib.rs",
     "rt/clock.rs",
+    "rt/events.rs",
     "rt/io.rs",
     "rt/mod.rs",
     "rt/net.rs",

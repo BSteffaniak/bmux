@@ -769,6 +769,7 @@ dependencies = [
  "switchy_fs",
  "switchy_log",
  "switchy_process",
+ "switchy_thread",
  "switchy_uuid",
 ]
 
@@ -1552,6 +1553,7 @@ dependencies = [
  "bmux_codec",
  "serde",
  "switchy_async",
+ "switchy_thread",
 ]
 
 [[package]]

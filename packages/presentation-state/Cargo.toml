@@ -25,6 +25,7 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_thread = { workspace = true, features = ["std"] }
 
 [features]
 default          = []
@@ -32,10 +33,9 @@ fail-on-warnings = ["bmux_codec/fail-on-warnings"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# Linked by code the simulations run, but not exercised by them yet: before a simulation runs
-# it, remove this table so the check scans it.
-reason = "Presentation facts the runtime publishes to attached clients, which the simulations do not have: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
-runs   = false
+# The facts attached clients are shown. Whether a client is visible, kept in a file, no
+# simulated client asks. (`cargo sim bmux --coverage` fails if a line of another file runs.)
+only = ["lib.rs"]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

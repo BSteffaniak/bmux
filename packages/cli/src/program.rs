@@ -62,6 +62,8 @@ pub fn main() -> u8 {
     };
     bmux_plugin_sdk::perf_telemetry::flush();
     let stopped = driver.shutdown();
+    // No simulated program loads a library.
+    #[cfg(not(feature = "simulator"))]
     bmux_plugin::remove_private_plugin_images();
     if let Err(error) = stopped {
         // Bounded: retained owners are named and abandoned (never unloaded);

@@ -11,7 +11,7 @@
 pub mod visibility;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::RwLock;
+use switchy_thread::sync::RwLock;
 
 pub const DEFAULT_MAXIMUM_PRODUCERS: usize = 64;
 pub const DEFAULT_MAXIMUM_FACTS_PER_PRODUCER: usize = 1_024;
