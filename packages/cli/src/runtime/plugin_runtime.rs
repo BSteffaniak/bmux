@@ -2922,6 +2922,15 @@ pub(super) async fn run_plugin_command_with_target(
     Ok(execution.status.clamp(0, i32::from(u8::MAX)) as u8)
 }
 
+/// How long a command waits for one answer of the server.
+///
+/// Not `general.server_timeout`: that is how long a server may take to answer at all, and what a
+/// command asks for may rightly take longer. A cluster agrees on a change over slow links, and an
+/// invite waits for the machine it is for. The server bounds each such wait itself and says what
+/// came of it; a command that gives up first leaves whoever ran it without knowing whether it was
+/// done. They can still interrupt it, and a connection that breaks ends the wait.
+const COMMAND_ANSWER: Duration = Duration::from_mins(10);
+
 async fn run_command_on_selected_target(
     state: &RuntimeCommandState,
     plugin_id: &str,
@@ -2966,7 +2975,10 @@ async fn run_command_on_selected_target(
                                 Err(error) => Err(error.clone()),
                             };
                             match connected {
-                                Ok(connected) => client = Some(connected),
+                                Ok(mut connected) => {
+                                    connected.set_request_timeout(COMMAND_ANSWER);
+                                    client = Some(connected);
+                                }
                                 Err(error) => connection_failure = Some(error),
                             }
                         }
