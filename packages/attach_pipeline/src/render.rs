@@ -2548,7 +2548,16 @@ fn sized_pane_cell<'row>(
     width: u16,
 ) -> (bmux_tui::paint::SizedCell<'row>, u16) {
     let cell = context.row.cells().get(usize::from(col));
-    let mark = context.mark(col);
+    let mark = match context.mark(col) {
+        // A selection takes a wide character whole, whichever half it starts in, as copying does.
+        mark if mark != CellMark::Selected && cell.is_some_and(|cell| cell.width() >= 2) => {
+            match context.mark(col.saturating_add(1)) {
+                CellMark::Selected => CellMark::Selected,
+                _ => mark,
+            }
+        }
+        mark => mark,
+    };
     let style = match (cell, *memo) {
         (Some(cell), Some((key, style))) if key == (cell.style(), mark) => style,
         _ => {
@@ -9599,12 +9608,12 @@ mod tests {
             ),
             [".mmSS...", "...SS.MM", "...SS..."]
         );
-        // From the left half of the last character to the left half of the second.
+        // From the right half of the last character to the left half of the second.
         assert_eq!(
             shown_marks(
                 text,
                 &[(1, 1..5, false)],
-                Some((SelectionShape::Characters, (0, 6), (1, 1)))
+                Some((SelectionShape::Characters, (0, 7), (1, 1)))
             ),
             ["......SS", "SSSmm...", "........"]
         );
@@ -9615,6 +9624,15 @@ mod tests {
                 Some((SelectionShape::Lines, (1, 2), (1, 2)))
             ),
             ["......mm", "SSSSSSSS", ".MM....."]
+        );
+        // Only the right half of 日, which a match covers in one row.
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(1, 1..5, true)],
+                Some((SelectionShape::Block, (0, 2), (1, 2)))
+            ),
+            [".SS.....", ".SSMM...", "........"]
         );
     }
 
