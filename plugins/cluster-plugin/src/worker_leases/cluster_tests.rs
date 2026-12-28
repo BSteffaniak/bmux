@@ -684,6 +684,83 @@ async fn a_key_waits_for_the_successor_of_a_leader_that_is_gone() {
     typing.stop().await;
 }
 
+/// Without a quorum the worker refuses what comes under a lease it has not accepted within that
+/// lease's five seconds, and under a replaced one at once. What is typed meanwhile is sent again
+/// and arrives once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_a_quorum_a_worker_holds_no_key_longer_than_a_lease() {
+    let typing = Typing::new(3).await;
+    let index = (typing.worker + 1) % 3;
+    let ingress = typing.ingress(index);
+    typing.type_text(&ingress, "a").await;
+    let replaced = typing.keeper(index).lease(&typing.key()).await.unwrap();
+    // As for a lifecycle command: leases issued from now on rank higher.
+    let leader = leader_of(&typing.cluster).await;
+    let _ = typing
+        .cluster
+        .node(leader)
+        .next_lifecycle_lease(&typing.execution);
+    typing.type_text(&typing.ingress(leader), "b").await;
+    // Accepted by no worker yet.
+    let unknown = ControlServiceHandle::new(
+        typing.cluster.callers[index].clone(),
+        typing.cluster.id(index),
+        typing.cluster.registries[index].clone(),
+    )
+    .issue_worker_lease(WorkerLeaseRequest {
+        workspace_id: WorkspaceId {
+            value: id(WORKSPACE),
+        },
+        execution_id: typing.execution.clone(),
+        generation: typing.generation,
+        principal_id: "principal:test".to_string(),
+    })
+    .await
+    .unwrap()
+    .authority;
+    let send_under = |authority: WorkerAuthority| async {
+        let mut remote = EndpointDispatchClient::new(
+            typing.cluster.callers[index].as_ref(),
+            replaced.endpoint.clone(),
+        );
+        let sent = Instant::now();
+        let refused = bmux_cluster_plugin_api::cluster_worker_command::client::input(
+            &mut remote,
+            typing.command_id(),
+            authority,
+            b"x".to_vec(),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        (refused, sent.elapsed())
+    };
+
+    typing.block_consensus(true);
+    let (refused, took) = send_under(replaced.authority.clone()).await;
+    assert!(
+        matches!(refused, WorkerServiceError::StaleTerm { .. }),
+        "{refused:?}"
+    );
+    assert!(took < Duration::from_secs(2), "refused after {took:?}");
+    let (refused, took) = send_under(unknown).await;
+    assert!(
+        matches!(refused, WorkerServiceError::Unavailable { .. }),
+        "{refused:?}"
+    );
+    assert!(
+        took < Duration::from_millis(6_500),
+        "refused after {took:?}: {refused:?}"
+    );
+
+    tokio::join!(typing.type_text(&ingress, "c"), async {
+        sleep(Duration::from_secs(1)).await;
+        typing.block_consensus(false);
+    });
+    assert_eq!(typing.pane.text(), "abc");
+    typing.stop().await;
+}
+
 /// Acquiring a lease takes longer than input waits, unless the ingress or the worker leads
 /// after the outage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

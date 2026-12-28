@@ -845,7 +845,25 @@ where
         accepted: Option<u64>,
     ) -> Result<VerifiedLease, WorkerServiceError> {
         let Some(revision) = accepted else {
-            return verify_lease(authority, &self.verifier).await;
+            check_signature(authority, &self.verifier)?;
+            // Newer authority may have fenced the lease off meanwhile, which needs no quorum to
+            // tell. Only a lease of an issuer this node knows as a voter learns the term.
+            if self.verifier.recheck(authority, 0).is_ok() {
+                self.lock()?.fence.refuse_replaced(authority)?;
+            }
+            // Confirming waits for a quorum and counts against the lease, so past the lease's
+            // duration it can no longer succeed.
+            let lasts = Duration::from_millis(authority.lease_duration_ms);
+            let confirmed = confirm_lease(authority, &self.verifier);
+            return bmux_plugin_sdk::rt::time::timeout(lasts, confirmed)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(WorkerServiceError::Unavailable {
+                        reason: "the lease ran out while the worker verified it: the cluster has \
+                                 no quorum or is slow to answer"
+                            .to_string(),
+                    })
+                });
         };
         match self.verifier.recheck(authority, revision) {
             Ok(revision) => Ok(VerifiedLease {
@@ -999,20 +1017,23 @@ impl<C> WorkerLeaseVerifier for NodeSignatureLeaseVerifier<C>
 where
     C: crate::ClusterRuntimeOps + bmux_plugin::ServiceCaller + Send + Sync + 'static,
 {
-    async fn verify(
+    fn check_signature(
         &self,
         authority: &WorkerAuthority,
-        payload: &[u8],
-    ) -> Result<u64, WorkerServiceError> {
+        signed_payload: &[u8],
+    ) -> Result<(), WorkerServiceError> {
         // A node id is its public key, so a forged lease costs no consensus read.
         crate::membership::verify_node_signature(
             &authority.issuer_node_id,
-            payload,
+            signed_payload,
             &authority.lease_signature,
         )
         .map_err(|reason| WorkerServiceError::InvalidRequest {
             reason: format!("lease signature is invalid: {reason}"),
-        })?;
+        })
+    }
+
+    async fn confirm(&self, authority: &WorkerAuthority) -> Result<u64, WorkerServiceError> {
         let control = crate::consensus_network::ControlServiceHandle::new(
             self.caller.clone(),
             self.local_node_id,
@@ -1534,17 +1555,28 @@ where
 }
 
 pub trait WorkerLeaseVerifier: Send + Sync {
-    /// Verifies a lease this worker has not accepted yet: the signature over the canonical
-    /// authority fields excluding `lease_signature`, its signer's authority, and for an
-    /// interactive lease the assignment it names. Returns the control revision it holds at.
+    /// Checks a lease's signature over the canonical authority fields excluding
+    /// `lease_signature`, without a consensus read.
     ///
     /// # Errors
     ///
-    /// Returns why the lease is refused, or that it could not be verified now.
-    fn verify(
+    /// Returns that the issuer the lease names did not sign it.
+    fn check_signature(
         &self,
         authority: &WorkerAuthority,
         signed_payload: &[u8],
+    ) -> Result<(), WorkerServiceError>;
+
+    /// Confirms with a quorum a signed lease this worker has not accepted yet: its signer's
+    /// authority, and for an interactive lease the assignment it names. Returns the control
+    /// revision it holds at.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the lease is refused, or that it could not be confirmed now.
+    fn confirm(
+        &self,
+        authority: &WorkerAuthority,
     ) -> impl std::future::Future<Output = Result<u64, WorkerServiceError>> + Send;
 
     /// Checks a lease verified at control `revision` against the control state this node has
@@ -1591,10 +1623,27 @@ pub async fn verify_lease(
     authority: &WorkerAuthority,
     verifier: &impl WorkerLeaseVerifier,
 ) -> Result<VerifiedLease, WorkerServiceError> {
+    check_signature(authority, verifier)?;
+    confirm_lease(authority, verifier).await
+}
+
+/// The part of [`verify_lease`] that needs no consensus read.
+fn check_signature(
+    authority: &WorkerAuthority,
+    verifier: &impl WorkerLeaseVerifier,
+) -> Result<(), WorkerServiceError> {
     validate_lease_duration(authority)?;
     let signed = canonical_unsigned_authority(authority)?;
+    verifier.check_signature(authority, &signed)
+}
+
+/// The rest of [`verify_lease`], for a lease whose signature was checked.
+async fn confirm_lease(
+    authority: &WorkerAuthority,
+    verifier: &impl WorkerLeaseVerifier,
+) -> Result<VerifiedLease, WorkerServiceError> {
     let started = Instant::now();
-    let revision = verifier.verify(authority, &signed).await?;
+    let revision = verifier.confirm(authority).await?;
     Ok(VerifiedLease {
         revision,
         elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -1637,6 +1686,17 @@ struct AcceptedLease {
 }
 
 impl AcceptedAuthority {
+    /// Refuses a lease of an earlier term or sequence than the accepted ones.
+    fn refuse_older(&self, authority: &WorkerAuthority) -> Result<(), WorkerServiceError> {
+        if (authority.control_term, authority.lease_sequence) < (self.term, self.sequence) {
+            return Err(WorkerServiceError::StaleTerm {
+                expected_minimum: self.term,
+                received: authority.control_term,
+            });
+        }
+        Ok(())
+    }
+
     const fn new((term, sequence): (u64, u64)) -> Self {
         Self {
             term,
@@ -1700,12 +1760,7 @@ impl WorkerFenceState {
         let now_ms = monotonic_now_ms.saturating_add(verified.elapsed_ms);
         let rank = (authority.control_term, authority.lease_sequence);
         if let Some(accepted) = self.accepted.get_mut(&authority.execution_id.value) {
-            if rank < (accepted.term, accepted.sequence) {
-                return Err(WorkerServiceError::StaleTerm {
-                    expected_minimum: accepted.term,
-                    received: authority.control_term,
-                });
-            }
+            accepted.refuse_older(authority)?;
             if rank == (accepted.term, accepted.sequence) {
                 if let Some(lease) = accepted.leases.get_mut(&authority.lease_id) {
                     let remaining = accepted_remaining(lease, authority, now_ms)?;
@@ -1770,6 +1825,17 @@ impl WorkerFenceState {
                 accepted_remaining(lease, authority, monotonic_now_ms).map(|_| lease.revision)
             })
             .transpose()
+    }
+
+    /// Refuses a lease that newer accepted authority fenced off.
+    ///
+    /// # Errors
+    ///
+    /// Returns that it is stale, with the accepted term.
+    pub fn refuse_replaced(&self, authority: &WorkerAuthority) -> Result<(), WorkerServiceError> {
+        self.accepted
+            .get(&authority.execution_id.value)
+            .map_or(Ok(()), |accepted| accepted.refuse_older(authority))
     }
 
     /// Stops accepting a lease, for good.
@@ -2144,12 +2210,16 @@ mod tests {
 
     #[allow(clippy::unused_async_trait_impl)]
     impl WorkerLeaseVerifier for AcceptSignature {
-        async fn verify(
+        fn check_signature(
             &self,
-            _authority: &WorkerAuthority,
+            _: &WorkerAuthority,
             signed: &[u8],
-        ) -> Result<u64, WorkerServiceError> {
+        ) -> Result<(), WorkerServiceError> {
             assert!(!signed.is_empty(), "the signed payload is never empty");
+            Ok(())
+        }
+
+        async fn confirm(&self, _: &WorkerAuthority) -> Result<u64, WorkerServiceError> {
             Ok(0)
         }
 
@@ -2845,8 +2915,120 @@ mod tests {
         drop(inner);
     }
 
+    /// Confirms leases while the cluster has a quorum, and waits for one without. Signatures are
+    /// `[1]`, and it knows one voter.
+    #[derive(Default)]
+    struct NeedsQuorum {
+        lost: std::sync::atomic::AtomicBool,
+    }
+
+    impl WorkerLeaseVerifier for NeedsQuorum {
+        fn check_signature(
+            &self,
+            authority: &WorkerAuthority,
+            _: &[u8],
+        ) -> Result<(), WorkerServiceError> {
+            if authority.lease_signature == [1] {
+                Ok(())
+            } else {
+                Err(WorkerServiceError::InvalidRequest {
+                    reason: "forged".to_string(),
+                })
+            }
+        }
+
+        async fn confirm(&self, _: &WorkerAuthority) -> Result<u64, WorkerServiceError> {
+            if self.lost.load(std::sync::atomic::Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            Ok(0)
+        }
+
+        fn recheck(
+            &self,
+            authority: &WorkerAuthority,
+            revision: u64,
+        ) -> Result<u64, WorkerServiceError> {
+            if authority.issuer_node_id == "node:issuer" {
+                Ok(revision)
+            } else {
+                Err(WorkerServiceError::Unavailable {
+                    reason: "no voter".to_string(),
+                })
+            }
+        }
+    }
+
+    /// A key can come with a lease that a newer one has just replaced, or that this worker does
+    /// not know. Without a quorum it is refused in time, not held until there is one again.
+    #[tokio::test]
+    async fn without_a_quorum_input_under_no_accepted_lease_is_refused_in_time() {
+        let registry = WorkerRegistry::new(
+            "node:local",
+            FakePaneRuntime::default(),
+            NeedsQuorum::default(),
+        );
+        launch_for_input(&registry).await;
+        let (replaced, newer) = (authority(3, 1), authority(5, 1));
+        registry.accept_lease(&replaced, 10).await.unwrap();
+        registry.accept_lease(&newer, 11).await.unwrap();
+        registry
+            .verifier
+            .lost
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let command = CommandId {
+            value: switchy_uuid::Uuid::from_u128(61),
+        };
+        let guard = Duration::from_secs(10);
+
+        let refused = tokio::time::timeout(guard, registry.input(&command, &replaced, b"k", 12))
+            .await
+            .expect("a replaced lease needs no quorum to be refused");
+        assert_eq!(
+            refused.unwrap_err(),
+            WorkerServiceError::StaleTerm {
+                expected_minimum: 5,
+                received: 3
+            }
+        );
+
+        // Who did not sign as a voter does not learn the term.
+        let mut forged = replaced.clone();
+        forged.lease_signature = vec![2];
+        let refused = registry.input(&command, &forged, b"k", 12).await;
+        assert!(
+            matches!(refused, Err(WorkerServiceError::InvalidRequest { .. })),
+            "{refused:?}"
+        );
+        let mut stranger = replaced.clone();
+        stranger.issuer_node_id = "node:stranger".to_string();
+        stranger.lease_duration_ms = 50;
+        let refused = tokio::time::timeout(guard, registry.input(&command, &stranger, b"k", 12))
+            .await
+            .expect("confirming ends with the lease");
+        assert!(
+            matches!(refused, Err(WorkerServiceError::Unavailable { .. })),
+            "{refused:?}"
+        );
+
+        let mut unknown = authority(5, 2);
+        unknown.lease_duration_ms = 50;
+        let refused = tokio::time::timeout(guard, registry.input(&command, &unknown, b"k", 13))
+            .await
+            .expect("confirming ends with the lease");
+        assert!(
+            matches!(refused, Err(WorkerServiceError::Unavailable { .. })),
+            "{refused:?}"
+        );
+
+        // The accepted one goes on, and neither refusal counts as the command's outcome.
+        registry.input(&command, &newer, b"k", 14).await.unwrap();
+    }
+
     /// Launches the execution of [`expected`] with a lifecycle lease at (1, 1).
-    async fn launch_for_input(registry: &WorkerRegistry<FakePaneRuntime, AcceptSignature>) {
+    async fn launch_for_input<V: WorkerLeaseVerifier>(
+        registry: &WorkerRegistry<FakePaneRuntime, V>,
+    ) {
         let mut lifecycle = authority(1, 1);
         lifecycle.operation_class = WorkerOperationClass::Lifecycle;
         registry

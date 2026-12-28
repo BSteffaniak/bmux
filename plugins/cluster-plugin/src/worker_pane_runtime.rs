@@ -321,7 +321,11 @@ mod tests {
     // A fake answers at once; the trait is async by signature.
     #[allow(clippy::unused_async_trait_impl)]
     impl WorkerLeaseVerifier for AcceptLease {
-        async fn verify(&self, _: &WorkerAuthority, _: &[u8]) -> Result<u64, WorkerServiceError> {
+        fn check_signature(&self, _: &WorkerAuthority, _: &[u8]) -> Result<(), WorkerServiceError> {
+            Ok(())
+        }
+
+        async fn confirm(&self, _: &WorkerAuthority) -> Result<u64, WorkerServiceError> {
             Ok(0)
         }
 

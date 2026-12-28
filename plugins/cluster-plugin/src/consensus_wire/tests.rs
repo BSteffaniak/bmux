@@ -442,7 +442,8 @@ impl TestCaller {
 }
 
 impl bmux_plugin::ServiceCaller for TestCaller {
-    // The fake answers the asynchronous route as its synchronous one.
+    // The fake answers the asynchronous route as its synchronous one. What leaves this host is
+    // answered on another thread, so its caller can give up on it as on the real one.
     fn call_service_async(
         &self,
         request: bmux_plugin_sdk::HostServiceOwnedRequest,
@@ -451,9 +452,21 @@ impl bmux_plugin::ServiceCaller for TestCaller {
             // Only what leaves this host travels.
             if request.interface
                 == bmux_connections_plugin_api::connections_commands::INTERFACE_ID.as_str()
-                && let Some(travel_time) = self.network.travel_time()
             {
-                tokio::time::sleep(travel_time).await;
+                if let Some(travel_time) = self.network.travel_time() {
+                    tokio::time::sleep(travel_time).await;
+                }
+                let this = self.network.callers.lock().unwrap()[&self.endpoint].clone();
+                let answered = tokio::task::spawn_blocking(move || {
+                    this.call_service_raw(
+                        &request.capability,
+                        request.kind,
+                        &request.interface,
+                        &request.operation,
+                        request.payload,
+                    )
+                });
+                return answered.await.unwrap();
             }
             self.call_service_raw(
                 &request.capability,
