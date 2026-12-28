@@ -422,7 +422,7 @@ fn a_floated_pane_moves_and_a_moved_pane_floats() {
     assert_eq!(manager.toggle_pane_floating(source, pane).unwrap(), (a, true));
     manager.move_pane(source, None, target, RIGHT, true).unwrap();
     assert_eq!(order(&manager, target), [d, a]);
-    assert!(manager.runtimes[&target].floating_surfaces.is_empty());
+    assert_eq!(manager.runtimes[&target].floating_surfaces.len(), 0);
     assert_eq!(manager.toggle_pane_floating(target, None).unwrap(), (a, true));
     sessions_of(&manager);
     manager.close_pane(target, None).unwrap();
