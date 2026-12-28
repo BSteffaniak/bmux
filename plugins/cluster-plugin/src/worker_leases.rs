@@ -14,7 +14,7 @@ use bmux_cluster_plugin_api::cluster_types::{
     WorkerLeaseRequest, WorkerOperationClass, WorkerServiceError, WorkspaceId,
 };
 use bmux_plugin::ServiceCaller;
-use bmux_plugin_sdk::rt::time::{Instant, sleep_until, timeout};
+use bmux_plugin_sdk::rt::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::Duration;
@@ -408,7 +408,8 @@ impl<C> LeaseKeeper<C>
 where
     C: ServiceCaller + crate::ClusterRuntimeOps + Send + Sync + 'static,
 {
-    /// The lease to send input under now. Waits only when none is held.
+    /// The lease to send input under now. Waits only when none is held, also through failures
+    /// that can pass: the next leader issues one once it is elected.
     ///
     /// # Errors
     ///
@@ -419,29 +420,43 @@ where
         if let Some(held) = self.usable(&slot, key) {
             return Ok(held);
         }
-        let mut ended = slot.ended.subscribe();
-        // One acquired before the subscription is not announced again.
-        if let Some(held) = self.usable(&slot, key) {
-            return Ok(held);
-        }
-        let (start, wait) = slot.want();
-        if start {
-            let task = Self::keep(Arc::downgrade(self), key.clone(), slot.clone());
-            drop(bmux_plugin_sdk::rt::spawn(task));
-        }
-        let unavailable = |reason: &str| WorkerServiceError::Unavailable {
-            reason: reason.to_string(),
-        };
-        match timeout(wait, ended.changed()).await {
-            Ok(Ok(())) => self.usable(&slot, key).ok_or_else(|| {
-                let failure = slot.state().failure.clone();
-                failure.unwrap_or_else(|| unavailable("the control lease no longer holds"))
-            }),
-            Ok(Err(_)) => Err(unavailable("the control lease is no longer kept")),
-            Err(_) => Err(unavailable(
-                "no control lease yet: the cluster has no quorum, or its leader or the worker \
-                 is slow to answer",
-            )),
+        let mut deadline = None;
+        loop {
+            let mut ended = slot.ended.subscribe();
+            // One acquired before the subscription is not announced again.
+            if let Some(held) = self.usable(&slot, key) {
+                return Ok(held);
+            }
+            let (start, wait) = slot.want();
+            let deadline = *deadline.get_or_insert_with(|| Instant::now() + wait);
+            if start {
+                let task = Self::keep(Arc::downgrade(self), key.clone(), slot.clone());
+                drop(bmux_plugin_sdk::rt::spawn(task));
+            }
+            let unavailable = |reason: &str| WorkerServiceError::Unavailable {
+                reason: reason.to_string(),
+            };
+            match timeout_at(deadline, ended.changed()).await {
+                Ok(Ok(())) => {
+                    if let Some(held) = self.usable(&slot, key) {
+                        return Ok(held);
+                    }
+                    let failure = slot.state().failure.clone();
+                    let error =
+                        failure.unwrap_or_else(|| unavailable("the control lease no longer holds"));
+                    if !can_pass(&error) || Instant::now() + RENEW_RETRY >= deadline {
+                        return Err(error);
+                    }
+                    sleep(RENEW_RETRY).await;
+                }
+                Ok(Err(_)) => return Err(unavailable("the control lease is no longer kept")),
+                Err(_) => {
+                    return Err(unavailable(
+                        "no control lease yet: the cluster has no quorum, or its leader or the \
+                         worker is slow to answer",
+                    ));
+                }
+            }
         }
     }
 
@@ -671,6 +686,12 @@ fn lease_error(error: ControlServiceError, key: &LeaseKey) -> WorkerServiceError
             reason: format!("the leader issued no worker lease: {error:?}"),
         },
     }
+}
+
+/// Whether acquiring a lease may succeed after it failed with `error`: who was asked did not
+/// answer, or the lease was overtaken before its worker accepted it.
+const fn can_pass(error: &WorkerServiceError) -> bool {
+    matches!(error, WorkerServiceError::Unavailable { .. }) || refused_for_lease(error)
 }
 
 /// Whether the worker refused a command, before applying it, only for the lease it came with:
