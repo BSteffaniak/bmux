@@ -1605,6 +1605,11 @@ pub enum IcKind {
     Absent,
     /// A global lexical binding (`let` / `const` / `class` of a script) at index `slot`.
     GlobalLex,
+    /// A property at `slot` of the object that the global object of a context shows.
+    Sandbox,
+    /// A property at `slot` of the global object of a context, of a name that the object it
+    /// shows does not have.
+    Context,
 }
 
 /// One inline cache entry.
@@ -1633,9 +1638,11 @@ pub struct IcEntry {
 /// version).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GlobalIc {
-    /// The kind ([`IcKind::Own`], [`IcKind::GlobalDict`] or [`IcKind::GlobalLex`]).
+    /// The kind ([`IcKind::Own`], [`IcKind::GlobalDict`], [`IcKind::GlobalLex`],
+    /// [`IcKind::Sandbox`] or [`IcKind::Context`]).
     pub kind: IcKind,
-    /// The global object's shape + 1 ([`IcKind::Own`]).
+    /// The global object's shape + 1 ([`IcKind::Own`]), that of the object it shows
+    /// ([`IcKind::Sandbox`]) or the prototype epoch ([`IcKind::Context`]).
     pub shape: u32,
     /// The slot, or the global lexical binding's index.
     pub slot: u32,

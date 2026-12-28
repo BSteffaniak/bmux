@@ -1342,6 +1342,8 @@ pub enum ObjectKind {
     Promise(crate::heap::CellBox<PromiseData>),
     /// A Proxy.
     Proxy(ProxyData),
+    /// The global object of a context, which shows this object (see `runtime::context`).
+    Context(Gc),
     /// A generator, async generator or async function coroutine.
     Generator(crate::heap::CellBox<GeneratorData>),
     /// An arguments object (mapped when `env` is set).

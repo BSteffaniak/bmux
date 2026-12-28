@@ -1,0 +1,67 @@
+set by scripts: a,f,g,t,v | 1 wec | 2 wec | function wec | 4 wec | 5 
+and stay: number,number,function,number,number | 
+deleted: true | false | undefined | true | undefined
+a builtin set: 5 | 5 | Array,x | true | number
+a builtin hidden: 5 | true | function | true
+prototype: 1 | false | sandbox | function
+prototype set: 2 | inherited | 1
+prototype changed: 2 | 3 | ReferenceError
+itself: true | true | true | false
+one realm: true | false | false
+frozen: 1 | TypeError | number | number | z
+read-only: 1 | TypeError
+strict: ReferenceError | 2 | 3 | 3 | ReferenceError | undefined
+strict and inherited: 2 | p
+accessor: set,5,true,get,true,set,6,true | accessor ec
+inherited setter: undefined | 5 | kept
+keys: k | k
+all keys: 1 | 1 | true
+no key twice: Array,k
+as an object: [object Object] | true | false
+symbols: 1 | 2 | 1 | 2
+symbols defined: 2 | 3
+elements: zero | one | one | true | false | undefined
+lexical: 1 | SyntaxError | SyntaxError | SyntaxError | false | 1
+lexical hides: 2 | 1 | 1 | 1 | SyntaxError
+declared: 1 | false | true | function
+declared and inherited:  | 1
+declared again: 1 wec
+declared by eval: ef,ev,inBlock,r | true | undefined | false
+extensible: TypeError | true | TypeError | true
+own prototype: true | number | function
+defined: 1 | 1  | false | TypeError | 1
+defined in part: 1 | 1 wc | TypeError | false
+a getter: 7 | accessor c | 7
+a getter that stays: 7
+dynamic names: 1 | 2 | 2 | undefined | ReferenceError
+dynamic names, set: 5 | 3 | 3 | 3 | undefined
+operators: 3 | 3 | 7 | 8 | 8 | true | true
+this: outer | other | true | true
+heir: 1 | 1,2 | 1 | true
+copies: 5 | 2 | {"zz":1,"x":2,"w":3} | 2
+a proxy: 1 | function | undefined | ReferenceError | 2 | 2 | 3 | np,px | true
+a proxy that answers: 7 | undefined | undefined
+a proxy that listens: define one,define two,delete two | 1 | undefined
+cached: object | function
+added after it was cached: number | function
+deleted again: object
+an accessor: string
+a value again: bigint
+on a new prototype: number
+on none: object
+on Object.prototype: number
+a proxy as prototype: number | undefined
+no prototype: object | function
+a new value: 2
+becomes an accessor: 3
+deleted: ReferenceError
+added again: 5
+the sandbox itself: true
+hidden by a lexical name: 6 | true
+many names: new | object
+many names, others: ReferenceError | object
+many names, again: again | number
+a set that repeats: 50 | 50
+to a read-only one: 1 | 1
+two contexts: aba
+two contexts, changed: cdc | undefined

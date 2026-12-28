@@ -4099,7 +4099,11 @@ impl Runtime {
             }
             return Ok(v);
         }
-        if ic != u32::MAX {
+        if let Some(sandbox) = self.sandbox_of(g) {
+            if let Some(v) = self.context_binding(sandbox, name, ic, code)? {
+                return Ok(v);
+            }
+        } else if ic != u32::MAX {
             let o = self.heap.obj(g);
             if let Some((slot, p)) = o.get_named(&self.shapes, name)
                 && let Slot::Data(v) = p.slot
@@ -4154,6 +4158,9 @@ impl Runtime {
                     o.dict_data_at(e.slot, name())
                 }
             }
+            IcKind::Sandbox | IcKind::Context if e.epoch == self.global_lex_version => {
+                self.context_ic_get(e, name())
+            }
             _ => None,
         }
     }
@@ -4207,7 +4214,7 @@ impl Runtime {
                 _ => {}
             }
         }
-        if !self.global_lex.contains_key(name) {
+        if !self.global_lex.contains_key(name) && self.sandbox_of(g).is_none() {
             let o = self.heap.obj(g);
             if let Some((slot, p)) = o.get_named(&self.shapes, name)
                 && matches!(p.slot, Slot::Data(_))
@@ -4244,7 +4251,7 @@ impl Runtime {
             return Ok(());
         }
         let g = self.intrinsics.global;
-        if strict && !self.has_property(g, name.into())? {
+        if strict && !self.has_global(name)? {
             let n = self.atoms.debug_name(name);
             return self.reference_error(&format!("{n} is not defined"));
         }
@@ -4259,7 +4266,8 @@ impl Runtime {
                 let s = self.atoms.debug_name(*n);
                 return self.syntax_error(&format!("Identifier '{s}' has already been declared"));
             }
-            if let Some(p) = self.get_own_property(g, (*n).into())?
+            // What only the sandbox of a context has may be hidden.
+            if let Some(p) = self.ordinary_get_own_property(g, (*n).into())
                 && p.configurable == Some(false)
             {
                 let s = self.atoms.debug_name(*n);
@@ -4293,23 +4301,17 @@ impl Runtime {
             }
         }
         let conf = if d.eval { CONFIGURABLE } else { 0 };
+        // A value set later keeps what the property is.
+        let shows_another = self.sandbox_of(g).is_some();
         for n in &d.functions {
             let existing = self.get_own_property(g, (*n).into())?;
-            if existing.is_none_or(|p| p.configurable == Some(true)) {
-                self.define_property_or_throw(
-                    g,
-                    (*n).into(),
-                    PropDesc::data(Value::Undefined, WRITABLE | ENUMERABLE | conf),
-                )?;
+            if existing.is_none_or(|p| p.configurable == Some(true) && !shows_another) {
+                self.declare_global(*n, WRITABLE | ENUMERABLE | conf)?;
             }
         }
         for n in &d.vars {
             if self.get_own_property(g, (*n).into())?.is_none() {
-                self.define_property_or_throw(
-                    g,
-                    (*n).into(),
-                    PropDesc::data(Value::Undefined, WRITABLE | ENUMERABLE | conf),
-                )?;
+                self.declare_global(*n, WRITABLE | ENUMERABLE | conf)?;
             }
         }
         for (n, is_const) in &d.lexical {
@@ -4363,9 +4365,8 @@ impl Runtime {
         if self.global_lex.contains_key(name) {
             return Ok(DynRef::GlobalLex(name));
         }
-        let g = self.intrinsics.global;
-        if self.has_property(g, name.into())? {
-            return Ok(DynRef::Object(g));
+        if self.has_global(name)? {
+            return Ok(DynRef::Object(self.global));
         }
         Ok(DynRef::Unresolvable)
     }
@@ -4633,12 +4634,9 @@ impl Runtime {
                 }
                 return Ok(());
             }
-            if existing.is_none_or(|p| p.configurable == Some(true)) {
-                self.define_property_or_throw(
-                    g,
-                    name.into(),
-                    PropDesc::data(Value::Undefined, crate::shape::WEC),
-                )?;
+            let shows_another = self.sandbox_of(g).is_some();
+            if existing.is_none_or(|p| p.configurable == Some(true) && !shows_another) {
+                self.declare_global(name, crate::shape::WEC)?;
             }
         } else if existing.is_none() {
             if !declare {
@@ -4649,11 +4647,7 @@ impl Runtime {
                 }
                 return Ok(());
             }
-            self.define_property_or_throw(
-                g,
-                name.into(),
-                PropDesc::data(Value::Undefined, crate::shape::WEC),
-            )?;
+            self.declare_global(name, crate::shape::WEC)?;
         }
         Ok(())
     }
@@ -5821,19 +5815,20 @@ fn bigint_lt_number(b: &BigInt, n: f64, reversed: bool) -> Option<bool> {
 /// Whether `name` is the `length` that objects of this kind have beside their shape. That may be
 /// the one of an ordinary object, for which a cache knows something else.
 #[inline]
-fn has_own_length(kind: &ObjectKind, name: Atom) -> bool {
+pub(super) fn has_own_length(kind: &ObjectKind, name: Atom) -> bool {
     name == names::LENGTH && matches!(kind, ObjectKind::Array { .. } | ObjectKind::String(_))
 }
 
 /// Object kinds whose named properties live entirely in their shape or dictionary, so a named
 /// lookup on them can be cached.
-const fn ic_kind_ok(kind: &ObjectKind) -> bool {
+pub(super) const fn ic_kind_ok(kind: &ObjectKind) -> bool {
     !matches!(
         kind,
         ObjectKind::Proxy(_)
             | ObjectKind::String(_)
             | ObjectKind::Arguments { env: Some(_), .. }
             | ObjectKind::Namespace(_)
+            | ObjectKind::Context(_)
             | ObjectKind::TypedArray(_)
     )
 }

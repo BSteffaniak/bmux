@@ -137,6 +137,21 @@ returns the realm to restore), and a host function can ask `caller_realm` which
 realm called
 it (HTML's incumbent realm; `bmux_web_api` uses it for `postMessage`'s source).
 
+Contexts (`runtime/context.rs`): `Runtime::create_context(object)` makes a realm whose
+globals are the properties of an object of the host, its sandbox, as Node's `vm` has them. The
+global object of the realm is another object, which shows the sandbox: a name is looked up there
+first and then among the globals of the realm, and what scripts declare or assign goes to the
+sandbox (`let`, `const` and `class` stay in the realm). Inline caches of globals work in contexts
+too; other realms check nothing more for it. `tests/contexts.js` holds the cases, and
+`tests/contexts.out` what Node 24 prints for them. What differs from Node:
+
+- An error that a getter of the sandbox throws reaches the script. Node says that the name is not
+  defined.
+- Assigning in strict mode to a global with only a getter is a `TypeError`. Node does nothing.
+- `'name' in globalThis` is true for what a proxy as the sandbox has itself.
+- An index that a script sets is gone when the sandbox loses it.
+- What is deleted through a proxy is gone; Node may put it back.
+
 `Runtime::set_rejection_tracking(true)` turns on HTML's
 `HostPromiseRejectionTracker`: the
 runtime records promises rejected without a handler and handlers added to such

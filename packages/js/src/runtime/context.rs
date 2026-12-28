@@ -1,0 +1,282 @@
+//! Contexts, as Node's `vm` makes them: realms whose global object shows an object of another
+//! realm, the sandbox.
+//!
+//! The global object ([`ObjectKind::Context`]) keeps the realm's own globals in its own storage.
+//! What the sandbox has comes first, wherever on its prototype chain. A script that sets a global
+//! sets it at both, so it stays when the sandbox loses it; one that declares a variable makes it
+//! in the realm only. (Elements are only the sandbox's.) So a lookup asks two objects, which the
+//! inline caches of globals avoid: [`IcKind::Sandbox`] and [`IcKind::Context`].
+
+use crate::bytecode::{FunctionCode, GlobalIc, IcKind};
+use crate::object::{ObjectKind, Slot};
+use crate::shape::{ACCESSOR, WEC};
+use crate::value::{Atom, Gc, JsResult, PropertyKey, Val, Value};
+
+use super::Runtime;
+use super::interp::{has_own_length, ic_kind_ok};
+use super::ops::{PropDesc, validate_only};
+use super::realm::Realm;
+
+impl Runtime {
+    /// Creates a realm whose global object shows `sandbox`: scripts read its properties as
+    /// globals, and the globals they set become its properties. `None` if it is no object. The
+    /// current realm stays current.
+    pub fn create_context(&mut self, sandbox: &Value) -> Option<Realm> {
+        let sandbox = sandbox.as_object()?;
+        self.scratch.push(Value::Object(sandbox));
+        let realm = self.create_realm();
+        let global = self.realm_global(realm);
+        self.heap
+            .obj_mut_storing(global, &Val::object(sandbox))
+            .kind = ObjectKind::Context(sandbox);
+        // As with a prototype, a new name on it starts an epoch, which the caches of the names
+        // it does not have compare.
+        self.heap.mark_proto(sandbox);
+        Some(realm)
+    }
+
+    /// The object that `g` shows if it is the global object of a context.
+    #[inline]
+    pub(super) fn sandbox_of(&self, g: Gc) -> Option<Gc> {
+        match self.heap.obj(g).kind {
+            ObjectKind::Context(sandbox) => Some(sandbox),
+            _ => None,
+        }
+    }
+
+    /// Where a script finds `key` that the sandbox has: the sandbox or an object on its prototype
+    /// chain. A proxy has everything if it has a `get` trap, and otherwise what its target has.
+    pub(super) fn find_in_sandbox(
+        &mut self,
+        sandbox: Gc,
+        key: PropertyKey,
+    ) -> JsResult<Option<Gc>> {
+        let mut at = sandbox;
+        loop {
+            if let Some((target, traps_get)) = self.proxy_target(at)? {
+                if traps_get {
+                    return Ok(Some(at));
+                }
+                at = target;
+                continue;
+            }
+            if self.has_own_property(at, key)? {
+                return Ok(Some(at));
+            }
+            match self.heap.obj(at).proto {
+                Some(proto) => at = proto,
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// `[[Get]]` of what [`Runtime::find_in_sandbox`] found. Who asks for the sandbox itself gets
+    /// `global`, which shows it.
+    pub(super) fn get_from_sandbox(
+        &mut self,
+        (global, sandbox): (Gc, Gc),
+        holder: Gc,
+        key: PropertyKey,
+    ) -> JsResult<Value> {
+        let v = self.get_with_receiver(holder, key, &Value::Object(sandbox))?;
+        Ok(match v {
+            Value::Object(g) if g == sandbox => Value::Object(global),
+            v => v,
+        })
+    }
+
+    /// Whether the global object has `name`, for a script that uses it as a variable.
+    pub(super) fn has_global(&mut self, name: Atom) -> JsResult<bool> {
+        let global = self.global;
+        if let Some(sandbox) = self.sandbox_of(global)
+            && self.find_in_sandbox(sandbox, name.into())?.is_some()
+        {
+            return Ok(true);
+        }
+        self.has_property(global, name.into())
+    }
+
+    /// Makes `name` a global with `attrs`, and the value `undefined`, for a declaration.
+    pub(super) fn declare_global(&mut self, name: Atom, attrs: u8) -> JsResult<()> {
+        let global = self.global;
+        if self.sandbox_of(global).is_none() {
+            let desc = PropDesc::data(Value::Undefined, attrs);
+            return self.define_property_or_throw(global, name.into(), desc);
+        }
+        // Only a value makes it a property of the sandbox.
+        self.define_value(global, name.into(), Value::Undefined, attrs);
+        Ok(())
+    }
+
+    /// The value of the global `name` that the sandbox has, or the realm as a plain value; `None`
+    /// leaves the rest to `[[Get]]`.
+    pub(super) fn context_binding(
+        &mut self,
+        sandbox: Gc,
+        name: Atom,
+        ic: u32,
+        code: &FunctionCode,
+    ) -> JsResult<Option<Value>> {
+        let global = self.global;
+        let found = self.find_in_sandbox(sandbox, name.into())?;
+        let (at, kind) = match found {
+            Some(holder) if holder != sandbox => {
+                return self
+                    .get_from_sandbox((global, sandbox), holder, name.into())
+                    .map(Some);
+            }
+            Some(_) => (sandbox, IcKind::Sandbox),
+            None => (global, IcKind::Context),
+        };
+        let o = self.heap.obj(at);
+        let plain = o.get_named(&self.shapes, name).and_then(|(slot, p)| {
+            let Slot::Data(v) = p.slot else { return None };
+            Some((slot, o.shape().map_or(0, |s| s + 1), v))
+        });
+        if ic != u32::MAX
+            && let Some((slot, shape, _)) = plain
+            && self.sandbox_may_be_cached(sandbox, name, kind)
+        {
+            let shape = match kind {
+                IcKind::Sandbox => shape,
+                _ => self.shapes.epoch(),
+            };
+            let epoch = self.global_lex_version;
+            code.feedback.set_global(
+                ic,
+                GlobalIc {
+                    kind,
+                    shape,
+                    slot,
+                    epoch,
+                },
+            );
+        }
+        if kind == IcKind::Sandbox {
+            return self
+                .get_from_sandbox((global, sandbox), sandbox, name.into())
+                .map(Some);
+        }
+        Ok(plain.map(|(_, _, v)| v.into_value()))
+    }
+
+    /// Whether the storage of the sandbox answers for `name` (and for a name that it does not
+    /// have, that of its prototypes).
+    fn sandbox_may_be_cached(&self, sandbox: Gc, name: Atom, kind: IcKind) -> bool {
+        let mut next = Some(sandbox);
+        while let Some(at) = next {
+            let o = self.heap.obj(at);
+            if !ic_kind_ok(&o.kind) || has_own_length(&o.kind, name) {
+                return false;
+            }
+            next = o.proto.filter(|_| kind == IcKind::Context);
+        }
+        true
+    }
+
+    /// The value of a global that an inline cache of a context holds (see
+    /// [`Runtime::context_binding`]), recorded in the present version of its lexical names.
+    pub(super) fn context_ic_get(&self, e: GlobalIc, name: Atom) -> Option<Val> {
+        let global = self.heap.obj(self.global);
+        if e.kind == IcKind::Context {
+            // The sandbox has no such name since.
+            return global
+                .dict_data_at(e.slot, name)
+                .filter(|_| e.shape == self.shapes.epoch());
+        }
+        let ObjectKind::Context(sandbox) = global.kind else {
+            return None;
+        };
+        let o = self.heap.obj(sandbox);
+        let v = match o.shape() {
+            Some(shape) if shape + 1 == e.shape => o.data_at(e.slot),
+            Some(_) => None,
+            None => o.dict_data_at(e.slot, name),
+        };
+        v.filter(|v| v.as_object() != Some(sandbox))
+    }
+
+    /// `[[Set]]` on the global object of a context.
+    pub(super) fn context_set(
+        &mut self,
+        (global, sandbox): (Gc, Gc),
+        key: PropertyKey,
+        v: Value,
+    ) -> JsResult<bool> {
+        if matches!(key, PropertyKey::Index(_)) {
+            return self.set(sandbox, key, v, &Value::Object(sandbox));
+        }
+        let own = self.ordinary_get_own_property(global, key);
+        if own.as_ref().is_some_and(|p| p.writable == Some(false)) {
+            return Ok(false);
+        }
+        let holder = self.find_in_sandbox(sandbox, key)?;
+        if holder.is_none() {
+            if let Some(p) = own.as_ref().filter(|p| p.is_accessor()) {
+                let Some(setter) = p.set.clone().filter(|f| !f.is_undefined()) else {
+                    return Ok(false);
+                };
+                self.call(&setter, &Value::Object(global), &[v])?;
+                return Ok(true);
+            }
+            if own.is_none() && self.key_is_symbol(key) {
+                self.define_value(global, key, v, WEC);
+                return Ok(true);
+            }
+        }
+        let has_setter = holder.is_some_and(|holder| {
+            let p = self.heap.obj(holder).get_own(&self.shapes, key);
+            p.is_some_and(|p| p.attrs & ACCESSOR != 0)
+        });
+        let done = self.set(sandbox, key, v.clone(), &Value::Object(sandbox))?;
+        if has_setter || !done && holder.is_some() {
+            return Ok(done);
+        }
+        // What ran meanwhile may have changed it.
+        let own = self.heap.obj(global).get_own(&self.shapes, key);
+        let attrs = own.map_or(WEC, |p| p.attrs & !ACCESSOR);
+        self.define_value(global, key, v, attrs);
+        Ok(true)
+    }
+
+    /// `[[DefineOwnProperty]]` on the global object of a context.
+    pub(super) fn context_define(
+        &mut self,
+        (global, sandbox): (Gc, Gc),
+        key: PropertyKey,
+        desc: PropDesc,
+    ) -> JsResult<bool> {
+        if matches!(key, PropertyKey::Index(_)) {
+            return self.define_own_property(sandbox, key, desc);
+        }
+        let own = self.ordinary_get_own_property(global, key);
+        // `undefined` and the like. (What scripts declare cannot be deleted either, but the sandbox
+        // may take another property of that name.)
+        let is_final = |p: &PropDesc| p.writable == Some(false) && p.configurable == Some(false);
+        let refused = own.as_ref().is_some_and(is_final)
+            && !validate_only(true, &desc, own.as_ref(), &self.heap);
+        if refused || !self.define_own_property(sandbox, key, desc)? {
+            return Ok(false);
+        }
+        if let Some(whole) = self.get_own_property(sandbox, key)? {
+            self.ordinary_define(global, key, whole);
+        }
+        Ok(true)
+    }
+
+    /// `[[OwnPropertyKeys]]` of the global object of a context: the realm's, then the sandbox's.
+    pub(super) fn context_keys(
+        &mut self,
+        (global, sandbox): (Gc, Gc),
+    ) -> JsResult<Vec<PropertyKey>> {
+        let mut keys = self.ordinary_own_keys(global);
+        let known: std::collections::BTreeSet<_> = keys.iter().copied().collect();
+        let more = self.own_property_keys(sandbox)?;
+        keys.extend(more.into_iter().filter(|key| !known.contains(key)));
+        keys.sort_by_key(|&key| match key {
+            PropertyKey::Index(i) => (0, i),
+            PropertyKey::Atom(a) => (1 + u8::from(self.atoms.is_symbol(a)), 0),
+        });
+        Ok(keys)
+    }
+}

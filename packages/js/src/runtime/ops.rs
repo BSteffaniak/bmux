@@ -296,6 +296,14 @@ impl Runtime {
         Ok(None)
     }
 
+    /// The target of a proxy, and whether its handler has a `get` trap.
+    pub(super) fn proxy_target(&mut self, g: Gc) -> JsResult<Option<(Gc, bool)>> {
+        let Some((target, handler)) = self.proxy_parts(g)? else {
+            return Ok(None);
+        };
+        Ok(Some((target, self.trap(handler, names::GET)?.is_some())))
+    }
+
     /// Whether a proxy trap's result for `key` needs no invariant check against `target`:
     /// the target is an ordinary object (or array, function) that has no own property `key`
     /// or only a configurable one. Saves building a property descriptor after every trap
@@ -499,6 +507,9 @@ impl Runtime {
             }
             return Ok(r);
         }
+        if self.sandbox_of(g).is_some() {
+            return Ok(false);
+        }
         // A typed array whose length can still change (IsTypedArrayFixedLength false: length
         // tracking, or over a resizable non-shared buffer) stays extensible.
         if let ObjectKind::TypedArray(t) = &self.heap.obj(g).kind {
@@ -526,6 +537,11 @@ impl Runtime {
     pub fn get_own_property(&mut self, g: Gc, key: PropertyKey) -> JsResult<Option<PropDesc>> {
         if let Some((t, h)) = self.proxy_parts(g)? {
             return self.proxy_get_own_property(t, h, key);
+        }
+        if let Some(sandbox) = self.sandbox_of(g)
+            && let Some(d) = self.get_own_property(sandbox, key)?
+        {
+            return Ok(Some(d));
         }
         let d = self.ordinary_get_own_property(g, key);
         if let Some(PropDesc {
@@ -700,6 +716,7 @@ impl Runtime {
             }
             ObjectKind::Arguments { env: Some(_), .. } => Ok(self.arguments_define(g, key, desc)),
             ObjectKind::Namespace(_) => Ok(self.namespace_define(g, key, &desc)),
+            &ObjectKind::Context(sandbox) => self.context_define((g, sandbox), key, desc),
             _ => Ok(self.ordinary_define(g, key, desc)),
         }
     }
@@ -1001,6 +1018,7 @@ impl Runtime {
                         | ObjectKind::String(_)
                         | ObjectKind::Arguments { env: Some(_), .. }
                         | ObjectKind::Namespace(_)
+                        | ObjectKind::Context(_)
                         | ObjectKind::TypedArray(_),
                     _,
                 ) | (ObjectKind::Array { .. }, PropertyKey::Atom(names::LENGTH))
@@ -1042,7 +1060,12 @@ impl Runtime {
             if let Some(n) = self.ta_numeric(cur, key) {
                 return Ok(self.ta_valid_index(cur, n).is_some());
             }
-            if self.ordinary_get_own_property(cur, key).is_some() {
+            let has_own = if self.sandbox_of(cur).is_some() {
+                self.get_own_property(cur, key)?.is_some()
+            } else {
+                self.ordinary_get_own_property(cur, key).is_some()
+            };
+            if has_own {
                 return Ok(true);
             }
             match self.heap.obj(cur).proto {
@@ -1067,6 +1090,7 @@ impl Runtime {
                     | ObjectKind::String(_)
                     | ObjectKind::Arguments { env: Some(_), .. }
                     | ObjectKind::Namespace(_)
+                    | ObjectKind::Context(_)
                     | ObjectKind::TypedArray(_),
                 _,
             ) | (ObjectKind::Array { .. }, PropertyKey::Atom(names::LENGTH))
@@ -1113,6 +1137,7 @@ impl Runtime {
                     | ObjectKind::String(_)
                     | ObjectKind::Arguments { env: Some(_), .. }
                     | ObjectKind::Namespace(_)
+                    | ObjectKind::Context(_)
                     | ObjectKind::TypedArray(_),
                     _,
                 )
@@ -1154,6 +1179,11 @@ impl Runtime {
             }
             if let Some((t, h)) = self.proxy_parts(cur)? {
                 return self.proxy_get(t, h, key, receiver);
+            }
+            if let Some(sandbox) = self.sandbox_of(cur)
+                && let Some(holder) = self.find_in_sandbox(sandbox, key)?
+            {
+                return self.get_from_sandbox((cur, sandbox), holder, key);
             }
             if let Some(n) = self.ta_numeric(cur, key) {
                 return Ok(self
@@ -1512,6 +1542,14 @@ impl Runtime {
             if let Some((t, h)) = self.proxy_parts(cur)? {
                 return self.proxy_set(t, h, key, v, receiver);
             }
+            if let Some(sandbox) = self.sandbox_of(cur) {
+                if matches!(receiver, Value::Object(r) if *r == cur) {
+                    return self.context_set((cur, sandbox), key, v);
+                }
+                if let Some(d) = self.get_own_property(cur, key)? {
+                    break Some(d);
+                }
+            }
             if let Some(n) = self.ta_numeric(cur, key) {
                 if matches!(receiver, Value::Object(r) if *r == cur) {
                     self.ta_set_element(cur, n, &v)?;
@@ -1674,6 +1712,11 @@ impl Runtime {
         if matches!(self.heap.obj(g).kind, ObjectKind::Namespace(_)) {
             return Ok(self.namespace_get_own(g, key).is_none());
         }
+        if let Some(sandbox) = self.sandbox_of(g)
+            && !self.delete(sandbox, key)?
+        {
+            return Ok(false);
+        }
         if let Some(n) = self.ta_numeric(g, key) {
             return Ok(self.ta_valid_index(g, n).is_none());
         }
@@ -1711,6 +1754,9 @@ impl Runtime {
     pub fn own_property_keys(&mut self, g: Gc) -> JsResult<Vec<PropertyKey>> {
         if let Some((t, h)) = self.proxy_parts(g)? {
             return self.proxy_own_keys(t, h);
+        }
+        if let Some(sandbox) = self.sandbox_of(g) {
+            return self.context_keys((g, sandbox));
         }
         // One key per index: a typed array's or a string's are many times its elements.
         let o = self.heap.obj(g);
@@ -2756,7 +2802,7 @@ fn is_compatible_descriptor(
 }
 
 /// The validation half of `ValidateAndApplyPropertyDescriptor`.
-fn validate_only(
+pub(super) fn validate_only(
     extensible: bool,
     desc: &PropDesc,
     current: Option<&PropDesc>,

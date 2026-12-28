@@ -578,7 +578,7 @@ impl Heap {
     }
 
     /// Flags `p` as used as a prototype.
-    fn mark_proto(&mut self, p: Gc) {
+    pub(crate) fn mark_proto(&mut self, p: Gc) {
         if let Some(po) = self.space.object_mut(p)
             && !po.is_proto()
         {
@@ -1469,6 +1469,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
                 visit_value(f, n);
             }
         }
+        ObjectKind::Context(sandbox) => f.edge(*sandbox),
         ObjectKind::ForIn(fi) => {
             external += fi.heap_bytes();
             visit_opt(f, fi.object);
