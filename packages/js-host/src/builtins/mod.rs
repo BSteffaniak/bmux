@@ -6,6 +6,7 @@
 //! when it is called, and says so.
 
 mod buffer;
+mod children;
 mod crypto;
 mod files;
 mod natives;
@@ -23,7 +24,7 @@ use std::rc::Rc;
 
 use bmux_js::host::{HostProperty, Rooted};
 use bmux_js::module::ModuleFailure;
-use bmux_js::value::Throw;
+use bmux_js::value::{Gc, Throw};
 use bmux_js::{JsResult, Runtime, Value};
 use bmux_js_resolve::Code as ErrorCode;
 
@@ -178,6 +179,8 @@ pub struct Builtins {
     crypto: Option<Rooted>,
     /// The functions under `fetch`.
     network: Option<Rooted>,
+    /// The functions under `child_process`.
+    children: Option<Rooted>,
     /// The functions under `net`.
     sockets: Option<Rooted>,
     /// The functions under `zlib` and the compression streams.
@@ -340,6 +343,28 @@ impl State {
         require
     }
 
+    /// Defines a function that gives those that `make` makes, the same ones each time.
+    fn define_kept(
+        self: &Rc<Self>,
+        rt: &mut Runtime,
+        object: Gc,
+        name: &str,
+        make: fn(&mut Runtime, &Rc<Self>) -> Value,
+        kept: fn(&mut Builtins) -> &mut Option<Rooted>,
+    ) {
+        let state = Rc::clone(self);
+        rt.define_function(object, name, 0, move |rt, _, _| {
+            let held = kept(&mut state.builtins.borrow_mut()).clone();
+            let functions = held.unwrap_or_else(|| {
+                let functions = make(rt, &state);
+                let functions = rt.root_table().root(functions);
+                *kept(&mut state.builtins.borrow_mut()) = Some(functions.clone());
+                functions
+            });
+            Ok(functions.value())
+        });
+    }
+
     /// The functions of the host that modules use.
     fn natives(self: &Rc<Self>, rt: &mut Runtime) -> JsResult<Rooted> {
         if let Some(natives) = &self.builtins.borrow().natives {
@@ -359,49 +384,18 @@ impl State {
             rt.define_function(object, "files", 0, move |rt, _, _| {
                 Ok(files::functions(rt, &state))
             });
-            let state = Rc::clone(self);
-            rt.define_function(object, "crypto", 0, move |rt, _, _| {
-                let functions = state.builtins.borrow().crypto.clone();
-                let functions = functions.unwrap_or_else(|| {
-                    let functions = crypto::functions(rt, &state);
-                    let functions = rt.root_table().root(functions);
-                    state.builtins.borrow_mut().crypto = Some(functions.clone());
-                    functions
-                });
-                Ok(functions.value())
+            self.define_kept(rt, object, "crypto", crypto::functions, |all| {
+                &mut all.crypto
             });
-            let state = Rc::clone(self);
-            rt.define_function(object, "zlib", 0, move |rt, _, _| {
-                let functions = state.builtins.borrow().zlib.clone();
-                let functions = functions.unwrap_or_else(|| {
-                    let functions = zlib::functions(rt, &state);
-                    let functions = rt.root_table().root(functions);
-                    state.builtins.borrow_mut().zlib = Some(functions.clone());
-                    functions
-                });
-                Ok(functions.value())
+            self.define_kept(rt, object, "zlib", zlib::functions, |all| &mut all.zlib);
+            self.define_kept(rt, object, "network", network::functions, |all| {
+                &mut all.network
             });
-            let state = Rc::clone(self);
-            rt.define_function(object, "network", 0, move |rt, _, _| {
-                let functions = state.builtins.borrow().network.clone();
-                let functions = functions.unwrap_or_else(|| {
-                    let functions = network::functions(rt, &state);
-                    let functions = rt.root_table().root(functions);
-                    state.builtins.borrow_mut().network = Some(functions.clone());
-                    functions
-                });
-                Ok(functions.value())
+            self.define_kept(rt, object, "children", children::functions, |all| {
+                &mut all.children
             });
-            let state = Rc::clone(self);
-            rt.define_function(object, "sockets", 0, move |rt, _, _| {
-                let functions = state.builtins.borrow().sockets.clone();
-                let functions = functions.unwrap_or_else(|| {
-                    let functions = sockets::functions(rt, &state);
-                    let functions = rt.root_table().root(functions);
-                    state.builtins.borrow_mut().sockets = Some(functions.clone());
-                    functions
-                });
-                Ok(functions.value())
+            self.define_kept(rt, object, "sockets", sockets::functions, |all| {
+                &mut all.sockets
             });
             // The functions of the scripts that pages and programs share.
             for (name, file, source) in [

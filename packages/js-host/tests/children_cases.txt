@@ -1,0 +1,540 @@
+### the events of a program
+const c = cp.spawn("cat");
+log(c.constructor.name, c instanceof cp.ChildProcess, typeof c.pid, c.connected, c.killed, c.exitCode, c.signalCode, c.spawnfile, c.spawnargs, c.stdio.length, c.stdio[1] === c.stdout);
+for (const name of ["stdin", "stdout", "stderr"]) log(name, c[name] instanceof require("net").Socket, c[name].constructor.name, c[name].readable, c[name].pending, c[name].connecting, c[name].destroyed);
+// The order of what the pipes and the program tell is not certain.
+const heard = [];
+let text = "";
+c.on("spawn", () => log("spawn")).on("error", log).on("exit", (...all) => heard.push(["exit", ...all]));
+c.stdin.on("finish", () => heard.push(["stdin finish"])).on("error", log);
+c.stdout.on("data", (piece) => { text += piece; }).on("end", () => heard.push(["end", text]));
+c.on("close", (...all) => log(heard.sort(), "close", ...all));
+c.stdin.write("hel");
+c.stdin.end("lo");
+---
+ChildProcess true number false false null null cat [ 'cat' ] 3 true
+stdin true Socket false false false false
+stdout true Socket true false false false
+stderr true Socket true false false false
+spawn
+[ [ 'end', 'hello' ], [ 'exit', 0, null ], [ 'stdin finish' ] ] close 0 null
+### how programs end
+const say = (name) => (...all) => log(name, ...all);
+const all = [["exit 3"], ["kill -9 $$"], ["kill $$"], ["exit 0"]];
+const next = () => {
+  const [text] = all.shift() ?? [];
+  if (!text) return;
+  const c = cp.spawn("sh", ["-c", text]).on("exit", say("exit")).on("close", (...end) => { log("close", ...end, c.exitCode, c.signalCode, c.killed, c.kill(), c.kill(0)); next(); });
+};
+next();
+---
+exit 3 null
+close 3 null 3 null false false false
+exit null SIGKILL
+close null SIGKILL null SIGKILL false false false
+exit null SIGTERM
+close null SIGTERM null SIGTERM false false false
+exit 0 null
+close 0 null 0 null false false false
+### signals
+const c = cp.spawn("sleep", ["20"]);
+log(c.kill(0), c.killed, c.kill(), c.killed);
+c.on("exit", (...all) => {
+  log(...all, c.kill());
+  const d = cp.spawn("sleep", ["20"]).on("exit", (...all) => {
+    log(...all);
+    const e = cp.spawn("sleep", ["20"]).on("exit", (...all) => {
+      log(...all);
+      const g = cp.spawn("sleep", ["20"], { timeout: 30, killSignal: "SIGHUP" }).on("exit", (...all) => log(...all, g.killed));
+    });
+    { using f = e; }
+    log(e.killed);
+  });
+  log(d.kill("SIGUSR1"));
+});
+---
+true true true true
+null SIGTERM false
+true
+null SIGUSR1
+true
+null SIGTERM
+null SIGHUP true
+### what cannot be started
+const c = cp.spawn("there-is-no-such-program", ["a", "b"]);
+log(c.pid, c.kill(), c.exitCode, c.stdin.destroyed);
+for (const name of ["spawn", "exit", "close"]) c.on(name, (...all) => log(name, ...all));
+c.on("error", (error) => {
+  log(error.message, { ...error });
+}).on("close", () => {
+  const d = cp.spawn("/etc/passwd").on("error", (error) => log(error.message));
+  d.on("close", (...all) => { log(...all); cp.spawn("true", { cwd: "/there/is/no/such" }).on("error", (error) => log(error.message, error.path)); });
+});
+---
+undefined false null false
+spawn there-is-no-such-program ENOENT {
+  errno: -2,
+  code: 'ENOENT',
+  syscall: 'spawn there-is-no-such-program',
+  path: 'there-is-no-such-program',
+  spawnargs: [ 'a', 'b' ]
+}
+close -2 null
+spawn /etc/passwd EACCES
+-13 null
+spawn true ENOENT true
+### a program that nobody reads ends
+cp.spawn("sh", ["-c", "i=0; while [ $i -lt 500 ]; do echo 1234567890123456789012345678901234567890; i=$((i+1)); done"]).on("exit", (...all) => log("exit", ...all)).on("close", (...all) => log("close", ...all));
+---
+exit 0 null
+close 0 null
+### pieces of a long text
+const c = cp.spawn("cat"), hash = (all) => require("crypto").createHash("sha256").update(all).digest("hex");
+const text = Buffer.alloc(3_000_000, "0123456789abc"), pieces = [];
+c.stdout.on("data", (piece) => pieces.push(piece));
+c.on("close", () => { const all = Buffer.concat(pieces); log(all.length, hash(all) === hash(text), c.stdin.bytesWritten, c.stdout.bytesRead); });
+c.stdin.end(text);
+---
+3000000 true 3000000 3000000
+### it writes to one that is gone
+const c = cp.spawn("true");
+c.on("exit", () => log("exit"));
+c.stdin.on("error", (error) => log("stdin", error.code, error.syscall)).on("close", (bad) => log("close", bad));
+const more = () => { if (c.stdin.writable) c.stdin.write("x".repeat(1000), () => setTimeout(more, 1)); };
+setTimeout(more, 100);
+---
+exit
+close false
+### where streams lead
+const fs = require("fs"), path = require("path").join(process.env.BMUX_TEST_DIRECTORY, "out.txt");
+const file = fs.openSync(path, "w");
+const c = cp.spawn("sh", ["-c", "echo one; echo two >&2"], { stdio: ["ignore", file, file] });
+log(c.stdin, c.stdout, c.stderr, c.stdio);
+c.on("close", () => {
+  fs.closeSync(file);
+  log(fs.readFileSync(path, "utf8"));
+  const input = fs.openSync(path);
+  log(cp.spawnSync("cat", { stdio: [input, "pipe", "ignore"], encoding: "utf8" }).output);
+  fs.closeSync(input);
+  const out = fs.createWriteStream(path).on("open", () => cp.spawn("echo", ["three"], { stdio: ["pipe", out, "pipe"] }).on("close", () => log(fs.readFileSync(path, "utf8"))));
+});
+---
+null null null [ null, null, null ]
+one
+two
+
+[ null, 'one\ntwo\n', null ]
+three
+
+### the shell, the name, the variables and the directory
+const run = (...all) => log(String(cp.spawnSync(...all).stdout));
+run("echo $0 a | cat", { shell: true });
+run("echo $0", { shell: "sh" });
+run("sh", ["-c", "echo $0"], { argv0: "other" });
+run("/bin/sh", ["-c", "pwd"], { cwd: "/" });
+run("/bin/sh", ["-c", "pwd"], { cwd: new URL("file:///") });
+run("/bin/sh", ["-c", "echo $A $B $C ${D-none}"], { env: { A: 1, B: undefined, D: "x\ny=z", __proto__: { C: 3 } } });
+process.env.NEW = "new"; delete process.env.HOME;
+run("sh", ["-c", "echo $NEW ${HOME-none}"]);
+process.chdir("/");
+run("sh", ["-c", "pwd"]);
+const c = cp.spawn("echo one", { shell: true });
+log(c.spawnfile, c.spawnargs);
+---
+/bin/sh a
+
+sh
+
+other
+
+/
+
+/
+
+1 3 x y=z
+
+new none
+
+/
+
+/bin/sh [ '/bin/sh', '-c', 'echo one' ]
+### exec
+const show = (name, then) => (error, ...all) => { log(name, error && [error.name, error.message, { ...error }], all); then?.(); };
+const all = [
+  (then) => cp.exec("echo hi; echo no >&2; exit 4", show("exit", then)),
+  (then) => cp.exec("sleep 20", { timeout: 50 }, show("time", then)),
+  (then) => cp.exec("echo 1234567890", { maxBuffer: 5 }, show("size", then)),
+  (then) => cp.execFile("there-is-no-such-program", ["x", "y"], show("none", then)),
+  (then) => cp.execFile("echo", ["x", "y"], { encoding: "buffer" }, show("bytes", then)),
+  (then) => cp.exec("printf ä", { encoding: "latin1" }, show("latin1", then)),
+  (then) => cp.exec("printf 'ä€'", show("text", then)),
+  (then) => cp.exec("kill -9 $$", show("signal", then)),
+  (then) => cp.execFile("sh", ["-c", "echo $0"], { argv0: "me" }, show("name", then)),
+];
+const next = () => all.shift()?.(next);
+next();
+---
+exit [
+  'Error',
+  'Command failed: echo hi; echo no >&2; exit 4\nno\n',
+  {
+    code: 4,
+    killed: false,
+    signal: null,
+    cmd: 'echo hi; echo no >&2; exit 4'
+  }
+] [ 'hi\n', 'no\n' ]
+time [
+  'Error',
+  'Command failed: sleep 20\n',
+  { code: null, killed: true, signal: 'SIGTERM', cmd: 'sleep 20' }
+] [ '', '' ]
+size [
+  'RangeError',
+  'stdout maxBuffer length exceeded',
+  { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', cmd: 'echo 1234567890' }
+] [ '12345', '' ]
+none [
+  'Error',
+  'spawn there-is-no-such-program ENOENT',
+  {
+    errno: -2,
+    code: 'ENOENT',
+    syscall: 'spawn there-is-no-such-program',
+    path: 'there-is-no-such-program',
+    spawnargs: [ 'x', 'y' ],
+    cmd: 'there-is-no-such-program x y'
+  }
+] [ '', '' ]
+bytes null [ <Buffer 78 20 79 0a>, <Buffer > ]
+latin1 null [ 'Ã¤', '' ]
+text null [ 'ä€', '' ]
+signal [
+  'Error',
+  'Command failed: kill -9 $$\n',
+  { code: null, killed: false, signal: 'SIGKILL', cmd: 'kill -9 $$' }
+] [ '', '' ]
+name null [ 'sh\n', '' ]
+### promises of exec
+const { promisify } = require("util");
+(async () => {
+  const running = promisify(cp.exec)("echo z; exit 1");
+  log(running.child instanceof cp.ChildProcess);
+  await running.catch((error) => log(error.message, { ...error }));
+  log(await promisify(cp.execFile)("echo", ["fine"]), promisify(cp.exec).name);
+})();
+---
+true
+Command failed: echo z; exit 1
+ {
+  code: 1,
+  killed: false,
+  signal: null,
+  cmd: 'echo z; exit 1',
+  stdout: 'z\n',
+  stderr: ''
+}
+{ stdout: 'fine\n', stderr: '' } exec
+### a signal of the script
+const stop = new AbortController();
+const c = cp.spawn("sleep", ["20"], { signal: stop.signal });
+c.on("error", (error) => log(error.name, error.code, error.message)).on("close", (...all) => {
+  log(...all);
+  cp.exec("sleep 20", { signal: AbortSignal.timeout(20) }, (error, ...all) => {
+    log(error.name, error.code, error.cmd, all);
+    cp.spawn("sleep", ["20"], { signal: stop.signal }).on("error", (error) => log(error.name)).on("exit", (...all) => log(...all));
+  });
+});
+setTimeout(() => stop.abort(), 20);
+---
+AbortError ABORT_ERR The operation was aborted
+null SIGTERM
+AbortError ABORT_ERR sleep 20 [ '', '' ]
+AbortError
+null SIGTERM
+### spawnSync
+const show = ({ error, pid, ...all }) => log(error && [error.message, { ...error }], typeof pid, all);
+show(cp.spawnSync("there-is-no-such-program", ["a"]));
+show(cp.spawnSync("sh", ["-c", "echo out; echo err >&2; exit 3"]));
+show(cp.spawnSync("sh", ["-c", "echo 1234567890; sleep 20"], { maxBuffer: 5 }));
+show(cp.spawnSync("sleep", ["20"], { timeout: 50 }));
+show(cp.spawnSync("sleep", ["20"], { timeout: 50, killSignal: "SIGKILL" }));
+show(cp.spawnSync("sh", ["-c", "echo hi"], { stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" }));
+show(cp.spawnSync("cat", { input: "ein Text ä", encoding: "utf8" }));
+show(cp.spawnSync("cat", { input: new Uint16Array([0x4142, 0x4344]), encoding: "latin1" }));
+show(cp.spawnSync("true", { input: "x".repeat(1_000_000), stdio: "ignore" }));
+show(cp.spawnSync("sh", ["-c", "exit"], { stdio: ["pipe", "pipe", "pipe", "ignore"] }));
+const { stdout } = cp.spawnSync("cat", { input: Buffer.alloc(900_000, "abc") });
+log(stdout.length, stdout.equals(Buffer.alloc(900_000, "abc")), cp.spawnSync("cat", { input: Buffer.alloc(3_000_000), maxBuffer: Infinity }).stdout.length);
+---
+[
+  'spawnSync there-is-no-such-program ENOENT',
+  {
+    errno: -2,
+    code: 'ENOENT',
+    syscall: 'spawnSync there-is-no-such-program',
+    path: 'there-is-no-such-program',
+    spawnargs: [ 'a' ]
+  }
+] number {
+  status: null,
+  signal: null,
+  output: null,
+  stdout: undefined,
+  stderr: undefined
+}
+undefined number {
+  status: 3,
+  signal: null,
+  output: [ null, <Buffer 6f 75 74 0a>, <Buffer 65 72 72 0a> ],
+  stdout: <Buffer 6f 75 74 0a>,
+  stderr: <Buffer 65 72 72 0a>
+}
+[
+  'spawnSync sh ENOBUFS',
+  {
+    errno: -105,
+    code: 'ENOBUFS',
+    syscall: 'spawnSync sh',
+    path: 'sh',
+    spawnargs: [ '-c', 'echo 1234567890; sleep 20' ]
+  }
+] number {
+  status: null,
+  signal: 'SIGTERM',
+  output: [ null, <Buffer 31 32 33 34 35 36 37 38 39 30 0a>, <Buffer > ],
+  stdout: <Buffer 31 32 33 34 35 36 37 38 39 30 0a>,
+  stderr: <Buffer >
+}
+[
+  'spawnSync sleep ETIMEDOUT',
+  {
+    errno: -110,
+    code: 'ETIMEDOUT',
+    syscall: 'spawnSync sleep',
+    path: 'sleep',
+    spawnargs: [ '20' ]
+  }
+] number {
+  status: null,
+  signal: 'SIGTERM',
+  output: [ null, <Buffer >, <Buffer > ],
+  stdout: <Buffer >,
+  stderr: <Buffer >
+}
+[
+  'spawnSync sleep ETIMEDOUT',
+  {
+    errno: -110,
+    code: 'ETIMEDOUT',
+    syscall: 'spawnSync sleep',
+    path: 'sleep',
+    spawnargs: [ '20' ]
+  }
+] number {
+  status: null,
+  signal: 'SIGKILL',
+  output: [ null, <Buffer >, <Buffer > ],
+  stdout: <Buffer >,
+  stderr: <Buffer >
+}
+undefined number {
+  status: 0,
+  signal: null,
+  output: [ null, 'hi\n', null ],
+  stdout: 'hi\n',
+  stderr: null
+}
+undefined number {
+  status: 0,
+  signal: null,
+  output: [ null, 'ein Text ä', '' ],
+  stdout: 'ein Text ä',
+  stderr: ''
+}
+undefined number {
+  status: 0,
+  signal: null,
+  output: [ null, 'BADC', '' ],
+  stdout: 'BADC',
+  stderr: ''
+}
+undefined number {
+  status: 0,
+  signal: null,
+  output: [ null, null, null ],
+  stdout: null,
+  stderr: null
+}
+undefined number {
+  status: 0,
+  signal: null,
+  output: [ null, <Buffer >, <Buffer >, null ],
+  stdout: <Buffer >,
+  stderr: <Buffer >
+}
+900000 true 3000000
+### execSync and execFileSync
+const show = (act) => { try { log(act()); } catch (error) { const { pid, error: own, ...all } = error; log(error.message, typeof pid, own === error, all); } };
+show(() => cp.execSync("echo a; echo b >&2; exit 2", { stdio: "pipe" }));
+show(() => cp.execSync("echo a", { encoding: "utf8" }));
+show(() => cp.execFileSync("sh", ["-c", "echo x"]));
+show(() => cp.execFileSync("there-is-no-such-program"));
+show(() => cp.execSync("kill -9 $$"));
+show(() => cp.execFileSync("sh", { input: "echo from here", encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+show(() => cp.execFileSync("sh", ["-c", "exit 5"], { stdio: "ignore" }));
+show(() => cp.execSync("sleep 20", { timeout: 30 }));
+---
+Command failed: echo a; echo b >&2; exit 2
+b
+ number false {
+  status: 2,
+  signal: null,
+  output: [ null, <Buffer 61 0a>, <Buffer 62 0a> ],
+  stdout: <Buffer 61 0a>,
+  stderr: <Buffer 62 0a>
+}
+a
+
+<Buffer 78 0a>
+spawnSync there-is-no-such-program ENOENT number true {
+  errno: -2,
+  code: 'ENOENT',
+  syscall: 'spawnSync there-is-no-such-program',
+  path: 'there-is-no-such-program',
+  spawnargs: [],
+  status: null,
+  signal: null,
+  output: null,
+  stdout: undefined,
+  stderr: undefined
+}
+Command failed: kill -9 $$ number false {
+  status: null,
+  signal: 'SIGKILL',
+  output: [ null, <Buffer >, <Buffer > ],
+  stdout: <Buffer >,
+  stderr: <Buffer >
+}
+
+Command failed: sh -c exit 5 number false {
+  status: 5,
+  signal: null,
+  output: [ null, null, null ],
+  stdout: null,
+  stderr: null
+}
+spawnSync /bin/sh ETIMEDOUT number true {
+  errno: -110,
+  code: 'ETIMEDOUT',
+  syscall: 'spawnSync /bin/sh',
+  path: '/bin/sh',
+  spawnargs: [ '-c', 'sleep 20' ],
+  status: null,
+  signal: 'SIGTERM',
+  output: [ null, <Buffer >, <Buffer > ],
+  stdout: <Buffer >,
+  stderr: <Buffer >
+}
+### wrong arguments
+const what = (act) => { try { const made = act(); made?.on?.("error", (error) => log("later", error.message)); log("taken"); } catch (error) { log(error.name, error.code, error.message); } };
+for (const all of [[], [""], [1], ["a\0"], ["true", 1], ["true", ["a\0b"]], ["true", null], ["true", [], null], ["true", [], 1], ["true", [], { cwd: 1 }], ["true", [], { detached: 1 }],
+  ["true", [], { uid: 1.5 }], ["true", [], { gid: "x" }], ["true", [], { shell: 1 }], ["true", [], { argv0: 1 }], ["true", [], { windowsHide: 1 }], ["true", [], { windowsVerbatimArguments: 1 }],
+  ["true", [], { stdio: "foo" }], ["true", [], { stdio: ["pipe", "foo"] }], ["true", [], { stdio: [{}] }], ["true", [], { stdio: 5 }], ["true", [], { env: { A: "x\0" } }], ["true", [], { serialization: "x" }],
+  ["true", [], { timeout: -1 }], ["true", [], { killSignal: "NOPE" }], ["true", [], { killSignal: 999 }], ["true", [], { signal: 1 }], ["true", [], { stdio: ["ignore", "ignore", "ignore", "ignore"] }],
+  ["true", [], { stdio: [0, 99, 2] }], ["true", [1, true, null]]]) what(() => cp.spawn(...all));
+log("at once");
+for (const all of [["true", [], { timeout: "a" }], ["true", [], { maxBuffer: -1 }], ["true", [], { maxBuffer: "1" }], ["true", [], { killSignal: "x" }], ["true", [], { stdio: ["ipc"] }]]) what(() => { const { error } = cp.spawnSync(...all); if (error) throw error; });
+log("exec");
+for (const [name, ...all] of [["exec"], ["exec", "true", { timeout: "a" }], ["exec", "true", { maxBuffer: -3 }], ["exec", "true", {}, 5], ["execFile", "true", 5], ["execFile", "true", [], 5], ["execFile", "true", [], {}, 5],
+  ["fork", 1], ["execSync", 1], ["execFileSync", "true", { killSignal: "z" }]]) what(() => cp[name](...all));
+const c = cp.spawn("sleep", ["20"]);
+what(() => c.kill("X"));
+what(() => c.kill(400));
+c.kill();
+for (const options of [undefined, {}, { file: "true", envPairs: 1 }, { file: "true", args: 1 }]) what(() => { new cp.ChildProcess().spawn(options); });
+log(Object.keys(cp).filter((name) => name !== "_forkChild"), Object.getOwnPropertyNames(cp.ChildProcess.prototype));
+---
+TypeError ERR_INVALID_ARG_TYPE The "file" argument must be of type string. Received undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'file' cannot be empty. Received ''
+TypeError ERR_INVALID_ARG_TYPE The "file" argument must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The argument 'file' must be a string without null bytes. Received 'a\x00'
+TypeError ERR_INVALID_ARG_TYPE The "args" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The argument 'args[0]' must be a string without null bytes. Received 'a\x00b'
+taken
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string or an instance of Buffer or URL. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.detached" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.uid" property must be int32. Received type number (1.5)
+TypeError ERR_INVALID_ARG_TYPE The "options.gid" property must be int32. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options.shell" property must be one of type boolean or string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.argv0" property must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.windowsHide" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.windowsVerbatimArguments" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The argument 'stdio' is invalid. Received 'foo'
+TypeError ERR_INVALID_SYNC_FORK_INPUT Asynchronous forks do not support Buffer, TypedArray, DataView or string input: 'foo'
+TypeError ERR_INVALID_ARG_VALUE The argument 'stdio' is invalid. Received {}
+TypeError ERR_INVALID_ARG_VALUE The argument 'stdio' is invalid. Received 5
+TypeError ERR_INVALID_ARG_VALUE The property 'options.env['A']' must be a string without null bytes. Received 'x\x00'
+TypeError ERR_INVALID_ARG_VALUE The property 'options.serialization' must be one of: undefined, 'json', 'advanced'. Received 'x'
+RangeError ERR_OUT_OF_RANGE The value of "timeout" is out of range. It must be an unsigned integer. Received -1
+TypeError ERR_UNKNOWN_SIGNAL Unknown signal: NOPE
+TypeError ERR_UNKNOWN_SIGNAL Unknown signal: 999
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+taken
+Error EBADF spawn EBADF
+taken
+at once
+RangeError ERR_OUT_OF_RANGE The value of "timeout" is out of range. It must be an unsigned integer. Received 'a'
+RangeError ERR_OUT_OF_RANGE The value of "options.maxBuffer" is out of range. It must be a positive number. Received -1
+RangeError ERR_OUT_OF_RANGE The value of "options.maxBuffer" is out of range. It must be a positive number. Received '1'
+TypeError ERR_UNKNOWN_SIGNAL Unknown signal: x
+Error ERR_IPC_SYNC_FORK IPC cannot be used with synchronous forks
+exec
+TypeError ERR_INVALID_ARG_TYPE The "command" argument must be of type string. Received undefined
+RangeError ERR_OUT_OF_RANGE The value of "timeout" is out of range. It must be an unsigned integer. Received 'a'
+RangeError ERR_OUT_OF_RANGE The value of "options.maxBuffer" is out of range. It must be a positive number. Received -3
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "args" argument must be of type object. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "modulePath" argument must be of type string or an instance of Buffer or URL. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "command" argument must be of type string. Received type number (1)
+TypeError ERR_UNKNOWN_SIGNAL Unknown signal: z
+TypeError ERR_UNKNOWN_SIGNAL Unknown signal: X
+TypeError ERR_UNKNOWN_SIGNAL Unknown signal: 400
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "options.file" property must be of type string. Received undefined
+taken
+TypeError ERR_INVALID_ARG_TYPE The "options.args" property must be an instance of Array. Received type number (1)
+[
+  'ChildProcess',
+  'exec',
+  'execFile',
+  'execFileSync',
+  'execSync',
+  'fork',
+  'spawn',
+  'spawnSync'
+] [ 'constructor', 'spawn', 'kill', 'ref', 'unref' ]
+### the program ends without those that are not waited for
+const c = cp.spawn("sleep", ["5"], { stdio: "ignore" });
+c.unref();
+const d = cp.spawn("sleep", ["5"]);
+d.unref();
+for (const stream of d.stdio) stream.unref();
+const e = cp.spawn("sleep", ["0.1"]).on("exit", () => log("exit"));
+e.unref();
+e.ref();
+process.on("exit", () => log("end", c.exitCode, c.kill(), d.exitCode, d.kill()));
+---
+exit
+end null true null true
+### a program in a group of its own
+const c = cp.spawn("sh", ["-c", "sleep 20 & sleep 20 & wait"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+setTimeout(() => log(process.kill(-c.pid)), 50);
+c.on("close", (...all) => log(...all));
+---
+true
+null SIGTERM

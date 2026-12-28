@@ -704,3 +704,24 @@ fn a_terminal_shows_colors_and_is_as_before() {
         assert!(modes.contains(LocalModes::ICANON | LocalModes::ECHO));
     }
 }
+
+/// Scripts see text, but a program they start gets the bytes there were.
+#[test]
+#[cfg(unix)]
+fn programs_get_variables_that_are_no_text() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    let code = "const { env } = process, { execFileSync } = require('child_process'), stdio = 'inherit';
+        execFileSync('sh', ['-c', 'echo \"$ODD $OTHER\"'], { stdio });
+        env.OTHER += '!';
+        execFileSync('sh', ['-c', 'echo \"$ODD $OTHER\"'], { stdio });
+        execFileSync('sh', ['-c', 'echo \"$ODD\"'], { stdio, env: { PATH: env.PATH, ODD: env.ODD } });";
+    let output = program(&["-e", code])
+        .env("ODD", OsStr::from_bytes(b"a\xffb"))
+        .env("OTHER", OsStr::from_bytes(b"\xfe"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let expected = b"a\xffb \xfe\na\xffb \xef\xbf\xbd!\na\xffb\n";
+    assert_eq!(output.stdout, expected, "{output:?}");
+}

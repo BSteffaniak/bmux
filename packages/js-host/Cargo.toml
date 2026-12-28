@@ -41,6 +41,7 @@ switchy_async = { workspace = true, features = [
 ] }
 switchy_http = { workspace = true, features = ["net-switchy"] }
 switchy_http_wire = { workspace = true }
+switchy_process = { workspace = true }
 switchy_url = { workspace = true }
 sysinfo = { workspace = true }
 zlib-rs = { workspace = true }
@@ -82,6 +83,7 @@ fail-on-warnings = [
     "switchy_async/fail-on-warnings",
     "switchy_http/fail-on-warnings",
     "switchy_http_wire/fail-on-warnings",
+    "switchy_process/fail-on-warnings",
     "switchy_url/fail-on-warnings",
 ]
 # The system's local time zone and named zones (the engine's IANA tz database); UTC without it.

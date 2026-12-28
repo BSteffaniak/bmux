@@ -162,6 +162,10 @@ and keys. `--permission` closes that, and other options open parts of it again:
 bmux js --permission --allow-fs-read=. script.js
 ```
 
+**`--allow-child-process` opens everything**, in a roundabout way: a program
+that is
+started is not restricted, not even if it is `bmux js` again.
+
 The first two and `--allow-listen=PORT` can be repeated. A port is then open
 on every address, and port 0, which is any that is free, needs
 `--allow-listen` alone. Neither that nor `--allow-net` opens the other. An

@@ -4,6 +4,7 @@
 //! the functions of `std` that would go around it). Every method either needs a permission, which
 //! it checks, or says why it needs none.
 
+pub mod children;
 mod disk;
 pub mod exchange;
 pub mod files;
@@ -30,6 +31,7 @@ use std::time::Duration;
 
 use bmux_js_resolve::FileKind;
 
+use children::{Plan, Started};
 use exchange::Rules;
 use files::OpenFiles;
 use network::{Network, Times};
@@ -296,6 +298,12 @@ impl Machine {
             self.need(Need::ChildProcess)?;
         }
         Ok(os::kill(pid, signal))
+    }
+
+    /// Starts a program, which nothing restricts. Needs [`Need::ChildProcess`].
+    pub fn spawn(&self, plan: &Plan) -> Result<Started, Failure> {
+        self.need(Need::ChildProcess)?;
+        Ok(children::start(plan, |number| self.copy_of(number))?)
     }
 
     /// Sets the priority of a process (0: this one). The inner error is the system's number.

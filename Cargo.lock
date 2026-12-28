@@ -6641,6 +6641,7 @@ dependencies = [
  "switchy_async",
  "switchy_http",
  "switchy_http_wire",
+ "switchy_process",
  "switchy_url",
  "sysinfo 0.40.4",
  "zlib-rs",

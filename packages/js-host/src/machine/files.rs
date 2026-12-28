@@ -387,6 +387,11 @@ impl Machine {
         Ok(open)
     }
 
+    /// Another handle of an open file, for a program that is started with it.
+    pub(super) fn copy_of(&self, number: i32) -> io::Result<Handle> {
+        self.opened(number)?.file().try_clone()
+    }
+
     /// Closes a file: from now on nothing finds it, and it is closed once nothing uses it. Needs
     /// nothing.
     pub fn close(&self, number: i32) -> io::Result<Task<()>> {

@@ -88,9 +88,8 @@ so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
-act yet: `child_process`, `console`, `dns`, `dns/promises`, `http2`,
-`perf_hooks`, `readline`, `readline/promises`, `v8`, `vm` and
-`worker_threads`.
+act yet: `console`, `dns`, `dns/promises`, `http2`, `perf_hooks`,
+`readline`, `readline/promises`, `v8`, `vm` and `worker_threads`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
 The rest cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'cluster'
@@ -146,6 +145,27 @@ What else differs from Node:
 - `Console` cannot make another console yet. `profile`, `profileEnd`, `timeStamp`
   and `createTask`, which only a debugger would show, are there once a program
   asks for the module `console`.
+
+**`child_process`**
+
+- `fork` and `'ipc'` throw, and so do more than three streams and sockets as `stdio`.
+- `bmux js` does not stand in for `node`: without Node, starting it is an `ENOENT`, whose
+  message says so.
+- `process.execPath` is `bmux` when `bmux js` runs, and `bmux script.js` runs no script. Start
+  `bmux` with `js` as the first argument instead. (`bmux-js` runs scripts itself.)
+- `detached` gives a program a group of its own, so that Ctrl-C does not reach it and
+  `process.kill(-pid)` ends all of it. Node also gives it a session. Without one it keeps the
+  terminal, so closing the terminal can end it.
+- What `bmux js` was started to ignore, as SIGINT after `&` in a script of a shell, its
+  programs ignore, too. Node lets it reach them.
+- The streams of a program are `Socket` objects over pipes that go one way: `stdin` is
+  only writable, the others are only readable.
+- The buffers of `spawnSync` count as memory of the script, whatever `maxBuffer` says.
+- A time limit of the run ends a program that a `Sync` function waits for. Others go on
+  when the script ends, as with Node.
+- On Windows, `.bat` and `.cmd` files need `shell: true`, as with Node, and a stream of a
+  program that is closed early stays open until the program writes or ends. `argv0` does
+  nothing there.
 
 **`crypto`**
 
@@ -418,7 +438,6 @@ extend. What would really act, also most classes when an object is made, throws
 `ERR_METHOD_NOT_IMPLEMENTED` and names the function; functions of `dns/promises`
 reject with it. This works:
 
-- **`child_process`**: `ChildProcess` objects that are not started.
 - **`console`**: all of the global `console`, but not the `Console` class.
 - **`dns`**: `lookup`, `setDefaultResultOrder` and `Resolver` objects. The system
   tells why it knows no address only in words, so each error but `EAI_AGAIN` is
@@ -450,8 +469,11 @@ model.
 | `write`         | what `fs` changes                                                            |
 | `network`       | `fetch`, connections of `net` and `http`, looking up names but `localhost`   |
 | `listen`        | servers of `net` and `http`, each port, or all                               |
-| `child_process` | `process.kill` of other processes, `os.setPriority`                          |
+| `child_process` | programs of `child_process`, `process.kill` of others, `os.setPriority`      |
 
+- `child_process` opens everything to the programs that are started: nothing restricts
+  them. That counts for a started `bmux js`, too, which does not get the restrictions of
+  the one that starts it. `child_process` warns of it when it is loaded.
 - What is refused throws `ERR_ACCESS_DENIED`, with `permission` and `resource`
   as in Node, and a message that names the option and the setting that open it:
   for modules the project or package, not each file. It does not tell where a

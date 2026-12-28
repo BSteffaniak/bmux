@@ -129,7 +129,7 @@ fn methods() -> BTreeMap<String, bool> {
 /// What the method `name` needs.
 fn needed(name: &str) -> Need {
     match name {
-        "kill" | "set_priority" => Need::ChildProcess,
+        "kill" | "set_priority" | "spawn" => Need::ChildProcess,
         "network" | "connecting" | "look_up" => Need::Network,
         "listen" | "serve" => Need::Listen,
         "make_directory" | "make_directories" | "remove_directory" | "remove_file"
@@ -250,6 +250,22 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
     ]
 }
 
+fn a_plan() -> super::children::Plan {
+    super::children::Plan {
+        file: "true".to_string(),
+        name: "true".to_string(),
+        args: Vec::new(),
+        env: Vec::new(),
+        directory: "/".into(),
+        is_detached: false,
+        is_hidden: false,
+        is_verbatim: false,
+        user: None,
+        group: None,
+        streams: [super::children::Leads::Nowhere; 3],
+    }
+}
+
 #[test]
 fn every_method_that_needs_a_permission_refuses_without() {
     let system = Rc::new(Pretend {
@@ -290,6 +306,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "set_priority",
             machine.set_priority(i32::MAX, 0).unwrap_err(),
         ),
+        ("spawn", failed(machine.spawn(&a_plan()).err().unwrap())),
     ];
     let refused: Vec<_> = refused.into_iter().chain(files_refused(&machine)).collect();
     assert!(system.read.borrow().is_empty());
@@ -374,6 +391,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
                     "bmux_terminal",
                     "switchy_async",
                     "switchy_http",
+                    "switchy_process",
                     "socket2",
                     "rustls_platform_verifier",
                 ];
@@ -394,6 +412,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
     assert_eq!(
         found.into_iter().collect::<Vec<_>>(),
         [
+            "children.rs",
             "disk.rs",
             "network.rs",
             "os.rs",
