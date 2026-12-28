@@ -408,6 +408,8 @@ struct Capture {
     values: Mutex<BTreeMap<switchy_uuid::Uuid, Vec<u8>>>,
     publishes: std::sync::atomic::AtomicUsize,
     liveness: Mutex<BTreeMap<switchy_uuid::Uuid, bool>>,
+    /// The shaders kept for each client.
+    shaders: Mutex<BTreeMap<switchy_uuid::Uuid, Vec<u8>>>,
 }
 impl bmux_plugin_sdk::WireEventSink for Capture {
     fn is_connected(&self, recipient: switchy_uuid::Uuid) -> Option<bool> {
@@ -426,6 +428,13 @@ impl bmux_plugin_sdk::WireEventSink for Capture {
         kind: String,
         payload: Vec<u8>,
     ) -> Result<(), bmux_plugin_sdk::WireEventSinkError> {
+        if kind == bmux_shaders_plugin_api::shaders_theme_v1::STATE_KIND.as_str() {
+            self.shaders
+                .lock()
+                .expect("shaders")
+                .insert(recipient, payload);
+            return Ok(());
+        }
         assert_eq!(kind, crate::RUNTIME_APPEARANCE_STATE_KIND.as_str());
         self.values
             .lock()
@@ -438,8 +447,12 @@ impl bmux_plugin_sdk::WireEventSink for Capture {
     fn clear_retained_to(
         &self,
         recipient: switchy_uuid::Uuid,
-        _kind: &str,
+        kind: &str,
     ) -> Result<(), bmux_plugin_sdk::WireEventSinkError> {
+        if kind == bmux_shaders_plugin_api::shaders_theme_v1::STATE_KIND.as_str() {
+            self.shaders.lock().expect("shaders").remove(&recipient);
+            return Ok(());
+        }
         self.values.lock().expect("values").remove(&recipient);
         Ok(())
     }
@@ -486,6 +499,36 @@ fn explicit_runtime_sink_does_not_cross_frontends() {
             .unwrap()
             .contains_key(&b.caller_client_id.unwrap())
     );
+}
+
+#[test]
+fn a_theme_with_shaders_sends_them_to_its_own_client_and_takes_them_back() {
+    let preferences = Preferences::default();
+    let writes = Arc::new(Mutex::new(0));
+    let _router = install_test_service_router(router(&preferences, &writes));
+    let capture = Arc::new(Capture::default());
+    let plugin = ThemePlugin::with_runtime(Arc::new(bmux_plugin::EventBus::new()), capture.clone());
+    let (a, b) = (context(91), context(92));
+    let of = |context: &NativeServiceContext| {
+        capture
+            .shaders
+            .lock()
+            .expect("shaders")
+            .get(&context.caller_client_id.expect("caller"))
+            .map(|bytes| serde_json::from_slice::<ThemeShaders>(bytes).expect("shaders"))
+    };
+    current(&plugin, &b);
+    select(&plugin, &a, 0, "hacker");
+    assert_eq!(of(&a), None, "a theme without shaders sends nothing");
+    select(&plugin, &a, 1, "retro");
+    let sent = of(&a).expect("retro asks for shaders");
+    assert_eq!(sent.stack[0].shader, "crt");
+    assert_eq!(of(&b), None);
+    select(&plugin, &a, 2, "hacker");
+    assert_eq!(of(&a), Some(ThemeShaders::default()));
+    select(&plugin, &a, 3, "retro");
+    drop(plugin);
+    assert_eq!(of(&a), None);
 }
 
 #[test]

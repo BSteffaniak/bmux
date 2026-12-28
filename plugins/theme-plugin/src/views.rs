@@ -9,6 +9,7 @@ use bmux_clients_plugin_api::clients_watching_v1::{self, Watching};
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::HostConnectionInfo;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_shaders_plugin_api::shaders_theme_v1::{self, ThemeShaders};
 use control_contract::provides::theme_control_v1::v1::ThemeControlV1;
 use control_contract::provides::theme_state::v1::ThemeState;
 use control_contract::theme_control_v1::Snapshot;
@@ -74,6 +75,8 @@ struct View {
     /// The last appearance delivered; its lock also orders delivery against
     /// [`View::close`], so a closed view is never retained again.
     published: Mutex<Option<super::RuntimeAppearance>>,
+    /// The shaders last delivered, under the same lock's order: taken after it.
+    published_shaders: Mutex<ThemeShaders>,
     explicit: std::sync::atomic::AtomicBool,
     scope: Mutex<Option<ConfigScopeTarget>>,
     /// The plugin settings this view last took its theme from. While they are
@@ -160,6 +163,7 @@ impl ThemePlugin {
                 sink: self.selected_sink(),
                 closed: std::sync::atomic::AtomicBool::new(false),
                 published: Mutex::new(None),
+                published_shaders: Mutex::default(),
                 explicit: std::sync::atomic::AtomicBool::new(false),
                 scope: Mutex::new(None),
                 settings: Mutex::new(host.settings.clone()),
@@ -810,7 +814,9 @@ impl View {
             return;
         }
         let result = match self.effective().await {
-            Ok(theme) => self.deliver(theme.appearance),
+            Ok(theme) => self
+                .deliver(theme.appearance)
+                .and_then(|()| self.deliver_shaders(crate::shaders::of_theme(&theme.plugins))),
             Err(error) => Err(error),
         };
         if let Err(error) = result {
@@ -844,6 +850,36 @@ impl View {
         Ok(())
     }
 
+    /// Tells the client which shaders the theme asks for. A theme that never asked for any
+    /// sends nothing.
+    fn deliver_shaders(&self, shaders: ThemeShaders) -> Result<(), String> {
+        // `close` takes it too, as in `deliver`.
+        let order = self
+            .published
+            .lock()
+            .map_err(|_| "appearance publication cache poisoned")?;
+        let mut published = self
+            .published_shaders
+            .lock()
+            .map_err(|_| "shader publication cache poisoned")?;
+        if self.closed.load(std::sync::atomic::Ordering::Acquire) || *published == shaders {
+            return Ok(());
+        }
+        let payload = serde_json::to_vec(&shaders).map_err(|error| error.to_string())?;
+        self.selected_sink()
+            .ok_or("targeted shader delivery unavailable")?
+            .publish_retained_to(
+                self.owner,
+                shaders_theme_v1::STATE_KIND.as_str().to_owned(),
+                payload,
+            )
+            .map_err(|error| error.to_string())?;
+        *published = shaders;
+        drop(published);
+        drop(order);
+        Ok(())
+    }
+
     fn close(&self) {
         // Serialize clear after any in-flight delivery, preventing late re-retention.
         let published = self
@@ -858,6 +894,18 @@ impl View {
         {
             switchy_log::warn!(%error, "private appearance cleanup failed");
         }
+        let shaders = self
+            .published_shaders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *shaders != ThemeShaders::default()
+            && let Some(sink) = self.selected_sink()
+            && let Err(error) =
+                sink.clear_retained_to(self.owner, shaders_theme_v1::STATE_KIND.as_str())
+        {
+            switchy_log::warn!(%error, "private shader cleanup failed");
+        }
+        drop(shaders);
         drop(published);
     }
 

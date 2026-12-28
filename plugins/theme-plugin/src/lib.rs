@@ -25,6 +25,7 @@ use switchy_log::{info, warn};
 
 mod appearance_wire;
 mod providers;
+mod shaders;
 mod views;
 pub use views::ThemePlugin;
 
@@ -2871,6 +2872,7 @@ const fn bundled_theme_presets() -> &'static [(&'static str, &'static str)] {
     &[
         ("hacker", include_str!("../assets/themes/hacker.toml")),
         ("cyberpunk", include_str!("../assets/themes/cyberpunk.toml")),
+        ("retro", include_str!("../assets/themes/retro.toml")),
         ("minimal", include_str!("../assets/themes/minimal.toml")),
         (
             "pulse-border",
@@ -3006,13 +3008,14 @@ async fn try_apply_theme_extensions(
     config_dir_candidates: &[String],
 ) -> Result<(), String> {
     // Only the decoration plugin keeps theme extensions per view; refuse the
-    // others before applying any.
-    if let Some(plugin_id) = plugin_ids.iter().find(|id| *id != "bmux.decoration") {
+    // others before applying any. Shaders go to the view's client instead ([`shaders`]).
+    let mut others = plugin_ids.iter().filter(|id| *id != shaders::EXTENSION);
+    if let Some(plugin_id) = others.find(|id| *id != "bmux.decoration") {
         return Err(format!(
             "{plugin_id}: caller-scoped theme extensions are unsupported"
         ));
     }
-    for plugin_id in plugin_ids {
+    for plugin_id in plugin_ids.iter().filter(|id| *id != shaders::EXTENSION) {
         let toml = match theme.plugins.get(plugin_id) {
             Some(extension) => {
                 bmux_toml::to_string(extension).map_err(|error| format!("{plugin_id}: {error}"))?

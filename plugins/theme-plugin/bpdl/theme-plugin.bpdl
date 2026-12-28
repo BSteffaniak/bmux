@@ -111,6 +111,8 @@ world theme {
     provide feature bmux.theme;
     require plugin bmux.decoration ">=0.0.1-alpha.0";
     publish "bmux.runtime/appearance" state;
+    // What `[plugins."bmux.shaders"]` of the theme asks windows to draw.
+    publish "bmux.shaders/shaders-theme-v1" state;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

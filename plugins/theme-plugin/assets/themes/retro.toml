@@ -1,0 +1,26 @@
+# Retro theme - an amber terminal behind a curved, glowing tube.
+#
+# The colors work everywhere. The tube is a shader, which windows that draw shaders (bterm) add;
+# see docs/bterm-shaders.md.
+
+background           = "#120a00"
+cursor               = "#ffb000"
+foreground           = "#ffb000"
+name                 = "retro"
+selection_background = "#4d3500"
+
+[border]
+active   = "#ffb000"
+inactive = "#6b4a00"
+
+[status]
+active_window  = "#ffcf66"
+background     = "#1d1000"
+foreground     = "#ffb000"
+mode_indicator = "#ffe0a0"
+
+[plugins."bmux.shaders"]
+
+[[plugins."bmux.shaders".stack]]
+preset = "amber"
+shader = "crt"
