@@ -140,6 +140,7 @@ running a command is here:
   also when it is killed: a small shell process beside each command sees to that,
   and kills after 5 seconds what will not end. On a Windows host there is none:
   what a killed bmux was running goes on there.
+- What bmux may not signal, such as a program of another user (`sudo`), it can't end.
 - `nohup bmux remote exec … &` goes on after a logout, as any program does.
 
 | Option               | Does                                                                         |
@@ -239,6 +240,7 @@ bmux remote exec --id build-42 --result result.json desk -- cargo test
 | ------------- | ------------------------------------------------------ | -------------------------------------- |
 | `exited`      | the command ended by itself                            | `code`                                 |
 | `signalled`   | a signal ended it                                      | `signal`                               |
+| `unknown`     | nobody saw how it ended: it may still run              | `message`                              |
 | `not-started` | the host refused; it never ran                         | `why`, `message`                       |
 | `unreachable` | the host was not reached; it never ran                 | `message`                              |
 | `lost`        | the connection was lost: it may have run, or still may | `message`                              |
@@ -253,11 +255,12 @@ After `lost`, or no file, ask the host:
 bmux remote result desk build-42 --json
 ```
 
-It answers with the same states, `running`, `unknown` (the host's bmux was killed
-while the command ran, and nobody saw how it ended; it no longer runs, but on a
-Windows host it may) or `none` (nothing by that id ran, so it is safe to
-start it by that id; the exit code is 1), with `started_at`, `ended_at` and `stopped`:
-`asked` or `connection-lost` if the host was ending the command, and why. Each
+It answers with the same states, `running` or `none` (nothing by that id ran, so
+it is safe to start it by that id; the exit code is 1), with `started_at`, `ended_at` and `stopped`:
+`asked` or `connection-lost` if the host was ending the command, and why.
+
+`unknown` means that the host's bmux was killed first, or that it could not end the
+command, as with `sudo`. Look whether it still runs before you start it again. Each
 device sees only its own. The host remembers its newest 1000.
 
 For a tool that wants a program to which it adds one shell line, as it does for

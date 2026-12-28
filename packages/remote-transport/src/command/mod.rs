@@ -184,8 +184,9 @@ pub enum Ending {
     Exited { code: i32 },
     /// By this signal (Unix).
     Signalled { signal: i32 },
-    /// Nobody knows: the host's bmux was killed while it ran. The command was
-    /// ended then too, but on Windows, where it may go on.
+    /// Nobody saw how, so it may still run: the host's bmux was killed first, or
+    /// may not signal the command (another user's, as with `sudo`). What a killed
+    /// bmux ran is ended where that is possible, which nobody is left to tell.
     Unknown,
 }
 

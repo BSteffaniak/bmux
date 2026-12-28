@@ -526,7 +526,9 @@ fn command_detail(command: &Record) -> String {
         None => return format!("{program}: running"),
         Some(Ending::Exited { code }) => format!("{program}: exited with {code}"),
         Some(Ending::Signalled { signal }) => format!("{program}: ended by signal {signal}"),
-        Some(Ending::Unknown) => format!("{program}: bmux ended while it ran"),
+        Some(Ending::Unknown) => {
+            return format!("{program}: nobody saw how it ended, and it may still run");
+        }
     };
     match command.stopped {
         Some(Stopped::ConnectionLost) => ended + " after the connection was lost",
