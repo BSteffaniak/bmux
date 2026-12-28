@@ -16,10 +16,26 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct CachedState {
-    state: ScrollbackModeStateFile,
     runtime_overrides: BTreeMap<(std::path::PathBuf, Uuid, Uuid), ScrollbackMode>,
-    loaded_path: Option<std::path::PathBuf>,
+    files: BTreeMap<std::path::PathBuf, CachedFile>,
+}
+
+/// One state file as it is, or as it will be once the latest change is saved.
+struct CachedFile {
+    state: ScrollbackModeStateFile,
+    /// Counts changes: only the save of the latest one writes.
     generation: u64,
+}
+
+impl CachedState {
+    fn file(&mut self, paths: &ConfigPaths) -> &mut CachedFile {
+        self.files
+            .entry(paths.scrollback_mode_state_file())
+            .or_insert_with(|| CachedFile {
+                state: ScrollbackModeStateFile::load(paths),
+                generation: 0,
+            })
+    }
 }
 
 fn cached_state() -> Shared<Mutex<CachedState>> {
@@ -163,7 +179,7 @@ pub fn cached_mode(
     let mut cache = cache.lock().ok()?;
     if let Some(mode) = cache
         .runtime_overrides
-        .get(&(path.clone(), session_id, pane_id))
+        .get(&(path, session_id, pane_id))
         .copied()
     {
         return Some(mode);
@@ -171,11 +187,7 @@ pub fn cached_mode(
     if !load_persisted {
         return None;
     }
-    if cache.loaded_path.as_ref() != Some(&path) {
-        cache.state = ScrollbackModeStateFile::load(paths);
-        cache.loaded_path = Some(path);
-    }
-    cache.state.get(session_id, pane_id)
+    cache.file(paths).state.get(session_id, pane_id)
 }
 
 pub fn set_runtime_mode(
@@ -200,28 +212,26 @@ pub fn set_cached_mode_debounced(
     mode: ScrollbackMode,
     active_panes: &BTreeMap<Uuid, BTreeSet<Uuid>>,
 ) -> Result<()> {
-    let path = paths.scrollback_mode_state_file();
     set_runtime_mode(&paths, session_id, pane_id, mode)?;
     let generation = {
         let cache = cached_state();
         let mut cache = cache
             .lock()
             .map_err(|_| bmux_error::err!("scrollback mode state cache poisoned"))?;
-        if cache.loaded_path.as_ref() != Some(&path) {
-            cache.state = ScrollbackModeStateFile::load(&paths);
-            cache.loaded_path = Some(path);
-        }
-        cache.state.set(session_id, pane_id, mode);
-        cache.state.prune(active_panes, epoch_secs());
-        cache.generation = cache.generation.saturating_add(1);
-        cache.generation
+        let file = cache.file(&paths);
+        file.state.set(session_id, pane_id, mode);
+        file.state.prune(active_panes, epoch_secs());
+        file.generation = file.generation.saturating_add(1);
+        let generation = file.generation;
+        drop(cache);
+        generation
     };
     switchy_thread::thread::spawn(move || {
         switchy_thread::thread::sleep(SAVE_DEBOUNCE);
-        let state = cached_state()
-            .lock()
-            .ok()
-            .and_then(|cache| (cache.generation == generation).then(|| cache.state.clone()));
+        let state = cached_state().lock().ok().and_then(|mut cache| {
+            let file = cache.file(&paths);
+            (file.generation == generation).then(|| file.state.clone())
+        });
         if let Some(state) = state
             && let Err(error) = state.save_atomic(&paths)
         {
@@ -302,6 +312,27 @@ mod tests {
                 == Some(ScrollbackMode::Live)
         });
         std::fs::remove_dir_all(paths.state_dir()).ok();
+    }
+
+    #[test]
+    fn a_change_under_another_directory_cancels_no_save() {
+        let session_id = Uuid::new_v4();
+        let pane_id = Uuid::new_v4();
+        let active = BTreeMap::from([(session_id, BTreeSet::from([pane_id]))]);
+        let both = [
+            (test_paths(), ScrollbackMode::Live),
+            (test_paths(), ScrollbackMode::Frozen),
+        ];
+        for (paths, mode) in &both {
+            set_cached_mode_debounced(paths.clone(), session_id, pane_id, *mode, &active)
+                .expect("queue the change");
+        }
+        for (paths, mode) in &both {
+            bmux_test_support::wait::until("each directory's own commit", || {
+                ScrollbackModeStateFile::load(paths).get(session_id, pane_id) == Some(*mode)
+            });
+            std::fs::remove_dir_all(paths.state_dir()).ok();
+        }
     }
 
     #[test]
