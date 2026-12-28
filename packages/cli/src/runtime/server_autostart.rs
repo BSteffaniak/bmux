@@ -560,7 +560,7 @@ fn absolutize(path: PathBuf) -> Result<PathBuf> {
     if switchy_fs::is_absolute(&path) {
         Ok(path)
     } else {
-        Ok(std::env::current_dir()
+        Ok(switchy_env::current_dir()
             .context("failed resolving current directory")?
             .join(path))
     }

@@ -44,7 +44,7 @@ pub fn parse_stdin() -> Result<Playbook> {
     let (mut playbook, includes) = parse_content(&content)?;
 
     // Resolve includes relative to CWD
-    let base_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let base_dir = switchy_env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     resolve_resources(&mut playbook.config, &base_dir, None)?;
     let mut seen = BTreeSet::new();
     resolve_includes(&mut playbook, &includes, &base_dir, &mut seen, 0, None)?;

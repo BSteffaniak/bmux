@@ -63,7 +63,7 @@ pub fn compose(
     layers: Vec<(String, bmux_config_composition::Layer)>,
 ) -> Result<Option<bmux_toml::Value>> {
     use bmux_config_composition::{LoadContext, Loader};
-    let cwd = std::env::current_dir()
+    let cwd = switchy_env::current_dir()
         .or_else(|error| {
             layers
                 .iter()

@@ -47,7 +47,7 @@ impl ConfigEvaluationContext {
     #[must_use]
     pub fn capture() -> Self {
         Self {
-            cwd: std::env::current_dir().ok(),
+            cwd: switchy_env::current_dir().ok(),
             environment: switchy_env::vars_os()
                 .into_iter()
                 .filter_map(|(key, value)| key.into_string().ok().map(|key| (key, value)))
@@ -109,7 +109,7 @@ impl ConfigFamily {
     /// # Errors
     /// Fails for missing required files, unreadable files, or malformed TOML.
     pub fn capture(sources: &[ConfigSource]) -> Result<Self> {
-        let cwd = std::env::current_dir().map_err(|error| ConfigError::ReadError {
+        let cwd = switchy_env::current_dir().map_err(|error| ConfigError::ReadError {
             error: error.to_string(),
         })?;
         Self::capture_at(sources, &cwd)
@@ -357,7 +357,7 @@ pub fn capture_host_configuration(
     }
     let mut family = ConfigFamily::capture(&sources)?;
     if let Some(text) = &overrides.env_config_toml {
-        let cwd = std::env::current_dir().map_err(|error| ConfigError::ReadError {
+        let cwd = switchy_env::current_dir().map_err(|error| ConfigError::ReadError {
             error: error.to_string(),
         })?;
         let inline = ConfigFamily::capture_layers(

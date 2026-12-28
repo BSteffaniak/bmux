@@ -86,7 +86,7 @@ pub(super) fn run_config_scope_explain(
     let active = active_config();
     let cwd = cwd
         .map(std::path::Path::to_path_buf)
-        .or_else(|| std::env::current_dir().ok());
+        .or_else(|| switchy_env::current_dir().ok());
     let mut target = ConfigScopeTarget::new(scope.to_string());
     if let Some(cwd) = cwd {
         target = target.cwd(cwd);

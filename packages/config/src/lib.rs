@@ -710,7 +710,7 @@ fn resolve_config_override_path(value: &std::ffi::OsStr) -> PathBuf {
     if switchy_fs::is_absolute(&path) {
         return path;
     }
-    std::env::current_dir().map_or_else(|_| path.clone(), |cwd| cwd.join(path.clone()))
+    switchy_env::current_dir().map_or_else(|_| path.clone(), |cwd| cwd.join(path.clone()))
 }
 
 fn reject_removed_presentation_settings(value: &bmux_toml::Value, path: &str) -> Result<()> {
@@ -3397,7 +3397,7 @@ impl BmuxConfig {
         if switchy_fs::is_absolute(&path) {
             return Some(path);
         }
-        match std::env::current_dir() {
+        match switchy_env::current_dir() {
             Ok(cwd) => Some(cwd.join(path)),
             Err(_) => Some(path),
         }

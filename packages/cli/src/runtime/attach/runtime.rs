@@ -3044,7 +3044,7 @@ async fn seed_runtime_appearance(
     // path on this machine, so a connector's server never sees it, and a
     // failed lookup keeps the runtime appearance instead of failing attach.
     if local_transport
-        && let Ok(cwd) = std::env::current_dir()
+        && let Ok(cwd) = switchy_env::current_dir()
         && let Some(cwd_text) = cwd.to_str()
     {
         match typed_active_runtime_appearance_for_cwd_attach(client, cwd_text).await {

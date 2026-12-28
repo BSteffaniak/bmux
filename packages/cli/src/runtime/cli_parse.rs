@@ -399,7 +399,7 @@ fn resolve_cli_path_override(value: &str, flag: &str) -> Result<String> {
     let resolved = if switchy_fs::is_absolute(&path) {
         path
     } else {
-        std::env::current_dir()
+        switchy_env::current_dir()
             .with_context(|| format!("failed resolving relative path for {flag}"))?
             .join(path)
     };
