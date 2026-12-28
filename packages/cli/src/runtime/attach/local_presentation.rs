@@ -116,6 +116,7 @@ fn publish_row(
         .map(|row| PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: PluginSurfaceId::new(row.owner, row.surface_id, row.retained_id),
             revision,
@@ -256,6 +257,7 @@ fn margin_surface(
     PluginSurface {
         links: bmux_plugin::RenderLinks::new(),
         text_cursor: None,
+        passive_focus: false,
         items: Vec::new(),
         id: PluginSurfaceId::new(MARGIN_OWNER, surface_id, retained_id),
         revision,

@@ -270,6 +270,10 @@ pub struct PluginSurface {
     /// When true, input cannot fall through to lower composed surfaces.
     #[serde(default)]
     pub modal: bool,
+    /// Holding the keyboard, it leaves the panes looking as they do without it: for a surface
+    /// that shows what the session will look like. By default no pane looks focused meanwhile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passive_focus: bool,
     #[serde(default = "visible_by_default")]
     pub visible: bool,
     #[serde(default)]
@@ -317,6 +321,7 @@ impl PluginSurface {
     ) -> Self {
         Self {
             text_cursor: None,
+            passive_focus: false,
             links: RenderLinks::new(),
             id,
             revision,
@@ -2806,6 +2811,7 @@ mod tests {
         PluginSurface {
             links: crate::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, local, retained_id),
             revision: 1,

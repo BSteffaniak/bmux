@@ -182,6 +182,7 @@ impl EmbeddedSurface {
             .collect();
         let mut surface = PluginSurface {
             text_cursor: None,
+            passive_focus: false,
             id,
             revision,
             target: PluginSurfaceTarget::Embedded,

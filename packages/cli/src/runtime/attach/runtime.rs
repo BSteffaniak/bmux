@@ -1751,6 +1751,7 @@ fn publish_native_preedit(view: &mut AttachViewState, text: &str) -> Result<()> 
                 surfaces: vec![PluginSurface {
                     links: bmux_plugin::RenderLinks::new(),
                     text_cursor: None,
+                    passive_focus: false,
                     items: Vec::new(),
                     id: PluginSurfaceId::new(NATIVE_PREEDIT_OWNER, "preedit", view.attached_id),
                     revision,
@@ -4543,11 +4544,8 @@ async fn start_notify_extensions_of_layout(
         })
         .collect();
     // While a plugin region holds the keyboard, no pane is drawn focused.
-    let focused_pane = view
-        .plugin_focus
-        .focused()
-        .is_none()
-        .then_some(current.focused_pane_id);
+    view.panes_look_unfocused = plugin_focus_unfocuses_panes(view);
+    let focused_pane = (!view.panes_look_unfocused).then_some(current.focused_pane_id);
     let pending =
         start_publish_attach_layout_snapshot(client, view, &layout_entries, focused_pane).await;
 
@@ -20028,16 +20026,35 @@ fn plugin_region_hook(target: &bmux_plugin::surface::PluginSurfaceRegionId) -> S
     )
 }
 
+/// Whether a plugin region has the keyboard and the panes are to show it. A surface that shows
+/// what the session looks like leaves them as they are.
+fn plugin_focus_unfocuses_panes(view: &AttachViewState) -> bool {
+    view.plugin_focus
+        .focused()
+        .is_some_and(|region| !view.retained_compositor.focus_is_passive(region))
+}
+
 /// Tell owners when keyboard focus moved between their regions and the panes,
 /// however it moved, and redraw the panes as unfocused while a region holds
 /// it: exactly one place looks focused, the one keys go to.
 async fn sync_plugin_focus(client: &mut StreamingBmuxClient, view_state: &mut AttachViewState) {
     let current = view_state.plugin_focus.focused().cloned();
     let notified = view_state.notified_plugin_focus.as_ref().map(|(id, _)| id);
-    if current.as_ref() == notified {
-        return;
+    if current.as_ref() != notified {
+        notify_plugin_focus(view_state, current).await;
     }
-    let owner_changed = current.is_some() != notified.is_some();
+    if view_state.panes_look_unfocused != plugin_focus_unfocuses_panes(view_state) {
+        let layout = view_state.cached_layout_state.clone();
+        let _ = notify_extensions_of_layout(client, view_state, None, layout.as_ref()).await;
+        // Without a layout there are no panes to draw.
+        view_state.panes_look_unfocused = plugin_focus_unfocuses_panes(view_state);
+    }
+}
+
+async fn notify_plugin_focus(
+    view_state: &mut AttachViewState,
+    current: Option<bmux_plugin::surface::PluginSurfaceRegionId>,
+) {
     if let Some((id, endpoint)) = view_state.notified_plugin_focus.take() {
         let _ = view_state
             .presentation_input
@@ -20061,10 +20078,6 @@ async fn sync_plugin_focus(client: &mut StreamingBmuxClient, view_state: &mut At
     view_state
         .dirty
         .mark_retained_surfaces_dirty(AttachDirtySource::PluginCommand);
-    if owner_changed {
-        let layout = view_state.cached_layout_state.clone();
-        let _ = notify_extensions_of_layout(client, view_state, None, layout.as_ref()).await;
-    }
 }
 
 /// Give keyboard focus back to the panes, telling a control that observes
@@ -28974,6 +28987,7 @@ mod tests {
         let surface = PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: id.clone(),
             revision: 1,
@@ -30982,6 +30996,7 @@ mod tests {
         let surface = bmux_plugin::surface::PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: bmux_plugin::surface::PluginSurfaceId::new(owner, "surface", Uuid::from_u128(50)),
             revision: 1,
@@ -31365,6 +31380,12 @@ mod tests {
     /// (columns 20-27) with a row that takes focus by hover and an editor
     /// that does not.
     fn view_with_hover_focus_surface() -> (AttachViewState, bmux_plugin::AttachInputEndpoint) {
+        view_with_focus_surface(false)
+    }
+
+    fn view_with_focus_surface(
+        passive_focus: bool,
+    ) -> (AttachViewState, bmux_plugin::AttachInputEndpoint) {
         let (mut view_state, _, _) = attach_view_state_with_two_panes_fixture();
         view_state.mouse.config.focus_on_hover = true;
         view_state.mouse.config.hover_delay_ms = 0;
@@ -31376,6 +31397,7 @@ mod tests {
         let surface = bmux_plugin::surface::PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus,
             items: Vec::new(),
             id: bmux_plugin::surface::PluginSurfaceId::new(
                 "example.list",
@@ -31560,6 +31582,23 @@ mod tests {
                 (hook("row-2"), false),
             ]
         );
+    }
+
+    /// The panes look unfocused while a region has the keyboard, unless its surface shows what
+    /// they will look like.
+    #[switchy_async::test]
+    async fn a_surface_with_passive_focus_leaves_the_panes_looking_focused() {
+        let mut client = disconnected_focus_test_client().await;
+        for passive in [false, true] {
+            let (mut view, _) = view_with_focus_surface(passive);
+            let row = view.retained_compositor.hit_test(22, 1).unwrap();
+            assert!(view.plugin_focus.focus_hit(&view.retained_compositor, &row));
+            sync_plugin_focus(&mut client, &mut view).await;
+            assert_eq!(view.panes_look_unfocused, !passive);
+            let _ = view.plugin_focus.clear();
+            sync_plugin_focus(&mut client, &mut view).await;
+            assert!(!view.panes_look_unfocused);
+        }
     }
 
     #[test]
@@ -32713,6 +32752,7 @@ mod tests {
                         surfaces: vec![PluginSurface {
                             links: bmux_plugin::RenderLinks::new(),
                             text_cursor: None,
+                            passive_focus: false,
                             items: Vec::new(),
                             id: PluginSurfaceId::new(OWNER, "strip", Uuid::nil()),
                             revision,
@@ -32953,6 +32993,7 @@ mod tests {
         let surface = |id: u128, rect: ExtensionRect, layer: i16, label: &str| PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: PluginSurfaceId::new(OWNER, "surface", Uuid::from_u128(id)),
             revision: 1,

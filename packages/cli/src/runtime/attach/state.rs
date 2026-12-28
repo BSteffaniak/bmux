@@ -1459,6 +1459,8 @@ pub struct AttachViewState {
     pub(super) theme: bmux_presentation_scene::ThemeColors,
     pub plugin_pointer_router: Box<RetainedPointerRouter>,
     pub plugin_focus: RetainedFocusState,
+    /// Whether the panes were last drawn as unfocused, as a plugin region has the keyboard.
+    pub panes_look_unfocused: bool,
     /// The region its owner was last told has keyboard focus, and its endpoint
     /// then: what a focus change must notify, even after the region is gone.
     pub notified_plugin_focus: Option<(
@@ -2205,6 +2207,7 @@ impl AttachViewState {
             theme: bmux_presentation_scene::ThemeColors::default(),
             plugin_pointer_router: Box::default(),
             plugin_focus: RetainedFocusState::default(),
+            panes_look_unfocused: false,
             notified_plugin_focus: None,
             opaque_overlay_rects: Vec::new(),
             last_help_overlay_surface: None,

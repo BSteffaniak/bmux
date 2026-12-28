@@ -41,6 +41,7 @@ fn router(preferences: &Preferences, writes: &Arc<Mutex<usize>>) -> TestServiceR
                 "bmux.decoration.write",
                 "checkpoint-view-script-state"
                 | "restore-view-script-state"
+                | "restore-view-script-state-for"
                 | "discard-view-script-checkpoint",
             ) => encode_service_message(&Ok::<(), String>(())),
             _ => panic!("unexpected {capability}/{operation}"),

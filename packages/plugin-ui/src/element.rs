@@ -131,6 +131,10 @@ pub struct Layer {
     pub opaque: bool,
     /// Input outside it closes nothing by itself, but the host routes it here.
     pub modal: bool,
+    /// Holding the keyboard, it leaves the panes looking focused: for a layer that shows what
+    /// the session will look like.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passive_focus: bool,
 }
 
 impl Layer {
@@ -150,6 +154,7 @@ impl Layer {
             z: 100,
             opaque: true,
             modal: false,
+            passive_focus: false,
         }
     }
 
@@ -168,6 +173,7 @@ impl Layer {
             z: 100,
             opaque: true,
             modal: false,
+            passive_focus: false,
         }
     }
 
@@ -227,6 +233,12 @@ impl Layer {
     #[must_use]
     pub const fn modal(mut self, modal: bool) -> Self {
         self.modal = modal;
+        self
+    }
+
+    #[must_use]
+    pub const fn passive_focus(mut self, passive: bool) -> Self {
+        self.passive_focus = passive;
         self
     }
 

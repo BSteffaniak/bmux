@@ -290,6 +290,7 @@ impl Published {
 }
 
 /// What a surface change can only make with a whole new surface.
+#[allow(clippy::struct_excessive_bools)] // Independent policies of a surface, as it has them.
 #[derive(Clone, PartialEq, Eq)]
 struct Shape {
     target: PluginSurfaceTarget,
@@ -297,6 +298,7 @@ struct Shape {
     z: i32,
     opaque: bool,
     modal: bool,
+    passive_focus: bool,
     visible: bool,
 }
 
@@ -494,6 +496,7 @@ impl<A: PluginUi> UiRuntime<A> {
                 z: self.mount.z,
                 opaque: self.mount.opaque,
                 modal: false,
+                passive_focus: false,
                 visible: self.app.visible(),
             }),
             painted,
@@ -1050,6 +1053,7 @@ fn layer_shape(
         z: layer.z,
         opaque: layer.opaque,
         modal: layer.modal,
+        passive_focus: layer.passive_focus,
         visible: true,
     })
 }
@@ -1143,6 +1147,7 @@ fn whole_surface(owner: &str, id: &str, surface: &Published) -> PluginSurface {
             .collect(),
         metadata: surface.metadata.clone(),
         text_cursor: surface.text_cursor,
+        passive_focus: surface.shape.passive_focus,
         links: surface.links.clone(),
     }
 }

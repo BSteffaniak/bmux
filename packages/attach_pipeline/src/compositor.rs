@@ -93,6 +93,7 @@ pub struct ContentPaintPlan {
     pub overlays: Vec<ContentPaintOverlay>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent input, opacity, modal and focus policies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedSurface {
     pub id: Uuid,
@@ -112,6 +113,8 @@ pub struct RetainedSurface {
     pub z: i32,
     pub opaque: bool,
     pub modal: bool,
+    /// Whether the panes go on looking focused while it has the keyboard.
+    pub passive_focus: bool,
     pub opacity: RetainedOpacity,
     pub clip_rect: Option<DamageRect>,
     pub revision: Option<u64>,
@@ -180,6 +183,7 @@ impl RetainedSurface {
             z,
             opaque: opacity.is_opaque(),
             modal: false,
+            passive_focus: false,
             opacity,
             clip_rect: None,
             revision: None,
@@ -611,6 +615,7 @@ pub fn lower_plugin_surface(
     retained.links.clone_from(&surface.links);
     retained.owner = Some(surface.id.clone());
     retained.accepts_input = surface.accepts_input;
+    retained.passive_focus = surface.passive_focus;
     retained.metadata.clone_from(&surface.metadata);
     retained.text_cursor = surface
         .text_cursor
@@ -2125,6 +2130,18 @@ impl RetainedCompositor {
         })
     }
 
+    /// Whether the panes go on looking focused while `target` has the keyboard.
+    #[must_use]
+    pub fn focus_is_passive(&self, target: &PluginSurfaceRegionId) -> bool {
+        self.surfaces.values().any(|surface| {
+            surface.passive_focus
+                && surface
+                    .interactive_regions
+                    .iter()
+                    .any(|region| region.id.as_ref() == Some(target))
+        })
+    }
+
     /// The region an input event is addressed to, with the revision and key
     /// the producer published it with.
     #[must_use]
@@ -3206,6 +3223,7 @@ mod tests {
             PluginSurface {
                 links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
+                passive_focus: false,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "layout", Uuid::from_u128(501)),
                 revision: 1,
@@ -3224,6 +3242,7 @@ mod tests {
             PluginSurface {
                 links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
+                passive_focus: false,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "overlay", Uuid::from_u128(502)),
                 revision: 1,
@@ -3371,6 +3390,7 @@ mod tests {
         let surface = PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "surface", Uuid::from_u128(618)),
             revision: 1,
@@ -3443,6 +3463,7 @@ mod tests {
         let surface = PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "surface", Uuid::from_u128(617)),
             revision: 1,
@@ -3568,6 +3589,7 @@ mod tests {
             z: 0,
             opaque: false,
             modal: false,
+            passive_focus: false,
             visible: true,
             ops: Vec::new(),
         };
@@ -3600,6 +3622,7 @@ mod tests {
         let surface = PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "surface", Uuid::from_u128(615)),
             revision: 1,
@@ -4367,6 +4390,7 @@ mod tests {
         let surface = PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "interactive", Uuid::from_u128(506)),
             revision: 1,
@@ -4448,6 +4472,7 @@ mod tests {
             PluginSurface {
                 links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
+                passive_focus: false,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "hidden", Uuid::from_u128(503)),
                 revision: 1,
@@ -4466,6 +4491,7 @@ mod tests {
             PluginSurface {
                 links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
+                passive_focus: false,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "missing", Uuid::from_u128(504)),
                 revision: 1,
@@ -4486,6 +4512,7 @@ mod tests {
             PluginSurface {
                 links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
+                passive_focus: false,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "empty", Uuid::from_u128(505)),
                 revision: 1,
@@ -4696,6 +4723,7 @@ mod tests {
         let surface = PluginSurface {
             links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
+            passive_focus: false,
             items: Vec::new(),
             id: surface_id,
             revision: 7,
