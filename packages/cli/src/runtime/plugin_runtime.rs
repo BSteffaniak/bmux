@@ -49,11 +49,20 @@ use super::{
 
 /// One explicitly resolved command runtime. Its runtime owner is supplied by
 /// whoever built it, never rediscovered from task-local or thread context.
+///
+/// A clone shares what was resolved: every event a plugin receives, and every
+/// command, takes one along.
 #[derive(Debug, Clone)]
 pub struct RuntimeCommandState {
     /// Explicit CLI target, retained only for this standalone command invocation.
     connection_target: Option<String>,
     pub(super) runtime_owner: Option<crate::runtime_owner::WeakRuntimeOwner>,
+    resolved: Arc<ResolvedCommandState>,
+}
+
+/// The configuration and the plugins a [`RuntimeCommandState`] resolves against.
+#[derive(Debug)]
+pub struct ResolvedCommandState {
     pub(super) config: BmuxConfig,
     pub(super) paths: ConfigPaths,
     pub(super) registry: Arc<PluginRegistry>,
@@ -63,6 +72,14 @@ pub struct RuntimeCommandState {
     pub(super) available_services: Vec<RegisteredService>,
     pub(super) plugin_search_roots: Vec<String>,
     pub(super) registered_plugin_infos: Vec<bmux_plugin_sdk::RegisteredPluginInfo>,
+}
+
+impl std::ops::Deref for RuntimeCommandState {
+    type Target = ResolvedCommandState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.resolved
+    }
 }
 
 impl RuntimeCommandState {
@@ -958,15 +975,17 @@ pub(super) fn compose_runtime_command_state(
     Ok(RuntimeCommandState {
         connection_target: None,
         runtime_owner: runtime_owner.map(crate::runtime_owner::RuntimeOwner::downgrade),
-        config,
-        paths,
-        registry,
-        enabled_plugins,
-        available_capability_providers,
-        available_capability_names,
-        available_services,
-        plugin_search_roots,
-        registered_plugin_infos,
+        resolved: Arc::new(ResolvedCommandState {
+            config,
+            paths,
+            registry,
+            enabled_plugins,
+            available_capability_providers,
+            available_capability_names,
+            available_services,
+            plugin_search_roots,
+            registered_plugin_infos,
+        }),
     })
 }
 
@@ -3970,18 +3989,18 @@ fn emit_external_plugin_phase_timing(
 }
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn selected_command_snapshot_is_available_before_binding_and_restored_after_nesting() {
-        switchy_thread::thread::spawn(|| {
-            let state = RuntimeCommandState {
-                connection_target: None,
-                runtime_owner: None,
+    fn command_state(root: &str) -> RuntimeCommandState {
+        let root = std::path::Path::new(root);
+        RuntimeCommandState {
+            connection_target: None,
+            runtime_owner: None,
+            resolved: Arc::new(super::ResolvedCommandState {
                 config: BmuxConfig::default(),
                 paths: ConfigPaths::new(
-                    "/selected/config".into(),
-                    "/selected/runtime".into(),
-                    "/selected/data".into(),
-                    "/selected/state".into(),
+                    root.join("config"),
+                    root.join("runtime"),
+                    root.join("data"),
+                    root.join("state"),
                 ),
                 registry: Arc::new(PluginRegistry::new()),
                 enabled_plugins: Vec::new(),
@@ -3990,7 +4009,14 @@ mod tests {
                 available_services: Vec::new(),
                 plugin_search_roots: Vec::new(),
                 registered_plugin_infos: Vec::new(),
-            };
+            }),
+        }
+    }
+
+    #[test]
+    fn selected_command_snapshot_is_available_before_binding_and_restored_after_nesting() {
+        switchy_thread::thread::spawn(|| {
+            let state = command_state("/selected");
             assert!(selected_command_state().is_err());
             {
                 let _outer = SelectedCommandStateGuard::enter(&state);
@@ -3998,8 +4024,11 @@ mod tests {
                     selected_command_state().unwrap().paths.runtime_dir,
                     state.paths.runtime_dir
                 );
-                let mut nested = state.clone();
-                nested.paths.runtime_dir = "/nested/runtime".into();
+                let mut nested = command_state("/selected");
+                Arc::get_mut(&mut nested.resolved)
+                    .expect("built for this test")
+                    .paths
+                    .runtime_dir = "/nested/runtime".into();
                 {
                     let _inner = SelectedCommandStateGuard::enter(&nested);
                     assert_eq!(
@@ -4086,6 +4115,8 @@ mod tests {
                         let callback_state = runtime_command_state()?;
                         assert_eq!(callback_state.paths.config_dir, callback_paths.config_dir);
                         assert_eq!(callback_state.paths.runtime_dir, callback_paths.runtime_dir);
+                        // Every plugin that receives an event takes the state along.
+                        assert!(Arc::ptr_eq(&callback_state.resolved, &state.resolved));
                         Ok(())
                     })
                     .await
