@@ -74,15 +74,23 @@ impl ExtensionLayerSnapshot {
                 RenderDamage::FullSurface
             } else {
                 // What lies under the surface may have been painted over it.
-                let painted_over = frame_damage.extension_surface_rects(surface_id).iter();
-                RenderDamage::from_rects(content.into_iter().chain(painted_over.map(|rect| {
-                    ExtensionRect::new(
-                        surface_rect.x.saturating_add(rect.x),
-                        surface_rect.y.saturating_add(rect.y),
-                        rect.w,
-                        rect.h,
-                    )
-                })))
+                let painted_over = frame_damage.extension_surface_rects(surface_id);
+                if painted_over.is_empty() {
+                    // Nearly every frame: nothing to merge.
+                    content.map_or(RenderDamage::None, |content| {
+                        RenderDamage::Regions(vec![content])
+                    })
+                } else {
+                    let painted_over = painted_over.iter().map(|rect| {
+                        ExtensionRect::new(
+                            surface_rect.x.saturating_add(rect.x),
+                            surface_rect.y.saturating_add(rect.y),
+                            rect.w,
+                            rect.h,
+                        )
+                    });
+                    RenderDamage::from_rects(content.into_iter().chain(painted_over))
+                }
             }
         };
         Self {
