@@ -52,12 +52,18 @@ use declaration::provides::theme_settings_form::v1::ThemeSettingsForm;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 const DEFAULT_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 /// Upper bound on the sampling period, matching the settings form's maximum.
 const MAX_SAMPLE_INTERVAL_MS: u64 = 60_000;
+/// Over how long the CPU use of the first sample, and of the first one after a
+/// pause, is measured: a little more than the shortest time sysinfo measures.
+const FIRST_CPU_WINDOW: Duration = Duration::from_millis(250);
+/// After how many sample intervals without a sample there was a pause. More
+/// than [`adaptive_sample_interval`] stretches an interval.
+const PAUSE_INTERVALS: u32 = 5;
 /// Global CPU usage (%) above which metrics sampling backs off 2x.
 const HIGH_CPU_LOAD_THRESHOLD: f32 = 80.0;
 /// Global CPU usage (%) above which metrics sampling backs off 4x.
@@ -97,17 +103,19 @@ fn adaptive_sample_interval(base: Duration, global_cpu_usage: f32) -> Duration {
 struct Sampler {
     system: System,
     processes: process_scope::ProcessScope,
+    refreshed_at: Instant,
 }
 
 impl Sampler {
-    /// A sampler primed with one refresh, so the first published sample
-    /// already carries CPU deltas rather than zeros.
+    /// A sampler with one refresh: the CPU use of its next one is what was
+    /// used since.
     fn primed(roots: Option<&BTreeSet<u32>>) -> Result<Self, String> {
         let system = System::new_with_specifics(RefreshKind::nothing())
             .map_err(|error| format!("failed initializing system metrics: {error}"))?;
         let mut sampler = Self {
             system,
             processes: process_scope::ProcessScope::default(),
+            refreshed_at: Instant::now(),
         };
         let _ = sampler.refresh(roots);
         Ok(sampler)
@@ -120,6 +128,7 @@ impl Sampler {
     /// GPU usage are never read. Returns the processes whose figures are
     /// current, or `None` when every process's are.
     fn refresh(&mut self, roots: Option<&BTreeSet<u32>>) -> Option<BTreeSet<u32>> {
+        self.refreshed_at = Instant::now();
         self.system
             .refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
         self.system
@@ -186,9 +195,12 @@ pub trait PerformanceHost: Send + Sync {
     }
 }
 
-/// Whether periodic samples are for anybody: a client is attached that shows
-/// the figures, or somebody asked for a watch of their own.
+/// Whether periodic samples are for anybody: a client is attached and
+/// something subscribes to the figures to show them (a theme's header, a
+/// decoration), or somebody asked for a watch of their own.
 struct SampleDemand {
+    /// Who subscribes to the figures; empty while that is not known.
+    observers: Mutex<Vec<bmux_plugin::Observers>>,
     /// No client is attached. Unset while nobody tells.
     unattended: std::sync::atomic::AtomicBool,
     /// Samples taken; a reader waits on it for a figure newer than a pause.
@@ -198,6 +210,7 @@ struct SampleDemand {
 impl Default for SampleDemand {
     fn default() -> Self {
         Self {
+            observers: Mutex::default(),
             unattended: std::sync::atomic::AtomicBool::new(false),
             samples: switchy_async::sync::watch::Sender::new(0),
         }
@@ -208,13 +221,42 @@ impl SampleDemand {
     /// Whether sampling goes on by itself. The watches that are always there
     /// (the default, and the theme header's in its place) ask for nothing.
     fn periodic(&self, metrics: &Mutex<MetricsState>) -> bool {
-        !self.unattended.load(std::sync::atomic::Ordering::Acquire)
+        (!self.unattended.load(std::sync::atomic::Ordering::Acquire) && self.observed())
             || metrics.lock().is_ok_and(|state| {
                 state.watches.keys().any(|id| {
                     id != bmux_performance_plugin_api::DEFAULT_METRICS_WATCH_ID
                         && id != THEME_HEADER_WATCH_ID
                 })
             })
+    }
+
+    /// Whether anybody subscribes to the figures, or may.
+    fn observed(&self) -> bool {
+        self.observers.lock().map_or(true, |observers| {
+            observers.is_empty() || observers.iter().any(bmux_plugin::Observers::any)
+        })
+    }
+
+    /// Follow who subscribes to the figures published on `events`, and wake
+    /// the sampler for each new one: what is retained may be old.
+    async fn follow_observers(&self, events: &EventBus, wake: &switchy_async::sync::Notify) {
+        let (states, updates) = (METRICS_STATE_KIND, METRIC_EVENT_KIND);
+        let of = |kind| events.observers(kind).ok().flatten();
+        let on_both = || Some((of(&states)?, of(&updates)?));
+        let (Some((states, updates)), Some((mut state, mut update))) = (on_both(), on_both())
+        else {
+            return std::future::pending().await;
+        };
+        if let Ok(mut observers) = self.observers.lock() {
+            *observers = vec![states, updates];
+        }
+        loop {
+            switchy_async::select! {
+                () = state.joined() => {}
+                () = update.joined() => {}
+            }
+            wake.notify_one();
+        }
     }
 
     /// Follow which clients are attached (`clients-watching-v1`), each time
@@ -691,10 +733,14 @@ impl PerformancePlugin {
         normalized
     }
 
-    /// Have a sample taken when none are taken periodically, so a snapshot
-    /// read then is not one from before the pause.
+    /// Have a sample taken when none are taken periodically, or were until just
+    /// now, so a snapshot read then is not one from before the pause.
     async fn sample_if_paused(&self) {
-        if self.demand.periodic(&self.metrics) {
+        let current = self.metrics.lock().is_ok_and(|state| {
+            let age = epoch_millis_now().saturating_sub(state.snapshot.sampled_at_epoch_ms);
+            Duration::from_millis(age) <= sample_interval(state.watches.values()) * PAUSE_INTERVALS
+        });
+        if current && self.demand.periodic(&self.metrics) {
             return;
         }
         let mut samples = self.demand.samples.subscribe();
@@ -1104,8 +1150,14 @@ impl PerformancePlugin {
             let mut sampler = None;
             let mut last_global_cpu_usage = 0.0_f32;
             let clients = async {
-                match events {
-                    Some(events) => demand.follow_clients(events, &woken).await,
+                match &events {
+                    Some(events) => demand.follow_clients(Arc::clone(events), &woken).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let observers = async {
+                match &events {
+                    Some(events) => demand.follow_observers(events, &woken).await,
                     None => std::future::pending().await,
                 }
             };
@@ -1140,6 +1192,7 @@ impl PerformancePlugin {
             switchy_async::select! {
                 () = sampling => {}
                 () = clients => {}
+                () = observers => {}
             }
         });
         *worker = Some(MetricsWorker { stop, wake, task });
@@ -1148,9 +1201,10 @@ impl PerformancePlugin {
 }
 /// Take one sample and publish it. The retained metrics state is published
 /// before presentation facts so a fact rejection cannot freeze the readout.
-/// Sample once with `system` (primed first when there is none) and publish
-/// the snapshot; returns the system to sample with next time (none after a
-/// failed sample).
+/// Sample once with `sampler` and publish the snapshot; returns the sampler to
+/// use next time (none after a failed sample). Without one, or after a pause,
+/// a sample tells the CPU use of the [`FIRST_CPU_WINDOW`] before it, not of
+/// the whole time nobody asked.
 async fn sample_and_publish(
     host: &dyn PerformanceHost,
     metrics: &Mutex<MetricsState>,
@@ -1169,23 +1223,35 @@ async fn sample_and_publish(
     } else {
         Vec::new()
     };
+    let pause = sample_interval(&watches) * PAUSE_INTERVALS;
+    let roots = include_processes.then(|| process_roots(&watches, &panes));
+    let sampler = match sampler {
+        Some(sampler) if sampler.refreshed_at.elapsed() <= pause => sampler,
+        old => {
+            let primed = bmux_plugin_sdk::rt::spawn_blocking(move || match old {
+                Some(mut sampler) => {
+                    let _ = sampler.refresh(roots.as_ref());
+                    Ok(sampler)
+                }
+                None => Sampler::primed(roots.as_ref()),
+            })
+            .await;
+            bmux_plugin_sdk::rt::time::sleep(FIRST_CPU_WINDOW).await;
+            match primed {
+                Ok(Ok(sampler)) => sampler,
+                Ok(Err(error)) => return (None, Err(error)),
+                Err(_) => return (None, Err("metrics sampling panicked".to_string())),
+            }
+        }
+    };
     let result = bmux_plugin_sdk::rt::spawn_blocking(move || {
-        let mut sampler = match sampler {
-            Some(sampler) => sampler,
-            None => Sampler::primed(
-                include_processes
-                    .then(|| process_roots(&watches, &panes))
-                    .as_ref(),
-            )?,
-        };
+        let mut sampler = sampler;
         let snapshot = sample_metrics(&mut sampler, watches, panes);
-        Ok::<_, String>((sampler, snapshot))
+        (sampler, snapshot)
     })
     .await;
-    let (sampler, snapshot) = match result {
-        Ok(Ok(done)) => done,
-        Ok(Err(error)) => return (None, Err(error)),
-        Err(_) => return (None, Err("metrics sampling panicked".to_string())),
+    let Ok((sampler, snapshot)) = result else {
+        return (None, Err("metrics sampling panicked".to_string()));
     };
     let stored = metrics
         .lock()
@@ -1837,7 +1903,7 @@ mod tests {
     /// asked for; the watch that is always there asks for none. A snapshot
     /// read in between is still a new one.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn sampling_pauses_while_no_client_is_attached() {
+    async fn sampling_pauses_while_nobody_sees_the_figures() {
         use bmux_clients_plugin_api::clients_watching_v1::{STATE_KIND, Watching};
         struct BusHost(Arc<EventBus>);
         impl PerformanceHost for BusHost {
@@ -1878,6 +1944,11 @@ mod tests {
         let client = switchy_uuid::Uuid::from_u128(7);
         let bus = Arc::new(EventBus::new());
         bus.register_state_channel::<Watching>(STATE_KIND, watching(vec![], vec![]));
+        bus.register_state_channel(METRICS_STATE_KIND, MetricsSnapshot::default());
+        bus.register_channel::<MetricEvent>(METRIC_EVENT_KIND);
+        let shown = bus
+            .subscribe_state_json(&METRICS_STATE_KIND)
+            .expect("something shows the figures");
         let plugin = PerformancePlugin::with_host(Arc::new(BusHost(Arc::clone(&bus))));
         plugin.activate_owner().unwrap();
         bmux_plugin_sdk::rt::time::timeout(GUARD, async {
@@ -1905,7 +1976,9 @@ mod tests {
         assert!(taken() <= paused + 1, "nobody is attached");
 
         let paused = taken();
-        plugin.get_snapshot(&Call::detached()).await.unwrap();
+        let asked_at = epoch_millis_now();
+        let asked = plugin.get_snapshot(&Call::detached()).await.unwrap();
+        assert!(asked.sampled_at_epoch_ms >= asked_at, "a new sample");
         reached(paused + 1).await;
 
         // An unfocused client still shows the figures.
@@ -1920,6 +1993,20 @@ mod tests {
         let paused = taken();
         bmux_plugin_sdk::rt::time::sleep(PERIODS).await;
         assert!(taken() <= paused + 1, "the last client left");
+
+        // A client is there again, but nothing shows the figures any more.
+        drop(shown);
+        bus.publish_state(&STATE_KIND, watching(vec![client], vec![]))
+            .unwrap();
+        bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(200)).await;
+        let paused = taken();
+        bmux_plugin_sdk::rt::time::sleep(PERIODS).await;
+        assert!(taken() <= paused + 1, "nothing shows the figures");
+        // Whatever shows them next has new ones at once.
+        let shown = bus.subscribe_state_json(&METRICS_STATE_KIND).unwrap();
+        reached(paused + 1).await;
+        reached(paused + 3).await;
+        drop(shown);
 
         plugin.handle_start_watch(MetricWatch {
             id: "asked".into(),

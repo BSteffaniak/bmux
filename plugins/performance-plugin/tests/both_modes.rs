@@ -196,6 +196,29 @@ async fn next_state(
         .map_err(|_| author::Error::failed(format!("{mode:?}: no state with {what}")))?
 }
 
+/// [`next_state`] of the sampler's, firing the timers it waits for: its
+/// period, unless it was woken, and the time a first CPU figure is measured
+/// over.
+async fn next_sample(
+    host: &TestHost,
+    mode: Mode,
+    metrics: &mut author::Subscription<serde_json::Value>,
+    what: &str,
+    accept: impl Fn(&serde_json::Value) -> bool,
+) -> author::Result<serde_json::Value> {
+    let mut sampled = std::pin::pin!(next_state(mode, metrics, what, accept));
+    loop {
+        switchy_async::select! {
+            sampled = &mut sampled => return sampled,
+            waiting = host.wait_for_timers(1) => {
+                waiting?;
+                // The sampler may have been woken since, and wait no more.
+                let _ = host.advance_to_next_timer();
+            }
+        }
+    }
+}
+
 /// The sampler measures each pane's process tree from the pane runtime's
 /// process list and publishes it on the retained metrics channel the
 /// performance theme's decoration script reads; beside it, the retained
@@ -221,13 +244,8 @@ async fn metrics_flow(mode: Mode) -> author::Result<()> {
     let pane = PANE.to_string();
 
     // The pane's figures are this process's: available, with its memory and
-    // at least itself counted. The first sample ends the sampler's first
-    // period.
-    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, host.wait_for_timers(1))
-        .await
-        .map_err(|_| author::Error::failed(format!("{mode:?}: the sampler never waited")))??;
-    host.advance_to_next_timer()?;
-    let sampled = next_state(mode, &mut metrics, "the pane measured", |value| {
+    // at least itself counted.
+    let sampled = next_sample(&host, mode, &mut metrics, "the pane measured", |value| {
         value["panes"][&pane]["available"] == true
     })
     .await?;
@@ -274,7 +292,7 @@ async fn metrics_flow(mode: Mode) -> author::Result<()> {
     })
     .await?;
     assert_eq!(applied["sample_interval_ms"], 5_000, "{mode:?}: {applied}");
-    let sampled = next_state(mode, &mut metrics, "the header's watch", |value| {
+    let sampled = next_sample(&host, mode, &mut metrics, "the header's watch", |value| {
         value["watches"]
             .as_array()
             .is_some_and(|watches| watches.iter().any(|watch| watch["interval_ms"] == 5_000))

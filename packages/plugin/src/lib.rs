@@ -108,7 +108,7 @@ pub use discovery::{
 };
 pub use event_bus::{
     ActivationEventBus, DEFAULT_EVENT_BUS_CAPACITY, DeliveryMode, EventBus, EventBusBytesError,
-    EventBusError, EventBusResult, JsonPluginEvent,
+    EventBusError, EventBusResult, JsonPluginEvent, Observers,
     activation_binder as event_bus_activation_binder, activation_event_bus,
     remote::subscribe_payloads as subscribe_event_payloads, take_activation_event_bus,
 };

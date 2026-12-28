@@ -286,6 +286,8 @@ trait TypedView: Send + Sync {
     fn sender(&self) -> Erased;
     /// Whether a publication must reach this view now.
     fn wanted(&self) -> bool;
+    /// Whether the view has subscribers now.
+    fn observed(&self) -> bool;
     /// Decode `payload`; the returned delivery sends it.
     fn prepare(&self, payload: &JsonValue) -> Result<Box<dyn FnOnce() + Send>, String>;
 }
@@ -300,6 +302,9 @@ impl<T: EventPayload> TypedView for BroadcastView<T> {
         Arc::new(self.0.clone())
     }
     fn wanted(&self) -> bool {
+        self.observed()
+    }
+    fn observed(&self) -> bool {
         self.0.receiver_count() > 0
     }
     fn prepare(&self, payload: &JsonValue) -> Result<Box<dyn FnOnce() + Send>, String> {
@@ -323,6 +328,9 @@ impl<T: EventPayload> TypedView for StateView<T> {
     /// A retained view stays current for its next subscriber.
     fn wanted(&self) -> bool {
         true
+    }
+    fn observed(&self) -> bool {
+        self.0.receiver_count() > 0
     }
     fn prepare(&self, payload: &JsonValue) -> Result<Box<dyn FnOnce() + Send>, String> {
         let value = Arc::new(T::deserialize(payload).map_err(|error| error.to_string())?);
@@ -348,10 +356,26 @@ struct Channel {
     decoder: BytesDecoder,
     /// Reads the retained value of a state channel's typed sender.
     retained: fn(&Erased) -> Option<Erased>,
+    /// Whether the typed sender has subscribers.
+    typed_observed: fn(&Erased) -> bool,
     json: Arc<JsonProjection>,
     /// Serialized publication and delivery to views are ordered by this
     /// lock, so a new view is seeded with a value no publication overtakes.
     views: Views,
+    /// Marked changed whenever somebody subscribed.
+    joined: watch::Sender<()>,
+}
+
+fn typed_observed<T: EventPayload>(sender: &Erased) -> bool {
+    sender
+        .downcast_ref::<watch::Sender<Arc<T>>>()
+        .map(watch::Sender::receiver_count)
+        .or_else(|| {
+            sender
+                .downcast_ref::<broadcast::Sender<Arc<T>>>()
+                .map(broadcast::Sender::receiver_count)
+        })
+        .is_some_and(|count| count > 0)
 }
 
 fn retained<T: EventPayload>(sender: &Erased) -> Option<Erased> {
@@ -390,13 +414,29 @@ impl Channel {
             schema,
             decoder,
             retained: retained::<T>,
+            typed_observed: typed_observed::<T>,
             json: Arc::new(JsonProjection {
                 broadcast: broadcast::channel(capacity).0,
                 state,
                 encode,
             }),
             views: Arc::default(),
+            joined: watch::Sender::default(),
         }
+    }
+
+    fn observed(&self) -> bool {
+        (self.typed_observed)(&self.sender)
+            || self.json.observed()
+            || lock_views(&self.views).iter().any(|view| view.observed())
+    }
+
+    /// Tell whoever publishes here that `subscription` was made.
+    fn join<S>(&self, subscription: EventBusResult<S>) -> EventBusResult<S> {
+        if subscription.is_ok() {
+            self.joined.send_replace(());
+        }
+        subscription
     }
 
     fn broadcast<T: EventPayload>(
@@ -648,6 +688,28 @@ impl Channel {
         let receiver = sender.subscribe();
         drop(views);
         Ok((current, receiver))
+    }
+}
+
+/// Who subscribes to one channel, for a publisher whose values cost
+/// something to make (see [`EventBus::observers`]).
+pub struct Observers {
+    channel: Channel,
+    joined: watch::Receiver<()>,
+}
+
+impl Observers {
+    /// Whether anybody subscribes to the channel now.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.channel.observed()
+    }
+
+    /// Wait until somebody subscribes who did not when this was made or last
+    /// waited for.
+    pub async fn joined(&mut self) {
+        // The channel, and with it the sender, is held here.
+        let _ = self.joined.changed().await;
     }
 }
 
@@ -1232,9 +1294,10 @@ impl EventBus {
             return remote::subscribe::<E>(remote, interface);
         }
         let _admission = self.admit()?;
-        self.core
-            .checked(interface, DeliveryMode::Broadcast, Some(E::SCHEMA))?
-            .subscribe(interface)
+        let channel = self
+            .core
+            .checked(interface, DeliveryMode::Broadcast, Some(E::SCHEMA))?;
+        channel.join(channel.subscribe(interface))
     }
 
     /// Subscribe to the state channel for `interface`, returning the
@@ -1258,9 +1321,10 @@ impl EventBus {
             return remote::subscribe_state::<T>(remote, interface);
         }
         let _admission = self.admit()?;
-        self.core
-            .checked(interface, DeliveryMode::State, Some(T::SCHEMA))?
-            .subscribe_state(interface)
+        let channel = self
+            .core
+            .checked(interface, DeliveryMode::State, Some(T::SCHEMA))?;
+        channel.join(channel.subscribe_state(interface))
     }
 
     /// Subscribe to the serialized (JSON) form of a broadcast channel.
@@ -1285,10 +1349,10 @@ impl EventBus {
             return remote::subscribe_json(remote, interface, schema);
         }
         let _admission = self.admit()?;
-        Ok(self
+        let channel = self
             .core
-            .checked(interface, DeliveryMode::Broadcast, schema)?
-            .subscribe_json())
+            .checked(interface, DeliveryMode::Broadcast, schema)?;
+        channel.join(Ok(channel.subscribe_json()))
     }
 
     /// Subscribe to the serialized (JSON) form of a state channel. Returns
@@ -1314,9 +1378,26 @@ impl EventBus {
             return remote::subscribe_state_json(remote, interface, schema);
         }
         let _admission = self.admit()?;
-        self.core
-            .checked(interface, DeliveryMode::State, schema)?
-            .subscribe_state_json(interface)
+        let channel = self.core.checked(interface, DeliveryMode::State, schema)?;
+        channel.join(channel.subscribe_state_json(interface))
+    }
+
+    /// Who subscribes to the channel registered for `interface`, in any form.
+    /// `None` on a remote bus, whose host does not tell: somebody may.
+    ///
+    /// Describes this registration: ask again after registering the
+    /// interface anew.
+    ///
+    /// # Errors
+    /// No channel is registered for `interface`, or the view's scope closed.
+    pub fn observers(&self, interface: &PluginEventKind) -> EventBusResult<Option<Observers>> {
+        if self.remote.is_some() {
+            return Ok(None);
+        }
+        let _admission = self.admit()?;
+        let channel = self.core.channel(interface)?;
+        let joined = channel.joined.subscribe();
+        Ok(Some(Observers { channel, joined }))
     }
 
     /// Number of distinct interfaces currently registered (on this bus's
@@ -1422,6 +1503,64 @@ mod tests {
     struct FocusSnapshot {
         focused: Option<u64>,
         revision: u64,
+    }
+
+    /// A publisher learns of subscribers of every form, and when they leave.
+    #[test]
+    fn observers_are_known_to_the_publisher() {
+        fn waits(observers: &mut Observers) -> bool {
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            std::future::Future::poll(std::pin::pin!(observers.joined()), &mut context).is_pending()
+        }
+        let bus = EventBus::new();
+        let (state, events) = (
+            PluginEventKind::from_static("test/observed-state"),
+            PluginEventKind::from_static("test/observed-events"),
+        );
+        assert!(bus.observers(&state).is_err(), "nothing is registered");
+        bus.register_state_channel(state.clone(), FocusSnapshot::default());
+        bus.register_channel::<SampleEvent>(events.clone());
+        let mut on_state = bus.observers(&state).unwrap().expect("a local bus tells");
+        let mut on_events = bus.observers(&events).unwrap().expect("a local bus tells");
+        assert!(!on_state.any() && waits(&mut on_state));
+
+        let typed = bus.subscribe_state::<FocusSnapshot>(&state).unwrap();
+        assert!(on_state.any() && !waits(&mut on_state));
+        assert!(waits(&mut on_state), "told once");
+        assert!(!on_events.any(), "of its own channel only");
+        drop(typed);
+        assert!(!on_state.any());
+
+        let json = bus.subscribe_state_json(&state).unwrap();
+        assert!(on_state.any() && !waits(&mut on_state));
+        drop(json);
+        assert!(!on_state.any());
+
+        let typed = bus.subscribe::<SampleEvent>(&events).unwrap();
+        assert!(on_events.any() && !waits(&mut on_events));
+        drop(typed);
+        assert!(!on_events.any());
+
+        let json = bus.subscribe_json(&events).unwrap();
+        assert!(on_events.any() && !waits(&mut on_events));
+        drop(json);
+        assert!(!on_events.any());
+        assert!(waits(&mut on_state) && waits(&mut on_events));
+    }
+
+    /// A view keeps the retained value without a subscriber of its own.
+    #[test]
+    fn a_view_without_subscribers_is_not_observed() {
+        let bus = EventBus::new();
+        let state = PluginEventKind::from_static("test/observed-view");
+        bus.register_json_state_channel(state.clone()).unwrap();
+        bus.emit_json(&state, &serde_json::json!({ "focused": 1, "revision": 2 }))
+            .unwrap();
+        let observers = bus.observers(&state).unwrap().expect("a local bus tells");
+        let subscription = bus.subscribe_state::<JsonValue>(&state).unwrap();
+        assert!(observers.any());
+        drop(subscription);
+        assert!(!observers.any());
     }
 
     static JSON_EVENT_SERIALIZE_COUNT: AtomicUsize = AtomicUsize::new(0);
