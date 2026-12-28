@@ -2,7 +2,7 @@
 # `cargo sim <name>`. A workspace of its own (excluded from the main one) so the
 # `simulator` features its members enable never reach bmux's real builds.
 [workspace]
-members  = ["check", "cluster", "consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "remote", "server", "support"]
+members  = ["bmux", "check", "cluster", "consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "remote", "server", "support"]
 resolver = "3"
 
 [workspace.package]
@@ -19,6 +19,7 @@ sim_support = { path = "support" }
 remote = { path = "remote" }
 bmux_cluster_plugin = { path = "../plugins/cluster-plugin", default-features = false }
 bmux_cluster_plugin_api = { path = "../plugins/cluster-plugin-api", default-features = false }
+bmux_cli = { path = "../packages/cli", default-features = false }
 bmux_cpu_dispatch   = { path = "../packages/cpu-dispatch", default-features = false }
 bmux_config = { path = "../packages/config", default-features = false }
 bmux_client         = { path = "../packages/client", default-features = false }
@@ -27,6 +28,8 @@ bmux_ipc            = { path = "../packages/ipc", default-features = false }
 bmux_local_terminal = { path = "../packages/local-terminal", default-features = false }
 bmux_pane_runtime_plugin = { path = "../plugins/pane-runtime-plugin", default-features = false }
 bmux_pty            = { path = "../packages/pty", default-features = false }
+bmux_terminal_grid  = { path = "../packages/terminal-grid", default-features = false }
+bmux_terminal_protocol = { path = "../packages/terminal_protocol", default-features = false }
 bmux_server         = { path = "../packages/server", default-features = false }
 bmux_clients_plugin = { path = "../plugins/clients-plugin", default-features = false }
 bmux_connections_plugin = { path = "../plugins/connections-plugin", default-features = false }
@@ -71,9 +74,35 @@ switchy_local_socket = { git = "https://github.com/MoosicBox/MoosicBox", branch 
 switchy_uuid        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 simvar              = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_deflate     = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_process = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_pty         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_random      = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_cargo       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 switchy_simulation  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_thread      = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_time        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+
+# As in the root workspace: one copy of each crate that MoosicBox's log watcher names by version.
+[patch.crates-io]
+bmux_attach_image_protocol   = { path = "../packages/attach-image-protocol" }
+bmux_cell_geometry           = { path = "../packages/cell-geometry" }
+bmux_codec                   = { path = "../packages/codec" }
+bmux_color                   = { path = "../packages/color" }
+bmux_config_composition      = { path = "../packages/config-composition" }
+bmux_image                   = { path = "../packages/image" }
+bmux_ipc                     = { path = "../packages/ipc" }
+bmux_keyboard                = { path = "../packages/keyboard" }
+bmux_perf_telemetry          = { path = "../packages/perf-telemetry" }
+bmux_plugin                  = { path = "../packages/plugin" }
+bmux_plugin_ident            = { path = "../packages/plugin-ident" }
+bmux_plugin_runtime          = { path = "../packages/plugin-runtime" }
+bmux_plugin_schema           = { path = "../packages/plugin-schema" }
+bmux_plugin_sdk              = { path = "../packages/plugin-sdk" }
+bmux_pty                     = { path = "../packages/pty" }
+bmux_terminal                = { path = "../packages/terminal" }
+bmux_terminal_grid           = { path = "../packages/terminal-grid" }
+bmux_terminal_protocol       = { path = "../packages/terminal_protocol" }
+bmux_text_edit               = { path = "../packages/text-edit" }
+bmux_tui                     = { path = "../packages/tui" }
+bmux_tui_components          = { path = "../packages/tui-components" }
+bmux_unicode_segmentation    = { path = "../packages/unicode-segmentation" }

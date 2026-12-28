@@ -121,6 +121,7 @@ struct Scoped {
 impl Scoped {
     fn trace(&self, text: impl FnOnce() -> String) {
         if self.diagnostics.trace {
+            // simulation-safe: said to whoever watches the run
             eprintln!("store n{} {}", self.index + 1, text());
         }
     }
@@ -792,6 +793,7 @@ async fn converge(world: &Shared) -> simvar::client::ClientResult {
                 let only = workspaces.difference(&reference).collect::<Vec<_>>();
                 let missing = reference.difference(workspaces).collect::<Vec<_>>();
                 let node_status = world.drivers.get(index).map(|driver| driver.status());
+                // simulation-safe: said to whoever watches the run
                 eprintln!(
                     "n{} writes={} extra={only:?} missing={missing:?} status={node_status:?}",
                     index + 1,
@@ -801,6 +803,7 @@ async fn converge(world: &Shared) -> simvar::client::ClientResult {
         }
         if world.diagnostics.debug {
             for line in &world.events {
+                // simulation-safe: said to whoever watches the run
                 eprintln!("event {line}");
             }
         }
@@ -839,6 +842,7 @@ async fn converge(world: &Shared) -> simvar::client::ClientResult {
     }
     let violations = std::mem::take(&mut world.violations);
     let acknowledged = world.acknowledged.len();
+    // simulation-safe: said to whoever watches the run
     println!(
         "faults={} membership_changes={} snapshot_installs={} proposed={} acknowledged={} converged_writes={}",
         world.faults,

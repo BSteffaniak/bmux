@@ -1,0 +1,348 @@
+//! Someone at the machine, and what they expect of `bmux` from what it told them.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use bmux_simvar_tui::Tone;
+use sim_support::invariants::checked;
+use switchy_pty::PtySize;
+
+use crate::{
+    Invariant, Violations, draw,
+    machine::{Machine, PROMPT, Ran},
+    one_in,
+    window::Window,
+};
+
+/// How long after a session was created or killed a crash may still undo it: the server saves
+/// what changed once nothing did for a second, or ten seconds later while changes go on.
+const SAVED_AFTER: Duration = Duration::from_secs(12);
+
+/// How long someone waits for the screen to show what it should.
+const PATIENCE: Duration = Duration::from_mins(1);
+/// The keys that detach.
+const DETACH: &str = "\x01d";
+
+/// The sessions the server said it has, by id, with their names.
+type Sessions = BTreeMap<String, String>;
+
+/// Someone who uses `bmux` from a shell.
+pub struct Person<'a> {
+    machine: &'a Machine,
+    violations: &'a Violations,
+    sessions: Sessions,
+    /// Every session there ever was, its name, and when it was last created or killed.
+    ever: BTreeMap<String, (String, switchy_time::Instant)>,
+    /// When the last server crashed, if it did.
+    crashed: Option<switchy_time::Instant>,
+    /// The last line typed into each session since the server started, by session.
+    typed: BTreeMap<String, String>,
+    /// How many lines were typed.
+    lines: u32,
+}
+
+impl<'a> Person<'a> {
+    pub const fn new(machine: &'a Machine, violations: &'a Violations) -> Self {
+        Self {
+            machine,
+            violations,
+            sessions: Sessions::new(),
+            ever: BTreeMap::new(),
+            crashed: None,
+            typed: BTreeMap::new(),
+            lines: 0,
+        }
+    }
+
+    /// Start a server, use it, and end it. `None` if something went wrong.
+    pub async fn serve_once(&mut self) -> Option<()> {
+        self.says(&["server", "start", "--daemon"], "started")
+            .await?;
+        if let Some(crashed) = self.crashed.take() {
+            self.recover(crashed).await?;
+        } else {
+            self.list().await?;
+        }
+        for _ in 0..draw(8) {
+            switchy_async::time::sleep(Duration::from_millis(draw(3_000))).await;
+            match draw(7) {
+                0 => {
+                    checked(Invariant::StaysUp);
+                    self.says(&["server", "status"], "running").await?;
+                }
+                1 | 2 => self.create().await?,
+                3 => self.kill().await?,
+                4 | 5 => self.attach().await?,
+                _ => self.list().await?,
+            }
+        }
+        // A server started again starts the sessions' shells again.
+        self.typed.clear();
+        if one_in(3) {
+            self.crashed = Some(switchy_time::Instant::now());
+            self.crash().await;
+        } else {
+            self.says(&["server", "stop"], "stop").await?;
+        }
+        self.gone()
+    }
+
+    async fn create(&mut self) -> Option<()> {
+        let name = format!("work-{}", self.ever.len());
+        let said = self
+            .says(&["new-session", "--name", &name], "created session: ")
+            .await?;
+        let id = after(&said, "created session: ");
+        self.ever
+            .insert(id.clone(), (name.clone(), switchy_time::Instant::now()));
+        self.sessions.insert(id, name);
+        Some(())
+    }
+
+    async fn kill(&mut self) -> Option<()> {
+        let which = usize::try_from(draw(self.sessions.len() as u64)).ok()?;
+        let Some((id, name)) = self.sessions.iter().nth(which) else {
+            return Some(());
+        };
+        let (id, name) = (id.clone(), name.clone());
+        let target = if one_in(2) { &id } else { &name };
+        let said = self
+            .says(&["kill-session", target], "killed session: ")
+            .await?;
+        let killed = after(&said, "killed session: ");
+        if killed != id {
+            self.violations.add(
+                Invariant::Sessions,
+                format!("asked to kill {name} ({id}), it killed {killed}"),
+            );
+            return None;
+        }
+        self.sessions.remove(&id);
+        self.ever.insert(id, (name, switchy_time::Instant::now()));
+        Some(())
+    }
+
+    /// Attach to a session in a window of its own, use it, and leave it.
+    async fn attach(&mut self) -> Option<()> {
+        let which = usize::try_from(draw(self.sessions.len() as u64)).ok()?;
+        let Some((id, name)) = self.sessions.iter().nth(which) else {
+            return Some(());
+        };
+        let (id, name) = (id.clone(), name.clone());
+        let target = if one_in(2) { &id } else { &name };
+        sim_support::event("attach", target.clone(), Tone::Info);
+        let mut window = match self.machine.window(&["attach", target], drawn_size()) {
+            Ok(window) => window,
+            Err(error) => {
+                self.violations
+                    .add(Invariant::Shows, format!("no window: {error}"));
+                return None;
+            }
+        };
+        checked(Invariant::Shows);
+        let there = self
+            .typed
+            .get(&id)
+            .map_or_else(|| PROMPT.trim_end().to_owned(), |line| answer(line));
+        self.sees(&mut window, &there).await?;
+        for _ in 0..draw(5) {
+            switchy_async::time::sleep(Duration::from_millis(draw(1_000))).await;
+            if one_in(4) {
+                let size = drawn_size();
+                sim_support::event("resize", format!("{}x{}", size.cols, size.rows), Tone::Info);
+                self.does(Invariant::Shows, window.resize(size))?;
+                continue;
+            }
+            self.lines += 1;
+            let line = format!("line-{}", self.lines);
+            sim_support::event("type", line.clone(), Tone::Info);
+            self.does(Invariant::Shows, window.press(&format!("{line}\r")))?;
+            self.sees(&mut window, &answer(&line)).await?;
+            self.typed.insert(id.clone(), line);
+        }
+        self.leave(window).await
+    }
+
+    /// Detach, or close the window.
+    async fn leave(&self, mut window: Window) -> Option<()> {
+        checked(Invariant::Detaches);
+        if one_in(4) {
+            sim_support::event("close", "the window", Tone::Warn);
+            let mut child = window.close();
+            let deadline = switchy_time::Instant::now() + PATIENCE;
+            while matches!(child.try_wait(), Ok(None)) {
+                if deadline.remaining().is_zero() {
+                    self.violations.add(
+                        Invariant::Detaches,
+                        "bmux still runs after its window was closed",
+                    );
+                    return None;
+                }
+                switchy_async::time::sleep(Duration::from_millis(20)).await;
+            }
+            return Some(());
+        }
+        sim_support::event("detach", "", Tone::Info);
+        self.does(Invariant::Detaches, window.press(DETACH))?;
+        let ended = self.does(Invariant::Detaches, window.ends(PATIENCE).await)?;
+        let wrong = match ended {
+            Some(exit) if exit.success() => window
+                .left_changed()
+                .map(|left| format!("a detached bmux left the terminal with {left}")),
+            Some(exit) => Some(format!("a detached bmux ended with {exit:?}")),
+            None => Some("bmux still runs after it was detached".to_owned()),
+        };
+        let Some(wrong) = wrong else {
+            return Some(());
+        };
+        self.violations.add(
+            Invariant::Detaches,
+            format!("{wrong}, showing {:#?}", window.lines()),
+        );
+        None
+    }
+
+    /// `text` comes to be on the screen.
+    async fn sees(&self, window: &mut Window, text: &str) -> Option<()> {
+        if window.shows(text, PATIENCE).await {
+            return Some(());
+        }
+        self.violations.add(
+            Invariant::Shows,
+            format!("{text:?} is not on the screen: {:#?}", window.lines()),
+        );
+        None
+    }
+
+    /// What `result` has, if it did not fail.
+    fn does<T>(&self, invariant: Invariant, result: std::io::Result<T>) -> Option<T> {
+        result
+            .map_err(|error| self.violations.add(invariant, error))
+            .ok()
+    }
+
+    /// The sessions listed are those there are.
+    async fn list(&self) -> Option<()> {
+        checked(Invariant::Sessions);
+        let listed = self.listed().await?;
+        if listed != self.sessions {
+            self.violations.add(
+                Invariant::Sessions,
+                format!("it lists {listed:?}, and there are {:?}", self.sessions),
+            );
+            return None;
+        }
+        Some(())
+    }
+
+    /// The sessions a server has after the last one `crashed`: those there were, but for what
+    /// changed just before.
+    async fn recover(&mut self, crashed: switchy_time::Instant) -> Option<()> {
+        checked(Invariant::Sessions);
+        let listed = self.listed().await?;
+        let unsaved = |id: &String| {
+            self.ever.get(id).is_some_and(|(_, changed)| {
+                crashed.saturating_duration_since(*changed) < SAVED_AFTER
+            })
+        };
+        let lost = self
+            .sessions
+            .iter()
+            .find(|(id, _)| !listed.contains_key(*id) && !unsaved(id));
+        let wrong = listed.iter().find(|(id, name)| {
+            self.ever.get(*id).is_none_or(|(known, _)| known != *name)
+                || !(self.sessions.contains_key(*id) || unsaved(id))
+        });
+        if lost.is_some() || wrong.is_some() {
+            self.violations.add(
+                Invariant::Sessions,
+                format!(
+                    "after a crash it lists {listed:?}, and there were {:?}: {lost:?} was saved, \
+                     and {wrong:?} should not be there",
+                    self.sessions
+                ),
+            );
+            return None;
+        }
+        self.sessions = listed;
+        Some(())
+    }
+
+    async fn listed(&self) -> Option<Sessions> {
+        let said = self.says(&["list-sessions", "--json"], "[").await?;
+        let listed = serde_json::from_str::<Vec<serde_json::Value>>(&said).map(|sessions| {
+            let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+            sessions
+                .iter()
+                .map(|session| (text(&session["id"]), text(&session["name"])))
+                .collect()
+        });
+        match listed {
+            Ok(listed) => Some(listed),
+            Err(error) => {
+                self.violations.add(
+                    Invariant::Answers,
+                    format!("bmux list-sessions --json said {said:?}: {error}"),
+                );
+                None
+            }
+        }
+    }
+
+    /// The server's process is killed, as when the system runs out of memory.
+    async fn crash(&self) {
+        for pid in self.machine.running() {
+            sim_support::event("crash", format!("bmux ({pid}) is killed"), Tone::Bad);
+            self.machine.kill(pid).await;
+        }
+    }
+
+    /// Nothing of the server is left.
+    fn gone(&self) -> Option<()> {
+        checked(Invariant::Stops);
+        let left = self.machine.running();
+        if left.is_empty() {
+            return Some(());
+        }
+        self.violations
+            .add(Invariant::Stops, format!("still running: {left:?}"));
+        None
+    }
+
+    /// What `bmux` with `args` says, if it succeeds and that has `expected` in it.
+    async fn says(&self, args: &[&str], expected: &str) -> Option<String> {
+        checked(Invariant::Answers);
+        let command = args.join(" ");
+        sim_support::event("bmux", command.clone(), Tone::Info);
+        let wrong = match self.machine.bmux(args).await {
+            Ok(Ran { code, said, .. }) if code == Some(0) && said.contains(expected) => {
+                return Some(said);
+            }
+            Ok(Ran { code, said, error }) => {
+                format!("bmux {command} exited with {code:?}, saying {said:?} and {error:?}")
+            }
+            Err(problem) => format!("bmux {command}: {problem}"),
+        };
+        self.violations.add(Invariant::Answers, wrong);
+        None
+    }
+}
+
+/// What the shell answers `line`.
+fn answer(line: &str) -> String {
+    format!("got:{line}")
+}
+
+/// The size of a window.
+fn drawn_size() -> PtySize {
+    let between = |least: u16, more: u64| least + u16::try_from(draw(more)).unwrap_or(0);
+    PtySize::new(between(40, 160), between(10, 50))
+}
+
+/// The word after `before` in `said`.
+fn after(said: &str, before: &str) -> String {
+    said.split(before)
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or_default()
+        .to_owned()
+}

@@ -161,7 +161,7 @@ fn one_in(n: u64) -> bool {
 fn log(who: &str, what: impl std::fmt::Display) {
     // simulation-safe: an input from the host, which only prints
     if std::env::var_os("CLUSTER_SIM_LOG").is_some() {
-        eprintln!("{:>12?} {who}: {what}", switchy_time::now());
+        sim_support::note!("{:>12?} {who}: {what}", switchy_time::now());
     }
     sim_support::event(who, what.to_string(), bmux_simvar_tui::Tone::Neutral);
 }

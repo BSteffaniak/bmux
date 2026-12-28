@@ -6,8 +6,12 @@ and switchy's simulated threads, time, terminals and processes. One seed
 decides everything in a run (interleavings, faults, timing), so any failure
 replays exactly on the same build.
 
+[`bmux`](bmux/README.md) is all of it together, as people run it; the others test
+one part each, more closely.
+
 | Simulation                                         | Tests                                                                                                                                              |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`bmux`](bmux/README.md)                           | the real `bmux` program and its plugins, started and used from a simulated machine's shell, through crashes and restarts                           |
 | [`cluster`](cluster/README.md)                     | bmux clusters: several whole hosts with the cluster plugin, joined by invites, through crashes, power cuts, partitions and relay outages           |
 | [`consensus-cluster`](consensus-cluster/README.md) | a three-node consensus cluster (real driver and redb store on the crash-modelling filesystem) under partitions, lossy links and power-loss crashes |
 | [`consensus`](consensus/README.md)                 | the owned consensus engine, model checked: exhaustive search plus seeded random walks with crashes, loss, duplication and membership change        |
@@ -23,6 +27,7 @@ This is a Cargo workspace of its own, excluded from bmux's main one, so the
 ## Running
 
 ```bash
+cargo sim                                          # all of bmux (`cargo sim bmux`)
 cargo sim pty                                      # works from anywhere in the repo
 SIMULATOR_SEED=42 SIMULATOR_RUNS=1 cargo sim pty   # replay one run
 cargo sim pane-runtime --tui                       # the dashboard: run continuously
@@ -35,8 +40,8 @@ cargo sim pane-runtime --clock-reads               # did a run read the real clo
 cargo sim --status                                 # how much of bmux do they cover?
 ```
 
-`cargo sim NAME [ARGS]` (an alias for `cargo xtask sim`) builds and runs member
-`NAME` in release mode. `--check` instead runs `sim-check` (`check/`), which
+`cargo sim [NAME] [ARGS]` (an alias for `cargo xtask sim`) builds and runs member
+`NAME`, or `bmux`, in release mode. `--check` instead runs `sim-check` (`check/`), which
 checks
 everything `NAME` links with `switchy_cargo`: each local crate scanned by the
 rules in

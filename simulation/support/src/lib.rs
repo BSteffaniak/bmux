@@ -49,6 +49,21 @@ const INTERVAL: Duration = Duration::from_millis(100);
 /// How often every run sends its heartbeat, in real time.
 const PULSE: Duration = Duration::from_millis(250);
 
+/// Print a line about the runs for whoever watches them: a simulated program's own standard
+/// streams are `switchy_process`'s.
+#[macro_export]
+macro_rules! say {
+    // simulation-safe: said to whoever watches the run
+    ($($line:tt)*) => { ::std::println!($($line)*) };
+}
+
+/// [`say!`] on standard error.
+#[macro_export]
+macro_rules! note {
+    // simulation-safe: said to whoever watches the run
+    ($($line:tt)*) => { ::std::eprintln!($($line)*) };
+}
+
 pub mod invariants;
 pub mod kernel;
 

@@ -49,6 +49,7 @@ jobs:
       - name: Regression seeds
         shell: bash
         run: |
+          cargo sim bmux --regression
           cargo sim pty --regression
           cargo sim pane-runtime --regression
           cargo sim local-terminal --regression
@@ -90,6 +91,10 @@ jobs:
             SIMULATOR_RUNS="${RUNS_INPUT:-2000}" \
             SIMULATOR_VERIFY_DETERMINISM=process \
             cargo sim remote | tee "$RUNNER_TEMP/remote-simulation.log" || status=1
+          env ${{ matrix.env }} \
+            SIMULATOR_RUNS=500 \
+            SIMULATOR_VERIFY_DETERMINISM=process \
+            cargo sim | tee "$RUNNER_TEMP/bmux-simulation.log" || status=1
           # Few: each is several whole hosts, for minutes of simulated time.
           env ${{ matrix.env }} \
             SIMULATOR_RUNS=100 \

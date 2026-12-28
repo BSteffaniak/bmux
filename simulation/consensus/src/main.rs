@@ -38,9 +38,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .max_states(EXHAUSTIVE_STATE_LIMIT)
                 .env_overrides()
                 .dfs(&Raft { bounds });
+            // simulation-safe: said to whoever watches the run
             println!("exhaustive search ({name}):\n{report}");
             failed |= !report.is_success();
             if !report.complete {
+                // simulation-safe: said to whoever watches the run
                 println!(
                     "exhaustive search ({name}) did not exhaust its bounds within {} states",
                     report.stats.unique
@@ -56,6 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .random_walk(&Raft {
             bounds: Bounds::walk(),
         });
+    // simulation-safe: said to whoever watches the run
     println!("random walks:\n{report}");
     failed |= !report.is_success();
     if failed {

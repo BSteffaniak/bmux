@@ -1,0 +1,223 @@
+//! A simulated machine with `bmux` installed, and the commands people run on it.
+
+use std::{io, path::PathBuf, time::Duration};
+
+use switchy_async::io::AsyncReadExt as _;
+use switchy_async::process::Command;
+use switchy_fs::{
+    directories::DirectoryLocations,
+    simulator::{Filesystem, init_standard_fs, with_filesystem},
+};
+use switchy_local_socket::simulator as sockets;
+use switchy_process::Stdio;
+use switchy_pty::simulator::{
+    Config, Faults, Personality, Process, configure, register_program, signal_process,
+};
+use switchy_pty::{PtySize, Signal, SpawnCommand};
+use switchy_thread::sync::Arc;
+
+use crate::window::Window;
+
+/// Where `bmux` is installed.
+const BMUX: &str = "/usr/local/bin/bmux";
+/// The home of the one who uses the machine.
+const HOME: &str = "/home/sim";
+/// How long a command may take.
+const COMMAND: Duration = Duration::from_mins(5);
+/// The environment of a login on the machine.
+const LOGIN: [(&str, &str); 6] = [
+    ("HOME", HOME),
+    ("LANG", "en_US.UTF-8"),
+    ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+    ("SHELL", "/bin/sh"),
+    ("TERM", "xterm-256color"),
+    ("USER", "sim"),
+];
+
+/// How a command ended.
+pub struct Ran {
+    pub code: Option<i32>,
+    /// What it wrote to standard output.
+    pub said: String,
+    /// What it wrote to standard error.
+    pub error: String,
+}
+
+/// A machine people run `bmux` on.
+pub struct Machine {
+    disk: Arc<Filesystem>,
+    personality: Personality,
+}
+
+impl Machine {
+    /// Install one.
+    pub fn start() -> io::Result<Self> {
+        switchy_time::simulator::set_step_multiplier(1);
+        sim_support::watch_run();
+        // The command line asks the host's build which system it is for, which on every host
+        // simulations run on is a Unix.
+        let personality = if crate::one_in(2) {
+            Personality::Linux
+        } else {
+            Personality::MacOs
+        };
+        configure(Config {
+            personality,
+            pid_reuse: 0.0,
+            faults: Faults::default(),
+        });
+        sockets::set_personality(if personality == Personality::MacOs {
+            sockets::Personality::MacOs
+        } else {
+            sockets::Personality::Linux
+        });
+        sockets::set_buffer(1 << (4 + crate::draw(12)));
+        let home = PathBuf::from(HOME);
+        let disk = Arc::new(Filesystem::with_directory_locations(DirectoryLocations {
+            config: Some(home.join(".config")),
+            data: Some(home.join(".local/share")),
+            data_local: Some(home.join(".local/share")),
+            home: Some(home),
+        }));
+        with_filesystem(&disk, install)?;
+        register_program("bmux", |process| {
+            switchy_process::simulator::run_program(
+                process,
+                || i32::from(bmux_cli::program::main()),
+            )
+        });
+        register_program("sh", shell);
+        register_program("hostname", |process| {
+            i32::from(process.write(b"machine\n").is_err())
+        });
+        Ok(Self { disk, personality })
+    }
+
+    /// What the machine runs on.
+    pub fn system(&self) -> String {
+        format!("{:?}", self.personality).to_lowercase()
+    }
+
+    /// Run `bmux` with `args`, as from a login shell with its output captured.
+    pub async fn bmux(&self, args: &[&str]) -> io::Result<Ran> {
+        let mut command = Command::new(BMUX);
+        command
+            .args(args)
+            .env_clear()
+            .envs(LOGIN)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = with_filesystem(&self.disk, || command.spawn())?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let ran = async {
+            let (said, error, status) =
+                switchy_async::join!(read(stdout), read(stderr), child.wait());
+            Ok(Ran {
+                code: status?.code(),
+                said: said?,
+                error: error?,
+            })
+        };
+        switchy_async::time::timeout(COMMAND, ran)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "it never ended"))?
+    }
+
+    /// Open a terminal window of `size` with `bmux` run with `args` in it.
+    pub fn window(&self, args: &[&str], size: PtySize) -> io::Result<Window> {
+        let mut command = SpawnCommand::new(BMUX);
+        command.args(args).env_clear().cwd(HOME);
+        for (name, value) in LOGIN {
+            command.env(name, value);
+        }
+        with_filesystem(&self.disk, || Window::open(&command, size))
+    }
+
+    /// End the process `pid`, as `kill -9` does.
+    pub async fn kill(&self, pid: u32) {
+        // It may have ended meanwhile.
+        let _ = signal_process(pid, Signal::Kill);
+        while self.running().contains(&pid) {
+            switchy_async::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// The end of each log on the machine's disk, for whoever looks into a failed run.
+    pub fn logs(&self) -> String {
+        /// How many lines of each.
+        const LINES: usize = 400;
+
+        with_filesystem(&self.disk, || {
+            let mut logs = String::new();
+            for file in switchy_fs::sync::walk_dir_sorted("/").unwrap_or_default() {
+                let path = file.path();
+                if path.extension().is_none_or(|extension| extension != "log") {
+                    continue;
+                }
+                let text = switchy_fs::sync::read_to_string(&path).unwrap_or_default();
+                let lines: Vec<&str> = text.lines().collect();
+                let end = lines[lines.len().saturating_sub(LINES)..].join("\n");
+                logs.extend(["== ", &path.to_string_lossy(), "\n", &end, "\n"]);
+            }
+            logs
+        })
+    }
+
+    /// End every program that runs, as the machine does when it goes down.
+    pub fn power_off() {
+        switchy_pty::simulator::kill_all();
+    }
+
+    /// The `bmux` processes that run.
+    #[expect(clippy::unused_self, reason = "a run has one machine for now")]
+    pub fn running(&self) -> Vec<u32> {
+        sim_support::kernel::running()
+            .filter(|process| process.program == "bmux")
+            .map(|process| process.pid)
+            .collect()
+    }
+}
+
+/// What the shell panes run asks for a line with.
+pub const PROMPT: &str = "sim$ ";
+
+/// The shell panes run: it answers each line.
+fn shell(process: &mut Process) -> i32 {
+    let mut typed = Vec::new();
+    let mut buffer = [0_u8; 256];
+    if process.write(PROMPT.as_bytes()).is_err() {
+        return 1;
+    }
+    loop {
+        match process.read(&mut buffer) {
+            Ok(0) | Err(_) => return 0,
+            Ok(read) => typed.extend_from_slice(&buffer[..read]),
+        }
+        while let Some(end) = typed.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = typed.drain(..=end).collect();
+            let answer = [b"got:", line.as_slice(), PROMPT.as_bytes()].concat();
+            if process.write(&answer).is_err() {
+                return 1;
+            }
+        }
+    }
+}
+
+/// Put on the machine's disk what it comes with, and `bmux`.
+fn install() -> io::Result<()> {
+    init_standard_fs()?;
+    for directory in [HOME, "/usr/local/bin", "/tmp", "/run", "/bin"] {
+        switchy_fs::sync::create_dir_all(directory)?;
+    }
+    switchy_fs::sync::write(BMUX, b"the program below")?;
+    switchy_fs::sync::set_permissions(BMUX, switchy_fs::Permissions::from_mode(0o755))
+}
+
+async fn read(stream: Option<impl switchy_async::io::AsyncRead + Unpin>) -> io::Result<String> {
+    let mut text = Vec::new();
+    if let Some(mut stream) = stream {
+        stream.read_to_end(&mut text).await?;
+    }
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}

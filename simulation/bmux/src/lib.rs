@@ -1,0 +1,200 @@
+//! Deterministic simulation testing for all of bmux, as people run it.
+//!
+//! Each simvar run is a machine with its own disk, processes and clock, where people run the
+//! real `bmux` program: every command goes through its real entry point
+//! (`bmux_cli::program::main`), in a simulated process with arguments, an environment, standard
+//! streams and process-wide state of its own. `bmux server start` starts the server as another
+//! such process, as it does on a real machine. The seed decides every interleaving, fault and
+//! delay.
+//!
+//! Invariants checked:
+//!
+//! 1. A command does what it was asked, says so, and exits with 0.
+//! 2. A server that was started runs until it is asked to stop.
+//! 3. A server that was stopped is gone, with everything it ran, and another one can start.
+//! 4. The sessions a server lists are those people created and did not kill, also after a restart.
+//!    A crash may undo what changed in its last seconds.
+//! 5. What someone types into an attached session reaches its shell, and the screen shows the
+//!    answer; attaching again shows what was there.
+//! 6. An attached `bmux` ends when it is detached or its window is closed, and leaves the
+//!    terminal as it found it.
+//! 7. Every simulated thread ends with the run.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery)]
+
+mod machine;
+mod person;
+mod window;
+
+use std::{io, time::Duration};
+
+use machine::Machine;
+use person::Person;
+use sim_support::invariants::{checked, violated};
+use simvar::{Sim, SimBootstrap, SimConfig};
+use switchy_thread::sync::{Mutex, PoisonError};
+
+/// The invariants a run checks (see the crate documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Invariant {
+    /// 1.
+    Answers,
+    /// 2.
+    StaysUp,
+    /// 3.
+    Stops,
+    /// 4.
+    Sessions,
+    /// 5.
+    Shows,
+    /// 6.
+    Detaches,
+    /// 7.
+    ThreadsEnd,
+}
+
+impl sim_support::invariants::Invariant for Invariant {
+    const ALL: &'static [Self] = &[
+        Self::Answers,
+        Self::StaysUp,
+        Self::Stops,
+        Self::Sessions,
+        Self::Shows,
+        Self::Detaches,
+        Self::ThreadsEnd,
+    ];
+
+    fn statement(self) -> &'static str {
+        match self {
+            Self::Answers => "a command does what it was asked, and says so",
+            Self::StaysUp => "a started server runs until it is asked to stop",
+            Self::Stops => "a stopped server is gone, and another one can start",
+            Self::Sessions => "the sessions listed are those there are",
+            Self::Shows => "an attached session shows what was typed and answered",
+            Self::Detaches => "an attached bmux ends when asked, leaving the terminal as it was",
+            Self::ThreadsEnd => "every simulated thread ends with the run",
+        }
+    }
+
+    fn numbered(self) -> bool {
+        true
+    }
+}
+
+/// The simvar bootstrap: one client per run drives the workload.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BmuxBootstrap;
+
+impl SimBootstrap for BmuxBootstrap {
+    fn build_sim(&self, mut config: SimConfig) -> SimConfig {
+        config.duration = Duration::from_hours(24);
+        config
+    }
+
+    fn on_start(&self, sim: &mut impl Sim) {
+        sim.client("bmux-workload", async move {
+            run_workload().await.map_err(|violations| {
+                Box::new(io::Error::other(violations.join("\n")))
+                    as Box<dyn std::error::Error + Send>
+            })
+        });
+    }
+}
+
+fn draw(bound: u64) -> u64 {
+    switchy_simulation::stream("bmux_workload")
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .below(bound.max(1))
+}
+
+/// Whether something that happens one time in `n` happens now.
+fn one_in(n: u64) -> bool {
+    draw(n) == 0
+}
+
+/// What went wrong in a run.
+#[derive(Default)]
+struct Violations(Mutex<Vec<String>>);
+
+impl Violations {
+    fn add(&self, invariant: Invariant, what: impl std::fmt::Display) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(violated(invariant, what));
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// Drive one run.
+///
+/// # Errors
+///
+/// * Every invariant the run violated
+pub async fn run_workload() -> Result<(), Vec<String>> {
+    let machine = Machine::start().map_err(|error| vec![format!("the machine: {error}")])?;
+    let violations = Violations::default();
+    let servers = 1 + draw(3);
+    sim_support::shape(vec![
+        format!("system:{}", machine.system()),
+        format!("servers:{servers}"),
+    ]);
+    let mut person = Person::new(&machine, &violations);
+    for _ in 0..servers {
+        if person.serve_once().await.is_none() {
+            break;
+        }
+    }
+    drop(person);
+    if switchy_env::var_os("SIMULATOR_BMUX_LOGS").is_some() {
+        sim_support::say!("threads: {:#?}", sim_support::kernel::live_threads());
+        sim_support::say!("{}", machine.logs());
+    }
+    Machine::power_off();
+    drain_threads(&violations).await;
+    sim_support::finish_run();
+    let violations = violations.take();
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
+}
+
+/// Wait for the run's threads to end.
+async fn drain_threads(violations: &Violations) {
+    checked(Invariant::ThreadsEnd);
+    let deadline = switchy_time::Instant::now() + Duration::from_mins(2);
+    while !sim_support::kernel::live_threads().is_empty() {
+        if deadline.remaining().is_zero() {
+            violations.add(
+                Invariant::ThreadsEnd,
+                format!("still there: {:?}", sim_support::kernel::live_threads()),
+            );
+            return;
+        }
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sim_support::invariants::Invariant as _;
+
+    use super::Invariant;
+
+    #[test]
+    fn the_documentation_lists_every_invariant_in_order() {
+        let docs = include_str!("lib.rs");
+        for invariant in Invariant::ALL {
+            if let Some(number) = invariant.number() {
+                assert!(docs.contains(&format!("//! {number}. ")), "{invariant:?}");
+            }
+        }
+    }
+}

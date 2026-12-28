@@ -7,6 +7,14 @@ forbid = [
     # This process's executable goes through the pane runtime's platform layer.
     "bmux_plugin::retain_executable",
     "bmux_plugin::executable_sha256",
+    # The standard streams of a simulated program are `switchy_process`'s.
+    "print!",
+    "println!",
+    "eprint!",
+    "eprintln!",
+    "std::io::stdin",
+    "std::io::stdout",
+    "std::io::stderr",
     # Entry points of audited crates no seed controls (see each crate's audit below).
     "futures::select",
     "futures_util::select",
@@ -40,7 +48,7 @@ forbid = [
 [status]
 product     = "../Cargo.toml"
 record      = "coverage.txt"
-simulations = ["cluster", "consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "remote", "server"]
+simulations = ["bmux", "cluster", "consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "remote", "server"]
 
 # Every crate the simulations link from a registry or git repository, as with `cargo vet`: a
 # crate (or version) not covered here fails the check until it is audited.
@@ -1030,6 +1038,12 @@ verdict = "pure"
 reason = "Floating-point functions in portable Rust (a port of musl's): the same bits on every system."
 
 [[audit]]
+name = "libmimalloc-sys"
+version = "=0.1.49"
+verdict = "restricted"
+reason = "FFI declarations for mimalloc, called by the mimalloc crate alone (see its audit)."
+
+[[audit]]
 name = "libsqlite3-sys"
 version = "^0.40"
 verdict = "restricted"
@@ -1108,6 +1122,12 @@ verdict = "not-run"
 reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
+name = "mimalloc"
+version = "=0.1.52"
+verdict = "pure"
+reason = "The allocator of the `bmux` executable (packages/cli/src/main.rs), which simulations link and never install: they run the program from their own executable. What it decides, addresses, no run may observe with any allocator."
+
+[[audit]]
 name = "miniz_oxide"
 version = "=0.8.9"
 verdict = "pure"
@@ -1142,6 +1162,12 @@ name = "moosicbox_log_runtime"
 version = "^0.6"
 verdict = "not-run"
 reason = "Linked through switchy_telemetry; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly. 0.6.0 (MoosicBox d0eb3ba5) changes only the version from the 0.5.0 that was audited (2026-12-15)."
+
+[[audit]]
+name = "moosicbox_log_watch"
+version = "^0.6"
+verdict = "not-run"
+reason = "Follows log files for `bmux logs watch`, which no simulation runs; the scan claims the plugin's `logs_watch.rs`, its only caller, never runs, and `cargo sim bmux --coverage` checks both."
 
 [[audit]]
 name = "moosicbox_profiles"

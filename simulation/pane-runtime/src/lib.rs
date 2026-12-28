@@ -152,17 +152,17 @@ fn trace_decisions() {
         move |decision: &switchy_thread::simulator::Decision,
               snapshot: &dyn Fn() -> switchy_thread::simulator::SchedulerSnapshot| {
             if backtrace_at == Some(decision.number) {
-                eprintln!("{}", std::backtrace::Backtrace::force_capture());
+                sim_support::note!("{}", std::backtrace::Backtrace::force_capture());
             }
             let threads = snapshot().threads;
             // With `PANE_RUNTIME_SIM_THREADS_AT=N`, every thread's state at decision N.
             if threads_at == Some(decision.number) {
                 for (index, thread) in threads.iter().enumerate() {
-                    eprintln!("thread {index} {} {:?}", thread.name, thread.state);
+                    sim_support::note!("thread {index} {} {:?}", thread.name, thread.state);
                 }
             }
             let name = |index: usize| threads.get(index).map_or("?", |t| t.name.as_str());
-            eprintln!(
+            sim_support::note!(
                 "decision {} step {} {} {:?} -> {}",
                 decision.number,
                 decision.step,
@@ -271,7 +271,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
 #[allow(clippy::too_many_lines)]
 pub async fn run(profile: Profile, scenario: Option<&explore::Scenario>) -> Result<(), Vec<String>> {
     if host_set("PANE_RUNTIME_SIM_TRACE") {
-        eprintln!("profile {profile}");
+        sim_support::note!("profile {profile}");
     }
     switchy_time::simulator::set_step_multiplier(profile.clock);
     // The faults of the runtime's own failure paths, before it starts anything. Set only when
@@ -371,7 +371,7 @@ pub async fn run(profile: Profile, scenario: Option<&explore::Scenario>) -> Resu
     drop(shared);
     // A metamorphic run's summary, compared across personalities (see [`metamorphic`]).
     if host_set(metamorphic::SUMMARY) {
-        println!(
+        sim_support::say!(
             "{} {} passed={}",
             metamorphic::SUMMARY,
             stats.summary(),

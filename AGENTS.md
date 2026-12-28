@@ -159,9 +159,14 @@ use, run:
 - `cargo clippy --manifest-path simulation/Cargo.toml --all-targets -- -D warnings`
 - `cargo test --manifest-path simulation/Cargo.toml -p pane-runtime --test platform`
 - `cargo test --manifest-path simulation/Cargo.toml -p remote`
-- `cargo sim pane-runtime --check`, `cargo sim pty --check`, `cargo sim local-terminal --check`,
+- `cargo sim bmux --check`, `cargo sim pane-runtime --check`, `cargo sim pty --check`,
+  `cargo sim local-terminal --check`,
   `cargo sim remote --check`, `cargo sim cluster --check` and `cargo sim server --check`
   (also after changing any crate the simulations link, or the dependencies of one)
+- `cargo sim bmux --regression` and `SIMULATOR_RUNS=60 SIMULATOR_VERIFY_DETERMINISM=process
+  cargo sim` (all of bmux on one machine, as people run it), also for changes to
+  `packages/cli/**`, `packages/attach_pipeline/**`, `packages/tui/**`, `packages/terminal/**`,
+  `packages/image/**` and the plugins `simulation/bmux/Cargo.toml` lists
 - `cargo sim pty --regression`
 - `SIMULATOR_RUNS=500 SIMULATOR_VERIFY_DETERMINISM=process cargo sim pty`
 - `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim pane-runtime`
@@ -380,6 +385,7 @@ Agents should report test execution in final response using this format:
 - `./scripts/smoke-pty-runtime.sh` - PASS/FAIL
 - `./scripts/compat-matrix.sh` - PASS/FAIL (if required)
 - `bmux plugin rebuild --all-workspace-plugins` - PASS/FAIL (if required)
+- `cargo sim` (60 verified runs) - PASS/FAIL (if required)
 - `cargo sim pty --regression` - PASS/FAIL (if required)
 - `scripts/android.sh install` / `scripts/android.sh test` - PASS/FAIL (if required)
 - `cargo sim pane-runtime` (300 verified runs) - PASS/FAIL (if required)

@@ -149,7 +149,7 @@ pub struct Shared {
 fn event(kind: &str, label: impl Into<String>, tone: Tone) {
     let label = label.into();
     if crate::host_set("PANE_RUNTIME_SIM_EVENTS") {
-        eprintln!("[{:?}] {kind}: {label}", switchy_time::Instant::now());
+        sim_support::note!("[{:?}] {kind}: {label}", switchy_time::Instant::now());
     }
     sim_support::event(kind, label, tone);
 }
@@ -160,7 +160,7 @@ fn event(kind: &str, label: impl Into<String>, tone: Tone) {
 fn violated(violations: &mut Vec<String>, invariant: Invariant, what: impl std::fmt::Display) {
     let message = sim_support::invariants::violated(invariant, what);
     if crate::host_set("PANE_RUNTIME_SIM_EVENTS") {
-        eprintln!("[{:?}] VIOLATION: {message}", switchy_time::Instant::now());
+        sim_support::note!("[{:?}] VIOLATION: {message}", switchy_time::Instant::now());
     }
     violations.push(message);
 }
@@ -301,12 +301,12 @@ impl Shared {
                 continue;
             };
             if crate::host_set("PANE_RUNTIME_SIM_TRACE") {
-                eprintln!("driver {driver} chose {}", kind.name());
+                sim_support::note!("driver {driver} chose {}", kind.name());
             }
             // Debugging replays that part: a draw from the run's generator (taken, so the
             // probed run differs from an unprobed one, but alike in every probed replay).
             if crate::host_set("PANE_RUNTIME_SIM_RNG_PROBE") {
-                eprintln!(
+                sim_support::note!(
                     "probe driver {driver} {} rng {}",
                     kind.name(),
                     simvar::switchy::random::simulator::rng().next_u64()

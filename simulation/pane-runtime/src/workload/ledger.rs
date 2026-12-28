@@ -35,7 +35,7 @@ impl Stats {
             simvar::record(value);
         }
         if crate::host_set("PANE_RUNTIME_SIM_STATS") {
-            eprintln!("pane-runtime stats: {self:?}");
+            sim_support::note!("pane-runtime stats: {self:?}");
         }
     }
 }

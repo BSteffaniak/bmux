@@ -1,0 +1,52 @@
+[package]
+description = "Deterministic simulation testing for all of bmux, as people run it"
+edition     = { workspace = true }
+license     = { workspace = true }
+name        = "bmux"
+publish     = { workspace = true }
+repository  = { workspace = true }
+version     = { workspace = true }
+
+# Not `bmux`: with one target directory for both workspaces it would replace the real program.
+[[bin]]
+name = "bmux-sim"
+path = "src/main.rs"
+
+[dependencies]
+# With the plugins that are deterministic; the others join as they become so.
+bmux_cli = { workspace = true, features = [
+    "bundled-plugin-cli",
+    "bundled-plugin-clients",
+    "bundled-plugin-cluster",
+    "bundled-plugin-connections",
+    "bundled-plugin-contexts",
+    "bundled-plugin-pane-runtime",
+    "bundled-plugin-permissions",
+    "bundled-plugin-playbook",
+    "bundled-plugin-recording",
+    "bundled-plugin-sessions",
+    "bundled-plugin-snapshot",
+    "bundled-plugin-windows",
+    "bundled-plugin-workspaces",
+    "simulator",
+] }
+bmux_simvar_tui = { workspace = true }
+bmux_terminal_grid = { workspace = true }
+bmux_terminal_protocol = { workspace = true }
+serde_json = { workspace = true }
+sim_support = { workspace = true }
+simvar = { workspace = true, features = ["fs", "random", "thread", "time"] }
+switchy_async = { workspace = true, features = ["io", "macros", "process", "sync", "thread-simulator", "time"] }
+switchy_env = { workspace = true, features = ["simulator"] }
+switchy_fs = { workspace = true, features = ["simulator", "sync"] }
+switchy_local_socket = { workspace = true, features = ["simulator"] }
+switchy_process = { workspace = true, features = ["simulator"] }
+switchy_pty = { workspace = true, features = ["simulator"] }
+switchy_simulation = { workspace = true }
+switchy_thread = { workspace = true, features = ["simulator"] }
+switchy_time = { workspace = true, features = ["simulator"] }
+
+[features]
+default = []
+
+fail-on-warnings = []

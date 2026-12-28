@@ -71,17 +71,17 @@ pub fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             continue;
         }
         differed += 1;
-        println!("seed {seed}: the personalities ended differently");
+        sim_support::say!("seed {seed}: the personalities ended differently");
         for (personality, summary) in &summaries {
-            println!("  {personality:<8} {summary}");
-            println!(
+            sim_support::say!("  {personality:<8} {summary}");
+            sim_support::say!(
                 "    replay: SIMULATOR_SEED={seed} SIMULATOR_EPOCH_OFFSET={EPOCH_OFFSET} \
                  SIMULATOR_PTY_PERSONALITY={personality} {CALM}=1 SIMULATOR_RUNS=1 {}",
                 program.display()
             );
         }
     }
-    println!("{seeds} seeds, {differed} ended differently across personalities");
+    sim_support::say!("{seeds} seeds, {differed} ended differently across personalities");
     Ok(if differed == 0 {
         ExitCode::SUCCESS
     } else {

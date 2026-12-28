@@ -435,6 +435,7 @@ jobs:
       - name: Determinism check of what the simulations link
         shell: bash
         run: |
+          cargo sim bmux --check
           cargo sim pane-runtime --check
           cargo sim pty --check
           cargo sim local-terminal --check
@@ -458,6 +459,7 @@ jobs:
       - name: Regression seeds (each replayed in a fresh process to verify determinism)
         shell: bash
         run: |
+          cargo sim bmux --regression
           cargo sim pty --regression
           cargo sim pane-runtime --regression
           cargo sim local-terminal --regression
@@ -501,6 +503,14 @@ jobs:
           SIMULATOR_RUNS: "200"
           SIMULATOR_VERIFY_DETERMINISM: process
         run: cargo sim remote
+
+      # All of bmux on a machine, as people run it.
+      - name: Whole bmux runs, determinism verified
+        shell: bash
+        env:
+          SIMULATOR_RUNS: "60"
+          SIMULATOR_VERIFY_DETERMINISM: process
+        run: cargo sim
 
       # Few: each is several whole hosts, for minutes of simulated time.
       - name: Cluster runs, determinism verified
