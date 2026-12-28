@@ -120,7 +120,7 @@ impl RenderVisibleCellPlan {
         if self.styles.last() != Some(&style) {
             self.styles.push(style);
         }
-        u32::try_from(self.styles.len() - 1).expect("fewer styles than cells of a surface")
+        u32::try_from(self.styles.len() - 1).expect("a frame paints with fewer styles")
     }
 
     fn paint_op(&mut self, surface_rect: ExtensionRect, z: i16, op: &RenderOp) {
@@ -192,19 +192,14 @@ impl RenderVisibleCellPlan {
         let Some((clipped_x, clipped)) = clip_render_text_run_to_rect(x, text, surface_rect) else {
             return;
         };
+        let style = self.style_index(style);
         let mut cursor = clipped_x;
         for ch in clipped.chars() {
             let width = render_char_display_width_u16(ch);
             if width == 0 {
                 continue;
             }
-            self.paint_cell_span(
-                surface_rect,
-                layer,
-                (cursor, y),
-                RenderVisibleCell { ch, style },
-                width,
-            );
+            self.paint_cell_span(surface_rect, layer, (cursor, y), ch, style, width);
             cursor = cursor.saturating_add(width);
         }
     }
@@ -220,6 +215,7 @@ impl RenderVisibleCellPlan {
         let Some(rect) = clip_extension_rect(rect, surface_rect) else {
             return;
         };
+        let style = self.style_index(style);
         for row in rect.y..rect.bottom() {
             for col in rect.x..rect.right() {
                 self.paint_cell(surface_rect, layer, col, row, ch, style);
@@ -241,6 +237,7 @@ impl RenderVisibleCellPlan {
         if rect.w == 0 || rect.h == 0 {
             return;
         }
+        let style = self.style_index(style);
         if rect.h == 1 {
             for x in rect.x..rect.right() {
                 self.paint_cell(surface_rect, layer, x, rect.y, glyphs.horizontal, style);
@@ -305,13 +302,14 @@ impl RenderVisibleCellPlan {
                 let Some(ch) = cell.ch else {
                     continue;
                 };
+                let style = self.style_index(cell.style);
                 self.paint_cell(
                     surface_rect,
                     layer,
                     x.saturating_add(col_offset),
                     cell_y,
                     ch,
-                    cell.style,
+                    style,
                 );
             }
         }
@@ -324,15 +322,9 @@ impl RenderVisibleCellPlan {
         x: u16,
         y: u16,
         ch: char,
-        style: RenderStyle,
+        style: u32,
     ) {
-        self.paint_cell_span(
-            surface_rect,
-            layer,
-            (x, y),
-            RenderVisibleCell { ch, style },
-            1,
-        );
+        self.paint_cell_span(surface_rect, layer, (x, y), ch, style, 1);
     }
 
     fn paint_cell_span(
@@ -340,13 +332,13 @@ impl RenderVisibleCellPlan {
         surface_rect: ExtensionRect,
         layer: RenderVisibleLayerKey,
         pos: (u16, u16),
-        cell: RenderVisibleCell,
+        ch: char,
+        style: u32,
         width: u16,
     ) {
         if width == 0 {
             return;
         }
-        let style = self.style_index(cell.style);
         for offset in 0..width {
             let span_pos = (pos.0.saturating_add(offset), pos.1);
             if !rect_contains_cell(surface_rect, span_pos) {
@@ -357,7 +349,7 @@ impl RenderVisibleCellPlan {
                 RenderLayeredVisibleCell {
                     layer,
                     origin: pos,
-                    ch: cell.ch,
+                    ch,
                     style,
                 },
             );
