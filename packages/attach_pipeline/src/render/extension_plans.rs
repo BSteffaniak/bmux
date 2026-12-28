@@ -102,6 +102,14 @@ impl ExtensionLayerSnapshot {
             content_replay_damage,
         }
     }
+
+    /// The same surface's other layer: what repaints under one repaints under both.
+    pub(super) fn for_layer(&self, layer: RenderExtensionLayer) -> Self {
+        Self {
+            layer,
+            ..self.clone()
+        }
+    }
 }
 
 pub(super) fn extension_layer_snapshots_for_surface(

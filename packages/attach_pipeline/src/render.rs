@@ -4058,15 +4058,10 @@ fn build_surface_output_plan<'a>(
         RenderExtensionLayer::BeforePaneContent,
         frame_damage,
     );
-    let after_content_snapshots = extension_layer_snapshots_for_surface(
-        render_extensions,
-        surface.id,
-        pane_id,
-        ext_rect,
-        content,
-        RenderExtensionLayer::AfterPaneContent,
-        frame_damage,
-    );
+    let after_content_snapshots = before_content_snapshots
+        .iter()
+        .map(|snapshot| snapshot.for_layer(RenderExtensionLayer::AfterPaneContent))
+        .collect::<Vec<_>>();
     let before_content_output_plan = build_before_content_surface_output_plan(
         &before_content_snapshots,
         content,
