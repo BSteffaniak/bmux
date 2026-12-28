@@ -1,8 +1,9 @@
 //! Exact, bounded host-content identities, independent of placement ownership.
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use super::sorted::SortedMap;
 use crate::frozen::FrozenImage;
 use crate::model::KittyFormat;
 
@@ -32,11 +33,11 @@ impl ContentBytes {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Residency {
-    entries: BTreeMap<u64, Content>,
-    index: BTreeMap<u64, Vec<u64>>,
+    entries: SortedMap<u64, Content>,
+    index: SortedMap<u64, Vec<u64>>,
     // Only recent owners are useful for pre-paint protection; never retain an
     // unbounded history of caller placement identities.
-    aliases: BTreeMap<u64, u64>,
+    aliases: SortedMap<u64, u64>,
     alias_order: VecDeque<u64>,
 }
 
@@ -92,7 +93,7 @@ impl Residency {
                 generation: Arc::new(()),
             },
         );
-        self.index.entry(hash).or_default().push(id);
+        self.index.or_default(hash).push(id);
     }
 
     /// The bytes of content `id`, shared.
@@ -118,7 +119,7 @@ impl Residency {
                 generation: Arc::new(()),
             },
         );
-        self.index.entry(hash).or_default().push(id);
+        self.index.or_default(hash).push(id);
     }
 
     pub fn bind(&self, id: u64, frozen: &FrozenImage) {

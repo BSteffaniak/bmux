@@ -11,6 +11,7 @@ pub(crate) mod clipping;
 mod palettes;
 #[cfg(feature = "kitty")]
 pub(crate) mod residency;
+mod sorted;
 #[cfg(all(test, any(feature = "kitty", feature = "sixel")))]
 mod tests;
 #[cfg(feature = "kitty")]
@@ -37,10 +38,10 @@ pub(crate) struct KittyHostState {
     /// Maps bmux-internal image ID → host-side kitty image ID.
     /// Retained owner hints are bounded independently from content residency.
     #[cfg(feature = "kitty")]
-    pub transmitted: std::collections::BTreeMap<u64, u32>,
+    pub transmitted: sorted::SortedMap<u64, u32>,
     // Canonical resources have their own accounting; public owner hints must
     // never determine content identity or cause duplicate resource deletion.
-    pub(super) resources: std::collections::BTreeMap<u64, u32>,
+    pub(super) resources: sorted::SortedMap<u64, u32>,
     /// Next host-side kitty image ID to allocate.
     cancelled: Option<std::sync::Arc<switchy_thread::sync::atomic::AtomicBool>>,
     #[cfg(feature = "kitty")]
@@ -54,7 +55,7 @@ pub(crate) struct KittyHostState {
     sixel: palettes::Palettes,
     protocol: Option<crate::model::ImageProtocol>,
     #[cfg(feature = "kitty")]
-    content_bytes: std::collections::BTreeMap<u64, usize>,
+    content_bytes: sorted::SortedMap<u64, usize>,
     #[cfg(feature = "kitty")]
     residency: residency::Residency,
     #[cfg(feature = "kitty")]
