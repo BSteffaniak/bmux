@@ -259,6 +259,8 @@ pub struct WindowContext<'a> {
     wake_deadline: &'a Cell<Option<Instant>>,
     redraw_wanted: &'a Cell<bool>,
     unanswered: &'a UnansweredFrame,
+    /// Its size once something asked for it.
+    metrics: Cell<Option<WindowMetrics>>,
 }
 
 impl WindowContext<'_> {
@@ -305,9 +307,13 @@ impl WindowContext<'_> {
         self.window.current_monitor()?.refresh_rate_millihertz()
     }
 
+    /// The window's size and scale. It is read once for each event: on X11 every reading waits
+    /// for the server to answer.
     #[must_use]
     pub fn metrics(&self) -> WindowMetrics {
-        metrics(self.window)
+        let read = self.metrics.get().unwrap_or_else(|| metrics(self.window));
+        self.metrics.set(Some(read));
+        read
     }
 
     #[must_use]
@@ -401,11 +407,13 @@ impl WindowContext<'_> {
             fullscreen
                 .then(|| winit::window::Fullscreen::Borderless(self.window.current_monitor())),
         );
+        self.metrics.set(None);
     }
 
     /// Switch between maximized and its previous size.
     pub fn toggle_maximized(&self) {
         self.window.set_maximized(!self.window.is_maximized());
+        self.metrics.set(None);
     }
 
     /// Whether the window is fullscreen or maximized: its size then is the screen's, not one
@@ -487,6 +495,7 @@ impl<A: WindowApplication> Host<A> {
             wake_deadline: &self.wake_deadline,
             redraw_wanted: &self.redraw_wanted,
             unanswered: &self.unanswered,
+            metrics: Cell::new(None),
         };
         if let Err(err) = self.application.event(&mut context, event) {
             self.error = Some(err);
