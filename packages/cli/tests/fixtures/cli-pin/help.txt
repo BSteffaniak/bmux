@@ -6540,8 +6540,10 @@ Commands:
   enable   Draw a shader
   disable  Stop drawing a shader
   toggle   Draw a shader, or stop; without one, switch all shaders on or off
+  on       Draw shaders again after `off`
+  off      Draw no shader; `on` brings them back as they were
   set      Change parameters: SHADER.PARAMETER=VALUE
-  use      Give a shader one of its own presets
+  use      Draw a shader with one of its own presets
   animate  Change how a shader moves
   preset   
   reset    Forget every change made while running
@@ -6568,8 +6570,10 @@ Commands:
   enable   Draw a shader
   disable  Stop drawing a shader
   toggle   Draw a shader, or stop; without one, switch all shaders on or off
+  on       Draw shaders again after `off`
+  off      Draw no shader; `on` brings them back as they were
   set      Change parameters: SHADER.PARAMETER=VALUE
-  use      Give a shader one of its own presets
+  use      Draw a shader with one of its own presets
   animate  Change how a shader moves
   preset   
   reset    Forget every change made while running
@@ -6596,8 +6600,10 @@ Commands:
   enable   Draw a shader
   disable  Stop drawing a shader
   toggle   Draw a shader, or stop; without one, switch all shaders on or off
+  on       Draw shaders again after `off`
+  off      Draw no shader; `on` brings them back as they were
   set      Change parameters: SHADER.PARAMETER=VALUE
-  use      Give a shader one of its own presets
+  use      Draw a shader with one of its own presets
   animate  Change how a shader moves
   preset   
   reset    Forget every change made while running
@@ -6949,6 +6955,90 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux shaders on --help
+exit 0 stdout
+Draw shaders again after `off`
+
+Usage: bmux shaders on [OPTIONS]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux shaders status`; all of them when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux shaders on -h
+exit 0 stdout
+Draw shaders again after `off`
+
+Usage: bmux shaders on [OPTIONS]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux shaders status`; all of them when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help shaders on
+exit 0 stdout
+Draw shaders again after `off`
+
+Usage: bmux shaders on [OPTIONS]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux shaders status`; all of them when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux shaders off --help
+exit 0 stdout
+Draw no shader; `on` brings them back as they were
+
+Usage: bmux shaders off [OPTIONS]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux shaders status`; all of them when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux shaders off -h
+exit 0 stdout
+Draw no shader; `on` brings them back as they were
+
+Usage: bmux shaders off [OPTIONS]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux shaders status`; all of them when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help shaders off
+exit 0 stdout
+Draw no shader; `on` brings them back as they were
+
+Usage: bmux shaders off [OPTIONS]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux shaders status`; all of them when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux shaders set --help
 exit 0 stdout
 Change parameters: SHADER.PARAMETER=VALUE
@@ -7005,7 +7095,7 @@ Options:
 
 $ bmux shaders use --help
 exit 0 stdout
-Give a shader one of its own presets
+Draw a shader with one of its own presets
 
 Usage: bmux shaders use [OPTIONS] <SHADER> <PRESET>
 
@@ -7024,7 +7114,7 @@ Options:
 
 $ bmux shaders use -h
 exit 0 stdout
-Give a shader one of its own presets
+Draw a shader with one of its own presets
 
 Usage: bmux shaders use [OPTIONS] <SHADER> <PRESET>
 
@@ -7043,7 +7133,7 @@ Options:
 
 $ bmux help shaders use
 exit 0 stdout
-Give a shader one of its own presets
+Draw a shader with one of its own presets
 
 Usage: bmux shaders use [OPTIONS] <SHADER> <PRESET>
 

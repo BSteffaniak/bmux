@@ -435,21 +435,7 @@ impl Control {
                 shader,
                 target,
                 preset,
-            } => {
-                if let Some(name) = preset {
-                    let known = library.wait_for(shader, PATIENCE);
-                    if known
-                        .package
-                        .is_some_and(|package| !package.manifest.presets.contains_key(name))
-                    {
-                        return Err(CommandError::NoSuchPreset(name.clone()));
-                    }
-                }
-                self.edit(shader, target.as_ref(), |edit| {
-                    edit.preset = Some(Chosen(preset.clone()));
-                    edit.params.clear();
-                })
-            }
+            } => self.choose(shader, target.as_ref(), preset.as_deref(), library),
             Command::Animation {
                 shader,
                 target,
@@ -493,6 +479,32 @@ impl Control {
                 Ok(())
             }
         }
+    }
+
+    /// Gives a shader one of its own presets, and shows it: a look is chosen to be seen.
+    /// Without a preset, the shader's own values are back.
+    fn choose(
+        &mut self,
+        shader: &str,
+        target: Option<&TargetSelector>,
+        preset: Option<&str>,
+        library: &Library,
+    ) -> Result<(), CommandError> {
+        if let Some(name) = preset {
+            let known = library.wait_for(shader, PATIENCE);
+            if known
+                .package
+                .is_some_and(|package| !package.manifest.presets.contains_key(name))
+            {
+                return Err(CommandError::NoSuchPreset(name.to_owned()));
+            }
+            self.enable(shader, target, library)?;
+            self.resolve(library);
+        }
+        self.edit(shader, target, |edit| {
+            edit.preset = Some(Chosen(preset.map(str::to_owned)));
+            edit.params.clear();
+        })
     }
 
     /// Changes to one stack mean nothing in another.
@@ -852,6 +864,32 @@ mod tests {
         assert_eq!(test.control.entries()[0].values, green);
         test.run(&Command::Reset).unwrap();
         assert!((test.float(0, "curvature") - 0.02).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_look_is_shown_when_it_is_chosen() {
+        let mut test = Test::new("");
+        let amber = |shader: &str| Command::ShaderPreset {
+            shader: shader.into(),
+            target: None,
+            preset: Some("amber".into()),
+        };
+        test.run(&amber("crt")).unwrap();
+        assert_eq!(test.keys(), ["crt@window"]);
+        assert_eq!(test.control.entries()[0].preset.as_deref(), Some("amber"));
+        test.run(&toggle("crt")).unwrap();
+        assert_eq!(test.keys(), [""; 0]);
+        test.run(&amber("crt")).unwrap();
+        assert_eq!(test.keys(), ["crt@window"]);
+        assert_eq!(
+            test.run(&amber("nothing")),
+            Err(CommandError::NoSuchShader("nothing".into()))
+        );
+        assert_eq!(
+            test.run(&amber("vignette")),
+            Err(CommandError::NoSuchPreset("amber".into()))
+        );
+        assert_eq!(test.keys(), ["crt@window"]);
     }
 
     #[test]

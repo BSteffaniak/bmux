@@ -64,7 +64,8 @@ impl ShadersPlugin {
     async fn toggle_panel(&self, cx: &Call) -> author::Result<i32> {
         let unavailable = || {
             author::Error::unavailable(
-                "open this in an attached bmux; `bmux shaders status` works here",
+                "the panel opens from a key: choose \"Tune the shaders\" in the command palette \
+                 (Ctrl+Shift+P unless you changed it), or bind one to `plugin:bmux.shaders:panel`",
             )
         };
         if self.panel.presentation().is_none() {
@@ -108,6 +109,8 @@ commands!(
     enable = "enable",
     disable = "disable",
     toggle = "toggle",
+    on = "on",
+    off = "off",
     set = "set",
     use_preset = "use-preset",
     animate = "animate",

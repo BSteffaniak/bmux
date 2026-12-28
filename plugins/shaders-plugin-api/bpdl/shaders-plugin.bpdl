@@ -244,6 +244,20 @@ cli-command toggle "Draw a shader, or stop; without one, switch all shaders on o
 }
 
 @access(input)
+cli-command on "Draw shaders again after `off`" {
+    path shaders on;
+    execution caller-process;
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
+cli-command off "Draw no shader; `on` brings them back as they were" {
+    path shaders off;
+    execution caller-process;
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux shaders status`; all of them when left out";
+}
+
+@access(input)
 cli-command set "Change parameters: SHADER.PARAMETER=VALUE" {
     path shaders set;
     execution caller-process;
@@ -253,7 +267,7 @@ cli-command set "Change parameters: SHADER.PARAMETER=VALUE" {
 }
 
 @access(input)
-cli-command use-preset "Give a shader one of its own presets" {
+cli-command use-preset "Draw a shader with one of its own presets" {
     path shaders use;
     execution caller-process;
     positional 0 shader: string required value-name "SHADER" summary "Its name in `bmux shaders list`";

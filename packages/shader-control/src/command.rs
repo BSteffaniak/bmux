@@ -80,7 +80,9 @@ pub enum CommandError {
 impl std::fmt::Display for CommandError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotInStack(shader) => write!(formatter, "{shader} is not in the stack"),
+            Self::NotInStack(shader) => {
+                write!(formatter, "{shader} is not in the stack; enable it first")
+            }
             Self::NoSuchShader(shader) => write!(formatter, "there is no shader {shader}"),
             Self::NoSuchPreset(preset) => write!(formatter, "there is no preset {preset}"),
             Self::WrongTarget(shader, target) => {

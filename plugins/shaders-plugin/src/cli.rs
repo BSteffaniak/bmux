@@ -127,6 +127,8 @@ pub fn commands(name: &str, arguments: &Arguments<'_>) -> Result<Vec<ShaderComma
             shader: shader()?,
             target,
         },
+        "on" => ShaderCommand::All { on: Some(true) },
+        "off" => ShaderCommand::All { on: Some(false) },
         "toggle" if arguments.positionals().is_empty() => ShaderCommand::All { on: None },
         "toggle" => ShaderCommand::Toggle {
             shader: shader()?,
@@ -349,6 +351,7 @@ mod tests {
             ("set", "crt.bloom"),
             ("enable", ""),
             ("use-preset", "crt"),
+            ("onn", ""),
             ("animate", "crt"),
             ("animate", "crt --fps fast"),
         ] {

@@ -15,9 +15,12 @@ bmux shaders toggle crt        # the tube, on and off
 bmux shaders use crt amber     # one of its presets
 bmux shaders set crt.curvature=0.12 crt.glow=0.8
 bmux shaders enable vignette --over focused-pane
-bmux shaders panel             # a slider for everything
+bmux shaders off               # draw none; `on` brings them back
 bmux shaders reset             # back to the configuration
 ```
+
+The panel has a slider for everything. Open it in the window from the command palette (Ctrl+Shift+P,
+then "Tune the shaders"), or [bind a key to it](#keys).
 
 `bmux shaders list` names every shader and `bmux shaders status` says what each window draws, how
 long the GPU takes for it and what is wrong. Changes made this way last until the window closes.
