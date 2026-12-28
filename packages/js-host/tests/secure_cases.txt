@@ -337,7 +337,9 @@ ERR_INVALID_PROTOCOL Protocol "http:" not supported. Expected "https:"
 ERR_INVALID_PROTOCOL Protocol "http:" not supported. Expected "https:"
 ### upgrades over https
 (async () => {
-const server = https.createServer({ ...certs.leaf }).on("upgrade", (q, socket, head) => { log("upgrade", socket instanceof tls.TLSSocket, socket.encrypted, String(head)); socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\nfirst"); socket.on("data", (text) => socket.write(`<${text}>`)).on("end", () => socket.end("last")).on("close", () => log("server close")); });
+let leave;
+const left = new Promise((done) => { leave = done; });
+const server = https.createServer({ ...certs.leaf }).on("upgrade", (q, socket, head) => { log("upgrade", socket instanceof tls.TLSSocket, socket.encrypted, String(head)); socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\nfirst"); socket.on("data", (text) => socket.write(`<${text}>`)).on("end", () => socket.end("last")).on("close", () => { log("server close"); leave(); }); });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const request = https.get({ port: server.address().port, host: "127.0.0.1", ca: certs.root.cert, agent: false, headers: { Connection: "Upgrade", Upgrade: "x" } });
 const [response, socket, head] = await events.once(request, "upgrade");
@@ -345,6 +347,7 @@ log(response.statusCode, String(head), socket instanceof tls.TLSSocket);
 for (const size of [3, 100000]) { let got = 0; socket.write("x".repeat(size)); while (got < size + 2) { const [piece] = await events.once(socket, "data"); got += piece.length - (piece.length > size + 2 ? 0 : 0); if (size > 3 && got >= size) break; } log(got >= size); }
 socket.end(); socket.resume();
 await events.once(socket, "close");
+await left;
 server.close(() => log("closed"));
 })();
 ---
@@ -352,8 +355,8 @@ upgrade true true
 101 first true
 true
 true
-closed
 server close
+closed
 ### a server of https with names, other certificates and wrong clients
 (async () => {
 const { root, leaf, other, client } = certs;
