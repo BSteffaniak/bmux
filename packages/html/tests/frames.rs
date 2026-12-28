@@ -157,6 +157,26 @@ macro_rules! frames_suite {
                 );
             }
 
+            /// Each frame makes a realm while `map` holds the array it fills.
+            #[test]
+            fn frames_made_in_a_callback_leave_the_list_alone() {
+                let document = load(
+                    r#"<body><script>
+                    const made = [1, 2, 3, 4, 5, 6].map((n) => {
+                        const frame = document.createElement('iframe');
+                        frame.srcdoc = '<p>x';
+                        document.body.append(frame);
+                        frame.contentWindow.n = n;
+                        // Enough for collections.
+                        for (let i = 0; i < 60000; i++) ({ i, text: 'a' + i });
+                        return { n, own: [n] };
+                    });
+                    window.sums = made.map(({ n, own }) => n + own[0]).join();
+                    </script></body>"#,
+                );
+                assert_eq!(eval(&document, "sums"), "2,4,6,8,10,12");
+            }
+
             #[test]
             fn post_message_crosses_frames_with_source_and_origin() {
                 let document = load(
