@@ -5,13 +5,13 @@
       "frames": 271,
       "phases": {
         "read": {
-          "allocations_per_frame": 0.0,
-          "max_allocations": 0,
-          "allocated_bytes_per_frame": 0
+          "allocations_per_frame": 3.01,
+          "max_allocations": 4,
+          "allocated_bytes_per_frame": 3946
         }
       },
       "output_bytes_per_frame": 0,
-      "live_growth_bytes": 4096
+      "live_growth_bytes": 1006031
     },
     {
       "name": "region-linefeed",
@@ -70,9 +70,9 @@
       "frames": 271,
       "phases": {
         "read": {
-          "allocations_per_frame": 25.81,
+          "allocations_per_frame": 16.14,
           "max_allocations": 72,
-          "allocated_bytes_per_frame": 141530
+          "allocated_bytes_per_frame": 62490
         }
       },
       "output_bytes_per_frame": 0,
