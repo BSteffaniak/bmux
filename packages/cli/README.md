@@ -146,7 +146,8 @@ bmux attach --target desk app
 bmux --target desk list-sessions
 
 # connecting device: saved hosts
-bmux remote hosts
+bmux remote hosts                        # also those plugins know; --check asks them
+bmux remote exec desk git status         # run a command there
 bmux remote rename desk desktop
 bmux remote forget desktop
 bmux remote doctor desktop               # timed steps; names the failing one
@@ -154,7 +155,7 @@ bmux remote doctor desktop               # timed steps; names the failing one
 # host: devices, live connections and the audit log
 bmux remote list
 bmux remote status                       # --json; works without a server
-bmux remote log                          # pairings, revocations, connections
+bmux remote log                          # pairings, connections, commands
 bmux remote role laptop view-only
 bmux remote revoke laptop
 bmux remote disable

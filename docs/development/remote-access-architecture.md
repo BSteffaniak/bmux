@@ -350,6 +350,46 @@ Lane G state:
   a `TransportConnector`-provided client to report connection facts to the attach
   chrome; no such generic channel exists yet.
 
+### 9. Commands
+
+`bmux remote exec` (user guide: `docs/remote-pairing.md`, "Run commands on a host"):
+
+- **Carried as a forwarded stream.** A command is one stream of `bmux/forward/1`, or kind 1
+  on a link, to the reserved target `bmux:command/1`, which can't be an application's name.
+  So it shares the host's connection, its limits, its resumption and its end on a role
+  change, a revocation or `remote disable`, and needs no protocol of its own on the wire. A
+  host from before it answers `NotFound`, which the client reports as "update bmux there".
+- **Protocol** (`bmux_remote_transport::command`). Frames of a kind, a length and bytes: one
+  question (run, what became of an id, what is this host), then input with credit
+  (256 KiB), its end, and stops one way; output, errors and the end the other. Output has
+  the stream's own back pressure. The version is in the target's name.
+- **One end for all.** A command leads a process group. A stop signals the group and kills
+  it after 5 s; the leader is reaped only when nothing may need a signal any more, so a
+  group's number is never another's. A lost stream is a stop. Only a command that ends by
+  itself leaves what it started. Signals that are refused (macOS does so for a group of
+  zombies) never cost a status that is known.
+- **A killed host.** Beside each command a guard waits: a shell whose input only this bmux
+  holds open. However bmux goes (SIGKILL, out of memory, a forced exit), the input ends, and
+  the guard ends the group as a stop does. So nothing has to remember process ids and tell
+  whether they are still the same process. The guard starts first; a command never runs
+  without one. It is killed, before its input closes, when the command ended. Windows has no
+  groups and no guard.
+- **The end is read to the end.** What joins a stream to its server
+  (`switchy_connect::forward`, in the host and in a tunnel) drops the output with the input
+  when one of them fails. So after `END` the host reads on and drops the input still coming,
+  until the device closes the stream or 5 minutes went by.
+- **Records** (`connections/commands/commands.json`) are written before a command starts and
+  before its device is told how it ended. They hold the program's file name, never its
+  arguments, variables, directory or data. A lock file per bmux says which running ones
+  belonged to one that was killed (`unknown`). Without a record that can be written nothing
+  runs, and the device is told why (`unavailable`).
+- **Permission** is `remote-rights.may-run-commands` of the permissions plugin, asked per
+  stream. `full` has it: such a device types into the host user's shell already.
+- **Hosts of other plugins** (`host-source`) give a program that runs one shell line there.
+  It starts `bmux remote serve-command`, which speaks the same protocol on its standard
+  streams for the account it runs as. What a login shell prints first is skipped, up to a
+  marker. `hosts-state` merges the sources with the saved hosts under unique names.
+
 ## Deletions
 
 All of these are deleted, not deprecated:
@@ -547,6 +587,10 @@ Written in phase 0. They fail on today's code and define done:
 9. **Cluster.** Two runtimes as cluster nodes over paired transport; cross-host attach
    shows the worker's pane.
 
+14. **Commands.** Exact arguments, three streams past every buffer, the code, one run per id,
+    roles as they change, cancelling and a lost connection that leave no process, and the
+    host's word on a command whose device lost it.
+
 Budgets, measured with the existing perf tooling:
 
 - Zero bytes on the wire while the screen is idle.
@@ -598,6 +642,29 @@ Checked, and found sound:
   0600, created with `O_NOFOLLOW`; key records are purpose-checked.
 - **Audit log.** Kinds, device key and name, role and a detail; no link, secret, proof or
   phrase. Refusals are rate-limited (20 a minute); the log keeps 1000 entries.
+
+Commands (`remote exec`), reviewed when they were added, and found sound:
+
+- **Who.** `view-only`, unknown and withdrawn principals run nothing (unit, both-mode, gate
+  14 and simulation); an error of the permissions plugin is a no; the answer is for one
+  stream, and a stream ends with the role it was opened under.
+- **What is kept.** No arguments, variables, directory or data in the record, in logs, or in
+  `Debug`. `--env NAME` keeps a secret out of the arguments here too.
+- **Bounds.** Frames are limited by kind before anything is allocated, input by credit, and
+  ids by length and alphabet; a request has 10 s; streams count against the forward limits.
+  Property tests feed both sides hostile bytes.
+- **The other side's words** (messages, names, systems) reach the terminal only through
+  `printable_line`. A command's output is passed as it is, as `ssh` does.
+- **Local reach.** `hosts-state` and `forward-tunnels` are `owner-local`, and a tunnel's port
+  takes one connection that knows its token.
+
+Fixed in that review: a device that may run nothing could push others' records out by being
+refused often (refusals now keep 100 places of their own), and an id once refused for want
+of permission hid the command that later ran by it.
+
+A second review found, and tests now cover: the last output lost when a command ended while
+input still came; `unknown` for a cancelled command on macOS; commands that outlived a killed
+bmux; `none` for an id that was then refused as used.
 
 Fixed:
 
