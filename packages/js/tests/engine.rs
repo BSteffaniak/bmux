@@ -2143,3 +2143,88 @@ fn comparisons_that_jump_agree_with_those_that_do_not() {
         "10,5",
     );
 }
+
+#[test]
+fn names_are_found_wherever_they_are_asked_for() {
+    // In one place, by name and by key: objects that differ in where they have it, and that change.
+    check(
+        "const symbol = Symbol('n'), wrong = [], proto = { n: 'p', [symbol]: 'ps' };
+         const read = (o) => [o.n, o['' + 'n'], o[symbol]].join();
+         const own = (x) => ({ n: x, [symbol]: x + 's' });
+         class Other { get n() { return 'get'; } get [symbol]() { return 'gets'; } }
+         const list = Object.assign(['x'], own('a')), bag = {}; for (let i = 0; i < 2000; i++) bag['k' + i] = i;
+         const all = () => [
+             [own('1'), '1,1,1s'], [{ m: 1, ...own('2') }, '2,2,2s'], [Object.create(proto), 'p,p,ps'], [Object.create(Object.create(proto)), 'p,p,ps'],
+             [{}, ',,'], [{ m: 1 }, ',,'], [Object.create(null), ',,'], [new Other(), 'get,get,gets'], [Object.create(new Other()), 'get,get,gets'], [list, 'a,a,as'],
+             [bag, ',,'], [Object.create(bag), ',,'], [new Uint8Array(1), ',,'], ['text', ',,'], [5, ',,'],
+             [new Proxy({}, { get: (o, k) => typeof k }), 'string,string,symbol'], [Object.assign(() => 1, own('f')), 'f,f,fs'],
+         ];
+         const look = (when) => { for (let i = 0; i < 4; i++) for (const [o, expected] of all()) { const got = read(o); if (got !== expected) wrong.push([when, i, expected, got].join(' ')); } };
+         look('first');
+         proto.n = 'q'; proto[symbol] = 'qs';
+         for (const [o, expected] of all().filter(([, x]) => x[0] === 'p')) if (read(o) !== 'q,q,qs') wrong.push('changed');
+         proto.n = 'p'; proto[symbol] = 'ps'; look('back');
+         // What nobody had is there for all.
+         const plain = all().filter(([o, x]) => x === ',,' && Object(o) instanceof Object);
+         for (const [o] of plain) read(o);
+         Object.prototype.n = 'all'; Object.defineProperty(Object.prototype, symbol, { get: () => 'alls', configurable: true });
+         for (const [o] of plain) if (read(o) !== 'all,all,alls') wrong.push('all ' + read(o));
+         delete Object.prototype.n; delete Object.prototype[symbol]; look('last');
+         wrong.join(' | ') || 'right'",
+        "right",
+    );
+    // Lengths, indexes as text, and keys that are asked.
+    check(
+        "const get = (o, k) => o[k], out = [];
+         let asked = 0; const key = { toString() { asked++; return 'n'; } };
+         for (let i = 0; i < 4; i++) out.push([get([7, 8], 'length'), get([7, 8], '1'), get({ 1: 'one' }, '1'), get({ length: 5 }, 'length'), get('abc', 'length'), get({ n: 3 }, key), get({ null: 0 }, null)].join());
+         new Set(out).size + out[0] + asked",
+        "12,8,one,5,3,3,04",
+    );
+    check(
+        "const set = (o, k, v) => { 'use strict'; try { o[k] = v; } catch (e) { return e.name; } return Object.keys(o).join('') + o[k]; };
+         const symbol = Symbol(), out = []; let got = 0;
+         for (let i = 0; i < 4; i++) out.push([set({}, 'n', 1), set({ n: 1 }, 'n', 2), set({ m: 1 }, 'n', 3), set({}, symbol, 4), set({ [symbol]: 1 }, symbol, 5),
+             set(Object.freeze({ n: 1 }), 'n', 2), set(Object.preventExtensions({}), 'n', 2), set({ set n(v) { got += v; }, get n() { return got; } }, 'n', 1), set({ get n() { return 1; } }, 'n', 1),
+             set([1, 2, 3], 'length', 1), set([], '1', 1), set(Object.create({ get n() { return 1; } }), 'n', 2)].join());
+         out.join(' ') + got",
+        &([1, 2, 3, 4]
+            .map(|i| format!("n1,n2,mn3,4,5,TypeError,TypeError,n{i},TypeError,01,11,TypeError"))
+            .join(" ")
+            + "4"),
+    );
+    // A prototype in between that gets the name, or another prototype.
+    check(
+        "const read = (o) => o.n, get = (o, k) => o[k], top = { n: 't', z: 1 }, wrong = [];
+         const make = () => { const middle = Object.create(top); return [middle, Object.create(middle), Object.assign(Object.create(middle), { m: 1 }), Object.assign(Object.create(middle), { l: 1 })]; };
+         for (const [name, change, after] of [['shadowed', (m) => { m.n = 'm'; }, 'm'], ['by a getter', (m) => Object.defineProperty(m, 'n', { get: () => 'g' }), 'g'],
+             ['another prototype', (m) => Object.setPrototypeOf(m, { x: 0, n: 'o' }), 'o'], ['none', (m) => Object.setPrototypeOf(m, null), undefined], ['deleted', () => { delete top.n; top.y = 'y'; }, undefined]]) {
+             const [middle, ...all] = make();
+             for (let i = 0; i < 4; i++) for (const o of all) if (read(o) !== 't' || get(o, 'n') !== 't') wrong.push(name + ' before');
+             change(middle);
+             for (let i = 0; i < 2; i++) for (const o of all) if (read(o) !== after || get(o, 'n') !== after) wrong.push(name + ' ' + read(o) + get(o, 'n'));
+         }
+         wrong.join(' ') || 'right'",
+        "right",
+    );
+    // Strings have the methods of their prototype, whatever becomes of it.
+    check(
+        "const wrong = [], own = String.prototype.trim, read = (s) => [typeof s.trim, s.length, s.nothing, s.extra, s.trim === own].join();
+         const expect = (when, expected) => { for (let i = 0; i < 4; i++) for (const s of ['a', 'bcd', Object('e'), 'f']) { const got = read(s).replace(/,3,/, ',1,'); if (got !== expected) wrong.push(when + ' ' + got); } };
+         expect('first', 'function,1,,,true');
+         String.prototype.extra = 'x'; expect('added', 'function,1,,x,true');
+         Object.defineProperty(String.prototype, 'extra', { get() { return typeof this.valueOf() + 'g'; }, configurable: true }); expect('getter', 'function,1,,stringg,true');
+         delete String.prototype.extra; expect('deleted', 'function,1,,,true');
+         String.prototype.trim = 5; expect('replaced', 'number,1,,,false');
+         delete String.prototype.trim; expect('gone', 'undefined,1,,,false');
+         Object.prototype.trim = own; expect('inherited', 'function,1,,,true');
+         wrong.join(' ') || 'right'",
+        "right",
+    );
+    check(
+        "function strict() { 'use strict'; return this.length; } function sloppy() { return this.length; }
+         const seen = []; for (let i = 0; i < 4; i++) for (const f of [strict, sloppy]) seen.push([f.call('abc'), f.call([1]), f.call({ length: 7 }), f.call({}), f.call('')].join());
+         [...new Set(seen)].join(' ')",
+        "3,1,7,,0",
+    );
+}

@@ -170,3 +170,20 @@ fn classes_made_on_first_use_belong_to_their_realm() {
         "1,2,true,false",
     );
 }
+
+#[test]
+fn getters_run_in_the_realm_they_are_from() {
+    // In places that have seen them before, too: the arrays they make tell the realm.
+    check(
+        "var other = $262.createRealm().global, wrong = [];
+         var made = other.eval('({ get list() { return []; } })');
+         var from = { get list() { return []; } }, read = (o) => o.list, by = (o, k) => o[k], self = function () { return this.list; };
+         for (var i = 0; i < 5; i++) for (var o of [made, Object.create(made), from, Object.create(from)]) {
+             var home = o === from || Object.getPrototypeOf(o) === from ? Array : other.Array;
+             for (var get of [read, by, (o) => self.call(o)]) if (Object.getPrototypeOf(get(o, 'list')) !== home.prototype) wrong.push(i);
+             if (Object.getPrototypeOf([]) !== Array.prototype) wrong.push('left');
+         }
+         wrong.join() || 'right'",
+        "right",
+    );
+}

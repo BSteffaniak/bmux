@@ -59,6 +59,15 @@ enum Flow {
     Done(Value),
 }
 
+/// What a cache knows of a get.
+enum Known {
+    /// The value, which its register has now.
+    Value,
+    /// The object, the function that gives the value for it, and the register for that.
+    Getter(Gc, Gc, u16),
+    Nothing,
+}
+
 /// Result of a dynamic name lookup.
 #[derive(Clone, Copy)]
 enum DynRef {
@@ -1228,10 +1237,42 @@ impl Runtime {
     /// the top one, and its `pc` already points past `instr`.
     #[inline(never)]
     fn exec_slow(&mut self, instr: Instr, pc: usize, entry: usize) -> JsResult<Flow> {
-        // Neither calls a script nor allocates a cell: `exec_any` prepares for that, which costs
-        // more than these do.
+        let has_name = match instr {
+            Instr::SetProp { .. } | Instr::GetProp { .. } | Instr::GetThisProp { .. } => true,
+            Instr::GetElem { key, .. } | Instr::SetElem { key, .. } => {
+                let base = self.frames[self.frames.len() - 1].base;
+                self.stack[base + usize::from(key)].as_number().is_none()
+            }
+            _ => false,
+        };
+        // (Only calls at the end: nothing has to be kept for these.)
+        if has_name {
+            self.exec_known(instr, pc, entry)
+        } else {
+            self.exec_any(instr, pc, entry)
+        }
+    }
+
+    /// Executes a get or set as a cache knows it, or in `exec_any`. That one prepares for all that
+    /// an instruction may need, which costs more than most of these do.
+    #[inline(never)]
+    fn exec_known(&mut self, instr: Instr, pc: usize, entry: usize) -> JsResult<Flow> {
         let is_done = match instr {
-            Instr::SetProp { obj, name, src, ic } => self.set_prop_known(obj, name, src, ic),
+            Instr::SetProp { .. } => self.set_prop_known(&instr),
+            Instr::GetProp { .. } | Instr::GetThisProp { .. } => {
+                match self.get_prop_known(&instr) {
+                    Known::Value => true,
+                    Known::Getter(g, getter, dst) => {
+                        if let Some(flow) = self.run_getter(g, getter, dst)? {
+                            return Ok(flow);
+                        }
+                        false
+                    }
+                    Known::Nothing => false,
+                }
+            }
+            Instr::GetElem { .. } => self.get_elem_known(&instr),
+            Instr::SetElem { .. } => self.set_elem_known(&instr),
             _ => false,
         };
         if is_done {
@@ -1240,9 +1281,46 @@ impl Runtime {
         self.exec_any(instr, pc, entry)
     }
 
+    /// Runs a getter for `g`, whose value register `dst` gets, or begins to, if it is a function of
+    /// the engine or an ordinary one of this realm.
+    #[inline]
+    fn run_getter(&mut self, g: Gc, getter: Gc, dst: u16) -> JsResult<Option<Flow>> {
+        match &self.heap.obj(getter).kind {
+            ObjectKind::Function(c) if c.may_call_fast() && c.realm == self.realm => {
+                let this = Val::object(g);
+                self.push_closure_frame_from_stack(getter, this, 0, 0, Ret::Reg(dst))?;
+                return Ok(Some(Flow::Reload));
+            }
+            ObjectKind::Native(_) => {}
+            _ => return Ok(None),
+        }
+        let v = if let Some(length) = self.ta_length_by(getter, g) {
+            length
+        } else {
+            self.drop_pins();
+            Val::from(self.call(&Value::Object(getter), &Value::Object(g), &[])?)
+        };
+        let at = self.frames[self.frames.len() - 1].base + usize::from(dst);
+        self.stack[at] = v;
+        Ok(Some(Flow::Next))
+    }
+
+    /// What `GetProp` and `GetThisProp` read from.
+    #[inline]
+    fn receiver(&self, instr: &Instr) -> Val {
+        let frame = &self.frames[self.frames.len() - 1];
+        match *instr {
+            Instr::GetProp { obj, .. } => self.stack[frame.base + usize::from(obj)].clone(),
+            _ => frame.this.clone(),
+        }
+    }
+
     /// `SetProp` if the shared cache knows how; returns whether it did.
     #[inline(never)] // `exec_slow` stays small.
-    fn set_prop_known(&mut self, obj: u16, name: u32, src: u16, ic: u32) -> bool {
+    fn set_prop_known(&mut self, instr: &Instr) -> bool {
+        let Instr::SetProp { obj, name, src, ic } = *instr else {
+            return false;
+        };
         let frame = &self.frames[self.frames.len() - 1];
         let Some(g) = self.stack[frame.base + usize::from(obj)].as_object() else {
             return false;
@@ -1250,6 +1328,130 @@ impl Runtime {
         let v = self.stack[frame.base + usize::from(src)].clone();
         let code = Rc::clone(&frame.code);
         self.set_prop_cached(g, name, &v, ic, &code)
+    }
+
+    /// `GetProp` and `GetThisProp` if a cache knows the value, or the function that gives it.
+    #[inline]
+    fn get_prop_known(&mut self, instr: &Instr) -> Known {
+        let (Instr::GetProp { dst, name, ic, .. } | Instr::GetThisProp { dst, name, ic }) = *instr
+        else {
+            return Known::Nothing;
+        };
+        let from = self.receiver(instr);
+        let frame = &self.frames[self.frames.len() - 1];
+        let (base, code) = (frame.base, &frame.code);
+        let name = code.names()[name as usize];
+        let Some(g) = from.as_object() else {
+            // The methods of strings.
+            if from.as_str().is_none() || name == names::LENGTH {
+                return Known::Nothing;
+            }
+            let Some(v) = self.string_method_ic(name, ic, code) else {
+                return Known::Nothing;
+            };
+            self.stack[base + usize::from(dst)] = Val::from(v);
+            return Known::Value;
+        };
+        let site = code.feedback.prop(ic);
+        let o = self.heap.obj(g);
+        let Some(shape) = o.shape() else {
+            return Known::Nothing;
+        };
+        // A site that sees objects of several kinds: the shared cache may know this one.
+        let is_site = site.shape == shape + 1
+            && (site.kind == IcKind::Own || site.proto == proto_key(o.proto));
+        let known = if is_site {
+            Some(site)
+        } else {
+            self.lookup_cached(g, shape, name)
+        };
+        let Some(e) = known else {
+            return Known::Nothing;
+        };
+        if !is_site {
+            code.feedback.set_prop(ic, e);
+        }
+        if e.kind == IcKind::Getter {
+            return (self.cached_getter(g, e, name))
+                .map_or(Known::Nothing, |getter| Known::Getter(g, getter, dst));
+        }
+        let Some(v) = self.known_value(g, e, name) else {
+            return Known::Nothing;
+        };
+        self.stack[base + usize::from(dst)] = v;
+        Known::Value
+    }
+
+    /// The object in register `obj` and the name in register `key`, if they are that: a string or
+    /// a symbol, but no index.
+    #[inline]
+    fn named(&mut self, base: usize, obj: u16, key: u16) -> Option<(Gc, Atom)> {
+        let g = self.stack[base + usize::from(obj)].as_object()?;
+        let key = &self.stack[base + usize::from(key)];
+        let name = match (key.as_symbol(), key.as_str()) {
+            (Some(symbol), _) => symbol,
+            (None, Some(text)) => match self.key_js(text) {
+                PropertyKey::Atom(name) => name,
+                PropertyKey::Index(_) => return None,
+            },
+            (None, None) => return None,
+        };
+        Some((g, name))
+    }
+
+    /// `GetElem` with a name if a cache knows the value; returns whether it did.
+    #[inline(never)] // As above.
+    fn get_elem_known(&mut self, instr: &Instr) -> bool {
+        let Instr::GetElem { dst, obj, key } = *instr else {
+            return false;
+        };
+        let base = self.frames[self.frames.len() - 1].base;
+        let Some((g, name)) = self.named(base, obj, key) else {
+            return false;
+        };
+        let Some(v) = (self.heap.obj(g).shape())
+            .and_then(|shape| self.lookup_cached(g, shape, name))
+            .and_then(|e| self.known_value(g, e, name))
+        else {
+            return false;
+        };
+        self.stack[base + usize::from(dst)] = v;
+        true
+    }
+
+    /// `SetElem` with a name if a cache knows how; returns whether it did.
+    #[inline(never)] // As above.
+    fn set_elem_known(&mut self, instr: &Instr) -> bool {
+        let Instr::SetElem { obj, key, src } = *instr else {
+            return false;
+        };
+        let base = self.frames[self.frames.len() - 1].base;
+        let Some((g, name)) = self.named(base, obj, key) else {
+            return false;
+        };
+        let v = self.stack[base + usize::from(src)].clone();
+        self.set_known(g, name, &v).is_some()
+    }
+
+    /// The value that `name` of `g` has by the cache entry `e` for its shape and prototype, unless
+    /// something gives it that has to be asked.
+    #[inline]
+    fn known_value(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Val> {
+        let o = self.heap.obj(g);
+        if !self.may_cache_get(&o.kind, name)
+            || (name == names::LENGTH && matches!(o.kind, ObjectKind::Array { .. }))
+        {
+            return None;
+        }
+        match e.kind {
+            IcKind::Own => o.data_at(e.slot),
+            IcKind::Absent if e.epoch == self.shapes.epoch() => Some(Val::UNDEFINED),
+            IcKind::Proto if e.epoch == self.shapes.epoch() => {
+                let holder = self.heap.obj(Gc::new(e.holder - 1));
+                (holder.data_at(e.slot)).or_else(|| holder.dict_data_at(e.slot, name))
+            }
+            _ => None,
+        }
     }
 
     /// Executes any instruction, in the full implementation of all of them (see `exec_slow`).
@@ -1869,47 +2071,6 @@ impl Runtime {
                         }
                         _ => unreachable!(),
                     };
-                    if let Some(g) = recv.as_object() {
-                        let o = self.heap.obj(g);
-                        let mut e = code.feedback.prop(ic);
-                        // A polymorphic site: the shared cache may know this receiver.
-                        if let Some(shape) = o.shape()
-                            && (e.shape != shape + 1
-                                || (e.kind != IcKind::Own && proto_key(o.proto) != e.proto))
-                            && let Some(m) = self.lookup_cached(g, shape, Atom(name))
-                        {
-                            code.feedback.set_prop(ic, m);
-                            e = m;
-                        }
-                        let o = self.heap.obj(g);
-                        if e.kind == IcKind::Own
-                            && o.shape().map(|s| s + 1) == Some(e.shape)
-                            && let Some(v) = o.data_at(e.slot)
-                        {
-                            r!(dst) = v;
-                            break 'body;
-                        }
-                        if e.kind == IcKind::Getter
-                            && matches!(o.kind, ObjectKind::TypedArray(_))
-                            && let Some(v) = self.cached_ta_length(g, e, Atom(name))
-                        {
-                            r!(dst) = v;
-                            break 'body;
-                        }
-                        // A cached getter that is bytecode runs in this loop.
-                        if let Some(f) = self.cached_bytecode_getter(g, e, Atom(name)) {
-                            self.push_closure_frame(
-                                f,
-                                Value::Object(g),
-                                &[],
-                                Value::Undefined,
-                                Ret::Reg(dst),
-                                false,
-                            )?;
-                            reload!();
-                            break 'body;
-                        }
-                    }
                     let o = recv.get();
                     let v = self.get_prop_ic(&o, Atom(name), ic, &code)?;
                     r!(dst) = Val::from(v);
@@ -2987,7 +3148,7 @@ impl Runtime {
     }
 
     /// The setter that inline cache entry `e` names for receiver `g` (as
-    /// [`Runtime::cached_bytecode_getter`]).
+    /// [`Runtime::cached_getter`]).
     fn cached_bytecode_setter(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Gc> {
         let recv = self.heap.obj(g);
         if e.kind != IcKind::Setter
@@ -3022,22 +3183,6 @@ impl Runtime {
         ic_kind_ok(kind)
             || (matches!(kind, ObjectKind::TypedArray(_))
                 && self.numeric_key(PropertyKey::Atom(name)).is_none())
-    }
-
-    /// The `length` of typed array `g` when inline cache entry `e` names its getter.
-    #[inline(never)] // The loop of the interpreter stays small.
-    fn cached_ta_length(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Val> {
-        self.ta_length_by(self.cached_getter(g, e, name)?, g)
-    }
-
-    /// The getter that inline cache entry `e` names for receiver `g`, when it still applies
-    /// and the getter is a plain bytecode function (so its frame can run in the loop).
-    fn cached_bytecode_getter(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Gc> {
-        let f = self.cached_getter(g, e, name)?;
-        match &self.heap.obj(f).kind {
-            ObjectKind::Function(c) if c.may_call_fast() && c.realm == self.realm => Some(f),
-            _ => None,
-        }
     }
 
     /// The getter that inline cache entry `e` names for receiver `g`, when it still applies.
@@ -3274,20 +3419,27 @@ impl Runtime {
         if site.shape == shape + 1 && site.kind == IcKind::Setter {
             return false;
         }
-        let name = code.names()[name as usize];
-        let Some(e) = self.set_cached(g, shape, name) else {
+        let Some(e) = self.set_known(g, code.names()[name as usize], v) else {
             return false;
         };
+        code.feedback.set_prop(ic, e);
+        true
+    }
+
+    /// Sets `name` of `g` to `v` by the shared cache, and returns its entry if it did.
+    #[inline]
+    fn set_known(&mut self, g: Gc, name: Atom, v: &Val) -> Option<IcEntry> {
+        let shape = self.heap.obj(g).shape()?;
+        let e = self.set_cached(g, shape, name)?;
         match e.kind {
             IcKind::Own => self
                 .heap
                 .obj_mut_storing(g, v)
                 .set_slot_at(e.slot, v.clone()),
             IcKind::Transition if self.add_cached(g, &e, v) => {}
-            _ => return false,
+            _ => return None,
         }
-        code.feedback.set_prop(ic, e);
-        true
+        Some(e)
     }
 
     /// `DefineNamed` off its cache: defines the property and records the shape transition
