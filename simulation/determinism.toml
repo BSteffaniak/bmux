@@ -41,6 +41,7 @@ forbid = [
     "security_framework_sys",
     "libsqlite3_sys",
     "system_configuration_sys",
+    "wayland_sys",
     "objc2_core_foundation",
     "objc2_security",
     "objc2_system_configuration",
