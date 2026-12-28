@@ -823,6 +823,7 @@ dependencies = [
  "switchy_async",
  "switchy_connect",
  "switchy_digest",
+ "switchy_fs",
  "switchy_log",
  "switchy_process",
  "switchy_thread",
