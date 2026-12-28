@@ -2881,6 +2881,7 @@ mod tests {
             selection_anchor: Some(AttachScrollbackPosition { line: 7, col: 2 }),
             captured_selection: None,
             pin: None,
+            opened_by_mouse: false,
         };
         let shown = |panes: &[Uuid]| panes.iter().copied().collect::<BTreeSet<_>>();
         // The layout without the pane may arrive before the client goes on, or not.
