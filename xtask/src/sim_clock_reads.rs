@@ -10,7 +10,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::artifacts::{Result, error};
+use crate::{
+    artifacts::{Result, error},
+    sim_program,
+};
 
 /// Callers whose real clock reads never reach a run (simvar's `SIMULATOR_CLOCK_READS_ALLOW`,
 /// to which the environment's own patterns are added):
@@ -46,7 +49,8 @@ pub fn check(
             .env("CARGO_PROFILE_RELEASE_DEBUG", "line-tables-only");
     };
 
-    let probe = probe_manifest(cargo, simulation)?;
+    let metadata = sim_program::metadata(cargo, simulation)?;
+    let probe = probe_manifest(&metadata)?;
     let mut build = Command::new(cargo);
     build
         .args([
@@ -75,7 +79,8 @@ pub fn check(
     let library = target
         .join("release")
         .join(format!("libswitchy_clock_probe.{extension}"));
-    let mut run = Command::new(target.join("release").join(name));
+    let program = sim_program::program(&metadata, name)?;
+    let mut run = Command::new(target.join("release").join(program));
     run.current_dir(simulation)
         .args(args)
         .env(preload, &library);
@@ -99,27 +104,8 @@ pub fn check(
 
 /// The manifest of the MoosicBox workspace the simulation workspace builds simvar from: the
 /// first directory above `simvar_harness`'s that holds `switchy_clock_probe`.
-fn probe_manifest(cargo: &std::ffi::OsStr, simulation: &Path) -> Result<PathBuf> {
-    let output = Command::new(cargo)
-        .current_dir(simulation)
-        .args(["metadata", "--format-version", "1"])
-        .output()?;
-    if !output.status.success() {
-        return Err(error(format!(
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| error(format!("cargo metadata printed no JSON: {e}")))?;
-    let harness = metadata
-        .get("packages")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|packages| {
-            packages
-                .iter()
-                .find(|package| package.get("name") == Some(&"simvar_harness".into()))
-        })
+fn probe_manifest(metadata: &serde_json::Value) -> Result<PathBuf> {
+    let harness = sim_program::package(metadata, "simvar_harness")
         .and_then(|package| package.get("manifest_path"))
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| error("the simulation workspace does not build simvar_harness"))?;
