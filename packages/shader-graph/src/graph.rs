@@ -517,7 +517,7 @@ impl Graph {
             .collect();
         let drawn = self.pool.take(&device, size, format, 1);
         self.run(encoder, chain, &work, (&source, &wanted), size, &drawn);
-        let last = work.last().map(|work| work.run.clone()).unwrap_or_default();
+        let last = work.last().map_or_default(|work| work.run.clone());
         let shown: Vec<Rect> = chain
             .target
             .visible
