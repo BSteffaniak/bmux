@@ -477,7 +477,7 @@ async fn run_new_session(cx: &Call, context: &NativeCommandContext) -> author::R
         Ok(ack) => {
             record_selected_context_outcome(cx, ack.id);
             if context.invocation_source.is_cli() {
-                println!("created session: {}", ack.id);
+                println!("created session: {}", created_session(&ack));
             }
             Ok(bmux_plugin_sdk::EXIT_OK)
         }
@@ -761,7 +761,7 @@ fn onward_host(cx: &Call, operation: &str) -> Result<PluginHostServices, String>
 async fn new_session_with_context(
     cx: &Call,
     name: Option<String>,
-) -> Result<SessionAck, NewSessionError> {
+) -> Result<bmux_contexts_plugin_api::contexts_commands::ContextAck, NewSessionError> {
     // CLI callers do not own context state. Let the activated contexts provider
     // allocate, bind and select in the caller's target runtime; do not preallocate
     // a session here, which would orphan it if context creation cannot run.
@@ -769,7 +769,7 @@ async fn new_session_with_context(
         reason: format!("contexts-commands/create-context failed: {error}"),
     };
     let host = onward_host(cx, "contexts-commands/create-context").map_err(failed)?;
-    let context = bmux_contexts_plugin_api::contexts_commands::v1::Client::remote(host)
+    bmux_contexts_plugin_api::contexts_commands::v1::Client::remote(host)
         .create_context(
             name,
             BTreeMap::from([("workspace".to_string(), "default".to_string())]),
@@ -778,8 +778,14 @@ async fn new_session_with_context(
         .map_err(|error| failed(error.to_string()))?
         .map_err(|error| NewSessionError::Failed {
             reason: format!("context creation failed: {error:?}"),
-        })?;
-    Ok(SessionAck { id: context.id })
+        })
+}
+
+/// The id of the session created for a context: what the other session commands know it by.
+fn created_session(
+    ack: &bmux_contexts_plugin_api::contexts_commands::ContextAck,
+) -> ::switchy_uuid::Uuid {
+    ack.session_id.unwrap_or(ack.id)
 }
 
 fn record_selected_context_outcome(cx: &Call, context_id: ::switchy_uuid::Uuid) {
@@ -1413,6 +1419,8 @@ mod tests {
             .with_outcome();
             let ack = new_session_with_context(&cx, name).await.unwrap();
             assert_eq!(ack.id, context_id);
+            // What `bmux new-session` prints is for `bmux kill-session`.
+            assert_eq!(created_session(&ack), session_id);
             assert_eq!(calls.load(Ordering::Relaxed), 1);
             // The CLI outcome path must publish the returned context, not the
             // different underlying session id.
