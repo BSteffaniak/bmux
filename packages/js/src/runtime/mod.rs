@@ -524,7 +524,10 @@ pub struct Runtime {
     pub(crate) heap: Heap,
     pub(crate) atoms: Atoms,
     pub(crate) shapes: Shapes,
-    pub(crate) intrinsics: Intrinsics,
+    /// The current realm's, behind a pointer: entering another realm changes only that.
+    pub(crate) intrinsics: Box<Intrinsics>,
+    /// `intrinsics.global`, for the inline caches of globals.
+    pub(crate) global: Gc,
     /// The current realm (its intrinsics, global lexical bindings and `RegExp` fast-path state
     /// are the fields here).
     pub(crate) realm: u32,
@@ -743,6 +746,7 @@ impl Runtime {
     }
 
     /// A runtime over `heap` and `atoms`, before its realm is made (or copied in).
+    #[allow(clippy::too_many_lines)] // A line per field.
     fn with_heap(options: RuntimeOptions, heap: Heap, mut atoms: Atoms) -> Self {
         let clock = options.clock.unwrap_or_else(|| Box::new(|| 0.0));
         let typeof_atoms = ops::TYPEOF_NAMES.map(|name| atoms.intern_str(name));
@@ -750,7 +754,8 @@ impl Runtime {
             heap,
             atoms,
             shapes: Shapes::new(),
-            intrinsics: Intrinsics::default(),
+            intrinsics: Box::default(),
+            global: Gc::new(0),
             realm: 0,
             realms: vec![None],
             global_lex_counter: 1,

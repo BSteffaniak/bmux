@@ -128,7 +128,8 @@ remember their realm: calling another realm's function runs it there (its
 errors, array
 literals and sloppy `this` come from that realm), so objects pass between realms
 directly.
-Switching swaps the realm-scoped fields (a cold path); a single-realm runtime
+Switching swaps the realm-scoped fields, the large ones by their pointers (a call into another
+realm switches up to four times); a single-realm runtime
 pays one
 comparison per frame change. A host scope that calls back in can switch with
 `enter_realm` (it

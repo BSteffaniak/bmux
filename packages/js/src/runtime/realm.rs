@@ -168,10 +168,10 @@ impl Realm {
 /// the [`Runtime`] fields, which `Runtime::switch_realm` swaps).
 #[derive(Default)]
 pub struct RealmState {
-    pub intrinsics: Intrinsics,
+    pub intrinsics: Box<Intrinsics>,
     pub global_lex: super::GlobalLexTable,
     pub global_lex_version: u32,
-    pub regexp_fast: crate::builtins::regexp::RegExpFast,
+    pub regexp: Box<crate::builtins::regexp::RegExpRealm>,
     pub compile_hook: Option<super::eval::CompileHook>,
 }
 
@@ -199,7 +199,8 @@ impl Runtime {
         Realm(self.realm)
     }
 
-    /// Makes `realm` current, swapping the realm-scoped state.
+    /// Makes `realm` current, swapping the realm-scoped state: a few words, since every call
+    /// from one realm into another does it twice.
     #[cold]
     pub(crate) fn switch_realm(&mut self, realm: u32) {
         if realm == self.realm {
@@ -213,8 +214,8 @@ impl Runtime {
         std::mem::swap(&mut self.global_lex_version, &mut next.global_lex_version);
         std::mem::swap(&mut self.compile_hook, &mut next.compile_hook);
         // Compiled patterns are shared by every realm.
-        std::mem::swap(&mut self.regexp_fast, &mut next.regexp_fast);
-        self.regexp_fast.swap_compiled(&mut next.regexp_fast);
+        std::mem::swap(&mut self.regexp_fast.realm, &mut next.regexp);
+        self.global = self.intrinsics.global;
         let old = self.realm as usize;
         self.realms[old] = Some(next);
         self.realm = realm;
@@ -409,6 +410,7 @@ pub fn init(rt: &mut Runtime) {
     // other object has the same ones to share the shapes with.
     let global = rt.heap.alloc(Object::new_dict(Some(op), GLOBALS));
     rt.intrinsics.global = global;
+    rt.global = global;
     crate::builtins::install(rt);
     rt.scratch.clear();
 }

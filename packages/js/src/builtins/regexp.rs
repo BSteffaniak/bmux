@@ -30,14 +30,8 @@ pub struct RegExpFastImage {
 
 #[derive(Debug, Default)]
 pub struct RegExpFast {
-    /// The shape of a fresh `RegExp` object (only `lastIndex`, at slot 0).
-    instance_shape: Option<ShapeId>,
-    /// `RegExp.prototype` properties and the function each must still hold.
-    proto: [Option<(PropertyKey, Gc)>; GETTERS + 2],
-    /// The original `RegExp[@@species]` getter.
-    species: Option<Gc>,
-    /// Where the last full check found the functions above.
-    places: std::cell::Cell<Option<Places>>,
+    /// The current realm's, behind a pointer: entering another realm changes only that.
+    pub(crate) realm: Box<RegExpRealm>,
     /// Compiled patterns by source, then pattern flags: a literal evaluated again (a regular
     /// expression literal in a function makes a new object per call) and `new RegExp` with a
     /// source seen before share the compiled pattern and its automata.
@@ -48,6 +42,19 @@ pub struct RegExpFast {
     /// The cache's share of the memory of the patterns in it (objects count theirs), as of
     /// the last collection.
     compiled_bytes: usize,
+}
+
+/// What the fast paths of a realm compare with.
+#[derive(Debug, Default)]
+pub struct RegExpRealm {
+    /// The shape of a fresh `RegExp` object (only `lastIndex`, at slot 0).
+    instance_shape: Option<ShapeId>,
+    /// `RegExp.prototype` properties and the function each must still hold.
+    proto: [Option<(PropertyKey, Gc)>; GETTERS + 2],
+    /// The original `RegExp[@@species]` getter.
+    species: Option<Gc>,
+    /// Where the last full check found the functions above.
+    places: std::cell::Cell<Option<Places>>,
 }
 
 /// The shapes `RegExp.prototype` and `RegExp` had when the functions the fast paths rely on
@@ -98,27 +105,23 @@ impl RegExpFast {
     /// objects compile theirs again).
     pub(crate) const fn image(&self) -> RegExpFastImage {
         RegExpFastImage {
-            instance_shape: self.instance_shape,
-            proto: self.proto,
-            species: self.species,
+            instance_shape: self.realm.instance_shape,
+            proto: self.realm.proto,
+            species: self.realm.species,
         }
     }
 
     /// The fast-path state a realm image kept, with an empty compiled-pattern cache.
     pub(crate) fn from_image(image: &RegExpFastImage) -> Self {
         Self {
-            instance_shape: image.instance_shape,
-            proto: image.proto,
-            species: image.species,
+            realm: Box::new(RegExpRealm {
+                instance_shape: image.instance_shape,
+                proto: image.proto,
+                species: image.species,
+                places: std::cell::Cell::default(),
+            }),
             ..Self::default()
         }
-    }
-
-    /// Swaps the compiled-pattern caches (they stay with the runtime when realms switch).
-    pub(crate) const fn swap_compiled(&mut self, other: &mut Self) {
-        std::mem::swap(&mut self.compiled, &mut other.compiled);
-        std::mem::swap(&mut self.literals, &mut other.literals);
-        std::mem::swap(&mut self.compiled_bytes, &mut other.compiled_bytes);
     }
 
     /// The compiled form of `pattern`, shared with every pattern of its source and flags, or
@@ -208,7 +211,7 @@ fn record_fast_paths(rt: &mut Runtime, getters: &[PropertyKey; GETTERS]) {
     let keys = [names::EXEC.into(), names::CONSTRUCTOR.into()]
         .into_iter()
         .chain(getters.iter().copied());
-    for (slot, k) in rt.regexp_fast.proto.iter_mut().zip(keys) {
+    for (slot, k) in rt.regexp_fast.realm.proto.iter_mut().zip(keys) {
         *slot = rt
             .heap
             .obj(rp)
@@ -216,7 +219,7 @@ fn record_fast_paths(rt: &mut Runtime, getters: &[PropertyKey; GETTERS]) {
             .and_then(|p| slot_function(&p.slot))
             .map(|g| (k, g));
     }
-    rt.regexp_fast.species = rt
+    rt.regexp_fast.realm.species = rt
         .heap
         .obj(rt.intrinsics.regexp)
         .get_own(&rt.shapes, symbols::SPECIES.into())
@@ -227,7 +230,7 @@ fn record_fast_paths(rt: &mut Runtime, getters: &[PropertyKey; GETTERS]) {
 /// slot 0, nothing else).
 fn fresh_shape(rt: &Runtime, r: Gc) -> bool {
     let o = rt.heap.obj(r);
-    Some(o.shape_id()) == rt.regexp_fast.instance_shape && matches!(o.props, Props::Shaped(_))
+    Some(o.shape_id()) == rt.regexp_fast.realm.instance_shape && matches!(o.props, Props::Shaped(_))
 }
 
 /// Whether the `RegExp` protocol is unobservable on `r` (see [`RegExpFast`]).
@@ -237,7 +240,7 @@ fn is_pristine(rt: &Runtime, r: Gc) -> bool {
     if !matches!(o.kind, ObjectKind::RegExp(_)) || o.proto != Some(rp) || !fresh_shape(rt, r) {
         return false;
     }
-    let fast = &rt.regexp_fast;
+    let fast = &rt.regexp_fast.realm;
     let proto = rt.heap.obj(rp);
     let constructor = rt.heap.obj(rt.intrinsics.regexp);
     if proto.proto != Some(rt.intrinsics.object_prototype) {
@@ -468,7 +471,7 @@ impl Runtime {
         self.heap.set_shaped_slots(g, &[last_index], shape);
         if proto == rp {
             // Shapes are collected when unused, so the latest fresh object's is the current one.
-            self.regexp_fast.instance_shape = Some(self.heap.obj(g).shape_id());
+            self.regexp_fast.realm.instance_shape = Some(self.heap.obj(g).shape_id());
         }
         Ok(g)
     }
@@ -1621,7 +1624,7 @@ mod tests {
             super::is_pristine(rt, v.as_object().unwrap())
         };
         assert!(pristine(&mut rt, ""));
-        assert!(rt.regexp_fast.places.get().is_some());
+        assert!(rt.regexp_fast.realm.places.get().is_some());
         // Each change with what undoes it; none changes a shape unless it adds a property.
         for (change, undo) in [
             (

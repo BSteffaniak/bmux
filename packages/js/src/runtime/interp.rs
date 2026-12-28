@@ -1549,7 +1549,7 @@ impl Runtime {
                         .map_or(Value::Undefined, Value::Object);
                     r!(dst) = Val::from(v);
                 }
-                Instr::LoadGlobalObject { dst } => r!(dst) = Val::object(self.intrinsics.global),
+                Instr::LoadGlobalObject { dst } => r!(dst) = Val::object(self.global),
                 Instr::CheckTdz { src, name } => {
                     if r!(src).is_empty() {
                         let n = self.atom_str(name);
@@ -4061,7 +4061,7 @@ impl Runtime {
         code: &FunctionCode,
         typeof_: bool,
     ) -> JsResult<Value> {
-        let g = self.intrinsics.global;
+        let g = self.global;
         if ic != u32::MAX {
             let e = code.feedback.global(ic);
             if e.epoch == self.global_lex_version {
@@ -4142,7 +4142,7 @@ impl Runtime {
                 (!b.value.is_empty()).then(|| Val::from(&b.value))
             }
             IcKind::Own | IcKind::GlobalDict if e.epoch == self.global_lex_version => {
-                let o = self.heap.obj(self.intrinsics.global);
+                let o = self.heap.obj(self.global);
                 if e.kind == IcKind::Own {
                     if o.shape().map(|s| s + 1) != Some(e.shape) {
                         return None;
@@ -4164,7 +4164,7 @@ impl Runtime {
         ic: u32,
         code: &FunctionCode,
     ) -> JsResult<()> {
-        let g = self.intrinsics.global;
+        let g = self.global;
         let e = code.feedback.global(ic);
         if e.kind == IcKind::GlobalLex
             && let Some(b) = self.global_lex.at_mut(e.slot)

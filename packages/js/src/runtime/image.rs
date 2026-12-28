@@ -120,7 +120,8 @@ impl RealmImage {
         debug_assert!(rt.atoms.base().is_some_and(|b| Arc::ptr_eq(b, &self.base)));
         let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         rt.shapes = s.shapes.clone();
-        rt.intrinsics = s.intrinsics.clone();
+        *rt.intrinsics = s.intrinsics.clone();
+        rt.global = rt.intrinsics.global;
         rt.global_lex = s.global_lex.clone();
         rt.global_lex_version = s.global_lex_version;
         rt.global_lex_counter = s.global_lex_counter;
@@ -676,7 +677,7 @@ fn capture(rt: &mut Runtime, base: &Arc<AtomBase>) -> Result<RealmImage, Decline
     let scripts = named.scripts;
     let state = State {
         shapes: rt.shapes.clone(),
-        intrinsics: rt.intrinsics.clone(),
+        intrinsics: (*rt.intrinsics).clone(),
         global_lex: rt.global_lex.clone(),
         global_lex_version: rt.global_lex_version,
         global_lex_counter: rt.global_lex_counter,
