@@ -7,6 +7,14 @@ forbid = [
     # This process's executable goes through the pane runtime's platform layer.
     "bmux_plugin::retain_executable",
     "bmux_plugin::executable_sha256",
+    # The clipboard of the machine the simulation runs on; simulated machines have none.
+    "bmux_clipboard::Clipboard",
+    "bmux_clipboard::copy_png_image",
+    "bmux_clipboard::copy_text",
+    "bmux_clipboard::native_text",
+    "bmux_clipboard::read_payload",
+    "bmux_clipboard::read_payload_detailed",
+    "bmux_clipboard::read_text",
     # The standard streams of a simulated program are `switchy_process`'s.
     "print!",
     "println!",

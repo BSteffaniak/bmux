@@ -34,5 +34,5 @@ fail-on-warnings = ["bmux_raster/fail-on-warnings"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-reason = "the system's clipboard; simulated machines have none"
+reason = "The clipboard of the machine the simulation runs on. Simulated machines have none: the attach client's reader is compiled out of simulation builds, and simulation/determinism.toml forbids the entry points."
 runs   = false

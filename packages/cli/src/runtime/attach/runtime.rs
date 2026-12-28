@@ -20575,31 +20575,41 @@ fn schedule_remote_clipboard_sync(
         trigger = trigger.label(),
         "remote clipboard local payload read scheduled off hot path"
     );
-    let task = switchy_async::task::spawn_blocking(move || {
-        let read_result = bmux_clipboard::read_payload_detailed(prefer_image)
-            .map_err(|error| error.to_string())?;
-        let source = read_result.source.as_str().to_string();
-        let attempts = read_result.report.attempts_summary();
-        let payload = read_result.payload;
-        let mime = payload.mime().to_string();
-        let (bytes, text) = match payload {
-            bmux_clipboard::ClipboardPayload::Text(text) => (text.as_bytes().to_vec(), Some(text)),
-            bmux_clipboard::ClipboardPayload::ImagePng(bytes) => (bytes, None),
-        };
-        Ok(ClipboardReadPayload {
-            mime,
-            bytes,
-            text,
-            source,
-            attempts,
-        })
-    });
+    let task = switchy_async::task::spawn_blocking(move || read_local_clipboard(prefer_image));
     view_state.pending_clipboard_read = Some(PendingClipboardRead {
         trigger_label: trigger.label(),
         started_at: now,
         sync_config,
         task,
     });
+}
+
+/// What this machine's clipboard holds.
+#[cfg(not(feature = "simulator"))]
+fn read_local_clipboard(prefer_image: bool) -> std::result::Result<ClipboardReadPayload, String> {
+    let read_result =
+        bmux_clipboard::read_payload_detailed(prefer_image).map_err(|error| error.to_string())?;
+    let source = read_result.source.as_str().to_string();
+    let attempts = read_result.report.attempts_summary();
+    let payload = read_result.payload;
+    let mime = payload.mime().to_string();
+    let (bytes, text) = match payload {
+        bmux_clipboard::ClipboardPayload::Text(text) => (text.as_bytes().to_vec(), Some(text)),
+        bmux_clipboard::ClipboardPayload::ImagePng(bytes) => (bytes, None),
+    };
+    Ok(ClipboardReadPayload {
+        mime,
+        bytes,
+        text,
+        source,
+        attempts,
+    })
+}
+
+/// A simulated machine has no clipboard: never read that of the machine the simulation runs on.
+#[cfg(feature = "simulator")]
+fn read_local_clipboard(_prefer_image: bool) -> std::result::Result<ClipboardReadPayload, String> {
+    Err("a simulated machine has no clipboard".to_owned())
 }
 
 async fn complete_remote_clipboard_sync(
