@@ -4629,6 +4629,42 @@ extends = ["zellij_compat", "tmux_compat"]
     }
 
     #[test]
+    fn built_in_profiles_search_and_move_in_scroll_mode() {
+        for profile in ["tmux_compat", "zellij_compat"] {
+            let path = temp_config_path();
+            let text = format!("[composition]\nactive_profile = \"{profile}\"\n");
+            std::fs::write(&path, text).expect("write temp config");
+            let bindings = BmuxConfig::load_from_path(&path)
+                .expect("failed loading config")
+                .keybindings;
+            let enter = if profile == "tmux_compat" {
+                bindings.runtime.get("[")
+            } else {
+                bindings.global.get("ctrl+s")
+            };
+            assert_eq!(enter.map(String::as_str), Some("enter_scroll_mode"));
+            for (key, action) in [
+                ("/", "search_forward"),
+                ("?", "search_backward"),
+                ("n", "search_next"),
+                ("shift+n", "search_previous"),
+                ("w", "move_cursor_next_word"),
+                ("b", "move_cursor_previous_word"),
+                ("e", "move_cursor_word_end"),
+                ("0", "move_cursor_line_start"),
+                ("$", "move_cursor_line_end"),
+                ("ctrl+u", "scroll_up_half_page"),
+                ("ctrl+d", "scroll_down_half_page"),
+                ("shift+v", "begin_line_selection"),
+                ("ctrl+v", "begin_block_selection"),
+            ] {
+                let bound = bindings.scroll.get(key).map(String::as_str);
+                assert_eq!(bound, Some(action), "{key} in {profile}");
+            }
+        }
+    }
+
+    #[test]
     fn composition_built_in_zellij_uses_passthrough_defaults() {
         let path = temp_config_path();
         std::fs::write(

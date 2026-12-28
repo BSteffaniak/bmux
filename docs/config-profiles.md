@@ -112,7 +112,8 @@ key run one command, then keys go to the pane again; `ctrl+b ctrl+b` sends one
 `[keybindings.modes.normal.bindings]` work after the prefix too, as long as no
 key enters mode `normal`. `ctrl+b *` opens a
 [floating pane](floating-panes.md), or hides and shows those of the tab, and
-`ctrl+b @` floats or tiles the active pane.
+`ctrl+b @` floats or tiles the active pane. `ctrl+b [` enters scroll
+mode, whose keys are tmux's `copy-mode-vi` ones (see [Scroll mode](#scroll-mode)).
 
 ## Quick Preset: zellij
 
@@ -132,11 +133,37 @@ The profile follows Zellij's upstream `zellij-utils/assets/config/default.kdl`
 as its source of truth. Actions without a meaningful bmux equivalent are
 omitted rather than mapped to unrelated behavior. These currently include
 locked mode, pane/tab renaming, stacked panes, pane movement and
-groups, synchronized tabs, scrollback editing/search, session-manager UI, and
+groups, synchronized tabs, scrollback editing, session-manager UI, and
 writing a literal mode-prefix key. The profile turns the prefix off
 (`prefix = ""`), so `ctrl+a` goes to the program in the pane. Personal prefix
 schemes such as `ctrl+a` belong in user configuration, not this compatibility
 profile.
+
+## Scroll mode
+
+Every profile here uses the default keys of scroll mode. They are vi's, and
+`[keybindings.scroll]` replaces them.
+
+| Keys                    | Actions                                                                      |
+| ----------------------- | ---------------------------------------------------------------------------- |
+| `h` `j` `k` `l`, arrows | `move_cursor_left`, `_down`, `_up`, `_right`                                 |
+| `w` `b` `e`             | `move_cursor_next_word`, `move_cursor_previous_word`, `move_cursor_word_end` |
+| `0` `$`                 | `move_cursor_line_start`, `move_cursor_line_end`                             |
+| `ctrl+u` `ctrl+d`       | `scroll_up_half_page`, `scroll_down_half_page`                               |
+| `ctrl+b` `ctrl+f`       | `scroll_up_page`, `scroll_down_page`                                         |
+| `g` `shift+g`           | `scroll_top`, `scroll_bottom`                                                |
+| `/` `?`                 | `search_forward`, `search_backward`                                          |
+| `n` `shift+n`           | `search_next`, `search_previous`                                             |
+| `v` `shift+v` `ctrl+v`  | `begin_selection`, `begin_line_selection`, `begin_block_selection`           |
+| `y` `enter`             | `copy_scrollback`, `confirm_scrollback` (copies and leaves)                  |
+
+A search goes through the whole history, also of a frozen view, and shows its
+matches while the text is typed. The text is no pattern. Case matters once it has
+an upper case letter. It is at most 256 bytes, and is edited as in other prompts:
+`left`, `right`, `home`, `ctrl+a`, `ctrl+w`. `escape` gives up typing and goes
+back; after that, it stops a search that is still going. A search that was
+stopped, or that ended at 100,000 matches, does not go through output that comes
+later.
 
 ## Compose tmux + zellij + local overrides
 
