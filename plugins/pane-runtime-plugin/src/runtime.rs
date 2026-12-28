@@ -12536,7 +12536,10 @@ impl SessionRuntimeManager {
             .ok_or(SessionRuntimeError::NotFound)?;
 
         if pane.exited.load(Ordering::SeqCst) {
-            return Err(SessionRuntimeError::Closed);
+            return Err(SessionRuntimeError::PaneExited {
+                session: owner_session_id,
+                pane: focused_pane_id,
+            });
         }
 
         // Scene visibility and write authorization above establish this producer's
@@ -24465,6 +24468,66 @@ exit 7"#
                 Ok(response.payload)
             }
         }
+    }
+
+    /// The session of a pane whose program ended is still there, so typing into it does not say
+    /// that it is gone, but what became of the program.
+    #[switchy_async::test]
+    async fn attach_input_into_an_exited_pane_says_why_it_exited() {
+        use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
+            AttachCommandError, v1::AttachRuntimeCommands as _,
+        };
+
+        let session = SessionId(crate::ids::new_uuid());
+        let client = ClientId(crate::ids::new_uuid());
+        let pane_id = crate::ids::new_uuid();
+        let mut runtime = runtime_with_panes(&[pane_id]);
+        let pane = runtime.panes.get_mut(&pane_id).unwrap();
+        pane.exited.store(true, Ordering::SeqCst);
+        let reason = Arc::clone(&pane.exit_reason);
+        let host = pane.host.clone();
+        let mut manager = manager_with_runtime(session, runtime);
+        manager.host = host.clone();
+        let handle = bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+            ServerSessionRuntimeAdapter::new(Arc::new(Mutex::new(manager))),
+        );
+        host.install_runtime(|handles| {
+            handles.session = Some(handle.clone());
+        });
+        handle.0.begin_attach(session, client).unwrap();
+        handle.0.set_client_write_permission(session, client, true);
+        crate::handlers::attach_commands::mark_test_local_attach_stream(&host, client, session);
+        let plugin = crate::PaneRuntimePlugin::default();
+        *plugin.host.write().unwrap() = host;
+        let typed = || async {
+            let context = local_service_context(
+                "bmux.cli",
+                Some(client.0),
+                "bmux.pane_runtime.write",
+                bmux_plugin_sdk::ServiceKind::Command,
+                "attach-runtime-commands",
+                "attach-input",
+                Vec::new(),
+            );
+            let call =
+                bmux_plugin_sdk::author::Call::detached().with_service_context(Arc::new(context));
+            plugin
+                .attach_input(&call, session.0, b"hello".to_vec())
+                .await
+                .expect("attach-input provider should succeed")
+        };
+
+        let failed = |reason: &str| {
+            Err(AttachCommandError::Failed {
+                reason: reason.to_string(),
+            })
+        };
+        assert_eq!(
+            typed().await.map(|_| ()),
+            failed("the pane's program is not running")
+        );
+        *reason.lock().unwrap() = Some("failed to start shell".to_string());
+        assert_eq!(typed().await.map(|_| ()), failed("failed to start shell"));
     }
 
     #[switchy_async::test]

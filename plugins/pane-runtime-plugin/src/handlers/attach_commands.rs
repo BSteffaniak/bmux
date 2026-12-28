@@ -846,7 +846,8 @@ async fn retarget_attach_stream(
             error @ (SessionRuntimeError::ResponseBudgetExceeded
             | SessionRuntimeError::FrozenScrollbackFull
             | SessionRuntimeError::FrozenScrollbackTooLarge
-            | SessionRuntimeError::InputProducersFull),
+            | SessionRuntimeError::InputProducersFull
+            | SessionRuntimeError::PaneExited { .. }),
         ) => Err(failed(error.to_string()).into()),
         Err(error @ SessionRuntimeError::PrivateInput) => Err(AttachCommandError::Denied {
             reason: error.to_string(),
@@ -1183,7 +1184,8 @@ async fn begin_open_attach(
             error @ (SessionRuntimeError::ResponseBudgetExceeded
             | SessionRuntimeError::FrozenScrollbackFull
             | SessionRuntimeError::FrozenScrollbackTooLarge
-            | SessionRuntimeError::InputProducersFull),
+            | SessionRuntimeError::InputProducersFull
+            | SessionRuntimeError::PaneExited { .. }),
         ) => Err(failed(error.to_string()).into()),
         Err(error @ SessionRuntimeError::PrivateInput) => Err(AttachCommandError::Denied {
             reason: error.to_string(),
@@ -1386,6 +1388,14 @@ pub fn attach_input(
                     .unwrap_or_else(|_| u32::try_from(data_len).unwrap_or(u32::MAX)),
             },
         ),
+        // As `pane-direct-input` answers: the session is there, and its pane says what became of
+        // its program.
+        Err(error @ SessionRuntimeError::PaneExited { session, pane }) => Err(failed(
+            runtime
+                .0
+                .pane_state_reason(session, pane)
+                .unwrap_or_else(|| error.to_string()),
+        )),
         Err(SessionRuntimeError::NotFound | SessionRuntimeError::Closed) => {
             Err(AttachCommandError::SessionNotFound)
         }
@@ -1414,7 +1424,8 @@ pub fn attach_output(
             error @ (SessionRuntimeError::ResponseBudgetExceeded
             | SessionRuntimeError::FrozenScrollbackFull
             | SessionRuntimeError::FrozenScrollbackTooLarge
-            | SessionRuntimeError::InputProducersFull),
+            | SessionRuntimeError::InputProducersFull
+            | SessionRuntimeError::PaneExited { .. }),
         ) => Err(failed(error.to_string())),
         Err(error @ SessionRuntimeError::PrivateInput) => Err(AttachCommandError::Denied {
             reason: error.to_string(),
