@@ -6123,6 +6123,24 @@ impl PaneFrameReplica {
     }
 }
 
+/// Move the clipboard writes among `signals` to every client's replica of the pane.
+fn queue_clipboard_writes(
+    signals: &mut Vec<PaneSignal>,
+    replicas: &switchy_thread::sync::Mutex<BTreeMap<ClientId, PaneFrameReplica>>,
+) {
+    signals.retain(|signal| {
+        let PaneSignal::ClipboardWrite { selection, text } = signal else {
+            return true;
+        };
+        if let Ok(mut replicas) = replicas.lock() {
+            for replica in replicas.values_mut() {
+                replica.clipboard_write(selection, text);
+            }
+        }
+        false
+    });
+}
+
 #[derive(Clone)]
 struct PaneAttachDataRef {
     pane_id: Uuid,
@@ -10335,19 +10353,17 @@ impl SessionRuntimeManager {
                                 // Output (a program drawing, a prompt) is when a
                                 // foreground job starts or ends: look again.
                                 foreground_for_reader.request();
+                                // Only for the clients viewing the pane, in their frames: there
+                                // before they are told of the output, as one that takes its frame
+                                // at once would miss the write until the pane's next output.
+                                queue_clipboard_writes(
+                                    &mut reader_state.signals,
+                                    &frame_replicas_for_reader,
+                                );
                                 // Tell clients new output is available, once until they
                                 // take it, coalescing thousands of per-chunk writes.
                                 output_dirty_for_reader.arrived(&host, &home_for_reader, pane_id);
                                 for signal in reader_state.signals.drain(..) {
-                                    if let PaneSignal::ClipboardWrite { selection, text } = signal {
-                                        // Only for the clients viewing the pane, in their frames.
-                                        if let Ok(mut replicas) = frame_replicas_for_reader.lock() {
-                                            for replica in replicas.values_mut() {
-                                                replica.clipboard_write(&selection, &text);
-                                            }
-                                        }
-                                        continue;
-                                    }
                                     // Retain before publishing, so anyone woken by
                                     // the event reads the new value.
                                     if let Ok(mut retained) = signals_for_reader.lock() {
