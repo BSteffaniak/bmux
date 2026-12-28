@@ -57,6 +57,18 @@ except subprocess.TimeoutExpired:
 }
 trap cleanup_sandboxes EXIT
 
+# Where a shell is: /bin, or where NixOS keeps it, or else on PATH.
+shell_path() {
+  local dir
+  for dir in /bin /run/current-system/sw/bin; do
+    if [[ -x "$dir/$1" ]]; then
+      echo "$dir/$1"
+      return
+    fi
+  done
+  command -v "$1" || echo "$1"
+}
+
 run_case() {
   local shell_bin="$1"
   local keybind="${2:-0}"
@@ -116,7 +128,7 @@ print(f"artifact: {path} sha256={digest.hexdigest()}")
 PY
 
 run_case /bin/sh
-run_case /bin/bash
-run_case /run/current-system/sw/bin/fish
-run_case /bin/zsh
+run_case "$(shell_path bash)"
+run_case "$(shell_path fish)"
+run_case "$(shell_path zsh)"
 run_case /bin/sh 1
