@@ -209,8 +209,8 @@ A directory with a `shader.toml` of the same content can have several passes, im
 `[shader]` has `name`, `version`, `description`, `author`, `license` and `targets`
 (`["window", "pane"]`).
 
-`[[parameter]]` is something to turn. `type` is `float`, `int`, `bool`, `color`, `vec2` or `enum`,
-with a `default` and, where they apply, `min`, `max`, `step` and `choices`. `label`, `about`, `group`
+`[[parameter]]` is something to turn. `type` is `float`, `int`, `bool`, `color`, `vec2`,
+`vec3`, `vec4` or `enum`, with a `default` and, where they apply, `min`, `max`, `step` and `choices`. `label`, `about`, `group`
 and `unit` are for the panel. Shaders read `params.NAME`.
 
 `[[pass]]` draws once over the target or into a texture. A single file that names none draws itself

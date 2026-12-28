@@ -106,6 +106,8 @@ impl Timeline {
 pub struct Motion {
     /// When it last went on.
     stepped: Option<Instant>,
+    /// When it was to go on then. Counting from here, small delays do not add up.
+    beat: Option<Instant>,
     /// What the uniforms say, held between steps so that a frame drawn for something else
     /// does not make this effect draw everything again.
     time: f32,
@@ -118,6 +120,7 @@ impl Default for Motion {
     fn default() -> Self {
         Self {
             stepped: None,
+            beat: None,
             time: 0.0,
             delta: 0.0,
             frame: 0,
@@ -150,6 +153,7 @@ impl Motion {
     /// Takes the clock's new start.
     pub const fn rewound(&mut self) {
         self.stepped = None;
+        self.beat = None;
         self.time = 0.0;
     }
 
@@ -171,7 +175,11 @@ impl Motion {
                 let since = self
                     .stepped
                     .map(|stepped| now.saturating_duration_since(stepped));
-                if !self.moving || since.is_none_or(|since| since + EARLY >= interval) {
+                let due = self
+                    .beat
+                    .filter(|_| self.moving)
+                    .map(|beat| beat + interval);
+                if due.is_none_or(|due| now + EARLY >= due) {
                     // The first step after standing still is as long as any other.
                     self.delta = since
                         .filter(|_| self.moving)
@@ -181,6 +189,10 @@ impl Motion {
                     self.time = timeline.seconds(now);
                     self.frame = self.frame.wrapping_add(1).max(0);
                     self.stepped = Some(now);
+                    // After a long delay it goes on from now: it does not catch up.
+                    self.beat = due
+                        .filter(|due| now.saturating_duration_since(*due) < interval / 2)
+                        .or(Some(now));
                 }
             }
             None => self.delta = 0.0,
@@ -228,7 +240,7 @@ impl Motion {
             // One last frame shows it settled. Nobody looks at a hidden window.
             return (self.moving && power.visible).then_some(now);
         };
-        let next = self.stepped.map_or(now, |stepped| stepped + interval);
+        let next = self.beat.map_or(now, |beat| beat + interval);
         // Or when it settles, if that is sooner.
         let settles = policy
             .moves_for_ms()
@@ -298,6 +310,35 @@ mod tests {
         assert!(last.key_time.abs() < f32::EPSILON);
         assert!((last.time_delta - 0.1).abs() < 1.0e-3);
         assert_eq!(last.frame, 31);
+    }
+
+    #[test]
+    fn small_delays_do_not_slow_it_down() {
+        let policy = policy(AnimationMode::Animated);
+        let start = Instant::now();
+        let timeline = Timeline::new(start);
+        let moment = Moment::default();
+        let mut motion = Motion::default();
+        let mut uniforms = FrameUniforms::default();
+        let mut steps = |late: fn(u32) -> u64| {
+            let mut at = Vec::new();
+            let mut now = start;
+            for turn in 0..100 {
+                now = motion.due(now, &policy, AWAKE, &moment).expect("it moves")
+                    + Duration::from_millis(late(turn));
+                motion.step((&timeline, now), &policy, AWAKE, &moment, &mut uniforms);
+                at.push((now - start).as_millis());
+            }
+            motion = Motion::default();
+            at
+        };
+        // Ten frames a second, each a little late: still ten a second.
+        let small = steps(|_| 3);
+        assert!((9_800..9_920).contains(&small[99]), "{small:?}");
+        // One that is late by more than two frames is not followed by a burst.
+        let once = steps(|turn| if turn == 50 { 250 } else { 0 });
+        assert_eq!(once[50] - once[49], 350);
+        assert_eq!(once[51] - once[50], 100);
     }
 
     #[test]
