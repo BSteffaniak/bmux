@@ -1442,6 +1442,7 @@ cli-command cluster-workspace-list "List the cluster's workspaces" {
 
 cli-command cluster-workspace-attach "Attach to a cluster workspace" {
     alias cluster workspace attach;
+    owns-terminal;
     positional 0 name: string required value-name "NAME";
 }
 

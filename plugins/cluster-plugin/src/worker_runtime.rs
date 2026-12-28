@@ -597,7 +597,8 @@ where
     /// # Errors
     ///
     /// Returns missing execution, stale generation, invalid lease, local runtime, or lock
-    /// failures; nothing is observed then.
+    /// failures, or that an execution's pane went down with an earlier run of this bmux; nothing
+    /// is observed then.
     pub async fn observe(
         &self,
         client_id: switchy_uuid::Uuid,
@@ -623,6 +624,12 @@ where
                 inner
                     .fence
                     .validate_observation(&expected, authority, now_unix_ms, verified)?;
+                // Its pane would never send a frame, and the viewer would wait for one.
+                if entry.execution.state == WorkerExecutionState::Unavailable {
+                    return Err(WorkerServiceError::Unavailable {
+                        reason: "its program ended when bmux stopped there".to_string(),
+                    });
+                }
                 observed.push(bmux_cluster_plugin_api::cluster_types::ObservedExecution {
                     execution_id: authority.execution_id.clone(),
                     generation: authority.generation,
@@ -2710,7 +2717,9 @@ mod tests {
             Err(WorkerServiceError::AuthorityMismatch)
         ));
         assert!(matches!(
-            registry.observe(client, &[observe], 0, 1_000_000).await,
+            registry
+                .observe(client, std::slice::from_ref(&observe), 0, 1_000_000)
+                .await,
             Err(WorkerServiceError::LeaseExpired)
         ));
 
@@ -2737,6 +2746,11 @@ mod tests {
         };
         assert_eq!(missing.state, WorkerExecutionState::Unavailable);
         assert_eq!(missing.authority, execution.authority);
+        // Whoever would watch it is told, instead of waiting for a screen that never comes.
+        assert!(matches!(
+            registry.observe(client, &[observe], 0, 100).await,
+            Err(WorkerServiceError::Unavailable { .. })
+        ));
         assert_eq!(
             registry
                 .reconcile(Vec::new())
