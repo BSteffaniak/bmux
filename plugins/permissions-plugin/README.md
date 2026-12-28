@@ -25,6 +25,8 @@ latency-sensitive permission checks.
 - **`remote-role-commands`** / **`remote-role-state`** (`owner-local`) -- set,
   clear and read the role of a remote principal (a paired device): `full` or
   `view-only`
+- **`remote-rights`** (`owner-local`) -- what a remote principal may do besides
+  using services: `may-run-commands`, which `full` may and `view-only` may not
 
 ## Remote access
 
