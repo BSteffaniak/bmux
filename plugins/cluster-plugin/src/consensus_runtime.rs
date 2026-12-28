@@ -501,32 +501,71 @@ fn endpoint_config() -> Config {
     }
 }
 
-/// At most one outstanding call per peer. Every endpoint RPC holds shared host
-/// callback capacity for its whole round trip (peer proof, dispatch, reply),
+/// At most one outstanding call per peer, and one vote request beside it. Every endpoint RPC
+/// holds shared host callback capacity for its whole round trip (peer proof, dispatch, reply),
 /// so unbounded fan-out under a slow peer would starve the host. A message to
 /// a busy peer is dropped as a lossy network would; the engine retries.
+///
+/// Except for votes, which it asks for once in a term: one dropped behind a call that hangs (the
+/// last append of the leader this node was, say) lost the election, and so did the next ones. A
+/// vote request waits for no append, and behind another vote request until that one is answered
+/// or a newer term's takes its place.
 struct PeerBoundedTransport<T> {
     inner: Arc<T>,
-    busy: switchy_thread::sync::Mutex<BTreeMap<NodeId, Arc<switchy_async::sync::Semaphore>>>,
+    lanes: switchy_thread::sync::Mutex<BTreeMap<NodeId, Lanes>>,
+}
+
+/// What may be under way to one peer.
+#[derive(Clone)]
+struct Lanes {
+    calls: Arc<switchy_async::sync::Semaphore>,
+    votes: Arc<switchy_async::sync::Semaphore>,
+    /// The highest term a vote was asked for in.
+    asked: Arc<switchy_thread::sync::atomic::AtomicU64>,
 }
 
 impl<T: Transport> PeerBoundedTransport<T> {
     fn new(inner: Arc<T>) -> Self {
         Self {
             inner,
-            busy: switchy_thread::sync::Mutex::default(),
+            lanes: switchy_thread::sync::Mutex::default(),
         }
     }
 
-    fn admit(&self, to: NodeId) -> Option<switchy_async::sync::OwnedSemaphorePermit> {
-        self.busy
+    fn lanes(&self, to: NodeId) -> Lanes {
+        self.lanes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(to)
-            .or_insert_with(|| Arc::new(switchy_async::sync::Semaphore::new(1)))
+            .or_insert_with(|| Lanes {
+                calls: Arc::new(switchy_async::sync::Semaphore::new(1)),
+                votes: Arc::new(switchy_async::sync::Semaphore::new(1)),
+                asked: Arc::default(),
+            })
             .clone()
-            .try_acquire_owned()
-            .ok()
+    }
+
+    fn admit(&self, to: NodeId) -> Option<switchy_async::sync::OwnedSemaphorePermit> {
+        self.lanes(to).calls.try_acquire_owned().ok()
+    }
+
+    fn ask_for_vote(
+        &self,
+        to: NodeId,
+        term: u64,
+        message: crate::consensus_engine::Message,
+    ) -> crate::consensus_driver::Reply {
+        use switchy_thread::sync::atomic::Ordering;
+        let lanes = self.lanes(to);
+        lanes.asked.fetch_max(term, Ordering::SeqCst);
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let _permit = lanes.votes.acquire_owned().await.ok()?;
+            if lanes.asked.load(Ordering::SeqCst) > term {
+                return None;
+            }
+            inner.call(to, message).await
+        })
     }
 }
 
@@ -536,6 +575,9 @@ impl<T: Transport> Transport for PeerBoundedTransport<T> {
         to: NodeId,
         message: crate::consensus_engine::Message,
     ) -> crate::consensus_driver::Reply {
+        if let crate::consensus_engine::Message::Vote { term, .. } = &message {
+            return self.ask_for_vote(to, term.0, message);
+        }
         let Some(permit) = self.admit(to) else {
             return Box::pin(async { None });
         };

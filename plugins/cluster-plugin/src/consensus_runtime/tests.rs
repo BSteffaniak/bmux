@@ -1157,3 +1157,55 @@ async fn a_request_hears_why_the_node_did_not_start() {
         assert_eq!(request.await.unwrap(), answer);
     }
 }
+
+/// Tells each call it gets, and answers none.
+struct SilentTransport(switchy_async::sync::mpsc::UnboundedSender<Message>);
+
+impl Transport for SilentTransport {
+    fn call(&self, _: NodeId, message: Message) -> Reply {
+        let _ = self.0.send(message);
+        Box::pin(std::future::pending())
+    }
+
+    fn send_snapshot(
+        &self,
+        _: NodeId,
+        _: crate::consensus_model::Term,
+        _: u64,
+        _: SnapshotObject,
+        _: crate::consensus_driver::Moved,
+    ) -> Reply {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// The engine asks for a vote once in a term: a call that hangs must not cost the election.
+#[switchy_async::test]
+async fn a_vote_is_asked_for_beside_a_call_that_hangs() {
+    let (told, mut calls) = switchy_async::sync::mpsc::unbounded_channel();
+    let transport = PeerBoundedTransport::new(Arc::new(SilentTransport(told)));
+    let peer = NodeId::from(7);
+    let append = |seq| Message::Append {
+        term: crate::consensus_model::Term(1),
+        seq,
+        previous: None,
+        entries: Vec::new(),
+        leader_commit: None,
+    };
+    let vote = |term| Message::Vote {
+        term: crate::consensus_model::Term(term),
+        last_log: None,
+    };
+    let _hangs = transport.call(peer, append(1));
+    assert_eq!(calls.recv().await, Some(append(1)));
+    assert_eq!(transport.call(peer, append(2)).await, None);
+
+    let asked = switchy_async::task::spawn(transport.call(peer, vote(2)));
+    assert_eq!(calls.recv().await, Some(vote(2)));
+    // While that one is unanswered the next waits, and only the newest is still worth asking.
+    let old = switchy_async::task::spawn(transport.call(peer, vote(3)));
+    let _new = switchy_async::task::spawn(transport.call(peer, vote(4)));
+    asked.abort();
+    assert_eq!(calls.recv().await, Some(vote(4)));
+    assert_eq!(old.await.unwrap(), None);
+}
