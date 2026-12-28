@@ -58,6 +58,19 @@ pub trait Dom {
     /// A node's children in document order.
     fn children(&self, node: NodeId) -> Vec<NodeId>;
 
+    /// The fragment that holds the contents of a `template` element. They are not its
+    /// children, and not in the document.
+    fn template_contents(&self, node: NodeId) -> Option<NodeId> {
+        let _ = node;
+        None
+    }
+
+    /// The `template` element whose contents the fragment `node` holds.
+    fn template_host(&self, node: NodeId) -> Option<NodeId> {
+        let _ = node;
+        None
+    }
+
     /// A node's kind, or `None` when it does not exist.
     fn kind(&self, node: NodeId) -> Option<NodeKind>;
 
@@ -150,8 +163,8 @@ pub trait Dom {
     /// Create a detached comment.
     fn create_comment(&mut self, text: &str) -> NodeId;
 
-    /// Replace an element's children with `html` parsed as a fragment in the
-    /// element's context.
+    /// Replace an element's children (the contents of a `template`) with `html` parsed as a
+    /// fragment in the element's context.
     ///
     /// # Errors
     ///

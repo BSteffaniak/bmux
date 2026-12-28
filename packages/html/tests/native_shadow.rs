@@ -217,3 +217,33 @@ fn focus_order_follows_tabindex_then_the_flat_tree() {
         ["pos1", "pos2", "a", "inner1", "slotted", "inner2", "link"]
     );
 }
+
+#[test]
+fn templates_in_a_shadow_tree_have_contents() {
+    let engine = HtmlEngine::native();
+    let document = engine
+        .load(
+            "<body><div id=host></div><script>
+            const root = document.getElementById('host').attachShadow({ mode: 'open' });
+            root.innerHTML = '<template><i>a</i></template><p>b</p>';
+            window.root = root;
+            </script></body>",
+            None,
+            PagePolicy::default(),
+        )
+        .unwrap();
+    for (script, expected) in [
+        ("root.firstChild.content.firstChild.outerHTML", "<i>a</i>"),
+        ("root.innerHTML", "<template><i>a</i></template><p>b</p>"),
+        (
+            "root.lastChild.outerHTML = '<template>c</template>d'; root.innerHTML",
+            "<template><i>a</i></template><template>c</template>d",
+        ),
+        (
+            "root.append(root.firstChild.content.cloneNode(true)); root.lastChild.outerHTML",
+            "<i>a</i>",
+        ),
+    ] {
+        assert_eq!(document.evaluate(script).unwrap(), expected, "{script}");
+    }
+}

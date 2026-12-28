@@ -67,6 +67,12 @@ fn node_of(document: &bmux_html::Document, id: &str) -> bmux_html::models::NodeI
         .unwrap()
 }
 
+/// `script` with a `return` before its last statement.
+fn returning(script: &str) -> String {
+    let at = script.rfind("; ").map_or(0, |at| at + 2);
+    format!("{}return {}", &script[..at], &script[at..])
+}
+
 fn eval(document: &bmux_html::Document, source: &str) -> String {
     document.evaluate(source).expect("evaluate")
 }
@@ -571,6 +577,118 @@ macro_rules! script_suite {
                 for how in eval(&document, "Object.keys(make).join()").split(',') {
                     let told = eval(&document, &format!("run('{how}')"));
                     assert_eq!(told, "capture,attribute,1", "{how}");
+                }
+            }
+
+            #[test]
+            fn templates_hold_their_contents_apart() {
+                let document = load(r#"<body><div id="box"></div>
+                <template id="parsed"><i>in</i><template><b>deep</b></template></template><script>
+                    window.html = '<i class="x">a</i><template><b>deep</b></template>c';
+                    window.box = document.getElementById('box');
+                    window.made = () => { const t = document.createElement('template'); t.innerHTML = html; return t; };
+                    window.told = (t) => [t.childNodes.length, t.content.childNodes.length, t.innerHTML === html,
+                        t.content.firstChild.className, t.content.querySelector('template').content.firstChild.outerHTML].join();
+                    window.fails = (f) => { try { f(); return 'nothing'; } catch (e) { return e.name; } };
+                </script></body>"#);
+                const TOLD: &str = "0,3,true,x,<b>deep</b>";
+                for (script, expected) in [
+                    // Contents are a fragment of their own, always the same one.
+                    ("const t = made(); told(t)", TOLD),
+                    ("const t = made(); [t.content === t.content, t.content.nodeType, t.content.nodeName, t.content instanceof DocumentFragment, t.content.parentNode, t.content.isConnected].join()", "true,11,#document-fragment,true,,false"),
+                    ("const t = made(); [t.content.firstChild.parentNode === t.content, t.content.firstChild.getRootNode() === t.content, t.contains(t.content.firstChild), t.content.contains(t.content.firstChild)].join()", "true,true,false,true"),
+                    ("const t = made(); [t.textContent, t.content.textContent, t.querySelector('i'), t.content.querySelectorAll('b').length].join()", ",ac,,0"),
+                    ("const t = document.getElementById('parsed'); [t.childNodes.length, t.innerHTML, t.content.lastChild.content.textContent, document.querySelector('b')].join()", "0,<i>in</i><template><b>deep</b></template>,deep,"),
+                    // Written and read through the template.
+                    ("const t = made(); t.outerHTML === '<template>' + html + '</template>'", "true"),
+                    ("const t = made(); const old = t.content.firstChild; t.innerHTML = 'x'; [t.content.childNodes.length, t.innerHTML, old.parentNode].join()", "1,x,"),
+                    ("const t = made(); t.content.append(document.createElement('u'), 'd'); t.innerHTML === html + '<u></u>d'", "true"),
+                    ("const t = made(); t.content.textContent = 'only'; t.innerHTML", "only"),
+                    ("const t = made(); t.append('child'); [t.innerHTML === html, t.childNodes.length, t.textContent].join()", "true,1,child"),
+                    ("const t = document.createElement('template'); t.innerHTML = '<tr><td>1</td></tr>'; t.innerHTML", "<tr><td>1</td></tr>"),
+                    // Copies have contents of their own, and only deep ones.
+                    ("const t = made(), c = t.cloneNode(true); c.content.append('!'); [c.content === t.content, told(t), c.innerHTML === html + '!'].join()", "false,0,3,true,x,<b>deep</b>,true"),
+                    ("told(document.importNode(made(), true))", TOLD),
+                    ("made().cloneNode(false).content.childNodes.length", "0"),
+                    ("const c = made().content.cloneNode(true); [c.nodeType, c.childNodes.length, c.querySelector('template').innerHTML].join()", "11,3,<b>deep</b>"),
+                    ("const t = made(), c = document.importNode(t.content, true); box.replaceChildren(c); [box.innerHTML === html, t.innerHTML === html].join()", "true,true"),
+                    ("const d = document.createElement('div'); d.append(made()); told(d.cloneNode(true).firstChild)", TOLD),
+                    // The contents themselves can move.
+                    ("const t = made(); box.replaceChildren(t.content); [box.innerHTML === html, t.content.childNodes.length, t.innerHTML].join()", "true,0,"),
+                    // Around, on and inside a template.
+                    ("box.innerHTML = '<template>' + html + '</template>'; told(box.firstChild)", TOLD),
+                    ("box.innerHTML = '<p></p>'; box.firstChild.outerHTML = '<template>' + html + '</template>'; told(box.firstChild)", TOLD),
+                    ("box.innerHTML = ''; box.insertAdjacentHTML('beforeend', '<template>' + html + '</template>'); told(box.firstChild)", TOLD),
+                    ("const t = made(); t.content.firstChild.outerHTML = '<u></u><s></s>'; [t.content.childNodes.length, t.content.firstChild.outerHTML].join()", "4,<u></u>"),
+                    ("const t = made(); t.content.firstChild.insertAdjacentHTML('afterend', '<u></u>'); t.content.childNodes[1].outerHTML", "<u></u>"),
+                    ("const t = made(); t.insertAdjacentHTML('beforeend', '<u></u>'); [t.firstChild.outerHTML, t.innerHTML === html].join()", "<u></u>,true"),
+                    // What a template is in does not go into it.
+                    ("const t = made(); fails(() => t.content.append(t))", "HierarchyRequestError"),
+                    ("const t = made(); const d = document.createElement('div'); d.append(t); fails(() => t.content.querySelector('template').content.firstChild.append(d))", "HierarchyRequestError"),
+                    ("const e = document.createElement('template'); let d = e.content; for (let i = 0; i < 40; i++) d = d.appendChild(document.createElement('div')); fails(() => d.append(e))", "HierarchyRequestError"),
+                ] {
+                    let told = eval(&document, &format!("(() => {{ {} }})()", returning(script)));
+                    assert_eq!(told, expected, "{script}");
+                }
+            }
+
+            #[test]
+            fn contents_of_templates_are_told_to_observers_and_stay_inert() {
+                let document = load(r#"<body><div id="box"></div>
+                <template id="parsed"><script>ran.push('parsed')</script></template><script>
+                    window.ran = [];
+                    customElements.define('x-made', class extends HTMLElement { constructor() { super(); ran.push('made'); } });
+                    const box = document.getElementById('box');
+                    const t = document.createElement('template');
+                    box.append(t);
+                    new MutationObserver((all) => { for (const r of all) ran.push(r.target === t.content, r.addedNodes.length); }).observe(t.content, { childList: true });
+                    t.innerHTML = '<x-made></x-made><script>ran.push("never")<\/script><template><script>ran.push("never")<\/script></template>';
+                    ran.push('inert');
+                    box.append(t.content.firstChild.cloneNode());
+                    box.append(t.content.cloneNode(true).querySelector('script'), t.content.lastChild.content.cloneNode(true));
+                    box.append(document.getElementById('parsed').content.cloneNode(true));
+                    box.append(document.createRange().createContextualFragment('<script>ran.push("range")<\/script>'));
+                </script></body>"#);
+                assert_eq!(eval(&document, "ran.join()"), "inert,made,parsed,range,true,3");
+            }
+
+            #[test]
+            fn a_template_and_its_contents_are_kept_and_freed_together() {
+                let document = load(r#"<body><template id="t"><b>a</b></template></body>"#);
+                // (A document whose template nobody holds, and one that only a node inside is held of.)
+                eval(&document, "document.getElementById('t').content.firstChild.id; 0");
+                document.collect_garbage().unwrap();
+                assert_eq!(eval(&document, "document.getElementById('t').innerHTML"), "<b>a</b>");
+                eval(&document, "(() => { const t = document.createElement('template'); t.innerHTML = '<i>1</i><i>2</i>'; window.kept = t.content.firstChild; window.frag = t.content; })(); 0");
+                document.collect_garbage().unwrap();
+                assert_eq!(eval(&document, "kept.nextSibling.outerHTML + (kept.parentNode === frag)"), "<i>2</i>true");
+                eval(&document, "window.frag = null; 0");
+                document.collect_garbage().unwrap();
+                assert_eq!(eval(&document, "kept.nextSibling.outerHTML + kept.parentNode.nodeType"), "<i>2</i>11");
+                let before = document.with_page(|hosted| hosted.page.borrow().memory_bytes()).unwrap();
+                eval(&document, "for (let i = 0; i < 2000; i++) { const t = document.createElement('template'); t.innerHTML = '<i>' + 'x'.repeat(500) + '</i>'; t.content.firstChild.id; } 0");
+                document.collect_garbage().unwrap();
+                document.collect_garbage().unwrap();
+                let after = document.with_page(|hosted| hosted.page.borrow().memory_bytes()).unwrap();
+                assert!(after < before + 50_000, "{before} -> {after}");
+            }
+
+            #[test]
+            fn markup_beside_and_in_an_element_is_parsed_as_what_is_there() {
+                let document = load(r#"<body><table><tbody id="rows"><tr id="row"><td>1</td></tr></tbody></table><script>
+                    window.rows = document.getElementById('rows');
+                    window.row = document.getElementById('row');
+                    window.fails = (f) => { try { f(); return 'nothing'; } catch (e) { return e.name; } };
+                </script></body>"#);
+                for (script, expected) in [
+                    ("rows.insertAdjacentHTML('beforeend', '<tr><td>2</td></tr>'); rows.lastChild.outerHTML", "<tr><td>2</td></tr>"),
+                    ("row.insertAdjacentHTML('beforebegin', '<tr><td>0</td></tr>'); rows.firstChild.outerHTML", "<tr><td>0</td></tr>"),
+                    ("row.outerHTML = '<tr><td>new</td></tr>'; rows.childNodes[1].outerHTML", "<tr><td>new</td></tr>"),
+                    ("fails(() => document.createElement('p').insertAdjacentHTML('afterend', 'x'))", "NoModificationAllowedError"),
+                    ("fails(() => { document.documentElement.outerHTML = 'x'; })", "NoModificationAllowedError"),
+                    ("fails(() => rows.insertAdjacentHTML('middle', 'x'))", "SyntaxError"),
+                ] {
+                    assert_eq!(eval(&document, script), expected, "{script}");
                 }
             }
 

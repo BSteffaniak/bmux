@@ -221,7 +221,7 @@ impl Bindings {
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             self.forget(node);
-            stack.extend(host.children(node));
+            stack.extend(host.owned(node));
         }
     }
 
@@ -409,6 +409,7 @@ fn create_wrapper<'js, R: JsRuntime<'js>>(
         Some(9) => rt.get(classes, "Document")?,
         Some(3) => rt.get(classes, "Text")?,
         Some(8) => rt.get(classes, "Comment")?,
+        Some(11) => rt.get(classes, "DocumentFragment")?,
         Some(1) => {
             let tag = s.host.tag_name(node).unwrap_or_default();
             if tag == "bmux-fragment" {
@@ -771,7 +772,7 @@ fn removed<'js, R: JsRuntime<'js>>(rt: &R, s: &State, removed: Vec<NodeId>) -> J
             let mut nodes = vec![child];
             let mut at = 0;
             while at < nodes.len() {
-                nodes.extend(s.host.children(nodes[at]));
+                nodes.extend(s.host.owned(nodes[at]));
                 at += 1;
             }
             if !listening.is_empty() && nodes.iter().any(|n| listening.contains(n)) {
@@ -1553,7 +1554,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
         while let Some(a) = at {
             // (Only a node with something inside contains another one: asked in deep trees.)
             steps += 1;
-            if steps == 32 && s.host.children(child).is_empty() {
+            if steps == 32 && s.host.owned(child).is_empty() {
                 break;
             }
             if a == child {
@@ -1562,7 +1563,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
                     "The new child element contains the parent.",
                 ));
             }
-            at = s.host.parent(a);
+            at = s.host.owner(a);
         }
         s.host
             .insert_before(parent, child, reference)

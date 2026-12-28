@@ -131,6 +131,10 @@ struct SimNode {
     text: String,
     parent: Option<u64>,
     children: Vec<u64>,
+    /// The fragment with the contents, of a template.
+    contents: Option<u64>,
+    /// The template that this fragment has the contents of.
+    host: Option<u64>,
     style: BTreeMap<String, String>,
 }
 
@@ -144,6 +148,8 @@ impl SimNode {
             text: String::new(),
             parent: None,
             children: Vec::new(),
+            contents: None,
+            host: None,
             style: BTreeMap::new(),
         }
     }
@@ -230,9 +236,10 @@ impl SimulatorPage {
     /// Build a parsed node, with what is in it, whose parent is in `namespace` (`None` for HTML).
     fn build(&mut self, parsed: Parsed, namespace: Option<&str>) -> u64 {
         let (id, inner, children) = self.make(parsed, namespace);
+        let into = self.contents(id).unwrap_or(id);
         for child in children {
             let child = self.build(child, inner.as_deref());
-            self.attach(id, child, None);
+            self.attach(into, child, None);
         }
         id
     }
@@ -275,7 +282,26 @@ impl SimulatorPage {
             Parsed::Text(text) | Parsed::Comment(text) => node.text = text,
         }
         self.nodes.insert(id, node);
+        self.add_contents(id);
         (id, inner, inside)
+    }
+
+    /// Give an HTML template the fragment for its contents.
+    fn add_contents(&mut self, id: u64) {
+        let is_template = |node: &SimNode| node.tag == "template" && node.namespace.is_none();
+        if self.nodes.get(&id).is_some_and(is_template) {
+            let contents = self.alloc(NodeKind::Other);
+            if let Some(node) = self.nodes.get_mut(&contents) {
+                node.host = Some(id);
+            }
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.contents = Some(contents);
+            }
+        }
+    }
+
+    fn contents(&self, id: u64) -> Option<u64> {
+        self.nodes.get(&id)?.contents
     }
 
     /// Add nodes of the source up to the next script that the parser would run, which is given,
@@ -412,12 +438,12 @@ impl SimulatorPage {
         };
         match node.kind {
             NodeKind::Text => out.push_str(&node.text),
-            NodeKind::Element | NodeKind::Document => {
+            NodeKind::Element | NodeKind::Document | NodeKind::Other => {
                 for &child in &node.children {
                     self.text_of(child, out);
                 }
             }
-            _ => {}
+            NodeKind::Comment => {}
         }
     }
 
@@ -645,6 +671,14 @@ impl Dom for SimulatorPage {
             .map_or_default(|node| node.children.iter().copied().map(NodeId).collect())
     }
 
+    fn template_contents(&self, node: NodeId) -> Option<NodeId> {
+        self.contents(node.0).map(NodeId)
+    }
+
+    fn template_host(&self, node: NodeId) -> Option<NodeId> {
+        self.nodes.get(&node.0)?.host.map(NodeId)
+    }
+
     fn kind(&self, node: NodeId) -> Option<NodeKind> {
         self.nodes.get(&node.0).map(|node| node.kind)
     }
@@ -750,12 +784,13 @@ impl Dom for SimulatorPage {
         } else {
             namespace
         };
-        for child in self.children(node) {
+        let into = self.contents(node.0).unwrap_or(node.0);
+        for child in self.children(NodeId(into)) {
             self.detach(child.0);
         }
         for parsed in parse::parse(html) {
             let child = self.build(parsed, inner.as_deref());
-            self.attach(node.0, child, None);
+            self.attach(into, child, None);
         }
         self.load_images();
         self.record(DomOperation::SetText {
@@ -774,6 +809,7 @@ impl Dom for SimulatorPage {
         if let Some(node) = self.nodes.get_mut(&id) {
             node.tag = tag.to_ascii_lowercase();
         }
+        self.add_contents(id);
         self.record(DomOperation::CreateElement {
             node: NodeId(id),
             tag: tag.to_ascii_lowercase(),
@@ -892,15 +928,15 @@ impl Dom for SimulatorPage {
 
     fn release(&mut self, node: NodeId) {
         let mut freed = 0;
-        let detached_root = self
-            .nodes
-            .get(&node.0)
-            .is_some_and(|entry| entry.parent.is_none() && node.0 != DOCUMENT);
+        let detached_root = self.nodes.get(&node.0).is_some_and(|entry| {
+            entry.parent.is_none() && entry.host.is_none() && node.0 != DOCUMENT
+        });
         if detached_root && !self.connected(node.0) {
             let mut subtree = vec![node.0];
-            self.descendants(node.0, &mut subtree);
-            for id in subtree {
-                if self.nodes.remove(&id).is_some() {
+            while let Some(id) = subtree.pop() {
+                if let Some(entry) = self.nodes.remove(&id) {
+                    subtree.extend(entry.children);
+                    subtree.extend(entry.contents);
                     self.images.remove(&id);
                     self.events.forget(id);
                     freed += 1;

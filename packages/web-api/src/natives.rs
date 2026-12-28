@@ -679,12 +679,33 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("children", |s, rt, a| JsResult::Ok(
         a.node(0)?.map_or_default(|n| ids(s.host.children(n)))
     ));
+    // contents(id) -> the fragment with the contents of a template, or -1
+    native!("contents", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.template_contents(n))
+            .map_or(-1.0, number)
+    ));
+    // owner(id) -> the parent, or the template whose contents a fragment holds, or -1
+    native!("owner", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.owner(n))
+            .map_or(-1.0, number)
+    ));
+    // subtree(id, all) -> the nodes below, with the contents of templates when `all`
     native!("subtree", |s, rt, a| {
+        let all = a.boolean(1);
+        let inside = |n| {
+            if all {
+                s.host.owned(n)
+            } else {
+                s.host.children(n)
+            }
+        };
         let mut out = Vec::new();
-        let mut stack: Vec<NodeId> = a.node(0)?.map_or_default(|n| s.host.children(n));
+        let mut stack: Vec<NodeId> = a.node(0)?.map_or_default(inside);
         while let Some(at) = stack.pop() {
             out.push(number(at));
-            stack.extend(s.host.children(at));
+            stack.extend(inside(at));
         }
         JsResult::Ok(out)
     });
@@ -705,8 +726,8 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
                     break false;
                 }
                 steps += 1;
-                match s.host.parent(root) {
-                    Some(parent) => root = parent,
+                match s.host.owner(root) {
+                    Some(owner) => root = owner,
                     None => break s.host.node_type(root) != Some(9),
                 }
             };

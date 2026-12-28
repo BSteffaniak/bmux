@@ -50,6 +50,8 @@ pub const TEXT_NODE: u16 = 3;
 pub const COMMENT_NODE: u16 = 8;
 /// The DOM `nodeType` of a document.
 pub const DOCUMENT_NODE: u16 = 9;
+/// The DOM `nodeType` of a document fragment.
+pub const DOCUMENT_FRAGMENT_NODE: u16 = 11;
 
 /// A decoded image scripts can draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +166,21 @@ pub trait WebHost {
     fn parent(&self, node: NodeId) -> Option<NodeId>;
     /// A node's children in tree order.
     fn children(&self, node: NodeId) -> Vec<NodeId>;
+    /// The fragment that holds the contents of a `template` element (its `nodeType` is
+    /// [`crate::DOCUMENT_FRAGMENT_NODE`]); they are not its children.
+    fn template_contents(&self, node: NodeId) -> Option<NodeId>;
+    /// The `template` element whose contents the fragment `node` holds.
+    fn template_host(&self, node: NodeId) -> Option<NodeId>;
+    /// All that goes when `node` is released: its children and its template contents.
+    fn owned(&self, node: NodeId) -> Vec<NodeId> {
+        let mut nodes = self.children(node);
+        nodes.extend(self.template_contents(node));
+        nodes
+    }
+    /// What `node` is in: its parent, or its template when it holds the contents of one.
+    fn owner(&self, node: NodeId) -> Option<NodeId> {
+        self.parent(node).or_else(|| self.template_host(node))
+    }
     /// Whether a node is in the document.
     fn is_connected(&self, node: NodeId) -> bool;
     /// A new detached HTML element.

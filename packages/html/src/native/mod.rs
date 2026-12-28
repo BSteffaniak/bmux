@@ -2424,6 +2424,14 @@ impl Dom for NativePage {
         self.native.set_inner_html(node, html)
     }
 
+    fn template_contents(&self, node: NodeId) -> Option<NodeId> {
+        self.native.template_contents(node)
+    }
+
+    fn template_host(&self, node: NodeId) -> Option<NodeId> {
+        self.native.template_host(node)
+    }
+
     fn is_connected(&self, node: NodeId) -> bool {
         self.native.is_connected(node)
     }

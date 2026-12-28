@@ -55,6 +55,21 @@ impl Dom for NativeDom {
             .map_or_default(|id| self.dom.children(id).map(ext).collect())
     }
 
+    fn template_contents(&self, node: NodeId) -> Option<NodeId> {
+        self.dom
+            .node(self.id(node)?)
+            .element()?
+            .template_contents
+            .map(ext)
+    }
+
+    fn template_host(&self, node: NodeId) -> Option<NodeId> {
+        match self.dom.node(self.id(node)?).data {
+            NodeData::Fragment { host } => host.map(ext),
+            _ => None,
+        }
+    }
+
     fn kind(&self, node: NodeId) -> Option<NodeKind> {
         let id = self.id(node)?;
         Some(match self.dom.node(id).data {
@@ -190,6 +205,8 @@ impl Dom for NativeDom {
         if let Some(id) = self.id(node)
             && self.dom.parent(id).is_none()
             && !self.dom.is_connected(id)
+            // (The contents of a template go with it.)
+            && self.template_host(node).is_none()
         {
             let _ = self.dom.free(id);
         }

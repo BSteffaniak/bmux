@@ -52,16 +52,19 @@
   // Replace `node`'s children with the fragment `text` parses to (`innerHTML`, after its
   // Trusted Types check).
   function setInnerHTML(node, text) {
+    const into = contentsOf(node);
     // Wrappers for the old children only when an observer records them.
-    const removedIds = H.children(node[ID]);
+    const removedIds = H.children(into[ID]);
     const removed = observers.length ? removedIds.map(wrap) : null;
     htmlFragmentInto(node, text);
     // Scripts the fragment parser creates are "already started": they never run, not
     // even when moved into the document later (HTML, innerHTML / insertAdjacentHTML).
-    markScriptsStarted(node[ID]);
-    if (removed) mutated(node, "childList", { removedNodes: removed, addedNodes: node.childNodes });
+    markScriptsStarted(into[ID]);
+    if (removed) mutated(into, "childList", { removedNodes: removed, addedNodes: into.childNodes });
     repinRemoved(removedIds);
   }
+  // Where what is in `node` is: the contents of a template, else the node itself.
+  const contentsOf = (node) => node instanceof HTMLTemplateElement ? node.content : node;
   // Store a value that already passed its Trusted Types check.
   function withoutTrustedTypes(body) {
     const required = ttRequired;
@@ -202,7 +205,7 @@
   // node of it.
   function releaseIfUnreferenced(root) {
     if (H.kind(root) < 0 || alive(root)) return;
-    for (const n of H.subtree(root)) if (alive(n)) return;
+    for (const n of H.subtree(root, true)) if (alive(n)) return;
     H.release(root);
   }
 
@@ -226,6 +229,7 @@
     else if (kind === 3) obj = make(Text, id);
     else if (kind === 8) obj = make(Comment, id);
     else if (kind === 1) obj = createElementWrapper(id);
+    else if (kind === 11) obj = make(DocumentFragment, id);
     else obj = make(Node, id);
     if (!B) remember(id, obj);
     return obj;
@@ -245,11 +249,17 @@
     const cls = HTML_CLASSES[tag];
     const obj = make(cls || HTMLElement, id);
     const definition = ceDefinitions.get(tag);
-    if (definition) {
+    if (definition && !inTemplate(id)) {
       if (NATIVE_WRAPPERS) H.setWrapper(id, obj); else cache.set(id, new WeakRef(obj));
       upgradeElement(obj, definition);
     }
     return obj;
+  }
+
+  // Whether a node is in the contents of a template, where custom elements stay as they are.
+  function inTemplate(id) {
+    for (let p = H.parent(id); p >= 0; p = H.parent(id)) id = p;
+    return H.owner(id) >= 0;
   }
 
   function idOf(node) {
@@ -917,7 +927,7 @@
     constructor(message, name) {
       super(message === undefined ? "" : String(message));
       this.name = name || "Error";
-      this.code = { IndexSizeError: 1, HierarchyRequestError: 3, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, QuotaExceededError: 22, AbortError: 20, TimeoutError: 23, DataCloneError: 25 }[this.name] || 0;
+      this.code = { IndexSizeError: 1, HierarchyRequestError: 3, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, QuotaExceededError: 22, AbortError: 20, TimeoutError: 23, DataCloneError: 25 }[this.name] || 0;
     }
   }
 
@@ -954,8 +964,9 @@
         out.push(">");
         if (!svg && VOID.has(tag)) continue;
         next.push("</" + tag + ">");
-        inside(id);
-      } else if (kind === 9) inside(id);
+        const contents = tag === "template" ? H.contents(id) : -1;
+        inside(contents < 0 ? id : contents);
+      } else if (kind === 9 || kind === 11) inside(id);
     }
   }
 
@@ -987,10 +998,10 @@
     if (ref !== null && ref !== undefined && H.parent(ref[ID]) !== pid) {
       throw new DOMException("The node before which the new node is to be inserted is not a child of this node.", "NotFoundError");
     }
-    for (let a = pid, steps = 1; a >= 0; a = H.parent(a), steps++) {
+    for (let a = pid, steps = 1; a >= 0; a = H.owner(a), steps++) {
       if (a === cid) throw new DOMException("The new child element contains the parent.", "HierarchyRequestError");
       // (Only a node with something inside contains another one: asked in deep trees.)
-      if (steps === 32 && H.children(cid).length === 0) break;
+      if (steps === 32 && H.children(cid).length === 0 && H.contents(cid) < 0) break;
     }
     const oldParent = H.parent(cid);
     const leaving = ceDefinitions.size && H.connected(cid) ? customIn(cid) : null;
@@ -1126,19 +1137,29 @@
   function cloneInto(node, deep) {
     const next = [node[ID], -1];
     let root = null;
+    const inside = (id, copy) => {
+      const kids = H.children(id);
+      for (let i = kids.length - 1; i >= 0; i--) next.push(kids[i], copy);
+    };
     while (next.length > 0) {
       const into = next.pop(), id = next.pop();
       const kind = H.kind(id);
       let copy;
       if (kind === 3) copy = H.createText(H.text(id));
       else if (kind === 8) copy = H.createComment(H.text(id));
-      else if (kind === 1) {
-        const ns = H.ns(id);
-        copy = ns && ns !== XHTML ? H.createNS(ns, H.tag(id)) : H.create(H.tag(id));
+      else if (kind === 11) {
+        copy = H.create("bmux-fragment");
+        if (deep) inside(id, copy);
+      } else if (kind === 1) {
+        const ns = H.ns(id), tag = H.tag(id);
+        copy = ns && ns !== XHTML ? H.createNS(ns, tag) : H.create(tag);
         for (const name of H.attrNames(id)) H.setAttr(copy, name, H.getAttr(id, name));
+        // (A script that ran, or never will, has copies that do not run either.)
+        if (tag === "script" && ran.has(id)) ran.add(copy);
         if (deep) {
-          const kids = H.children(id);
-          for (let i = kids.length - 1; i >= 0; i--) next.push(kids[i], copy);
+          inside(id, copy);
+          const contents = tag === "template" ? H.contents(id) : -1;
+          if (contents >= 0) inside(contents, H.contents(copy));
         }
       } else throw new DOMException("cannot clone this node", "NotSupportedError");
       if (into >= 0) H.insert(into, copy, -1);
@@ -1387,6 +1408,22 @@
   function htmlFragmentInto(el, html) {
     H.setInner(el[ID], String(html));
   }
+  // The fragment that `html` parses to as what is in `context` (as in a `body` when that is
+  // no element, or the root). Its scripts never run.
+  function parseFragment(context, html) {
+    const id = context[ID];
+    const tag = context.nodeType === 1 ? H.tag(id) : "html";
+    const ns = H.ns(id);
+    const holder = tag === "html" ? H.create("body") : ns && ns !== XHTML ? H.createNS(ns, tag) : H.create(tag);
+    H.setInner(holder, html);
+    const contents = H.contents(holder);
+    const from = contents < 0 ? holder : contents;
+    markScriptsStarted(from);
+    const fragment = G.document.createDocumentFragment();
+    for (const c of H.children(from)) H.insert(fragment[ID], c, -1);
+    H.release(holder);
+    return fragment;
+  }
 
   // Event handler properties (`el.onclick = fn`) live with the node's listeners: a handler
   // keeps its node's wrapper alive while the node is connected, like a listener does.
@@ -1523,34 +1560,39 @@
     matches(sel) { return H.matches(this[ID], String(sel)); }
     webkitMatchesSelector(sel) { return this.matches(sel); }
     closest(sel) { for (let el = this; el; el = el.parentElement) if (el.matches(sel)) return el; return null; }
-    get innerHTML() { const out = []; for (const c of childIds(this)) serialize(c, out); return out.join(""); }
+    get innerHTML() { const out = []; for (const c of childIds(contentsOf(this))) serialize(c, out); return out.join(""); }
     set innerHTML(v) {
       // Inline (hot: frameworks decode entities through it): the Trusted Types check only
       // when a policy requires it.
       const text = v === null || v === undefined ? "" : ttRequired ? S().comply("TrustedHTML", v, "Element innerHTML") : String(v);
-      const removedIds = H.children(this[ID]);
+      const into = contentsOf(this);
+      const removedIds = H.children(into[ID]);
       const removed = observers.length ? removedIds.map(wrap) : null;
       htmlFragmentInto(this, text);
-      markScriptsStarted(this[ID]);
-      if (removed) mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
+      markScriptsStarted(into[ID]);
+      if (removed) mutated(into, "childList", { removedNodes: removed, addedNodes: into.childNodes });
       repinRemoved(removedIds);
     }
     get outerHTML() { return serializeNode(this); }
     set outerHTML(v) {
+      const html = trusted("TrustedHTML", v === null || v === undefined ? "" : v, "Element outerHTML");
       const p = this.parentNode;
       if (!p) return;
-      const holder = G.document.createElement("div");
-      setInnerHTML(holder, trusted("TrustedHTML", v === null || v === undefined ? "" : v, "Element outerHTML"));
+      if (p.nodeType === 9) throw new DOMException("The parent is the document.", "NoModificationAllowedError");
+      const fragment = parseFragment(p, html);
       const next = this.nextSibling;
       removeNode(this);
-      for (const c of holder.childNodes) p.insertBefore(c, next);
+      insertNode(p, fragment, next);
     }
     insertAdjacentHTML(where, html) {
-      const holder = G.document.createElement("div");
-      setInnerHTML(holder, trusted("TrustedHTML", html, "Element insertAdjacentHTML"));
-      const frag = G.document.createDocumentFragment();
-      for (const c of holder.childNodes) frag.appendChild(c);
-      this.insertAdjacentElement(where, frag);
+      html = trusted("TrustedHTML", html, "Element insertAdjacentHTML");
+      const at = String(where).toLowerCase();
+      let context = this;
+      if (at === "beforebegin" || at === "afterend") {
+        context = this.parentNode;
+        if (!context || context.nodeType === 9) throw new DOMException("The element has no parent to insert into.", "NoModificationAllowedError");
+      } else if (at !== "afterbegin" && at !== "beforeend") throw new DOMException("bad position", "SyntaxError");
+      this.insertAdjacentElement(at, parseFragment(context, html));
     }
     insertAdjacentElement(where, el) {
       switch (String(where).toLowerCase()) {
@@ -2009,7 +2051,13 @@
   htmlClass("script", HTMLScriptElement);
   const ran = new Set();
   function markScriptsStarted(rootId) {
-    for (const id of H.qsa(rootId, "script")) ran.add(id);
+    const roots = [rootId];
+    while (roots.length > 0) {
+      for (const id of H.qsa(roots.pop(), "script,template")) {
+        if (H.tag(id) === "script") ran.add(id);
+        else if (H.contents(id) >= 0) roots.push(H.contents(id));
+      }
+    }
   }
   function runInsertedScripts(rootId) {
     runScripts(H.kind(rootId) === 1 && H.tag(rootId) === "script" ? [rootId] : H.qsa(rootId, "script"));
@@ -2064,7 +2112,7 @@
   }
   htmlClass("table", HTMLTableElement);
   class HTMLTemplateElement extends HTMLElement {
-    get content() { const f = G.document.createDocumentFragment(); for (const c of this.childNodes) f.appendChild(c.cloneNode(true)); return f; }
+    get content() { return wrap(H.contents(this[ID])); }
   }
   htmlClass("template", HTMLTemplateElement);
   // An iframe's browsing context is another realm in this heap (see frames.rs): `null` on
@@ -3000,7 +3048,8 @@
     getClientRects() { return []; }
     createContextualFragment(html) {
       const holder = G.document.createElement("div");
-      setInnerHTML(holder, trusted("TrustedHTML", html, "Range createContextualFragment"));
+      // (Its scripts run once they are in the document.)
+      htmlFragmentInto(holder, trusted("TrustedHTML", html, "Range createContextualFragment"));
       const frag = G.document.createDocumentFragment();
       for (const c of holder.childNodes) frag.appendChild(c);
       return frag;

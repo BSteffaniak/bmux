@@ -444,6 +444,9 @@ impl WebHost for PageHost {
             NodeKind::Text => bmux_web_api::TEXT_NODE,
             NodeKind::Comment => bmux_web_api::COMMENT_NODE,
             NodeKind::Document => bmux_web_api::DOCUMENT_NODE,
+            NodeKind::Other if self.template_host(node).is_some() => {
+                bmux_web_api::DOCUMENT_FRAGMENT_NODE
+            }
             NodeKind::Other => 0,
         })
     }
@@ -462,6 +465,14 @@ impl WebHost for PageHost {
 
     fn children(&self, node: NodeId) -> Vec<NodeId> {
         self.page.borrow().children(node)
+    }
+
+    fn template_contents(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().template_contents(node)
+    }
+
+    fn template_host(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().template_host(node)
     }
 
     fn is_connected(&self, node: NodeId) -> bool {
@@ -1672,6 +1683,10 @@ impl QuickJs {
             let Some(node) = next else {
                 return Ok(());
             };
+            // (One in the contents of a template, or that a script before took out.)
+            if !self.host.page.borrow().is_connected(node) {
+                continue;
+            }
             self.evaluate_quietly("__bmux.refreshEvalGuard()")?;
             let (source, name) = {
                 let page = self.host.page.borrow();
