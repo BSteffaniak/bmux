@@ -445,6 +445,9 @@ fn panes_of_a_sleeping_machine_say_so_and_come_back() {
             left,
             right,
         } = Workspace::create(&nodes, 1, 2).await;
+        // Else the first key after it falls asleep waits for the next leader, as in
+        // `a_leader_that_falls_asleep_costs_the_other_panes_no_key`.
+        nodes.make_leader(0).await;
         let mut attached = nodes.attach(&cluster_id).await;
         attached.wait(&left, "ready:left").await;
         attached.wait(&right, "ready:right").await;
@@ -608,11 +611,9 @@ fn a_machine_that_stops_takes_only_its_own_pane_with_it() {
     });
 }
 
-/// The machine that stops leads the cluster: a pane of another machine loses no key while the
-/// next leader is chosen, though nothing was typed there before.
-#[test]
-#[serial]
-fn a_leader_that_stops_costs_the_other_panes_no_key() {
+/// The machine at 2 leads the cluster when `stop` ends it: a pane of another machine loses no key
+/// while the next leader is chosen, though nothing was typed there before.
+fn a_leader_goes_away(stop: impl FnOnce(&mut Nodes)) {
     run(async {
         let mut nodes = Nodes::start();
         let Workspace {
@@ -623,12 +624,27 @@ fn a_leader_that_stops_costs_the_other_panes_no_key() {
         nodes.make_leader(2).await;
         let mut attached = nodes.attach(&cluster_id).await;
         attached.wait(&left, "ready:left").await;
-        nodes.hosts[2].env.kill();
+        attached.wait(&right, "ready:right").await;
+        stop(&mut nodes);
         attached.arrives(&left, "alone").await;
         attached.unreachable(&right, "node-c").await;
         attached.arrives(&left, "still").await;
         attached.session.detach().await.expect("detach");
     });
+}
+
+/// Its connections close.
+#[test]
+#[serial]
+fn a_leader_that_stops_costs_the_other_panes_no_key() {
+    a_leader_goes_away(|nodes| nodes.hosts[2].env.kill());
+}
+
+/// Its connections stay open, and nobody answers on them.
+#[test]
+#[serial]
+fn a_leader_that_falls_asleep_costs_the_other_panes_no_key() {
+    a_leader_goes_away(|nodes| nodes.sleep(2));
 }
 
 /// Without a quorum a healthy pane is followed on, but nobody can let input through to it: the
