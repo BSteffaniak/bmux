@@ -1439,8 +1439,18 @@ impl ConsensusNode {
             {
                 return Ok(());
             }
+            let mut status = self.status_watch();
+            status.mark_unchanged();
             validate_admission_term(admission_term, self.current_term())?;
-            self.while_progressing(notified, &mut progress)
+            // Nothing may be applied here any more: when this node removes itself and another
+            // one, elected meanwhile, finishes that, all this one sees is that its term is over.
+            let moved = async {
+                switchy_async::select! {
+                    () = notified => {}
+                    _ = status.changed() => {}
+                }
+            };
+            self.while_progressing(moved, &mut progress)
                 .await
                 .ok_or_else(|| stalled("committed"))?;
         }

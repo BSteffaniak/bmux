@@ -1209,3 +1209,37 @@ async fn a_vote_is_asked_for_beside_a_call_that_hangs() {
     assert_eq!(calls.recv().await, Some(vote(4)));
     assert_eq!(old.await.unwrap(), None);
 }
+
+/// A leader that removes itself may never hear that the next one finished it: it must say that its
+/// term ended, for the leave to be asked for again, instead of waiting out [`QUORUM_WAIT`].
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_change_ends_with_the_term_though_nothing_more_is_applied() {
+    let network = MemoryNetwork::default();
+    let roots = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let ids = [NodeId::from(31), NodeId::from(32)];
+    let mut nodes = Vec::new();
+    for index in 0..2 {
+        nodes.push(start_node(roots[index].path(), ids[index], &network, index == 0).await);
+    }
+    assert_eq!(wait_for_leader(&[&nodes[0]]).await, ids[0]);
+    nodes[0]
+        .change_voters(ids.iter().map(|id| (*id, endpoint(*id))).collect())
+        .await
+        .unwrap();
+    let led = wait_for_leader(&[&nodes[0], &nodes[1]]).await;
+    let leader = nodes.iter().find(|node| node.node_id() == led).unwrap();
+    let other = if led == ids[0] { ids[1] } else { ids[0] };
+    let term = leader.current_term();
+    network.isolate(led);
+
+    let without_itself = Membership::new(
+        vec![std::iter::once(other).collect()],
+        std::iter::once((other, endpoint(other))).collect(),
+    )
+    .unwrap();
+    let ended = leader.membership_step(without_itself, term).await;
+    assert!(
+        matches!(ended, Err(ConsensusWriteError::LeadershipChanged(_))),
+        "{ended:?}"
+    );
+}
