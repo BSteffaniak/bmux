@@ -711,24 +711,46 @@ pub(crate) fn live_revision(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
 ) -> Result<LiveRevision, ExecutionError> {
-    with_pane(host, reference, |pane| {
-        let turn = pane.execution.turns.take();
-        let _size = pane.last_requested_size.lock().map_err(failed)?;
-        let grid = pane.terminal_grid.lock().map_err(failed)?;
-        drop(turn);
-        let durable_watermark = match pane.execution.writer().map_err(failed)? {
-            Some(writer) => writer.progress().map_err(failed)?.boundary.bytes,
-            None => pane.execution.output_watermark.load(Ordering::SeqCst),
-        };
-        Ok(LiveRevision {
-            grid_revision: grid.grid().revision(),
-            reset_revision: grid.grid().reset_revision(),
-            geometry_revision: pane.execution.geometry_revision.load(Ordering::SeqCst),
-            projected_watermark: pane.execution.output_watermark.load(Ordering::SeqCst),
-            durable_watermark,
-            capture_failure: pane.execution.capture_failure(),
-        })
+    let pane = ScreenSource::of(host, reference)?;
+    let turn = pane.execution.turns.take();
+    let _size = pane.size.lock().map_err(failed)?;
+    let grid = pane.grid.lock().map_err(failed)?;
+    drop(turn);
+    let durable_watermark = match pane.execution.writer().map_err(failed)? {
+        Some(writer) => writer.progress().map_err(failed)?.boundary.bytes,
+        None => pane.execution.output_watermark.load(Ordering::SeqCst),
+    };
+    Ok(LiveRevision {
+        grid_revision: grid.grid().revision(),
+        reset_revision: grid.grid().reset_revision(),
+        geometry_revision: pane.execution.geometry_revision.load(Ordering::SeqCst),
+        projected_watermark: pane.execution.output_watermark.load(Ordering::SeqCst),
+        durable_watermark,
+        capture_failure: pane.execution.capture_failure(),
     })
+}
+
+/// What a pane's screen is read from, kept to read it without the runtime manager: while a
+/// request waits for one pane, the others go on.
+struct ScreenSource {
+    size: Arc<Mutex<(u16, u16)>>,
+    grid: Arc<Mutex<bmux_terminal_grid::TerminalGridStream>>,
+    execution: Arc<ExecutionCapture>,
+}
+
+impl ScreenSource {
+    fn of(
+        host: &crate::runtime::PaneRuntimeHost,
+        reference: &ExecutionRef,
+    ) -> Result<Self, ExecutionError> {
+        with_pane(host, reference, |pane| {
+            Ok(Self {
+                size: Arc::clone(&pane.last_requested_size),
+                grid: Arc::clone(&pane.terminal_grid),
+                execution: Arc::clone(&pane.execution),
+            })
+        })
+    }
 }
 
 pub(crate) fn subscribe(
@@ -751,12 +773,13 @@ fn capture_screen(
     reference: &ExecutionRef,
     durable: bool,
 ) -> Result<(ExecutionScreen, LiveRevision), ExecutionError> {
-    let (snapshot, text, revision, barrier) = with_pane(host, reference, |pane| {
+    let pane = ScreenSource::of(host, reference)?;
+    let (snapshot, text, revision, barrier) = {
         // Capture immutable grid and its cursor in ONE geometry/grid transaction.
         // Encoding after unlocking cannot invalidate this captured publication.
         let turn = pane.execution.turns.take();
-        let _size = pane.last_requested_size.lock().map_err(failed)?;
-        let stream = pane.terminal_grid.lock().map_err(failed)?;
+        let _size = pane.size.lock().map_err(failed)?;
+        let stream = pane.grid.lock().map_err(failed)?;
         drop(turn);
         let writer = pane.execution.writer().map_err(failed)?;
         let progress = writer
@@ -787,8 +810,8 @@ fn capture_screen(
             .try_snapshot(0, grid.height(), super::RESPONSE_OUTPUT_BUDGET)
             .ok_or_else(|| failed("screen exceeds response budget"))?;
         let text = bmux_terminal_grid::visible_text(grid, 0, grid.height());
-        Ok((snapshot, text, revision, barrier))
-    })?;
+        (snapshot, text, revision, barrier)
+    };
     let encoded_grid = serde_json::to_vec(&snapshot).map_err(failed)?;
     if encoded_grid.len().saturating_add(text.len()) > super::RESPONSE_OUTPUT_BUDGET {
         return Err(failed("screen exceeds response budget"));
@@ -820,12 +843,10 @@ pub(crate) fn history(
     max_lines: u32,
 ) -> Result<bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CaptureHistory, ExecutionError> {
     // A long scrollback takes a while to read: not under the runtime manager.
-    let (terminal_grid, execution) = with_pane(host, reference, |pane| {
-        Ok((Arc::clone(&pane.terminal_grid), Arc::clone(&pane.execution)))
-    })?;
+    let pane = ScreenSource::of(host, reference)?;
     let (text, truncated, alternate_screen) = {
-        let turn = execution.turns.take();
-        let stream = terminal_grid.lock().map_err(failed)?;
+        let turn = pane.execution.turns.take();
+        let stream = pane.grid.lock().map_err(failed)?;
         drop(turn);
         let grid = stream.grid();
         (

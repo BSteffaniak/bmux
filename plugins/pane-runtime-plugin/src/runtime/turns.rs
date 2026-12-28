@@ -90,6 +90,13 @@ impl Turns {
         drop(turn);
     }
 
+    /// Whether a request or the reader has or awaits a turn.
+    #[cfg(test)]
+    pub(super) fn taken(&self) -> bool {
+        let state = self.state();
+        state.next != state.serving
+    }
+
     /// The reads so far, and the most of them that began while one request waited for its locks.
     #[cfg(test)]
     pub(super) fn reads(&self) -> (u64, u64) {
@@ -122,7 +129,10 @@ mod tests {
     fn a_turn_ends_when_dropped_and_reads_are_counted() {
         let turns = Turns::default();
         turns.let_waiting_first();
-        drop(turns.take());
+        let turn = turns.take();
+        assert!(turns.taken());
+        drop(turn);
+        assert!(!turns.taken());
         turns.let_waiting_first();
         // No request waited while a read began.
         assert_eq!(turns.reads(), (2, 0));

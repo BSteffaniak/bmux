@@ -18525,6 +18525,102 @@ exit 7"#
         stop_all(&host).await;
     }
 
+    /// Ask for the screen of `reference` on a thread of its own, and return once it waits for the
+    /// pane, whose geometry the caller holds as the reader does during a read.
+    #[cfg(unix)]
+    fn screen_waiting_for(
+        host: &PaneRuntimeHost,
+        reference: &bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionRef,
+        execution: &execution::ExecutionCapture,
+    ) -> switchy_thread::thread::JoinHandle<bool> {
+        let request = {
+            let (host, reference) = (host.clone(), reference.clone());
+            switchy_thread::thread::spawn(move || execution::screen(&host, &reference).is_ok())
+        };
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
+        while !execution.turns.taken() {
+            assert!(Instant::now() < deadline, "the screen was never asked for");
+            switchy_thread::thread::sleep(Duration::from_millis(1));
+        }
+        request
+    }
+
+    /// While a request waits for one pane's screen, keys reach another pane.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_screen_request_that_waits_holds_up_no_other_pane() {
+        let (host, running) = host_running(&["exec cat", "exec cat"]).await;
+        let [(waited_for, waited_for_cleanup), (typed_into, _)] = &running[..] else {
+            panic!("two panes");
+        };
+        let client = ClientId(crate::ids::new_uuid());
+        let handle = host.spawn_runtime_handle().expect("manager").0;
+        let size = {
+            let mut manager = handle.lock().unwrap();
+            let session = SessionId(typed_into.session_id);
+            manager.begin_attach(session, client).unwrap();
+            Arc::clone(
+                &manager.runtimes[&SessionId(waited_for.session_id)].panes[&waited_for.pane_id]
+                    .last_requested_size,
+            )
+        };
+        let (screen, typed) = {
+            let reading = size.lock().unwrap();
+            let request = screen_waiting_for(&host, waited_for, &waited_for_cleanup.0);
+            let (sender, receiver) = switchy_thread::sync::mpsc::channel();
+            let (typing_host, typed_into) = (host.clone(), typed_into.clone());
+            let typing = switchy_thread::thread::spawn(move || {
+                let runtime = typing_host.registered_session_runtime().unwrap();
+                let _ = sender.send(runtime.0.write_input_to_pane(
+                    SessionId(typed_into.session_id),
+                    client,
+                    typed_into.pane_id,
+                    b"key".to_vec(),
+                ));
+            });
+            let typed = receiver.recv_timeout(Duration::from_secs(20));
+            drop(reading);
+            typing.join().unwrap();
+            (request.join().unwrap(), typed)
+        };
+        assert_eq!(typed.expect("the key waited for the screen").unwrap(), 3);
+        assert!(screen, "the screen came once the read had ended");
+        stop_all(&host).await;
+    }
+
+    /// A pane that is closed while a request waits for its screen: neither waits for the other.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pane_closes_while_a_request_waits_for_its_screen() {
+        let (host, running) = host_running(&["exec cat"]).await;
+        let (reference, cleanup) = &running[0];
+        let handle = host.spawn_runtime_handle().expect("manager").0;
+        let size = Arc::clone(
+            &handle.lock().unwrap().runtimes[&SessionId(reference.session_id)].panes
+                [&reference.pane_id]
+                .last_requested_size,
+        );
+        let (removed, screen) = {
+            let reading = size.lock().unwrap();
+            let request = screen_waiting_for(&host, reference, &cleanup.0);
+            let (sender, receiver) = switchy_thread::sync::mpsc::channel();
+            let closing = switchy_thread::thread::spawn(move || {
+                let _ = sender.send(handle.lock().unwrap().remove_all_runtimes());
+            });
+            let removed = receiver.recv_timeout(Duration::from_secs(20));
+            drop(reading);
+            closing.join().unwrap();
+            (removed, request.join().unwrap())
+        };
+        let removed = removed.expect("closing waited for the screen");
+        assert!(screen, "the request answers with the pane's last screen");
+        shutdown_removed_runtimes(&host, removed).await.unwrap();
+        assert!(matches!(
+            execution::screen(&host, reference),
+            Err(bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionError::NotFound)
+        ));
+    }
+
     #[test]
     fn spawn_cleanup_preserves_typed_denial_and_reports_cleanup_failure() {
         use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError;
