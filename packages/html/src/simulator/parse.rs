@@ -36,6 +36,26 @@ struct Open {
     children: Vec<Parsed>,
 }
 
+/// Parse a document into its top-level nodes. A `head` or `body` outside of an `html` element
+/// gets one, as in every document (a source with none of them stays as it is).
+#[must_use]
+pub fn parse_document(source: &str) -> Vec<Parsed> {
+    let nodes = parse(source);
+    let has = |name: &str| {
+        nodes
+            .iter()
+            .any(|node| matches!(node, Parsed::Element { tag, .. } if tag == name))
+    };
+    if has("html") || !(has("head") || has("body")) {
+        return nodes;
+    }
+    vec![Parsed::Element {
+        tag: "html".to_string(),
+        attrs: Vec::new(),
+        children: nodes,
+    }]
+}
+
 /// Parse a document fragment into top-level nodes.
 #[must_use]
 pub fn parse(source: &str) -> Vec<Parsed> {
@@ -361,6 +381,19 @@ mod tests {
             panic!("element")
         };
         assert_eq!(tags(children), ["li", "li"]);
+    }
+
+    #[test]
+    fn head_and_body_are_in_an_html_element() {
+        for source in [
+            "<head></head><body>a</body>",
+            "<!doctype html><body>a",
+            "<html><body>a",
+        ] {
+            assert_eq!(tags(&parse_document(source)), ["html"], "{source}");
+        }
+        assert_eq!(tags(&parse_document("<p>a<div>b")), ["p", "div"]);
+        assert_eq!(tags(&parse("<body>a")), ["body"]);
     }
 
     #[test]

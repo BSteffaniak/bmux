@@ -1,8 +1,8 @@
 //! The deterministic simulator backend.
 //!
 //! It parses with a small tolerant tokenizer, keeps the DOM in an ordered
-//! arena, records every DOM operation, and lays documents out with fixed
-//! metrics: blocks stack one row per line, text wraps at word boundaries using
+//! arena, records every DOM operation, dispatches events as the DOM standard
+//! says, and lays documents out with fixed metrics: blocks stack one row per line, text wraps at word boundaries using
 //! BMUX cell widths, bordered boxes take one cell per edge, lists indent two
 //! cells, and tables split their width evenly. It has no CSS cascade beyond
 //! tag defaults and a few inline `style` properties.
@@ -10,6 +10,7 @@
 //! Consumers test against it so their tests do not depend on a real engine's
 //! behavior or build time.
 
+mod events;
 mod parse;
 mod select;
 
@@ -20,9 +21,10 @@ use std::time::Duration;
 
 use crate::assets::AssetLoader;
 use crate::models::{
-    Anchor, BorderEdge, Borders, CellPoint, CellRect, ComputedStyle, Dirty, ErrorKind, FocusRole,
-    Focusable, HtmlError, IslandId, IslandKind, IslandSource, LayoutBox, LayoutSnapshot, LineStyle,
-    LinkRegion, NodeId, PixelSize, RasterImage, RasterIsland, Rgba, Rule, RuleAxis, TextCluster,
+    Anchor, BorderEdge, Borders, CellPoint, CellRect, ComputedStyle, Dirty, DispatchFlags,
+    DispatchInit, DispatchStep, ErrorKind, EventTargetId, FocusRole, Focusable, HtmlError,
+    IslandId, IslandKind, IslandSource, LayoutBox, LayoutSnapshot, LineStyle, LinkRegion,
+    ListenOptions, NodeId, PixelSize, RasterImage, RasterIsland, Rgba, Rule, RuleAxis, TextCluster,
     TextRun, TextRunKind, TextStyle, Viewport,
 };
 use crate::raster::scale_pixels;
@@ -172,7 +174,21 @@ pub struct SimulatorPage {
     images: BTreeMap<u64, Result<Vec<u8>, String>>,
     rects: Vec<(NodeId, CellRect)>,
     islands: BTreeMap<IslandId, IslandContent>,
+    events: events::Events,
+    /// The elements whose contents are still to be added, the innermost last.
+    parsing: Vec<Open>,
+    /// The script that the parse stopped at first, until it is asked for.
+    script: Option<NodeId>,
     dirty: bool,
+}
+
+/// An element that the parser is in.
+#[derive(Debug)]
+struct Open {
+    parent: u64,
+    /// That of its children.
+    namespace: Option<String>,
+    nodes: std::vec::IntoIter<Parsed>,
 }
 
 const DOCUMENT: u64 = 0;
@@ -181,6 +197,15 @@ impl SimulatorPage {
     /// Parse `source` into a simulator document.
     #[must_use]
     pub fn load(source: &str, assets: AssetLoader, options: &SimulatorOptions) -> Self {
+        let mut page = Self::load_pausing(source, assets, options);
+        while page.next_parser_script().is_some() {}
+        page
+    }
+
+    /// As [`Self::load`], but the parse stops at the first script;
+    /// [`Page::next_parser_script`] drives it on.
+    #[must_use]
+    pub fn load_pausing(source: &str, assets: AssetLoader, options: &SimulatorOptions) -> Self {
         let mut page = Self {
             nodes: BTreeMap::from([(DOCUMENT, SimNode::new(NodeKind::Document))]),
             next: 1,
@@ -189,62 +214,107 @@ impl SimulatorPage {
             images: BTreeMap::new(),
             rects: Vec::new(),
             islands: BTreeMap::new(),
+            events: events::Events::default(),
+            parsing: vec![Open {
+                parent: DOCUMENT,
+                namespace: None,
+                nodes: parse::parse_document(source).into_iter(),
+            }],
+            script: None,
             dirty: true,
         };
-        for parsed in parse::parse(source) {
-            let id = page.build(&parsed, None);
-            page.attach(DOCUMENT, id, None);
-        }
-        page.load_images();
+        page.script = page.parse_on();
         page
     }
 
-    /// Build a parsed node whose parent is in `namespace` (`None` for HTML).
-    fn build(&mut self, parsed: &Parsed, namespace: Option<&str>) -> u64 {
+    /// Build a parsed node, with what is in it, whose parent is in `namespace` (`None` for HTML).
+    fn build(&mut self, parsed: Parsed, namespace: Option<&str>) -> u64 {
+        let (id, inner, children) = self.make(parsed, namespace);
+        for child in children {
+            let child = self.build(child, inner.as_deref());
+            self.attach(id, child, None);
+        }
+        id
+    }
+
+    /// Make a parsed node: its id, the namespace of its children, and those.
+    fn make(
+        &mut self,
+        parsed: Parsed,
+        namespace: Option<&str>,
+    ) -> (u64, Option<String>, Vec<Parsed>) {
+        let kind = match &parsed {
+            Parsed::Element { .. } => NodeKind::Element,
+            Parsed::Text(_) => NodeKind::Text,
+            Parsed::Comment(_) => NodeKind::Comment,
+        };
+        let id = self.alloc(kind);
+        let mut node = SimNode::new(kind);
+        let mut inner = None;
+        let mut inside = Vec::new();
         match parsed {
             Parsed::Element {
                 tag,
                 attrs,
                 children,
             } => {
-                let id = self.alloc(NodeKind::Element);
                 let namespace = if tag == "svg" {
                     Some(SVG_NAMESPACE)
                 } else {
                     namespace
                 };
-                if let Some(node) = self.nodes.get_mut(&id) {
-                    node.tag.clone_from(tag);
-                    node.attrs.clone_from(attrs);
-                    node.namespace = namespace.map(ToString::to_string);
-                }
+                node.namespace = namespace.map(ToString::to_string);
                 // HTML inside SVG starts again at `foreignObject`.
-                let inner = if tag.eq_ignore_ascii_case("foreignobject") {
-                    None
-                } else {
-                    namespace
-                };
-                for child in children {
-                    let child = self.build(child, inner);
-                    self.attach(id, child, None);
+                if !tag.eq_ignore_ascii_case("foreignobject") {
+                    inner.clone_from(&node.namespace);
                 }
-                id
+                node.tag = tag;
+                node.attrs = attrs;
+                inside = children;
             }
-            Parsed::Text(text) => {
-                let id = self.alloc(NodeKind::Text);
-                if let Some(node) = self.nodes.get_mut(&id) {
-                    node.text.clone_from(text);
-                }
-                id
-            }
-            Parsed::Comment(text) => {
-                let id = self.alloc(NodeKind::Comment);
-                if let Some(node) = self.nodes.get_mut(&id) {
-                    node.text.clone_from(text);
-                }
-                id
-            }
+            Parsed::Text(text) | Parsed::Comment(text) => node.text = text,
         }
+        self.nodes.insert(id, node);
+        (id, inner, inside)
+    }
+
+    /// Add nodes of the source up to the next script that the parser would run, which is given,
+    /// or to the end.
+    fn parse_on(&mut self) -> Option<NodeId> {
+        while let Some(open) = self.parsing.last_mut() {
+            let parent = open.parent;
+            let next = open.nodes.next();
+            // (Nothing goes into what a script released.)
+            let Some(parsed) = next.filter(|_| self.nodes.contains_key(&parent)) else {
+                self.parsing.pop();
+                continue;
+            };
+            let namespace = open.namespace.clone();
+            let tag = match &parsed {
+                Parsed::Element { tag, .. } => tag.as_str(),
+                _ => "",
+            };
+            let is_script = tag == "script";
+            // (Scripts in a template do not run.)
+            if is_script || tag == "template" {
+                let id = self.build(parsed, namespace.as_deref());
+                self.attach(parent, id, None);
+                if is_script {
+                    self.load_images();
+                    return Some(NodeId(id));
+                }
+                continue;
+            }
+            let (id, namespace, children) = self.make(parsed, namespace.as_deref());
+            self.attach(parent, id, None);
+            self.parsing.push(Open {
+                parent: id,
+                namespace,
+                nodes: children.into_iter(),
+            });
+        }
+        self.load_images();
+        None
     }
 
     fn alloc(&mut self, kind: NodeKind) -> u64 {
@@ -684,7 +754,7 @@ impl Dom for SimulatorPage {
             self.detach(child.0);
         }
         for parsed in parse::parse(html) {
-            let child = self.build(&parsed, inner.as_deref());
+            let child = self.build(parsed, inner.as_deref());
             self.attach(node.0, child, None);
         }
         self.load_images();
@@ -832,6 +902,7 @@ impl Dom for SimulatorPage {
             for id in subtree {
                 if self.nodes.remove(&id).is_some() {
                     self.images.remove(&id);
+                    self.events.forget(id);
                     freed += 1;
                 }
             }
@@ -1161,6 +1232,54 @@ impl Page for SimulatorPage {
         } else {
             Dirty::CLEAN
         }
+    }
+
+    fn next_parser_script(&mut self) -> Option<NodeId> {
+        self.script.take().or_else(|| self.parse_on())
+    }
+
+    fn parser_write(&mut self, markup: &str) {
+        if let Some(open) = self.parsing.last() {
+            self.parsing.push(Open {
+                parent: open.parent,
+                namespace: open.namespace.clone(),
+                nodes: parse::parse(markup).into_iter(),
+            });
+        }
+    }
+
+    fn hosts_events(&self) -> bool {
+        true
+    }
+
+    fn listen(
+        &mut self,
+        target: EventTargetId,
+        event_type: &str,
+        callback: u64,
+        options: ListenOptions,
+    ) -> bool {
+        self.add_listener(target, event_type, callback, options)
+    }
+
+    fn unlisten(&mut self, target: EventTargetId, event_type: &str, callback: u64, capture: bool) {
+        self.remove_listener(target, event_type, callback, capture);
+    }
+
+    fn dispatch_begin(
+        &mut self,
+        target: EventTargetId,
+        init: &DispatchInit,
+    ) -> Option<(u64, Vec<EventTargetId>)> {
+        self.begin_dispatch(target, init)
+    }
+
+    fn dispatch_next(&mut self, handle: u64, flags: DispatchFlags) -> Option<DispatchStep> {
+        self.next_step(handle, flags)
+    }
+
+    fn dispatch_finish(&mut self, handle: u64, flags: DispatchFlags) -> bool {
+        self.end_dispatch(handle, flags)
     }
 }
 

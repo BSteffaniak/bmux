@@ -117,6 +117,21 @@ macro_rules! frames_suite {
             }
 
             #[test]
+            fn handlers_of_a_frame_take_their_place_among_its_listeners() {
+                let document = load(
+                    r#"<body><script>window.log = [];</script><iframe id=f srcdoc="<head><script>
+                        const say = (what) => () => parent.log.push(what);
+                    </script></head><body onload='say(&quot;body&quot;)()'><b id=b onclick='say(&quot;attribute&quot;)()'></b><script>
+                        addEventListener('load', say('late'));
+                        document.getElementById('b').addEventListener('click', say('1'));
+                    </script></body>"></iframe></body>"#,
+                );
+                assert_eq!(eval(&document, "log.splice(0).join()"), "body,late");
+                eval(&document, "document.getElementById('f').contentDocument.getElementById('b').click()");
+                assert_eq!(eval(&document, "log.join()"), "attribute,1");
+            }
+
+            #[test]
             fn srcdoc_frames_are_separate_realms_linked_to_their_parent() {
                 let document = load(
                     r#"<body><script>window.log = [];</script>

@@ -302,7 +302,8 @@ impl HtmlEngine {
             Backend::Simulator(options) => {
                 let options = options.clone();
                 Document::host("simulator", move || {
-                    let page = simulator::SimulatorPage::load(&source, assets.clone(), &options);
+                    let page =
+                        simulator::SimulatorPage::load_pausing(&source, assets.clone(), &options);
                     let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                     let mut hosted = document::Hosted::new(
                         page,
@@ -322,6 +323,7 @@ impl HtmlEngine {
                     #[cfg(not(any(feature = "bmux_js", feature = "quickjs")))]
                     let frames = None;
                     start_scripts(&mut hosted, hooks, frames);
+                    finish_parsing(&mut hosted);
                     Ok(hosted)
                 })
             }
@@ -348,22 +350,7 @@ impl HtmlEngine {
                 #[cfg(not(any(feature = "bmux_js", feature = "quickjs")))]
                 let frames = None;
                 start_scripts(&mut hosted, hooks, frames);
-                if hosted.script.is_none() {
-                    // No engine drives the paused parse: finish it now.
-                    while hosted.page.borrow_mut().next_parser_script().is_some() {}
-                    apply_document_metadata(
-                        &*hosted.page.borrow(),
-                        &hosted.assets,
-                        MetadataUntil::End,
-                    );
-                    if hosted.page.borrow().memory_full() {
-                        let bound = hosted.assets.policy().limits.page_memory_bytes;
-                        hosted.log(
-                            models::ConsoleLevel::Error,
-                            format!("the page is cut off at its {bound} byte page memory bound"),
-                        );
-                    }
-                }
+                finish_parsing(&mut hosted);
                 Ok(hosted)
             }),
             #[cfg(not(any(feature = "simulator", feature = "native")))]
@@ -436,6 +423,23 @@ fn start_scripts(
             }
             Err(error) => hosted.log_error(&error.message),
         }
+    }
+}
+
+/// Finish the parse that waits for scripts if no engine is there to drive it on.
+#[cfg_attr(not(any(feature = "simulator", feature = "native")), allow(dead_code))]
+fn finish_parsing(hosted: &mut document::Hosted) {
+    if hosted.script.is_some() {
+        return;
+    }
+    while hosted.page.borrow_mut().next_parser_script().is_some() {}
+    apply_document_metadata(&*hosted.page.borrow(), &hosted.assets, MetadataUntil::End);
+    if hosted.page.borrow().memory_full() {
+        let bound = hosted.assets.policy().limits.page_memory_bytes;
+        hosted.log(
+            models::ConsoleLevel::Error,
+            format!("the page is cut off at its {bound} byte page memory bound"),
+        );
     }
 }
 

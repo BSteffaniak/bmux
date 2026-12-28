@@ -546,6 +546,35 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn handler_attributes_take_their_place_however_their_node_was_made() {
+                let document = load(r#"<body><div id="box"></div><script>
+                    window.ran = [];
+                    const html = `<b id="made" onclick="ran.push('attribute')"></b>`;
+                    const box = document.getElementById('box');
+                    document.write(html.replace('made', 'written'));
+                    window.make = {
+                        innerHTML() { box.innerHTML = html; return box.firstChild; },
+                        insertAdjacentHTML() { box.insertAdjacentHTML('beforeend', html); return box.lastChild; },
+                        outerHTML() { box.innerHTML = '<i></i>'; box.firstChild.outerHTML = html; return box.firstChild; },
+                        cloneNode() { box.innerHTML = html; return box.cloneNode(true).firstChild; },
+                        importNode() { box.innerHTML = html; return document.importNode(box.firstChild, true); },
+                        write() { return document.getElementById('written'); },
+                    };
+                    window.run = (how) => {
+                        const node = make[how]();
+                        node.addEventListener('click', () => ran.push('1'));
+                        node.addEventListener('click', () => ran.push('capture'), true);
+                        node.dispatchEvent(new Event('click'));
+                        return ran.splice(0).join();
+                    };
+                </script></body>"#);
+                for how in eval(&document, "Object.keys(make).join()").split(',') {
+                    let told = eval(&document, &format!("run('{how}')"));
+                    assert_eq!(told, "capture,attribute,1", "{how}");
+                }
+            }
+
+            #[test]
             fn the_body_has_handlers_of_the_window() {
                 let document = load(r#"<head><script>
                     window.log = [];

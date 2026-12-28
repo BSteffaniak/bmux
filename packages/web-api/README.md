@@ -126,7 +126,7 @@ template compiler), and a React Router-style app that navigates with
 
 ## Events through the host
 
-When `WebHost::hosts_events` is true (bmux_html's native backend), node and
+When `WebHost::hosts_events` is true (both backends of bmux_html), node and
 window listeners are registered with the host (`listen` / `unlisten`, the
 prelude keeping the callbacks on the wrappers) and `dispatchEvent` and host
 events run the host's dispatch one listener at a time (`dispatch_begin`,
@@ -134,7 +134,8 @@ events run the host's dispatch one listener at a time (`dispatch_begin`,
 retargeting, phases and passive defaults. An event handler
 property registers as a listener when it is set, one of an attribute at the
 latest before the next listener for its type, so handlers keep the place the
-HTML standard gives them. Other hosts keep the prelude's own listener lists.
+HTML standard gives them. Other hosts keep the prelude's own listener lists,
+where a handler of a node or the window runs after the listeners.
 
 ## Native bindings
 
