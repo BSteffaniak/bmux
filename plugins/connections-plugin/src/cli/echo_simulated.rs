@@ -1,5 +1,5 @@
 //! The terminal of a simulated process, which shows what is typed again however a prompt ends.
-use bmux_error::{Result, Context as _};
+use bmux_error::{Context as _, Result};
 use switchy_process::simulator::host::Terminal;
 
 pub(super) struct Echo {
