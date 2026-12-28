@@ -91,10 +91,15 @@ jobs:
             SIMULATOR_RUNS="${RUNS_INPUT:-2000}" \
             SIMULATOR_VERIFY_DETERMINISM=process \
             cargo sim remote | tee "$RUNNER_TEMP/remote-simulation.log" || status=1
-          env ${{ matrix.env }} \
-            SIMULATOR_RUNS=500 \
-            SIMULATOR_VERIFY_DETERMINISM=process \
-            cargo sim | tee "$RUNNER_TEMP/bmux-simulation.log" || status=1
+          # 500, in processes of 20. The programs of a run end as real ones do, with their plugins
+          # active; what those hold in circles goes with a real process, but here only with the
+          # simulator's: 100 to 300 MB a run, of the runner's 16 GB.
+          for _ in $(seq 25); do
+            env ${{ matrix.env }} \
+              SIMULATOR_RUNS=20 \
+              SIMULATOR_VERIFY_DETERMINISM=process \
+              cargo sim | tee -a "$RUNNER_TEMP/bmux-simulation.log" || status=1
+          done
           # Few: each is several whole hosts, for minutes of simulated time.
           env ${{ matrix.env }} \
             SIMULATOR_RUNS=100 \
