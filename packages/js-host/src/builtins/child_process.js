@@ -244,10 +244,16 @@
         return;
       }
       this._unrefTimer();
+      const written = host.writeNow(this._handle.native, chunk);
+      if (written === chunk.length) {
+        this.#written += written;
+        callback();
+        return;
+      }
       this.#begin("write", (error) => {
         if (!error) this.#written += chunk.length;
         callback(error);
-      }, chunk);
+      }, written ? chunk.subarray(written) : chunk);
     }
     _final(callback) { callback(); }
     _destroy(error, callback) {

@@ -96,6 +96,45 @@ c.on("close", () => { const all = Buffer.concat(pieces); log(all.length, hash(al
 c.stdin.end(text);
 ---
 3000000 true 3000000 3000000
+### pieces of all sizes keep their order
+const c = cp.spawn("cat"), pieces = [], calls = [];
+const all = [1, 100000, 3, 70000, 0, 5, 65536, 65535, 2, 300000, 9].map((size, i) => Buffer.alloc(size, 65 + i));
+c.stdout.on("data", (piece) => pieces.push(piece));
+c.on("close", () => log(Buffer.concat(pieces).equals(Buffer.concat(all)), calls.join(), c.stdin.bytesWritten));
+let next = 0;
+const go = () => {
+  while (next < all.length) {
+    const i = next++;
+    if (!c.stdin.write(all[i], () => calls.push(i))) return c.stdin.once("drain", go);
+  }
+  c.stdin.end(() => calls.push("end"));
+};
+go();
+---
+true 0,1,2,3,4,5,6,7,8,9,10,end 601091
+### a program that never reads
+const c = cp.spawn("sh", ["-c", "exec sleep 30"]), heard = [];
+let count = 1;
+while (c.stdin.write(Buffer.alloc(4096), () => heard.push("written"))) count++;
+log(count > 20, c.stdin.writableLength, c.stdin.writableNeedDrain, c.stdin.bytesWritten === 4096 * count);
+c.stdin.on("drain", () => heard.push("drain")).on("error", () => {}).on("close", () => heard.push("close"));
+setTimeout(() => {
+  log(heard.length === count - 16, heard.at(-1), c.stdin.writableLength);
+  c.kill();
+}, 100);
+c.stdin.on("close", () => log(heard.includes("drain"), heard.at(-1)));
+---
+true 65536 true true
+true written 65536
+false close
+### what a pipe has room for is written at once
+const c = cp.spawn("cat"), heard = [];
+heard.push(c.stdin.write("one", () => heard.push("written")));
+process.nextTick(() => heard.push("tick"));
+heard.push(c.stdin.writableLength, c.stdin.bytesWritten);
+setImmediate(() => { log(heard.join()); c.stdin.end(); });
+---
+true,0,3,written,tick
 ### it writes to one that is gone
 const c = cp.spawn("true");
 c.on("exit", () => log("exit"));
@@ -105,6 +144,33 @@ setTimeout(more, 100);
 ---
 exit
 close false
+### it writes to one that closed its input and goes on
+const run = (size, listens, next) => {
+  const c = cp.spawn("sh", ["-c", "exec 0<&-; echo closed; exec sleep 30"]), heard = [];
+  const uncaught = (error) => heard.push("uncaught", error.code, error.syscall);
+  process.on("uncaughtException", uncaught);
+  if (listens) c.stdin.on("error", (error) => heard.push("error", error.code, error.syscall, error.message));
+  c.stdin.on("close", (bad) => setImmediate(() => {
+    log(size, listens, heard.join(), bad, c.stdin.destroyed);
+    process.off("uncaughtException", uncaught);
+    c.on("close", next).kill();
+  }));
+  c.stdout.once("data", () => c.stdin.write(Buffer.alloc(size), (error) => heard.push("written", error?.code)));
+};
+run(3, true, () => run(3, false, () => run(3_000_000, true, () => run(3_000_000, false, () => log("end")))));
+---
+3 true written,EPIPE,error,EPIPE,write,write EPIPE true true
+3 false written,EPIPE,uncaught,EPIPE,write true true
+3000000 true written,EPIPE,error,EPIPE,write,write EPIPE true true
+3000000 false written,EPIPE,uncaught,EPIPE,write true true
+end
+### one closes its input after a part of the first write
+const c = cp.spawn("sh", ["-c", "head -c 100000 | wc -c; exec 0<&-; exec sleep 30"]), heard = [];
+c.stdout.on("data", (text) => heard.push(String(text).trim()));
+c.stdin.on("error", (error) => heard.push("error", error.code, error.syscall)).on("close", (bad) => setTimeout(() => { log(heard.sort().join(), bad); c.kill(); }, 100));
+c.stdin.write(Buffer.alloc(3_000_000), (error) => heard.push("written", error?.code));
+---
+100000,EPIPE,EPIPE,error,write,written true
 ### where streams lead
 const fs = require("fs"), path = require("path").join(process.env.BMUX_TEST_DIRECTORY, "out.txt");
 const file = fs.openSync(path, "w");

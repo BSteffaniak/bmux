@@ -161,7 +161,10 @@ What else differs from Node:
 - What `bmux js` was started to ignore, as SIGINT after `&` in a script of a shell, its
   programs ignore, too. Node lets it reach them.
 - The streams of a program are `Socket` objects over pipes that go one way: `stdin` is
-  only writable, the others are only readable.
+  only writable, the others are only readable. Node has pairs of sockets there, which hold
+  more, so that a program that does not read is noticed (`write` waits) a little earlier here.
+  When a program has closed its `stdin`, `write` returns `false` at once only in Node, and
+  `bytesWritten` counts what did not arrive only there.
 - The buffers of `spawnSync` count as memory of the script, whatever `maxBuffer` says.
 - A time limit of the run ends a program that a `Sync` function waits for. Others go on
   when the script ends, as with Node.

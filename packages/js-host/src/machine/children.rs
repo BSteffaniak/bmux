@@ -2,7 +2,7 @@
 //!
 //! A thread for each of them waits for its end, and one for each pipe that is used reads or writes
 //! a piece when the script asks. So a program that writes without end has to wait, and what it
-//! wrote takes no memory here.
+//! wrote takes no memory here. What a pipe has room for is written at once, without its thread.
 
 #![allow(clippy::disallowed_types)] // Only the machine starts programs, after it asked for the permission.
 
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::Builder;
@@ -217,7 +217,7 @@ impl Child {
 
 /// This side of a pipe.
 enum Side {
-    In(ChildStdin),
+    In(Arc<ChildStdin>),
     Out(ChildStdout),
     Err(ChildStderr),
 }
@@ -254,7 +254,7 @@ impl Side {
             let Self::In(pipe) = self else {
                 return Err(io::ErrorKind::Unsupported.into());
             };
-            match pipe.write(bytes) {
+            match (&**pipe).write(bytes) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(count) => bytes = bytes.get(count..).unwrap_or_default(),
                 Err(error) if is_passing(&error) => {}
@@ -326,13 +326,23 @@ enum Use {
 pub struct Pipe {
     state: RefCell<Use>,
     quit: Arc<AtomicBool>,
+    /// To write without waiting, where that is possible.
+    direct: Option<Arc<ChildStdin>>,
+    /// How many pieces the thread has yet to write.
+    unwritten: Arc<AtomicUsize>,
 }
 
 impl Pipe {
     fn new(side: Side) -> Self {
+        let direct = match &side {
+            Side::In(pipe) if gives_up(pipe) => Some(Arc::clone(pipe)),
+            _ => None,
+        };
         Self {
             state: RefCell::new(Use::Idle(side)),
             quit: Arc::default(),
+            direct,
+            unwritten: Arc::default(),
         }
     }
 
@@ -343,7 +353,20 @@ impl Pipe {
 
     /// Writes all of it.
     pub fn write(&self, bytes: Vec<u8>, reply: Reply<()>) {
+        self.unwritten.fetch_add(1, Ordering::Relaxed);
         self.ask(Job::Write(bytes, reply));
+    }
+
+    /// Writes what there is room for now and returns how much that was: nothing while something
+    /// else has yet to be written before it. [`Pipe::write`] tells of errors.
+    pub fn write_now(&self, bytes: &[u8]) -> usize {
+        match &self.direct {
+            // What the thread wrote before is in the pipe then.
+            Some(pipe) if self.unwritten.load(Ordering::Acquire) == 0 => {
+                (&**pipe).write(bytes).unwrap_or(0)
+            }
+            _ => 0,
+        }
     }
 
     fn side(self) -> Option<Side> {
@@ -361,7 +384,8 @@ impl Pipe {
         {
             let (send, jobs) = channel();
             let quit = Arc::clone(&self.quit);
-            if thread("pipe", move || serve(side, &jobs, &quit)).is_ok() {
+            let unwritten = Arc::clone(&self.unwritten);
+            if thread("pipe", move || serve(side, &jobs, &quit, &unwritten)).is_ok() {
                 *state = Use::Used(send);
             }
         }
@@ -383,11 +407,16 @@ fn thread(name: &str, act: impl FnOnce() + Send + 'static) -> io::Result<()> {
 }
 
 /// Does what a pipe is asked for, until it is closed.
-fn serve(mut side: Side, jobs: &Receiver<Job>, quit: &AtomicBool) {
+fn serve(mut side: Side, jobs: &Receiver<Job>, quit: &AtomicBool, unwritten: &AtomicUsize) {
     for job in jobs {
         match job {
             Job::Read(reply) => reply.send(side.read(quit)),
-            Job::Write(bytes, reply) => reply.send(side.write(&bytes, quit)),
+            Job::Write(bytes, reply) => {
+                let written = side.write(&bytes, quit);
+                // Before the script hears of it and writes more.
+                unwritten.fetch_sub(1, Ordering::Release);
+                reply.send(written);
+            }
         }
     }
 }
@@ -429,7 +458,7 @@ pub(super) fn start(plan: &Plan, file: impl Fn(i32) -> io::Result<Handle>) -> io
         make_ready(input);
     }
     let pipes = [
-        input.map(Side::In),
+        input.map(|input| Side::In(Arc::new(input))),
         child.stdout.take().map(Side::Out),
         child.stderr.take().map(Side::Err),
     ];
@@ -456,6 +485,18 @@ fn make_ready(input: &ChildStdin) {
 
 #[cfg(not(unix))]
 const fn make_ready(_input: &ChildStdin) {}
+
+/// Whether writing gives up rather than wait.
+#[cfg(unix)]
+fn gives_up(input: &ChildStdin) -> bool {
+    use rustix::fs::{OFlags, fcntl_getfl};
+    fcntl_getfl(input).is_ok_and(|flags| flags.contains(OFlags::NONBLOCK))
+}
+
+#[cfg(not(unix))]
+const fn gives_up(_input: &ChildStdin) -> bool {
+    false
+}
 
 /// The variables, each as the system has it if it is not changed: scripts see text, which not
 /// all of them are.
