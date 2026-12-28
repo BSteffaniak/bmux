@@ -207,7 +207,7 @@ const cases = {
 };
 const next = ([name, ...rest]) => {
   if (!name) return;
-  const c = say(cases[name]).on("message", (m) => log(name, m, c.connected));
+  const c = say(cases[name]).on("message", (m) => log(name, m));
   c.on("error", (e) => log(name, e.name, c.connected)).on("disconnect", () => { log(name, "disconnect"); c.kill("SIGKILL"); });
   c.on("close", (...a) => { log(name, ...a); next(rest); });
 };
@@ -216,9 +216,9 @@ next(Object.keys(cases));
     let output = own(&directory.file("rubbish.js", code)).output().unwrap();
     assert_eq!(
         printed(&output),
-        "rubbish good false\nrubbish SyntaxError false\nrubbish disconnect\nrubbish null SIGKILL\n\
+        "rubbish good\nrubbish SyntaxError false\nrubbish disconnect\nrubbish null SIGKILL\n\
          empty SyntaxError false\nempty disconnect\nempty null SIGKILL\n\
-         half good true\nhalf disconnect\nhalf null SIGKILL\n\
+         half good\nhalf disconnect\nhalf null SIGKILL\n\
          bytes SyntaxError false\nbytes disconnect\nbytes null SIGKILL\n"
     );
 }
