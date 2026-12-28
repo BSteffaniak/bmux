@@ -31,6 +31,7 @@ pub mod host;
 mod host_io;
 pub mod injected;
 pub use host_io::HostDuplex;
+mod inherited_signals;
 pub mod io;
 pub mod linked;
 pub mod log;
