@@ -16,6 +16,8 @@ mod support;
 #[cfg(feature = "bundled-plugin-cluster")]
 #[path = "remote_access/cluster.rs"]
 mod cluster;
+#[path = "remote_access/commands.rs"]
+mod commands;
 #[path = "remote_access/harness.rs"]
 mod harness;
 #[cfg(all(feature = "bundled-plugin-machines", feature = "bundled-plugin-boat"))]

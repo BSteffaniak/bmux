@@ -170,6 +170,8 @@ pub struct RemoteSettings {
     /// `remote.links = false` when `Some(false)`: this side dials and serves only the plain
     /// ALPNs, as bmux did before links (an old peer).
     pub links: Option<bool>,
+    /// Whether paired devices may run commands (on unless set).
+    pub commands: Option<bool>,
 }
 
 impl RemoteSettings {
@@ -196,6 +198,9 @@ impl RemoteSettings {
         }
         if let Some(links) = self.links {
             let _ = writeln!(text, "links = {links}");
+        }
+        if let Some(commands) = self.commands {
+            let _ = writeln!(text, "commands = {commands}");
         }
         text.push_str("\n[plugins.settings.\"bmux.connections\".remote.relay]\n");
         match &self.relay_urls {

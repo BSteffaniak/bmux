@@ -8,6 +8,7 @@ use super::host::{ago, connect, print_devices, role_name, short, state_name};
 use super::{CLIENT_PROFILE, flag, option, positional};
 use crate::host::{explain_source, offline_trust};
 use crate::service::{audit_event, device};
+use bmux_cli_output::printable_line;
 use bmux_client::BmuxClient;
 use bmux_connections_plugin_api::hosting_types::{
     AuditEvent, AuditEventKind, Device, HostingStatus, LiveConnection, LiveObservation, Observation,
@@ -18,6 +19,8 @@ use bmux_connections_plugin_api::{
 };
 use bmux_error::{Result, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
+use bmux_remote_transport::command::records::{Record, Records};
+use bmux_remote_transport::command::{Ending, Stopped};
 use serde_json::{Value, json};
 
 const DEFAULT_LOG_LIMIT: u32 = 50;
@@ -27,7 +30,7 @@ const MAX_LOG_LIMIT: u32 = 1_000;
 
 /// The local server, when one runs for this runtime. Never starts one, and
 /// never creates anything when its socket does not exist.
-async fn running_server(paths: &bmux_config::ConfigPaths) -> Option<BmuxClient> {
+pub(super) async fn running_server(paths: &bmux_config::ConfigPaths) -> Option<BmuxClient> {
     #[cfg(unix)]
     if !switchy_fs::exists(paths.server_socket()) {
         return None;
@@ -413,12 +416,19 @@ pub async fn log(context: &NativeCommandContext) -> Result<i32> {
             .map(audit_event)
             .collect()
     };
+    // Commands have their own record: where a command runs, whichever bmux runs it.
+    let commands = if Records::exist(&paths.state_dir) {
+        Records::open(&paths.state_dir)?.newest(limit as usize)?
+    } else {
+        Vec::new()
+    };
+    let entries = merged(events, commands, limit as usize);
     if flag(args, "--json") {
-        let events: Vec<_> = events.iter().map(event_json).collect();
-        switchy_process::println!("{}", serde_json::to_string_pretty(&events)?);
+        let entries: Vec<_> = entries.iter().map(Entry::json).collect();
+        switchy_process::println!("{}", serde_json::to_string_pretty(&entries)?);
         return Ok(0);
     }
-    if events.is_empty() {
+    if entries.is_empty() {
         switchy_process::println!("No remote access events.");
         return Ok(0);
     }
@@ -429,21 +439,100 @@ pub async fn log(context: &NativeCommandContext) -> Result<i32> {
         "DEVICE",
         "ROLE"
     );
-    for event in &events {
-        switchy_process::println!(
-            "{:<10} {:<14} {:<20} {:<10} {}",
-            ago(Some(event.at)),
-            kind_name(event.kind),
-            event
-                .device_name
-                .clone()
-                .or_else(|| event.device_key.as_deref().map(|key| short(key).to_owned()))
-                .unwrap_or_else(|| "-".to_owned()),
-            event.role.map_or("-", role_name),
-            event.detail.as_deref().unwrap_or("")
-        );
+    for entry in &entries {
+        entry.print();
     }
     Ok(0)
+}
+
+/// A line of the audit log.
+enum Entry {
+    Event(AuditEvent),
+    Command(Record),
+}
+
+/// The newest `limit` of both, oldest first, as each of them is.
+fn merged(events: Vec<AuditEvent>, commands: Vec<Record>, limit: usize) -> Vec<Entry> {
+    let mut entries: Vec<_> = events.into_iter().map(Entry::Event).collect();
+    entries.extend(commands.into_iter().map(Entry::Command));
+    entries.sort_by_key(Entry::at);
+    entries.drain(..entries.len().saturating_sub(limit));
+    entries
+}
+
+impl Entry {
+    const fn at(&self) -> u64 {
+        match self {
+            Self::Event(event) => event.at,
+            Self::Command(command) => command.started_at,
+        }
+    }
+
+    fn json(&self) -> Value {
+        match self {
+            Self::Event(event) => event_json(event),
+            Self::Command(command) => json!({
+                "at": command.started_at,
+                "kind": "command",
+                "device_key": (!command.device_key.is_empty()).then_some(&command.device_key),
+                "device_name": command.device_name,
+                "role": crate::host::role_name(command.role),
+                "detail": command_detail(command),
+                "id": command.id,
+                "program": command.program,
+                "ended_at": command.ended_at,
+                "ending": command.ending,
+                "stopped": command.stopped,
+                "refused": command.refused,
+            }),
+        }
+    }
+
+    fn print(&self) {
+        let (at, kind, device, role, detail) = match self {
+            Self::Event(event) => (
+                event.at,
+                kind_name(event.kind),
+                event
+                    .device_name
+                    .clone()
+                    .or_else(|| event.device_key.as_deref().map(|key| short(key).to_owned()))
+                    .unwrap_or_else(|| "-".to_owned()),
+                event.role.map_or("-", role_name),
+                event.detail.clone().unwrap_or_default(),
+            ),
+            Self::Command(command) => (
+                command.started_at,
+                "command",
+                printable_line(&command.device_name).into_owned(),
+                crate::host::role_name(command.role),
+                printable_line(&command_detail(command)).into_owned(),
+            ),
+        };
+        switchy_process::println!(
+            "{:<10} {kind:<14} {device:<20} {role:<10} {detail}",
+            ago(Some(at))
+        );
+    }
+}
+
+/// What ran and how it went; its arguments are never kept.
+fn command_detail(command: &Record) -> String {
+    let program = &command.program;
+    if let Some(refused) = &command.refused {
+        return format!("{program}: not started, {}", refused.message);
+    }
+    let ended = match command.ending {
+        None => return format!("{program}: running"),
+        Some(Ending::Exited { code }) => format!("{program}: exited with {code}"),
+        Some(Ending::Signalled { signal }) => format!("{program}: ended by signal {signal}"),
+        Some(Ending::Unknown) => format!("{program}: bmux ended while it ran"),
+    };
+    match command.stopped {
+        Some(Stopped::ConnectionLost) => ended + " after the connection was lost",
+        Some(Stopped::Asked) => ended + " as asked",
+        _ => ended,
+    }
 }
 
 const fn kind_name(kind: AuditEventKind) -> &'static str {

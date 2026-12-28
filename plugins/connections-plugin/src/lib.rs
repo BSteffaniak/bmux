@@ -24,8 +24,10 @@ pub mod declaration {
 }
 
 mod cli;
+mod commands;
 mod forward;
 mod host;
+mod hosts;
 mod invoke;
 mod machine_name;
 mod observe;
@@ -46,9 +48,10 @@ use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, relay, 
 
 use bmux_connections_plugin_api::{
     connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_identity,
-    hosting_links, hosting_observe, hosting_state, pairing_client_commands, peer_pairing_commands,
-    peer_trust_commands, peer_trust_state, saved_hosts_state, share_links,
+    hosting_links, hosting_observe, hosting_state, hosts_state, pairing_client_commands,
+    peer_pairing_commands, peer_trust_commands, peer_trust_state, saved_hosts_state, share_links,
 };
+use bmux_plugin::owned_extensions::OwnedExtensions;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use switchy_thread::sync::{Arc, RwLock};
@@ -63,6 +66,8 @@ pub struct ConnectionsInstance {
     paths: RwLock<Option<bmux_config::ConfigPaths>>,
     /// The server's share links, once it activated.
     shares: RwLock<Option<Arc<shares::Shares>>>,
+    /// Plugins that know more hosts, in the server's instance.
+    sources: RwLock<Option<OwnedExtensions>>,
 }
 
 impl ConnectionsInstance {
@@ -74,6 +79,7 @@ impl ConnectionsInstance {
             host: RwLock::new(None),
             paths: RwLock::new(None),
             shares: RwLock::new(None),
+            sources: RwLock::new(None),
         }
     }
 
@@ -91,6 +97,15 @@ impl ConnectionsInstance {
             .clone()
     }
 
+    fn sources(&self) -> hosts::Sources {
+        hosts::Sources(
+            self.sources
+                .read()
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
+                .clone(),
+        )
+    }
+
     fn paths(&self) -> Option<bmux_config::ConfigPaths> {
         self.paths
             .read()
@@ -106,14 +121,19 @@ impl ConnectionsInstance {
         services: Option<PluginHostServices>,
     ) -> bmux_error::Result<host::Host> {
         let settings = config::RemoteSettings::load(context.settings.as_ref())?;
+        let commands_on = settings.commands;
         let host = host::Host::new(
             std::path::Path::new(&context.connection.state_dir),
             settings,
         )
         .map_err(|error| error.context("remote host key unavailable"))?;
+        let commands = commands::host(std::path::Path::new(&context.connection.state_dir));
         host.set_forward(services.clone().map(|host| {
-            Arc::new(forward::Targets { host })
-                as Arc<dyn bmux_remote_transport::transport::forward::Resolver>
+            Arc::new(forward::Targets {
+                host,
+                commands,
+                commands_on,
+            }) as Arc<dyn bmux_remote_transport::transport::forward::Resolver>
         }));
         host.set_ingress(bmux_plugin::stream_admission::IngressPort::for_activation(
             &context.capabilities,
@@ -164,7 +184,10 @@ impl ConnectionsInstance {
         }
         let result = match name {
             "connect" => cli::client::connect(&context).await,
-            "remote-hosts" => cli::client::hosts(&context),
+            "remote-hosts" => cli::hosts::hosts(&context).await,
+            "remote-exec" => cli::exec::exec(&context).await,
+            "remote-result" => cli::exec::result(&context).await,
+            "remote-serve-command" => cli::exec::serve(&context).await,
             "remote-rename" => cli::client::rename(&context),
             "remote-forget" => cli::client::forget(&context),
             "remote-status" => cli::status::status(&context).await,
@@ -198,9 +221,14 @@ impl Plugin for ConnectionsInstance {
             // This machine's own server: calls to a saved host that is this
             // machine, and the commands that administer it.
             .host_io(bmux_plugin_sdk::rt::io::HostIo::UnixConnect)
-            .host_io(bmux_plugin_sdk::rt::io::HostIo::NamedPipeConnect);
+            .host_io(bmux_plugin_sdk::rt::io::HostIo::NamedPipeConnect)
+            // Commands devices run here, programs that reach other hosts, and
+            // the interrupt that ends a command there.
+            .host_io(bmux_plugin_sdk::rt::io::HostIo::Process)
+            .host_io(bmux_plugin_sdk::rt::io::HostIo::Signal);
         d.provide::<dyn connections_commands::v1::ConnectionsCommands>()
             .provide::<dyn saved_hosts_state::v1::SavedHostsState>()
+            .provide::<dyn hosts_state::v1::HostsState>()
             .provide::<dyn hosting_commands::v1::HostingCommands>()
             .provide::<dyn hosting_admin_state::v1::HostingAdminState>()
             .provide::<dyn hosting_observe::v1::HostingObserve>()
@@ -226,6 +254,9 @@ impl Plugin for ConnectionsInstance {
             "remote-log",
             "remote-doctor",
             "remote-hosts",
+            "remote-exec",
+            "remote-result",
+            "remote-serve-command",
             "remote-rename",
             "remote-forget",
             "kiosk-status",
@@ -256,6 +287,11 @@ impl Plugin for ConnectionsInstance {
                 .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) = terminal;
             return Ok(());
         }
+        *self
+            .sources
+            .write()
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) =
+            bmux_plugin::owned_extensions::take(cx.capabilities());
         let services = cx.host().ok();
         if let Some(services) = &services {
             *self

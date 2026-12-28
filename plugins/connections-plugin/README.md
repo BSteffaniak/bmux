@@ -19,6 +19,12 @@ design.
   per connection), the session delegation (each process's own endpoint key,
   vouched for by the device key), and the connection manager (one endpoint per
   process, one connection per host).
+- `forward`: answers a device's streams to `bmux:command/1` with the command
+  runner (`bmux_remote_transport::command`), after asking the permissions plugin
+  (`remote-rights`); other targets go to the `forward-targets` provider.
+- `commands`: that runner on this machine, and what hosts said of themselves.
+- `hosts`: the one list of hosts (`hosts-state`): saved ones, and those of
+  plugins that contribute `host-source`.
 - `host`: hosting policy, pairing approval (pending -> role -> active), revoke
   and role changes.
 - `connector`: the saved-host `TransportConnector` for `--target <alias>`.
@@ -28,5 +34,8 @@ design.
 - `cli`: `connect`, `remote …` and `kiosk …` commands; `cli::status` is
   `remote status` and `remote log` (both also work without a server, from
   stored state), and `cli::doctor` is `remote doctor <host>`, the timed
-  step-by-step diagnosis of a saved host.
+  step-by-step diagnosis of a saved host. `cli::exec` is `remote exec`,
+  `remote result` and `remote serve-command`, which a source's
+  program (`ssh`) starts on its host; `cli::reach` finds a host and opens a
+  stream to its runner.
 - `invoke`: `connections-commands.invoke-service` on `local` or a saved host.

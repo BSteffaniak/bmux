@@ -2381,20 +2381,23 @@ Remote access: pairing, devices and saved hosts
 Usage: bmux remote [OPTIONS] <COMMAND>
 
 Commands:
-  enable   Let paired devices reach this machine (host)
-  disable  Stop remote access and close remote connections (host)
-  pair     Print a one-time pairing link and approve a device (host)
-  list     List paired devices (host)
-  revoke   Revoke a paired device and close its connections (host)
-  role     Change a paired device's role (host)
-  status   Show remote access, paired devices, live connections and saved hosts
-  hosts    List hosts saved on this device
-  rename   Rename a saved host on this device
-  forget   Forget a saved host on this device (does not revoke it on the host)
-  log      Show the remote access audit log: pairings, revocations, connections (host)
-  doctor   Diagnose the connection to a saved host step by step
-  reset    Give this machine a new host key and revoke every device (host)
-  help     Print this message or the help of the given subcommand(s)
+  enable         Let paired devices reach this machine (host)
+  disable        Stop remote access and close remote connections (host)
+  pair           Print a one-time pairing link and approve a device (host)
+  list           List paired devices (host)
+  revoke         Revoke a paired device and close its connections (host)
+  role           Change a paired device's role (host)
+  status         Show remote access, paired devices, live connections and saved hosts
+  hosts          List the hosts this device can reach
+  rename         Rename a saved host on this device
+  forget         Forget a saved host on this device (does not revoke it on the host)
+  log            Show the remote access audit log: pairings, connections, commands (host)
+  doctor         Diagnose the connection to a saved host step by step
+  reset          Give this machine a new host key and revoke every device (host)
+  exec           Run a command on a host, with its input, output and exit code
+  result         Ask a host what became of a command run there
+  serve-command  Answer a `remote exec` that reached this host over SSH (host)
+  help           Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -2410,20 +2413,23 @@ Remote access: pairing, devices and saved hosts
 Usage: bmux remote [OPTIONS] <COMMAND>
 
 Commands:
-  enable   Let paired devices reach this machine (host)
-  disable  Stop remote access and close remote connections (host)
-  pair     Print a one-time pairing link and approve a device (host)
-  list     List paired devices (host)
-  revoke   Revoke a paired device and close its connections (host)
-  role     Change a paired device's role (host)
-  status   Show remote access, paired devices, live connections and saved hosts
-  hosts    List hosts saved on this device
-  rename   Rename a saved host on this device
-  forget   Forget a saved host on this device (does not revoke it on the host)
-  log      Show the remote access audit log: pairings, revocations, connections (host)
-  doctor   Diagnose the connection to a saved host step by step
-  reset    Give this machine a new host key and revoke every device (host)
-  help     Print this message or the help of the given subcommand(s)
+  enable         Let paired devices reach this machine (host)
+  disable        Stop remote access and close remote connections (host)
+  pair           Print a one-time pairing link and approve a device (host)
+  list           List paired devices (host)
+  revoke         Revoke a paired device and close its connections (host)
+  role           Change a paired device's role (host)
+  status         Show remote access, paired devices, live connections and saved hosts
+  hosts          List the hosts this device can reach
+  rename         Rename a saved host on this device
+  forget         Forget a saved host on this device (does not revoke it on the host)
+  log            Show the remote access audit log: pairings, connections, commands (host)
+  doctor         Diagnose the connection to a saved host step by step
+  reset          Give this machine a new host key and revoke every device (host)
+  exec           Run a command on a host, with its input, output and exit code
+  result         Ask a host what became of a command run there
+  serve-command  Answer a `remote exec` that reached this host over SSH (host)
+  help           Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -2439,20 +2445,23 @@ Remote access: pairing, devices and saved hosts
 Usage: bmux remote [OPTIONS] <COMMAND>
 
 Commands:
-  enable   Let paired devices reach this machine (host)
-  disable  Stop remote access and close remote connections (host)
-  pair     Print a one-time pairing link and approve a device (host)
-  list     List paired devices (host)
-  revoke   Revoke a paired device and close its connections (host)
-  role     Change a paired device's role (host)
-  status   Show remote access, paired devices, live connections and saved hosts
-  hosts    List hosts saved on this device
-  rename   Rename a saved host on this device
-  forget   Forget a saved host on this device (does not revoke it on the host)
-  log      Show the remote access audit log: pairings, revocations, connections (host)
-  doctor   Diagnose the connection to a saved host step by step
-  reset    Give this machine a new host key and revoke every device (host)
-  help     Print this message or the help of the given subcommand(s)
+  enable         Let paired devices reach this machine (host)
+  disable        Stop remote access and close remote connections (host)
+  pair           Print a one-time pairing link and approve a device (host)
+  list           List paired devices (host)
+  revoke         Revoke a paired device and close its connections (host)
+  role           Change a paired device's role (host)
+  status         Show remote access, paired devices, live connections and saved hosts
+  hosts          List the hosts this device can reach
+  rename         Rename a saved host on this device
+  forget         Forget a saved host on this device (does not revoke it on the host)
+  log            Show the remote access audit log: pairings, connections, commands (host)
+  doctor         Diagnose the connection to a saved host step by step
+  reset          Give this machine a new host key and revoke every device (host)
+  exec           Run a command on a host, with its input, output and exit code
+  result         Ask a host what became of a command run there
+  serve-command  Answer a `remote exec` that reached this host over SSH (host)
+  help           Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -2772,12 +2781,14 @@ Options:
 
 $ bmux remote hosts --help
 exit 0 stdout
-List hosts saved on this device
+List the hosts this device can reach
 
 Usage: bmux remote hosts [OPTIONS]
 
 Options:
+      --check                       Ask each host now whether it is online and takes commands
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print output as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -2785,12 +2796,14 @@ Options:
 
 $ bmux remote hosts -h
 exit 0 stdout
-List hosts saved on this device
+List the hosts this device can reach
 
 Usage: bmux remote hosts [OPTIONS]
 
 Options:
+      --check                       Ask each host now whether it is online and takes commands
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print output as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -2798,12 +2811,14 @@ Options:
 
 $ bmux help remote hosts
 exit 0 stdout
-List hosts saved on this device
+List the hosts this device can reach
 
 Usage: bmux remote hosts [OPTIONS]
 
 Options:
+      --check                       Ask each host now whether it is online and takes commands
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print output as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -2910,7 +2925,7 @@ Options:
 
 $ bmux remote log --help
 exit 0 stdout
-Show the remote access audit log: pairings, revocations, connections (host)
+Show the remote access audit log: pairings, connections, commands (host)
 
 Usage: bmux remote log [OPTIONS]
 
@@ -2925,7 +2940,7 @@ Options:
 
 $ bmux remote log -h
 exit 0 stdout
-Show the remote access audit log: pairings, revocations, connections (host)
+Show the remote access audit log: pairings, connections, commands (host)
 
 Usage: bmux remote log [OPTIONS]
 
@@ -2940,7 +2955,7 @@ Options:
 
 $ bmux help remote log
 exit 0 stdout
-Show the remote access audit log: pairings, revocations, connections (host)
+Show the remote access audit log: pairings, connections, commands (host)
 
 Usage: bmux remote log [OPTIONS]
 
@@ -3044,6 +3059,162 @@ Usage: bmux remote reset [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --yes                         Do not ask for confirmation
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux remote exec --help
+exit 0 stdout
+Run a command on a host, with its input, output and exit code
+
+Usage: bmux remote exec [OPTIONS] <HOST> <COMMAND>...
+
+Arguments:
+  <HOST>        Host (see `bmux remote hosts`)
+  <COMMAND>...  The program and its arguments, as they are: no shell reads them
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --dir <DIR>                   Where to run it (default: the home directory there)
+      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --id <ID>                     Name this run, to ask for its result later (default: a new one)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --result <FILE>               Write how it ended to FILE as JSON, also when bmux itself failed
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux remote exec -h
+exit 0 stdout
+Run a command on a host, with its input, output and exit code
+
+Usage: bmux remote exec [OPTIONS] <HOST> <COMMAND>...
+
+Arguments:
+  <HOST>        Host (see `bmux remote hosts`)
+  <COMMAND>...  The program and its arguments, as they are: no shell reads them
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --dir <DIR>                   Where to run it (default: the home directory there)
+      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --id <ID>                     Name this run, to ask for its result later (default: a new one)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --result <FILE>               Write how it ended to FILE as JSON, also when bmux itself failed
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help remote exec
+exit 0 stdout
+Run a command on a host, with its input, output and exit code
+
+Usage: bmux remote exec [OPTIONS] <HOST> <COMMAND>...
+
+Arguments:
+  <HOST>        Host (see `bmux remote hosts`)
+  <COMMAND>...  The program and its arguments, as they are: no shell reads them
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --dir <DIR>                   Where to run it (default: the home directory there)
+      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --id <ID>                     Name this run, to ask for its result later (default: a new one)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --result <FILE>               Write how it ended to FILE as JSON, also when bmux itself failed
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux remote result --help
+exit 0 stdout
+Ask a host what became of a command run there
+
+Usage: bmux remote result [OPTIONS] <HOST> <ID>
+
+Arguments:
+  <HOST>  Host (see `bmux remote hosts`)
+  <ID>    The run's id (see `bmux remote exec --id`)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print output as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux remote result -h
+exit 0 stdout
+Ask a host what became of a command run there
+
+Usage: bmux remote result [OPTIONS] <HOST> <ID>
+
+Arguments:
+  <HOST>  Host (see `bmux remote hosts`)
+  <ID>    The run's id (see `bmux remote exec --id`)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print output as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help remote result
+exit 0 stdout
+Ask a host what became of a command run there
+
+Usage: bmux remote result [OPTIONS] <HOST> <ID>
+
+Arguments:
+  <HOST>  Host (see `bmux remote hosts`)
+  <ID>    The run's id (see `bmux remote exec --id`)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print output as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux remote serve-command --help
+exit 0 stdout
+Answer a `remote exec` that reached this host over SSH (host)
+
+Usage: bmux remote serve-command [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux remote serve-command -h
+exit 0 stdout
+Answer a `remote exec` that reached this host over SSH (host)
+
+Usage: bmux remote serve-command [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help remote serve-command
+exit 0 stdout
+Answer a `remote exec` that reached this host over SSH (host)
+
+Usage: bmux remote serve-command [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]

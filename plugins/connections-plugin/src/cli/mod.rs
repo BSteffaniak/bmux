@@ -2,9 +2,13 @@
 //! owner-local services; client commands never need or start a server.
 pub mod client;
 pub mod doctor;
+pub mod exec;
 pub mod host;
+pub mod hosts;
 pub mod kiosk;
+mod reach;
 pub mod status;
+mod stdio;
 
 #[cfg(feature = "simulator")]
 #[path = "echo_simulated.rs"]

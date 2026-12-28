@@ -41,6 +41,7 @@ switchy_async = { workspace = true, features = [
 ] }
 switchy_connect = { workspace = true, features = ["forward", "serde"] }
 switchy_digest = { workspace = true }
+switchy_env = { workspace = true, features = ["std"] }
 switchy_log = { workspace = true }
 switchy_process = { workspace = true }
 switchy_thread = { workspace = true, features = ["std"] }

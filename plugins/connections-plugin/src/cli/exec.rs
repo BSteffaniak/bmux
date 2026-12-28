@@ -1,0 +1,514 @@
+//! `bmux remote exec`, `bmux remote result`, and `bmux remote serve-command`
+//! at the other end of a host's program.
+use super::reach::{self, Found, READY};
+use super::stdio::{self, To, Writer};
+use super::{flag, positional};
+use bmux_cli_output::printable_line;
+use bmux_error::{Result, bail, ensure};
+use bmux_plugin_sdk::NativeCommandContext;
+use bmux_plugin_sdk::rt;
+use bmux_plugin_sdk::rt::signal::{Signal, SignalKind, ignored};
+use bmux_remote_transport::command::client::{self, Event, Input, Output, Stopper};
+use bmux_remote_transport::command::{self, Ending, Outcome, Refused, Run, Stop, Why};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use switchy_async::sync::mpsc;
+
+/// bmux itself failed, as `ssh` says it: [`Said`] tells more.
+const FAILED: i32 = 255;
+const NOT_EXECUTABLE: i32 = 126;
+const NOT_FOUND: i32 = 127;
+/// Added to the signal that ended a command, as shells do.
+const SIGNALLED: i32 = 128;
+
+const USAGE: &str = "usage: bmux remote exec [--dir DIR] [--env NAME[=VALUE]]... [--id ID] \
+                     [--result FILE] HOST [--] COMMAND [ARG]...";
+
+/// What was asked for.
+#[derive(Debug, PartialEq, Eq)]
+struct Arguments {
+    host: String,
+    run: Run,
+    result: Option<PathBuf>,
+}
+
+/// Options come before the command, whose own words are left as they are.
+fn arguments(args: &[String], variable: impl Fn(&str) -> Option<String>) -> Result<Arguments> {
+    let mut host = None;
+    let mut run = Run::default();
+    let mut result = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--" || !arg.starts_with('-') {
+            if host.is_none() {
+                ensure!(arg != "--", "{USAGE}");
+                host = Some(arg.clone());
+                continue;
+            }
+            if arg != "--" {
+                run.command.push(arg.clone());
+            }
+            run.command.extend(rest.by_ref().cloned());
+            break;
+        }
+        let (name, value) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(name, value)| {
+                (name, Some(value.to_owned()))
+            });
+        let mut value = || {
+            value
+                .clone()
+                .or_else(|| rest.next().cloned())
+                .ok_or_else(|| bmux_error::err!("{name} needs a value\n{USAGE}"))
+        };
+        match name {
+            "--dir" => run.directory = Some(value()?),
+            "--id" => run.id = value()?,
+            "--result" => result = Some(value()?.into()),
+            "--env" => {
+                let set = value()?;
+                let (name, value) = if let Some((name, value)) = set.split_once('=') {
+                    (name.to_owned(), value.to_owned())
+                } else {
+                    // Its value never shows in a list of processes.
+                    let value = variable(&set).ok_or_else(|| {
+                        bmux_error::err!("--env {set}: no such variable is set here")
+                    })?;
+                    (set, value)
+                };
+                run.environment.insert(name, value);
+            }
+            _ => bail!("unknown option {name}; a command starting with - goes after --\n{USAGE}"),
+        }
+    }
+    let Some(host) = host.filter(|_| !run.command.is_empty()) else {
+        bail!("{USAGE}");
+    };
+    if run.id.is_empty() {
+        run.id = switchy_uuid::new_v4().to_string();
+    }
+    ensure!(
+        command::valid_id(&run.id),
+        "an id has 1 to {} letters, digits, -, _ and .",
+        command::MAX_ID
+    );
+    Ok(Arguments { host, run, result })
+}
+
+/// How a run went, for a program and for people.
+struct Said {
+    result: Value,
+    code: i32,
+    message: Option<String>,
+}
+
+fn said(state: &str, code: i32, message: Option<String>) -> Said {
+    let mut result = json!({ "state": state });
+    if let Some(message) = &message {
+        result["message"] = json!(message);
+    }
+    Said {
+        result,
+        code,
+        message,
+    }
+}
+
+fn ended(ending: Ending) -> Said {
+    match ending {
+        Ending::Exited { code } => {
+            let mut said = said("exited", code, None);
+            said.result["code"] = json!(code);
+            said
+        }
+        Ending::Signalled { signal } => {
+            let mut said = said("signalled", SIGNALLED + signal, None);
+            said.result["signal"] = json!(signal);
+            said
+        }
+        Ending::Unknown => said("unknown", FAILED, None),
+    }
+}
+
+fn refused(refused: &Refused) -> Said {
+    let code = match refused.why {
+        Why::NoProgram => NOT_FOUND,
+        Why::NotStarted => NOT_EXECUTABLE,
+        _ => FAILED,
+    };
+    let message = printable_line(&refused.message).into_owned();
+    let mut said = said("not-started", code, Some(message));
+    said.result["why"] = json!(refused.why);
+    said
+}
+
+pub async fn exec(context: &NativeCommandContext) -> Result<i32> {
+    let arguments = match arguments(&context.arguments, |name| switchy_env::var(name).ok()) {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            switchy_process::eprintln!("bmux: {error:#}");
+            return Ok(FAILED);
+        }
+    };
+    let (host, id) = (arguments.host.clone(), arguments.run.id.clone());
+    let mut said = run(&super::paths(context), arguments.host, arguments.run).await;
+    if let Some(message) = &said.message {
+        switchy_process::eprintln!("bmux: {message}");
+    }
+    if let Some(file) = arguments.result {
+        said.result["host"] = json!(host);
+        said.result["id"] = json!(id);
+        if let Err(error) = switchy_fs::sync::write(&file, format!("{}\n", said.result)) {
+            switchy_process::eprintln!("bmux: can't write {}: {error}", file.display());
+        }
+    }
+    Ok(said.code)
+}
+
+async fn run(paths: &bmux_config::ConfigPaths, host: String, run: Run) -> Said {
+    let unreachable = |error: String| said("unreachable", FAILED, Some(format!("{host}: {error}")));
+    let found = match reach::find(paths, &host).await {
+        Ok(found) => found,
+        Err(error) => return said("unreachable", FAILED, Some(error)),
+    };
+    let stream = match found.open(paths).await {
+        Ok(stream) => stream,
+        Err(error) => return unreachable(error),
+    };
+    let id = run.id.clone();
+    let lost = |error: &std::io::Error| {
+        said(
+            "lost",
+            FAILED,
+            Some(format!(
+                "lost the connection to {host} ({error}); `bmux remote result {host} {id}` tells \
+                 what became of the command"
+            )),
+        )
+    };
+    let (input, output) = match client::run(stream, run).await {
+        Ok(Ok(running)) => running,
+        Ok(Err(why)) => return refused(&why),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            return unreachable(error.to_string());
+        }
+        Err(error) => return lost(&error),
+    };
+    found.learn(paths, output.host());
+    match relay(input, output).await {
+        Ok(ending) => ended(ending),
+        Err(error) => lost(&error),
+    }
+}
+
+/// Carry the streams of the command and of this process until it ends.
+async fn relay<S: rt::io::Duplex>(input: Input, mut output: Output<S>) -> std::io::Result<Ending> {
+    let stopper = input.stopper();
+    let (gave_up, mut giving_up) = mpsc::channel(1);
+    drop(rt::spawn_named(
+        "remote-exec-signals",
+        signals(stopper.clone(), gave_up),
+    ));
+    drop(rt::spawn_named("remote-exec-input", send(input)));
+    let writer = Writer::new();
+    let read = async {
+        let mut wanted = true;
+        loop {
+            let (to, bytes) = match output.next().await? {
+                Event::Output(bytes) => (To::Output, bytes),
+                Event::Error(bytes) => (To::Error, bytes),
+                Event::Ended(ending) => {
+                    writer.finish().await;
+                    return Ok(ending);
+                }
+            };
+            if wanted && !writer.write(to, bytes).await {
+                // Nobody reads the output any more: a pipe's writer is ended
+                // for that, and so is this.
+                wanted = false;
+                let _ = stopper.stop(Stop::Terminate).await;
+            }
+        }
+    };
+    switchy_async::select! {
+        ending = read => ending,
+        Some(()) = giving_up.recv() => Err(std::io::Error::other("the host did not confirm the end")),
+    }
+}
+
+/// Send standard input, then its end.
+async fn send(mut input: Input) {
+    let mut chunks = stdio::input();
+    while let Some(chunk) = chunks.recv().await {
+        match chunk {
+            Ok(chunk) => {
+                if input.write(&chunk).await.is_err() {
+                    return;
+                }
+            }
+            // Half an input must not pass for all of it.
+            Err(error) => {
+                switchy_process::eprintln!("bmux: can't read the input: {error}");
+                let _ = input.stopper().stop(Stop::Terminate).await;
+                return;
+            }
+        }
+    }
+    let _ = input.end().await;
+}
+
+/// Pass on what asks this process to end. The second time the command is
+/// killed, and if even that is not confirmed soon, it is given up.
+async fn signals(stopper: Stopper, gave_up: mpsc::BoundedSender<()>) {
+    let listen = |kind| Signal::new(kind).ok();
+    // What `nohup` or a script's `&` ignores is not meant for the command.
+    let unless_ignored = |kind| match ignored(kind) {
+        Ok(true) => None,
+        _ => listen(kind),
+    };
+    let (mut interrupt, mut terminate, mut hangup) = (
+        unless_ignored(SignalKind::Interrupt),
+        listen(SignalKind::Terminate),
+        unless_ignored(SignalKind::Hangup),
+    );
+    let mut asked = false;
+    loop {
+        let stop = switchy_async::select! {
+            () = next(&mut interrupt) => Stop::Interrupt,
+            () = next(&mut terminate) => Stop::Terminate,
+            () = next(&mut hangup) => Stop::Hangup,
+        };
+        if !asked {
+            asked = true;
+            // Not waited for: the connection may be stuck, and the next signal counts.
+            let stopper = stopper.clone();
+            drop(rt::spawn_named("remote-exec-stop", async move {
+                let _ = stopper.stop(stop).await;
+            }));
+            continue;
+        }
+        let kill = stopper.stop(Stop::Kill);
+        let _ = rt::time::timeout(command::host::GRACE, kill).await;
+        rt::time::sleep(command::host::GRACE).await;
+        let _ = gave_up.send(()).await;
+        return;
+    }
+}
+
+async fn next(signal: &mut Option<Signal>) {
+    if let Some(signal) = signal
+        && signal.recv().await.is_some()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
+pub async fn result(context: &NativeCommandContext) -> Result<i32> {
+    let args = &context.arguments;
+    let names = positional(args, &[]);
+    let [host, id] = names.as_slice() else {
+        bail!("usage: bmux remote result HOST ID [--json]");
+    };
+    ensure!(command::valid_id(id), "{id} can't be the id of a command");
+    let paths = super::paths(context);
+    let asked = async {
+        let found: Found = reach::find(&paths, host).await?;
+        let stream = found
+            .open(&paths)
+            .await
+            .map_err(|error| format!("{host}: {error}"))?;
+        client::outcome(stream, id)
+            .await
+            .map_err(|error| format!("lost the connection to {host}: {error}"))
+    };
+    let outcome = match asked.await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            switchy_process::eprintln!("bmux: {error}");
+            return Ok(FAILED);
+        }
+    };
+    if flag(args, "--json") {
+        super::json_line(&outcome_json(host, id, outcome.as_ref()))?;
+    } else {
+        switchy_process::println!("{}", outcome_line(outcome.as_ref()));
+    }
+    Ok(i32::from(outcome.is_none()))
+}
+
+fn known_json(outcome: &Outcome) -> Value {
+    let mut result = outcome.ending.map_or_else(
+        || json!({ "state": "running" }),
+        |ending| ended(ending).result,
+    );
+    result["started_at"] = json!(outcome.started_at);
+    result["ended_at"] = json!(outcome.ended_at);
+    result["stopped"] = json!(outcome.stopped);
+    result
+}
+
+fn outcome_json(host: &str, id: &str, outcome: Option<&Outcome>) -> Value {
+    let mut result = outcome.map_or_else(|| json!({ "state": "none" }), known_json);
+    result["host"] = json!(host);
+    result["id"] = json!(id);
+    result
+}
+
+fn outcome_line(outcome: Option<&Outcome>) -> String {
+    use bmux_remote_transport::command::Stopped;
+    let Some(outcome) = outcome else {
+        return "no command ran there by that id, or it is long ago".to_owned();
+    };
+    let Some(ending) = outcome.ending else {
+        return "still running".to_owned();
+    };
+    let ended = match ending {
+        Ending::Exited { code } => format!("exited with {code}"),
+        Ending::Signalled { signal } => format!("ended by signal {signal}"),
+        Ending::Unknown => {
+            "nobody knows how it ended: bmux was killed there while it ran".to_owned()
+        }
+    };
+    let why = match outcome.stopped {
+        Some(Stopped::Asked) => ", after it was asked to end",
+        Some(Stopped::ConnectionLost) => ", after the connection was lost",
+        _ => "",
+    };
+    ended + why
+}
+
+/// The host's side of a host reached by a program.
+pub async fn serve(context: &NativeCommandContext) -> Result<i32> {
+    let writer = Writer::new();
+    writer.write(To::Output, READY.to_vec()).await;
+    let (near, far) = switchy_async::io::duplex(64 * 1024);
+    let (mut answers, mut requests) = switchy_async::io::split(near);
+    drop(rt::spawn_named("remote-serve-input", async move {
+        let mut chunks = stdio::input();
+        // An error is an end too: the command is ended as for a lost connection.
+        while let Some(Ok(chunk)) = chunks.recv().await {
+            if requests.write_all(&chunk).await.is_err() {
+                return;
+            }
+        }
+        let _ = requests.shutdown().await;
+    }));
+    let answering = async {
+        let mut chunk = vec![0; 64 * 1024];
+        while let Ok(read @ 1..) = answers.read(&mut chunk).await {
+            if !writer.write(To::Output, chunk[..read].to_vec()).await {
+                break;
+            }
+        }
+        // Nobody listens any more.
+        drop(answers);
+        writer.finish().await;
+    };
+    let paths = super::paths(context);
+    switchy_async::join!(reach::serve(&paths, far), answering);
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn parse(args: &[&str]) -> Result<Arguments> {
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        arguments(&args, |name| (name == "TOKEN").then(|| "secret".to_owned()))
+    }
+
+    #[test]
+    fn the_command_is_taken_as_it_is() {
+        for args in [
+            &["desk", "ls", "--id", "-la", "--", ""][..],
+            &["desk", "--", "ls", "--id", "-la", "--", ""],
+        ] {
+            let parsed = parse(args).unwrap();
+            assert_eq!(parsed.host, "desk");
+            assert_eq!(parsed.run.command, ["ls", "--id", "-la", "--", ""]);
+            assert!(command::valid_id(&parsed.run.id));
+        }
+        let parsed = parse(&["desk", "--", "--odd", "x"]).unwrap();
+        assert_eq!(parsed.run.command, ["--odd", "x"]);
+    }
+
+    #[test]
+    fn options_come_before_the_command() {
+        let parsed = parse(&[
+            "--dir=/a b",
+            "--env",
+            "A=1=2",
+            "--env",
+            "TOKEN",
+            "desk",
+            "--id",
+            "one",
+            "--result",
+            "/r",
+            "true",
+        ])
+        .unwrap();
+        assert_eq!(parsed.host, "desk");
+        assert_eq!(parsed.run.command, ["true"]);
+        assert_eq!(parsed.run.directory.as_deref(), Some("/a b"));
+        assert_eq!(parsed.run.id, "one");
+        assert_eq!(parsed.result, Some("/r".into()));
+        assert_eq!(
+            parsed.run.environment,
+            BTreeMap::from([
+                ("A".to_owned(), "1=2".to_owned()),
+                ("TOKEN".to_owned(), "secret".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn what_makes_no_sense_is_refused() {
+        for args in [
+            &[][..],
+            &["desk"],
+            &["desk", "--"],
+            &["--", "desk", "ls"],
+            &["--dir"],
+            &["--nope", "desk", "ls"],
+            &["desk", "-la"],
+            &["--id", "a/b", "desk", "ls"],
+            &["--env", "UNSET", "desk", "ls"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn every_ending_has_a_code_and_a_state() {
+        let exited = ended(Ending::Exited { code: 3 });
+        assert_eq!(
+            (exited.code, exited.result["state"].as_str()),
+            (3, Some("exited"))
+        );
+        let signalled = ended(Ending::Signalled { signal: 15 });
+        assert_eq!(
+            (signalled.code, &signalled.result["signal"]),
+            (143, &json!(15))
+        );
+        for (why, code, name) in [
+            (Why::NoProgram, 127, "no-program"),
+            (Why::NotStarted, 126, "not-started"),
+            (Why::NotAllowed, 255, "not-allowed"),
+            (Why::Unavailable, 255, "unavailable"),
+        ] {
+            let said = refused(&Refused {
+                why,
+                message: "no\u{1b}[31m".to_owned(),
+            });
+            assert_eq!((said.code, &said.result["why"]), (code, &json!(name)));
+            // A host's words never reach the terminal as they are.
+            assert!(!said.message.unwrap().contains('\u{1b}'));
+        }
+    }
+}
