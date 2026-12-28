@@ -73,6 +73,9 @@ bmux_test_tmp           = { workspace = true }
 proptest                = { workspace = true }
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+os-named-in = ["security_policy.rs"]
+
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows. `native` stays enabled there as the floor: Tokio
 # takes precedence over it in every real build, but under the simulator (which overrides

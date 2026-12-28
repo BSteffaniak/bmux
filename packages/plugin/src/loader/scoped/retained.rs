@@ -12,7 +12,9 @@ use bmux_plugin_sdk::abi::{self, AbiStatus};
 use std::collections::BTreeMap;
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
+// simulation-safe: one per run
 static NEXT: RunShared<AtomicU64> = RunShared::new(|| AtomicU64::new(1));
+// simulation-safe: one per run
 static OWNERS: RunShared<Mutex<BTreeMap<u64, Arc<Owner>>>> = RunShared::new(Mutex::default);
 fn owners() -> Shared<Mutex<BTreeMap<u64, Arc<Owner>>>> {
     OWNERS.get()
@@ -441,6 +443,7 @@ unsafe extern "C" fn read(
                     return Ok(abi::BUFFER_TOO_SMALL);
                 }
                 unsafe {
+                    // simulation-safe: read by the call, never as a number
                     std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
                 }
                 Ok(abi::OK)

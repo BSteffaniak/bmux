@@ -153,9 +153,11 @@ struct BundledExecutableArtifact {
     /// on Linux this process's own mapped image, which stays readable after the
     /// build output is replaced or removed. Its bytes are never copied: only a
     /// manifest that pins its artifact identity needs them, and then only once.
+    // simulation-safe: the program's own file, of which a run is told nothing
     file: std::fs::File,
     /// The file's metadata when observed. A digest is only ever reported for
     /// the observed bytes: a file changed since then fails instead.
+    // simulation-safe: the program's own file, of which a run is told nothing
     observed: std::fs::Metadata,
     /// The observed bytes' SHA-256, computed when first needed (remembered across
     /// processes by the executable digest cache while the file is unchanged).
@@ -188,14 +190,17 @@ impl BundledExecutableCache {
 /// itself, which `current_exe()` stops naming once a rebuild replaces it.
 fn running_executable() -> std::io::Result<std::path::PathBuf> {
     if cfg!(target_os = "linux") {
+        // simulation-safe: the program's own file, of which a run is told nothing
         Ok(std::path::PathBuf::from("/proc/self/exe"))
     } else {
+        // simulation-safe: the program's own file, of which a run is told nothing
         std::env::current_exe()
     }
 }
 
 impl BundledExecutableArtifact {
     fn capture(path: &Path) -> Result<Self> {
+        // simulation-safe: the program's own file, of which a run is told nothing
         let file = std::fs::File::open(path)?;
         let observed = file.metadata()?;
         if !observed.is_file() {
@@ -372,10 +377,11 @@ struct PrivateArtifact {
 /// The directories of the images this process still holds.
 // simulation-safe: images of dynamic libraries, which a run never loads
 static PRIVATE_DIRECTORIES: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+    // simulation-safe: as above
     std::sync::Mutex::new(
-        // simulation-safe: as above
-        std::collections::BTreeSet::new(),
-    );
+            // simulation-safe: as above
+            std::collections::BTreeSet::new(),
+        );
 
 fn private_directories()
 -> std::sync::MutexGuard<'static, std::collections::BTreeSet<std::path::PathBuf>> {
@@ -391,6 +397,7 @@ enum PrivateDirectory {
     #[cfg(unix)]
     Cache(super::executable_identity::ProcessDirectory),
     /// Among the system's temporary files, where there is no usable cache.
+    // simulation-safe: loading dynamic libraries, which a run never does
     Temporary(switchy_fs::standard::temp_dir::TempDir),
 }
 
@@ -402,6 +409,7 @@ impl PrivateDirectory {
         let cache = None;
         let directory = match cache {
             Some(directory) => directory,
+            // simulation-safe: loading dynamic libraries, which a run never does
             None => Self::Temporary(switchy_fs::standard::temp_dir::tempdir()?),
         };
         private_directories().insert(directory.path().to_path_buf());
@@ -433,6 +441,7 @@ impl Drop for PrivateDirectory {
 pub fn remove_private_plugin_images() {
     let directories = std::mem::take(&mut *private_directories());
     for directory in directories {
+        // simulation-safe: loading dynamic libraries, which a run never does
         let _ = std::fs::remove_dir_all(directory);
     }
 }
@@ -467,6 +476,7 @@ impl PrivateArtifact {
         #[cfg(unix)]
         {
             let retained = source
+                // simulation-safe: loading dynamic libraries, which a run never does
                 .canonicalize()
                 .map_err(|error| error.to_string())
                 .and_then(|source| {
@@ -531,8 +541,11 @@ impl PrivateArtifact {
 #[cfg(unix)]
 fn first_mapping_here(image: &Path) -> std::result::Result<bool, String> {
     use std::os::unix::fs::MetadataExt as _;
+    // simulation-safe: loading dynamic libraries, which a run never does
     static MAPPED: std::sync::Mutex<std::collections::BTreeSet<(u64, u64)>> =
+        // simulation-safe: loading dynamic libraries, which a run never does
         std::sync::Mutex::new(std::collections::BTreeSet::new());
+    // simulation-safe: loading dynamic libraries, which a run never does
     let metadata = std::fs::metadata(image).map_err(|error| error.to_string())?;
     Ok(MAPPED
         .lock()
@@ -550,7 +563,9 @@ fn first_mapping_here(image: &Path) -> std::result::Result<bool, String> {
 fn ensure_artifact_not_replaceable(source: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt as _;
     // SAFETY: geteuid and getegid have no preconditions and cannot fail.
+    // simulation-safe: loading dynamic libraries, which a run never does
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    // simulation-safe: loading dynamic libraries, which a run never does
     let protected = |metadata: &std::fs::Metadata, directory: bool| {
         let mode = metadata.mode();
         let sticky = directory && mode & 0o1000 != 0;
@@ -558,8 +573,11 @@ fn ensure_artifact_not_replaceable(source: &Path) -> Result<()> {
             && (mode & 0o002 == 0 || sticky)
             && (mode & 0o020 == 0 || metadata.gid() == group || sticky)
     };
+    // simulation-safe: loading dynamic libraries, which a run never does
     let canonical = source.canonicalize()?;
+    // simulation-safe: loading dynamic libraries, which a run never does
     let file = std::fs::metadata(&canonical)?;
+    // simulation-safe: loading dynamic libraries, which a run never does
     let parent = canonical.parent().map(std::fs::metadata).transpose()?;
     if protected(&file, false)
         && parent
@@ -585,10 +603,12 @@ const fn ensure_artifact_not_replaceable(_source: &Path) -> Result<()> {
 fn copy_private(source: &Path, destination: &Path) -> Result<String> {
     use std::io::{Read, Write};
     use switchy_digest::Sha256;
+    // simulation-safe: loading dynamic libraries, which a run never does
     let mut input = std::fs::File::open(source)?;
     if !input.metadata()?.is_file() {
         return Err(failure("selected artifact is not a regular file"));
     }
+    // simulation-safe: loading dynamic libraries, which a run never does
     let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -605,8 +625,10 @@ fn copy_private(source: &Path, destination: &Path) -> Result<String> {
     }
     // Not synced: the copy is of no use after this process.
     drop(output);
+    // simulation-safe: loading dynamic libraries, which a run never does
     let mut permissions = std::fs::metadata(destination)?.permissions();
     permissions.set_readonly(true);
+    // simulation-safe: loading dynamic libraries, which a run never does
     std::fs::set_permissions(destination, permissions)?;
     Ok(hex_digest(&hash.finalize()))
 }
@@ -1073,6 +1095,7 @@ fn create_native(
     let input = encode_bounded(context)?;
     let mut handle = 0;
     let created =
+        // simulation-safe: read by the call, never as a number
         unsafe { (artifact.descriptor.create)(input.as_ptr(), input.len(), &raw mut handle) };
     if created != abi::OK || handle == 0 {
         // A failed native create can have partially initialized code or
@@ -1220,6 +1243,7 @@ struct Call {
     lifecycle: Option<bool>,
     finalizing: AtomicBool,
     acknowledging: AtomicBool,
+    // simulation-safe: the type only: switchy_time tells the time
     deadline: Option<std::time::Instant>,
     stream_failure: Option<Arc<AtomicBool>>,
     ports: Option<ports::InvocationTable>,
@@ -3333,6 +3357,7 @@ impl LoadedExecution {
                                 (artifact.descriptor.start)(
                                     *handle,
                                     id,
+                                    // simulation-safe: read by the call, never as a number
                                     input.as_ptr(),
                                     input.len(),
                                 )
@@ -3341,8 +3366,10 @@ impl LoadedExecution {
                                 (artifact.descriptor.start_scoped)(
                                     *handle,
                                     id,
+                                    // simulation-safe: read by the call, never as a number
                                     input.as_ptr(),
                                     input.len(),
+                                    // simulation-safe: read by the call, never as a number
                                     table.as_ptr(),
                                 )
                             },
@@ -3457,6 +3484,7 @@ impl LoadedExecution {
                     out.as_mut_ptr(),
                     out.len(),
                     length,
+                    // simulation-safe: read by the call, never as a number
                     waker.as_ptr(),
                 )
             })?;

@@ -90,6 +90,7 @@ fn detach_retirement(
         return;
     }
     let failed = invocation.clone();
+    // simulation-safe: only outside of a runtime, and a run is in one
     if let Err(error) = std::thread::Builder::new()
         .name("bmux-activation-call-retire".into())
         .spawn(move || {

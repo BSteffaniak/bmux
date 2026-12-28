@@ -113,7 +113,7 @@ fail-on-warnings = [
 [package.metadata.switchy.simulation]
 # Hosting bundled plugins. Not: installing, finding and verifying plugins, and dynamic libraries.
 # (`cargo sim server --coverage` fails if a line of another file runs.)
-os-named-in = ["filesystem.rs", "loader.rs"]
+os-named-in = ["filesystem.rs", "loader.rs", "loader/scoped.rs"]
 only = [
     "activation_ports.rs",
     "activation_registrations.rs",
