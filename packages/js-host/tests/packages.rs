@@ -185,11 +185,11 @@ fn stack_traces_name_the_files_and_lines_of_modules() {
     let thrown = error("needs.js");
     assert!(thrown.starts_with("Uncaught TypeError: "), "{thrown}");
     assert!(
-        thrown.ends_with("\n    at throws.cjs:2:3\n    at needs.js:3:1\n"),
+        thrown.ends_with("\n    at throws.cjs:2:8\n    at needs.js:3:1\n"),
         "{thrown}"
     );
     let thrown = error("main.mjs");
-    assert!(thrown.contains("\n    at throws.cjs:2:3\n"), "{thrown}");
+    assert!(thrown.contains("\n    at throws.cjs:2:8\n"), "{thrown}");
     let report = "broken.js:2:5\nlet let = 1;\n    ^\nUncaught SyntaxError: ";
     let thrown = error("bad.js");
     assert!(thrown.starts_with(report), "{thrown}");

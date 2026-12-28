@@ -182,6 +182,9 @@ fn)` works as in
 V8 (frames above and including the topmost call of `fn` are left out). Native
 frames (builtins)
 do not appear, and there are no async stack traces (`at async ...`).
+A read or an assignment is reported where V8 does it: at the name of the property or its `[`, and
+at the `=`. Compound assignments, destructuring and operators are reported at the start of the
+expression or statement.
 
 `Error.prepareStackTrace(error, callSites)` works as in V8
 (`runtime::call_sites`): the first

@@ -11,6 +11,7 @@ mod module;
 mod offers;
 pub(crate) mod ops;
 pub(crate) mod realm;
+mod refusals;
 
 pub(crate) use call::Callback;
 pub(crate) use call::native_data;

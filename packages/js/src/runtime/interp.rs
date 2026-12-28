@@ -2168,8 +2168,7 @@ impl Runtime {
                     let key = self.to_property_key(&k)?;
                     let ok = self.delete(g, key)?;
                     if !ok && code.strict {
-                        let n = self.key_name(key);
-                        return self.type_error(&format!("Cannot delete property '{n}'"));
+                        return self.refuse_delete(g, key);
                     }
                     r!(dst) = Val::from(Value::Bool(ok));
                 }
@@ -4481,8 +4480,7 @@ impl Runtime {
                 }
                 let ok = self.set(o, name.into(), v, &Value::Object(o))?;
                 if !ok && strict {
-                    let n = self.atoms.debug_name(name);
-                    return self.type_error(&format!("cannot assign to read only property '{n}'"));
+                    return self.refuse_set(&Value::Object(o), name.into());
                 }
                 Ok(())
             }
@@ -4971,8 +4969,7 @@ impl Runtime {
         let p = *p;
         let k = self.to_property_key(key)?;
         if !self.set(p, k, v, this)? && strict {
-            let n = self.key_name(k);
-            return self.type_error(&format!("cannot assign to read only property '{n}'"));
+            return self.refuse_set(this, k);
         }
         Ok(())
     }

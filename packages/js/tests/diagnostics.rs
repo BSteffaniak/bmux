@@ -20,7 +20,7 @@ fn stack_has_v8_format_with_positions() {
     let lines: Vec<&str> = stack.lines().collect();
     assert!(lines[0].starts_with("TypeError: "), "{stack}");
     assert_eq!(
-        lines[1], "    at inner (https://example.com/app.js:2:3)",
+        lines[1], "    at inner (https://example.com/app.js:2:15)",
         "{stack}"
     );
     assert_eq!(
@@ -130,7 +130,7 @@ fn capture_stack_trace() {
 fn eval_frames() {
     let stack = eval("let s; try { eval('\\n  null.y'); } catch (e) { s = e.stack; } s");
     let lines: Vec<&str> = stack.lines().collect();
-    assert_eq!(lines[1], "    at eval (<anonymous>:2:3)", "{stack}");
+    assert_eq!(lines[1], "    at eval (<anonymous>:2:8)", "{stack}");
 }
 
 #[test]

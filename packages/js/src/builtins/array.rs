@@ -195,7 +195,7 @@ fn delete_i(rt: &mut Runtime, o: Gc, i: u64) -> JsResult<()> {
     }
     let k = key(rt, i);
     if !rt.delete(o, k)? {
-        return rt.type_error(&format!("Cannot delete property '{i}'"));
+        return rt.refuse_delete(o, k);
     }
     Ok(())
 }

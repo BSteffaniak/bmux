@@ -680,7 +680,7 @@ fn prevent_extensions(
     if let Value::Object(g) = o
         && !rt.prevent_extensions(g)?
     {
-        return rt.type_error("cannot prevent extensions");
+        return rt.type_error("'preventExtensions' on proxy: trap returned falsish");
     }
     Ok(o)
 }

@@ -280,6 +280,7 @@ impl<'s> Compiler<'_, 's> {
                     && let Some(r) = self.member_ref(t, false, Some(value))?
                 {
                     let v = self.expr_any(value)?;
+                    self.mark_position(self.after(t));
                     self.member_ref_set(&r, v);
                 }
                 self.free_to(m);
@@ -697,6 +698,7 @@ impl<'s> Compiler<'_, 's> {
                 // `this.name`: one instruction, with no register for `this`.
                 let name = self.atom(n);
                 let ic = self.ic();
+                self.mark_position(self.member_position(e));
                 self.emit(Instr::GetThisProp { dst, name, ic });
             }
             Expr::Member {
@@ -709,7 +711,12 @@ impl<'s> Compiler<'_, 's> {
                 if *optional {
                     self.optional_check(obj);
                 }
-                self.member_get(obj, prop, dst)?;
+                let position = match self.chain_exits.last() {
+                    Some(_) => self.after(object),
+                    None => self.member_position(e),
+                };
+                // (V8 names the dot in an optional chain.)
+                self.member_get(obj, prop, dst, position)?;
             }
             Expr::SuperMember(prop, _) => {
                 let base = self.regs(2);
@@ -827,20 +834,30 @@ impl<'s> Compiler<'_, 's> {
         Ok(())
     }
 
-    fn member_get(&mut self, obj: Reg, prop: &'s MemberProp<'s>, dst: Reg) -> CResult<()> {
+    /// Reads `prop` of `obj`, which errors and calls of getters are reported to be at `position`.
+    fn member_get(
+        &mut self,
+        obj: Reg,
+        prop: &'s MemberProp<'s>,
+        dst: Reg,
+        position: u32,
+    ) -> CResult<()> {
         match prop {
             MemberProp::Name(n) => {
                 let name = self.atom(n);
                 let ic = self.ic();
+                self.mark_position(position);
                 self.emit(Instr::GetProp { dst, obj, name, ic });
             }
             MemberProp::Computed(k) => {
                 let key = self.expr_any(k)?;
+                self.mark_position(position);
                 self.emit(Instr::GetElem { dst, obj, key });
             }
             MemberProp::Private(n) => {
                 let p = self.reg();
                 self.load_name(&format!("#{n}"), p);
+                self.mark_position(position);
                 self.emit(Instr::GetPrivate { dst, obj, name: p });
             }
         }
@@ -914,7 +931,7 @@ impl<'s> Compiler<'_, 's> {
                     self.optional_check(this);
                 }
                 let f = self.reg();
-                self.member_get(this, prop, f)?;
+                self.member_get(this, prop, f, self.member_position(callee))?;
                 return Ok((f, this));
             }
         }
@@ -936,7 +953,7 @@ impl<'s> Compiler<'_, 's> {
                 if *optional {
                     self.optional_check(this);
                 }
-                self.member_get(this, prop, f)?;
+                self.member_get(this, prop, f, self.member_position(callee))?;
             }
             Expr::SuperMember(prop, _) => {
                 let base = self.regs(2);
@@ -1556,6 +1573,37 @@ impl<'s> Compiler<'_, 's> {
         }
     }
 
+    /// Where the operator after the operand `e` is, or the comment between them.
+    fn after(&self, e: &'s Expr<'s>) -> u32 {
+        let end = e.span().end;
+        let rest = self.source.as_bytes().get(end as usize..);
+        let rest = rest.unwrap_or_default();
+        let space = rest.iter().position(|byte| !byte.is_ascii_whitespace());
+        end + space.and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
+    }
+
+    /// The source position a get of the member `e` is reported at (error stacks), as V8 does it:
+    /// its name, or the bracket before its key.
+    fn member_position(&self, e: &'s Expr<'s>) -> u32 {
+        match e.unparen() {
+            Expr::Member {
+                object,
+                prop: MemberProp::Computed(_),
+                ..
+            } => self.after(object),
+            Expr::Member {
+                prop: MemberProp::Private(name),
+                span,
+                ..
+            } => {
+                // (With the `#`.)
+                let length = u32::try_from(name.len() + 1).unwrap_or(0);
+                span.end.saturating_sub(length).max(span.start)
+            }
+            _ => call_position(e),
+        }
+    }
+
     fn member_ref_set(&mut self, r: &MemberRef, src: Reg) {
         match *r {
             MemberRef::Named { obj, name } => {
@@ -1755,6 +1803,7 @@ impl<'s> Compiler<'_, 's> {
                 Pattern::Expr(e) => {
                     if let Some(r) = self.member_ref(e, false, Some(value))? {
                         self.expr(value, dst)?;
+                        self.mark_position(self.after(e));
                         self.member_ref_set(&r, dst);
                     }
                 }

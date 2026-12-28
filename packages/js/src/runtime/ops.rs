@@ -1634,8 +1634,7 @@ impl Runtime {
             }
         };
         if !ok && strict {
-            let name = self.key_name(key);
-            return self.type_error(&format!("cannot assign to read only property '{name}'"));
+            return self.refuse_set(base, key);
         }
         Ok(())
     }
@@ -1929,8 +1928,7 @@ impl Runtime {
         d: PropDesc,
     ) -> JsResult<()> {
         if !self.define_own_property(g, key, d)? {
-            let n = self.key_name(key);
-            return self.type_error(&format!("cannot define property '{n}'"));
+            return self.refuse_define(g, key);
         }
         Ok(())
     }
@@ -1990,8 +1988,7 @@ impl Runtime {
         v: Value,
     ) -> JsResult<()> {
         if !self.create_data_property(g, key, v)? {
-            let n = self.key_name(key);
-            return self.type_error(&format!("cannot define property '{n}'"));
+            return self.refuse_define(g, key);
         }
         Ok(())
     }

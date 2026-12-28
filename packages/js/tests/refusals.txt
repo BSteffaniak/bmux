@@ -1,0 +1,146 @@
+object set | TypeError | Cannot assign to read only property 'k' of object '#<Object>'
+object delete | TypeError | Cannot delete property 'k' of #<Object>
+object add | TypeError | Cannot add property zz, object is not extensible
+array set | TypeError | Cannot assign to read only property 'k' of object '[object Array]'
+array delete | TypeError | Cannot delete property 'k' of [object Array]
+array add | TypeError | Cannot add property zz, object is not extensible
+func set | TypeError | Cannot assign to read only property 'k' of function 'function nm() {}'
+func delete | TypeError | Cannot delete property 'k' of function nm() {}
+func add | TypeError | Cannot add property zz, object is not extensible
+cls set | TypeError | Cannot add property k, object is not extensible
+cls delete no error
+cls add | TypeError | Cannot add property zz, object is not extensible
+inst set | TypeError | Cannot assign to read only property 'k' of object '#<K>'
+inst delete | TypeError | Cannot delete property 'k' of #<K>
+inst add | TypeError | Cannot add property zz, object is not extensible
+date set | TypeError | Cannot assign to read only property 'k' of object '[object Date]'
+date delete | TypeError | Cannot delete property 'k' of [object Date]
+date add | TypeError | Cannot add property zz, object is not extensible
+map set | TypeError | Cannot assign to read only property 'k' of object '#<Map>'
+map delete | TypeError | Cannot delete property 'k' of #<Map>
+map add | TypeError | Cannot add property zz, object is not extensible
+nul set | TypeError | Cannot assign to read only property 'k' of object '[object Object]'
+nul delete | TypeError | Cannot delete property 'k' of [object Object]
+nul add | TypeError | Cannot add property zz, object is not extensible
+err set | TypeError | Cannot assign to read only property 'k' of object 'Error: boom'
+err delete | TypeError | Cannot delete property 'k' of Error: boom
+err add | TypeError | Cannot add property zz, object is not extensible
+re set | TypeError | Cannot assign to read only property 'k' of object '[object RegExp]'
+re delete | TypeError | Cannot delete property 'k' of [object RegExp]
+re add | TypeError | Cannot add property zz, object is not extensible
+tag set | TypeError | Cannot assign to read only property 'k' of object '#<Object>'
+tag delete | TypeError | Cannot delete property 'k' of #<Object>
+tag add | TypeError | Cannot add property zz, object is not extensible
+strobj set | TypeError | Cannot assign to read only property 'k' of object '[object String]'
+strobj delete | TypeError | Cannot delete property 'k' of [object String]
+strobj add | TypeError | Cannot add property zz, object is not extensible
+args set | TypeError | Cannot assign to read only property 'k' of object '#<Object>'
+args delete | TypeError | Cannot delete property 'k' of #<Object>
+args add | TypeError | Cannot add property zz, object is not extensible
+promise set | TypeError | Cannot assign to read only property 'k' of object '#<Promise>'
+promise delete | TypeError | Cannot delete property 'k' of #<Promise>
+promise add | TypeError | Cannot add property zz, object is not extensible
+ownctor set | TypeError | Cannot assign to read only property 'k' of object '[object Object]'
+ownctor delete | TypeError | Cannot delete property 'k' of [object Object]
+ownctor add | TypeError | Cannot add property zz, object is not extensible
+tostr set | TypeError | Cannot assign to read only property 'k' of object '[object Object]'
+tostr delete | TypeError | Cannot delete property 'k' of [object Object]
+tostr add | TypeError | Cannot add property zz, object is not extensible
+class static | TypeError | Cannot assign to read only property 's' of function 'class K { constructor() { this.k = 1; } static s = 1; }'
+array index | TypeError | Cannot assign to read only property '0' of object '[object Array]'
+array add | TypeError | Cannot add property 5, object is not extensible
+array push | TypeError | Cannot add property 1, object is not extensible
+array length | TypeError | Cannot assign to read only property 'length' of object '[object Array]'
+inherited | TypeError | Cannot assign to read only property 'k' of object '#<Object>'
+symbol | TypeError | Cannot add property Symbol(q), object is not extensible
+symbol own | TypeError | Cannot assign to read only property 'Symbol(q)' of object '#<Object>'
+getter only | TypeError | Cannot set property g of #<Object> which has only a getter
+getter only inst | TypeError | Cannot set property g of #<Z> which has only a getter
+string prim | TypeError | Cannot assign to read only property 'length' of string 'ab'
+string idx | TypeError | Cannot assign to read only property '0' of string 'ab'
+string prop | TypeError | Cannot create property 'foo' on string 'ab'
+num prop | TypeError | Cannot create property 'foo' on number '5'
+NaN | TypeError | Cannot assign to read only property 'NaN' of object '#<Object>'
+undefined | TypeError | Cannot assign to read only property 'undefined' of object '#<Object>'
+fn name | TypeError | Cannot assign to read only property 'name' of function 'function a() {}'
+Math.PI | TypeError | Cannot assign to read only property 'PI' of object '#<Object>'
+typed | TypeError | Cannot set property length of [object Object] which has only a getter
+proxy set | TypeError | 'set' on proxy: trap returned falsish for property 'k'
+proxy set sym | TypeError | 'set' on proxy: trap returned falsish for property 'Symbol(q)'
+proxy delete | TypeError | 'deleteProperty' on proxy: trap returned falsish for property 'k'
+proxy define | TypeError | 'defineProperty' on proxy: trap returned falsish for property 'k'
+proxy frozen target | TypeError | Cannot assign to read only property 'k' of object '#<Object>'
+proxy inherit | TypeError | 'set' on proxy: trap returned falsish for property 'k'
+proxy preventExt | TypeError | 'preventExtensions' on proxy: trap returned falsish
+false
+Reflect.set no error
+assign | TypeError | Cannot assign to read only property 'k' of object '#<Object>'
+define | TypeError | Cannot redefine property: k
+sym prim | TypeError | Cannot create property 'x' on symbol 'Symbol(a)'
+big prim | TypeError | Cannot create property 'x' on bigint '5'
+bool | TypeError | Cannot create property 'x' on boolean 'true'
+str getter | TypeError | Cannot set property gg of [object String] which has only a getter
+getter proxy ctor | TypeError | Cannot assign to read only property 'k' of object '[object Object]'
+getter tostring | TypeError | Cannot assign to read only property 'k' of object '[object Object]'
+frozen proxy proto | TypeError | Cannot define property x, object is not extensible
+redefine | TypeError | Cannot redefine property: k
+define new | TypeError | Cannot define property k, object is not extensible
+define arr | TypeError | Cannot define property 0, object is not extensible
+define len | TypeError | Cannot redefine property: length
+define sym | TypeError | Cannot define property Symbol(s), object is not extensible
+defprops | TypeError | Cannot define property k, object is not extensible
+class field | TypeError | Cannot define property f, object is not extensible
+private no error
+super set | TypeError | Cannot add property zz, object is not extensible
+from | TypeError | Cannot define property 0, object is not extensible
+map species | TypeError | Cannot define property 0, object is not extensible
+arr pop | TypeError | Cannot delete property '0' of [object Array]
+arr sort | TypeError | Cannot assign to read only property '0' of object '[object Array]'
+arr splice | TypeError | Cannot assign to read only property '0' of object '[object Array]'
+arr shift | TypeError | Cannot assign to read only property '0' of object '[object Array]'
+arr unshift | TypeError | Cannot add property 2, object is not extensible
+arr reverse | TypeError | Cannot assign to read only property '0' of object '[object Array]'
+arr fill | TypeError | Cannot assign to read only property '0' of object '[object Array]'
+arr sealed del | TypeError | Cannot delete property '1' of [object Array]
+anon class | TypeError | Cannot assign to read only property 'k' of object '[object Object]'
+fn ctor name | TypeError | Cannot assign to read only property 'k' of object '#<Foo>'
+arrow | TypeError | Cannot add property k, object is not extensible
+arrow name | TypeError | Cannot assign to read only property 'name' of function '() => 1'
+native | TypeError | Cannot assign to read only property 'name' of function 'function max() { [native code] }'
+bound | TypeError | Cannot assign to read only property 'name' of function 'function () { [native code] }'
+async | TypeError | Cannot assign to read only property 'name' of function 'async () => {}'
+gen obj | TypeError | Cannot add property x, object is not extensible
+err sub | TypeError | Cannot assign to read only property 'name' of object 'My: m'
+err getter | TypeError | Cannot assign to read only property 'message' of object 'm'
+obj proto | TypeError | Cannot assign to read only property 'name' of function 'function toString() { [native code] }'
+strict delete fn | TypeError | Cannot delete property 'prototype' of function Object() { [native code] }
+delete arr len | TypeError | Cannot delete property 'length' of [object Array]
+delete global | TypeError | Cannot delete property 'undefined' of #<Object>
+json | TypeError | Cannot assign to read only property 'Symbol(Symbol.toStringTag)' of object '#<Object>'
+set size | TypeError | Cannot set property size of #<Set> which has only a getter
+proxy fn | TypeError | Cannot assign to read only property 'name' of function 'function pf() {}'
+num wrapper | TypeError | Cannot assign to read only property 'k' of object '[object Number]'
+empty name | TypeError | Cannot assign to read only property 'k' of object '[object Object]'
+key odd | TypeError | Cannot assign to read only property 'a'b' of object '#<Object>'
+tag null | TypeError | Cannot assign to read only property 'k' of object '[object T]'
+circle of handlers | RangeError | Maximum call stack size exceeded
+o.a.n.x 30
+o.a.n[k] 30
+o.a.n.x.y() 34
+o.nope() 27
+o.n.x = 1 32
+o.n[k] = 1 34
+o.n  =  frozen.a  =  2 57
+frozen.a = 2 38
+(frozen.a = 2) 41
+delete frozen.a 32
+o.a.n	. x 35
+o?.a.n.x.y 33
+(o.a.n).x 34
+o.a.n[ k ] 32
+o?.a.n [k] 34
+o?.a.nope() 33
+o?.a . n . x 38
+private 68
+this 48
+getter 111
