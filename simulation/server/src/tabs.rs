@@ -1,4 +1,4 @@
-//! The client that makes, names and moves tabs, and the programs their status asks.
+//! The client that makes, names, moves and closes tabs, and the programs their status asks.
 
 use std::time::Duration;
 
@@ -266,7 +266,7 @@ async fn not_listed(machine: &Machine, current: &mut Connected, name: &str) -> R
     }
 }
 
-/// Make, name or move a tab, and see the server list what it answered: invariant 11.
+/// Make, name, move or close a tab, and see the server list what it answered: invariant 11.
 async fn change(machine: &Machine, current: &mut Connected, number: u64) -> Result<(), Lost> {
     let known = machine.tabs.state().known();
     // What this server has: after a restart, what was saved.
@@ -315,11 +315,23 @@ async fn change(machine: &Machine, current: &mut Connected, number: u64) -> Resu
             TabMovePlacement::Before
         };
         let (id, beside) = (moved.id, expected[target].id);
-        expected.insert(target + usize::from(after), moved);
+        // Rather than before the one it is before already. Taken from the draws there are, so
+        // that recorded seeds keep theirs.
+        let closes = target == source && !after;
+        if !closes {
+            expected.insert(target + usize::from(after), moved);
+        }
         machine.tabs.state().history.push(expected.clone());
-        let answer =
-            tabs_commands::client::move_tab(&mut current.client, id, beside, placement).await;
-        done(machine, current, "moving a tab", answer)?;
+        if closes {
+            // Its session ends with it, maybe while a save reads one plugin after the other.
+            let answer =
+                tabs_commands::client::kill_tab(&mut current.client, id.to_string(), false).await;
+            done(machine, current, "closing a tab", answer)?;
+        } else {
+            let answer =
+                tabs_commands::client::move_tab(&mut current.client, id, beside, placement).await;
+            done(machine, current, "moving a tab", answer)?;
+        }
     }
     let ids: Vec<Uuid> = expected.iter().map(|tab| tab.id).collect();
     let mut seen = listed(machine, current, &ids).await?;

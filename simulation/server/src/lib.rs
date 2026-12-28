@@ -9,7 +9,7 @@
 //!
 //! The journal stands in for a plugin; everything between the two ends of a call is bmux's own.
 //! In half the runs the server also has the real plugins behind panes, and two clients type
-//! into one (`panes`) while a third makes, names and moves tabs (`tabs`), a fourth records
+//! into one (`panes`) while a third makes, names, moves and closes tabs (`tabs`), a fourth records
 //! (`recordings`) and a fifth has playbooks run (`playbooks`).
 //!
 //! Invariants checked:
