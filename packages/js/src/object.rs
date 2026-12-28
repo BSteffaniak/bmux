@@ -1235,6 +1235,24 @@ pub struct TypedArrayData {
     pub length: Option<usize>,
 }
 
+impl TypedArrayData {
+    /// How many elements it has now that its buffer is `buffer`; `None` when that is detached or
+    /// too short for the view.
+    #[must_use]
+    pub const fn length_in(&self, buffer: &BufferData) -> Option<usize> {
+        let size = self.kind.size();
+        if buffer.detached || self.offset > buffer.bytes.len() {
+            return None;
+        }
+        let room = buffer.bytes.len() - self.offset;
+        match self.length {
+            Some(length) if length * size <= room => Some(length),
+            Some(_) => None,
+            None => Some(room / size),
+        }
+    }
+}
+
 /// A `DataView`'s window onto its buffer.
 #[derive(Debug, Clone)]
 pub struct ViewData {

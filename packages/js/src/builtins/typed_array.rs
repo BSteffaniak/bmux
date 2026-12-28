@@ -1,10 +1,14 @@
 //! `%TypedArray%`, the eleven typed array constructors, and the integer-indexed element model.
 
+use std::ops::Range;
+
 use super::iterator::create_array_iterator;
 use super::{arg, getter, incompatible};
 use crate::atoms::{names, symbols};
 use crate::bigint::BigInt;
-use crate::object::{IterKind, ObjectKind, TaKind, TypedArrayData};
+use crate::object::{
+    BufferData, IterKind, NativeFnPtr, NativeImpl, ObjectKind, TaKind, TypedArrayData,
+};
 use crate::runtime::Runtime;
 use crate::shape::{CONFIGURABLE, WRITABLE};
 use crate::string::JsStr;
@@ -15,29 +19,72 @@ const fn num(n: usize) -> Value {
     Value::Number(n as f64)
 }
 
+/// Decodes the little-endian bytes of an element that is a number; `None` for `BigInt`s.
+#[inline]
+fn decode_number(kind: TaKind, b: &[u8]) -> Option<f64> {
+    Some(match (kind, b) {
+        (TaKind::Uint8 | TaKind::Uint8Clamped, &[a]) => f64::from(a),
+        (TaKind::Int8, &[a]) => f64::from(a.cast_signed()),
+        (TaKind::Int16, &[a, b]) => f64::from(i16::from_le_bytes([a, b])),
+        (TaKind::Uint16, &[a, b]) => f64::from(u16::from_le_bytes([a, b])),
+        (TaKind::Float16, &[a, b]) => crate::float16::f16_bits_to_f64(u16::from_le_bytes([a, b])),
+        (TaKind::Int32, &[a, b, c, d]) => f64::from(i32::from_le_bytes([a, b, c, d])),
+        (TaKind::Uint32, &[a, b, c, d]) => f64::from(u32::from_le_bytes([a, b, c, d])),
+        (TaKind::Float32, &[a, b, c, d]) => f64::from(f32::from_le_bytes([a, b, c, d])),
+        (TaKind::Float64, b) => f64::from_le_bytes(b.try_into().ok()?),
+        _ => return None,
+    })
+}
+
 /// Decodes little-endian element bytes (`BigInt` elements are allocated in `heap`).
 pub fn decode(kind: TaKind, b: &[u8], heap: &mut crate::heap::Heap) -> Value {
-    let arr = |n: usize| -> [u8; 8] {
-        let mut a = [0u8; 8];
-        a[..n].copy_from_slice(&b[..n]);
-        a
-    };
-    let a = arr(kind.size());
-    match kind {
-        TaKind::Int8 => Value::from(i32::from(i8::from_le_bytes([a[0]]))),
-        TaKind::Uint8 | TaKind::Uint8Clamped => Value::from(u32::from(a[0])),
-        TaKind::Int16 => Value::from(i32::from(i16::from_le_bytes([a[0], a[1]]))),
-        TaKind::Uint16 => Value::from(u32::from(u16::from_le_bytes([a[0], a[1]]))),
-        TaKind::Int32 => Value::from(i32::from_le_bytes([a[0], a[1], a[2], a[3]])),
-        TaKind::Uint32 => Value::from(u32::from_le_bytes([a[0], a[1], a[2], a[3]])),
-        TaKind::Float32 => Value::Number(f64::from(f32::from_le_bytes([a[0], a[1], a[2], a[3]]))),
-        TaKind::Float16 => Value::Number(crate::float16::f16_bits_to_f64(u16::from_le_bytes([
-            a[0], a[1],
-        ]))),
-        TaKind::Float64 => Value::Number(f64::from_le_bytes(a)),
-        TaKind::BigInt64 => Value::bigint_in(BigInt::from_i64(i64::from_le_bytes(a)), heap),
-        TaKind::BigUint64 => Value::bigint_in(BigInt::from_u64(u64::from_le_bytes(a)), heap),
+    let b = &b[..kind.size()];
+    if let Some(n) = decode_number(kind, b) {
+        return Value::Number(n);
     }
+    let mut a = [0_u8; 8];
+    a.copy_from_slice(b);
+    let n = if kind == TaKind::BigInt64 {
+        BigInt::from_i64(i64::from_le_bytes(a))
+    } else {
+        BigInt::from_u64(u64::from_le_bytes(a))
+    };
+    Value::bigint_in(n, heap)
+}
+
+/// The little-endian bytes of a number as an element: the first ones, as many as an element has.
+/// Not for `BigInt`s.
+#[inline]
+fn encode_number(kind: TaKind, n: f64) -> [u8; 8] {
+    let four = |[a, b, c, d]: [u8; 4]| [a, b, c, d, 0, 0, 0, 0];
+    match kind {
+        TaKind::Float64 => n.to_le_bytes(),
+        #[allow(clippy::cast_possible_truncation)]
+        TaKind::Float32 => four((n as f32).to_le_bytes()),
+        TaKind::Float16 => four(u32::from(crate::float16::f64_to_f16_bits(n)).to_le_bytes()),
+        TaKind::Uint8Clamped => four(u32::from(clamped(n)).to_le_bytes()),
+        // The lower bytes are those of the smaller kinds.
+        _ => four(crate::number::to_uint32(n).to_le_bytes()),
+    }
+}
+
+/// `ToUint8Clamp`.
+fn clamped(n: f64) -> u8 {
+    let c = if n.is_nan() || n <= 0.0 {
+        0.0
+    } else if n >= 255.0 {
+        255.0
+    } else {
+        let f = n.floor();
+        if n - f > 0.5 || ((n - f - 0.5).abs() < f64::EPSILON && f % 2.0 != 0.0) {
+            f + 1.0
+        } else {
+            f
+        }
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let byte = c as u8;
+    byte
 }
 
 /// Encodes an already-converted element value (a number or `BigInt`) as little-endian bytes.
@@ -54,30 +101,6 @@ pub fn encode(kind: TaKind, v: &Value, heap: &crate::heap::Heap) -> Vec<u8> {
             .cast_unsigned()
     };
     match kind {
-        TaKind::Int8 | TaKind::Uint8 => vec![(crate::number::to_uint32(n) & 0xFF) as u8],
-        TaKind::Uint8Clamped => {
-            let c = if n.is_nan() || n <= 0.0 {
-                0.0
-            } else if n >= 255.0 {
-                255.0
-            } else {
-                let f = n.floor();
-                if n - f > 0.5 || ((n - f - 0.5).abs() < f64::EPSILON && f % 2.0 != 0.0) {
-                    f + 1.0
-                } else {
-                    f
-                }
-            };
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let byte = c as u8;
-            vec![byte]
-        }
-        TaKind::Int16 | TaKind::Uint16 => crate::number::to_uint32(n).to_le_bytes()[..2].to_vec(),
-        TaKind::Int32 | TaKind::Uint32 => crate::number::to_uint32(n).to_le_bytes().to_vec(),
-        #[allow(clippy::cast_possible_truncation)]
-        TaKind::Float32 => (n as f32).to_le_bytes().to_vec(),
-        TaKind::Float16 => crate::float16::f64_to_f16_bits(n).to_le_bytes().to_vec(),
-        TaKind::Float64 => n.to_le_bytes().to_vec(),
         TaKind::BigInt64 | TaKind::BigUint64 => {
             let bits = match v {
                 Value::BigInt(b) => b.get(heap).to_i64_wrapping().cast_unsigned(),
@@ -85,6 +108,7 @@ pub fn encode(kind: TaKind, v: &Value, heap: &crate::heap::Heap) -> Vec<u8> {
             };
             bits.to_le_bytes().to_vec()
         }
+        _ => encode_number(kind, n)[..kind.size()].to_vec(),
     }
 }
 
@@ -116,49 +140,97 @@ impl Runtime {
         }
     }
 
+    /// The view and its buffer if `g` is a typed array.
+    #[inline]
+    fn ta_parts(&self, g: Gc) -> Option<(&TypedArrayData, &BufferData)> {
+        let ObjectKind::TypedArray(t) = &self.heap.obj(g).kind else {
+            return None;
+        };
+        Some((t, self.buffer(t.buffer)?))
+    }
+
     /// The current element count, or `None` when detached or out of bounds.
     pub(crate) fn ta_length(&self, g: Gc) -> Option<usize> {
-        let t = self.typed_array(g)?;
-        let b = self.buffer(t.buffer)?;
-        if b.detached || t.offset > b.bytes.len() {
+        let (t, b) = self.ta_parts(g)?;
+        t.length_in(b)
+    }
+
+    /// The kind of element `i`, its buffer and where it is there, if there is one now.
+    #[inline]
+    fn ta_place(&self, g: Gc, i: usize) -> Option<(TaKind, Gc, Range<usize>)> {
+        let (t, b) = self.ta_parts(g)?;
+        if i >= t.length_in(b)? {
             return None;
         }
-        match t.length {
-            Some(l) if t.offset + l * t.kind.size() <= b.bytes.len() => Some(l),
-            Some(_) => None,
-            None => Some((b.bytes.len() - t.offset) / t.kind.size()),
+        let size = t.kind.size();
+        let at = t.offset + i * size;
+        Some((t.kind, t.buffer, at..at + size))
+    }
+
+    /// Element `i` of a typed array if there is one and it is a number.
+    #[inline(never)] // The loop of the interpreter stays small.
+    pub(crate) fn ta_read(&self, g: Gc, i: u32) -> Option<Val> {
+        let (kind, buffer, at) = self.ta_place(g, i as usize)?;
+        let n = decode_number(kind, self.buffer(buffer)?.bytes.get(at)?)?;
+        Some(Val::number(n))
+    }
+
+    /// Sets element `i` of a typed array to a number; returns whether it did: there is one, and it
+    /// is no `BigInt`.
+    #[inline(never)] // As above.
+    pub(crate) fn ta_write(&mut self, g: Gc, i: u32, n: f64) -> bool {
+        let Some((kind, buffer, at)) = self.ta_place(g, i as usize) else {
+            return false;
+        };
+        if kind.is_bigint() {
+            return false;
         }
+        let place = self.buffer_mut(buffer).and_then(|b| b.bytes.get_mut(at));
+        let Some(place) = place else {
+            return false;
+        };
+        place.copy_from_slice(&encode_number(kind, n)[..kind.size()]);
+        true
+    }
+
+    /// The `length` of a typed array if `getter` is the function that gives it.
+    pub(crate) fn ta_length_by(&self, getter: Gc, g: Gc) -> Option<Val> {
+        let ObjectKind::Native(f) = &self.heap.obj(getter).kind else {
+            return None;
+        };
+        let NativeImpl::Builtin(f) = f.imp else {
+            return None;
+        };
+        if !std::ptr::fn_addr_eq(f, get_length as NativeFnPtr) {
+            return None;
+        }
+        let (t, b) = self.ta_parts(g)?;
+        #[allow(clippy::cast_precision_loss)] // No buffer is that long.
+        let length = t.length_in(b).unwrap_or(0) as f64;
+        Some(Val::number(length))
     }
 
     /// Reads element `i` (the caller checked the index).
     pub(crate) fn ta_get(&mut self, g: Gc, i: usize) -> Value {
-        let Some(t) = self.typed_array(g) else {
+        let Some((kind, buffer, at)) = self.ta_place(g, i) else {
             return Value::Undefined;
         };
-        if self.ta_length(g).is_none_or(|l| i >= l) {
-            return Value::Undefined;
-        }
-        let (kind, at) = (t.kind, t.offset + i * t.kind.size());
         let mut bytes = [0_u8; 8];
-        match self.buffer(t.buffer) {
-            Some(b) if at + kind.size() <= b.bytes.len() => {
-                bytes[..kind.size()].copy_from_slice(&b.bytes[at..at + kind.size()]);
-            }
-            _ => return Value::Undefined,
-        }
-        decode(kind, &bytes[..kind.size()], &mut self.heap)
+        let Some(from) = self.buffer(buffer).and_then(|b| b.bytes.get(at)) else {
+            return Value::Undefined;
+        };
+        bytes[..from.len()].copy_from_slice(from);
+        decode(kind, &bytes, &mut self.heap)
     }
 
     /// Writes an already-converted element value at `i` if the index is still valid.
     pub(crate) fn ta_put(&mut self, g: Gc, i: usize, v: &Value) {
-        let Some(t) = self.typed_array(g) else { return };
-        if self.ta_length(g).is_none_or(|l| i >= l) {
+        let Some((kind, buffer, at)) = self.ta_place(g, i) else {
             return;
-        }
-        let at = t.offset + i * t.kind.size();
-        let raw = encode(t.kind, v, &self.heap);
-        if let Some(b) = self.buffer_mut(t.buffer) {
-            b.bytes[at..at + raw.len()].copy_from_slice(&raw);
+        };
+        let raw = encode(kind, v, &self.heap);
+        if let Some(b) = self.buffer_mut(buffer) {
+            b.bytes[at].copy_from_slice(&raw);
         }
     }
 

@@ -1770,3 +1770,175 @@ fn chains_of_bound_functions_call_and_construct_the_innermost() {
         "true,true,true,true",
     );
 }
+
+/// Each function runs often before its array changes, so what the loop remembers is tested.
+#[test]
+fn typed_arrays_that_change_in_a_loop() {
+    // The lengths it saw, and what it read from three turns before the change on.
+    let tools = "const seen = (all) => all.filter((x, i) => x !== all[i - 1]).join('>');
+         const read = (a, change) => {
+             const lengths = [], values = [];
+             for (let i = 0; i < 40; i++) {
+                 if (i === 20) change();
+                 lengths.push(a.length); values.push(a[3]); a[3] = i % 5;
+             }
+             return seen(lengths) + '/' + values.slice(17).join();
+         };";
+    for (code, expected) in [
+        // Too short for the view: nothing is there.
+        (
+            "const b = new ArrayBuffer(8, { maxByteLength: 16 }); read(new Uint8Array(b, 0, 8), () => b.resize(4))",
+            "8>0/".to_string() + "1,2,3" + &",".repeat(20),
+        ),
+        // It follows the length of its buffer.
+        (
+            "const b = new ArrayBuffer(8, { maxByteLength: 16 }); read(new Uint8Array(b), () => b.resize(3))",
+            "8>3/".to_string() + "1,2,3" + &",".repeat(20),
+        ),
+        (
+            "const b = new ArrayBuffer(8, { maxByteLength: 16 }); read(new Uint16Array(b), () => b.resize(15))",
+            "4>7/1,2,3,4,0,1,2,3,4,0,1,2,3,4,0,1,2,3,4,0,1,2,3".to_string(),
+        ),
+        (
+            "const b = new ArrayBuffer(8); read(new Uint8Array(b), () => b.transfer())",
+            "8>0/".to_string() + "1,2,3" + &",".repeat(20),
+        ),
+        // Still long enough.
+        (
+            "const b = new ArrayBuffer(16, { maxByteLength: 16 }); read(new Uint8Array(b, 4, 4), () => b.resize(8))",
+            "4/1,2,3,4,0,1,2,3,4,0,1,2,3,4,0,1,2,3,4,0,1,2,3".to_string(),
+        ),
+    ] {
+        check(&format!("{tools} {code}"), &expected);
+    }
+}
+
+#[test]
+fn typed_arrays_in_loops() {
+    // Every kind, with numbers that it does not hold as they are.
+    let all = "const values = [0, -0, 1, -1, 1.5, 2.5, 127, 128, 254.5, 255.5, 300, -129, 65535, 65537, 2 ** 31, 2 ** 32 + 5, -(2 ** 33) - 7, 0.1, 1e300, NaN, Infinity, -Infinity];
+         const show = (x) => Object.is(x, -0) ? '-0' : String(x);
+         let out = [];
+         for (const C of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array]) {
+             const fast = new C(1), slow = new C(1);
+             for (const v of values) {
+                 fast[0] = v; slow.set([v]);
+                 if (show(fast[0]) !== show(slow.at(0))) out.push(C.name + ' ' + v + ' ' + fast[0] + ' ' + slow.at(0));
+             }
+         } out.join() || 'same'";
+    check(all, "same");
+    // What is no element, and what is no number.
+    check(
+        "const a = new Uint8Array(3); const at = [0, -0, 2, 3, -1, 1.5, 2 ** 32, 2 ** 32 - 1, NaN, '1', '-0'];
+         for (const i of at) a[i] = 7;
+         [at.map((i) => a[i]).join(), a.join(), Object.keys(a).join()].join('/')",
+        "7,7,7,,,,,,,7,/7,7,7/0,1,2",
+    );
+    check(
+        "const a = new Uint8Array(2), values = [true, '12', null, undefined, { valueOf: () => 9 }, 3], got = [];
+         for (const v of values) { a[1] = v; got.push(a[1]); } got.join()",
+        "1,12,0,0,9,3",
+    );
+    check(
+        "const a = new Uint8Array(1); let e; for (const v of [1, 2n]) try { a[0] = v } catch (x) { e = x.name } e + a[0]",
+        "TypeError1",
+    );
+    check(
+        "const a = new BigInt64Array(2); let e = ''; for (const v of [1n, -2n, 3]) try { a[1] = v } catch (x) { e = x.name }
+         let s = 0n; for (let i = 0; i < a.length; i++) s += a[i]; e + s",
+        "TypeError-2",
+    );
+    // The value is asked for first, and what that does to the array counts.
+    check(
+        "const b = new ArrayBuffer(4); const a = new Uint8Array(b);
+         for (const v of [1, 2, { valueOf() { b.transfer(); return 3; } }, 4]) a[0] = v; [a.length, a[0]].join()",
+        "0,",
+    );
+    // A view of the middle of a buffer reads and writes nothing else of it.
+    check(
+        "const all = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]), a = new Uint16Array(all.buffer, 2, 2), got = [];
+         for (let i = 0; i < 4; i++) { got.push(a[i]); a[i] = 0x0909; } got.join() + '/' + all.join()",
+        "1027,1541,,/1,2,9,9,9,9,7,8",
+    );
+    // One place for arrays of all kinds.
+    check(
+        "const sum = (x) => { let s = 0; for (let i = 0; i < x.length; i++) { x[i] += 1; s += x[i]; } return s; };
+         const all = [[1, 2], new Uint8Array([255, 1]), new Float64Array([0.5]), { length: 1, 0: 4 }, new Uint8Array(0)];
+         let out; for (let i = 0; i < 5; i++) out = all.map(sum); out.join()",
+        "13,10,5.5,9,0",
+    );
+}
+
+#[test]
+fn the_length_of_typed_arrays_is_that_of_its_getter() {
+    let tools = "const lengths = (x) => { let n = []; for (let i = 0; i < 6; i++) { if (i === 3) change(x); n.push(x.length); } return n.join(); };";
+    for (change, expected) in [
+        (
+            "Object.defineProperty(x, 'length', { value: 9 })",
+            "2,2,2,9,9,9",
+        ),
+        (
+            "Object.defineProperty(Object.getPrototypeOf(Uint8Array).prototype, 'length', { get() { return 5; } })",
+            "2,2,2,5,5,5",
+        ),
+        (
+            "Object.defineProperty(Uint8Array.prototype, 'length', { value: 7 })",
+            "2,2,2,7,7,7",
+        ),
+        // Another getter of the engine's own.
+        (
+            "const inherited = Object.getPrototypeOf(Uint8Array).prototype; Object.defineProperty(inherited, 'length', Object.getOwnPropertyDescriptor(inherited, 'byteOffset'))",
+            "2,2,2,0,0,0",
+        ),
+        ("Object.setPrototypeOf(x, null)", "2,2,2,,,"),
+        ("Object.setPrototypeOf(x, { length: 1 })", "2,2,2,1,1,1"),
+        ("0", "2,2,2,2,2,2"),
+    ] {
+        check(
+            &format!("{tools} function change(x) {{ {change} }} lengths(new Uint8Array(2))"),
+            expected,
+        );
+    }
+    check(
+        "class Bytes extends Uint8Array { count() { let n = 0; for (let i = 0; i < 5; i++) n += this.length; return n; } }
+         let e = ''; const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array).prototype, 'length').get;
+         const other = Object.defineProperty({}, 'length', { get });
+         for (const x of [new Bytes(3), other]) for (let i = 0; i < 3; i++) try { e += x.length } catch (x) { e += x.name }
+         new Bytes(3).count() + e",
+        "15333TypeErrorTypeErrorTypeError",
+    );
+}
+
+#[test]
+fn typed_arrays_inherit_no_names_that_are_numbers() {
+    // The other object has the same shape and prototype.
+    let tools = "const proto = Uint8Array.prototype;
+         proto['1.5'] = 'x'; proto.NaN = 'y'; proto.more = 'm'; proto.Index = 'i';
+         Object.defineProperty(proto, 'Infinity', { get() { return 'z'; } });
+         const get = (x) => [x['1.5'], x.NaN, x.Infinity, x['-0'], x.more, x.Index, x.none].join();
+         const name = (x, names) => names.map((n) => x[n]).join();
+         const names = ['1.5', 'NaN', 'Infinity', '-0', 'more', 'Index', 'none'];
+         const bytes = new Uint8Array(1), other = Object.create(proto);
+         const seen = new Set();
+         const look = (x) => { for (let i = 0; i < 4; i++) seen.add(get(x)).add(name(x, names)); };";
+    for (order, expected) in [
+        ("look(bytes); look(other);", ",,,,m,i,/x,y,z,,m,i,"),
+        ("look(other); look(bytes);", "x,y,z,,m,i,/,,,,m,i,"),
+        (
+            "for (let i = 0; i < 4; i++) { look(other); look(bytes); }",
+            "x,y,z,,m,i,/,,,,m,i,",
+        ),
+    ] {
+        check(&format!("{tools} {order} [...seen].join('/')"), expected);
+    }
+    // What is not there may come later, and methods may change.
+    check(
+        "const a = new Uint8Array([3, 1, 2]), out = [];
+         for (let i = 0; i < 9; i++) {
+             if (i === 3) a.sum = () => 'own';
+             if (i === 6) { delete a.sum; Uint8Array.prototype.sum = function () { return this.length; }; }
+             out.push(a.sum ? a.sum() : a.sum);
+         } out.join()",
+        ",,,own,own,own,3,3,3",
+    );
+}

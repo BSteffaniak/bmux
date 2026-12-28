@@ -845,6 +845,13 @@ impl Runtime {
                                 set_r!(dst, v);
                                 continue;
                             }
+                            if f64::from(k) == n
+                                && matches!(o.kind, ObjectKind::TypedArray(_))
+                                && let Some(v) = self.ta_read(g, k)
+                            {
+                                set_r!(dst, v);
+                                continue;
+                            }
                         }
                         slow!(i);
                     }
@@ -857,8 +864,15 @@ impl Runtime {
                             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                             let k = n as u32;
                             let v = r!(src).clone();
-                            if f64::from(k) == n && k < u32::MAX && self.set_dense_fast(g, k, v) {
-                                continue;
+                            if f64::from(k) == n && k < u32::MAX {
+                                if self.set_dense_fast(g, k, v) {
+                                    continue;
+                                }
+                                if let Some(v) = r!(src).as_number()
+                                    && self.ta_write(g, k, v)
+                                {
+                                    continue;
+                                }
                             }
                         }
                         slow!(i);
@@ -1816,6 +1830,13 @@ impl Runtime {
                             r!(dst) = v;
                             break 'body;
                         }
+                        if e.kind == IcKind::Getter
+                            && matches!(o.kind, ObjectKind::TypedArray(_))
+                            && let Some(v) = self.cached_ta_length(g, e, Atom(name))
+                        {
+                            r!(dst) = v;
+                            break 'body;
+                        }
                         // A cached getter that is bytecode runs in this loop.
                         if let Some(f) = self.cached_bytecode_getter(g, e, Atom(name)) {
                             self.push_closure_frame(
@@ -1884,6 +1905,13 @@ impl Runtime {
                             r!(dst) = v;
                             break 'body;
                         }
+                        if f64::from(i) == n
+                            && matches!(o.kind, ObjectKind::TypedArray(_))
+                            && let Some(v) = self.ta_read(g, i)
+                        {
+                            r!(dst) = v;
+                            break 'body;
+                        }
                         // A hole or an index past the end reads as undefined when nothing on
                         // the prototype chain has elements.
                         if f64::from(i) == n
@@ -1906,8 +1934,15 @@ impl Runtime {
                         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                         let i = n as u32;
                         let v = r!(src).clone();
-                        if f64::from(i) == n && i < u32::MAX && self.set_dense_fast(g, i, v) {
-                            break 'body;
+                        if f64::from(i) == n && i < u32::MAX {
+                            if self.set_dense_fast(g, i, v) {
+                                break 'body;
+                            }
+                            if let Some(v) = r!(src).as_number()
+                                && self.ta_write(g, i, v)
+                            {
+                                break 'body;
+                            }
                         }
                     }
                     let (o, k, v) = (r!(obj).get(), r!(key).get(), r!(src).get());
@@ -2821,10 +2856,10 @@ impl Runtime {
             // An exotic receiver (a proxy, a module namespace) can have the shape and
             // prototype of an ordinary object the entry was recorded for, yet answer for
             // itself, so entries made from a prototype walk apply to ordinary receivers only.
-            IcKind::Absent if protos_ok() && ic_kind_ok(&recv.kind) => {
+            IcKind::Absent if protos_ok() && self.may_cache_get(&recv.kind, name) => {
                 return Some(Ok(Value::Undefined));
             }
-            IcKind::Proto if protos_ok() && ic_kind_ok(&recv.kind) => {
+            IcKind::Proto if protos_ok() && self.may_cache_get(&recv.kind, name) => {
                 let holder = self.heap.obj(Gc::new(entry.holder - 1));
                 if let Some(v) = holder
                     .data_at(entry.slot)
@@ -2914,9 +2949,35 @@ impl Runtime {
         }
     }
 
+    /// Whether getting `name` from an object of this kind can be cached: typed arrays answer for
+    /// themselves to names that are numbers, such as `1.5` and `NaN`, and only to those.
+    #[inline]
+    fn may_cache_get(&self, kind: &ObjectKind, name: Atom) -> bool {
+        ic_kind_ok(kind)
+            || (matches!(kind, ObjectKind::TypedArray(_))
+                && self.numeric_key(PropertyKey::Atom(name)).is_none())
+    }
+
+    /// The `length` of typed array `g` when inline cache entry `e` names its getter.
+    #[inline(never)] // The loop of the interpreter stays small.
+    fn cached_ta_length(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Val> {
+        self.ta_length_by(self.cached_getter(g, e, name)?, g)
+    }
+
     /// The getter that inline cache entry `e` names for receiver `g`, when it still applies
     /// and the getter is a plain bytecode function (so its frame can run in the loop).
     fn cached_bytecode_getter(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Gc> {
+        let f = self.cached_getter(g, e, name)?;
+        match &self.heap.obj(f).kind {
+            ObjectKind::Function(c) if c.may_call_fast() && c.realm == self.realm => Some(f),
+            _ => None,
+        }
+    }
+
+    /// The getter that inline cache entry `e` names for receiver `g`, when it still applies.
+    #[allow(clippy::inline_always)] // Getters are 1% slower without it, by instructions.
+    #[inline(always)]
+    fn cached_getter(&self, g: Gc, e: IcEntry, name: Atom) -> Option<Gc> {
         let recv = self.heap.obj(g);
         if e.kind != IcKind::Getter || recv.shape().map(|s| s + 1) != Some(e.shape) {
             return None;
@@ -2928,14 +2989,11 @@ impl Runtime {
         } else {
             return None;
         };
-        let Some(Slot::Accessor { get: Some(f), .. }) = holder
+        match holder
             .slot_at(e.slot)
             .or_else(|| holder.dict_slot_at(e.slot, name))
-        else {
-            return None;
-        };
-        match &self.heap.obj(f).kind {
-            ObjectKind::Function(c) if c.may_call_fast() && c.realm == self.realm => Some(f),
+        {
+            Some(Slot::Accessor { get: Some(f), .. }) => Some(f),
             _ => None,
         }
     }
@@ -2964,7 +3022,7 @@ impl Runtime {
         let mut cur = g;
         for _ in 0..16 {
             let o = self.heap.obj(cur);
-            if !ic_kind_ok(&o.kind)
+            if !self.may_cache_get(&o.kind, name)
                 || (name == names::LENGTH && matches!(o.kind, ObjectKind::Array { .. }))
             {
                 break;
@@ -3017,19 +3075,23 @@ impl Runtime {
             return Ok(Value::Number(f64::from(length)));
         }
         if let Some(shape) = recv.shape()
-            && ic_kind_ok(&recv.kind)
+            && self.may_cache_get(&recv.kind, name)
         {
             let proto = proto_key(recv.proto);
             let mut cur = g;
             for _ in 0..16 {
                 let o = self.heap.obj(cur);
-                if !ic_kind_ok(&o.kind)
+                if !self.may_cache_get(&o.kind, name)
                     || (name == names::LENGTH && matches!(o.kind, ObjectKind::Array { .. }))
                 {
                     break;
                 }
                 if let Some((slot, p)) = o.get_named(&self.shapes, name) {
                     let holder = if cur == g { 0 } else { cur.index() + 1 };
+                    // A typed array can have the same shape and prototype, but does not
+                    // inherit names that are numbers.
+                    let is_cached =
+                        holder == 0 || self.numeric_key(PropertyKey::Atom(name)).is_none();
                     let entry = |kind| IcEntry {
                         kind,
                         shape: shape + 1,
@@ -3045,15 +3107,19 @@ impl Runtime {
                             } else {
                                 IcKind::Proto
                             };
-                            let e = entry(kind);
-                            set_site(e);
-                            self.lookup_store(shape, proto, name, e);
+                            if is_cached {
+                                let e = entry(kind);
+                                set_site(e);
+                                self.lookup_store(shape, proto, name, e);
+                            }
                             Ok(v.into_value())
                         }
                         Slot::Accessor { get: Some(f), .. } => {
-                            let e = entry(IcKind::Getter);
-                            set_site(e);
-                            self.lookup_store(shape, proto, name, e);
+                            if is_cached {
+                                let e = entry(IcKind::Getter);
+                                set_site(e);
+                                self.lookup_store(shape, proto, name, e);
+                            }
                             self.call(&Value::Object(f), obj, &[])
                         }
                         Slot::Accessor { get: None, .. } => Ok(Value::Undefined),
@@ -3352,7 +3418,7 @@ impl Runtime {
                 let o = self.heap.obj(*g);
                 if matches!(o.kind, ObjectKind::TypedArray(_)) {
                     return Ok(self
-                        .ta_valid_index(*g, *n)
+                        .ta_valid_index(*g, f64::from(i))
                         .map_or(Value::Undefined, |i| self.ta_get(*g, i)));
                 }
                 if let Some(d) = o.dense()
