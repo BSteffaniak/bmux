@@ -106,11 +106,172 @@ Every attach feature works, because it is the normal attach running over a
 stream of the QUIC connection. One endpoint and one connection per host are
 shared by every client in a process.
 
+## Run commands on a host
+
+```sh
+bmux remote exec desk uname -a
+tar -c src | bmux remote exec desk tar -x -C work       # copy there
+bmux remote exec desk cat work/out.bin > out.bin        # and back
+```
+
+`bmux remote exec [OPTIONS] HOST [--] COMMAND [ARG]...` is to a host what
+running a command is here:
+
+- The program gets exactly the arguments given: no shell reads them. For a
+  shell, run one: `bmux remote exec desk sh -c 'cd work && make'`. Options of
+  bmux come before the command. Arguments are UTF-8.
+- Standard input, output and error are streams of bytes, passed on as fast as
+  the other side takes them, and the end of the input arrives there. There is
+  no terminal; for one, `bmux connect`.
+- `bmux remote exec` ends with the command's exit code, or 128 and the signal
+  that ended it. 127 means that there is no such program, 126 that it could not
+  be started, and 255 that bmux itself failed: the host was not reached, does
+  not let this device run commands, or the connection was lost. A command may
+  end with these codes too; `--result` tells them apart.
+- Ctrl-C (or SIGTERM, SIGHUP) goes to the command and everything it started
+  there. What is left after 5 seconds is killed, a second Ctrl-C kills it now.
+  On a Windows host only the command itself is ended, not what it started, and
+  its code is 1.
+- When the connection is lost for good, the host ends the command the same way,
+  within a minute. Short breaks are bridged. A command that ends by itself leaves alone what it
+  started, so long work is detached there, with `setsid`, `systemd-run` or
+  `nohup`, and looked after by later commands.
+- When the host's bmux ends, its commands end, as the programs in its panes do,
+  also when it is killed: a small shell process beside each command sees to that,
+  and kills after 5 seconds what will not end. On a Windows host there is none:
+  what a killed bmux was running goes on there.
+- `nohup bmux remote exec … &` goes on after a logout, as any program does.
+
+| Option               | Does                                                                         |
+| -------------------- | ---------------------------------------------------------------------------- |
+| `--dir DIR`          | runs it there; otherwise in the home directory                               |
+| `--env NAME=VALUE`   | sets a variable for it; repeatable                                           |
+| `--env NAME`         | passes on this process's own value, which no list of processes then shows    |
+| `--id ID`            | names the run, for `bmux remote result`; an id runs only once                |
+| `--result FILE`      | writes how it ended as JSON, also when bmux failed                           |
+
+Paired hosts are asked through the bmux running on this device, over one
+connection that stays (and a second when many run at once): only the first command waits for it. Without it each
+command makes its own. A host serves up to 256 streams (commands and forwarded
+connections) at once and a device has up to 38 open to it; one more is refused, not queued.
+
+### Which hosts
+
+`bmux remote hosts` lists every host by the name that all commands take,
+whoever knows it: paired hosts, and what plugins add, such as the computers of
+`bmux machine add` over SSH. Members of a cluster are paired hosts of each
+other. If two have one name, the paired one keeps it and the other is
+`ssh:NAME`; `SOURCE:NAME` always works.
+
+`bmux remote hosts` shows what is known without waiting. `--check` asks every
+host at once and takes at most 8 seconds. Hosts of plugins need bmux to run on this
+device; paired ones do not.
+
+A host over SSH needs bmux installed, as an account there would start it, and
+nothing else: no pairing, and no server running. `ssh` must log in without
+asking. Every command starts an `ssh`; `ControlMaster` in `~/.ssh/config` makes
+those after the first quick.
+
+### Who may
+
+Running commands is a right of its own that the host's role grants: `full` has
+it, `view-only` never does. A device with `full` can already type into a shell
+on the host, so withholding commands from it would look safer and not be. It is
+a separate question to the permissions plugin all the same, asked anew for each
+command, so that a role between the two can answer it differently. An owner who
+wants no device to run commands sets `remote.commands = false`; that ends
+nothing that a `full` device can do in a pane.
+
+Taking the role away, revoking the device or `bmux remote disable` ends the
+device's running commands.
+
+The host's `bmux remote log` names each command's program (`git`, never its
+arguments, variables or data), the device, when and how it ended, and those
+that were refused.
+
+### Use it from a program
+
+List, once or now and then:
+
+```sh
+bmux remote hosts --json
+```
+
+```json
+{
+  "hosts": [
+    {
+      "name": "desk",
+      "source": "saved",
+      "how": "paired",
+      "last_path": "direct",
+      "online": true,
+      "system": "linux",
+      "processor": "x86_64",
+      "version": "0.0.1",
+      "may_run": true,
+      "known_at": 1767225600,
+      "host_key": "…",
+      "role": "full",
+      "problem": null
+    }
+  ],
+  "complete": true,
+  "problems": []
+}
+```
+
+`null` means not known. `online` is true while this device is connected to the
+host, and false only after `--check` found it so. `system`, `processor`,
+`version` and `may_run` are what the host last said (at `known_at`, Unix
+seconds): after `--check`, or any command. `complete` is false if some plugin
+could not list its hosts, for the reasons in `problems`. New fields may appear.
+
+Run, with an id of your own and a file for the result:
+
+```sh
+bmux remote exec --id build-42 --result result.json desk -- cargo test
+```
+
+`result.json` has `host`, `id`, `state` and what belongs to it:
+
+| `state`       | Means                                                  | Also                                   |
+| ------------- | ------------------------------------------------------ | -------------------------------------- |
+| `exited`      | the command ended by itself                            | `code`                                 |
+| `signalled`   | a signal ended it                                      | `signal`                               |
+| `not-started` | the host refused; it never ran                         | `why`, `message`                       |
+| `unreachable` | the host was not reached; it never ran                 | `message`                              |
+| `lost`        | the connection was lost: it may have run, or still may | `message`                              |
+
+`why` is `not-allowed`, `turned-off`, `id-used`, `no-program`, `not-started`,
+`unavailable` (the host can't keep its record of commands: a full disk, say),
+`invalid` or `other`. No file means that `bmux remote exec` itself was killed.
+
+After `lost`, or no file, ask the host:
+
+```sh
+bmux remote result desk build-42 --json
+```
+
+It answers with the same states, `running`, `unknown` (the host's bmux was killed
+while the command ran, and nobody saw how it ended; it no longer runs, but on a
+Windows host it may) or `none` (nothing by that id ran, so it is safe to
+start it by that id; the exit code is 1), with `started_at`, `ended_at` and `stopped`:
+`asked` or `connection-lost` if the host was ending the command, and why. Each
+device sees only its own. The host remembers its newest 1000.
+
+For a tool that wants a program to which it adds one shell line, as it does for
+`ssh HOST`:
+
+```sh
+bmux remote exec desk -- sh -c 'cd work && git status'
+```
+
 ## Roles and devices (on the host)
 
 | Role        | Can                                                           |
 | ----------- | ------------------------------------------------------------- |
-| `full`      | observe, type, and change the runtime (acts as the host user) |
+| `full`      | observe, type, run commands, change the runtime (acts as the host user) |
 | `view-only` | observe only                                                  |
 
 Owner-local operations (pairing, enabling or disabling hosting, revoking,
@@ -122,7 +283,7 @@ bmux remote list                      # paired devices
 bmux remote role laptop view-only     # takes effect on the next request
 bmux remote revoke laptop             # closes its connections now
 bmux remote status                    # hosting, host key, devices, live connections
-bmux remote log                       # audit log: pairings, revocations, connections
+bmux remote log                       # audit log: pairings, connections, commands
 bmux remote disable                   # stops hosting and closes every remote connection
 bmux remote reset                     # new host key; revokes every device
 ```
@@ -196,7 +357,8 @@ It exits non-zero on a failure, needs no local server, and changes nothing.
 events, oldest first: `paired`, `pair-rejected`, `revoked`, `role-changed`,
 `connected` (with path and RTT), `disconnected` (with why and how long) and
 `refused` (an unpaired or revoked device), each with the time, device name and
-key, and role. The log keeps the newest 1000 events in the trust store,
+key, and role. Each command a device ran is a `command` event with its program,
+its id and how it ended (from a record of its own, the newest 1000). The log keeps the newest 1000 events in the trust store,
 holds no secrets (no pairing links or phrases), records at most 20 refusals a
 minute, and can be read without a running server.
 
@@ -210,7 +372,8 @@ bmux remote status                    # also lists saved hosts and this device's
 bmux remote doctor desktop            # why can't I connect?
 ```
 
-These never need a server. `forget` only removes the host from this device; the
+These never need a server; with one, `remote hosts` also lists what plugins
+know ([Which hosts](#which-hosts)). `forget` only removes the host from this device; the
 host still lists the device until its owner runs `bmux remote revoke`.
 
 If a saved host answers with a different host key, the connection stops with
@@ -232,6 +395,8 @@ In `bmux.toml`, under the connections plugin:
 # Start hosting with the server (needs allow_full_runtime_ingress = true and
 # a fixed bind_addr).
 # auto_start = false
+# Let paired devices with the full role run commands (`bmux remote exec`).
+# commands = true
 
 [plugins.settings."bmux.connections".remote.relay]
 mode = "auto"             # iroh's public relays (n0), moving to bmux's relay

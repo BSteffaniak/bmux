@@ -65,7 +65,7 @@ bmux remote pair                 # prints a one-time link and waits to approve
 bmux remote pair --role view-only --name laptop
 bmux remote list
 bmux remote status               # add --json; works without a server too
-bmux remote log                  # audit log of pairings, revocations, connections
+bmux remote log                  # audit log of pairings, connections, commands
 bmux remote role laptop view-only
 bmux remote revoke laptop
 bmux remote disable
@@ -76,7 +76,9 @@ bmux connect desk                # attach to the saved host
 bmux connect desk app            # attach to session `app`
 bmux attach --target desk app
 bmux --target desk list-sessions
-bmux remote hosts
+bmux remote hosts                # every host, also those over SSH; --check asks them
+bmux remote exec desk git status # run a command there, as ssh would
+bmux remote exec desk cat a.bin > a.bin
 bmux remote rename desk desktop
 bmux remote forget desktop
 bmux remote doctor desktop       # step-by-step timings and the failing step
