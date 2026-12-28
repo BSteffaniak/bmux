@@ -1319,7 +1319,7 @@ impl ProductionPlugin {
             &mut *self
                 .own_calls
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner),
             calls,
         );
         drop(earlier);
