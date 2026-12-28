@@ -328,9 +328,7 @@ impl Control {
                 wish = wish.layered(chosen.animation);
             }
         }
-        let set = settings
-            .map(|settings| settings.animation)
-            .unwrap_or_default();
+        let set = settings.map_or_default(|settings| settings.animation);
         let global = self.configuration.animation;
         // A theme's wish is only a better default than the shader's.
         let animation_override = if place == Place::Theme {

@@ -106,8 +106,7 @@ fn list_text(shaders: &[Loaded]) -> String {
                 error
                     .diagnostics()
                     .first()
-                    .map(ToString::to_string)
-                    .unwrap_or_default()
+                    .map_or_default(ToString::to_string)
             ),
         };
         let _ = writeln!(
