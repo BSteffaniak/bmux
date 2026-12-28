@@ -17,7 +17,7 @@ mod settings;
 
 pub use adapter::{
     AdapterInfo, AdapterKind, AdapterRequest, AdapterSelector, Choice, GpuClass, GraphicsApi,
-    NoAdapter, choose,
+    NoAdapter, Vendor, choose,
 };
 pub use environment::{
     ENVIRONMENT_VARIABLES, EnvironmentVariable, SIMD_VALUES, environment_layers, process_simd,

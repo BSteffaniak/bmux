@@ -8,8 +8,8 @@ use bmux_config::{BmuxConfig, RenderingConfig};
 use bmux_cpu_dispatch::Tier;
 use bmux_error::{Context, Result};
 use bmux_render_policy::{
-    AdapterInfo, Consumer, Decided, GpuAdapters, Machine, ProbeLine, Resolution, Target, resolve,
-    simd_level,
+    AdapterInfo, AdapterRequest, Consumer, Decided, GpuAdapters, Machine, ProbeLine, Resolution,
+    Target, Vendor, gpu_request, resolve, simd_level,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -43,6 +43,8 @@ struct Listing {
     checks: Vec<Check>,
     /// The value of `WGPU_BACKEND`, which hides adapters.
     apis_limited_to: Option<String>,
+    /// Vendors no renderer may use, whose drivers the probe was told to leave out.
+    not_loaded: Vec<Vendor>,
     /// The SIMD level of the kernels bmux's own processes share.
     kernels: Decided<Tier>,
     kernel_warnings: Vec<String>,
@@ -62,8 +64,18 @@ pub(super) fn limit_simd(config: &RenderingConfig) {
 
 pub(super) async fn run_render_backends(check: bool, as_json: bool) -> Result<u8> {
     let config = BmuxConfig::load().map_err(|error| bmux_error::err!("{error}"))?;
+    let requests: Vec<AdapterRequest> = Consumer::ALL
+        .into_iter()
+        .filter_map(|consumer| gpu_request(consumer, &config.rendering.settings(consumer)))
+        .collect();
+    // Drivers can be left out on Linux only.
+    let not_loaded = if cfg!(target_os = "linux") {
+        unused_vendors(&requests)
+    } else {
+        Vec::new()
+    };
     let probed = match probe_path() {
-        Ok(path) => probe(&path, check).await,
+        Ok(path) => probe(&path, check, &not_loaded).await,
         Err(why) => Probed::unknown(why),
     };
     let machine = Machine {
@@ -82,6 +94,7 @@ pub(super) async fn run_render_backends(check: bool, as_json: bool) -> Result<u8
         machine,
         checks: probed.checks,
         apis_limited_to: switchy_env::var("WGPU_BACKEND").ok(),
+        not_loaded,
         resolutions,
     };
     if as_json {
@@ -96,6 +109,20 @@ pub(super) async fn run_render_backends(check: bool, as_json: bool) -> Result<u8
     Ok(u8::from(
         listing.checks.iter().any(|(_, failure)| failure.is_some()),
     ))
+}
+
+/// The vendors that every renderer's request excludes. Without a request nobody excludes any.
+fn unused_vendors(requests: &[AdapterRequest]) -> Vec<Vendor> {
+    let excluded: Vec<Vec<Vendor>> = requests
+        .iter()
+        .map(AdapterRequest::excluded_vendors)
+        .collect();
+    Vendor::ALL
+        .into_iter()
+        .filter(|vendor| {
+            !excluded.is_empty() && excluded.iter().all(|vendors| vendors.contains(vendor))
+        })
+        .collect()
 }
 
 /// The level the kernels use under `config`, `BMUX_CPU_TIER` included, and what is wrong with
@@ -132,10 +159,13 @@ fn probe_beside(executable: &Path) -> std::result::Result<PathBuf, String> {
     }
 }
 
-async fn probe(path: &Path, check: bool) -> Probed {
+async fn probe(path: &Path, check: bool, without: &[Vendor]) -> Probed {
     let mut command = switchy_async::process::Command::new(path);
     if check {
         command.arg("--check");
+    }
+    for vendor in without {
+        command.arg(format!("--without={}", vendor.name()));
     }
     command
         .stdin(Stdio::null())
@@ -230,6 +260,7 @@ impl Listing {
                 "adapters": adapters,
                 "error": error,
                 "apis_limited_to": self.apis_limited_to,
+                "not_loaded": self.not_loaded.iter().map(|vendor| vendor.name()).collect::<Vec<_>>(),
             },
             "cpu": {
                 "threads": self.machine.threads,
@@ -300,6 +331,13 @@ impl Listing {
         }
         if let Some(apis) = &self.apis_limited_to {
             let _ = writeln!(text, "  WGPU_BACKEND={apis} hides other APIs");
+        }
+        for vendor in &self.not_loaded {
+            let _ = writeln!(
+                text,
+                "  {} is excluded for every renderer, so its drivers are not loaded",
+                vendor.name()
+            );
         }
         let _ = writeln!(text, "\nCPU\n  threads  {}", self.machine.threads);
         let _ = writeln!(
@@ -407,6 +445,7 @@ mod tests {
             machine,
             checks: probed.checks,
             apis_limited_to: None,
+            not_loaded: Vec::new(),
         }
     }
 
@@ -431,6 +470,34 @@ mod tests {
         assert_eq!(json["gpu"]["adapters"][0]["check"]["passed"], true);
         assert_eq!(json["renderers"]["bterm"]["backend"]["adapter"], 1);
         assert_eq!(json["renderers"]["html"]["cpu_threads"]["value"], 4);
+    }
+
+    #[test]
+    fn a_vendor_is_left_out_only_when_every_renderer_excludes_it() {
+        const NONE: [Vendor; 0] = [];
+        let excluding = |words: &[&str]| AdapterRequest {
+            exclude: words
+                .iter()
+                .filter_map(|word| bmux_render_policy::AdapterSelector::parse(word))
+                .collect(),
+            ..AdapterRequest::default()
+        };
+        let both = [excluding(&["nvidia", "amd"]), excluding(&["nvidia"])];
+        assert_eq!(unused_vendors(&both), [Vendor::Nvidia]);
+        assert_eq!(
+            unused_vendors(&[excluding(&["nvidia"]), excluding(&[])]),
+            NONE
+        );
+        assert_eq!(unused_vendors(&[]), NONE);
+
+        let mut listing = listing(read_probe(ADAPTERS.as_bytes(), "exit status: 0"));
+        listing.not_loaded = vec![Vendor::Nvidia];
+        let text = listing.text();
+        assert!(
+            text.contains("nvidia is excluded for every renderer"),
+            "{text}"
+        );
+        assert_eq!(listing.json()["gpu"]["not_loaded"][0], "nvidia");
     }
 
     #[test]

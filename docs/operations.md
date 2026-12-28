@@ -40,6 +40,12 @@ An adapter's words match its name, driver, kind (`discrete`, `integrated`,
 `virtual`, `software`) or API (`vulkan`, `metal`, `dx12`, `gl`), and all of them
 must match. An index can change when drivers are added or removed; words do not.
 
+On Linux, excluding `nvidia`, `amd` or `intel` by that word alone also keeps bterm
+from loading the vendor's drivers, and `bmux render backends` when every renderer
+excludes it. Not while a setting names an adapter by its index, and not where
+`VK_DRIVER_FILES`, `VK_LOADER_DRIVERS_DISABLE` or libglvnd's variables already choose.
+What runs in the window sees none of this in its environment.
+
 For one run, `BMUX_RENDER_BACKEND`, `BMUX_RENDER_ADAPTER`,
 `BMUX_RENDER_EXCLUDE_ADAPTERS`, `BMUX_RENDER_POWER`, `BMUX_RENDER_CPU_THREADS`
 and `BMUX_RENDER_SIMD` override these; with a renderer's name in the middle

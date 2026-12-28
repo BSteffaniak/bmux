@@ -192,9 +192,7 @@ async fn connect_selection_inner(
         std::fs::create_dir_all(path)
             .with_context(|| format!("create selected root {}", path.display()))?;
     }
-    let mut environment: BTreeMap<OsString, OsString> = std::env::vars_os()
-        .filter(|(key, _)| companion_inherits(&key.to_string_lossy()))
-        .collect();
+    let mut environment = companion_environment();
     for (key, value) in [
         ("BMUX_CONFIG_DIR", &roots.config_dir),
         ("BMUX_RUNTIME_DIR", &roots.runtime_dir),
@@ -1112,6 +1110,17 @@ const COMPANION_DIAGNOSTIC_ENV: [&str; 3] = [
 fn companion_inherits(key: &str) -> bool {
     (!key.starts_with("BMUX_") && !key.starts_with("BTERM_"))
         || COMPANION_DIAGNOSTIC_ENV.contains(&key)
+}
+
+/// What a launched companion, and so every shell in it, inherits of this process's environment:
+/// not what this process has set there for itself.
+fn companion_environment() -> BTreeMap<OsString, OsString> {
+    std::env::vars_os()
+        .filter(|(key, _)| {
+            companion_inherits(&key.to_string_lossy())
+                && !bterm_native_renderer::drivers::is_set_here(key)
+        })
+        .collect()
 }
 
 fn spawn_detached(spec: &RuntimeLaunchSpec, ownership: &std::fs::File) -> Result<Child> {

@@ -24,6 +24,7 @@ mod text_cache;
 pub type SurfaceTarget = std::sync::Arc<dyn wgpu::DisplayAndWindowHandle>;
 
 pub use bmux_frontend_runtime::geometry::PhysicalSize;
+pub use bmux_gpu::drivers;
 pub use native::PICTURE_CAPABILITIES;
 pub use palette::{CursorOptions, DefaultCursorShape, TerminalPalette};
 pub use renderer::{

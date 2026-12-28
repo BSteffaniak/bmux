@@ -238,6 +238,7 @@ fn run_opener(
             let Some(mut command) = choose() else {
                 return;
             };
+            bterm_native_renderer::drivers::own_environment(&mut command);
             command
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())

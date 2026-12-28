@@ -22,6 +22,9 @@ through the separate `bmux-gpu-probe` executable.
 - `ReadbackRing` reads buffers and textures back without waiting for the GPU each
   frame; `SharedTexture` hands a texture to another renderer on the same context;
   `PipelineCacheFile` keeps compiled Vulkan pipelines between runs.
+- `drivers::leave_out` keeps a process from loading the drivers of excluded vendors
+  (Linux). It changes the environment, so it comes before any thread, and
+  `drivers::own_environment` gives the programs it starts the user's own.
 - `check_device` draws and computes a known pattern and compares it with the CPU.
 
 `WGPU_BACKEND` limits which APIs are used at all. The variables that choose an

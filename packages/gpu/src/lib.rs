@@ -8,6 +8,7 @@
 mod adapters;
 mod check;
 mod context;
+pub mod drivers;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod exit;
 /// Nothing waits for a driver's start here: see `exit.rs`.

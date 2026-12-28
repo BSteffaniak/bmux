@@ -814,3 +814,64 @@ fn companion_keeps_only_tracing_switches_of_the_bmux_environment() {
         );
     }
 }
+
+/// The drivers an exclusion leaves out are this process's choice: a shell in the window has the
+/// user's own, or none. In a process of its own, whose environment it changes.
+#[cfg(target_os = "linux")]
+#[switchy_async::test]
+async fn a_shell_does_not_inherit_which_drivers_are_left_out() {
+    const CHILD: &str = "BTERM_TEST_DRIVERS_CHILD";
+    const VULKAN: &str = "VK_LOADER_DRIVERS_DISABLE";
+    const OPENGL: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
+    if let Ok(vulkan) = std::env::var(CHILD) {
+        // SAFETY: no other thread of this process uses the environment.
+        unsafe { bterm_native_renderer::drivers::leave_out(&[bmux_render_policy::Vendor::Nvidia]) };
+        assert_eq!(std::env::var(VULKAN).unwrap(), vulkan);
+        let root = Root::new();
+        let mut spec = shell_spec(
+            &root,
+            &format!("echo \"${{{VULKAN}-none}} ${{{OPENGL}-none}}\" > part; mv part shell"),
+        );
+        spec.environment.extend(companion_environment());
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&spec.ownership_file)
+            .unwrap();
+        let mut shell = spawn_detached(&spec, &lock).unwrap();
+        await_file(&root, "shell").await;
+        shell.wait().unwrap();
+        println!(
+            "shell has {}",
+            std::fs::read_to_string(root.0.join("shell")).unwrap()
+        );
+        return;
+    }
+    let shell = |own: &[(&str, &str)], vulkan: &str| {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", "--nocapture"])
+            .arg("runtime_launch::tests::a_shell_does_not_inherit_which_drivers_are_left_out");
+        for name in [
+            VULKAN,
+            OPENGL,
+            "VK_LOADER_DRIVERS_SELECT",
+            "VK_DRIVER_FILES",
+            "VK_ICD_FILENAMES",
+            "__EGL_VENDOR_LIBRARY_DIRS",
+        ] {
+            child.env_remove(name);
+        }
+        let output = child
+            .envs(own.iter().copied())
+            .env(CHILD, vulkan)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let without = shell(&[], "nvidia_icd*,nouveau_icd*");
+    assert!(without.contains("shell has none none"), "{without}");
+    let own = shell(&[(VULKAN, "intel*"), (OPENGL, "/mine.json")], "intel*");
+    assert!(own.contains("shell has intel* /mine.json"), "{own}");
+}

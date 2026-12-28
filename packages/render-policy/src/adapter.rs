@@ -188,6 +188,39 @@ impl fmt::Display for AdapterSelector {
     }
 }
 
+/// A maker of GPUs whose drivers serve no other's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vendor {
+    /// NVIDIA's own driver, and Mesa's for its GPUs.
+    Nvidia,
+    /// AMD.
+    Amd,
+    /// Intel.
+    Intel,
+}
+
+impl Vendor {
+    /// All of them.
+    pub const ALL: [Self; 3] = [Self::Nvidia, Self::Amd, Self::Intel];
+
+    /// The word that selects every adapter of this vendor and that listings use: each driver
+    /// has it in its own name or in the name of each device.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Nvidia => "nvidia",
+            Self::Amd => "amd",
+            Self::Intel => "intel",
+        }
+    }
+
+    /// The vendor of this [`name`](Self::name).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|vendor| vendor.name() == name)
+    }
+}
+
 /// Which adapters may be used at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpuClass {
@@ -214,6 +247,28 @@ pub struct AdapterRequest {
     pub exclude: Vec<AdapterSelector>,
     /// Which hardware to prefer.
     pub power: Power,
+}
+
+impl AdapterRequest {
+    /// The vendors that an exclusion names by nothing but their name, so that none of their
+    /// adapters is ever used and their drivers need not be loaded.
+    ///
+    /// None while anything here names an adapter by its index: that counts every adapter.
+    #[must_use]
+    pub fn excluded_vendors(&self) -> Vec<Vendor> {
+        let mut selectors = self.adapter.iter().chain(&self.exclude);
+        if selectors.any(|selector| matches!(selector, AdapterSelector::Index(_))) {
+            return Vec::new();
+        }
+        Vendor::ALL
+            .into_iter()
+            .filter(|vendor| {
+                self.exclude.iter().any(|selector| {
+                    matches!(selector, AdapterSelector::Words(words) if *words == [vendor.name()])
+                })
+            })
+            .collect()
+    }
 }
 
 /// The adapter chosen and why.
@@ -446,6 +501,28 @@ pub mod tests {
             pick(&request("auto", &["integrated", "0"], Power::Low)),
             Ok(3)
         );
+    }
+
+    #[test]
+    fn a_vendor_is_excluded_by_its_name_alone() {
+        const NONE: [Vendor; 0] = [];
+        let vendors = |adapter: &str, exclude: &[&str]| {
+            request(adapter, exclude, Power::Low).excluded_vendors()
+        };
+        assert_eq!(vendors("auto", &["NVIDIA"]), [Vendor::Nvidia]);
+        assert_eq!(
+            vendors("radv", &["software", "intel", "nvidia"]),
+            [Vendor::Nvidia, Vendor::Intel]
+        );
+        // One device, or one way to reach it, is not all of a vendor's.
+        assert_eq!(vendors("auto", &["rtx 4070", "nvidia gl", "gl"]), NONE);
+        assert_eq!(vendors("auto", &[]), NONE);
+        // Without the drivers, 1 would be another adapter.
+        assert_eq!(vendors("1", &["nvidia"]), NONE);
+        assert_eq!(vendors("auto", &["nvidia", "2"]), NONE);
+        for vendor in Vendor::ALL {
+            assert_eq!(Vendor::from_name(vendor.name()), Some(vendor));
+        }
     }
 
     #[test]

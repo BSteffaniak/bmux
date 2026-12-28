@@ -205,7 +205,9 @@ fn run(command: &[String]) {
     let Some((program, arguments)) = command.split_first() else {
         return;
     };
-    let result = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    bterm_native_renderer::drivers::own_environment(&mut command);
+    let result = command
         .args(arguments)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

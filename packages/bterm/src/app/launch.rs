@@ -91,6 +91,9 @@ fn start(
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
     }
+    let gpu = window_gpu(&configuration.bmux);
+    // SAFETY: only reading the configuration came before, and none of it left a thread running.
+    unsafe { bterm_native_renderer::drivers::leave_out(&gpu.excluded_vendors()) };
     let event_loop = bterm_native_platform::NativeEventLoop::prepare()
         .context("connect native desktop before companion startup")?;
     let native = configuration.native.clone();
@@ -103,7 +106,6 @@ fn start(
         size_file.as_deref().and_then(crate::window_size::load),
     );
     let palette = crate::configuration::terminal_palette(&configuration.bmux, &native.cursor);
-    let gpu = window_gpu(&configuration.bmux);
     let pipeline_cache = configuration.inputs.paths.cache_dir.join("pipelines");
     let preference_target = request.preference_target(&configuration)?;
     let preferences = crate::zoom_preferences::PreferenceStore::for_configuration(
