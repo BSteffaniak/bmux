@@ -8,6 +8,7 @@
 //! and searches that begin where the ones before them end.
 
 use std::collections::VecDeque;
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::Instant;
 
 use bmux_attach_pipeline::{ScrollbackViewportBase, SelectionShape};

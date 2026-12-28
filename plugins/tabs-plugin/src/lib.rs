@@ -2690,7 +2690,7 @@ async fn handle_command(
             let (moved, follow) = pane_moves::command(plugin, caller, context).await?;
             let tab = moved.tab_id.to_string();
             if emit_to_stdout {
-                println!("moved pane {} to tab context: {tab}", moved.pane_id);
+                switchy_process::println!("moved pane {} to tab context: {tab}", moved.pane_id);
             }
             if follow {
                 record_selected_context_outcome(
