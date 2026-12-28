@@ -44,6 +44,7 @@ fn delivery(revision: u64, label: &str, hit: Rect) -> PreparedDelivery {
         identity: identity(revision),
         pointer_shape: None,
         prepared: Arc::new(prepared),
+        regions: Arc::default(),
     }
 }
 
@@ -191,6 +192,7 @@ fn direct_output_keeps_compositor_clipping_for_visible_and_offscreen_hits() {
         identity: identity(1),
         pointer_shape: None,
         prepared: Arc::new(prepared),
+        regions: Arc::default(),
     };
     authority.stage(&candidate).unwrap();
     authority
@@ -255,6 +257,7 @@ fn bterm_direct_presentation_perf() {
                 identity: PresentationIdentity { revision, ..id },
                 pointer_shape: None,
                 prepared: Arc::new(prepared),
+                regions: Arc::default(),
             };
             authority.stage(&candidate).unwrap();
             let old = authority.committed().map(|output| output.identity);

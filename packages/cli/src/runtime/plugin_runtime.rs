@@ -465,6 +465,10 @@ declare_bundled_plugins! {
     id = "bmux.sessions",
     definition = bmux_sessions_plugin::plugin_definition();
 
+    feature = "bundled-plugin-shaders",
+    id = "bmux.shaders",
+    definition = bmux_shaders_plugin::plugin_definition();
+
     feature = "bundled-plugin-playbook",
     id = "bmux.playbook",
     definition = bmux_playbook_plugin::plugin_definition();
@@ -4819,13 +4823,14 @@ enabled_by_default = false
     #[test]
     fn plugins_name_the_installable_ones_whose_capabilities_they_require() {
         // Of the `everyday-plugins` feature.
-        const ALWAYS_THERE: [&str; 9] = [
+        const ALWAYS_THERE: [&str; 10] = [
             "bmux.clients",
             "bmux.contexts",
             "bmux.marketplace",
             "bmux.pane_runtime",
             "bmux.plugin_cli",
             "bmux.sessions",
+            "bmux.shaders",
             "bmux.tab_bar",
             "bmux.tabs",
             "bmux.workspaces",

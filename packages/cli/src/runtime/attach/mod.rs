@@ -59,6 +59,7 @@ pub mod provider;
 mod published_presentations;
 mod published_streams;
 pub mod reconnect;
+mod regions;
 pub mod render;
 mod replay_log;
 pub mod runtime;

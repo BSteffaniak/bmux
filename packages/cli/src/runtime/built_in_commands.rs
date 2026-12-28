@@ -34,6 +34,9 @@ pub enum BuiltInHandlerId {
     KeymapExplain,
     Render,
     RenderBackends,
+    Shaders,
+    ShadersList,
+    ShadersCheck,
     Terminal,
     TerminalDoctor,
     TerminalInstallTerminfo,
@@ -265,6 +268,21 @@ pub fn built_in_execution_commands() -> Vec<BuiltInExecutionCommand> {
             BuiltInHandlerId::RenderBackends,
             &["render", "backends"],
             "List rendering hardware and what each renderer uses",
+        ),
+        BuiltInExecutionCommand::new(
+            BuiltInHandlerId::Shaders,
+            &["shaders"],
+            "Shaders that a bterm window draws over its content",
+        ),
+        BuiltInExecutionCommand::new(
+            BuiltInHandlerId::ShadersList,
+            &["shaders", "list"],
+            "List shaders and whether they work",
+        ),
+        BuiltInExecutionCommand::new(
+            BuiltInHandlerId::ShadersCheck,
+            &["shaders", "check"],
+            "Check shaders without a window",
         ),
         BuiltInExecutionCommand::new(
             BuiltInHandlerId::Terminal,

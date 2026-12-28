@@ -100,6 +100,8 @@ pub struct AttachObserverPublisher {
     picture_capabilities: bmux_tui::native_picture::PictureCapabilities,
     /// A live declaration, read before each frame, in place of `picture_capabilities`.
     picture_capabilities_source: Option<Arc<PictureCapabilitiesSource>>,
+    /// Where contents lie in the frame being published.
+    pub(super) regions: Arc<[bmux_frontend_runtime::presentation::FrameRegion]>,
 }
 
 /// What a publisher's presenters draw besides cells, now.
@@ -150,6 +152,7 @@ pub fn attach_observer_channel() -> (AttachObserverPublisher, AttachObserver) {
             last_capture: None,
             picture_capabilities: bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY,
             picture_capabilities_source: None,
+            regions: Arc::default(),
         },
         AttachObserver { epoch, receiver },
     )
@@ -328,6 +331,11 @@ impl AttachObserverPublisher {
         ));
     }
 
+    /// Whether a presenter in this process takes the prepared frames themselves.
+    pub(super) const fn delivers_prepared(&self) -> bool {
+        self.prepared_delivery.is_some()
+    }
+
     pub(super) const fn has_published(&self) -> bool {
         self.revision != 0
     }
@@ -452,6 +460,7 @@ impl AttachObserverPublisher {
                 },
                 prepared: Arc::clone(&prepared),
                 pointer_shape,
+                regions: Arc::clone(&self.regions),
             };
             // These bindings come from the serialized attach owner, not an
             // incoming transport frame. The UI independently validates its live
@@ -702,6 +711,7 @@ fn uncovered(
 pub(super) fn deliver_pointer_shape(
     view: &mut super::state::AttachViewState,
 ) -> bmux_error::Result<()> {
+    super::regions::refresh(view);
     let Some(publisher) = view.observer.as_mut() else {
         bmux_error::bail!("pointer delivery requires a committed presentation publisher");
     };
@@ -881,6 +891,7 @@ fn commit_observed_presentation(
     prepared: bmux_tui::presentation::PreparedPresentation,
     output: impl FnOnce() -> bmux_error::Result<()>,
 ) -> bmux_error::Result<()> {
+    super::regions::refresh(view);
     let publisher = view
         .observer
         .as_mut()

@@ -73,6 +73,7 @@ mod server_commands;
 mod server_runtime;
 mod session_cli;
 mod session_follow;
+mod shaders_cli;
 mod shutdown_signals;
 pub mod slot;
 mod slot_cli;

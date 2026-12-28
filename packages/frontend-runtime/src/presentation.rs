@@ -31,6 +31,22 @@ pub struct PresentationIdentity {
     pub viewport_generation: u64,
 }
 
+/// Where one program's content lies in an output, for a window that draws something over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameRegion {
+    pub id: Uuid,
+    pub name: Option<String>,
+    pub rect: Rect,
+    /// The parts of `rect` that nothing opaque covers.
+    pub visible: Vec<Rect>,
+    /// Whether it takes the keys.
+    pub focused: bool,
+    /// What is selected in it, a run of cells for each row.
+    pub selection: Vec<Rect>,
+    /// Grows with every output of the program.
+    pub output: u64,
+}
+
 /// Owned output from the canonical retained preparation path, never ANSI/browser data.
 #[derive(Debug, Clone)]
 pub struct PreparedDelivery {
@@ -39,6 +55,8 @@ pub struct PreparedDelivery {
     /// None means unavailable, not an instruction to inherit a hidden target.
     pub pointer_shape: Option<bmux_attach_pipeline::pointer_shape::ResolvedPointerShape>,
     pub prepared: Arc<PreparedPresentation>,
+    /// Where the programs' contents lie, from the bottom up.
+    pub regions: Arc<[FrameRegion]>,
 }
 
 /// Failed provenance admission; no backend output or interaction commit occurred.
@@ -404,6 +422,7 @@ mod tests {
             },
             pointer_shape: None,
             prepared: Arc::new(prepared),
+            regions: Arc::default(),
         }
     }
 

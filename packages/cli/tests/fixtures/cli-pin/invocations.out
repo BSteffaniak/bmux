@@ -1393,6 +1393,7 @@ Commands:
   render                           GPU, CPU thread and SIMD choices of renderers
   playbook                         Headless playbook execution and testing
   drive                            Drive a terminal program with feedback after every action (for agents)
+  shaders                          Shaders that a bterm window draws over its content
   terminal                         Terminal capability tools and diagnostics
   sandbox                          Run bmux in an isolated ephemeral sandbox environment
   slot                             Manage bmux slots (multi-version installs)
@@ -1488,8 +1489,8 @@ Commands:
   rotate-panes                     Move every pane of the tab to the next place
   select-layout                    Make the panes equally large, or arrange them in a named layout
   break-pane                       Move a running pane into a new tab
-  join-pane                        Move a running pane into another tab
   connect                          Attach to a saved host, or pair this device with a host
+  join-pane                        Move a running pane into another tab
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id
@@ -1640,6 +1641,7 @@ Commands:
   render                           GPU, CPU thread and SIMD choices of renderers
   playbook                         Headless playbook execution and testing
   drive                            Drive a terminal program with feedback after every action (for agents)
+  shaders                          Shaders that a bterm window draws over its content
   terminal                         Terminal capability tools and diagnostics
   sandbox                          Run bmux in an isolated ephemeral sandbox environment
   slot                             Manage bmux slots (multi-version installs)
@@ -1735,8 +1737,8 @@ Commands:
   rotate-panes                     Move every pane of the tab to the next place
   select-layout                    Make the panes equally large, or arrange them in a named layout
   break-pane                       Move a running pane into a new tab
-  join-pane                        Move a running pane into another tab
   connect                          Attach to a saved host, or pair this device with a host
+  join-pane                        Move a running pane into another tab
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
   focus-floating-pane              Focus a floating pane by pane id

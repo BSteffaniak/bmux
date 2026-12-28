@@ -1,7 +1,8 @@
 use bmux_cli_schema::{
     Command, ConfigCommand, ConfigProfilesCommand, ConfigScopeCommand, KeymapCommand, LogsCommand,
     RecordingEventKindArg, RenderCommand, SandboxCommand, SandboxEnvModeArg, SandboxSourceArg,
-    SandboxStatusArg, ServerAutostartCommand, ServerCommand, SlotCommand, TerminalCommand,
+    SandboxStatusArg, ServerAutostartCommand, ServerCommand, ShadersCommand, SlotCommand,
+    TerminalCommand,
 };
 use bmux_config::{BmuxConfig, SandboxCleanupSource};
 use bmux_error::Result;
@@ -257,6 +258,10 @@ pub(super) fn built_in_handler_for_command(command: &Command) -> BuiltInHandlerI
         },
         Command::Render { command } => match command {
             RenderCommand::Backends { .. } => BuiltInHandlerId::RenderBackends,
+        },
+        Command::Shaders { command } => match command {
+            ShadersCommand::List { .. } => BuiltInHandlerId::ShadersList,
+            ShadersCommand::Check { .. } => BuiltInHandlerId::ShadersCheck,
         },
         Command::Terminal { command } => match command {
             TerminalCommand::Doctor { .. } => BuiltInHandlerId::TerminalDoctor,
@@ -607,6 +612,18 @@ pub(super) async fn dispatch_built_in_command(
                 command: RenderCommand::Backends { check, json },
             },
         ) => super::render_cli::run_render_backends(*check, *json).await,
+        (
+            BuiltInHandlerId::ShadersList,
+            Command::Shaders {
+                command: ShadersCommand::List { json },
+            },
+        ) => super::shaders_cli::run_list(*json),
+        (
+            BuiltInHandlerId::ShadersCheck,
+            Command::Shaders {
+                command: ShadersCommand::Check { shaders, json },
+            },
+        ) => super::shaders_cli::run_check(shaders, *json),
         (
             BuiltInHandlerId::TerminalDoctor,
             Command::Terminal {

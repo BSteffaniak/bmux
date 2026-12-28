@@ -21,6 +21,9 @@ bmux render backends --check   # also draw a test pattern on every adapter
 bmux render backends --json
 ```
 
+`bmux shaders check` reports what is wrong with a shader for bterm before a window
+draws it; see [bterm-shaders.md](bterm-shaders.md).
+
 Choose or rule out hardware in `bmux.toml`:
 
 ```toml

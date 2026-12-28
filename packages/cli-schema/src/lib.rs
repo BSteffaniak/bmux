@@ -300,6 +300,10 @@ pub enum Command {
     Render {
         command: RenderCommand [subcommand],
     } [],
+    /// Shaders that a bterm window draws over its content
+    Shaders {
+        command: ShadersCommand [subcommand],
+    } [],
     /// Terminal capability tools and diagnostics
     Terminal {
         command: TerminalCommand [subcommand],
@@ -963,6 +967,24 @@ pub enum RenderCommand {
         /// Also draw and compute a test pattern on every GPU adapter and verify the result
         check: bool [.long()],
         /// Print the listing as JSON
+        json: bool [.long()],
+    } [],
+}
+}
+
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
+pub enum ShadersCommand {
+    /// List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
+    List {
+        /// Print the listing as JSON
+        json: bool [.long()],
+    } [],
+    /// Read, check and translate shaders without a window; fails when one of them is broken
+    Check {
+        /// Shader files, directories with a shader.toml, or names of installed shaders
+        shaders: Vec<String> [.required(true)],
+        /// Print the findings as JSON
         json: bool [.long()],
     } [],
 }

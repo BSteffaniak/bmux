@@ -170,6 +170,18 @@ verdict = "not-run"
 reason = "Linked through pem-rfc7468, spki; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "bit-set"
+version = "=0.10.0"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
+name = "bit-vec"
+version = "=0.9.1"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
 name = "bitflags"
 version = "^2"
 verdict = "pure"
@@ -270,6 +282,12 @@ name = "cobs"
 version = "=0.3.0"
 verdict = "not-run"
 reason = "Linked through postcard; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "codespan-reporting"
+version = "=0.13.1"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
 
 [[audit]]
 name = "color-backtrace"
@@ -726,6 +744,12 @@ name = "h2"
 version = "^0.4"
 verdict = "not-run"
 reason = "Linked through hyper, tonic; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "half"
+version = "=2.7.1"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
 
 [[audit]]
 name = "harfrust"
@@ -1226,6 +1250,18 @@ verdict = "not-run"
 reason = "Linked through iroh, netwatch; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "naga"
+version = "=30.0.2"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
+name = "naga-types"
+version = "=30.0.2"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
 name = "netdev"
 version = "=0.47.0"
 verdict = "not-run"
@@ -1508,6 +1544,12 @@ verdict = "not-run"
 reason = "Linked through time; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "pp-rs"
+version = "=0.2.1"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
 name = "ppv-lite86"
 version = "^0.2"
 verdict = "not-run"
@@ -1668,6 +1710,12 @@ name = "rusqlite"
 version = "^0.43"
 verdict = "not-run"
 reason = "Locked through switchy_database, an optional dependency of switchy that no simulation turns on, so no simulation compiles it (`cargo tree -i rusqlite` in simulation/, 2026-12-24); `cargo sim NAME --coverage` checks nightly that none of it runs."
+
+[[audit]]
+name = "rustc-hash"
+version = "=1.1.0"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
 
 [[audit]]
 name = "rustc-hash"
@@ -2420,6 +2468,12 @@ verdict = "not-run"
 reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
+name = "unicode-ident"
+version = "=1.0.27"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
 name = "unicode-script"
 version = "=0.5.9"
 verdict = "not-run"
@@ -2430,6 +2484,18 @@ name = "unicode-vo"
 version = "=0.1.0"
 verdict = "not-run"
 reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "unicode-width"
+version = "=0.2.3"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
+name = "unicode-xid"
+version = "=0.2.6"
+verdict = "not-run"
+reason = "Linked through bmux_render_shaders, which checks and translates shaders for `bmux shaders list` and `check`; no simulation starts those, and `cargo sim bmux --coverage` checks that."
 
 [[audit]]
 name = "universal-hash"

@@ -4,9 +4,9 @@ use bmux_error::Result;
 pub use crate::runtime::attach::frontend_bindings::{
     EmbedderFrontend, FrontendBindingRegistrar, FrontendBindings,
 };
-pub use bmux_plugin::EventBus;
 pub use bmux_plugin::action_dispatch::ActionDispatchPort;
 pub use bmux_plugin::prompt::PromptPort;
+pub use bmux_plugin::{AsyncServiceClient, EventBus};
 
 pub use crate::runtime::attach::runtime::{
     NativeAlertHandler, NativeAttachEvent, NativeAttachHandle, NativeAttachHost,

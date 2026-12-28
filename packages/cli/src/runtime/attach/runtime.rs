@@ -224,6 +224,9 @@ trait AttachHost {
     fn take_presentation_events_tap(&mut self) -> Option<PresentationEventsTap> {
         None
     }
+    /// The attachment's plugins can be called through `services`: at the start, and again each
+    /// time it reconnected, perhaps to a server that knows nothing of the calls before.
+    fn services_ready(&mut self, _services: &bmux_plugin::AsyncServiceClient) {}
     /// What this host shows beyond colors, when it knows better than the
     /// environment of the process (a native renderer shows everything).
     fn output_features(&self) -> Option<bmux_tui::capabilities::TerminalOutputFeatures> {
@@ -904,6 +907,7 @@ pub struct NativeAttachHost {
     embedder_frontend: Option<super::frontend_bindings::EmbedderFrontend>,
     reconnect: Option<super::reconnect::AttachReconnect>,
     presentation_events_tap: Option<PresentationEventsTap>,
+    services_tap: Option<ServicesTap>,
     alerts: Option<NativeAlertHandler>,
     #[cfg(test)]
     watch: Arc<NativeAttachWatch>,
@@ -923,6 +927,9 @@ pub type NativeAlertHandler =
 
 /// Receives an attachment's presentation event bus once it exists.
 pub type PresentationEventsTap = Box<dyn FnOnce(Arc<bmux_plugin::EventBus>) + Send>;
+
+/// Receives the means to call plugins, for each connection of an attachment.
+pub type ServicesTap = Box<dyn FnMut(bmux_plugin::AsyncServiceClient) + Send>;
 
 impl NativeAttachHost {
     /// Declare what the native presenter draws besides cells (bterm's GPU renderer draws
@@ -990,6 +997,16 @@ impl NativeAttachHost {
         tap: impl FnOnce(Arc<bmux_plugin::EventBus>) + Send + 'static,
     ) {
         self.presentation_events_tap = Some(Box::new(tap));
+    }
+
+    /// Hand `tap` the means to call this attachment's plugins as its client: once they exist,
+    /// and again after each reconnection, whose server may know nothing of the calls before.
+    /// It runs on the attachment's thread and must not wait. Call before starting attach.
+    pub fn set_services_tap(
+        &mut self,
+        tap: impl FnMut(bmux_plugin::AsyncServiceClient) + Send + 'static,
+    ) {
+        self.services_tap = Some(Box::new(tap));
     }
 
     /// Reconnect a lost attachment with clients from `connect`, the way the
@@ -1155,6 +1172,7 @@ impl NativeAttachHost {
                 embedder_frontend: None,
                 reconnect: None,
                 presentation_events_tap: None,
+                services_tap: None,
                 alerts: None,
                 #[cfg(test)]
                 watch: Arc::default(),
@@ -1188,6 +1206,11 @@ impl AttachHost for NativeAttachHost {
     }
     fn take_presentation_events_tap(&mut self) -> Option<PresentationEventsTap> {
         self.presentation_events_tap.take()
+    }
+    fn services_ready(&mut self, services: &bmux_plugin::AsyncServiceClient) {
+        if let Some(tap) = &mut self.services_tap {
+            tap(services.clone());
+        }
     }
     fn output_features(&self) -> Option<bmux_tui::capabilities::TerminalOutputFeatures> {
         // The native renderer draws styled underlines, and frontends open links.
@@ -8518,7 +8541,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let mut attach_input_processor = InputProcessor::new(attach_keymap.clone(), keyboard_enhanced);
     let async_service_slots = std::sync::Arc::new(switchy_async::sync::Semaphore::new(16));
     let (async_service_tx, mut async_service_rx) = switchy_async::sync::mpsc::channel(16);
-    view_state.async_services = Some(attach_async_service_route(&client, async_service_tx)?);
+    let async_services = attach_async_service_route(&client, async_service_tx)?;
+    terminal.services_ready(&async_services);
+    view_state.async_services = Some(async_services);
     // Default exit reason; always overwritten before the loop breaks, but the
     // compiler cannot prove this through the switchy_async::select! macro expansion.
     #[allow(unused_assignments)]
@@ -11147,6 +11172,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }
     attach_plugins.reconnected();
     resume_view_after_reconnect(&mut view_state, reattached.info);
+    if let Some(services) = &view_state.async_services {
+        terminal.services_ready(services);
+    }
     let paste_lost = view_state.clipboard_work.give_up_paste();
     let _ = view_state.clipboard_work.release();
     let notice = view_state
@@ -17792,7 +17820,8 @@ fn render_attach_frame_inner(
         && !frame_plan.retained.damage.merged_damaged()
         && !frame_plan.retained.graph_damaged()
         && pending_cursor_state == view_state.last_cursor_state
-        && view_state.pointer_shape == view_state.last_pointer_shape;
+        && view_state.pointer_shape == view_state.last_pointer_shape
+        && super::regions::unchanged(view_state);
     let write_result = if observer_unchanged {
         Ok(())
     } else {
