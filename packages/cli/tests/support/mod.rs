@@ -1,6 +1,7 @@
 mod lifecycle;
 mod stable_executable;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -672,8 +673,27 @@ impl ServerEnv {
     }
 }
 
+impl ServerEnv {
+    /// Who led the cluster of this server in which term, and since when: a cluster test that waited
+    /// in vain mostly met an election.
+    fn print_leadership(&self) {
+        let logs = self.server_output_and_logs();
+        let changes: BTreeSet<_> = logs
+            .lines()
+            .filter(|line| line.contains("consensus leadership changed"))
+            .collect();
+        if !changes.is_empty() {
+            let changes = changes.into_iter().collect::<Vec<_>>().join("\n");
+            eprintln!("leadership as {} saw it:\n{changes}", self.root().display());
+        }
+    }
+}
+
 impl Drop for ServerEnv {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.print_leadership();
+        }
         if self.server_child.is_some()
             && let Err(error) = self.retire()
         {
