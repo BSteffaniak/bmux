@@ -1012,7 +1012,8 @@ impl<W: AttachWorker> Application<W> {
             );
         }
         let Err(error) = accepted else {
-            self.pacer.shown(now, frame, shown.drawn);
+            let beat = self.pacer.interval(frame);
+            self.pacer.shown(now, beat, shown.drawn);
             self.retry = RetryBudget::default();
             if shown.cursor_changed {
                 self.note_cursor_activity(std::time::Instant::now());

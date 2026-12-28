@@ -18,6 +18,11 @@ const CALLBACK_LOST: Duration = Duration::from_secs(1);
 /// different: a new picture comes with frames that change nothing the window shows, or nothing
 /// yet, and a key's echo right behind those is not to wait for the display.
 const AT_ONCE: u32 = 5;
+/// How much faster than the display's reported rate frames come where nothing tells of its
+/// beats, in percent. A clock slower than the display leaves beats without a new frame, which
+/// is seen; one faster only draws a few frames that are not. Windows reports whole hertz, and
+/// may call 59.94 Hz 59.
+const UNTOLD_FASTER_PERCENT: u32 = 3;
 
 /// What to do with new output now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,10 +41,16 @@ pub(super) struct OutputPacer {
     covered: bool,
     /// Since when the compositor owes an answer to a frame shown (Wayland only).
     unanswered: Option<Instant>,
+    /// The compositor has answered before: its answers are the display's beats.
+    answers: bool,
+    /// The last frame was shown by the clock while an answer was owed.
+    stepped_in: bool,
     /// When something last said that the window is seen.
     seen: Option<Instant>,
     /// When output was last shown.
     shown: Option<Instant>,
+    /// One frame of the display when output was last shown.
+    interval: Duration,
     /// From when the next output may be shown at the display's rate, by the frames that
     /// looked different.
     free: Option<Instant>,
@@ -89,15 +100,69 @@ impl OutputPacer {
         }
         // One frame may come early, so that a key's echo right after other output is not held
         // back; more in a row wait for the display.
-        match self.free.max(self.all_free).filter(|_| limited) {
+        match self.due().filter(|_| limited) {
             Some(free) if now < free => Turn::Wait(free),
             _ => Turn::Show,
+        }
+    }
+
+    /// Whether the next frame waits for an answer: one is owed, and none may come early.
+    fn awaits_beat(&self) -> bool {
+        self.unanswered.is_some() && self.free.max(self.all_free) > self.shown
+    }
+
+    /// From when more output may be shown. The compositor's answer tells of the display's own
+    /// beat (see [`Self::beat`]); while it owes one, the clock steps in only half a frame late.
+    fn due(&self) -> Option<Instant> {
+        let free = self.free.max(self.all_free)?;
+        Some(if self.awaits_beat() {
+            free + self.interval / 2
+        } else {
+            free
+        })
+    }
+
+    /// The interval to call [`Self::shown`] with, for a display that reports `reported`.
+    pub(super) fn interval(&self, reported: Duration) -> Duration {
+        if self.answers {
+            reported
+        } else {
+            reported * (100 - UNTOLD_FASTER_PERCENT) / 100
+        }
+    }
+
+    /// The compositor answered: the display has taken what was shown and wants another frame,
+    /// however long the clock says that one lasts. It answers once for all frames since the
+    /// one that asked, so an answer never lets more than one follow.
+    fn beat(&mut self, now: Instant) {
+        self.answers = true;
+        // The frame it asks for is there already.
+        if std::mem::take(&mut self.stepped_in) {
+            return;
+        }
+        // Where frames had to wait, the clock goes on from this beat. Were it left behind by a
+        // display slower than reported, it would let one come early every few beats.
+        let shown = self.shown;
+        let from = |free: Instant| {
+            if Some(free) > shown {
+                now
+            } else {
+                free.min(now)
+            }
+        };
+        self.free = self.free.map(from);
+        let all_free = self.all_free.map(from);
+        if all_free != self.all_free {
+            self.all_free = all_free;
+            self.all_due = all_free.map(|free| free + self.interval * (AT_ONCE - 2));
         }
     }
 
     /// New output was shown at `now`; `interval` is one frame of the display. `drawn` is
     /// whether it looks different from the output before: the window shows the newest either way.
     pub(super) fn shown(&mut self, now: Instant, interval: Duration, drawn: bool) {
+        // One shown without asking (the window was resized) is no step of the clock's.
+        self.stepped_in = self.awaits_beat() && self.due() <= Some(now);
         let next = |last: Option<Instant>| last.map_or(now, |last| (last + interval).max(now));
         if drawn {
             self.free = Some(next(self.free));
@@ -106,6 +171,7 @@ impl OutputPacer {
         self.all_due = Some(due);
         self.all_free = due.checked_sub(interval * (AT_ONCE - 2));
         self.shown = Some(now);
+        self.interval = interval;
         self.outdated = false;
     }
 
@@ -125,6 +191,9 @@ impl OutputPacer {
     ) -> bool {
         let hidden = self.hidden(now);
         self.unanswered = unanswered;
+        if matches!(event, PlatformEvent::FrameShown) {
+            self.beat(now);
+        }
         match event {
             PlatformEvent::Occluded(covered) => self.covered = *covered,
             // Being covered is a hint that may never be withdrawn. A window that is resized,
@@ -399,5 +468,254 @@ mod tests {
         pacer.note(&PlatformEvent::Occluded(true), Some(answered), covered);
         assert_eq!(pacer.refresh_due(), None);
         assert_eq!(pacer.turn(covered + ms(2000), true), Turn::Discard);
+    }
+
+    /// A display that beats every `beat` and then shows the newest frame.
+    #[derive(Clone, Copy)]
+    struct Screen {
+        beat: Duration,
+        reported: Duration,
+        /// How long after a beat its compositor answers, as Wayland's do.
+        answers: Option<Duration>,
+    }
+
+    fn screen(real: f64, reported: f64, answers: Option<Duration>) -> Screen {
+        Screen {
+            beat: hertz(real),
+            reported: hertz(reported),
+            answers,
+        }
+    }
+
+    fn hertz(hertz: f64) -> Duration {
+        Duration::from_secs_f64(1.0 / hertz)
+    }
+
+    /// What was seen of a window over some time.
+    #[derive(Debug, Default)]
+    struct Seen {
+        beats: u32,
+        /// Beats without a new frame.
+        missed: u32,
+        /// Frames replaced before a beat showed them.
+        unseen: u32,
+        shown: u32,
+    }
+
+    /// Run a window that has new output a millisecond after the last was shown, on the screen
+    /// that `at` gives for the time since the start: `None` while the window is not seen, which
+    /// is when its compositor owes answers but gives none.
+    fn watch(seconds: u64, at: impl Fn(Duration) -> Option<Screen>) -> Seen {
+        const STEP: Duration = Duration::from_micros(50);
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        let mut seen = Seen::default();
+        let (mut unanswered, mut answer_at, mut waiting) = (None, None, 0_u32);
+        let (mut ready, mut beat, mut time) = (ms(0), ms(5), ms(0));
+        let mut reported = FRAME;
+        while time < Duration::from_secs(seconds) {
+            time += STEP;
+            let now = start + time;
+            let screen = at(time);
+            if time >= beat {
+                if let Some(screen) = &screen {
+                    seen.beats += 1;
+                    seen.missed += u32::from(waiting == 0);
+                    seen.unseen += waiting.saturating_sub(1);
+                    waiting = 0;
+                    if let Some(late) = screen.answers
+                        && unanswered.is_some()
+                    {
+                        answer_at.get_or_insert(time + late);
+                    }
+                }
+                beat += screen.map_or(FRAME, |screen| screen.beat);
+            }
+            let mut event = PlatformEvent::Wake;
+            if answer_at.is_some_and(|at| time >= at) {
+                answer_at = None;
+                unanswered = None;
+                event = PlatformEvent::FrameShown;
+            }
+            reported = screen.map_or(reported, |screen| screen.reported);
+            pacer.note(&event, unanswered, now);
+            if time < ready {
+                continue;
+            }
+            match pacer.turn(now, true) {
+                Turn::Show => {
+                    pacer.shown(now, pacer.interval(reported), true);
+                    if screen.is_none_or(|screen| screen.answers.is_some()) {
+                        unanswered.get_or_insert(now);
+                    }
+                    waiting += 1;
+                    seen.shown += 1;
+                    ready = time + ms(1);
+                }
+                Turn::Wait(_) => {}
+                Turn::Discard => pacer.discarded(now),
+            }
+        }
+        seen
+    }
+
+    /// Real rate, reported rate.
+    const RATES: [(f64, f64); 8] = [
+        (62.1, 60.0),
+        (59.94, 60.0),
+        (59.94, 59.0),
+        (59.94, 59.94),
+        (143.9, 143.0),
+        (144.1, 144.0),
+        // Far off, as where the rate varies.
+        (120.0, 60.0),
+        (100.0, 120.0),
+    ];
+
+    #[test]
+    fn no_beat_of_a_compositor_that_answers_is_missed_whatever_rate_is_reported() {
+        for (real, reported) in RATES {
+            // At once, or late in the frame to have the window draw just before the next beat.
+            for late in [0.0, 0.3, 0.7] {
+                let late = hertz(real).mul_f64(late);
+                let seen = watch(20, |_| Some(screen(real, reported, Some(late))));
+                let case = format!("{real} as {reported}, {late:?} late: {seen:?}");
+                assert_eq!(seen.missed, 0, "{case}");
+                // One frame for each beat, but for the early one at the start.
+                assert!(seen.unseen <= 3, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_alone_misses_no_beat_of_a_rate_reported_a_little_low() {
+        for (real, reported) in RATES {
+            let seen = watch(20, |_| Some(screen(real, reported, None)));
+            let case = format!("{real} as {reported}: {seen:?}");
+            if real < reported * 1.03 {
+                assert_eq!(seen.missed, 0, "{case}");
+            }
+            // It is ahead of the rate reported by its few percent and no more.
+            let most = f64::from(seen.beats) * reported / real * 1.032 + 2.0;
+            assert!(f64::from(seen.shown) <= most, "{case}");
+        }
+    }
+
+    /// Moved to a faster screen and back, each rate reported only a second later.
+    #[test]
+    fn a_window_moved_to_another_screen_follows_its_beats_at_once() {
+        let rate = |time: Duration| {
+            if (5..10).contains(&time.as_secs()) {
+                143.9
+            } else {
+                59.94
+            }
+        };
+        let seen = watch(15, |time| {
+            let reported = rate(time.saturating_sub(Duration::from_secs(1)));
+            Some(screen(rate(time), reported, Some(ms(0))))
+        });
+        assert_eq!(seen.missed, 0, "{seen:?}");
+        // Back on the slower one, the clock is far too fast for that second and draws up to the
+        // rate reported, as without answers.
+        assert!(seen.unseen <= 144 - 59 + 2, "{seen:?}");
+    }
+
+    /// Only the clock's silence tells of a hidden window: until that is noticed it shows no
+    /// more than before, and then a frame a second.
+    #[test]
+    fn a_window_that_gets_no_more_answers_shows_a_frame_a_second() {
+        let hidden_from = |seconds| {
+            move |time: Duration| {
+                (time < Duration::from_secs(seconds)).then(|| screen(60.0, 60.0, Some(ms(0))))
+            }
+        };
+        let after = watch(12, hidden_from(2)).shown - watch(2, hidden_from(2)).shown;
+        // A quarter of a second at the display's rate, and ten seconds.
+        assert!((10..=15 + 10).contains(&after), "{after} shown");
+    }
+
+    #[test]
+    fn a_key_right_behind_a_frame_is_shown_at_once_though_an_answer_is_owed() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        for at in [0, 500] {
+            pacer.note(&PlatformEvent::Wake, None, start + ms(at));
+            pacer.shown(start + ms(at), FRAME, true);
+            let key = start + ms(at + 1);
+            pacer.note(&PlatformEvent::Wake, Some(start + ms(at)), key);
+            assert_eq!(pacer.turn(key, true), Turn::Show);
+            pacer.shown(key, FRAME, true);
+            // The next waits for the answer, or for the clock half a frame late.
+            let next = pacer.turn(key + ms(1), true);
+            assert_eq!(next, Turn::Wait(start + ms(at + 15)));
+            pacer.note(&PlatformEvent::FrameShown, None, start + ms(at + 4));
+            assert_eq!(pacer.turn(start + ms(at + 4), true), Turn::Show);
+        }
+    }
+
+    /// One answer stands for the early frame and the one before it.
+    #[test]
+    fn an_answer_lets_one_frame_follow_however_many_it_answers() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        pacer.shown(start, FRAME, true);
+        pacer.shown(start + ms(3), FRAME, true);
+        for beat in 1..50 {
+            let now = start + ms(beat * 4);
+            pacer.note(&PlatformEvent::FrameShown, None, now);
+            assert_eq!(pacer.turn(now, true), Turn::Show, "{beat}");
+            pacer.shown(now, FRAME, true);
+            pacer.note(&PlatformEvent::Wake, Some(now), now + ms(1));
+            assert!(matches!(pacer.turn(now + ms(1), true), Turn::Wait(_)));
+        }
+    }
+
+    /// The clock stepped in for an answer that was only late: the answer asks for the frame
+    /// shown meanwhile, not for one more.
+    #[test]
+    fn an_answer_after_the_clock_stepped_in_is_no_beat_of_its_own() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        pacer.shown(start, FRAME, true);
+        pacer.shown(start + ms(1), FRAME, true);
+        let wake = PlatformEvent::Wake;
+        pacer.note(&wake, Some(start), start + ms(15));
+        assert_eq!(pacer.turn(start + ms(15), true), Turn::Show);
+        pacer.shown(start + ms(15), FRAME, true);
+        pacer.note(&PlatformEvent::FrameShown, None, start + ms(17));
+        assert_eq!(pacer.turn(start + ms(17), true), Turn::Wait(start + ms(20)));
+        pacer.shown(start + ms(20), FRAME, true);
+        pacer.note(&PlatformEvent::FrameShown, None, start + ms(27));
+        assert_eq!(pacer.turn(start + ms(27), true), Turn::Show);
+    }
+
+    /// A window that is resized shows a frame without asking whether it may.
+    #[test]
+    fn an_answer_after_a_frame_shown_out_of_turn_is_a_beat_all_the_same() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        pacer.shown(start, FRAME, true);
+        pacer.shown(start + ms(1), FRAME, true);
+        pacer.note(&PlatformEvent::Wake, Some(start), start + ms(5));
+        assert!(matches!(pacer.turn(start + ms(5), true), Turn::Wait(_)));
+        pacer.shown(start + ms(5), FRAME, true);
+        pacer.note(&PlatformEvent::FrameShown, None, start + ms(9));
+        assert_eq!(pacer.turn(start + ms(9), true), Turn::Show);
+    }
+
+    /// Output that was refused, or changed nothing, is not presented: no answer comes for it,
+    /// and none is waited for.
+    #[test]
+    fn a_frame_that_was_not_presented_makes_none_wait_for_an_answer() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        pacer.note(&PlatformEvent::FrameShown, None, start);
+        for at in 0..5 {
+            pacer.shown(start + ms(at), FRAME, false);
+        }
+        pacer.note(&PlatformEvent::Wake, None, start + ms(5));
+        assert_eq!(pacer.turn(start + ms(5), true), Turn::Wait(start + ms(10)));
+        assert_eq!(pacer.turn(start + ms(10), true), Turn::Show);
     }
 }
