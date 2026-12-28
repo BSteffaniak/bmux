@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+mod listeners;
 mod readiness;
 mod scopes;
 mod sockets;
+use listeners::Listeners;
 use scopes::NestedShell;
 
 #[cfg(test)]
@@ -42,14 +44,15 @@ pub struct Host {
     /// Where launch sockets are bound (see [`sockets`]).
     sockets: PathBuf,
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
+    listeners: Arc<Listeners>,
 }
 
 struct Entry {
     endpoint: String,
     file: PathBuf,
     stopped: AtomicBool,
-    /// Closed by [`Entry::stop`], which ends the listener's wait.
-    listening: UnixStream,
+    /// Woken by [`Entry::stop`], to stop listening for this one.
+    listeners: Arc<Listeners>,
     state: Mutex<State>,
     changed: Condvar,
     connections: std::sync::atomic::AtomicUsize,
@@ -58,8 +61,7 @@ struct Entry {
 impl Entry {
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        // Fails only when it is closed already.
-        let _ = self.listening.shutdown(std::net::Shutdown::Both);
+        self.listeners.wake();
     }
 }
 
@@ -129,6 +131,7 @@ impl Host {
             root,
             sockets: sockets::select(&bases),
             entries: Mutex::new(BTreeMap::new()),
+            listeners: Arc::new(Listeners::new().map_err(|e| e.to_string())?),
         })
     }
 
@@ -202,13 +205,12 @@ impl Host {
             .and_then(UnixListener::bind)
             .map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let (listening, stopped) = UnixStream::pair().map_err(|e| e.to_string())?;
         let endpoint = format!("v1:{}", socket.display());
         let entry = Arc::new(Entry {
             endpoint: endpoint.clone(),
             file,
             stopped: AtomicBool::new(false),
-            listening,
+            listeners: Arc::clone(&self.listeners),
             changed: Condvar::new(),
             connections: std::sync::atomic::AtomicUsize::new(0),
             state: Mutex::new(State {
@@ -230,8 +232,10 @@ impl Host {
                 pending_replay: None,
             }),
         });
-        entries.insert(key.to_owned(), Arc::clone(&entry));
-        listen(entry, listener, stopped, directory);
+        self.listeners
+            .listen(Arc::clone(&entry), listener, directory)
+            .map_err(|e| e.to_string())?;
+        entries.insert(key.to_owned(), entry);
         Ok(
             bmux_application_resurrection_plugin_api::resurrection_launch_v2::PreparedLaunch {
                 endpoint,
@@ -390,65 +394,6 @@ impl Drop for Host {
             }
         }
     }
-}
-
-fn listen(
-    entry: Arc<Entry>,
-    listener: UnixListener,
-    stopped: UnixStream,
-    directory: switchy_fs::standard::temp_dir::TempDir,
-) {
-    std::thread::spawn(move || {
-        let _directory = directory;
-        while !entry.stopped.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if entry
-                        .connections
-                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                            (count < 8).then_some(count + 1)
-                        })
-                        .is_err()
-                    {
-                        drop(stream);
-                        continue;
-                    }
-                    let connection = Arc::clone(&entry);
-                    std::thread::spawn(move || {
-                        if let Err(error) = serve(&connection, stream) {
-                            switchy_log::debug!(%error, "resurrection connection rejected");
-                        }
-                        connection.connections.fetch_sub(1, Ordering::SeqCst);
-                    });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if let Err(error) = readable(&listener, &stopped) {
-                        switchy_log::warn!(%error, "resurrection listener ended");
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    });
-}
-
-/// Wait until `listener` has a connection or `stopped` was closed.
-fn readable(listener: &UnixListener, stopped: &UnixStream) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd as _;
-    let mut waited = [listener.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    });
-    // SAFETY: `waited` is two valid entries, whose descriptors outlive the call.
-    if unsafe { libc::poll(waited.as_mut_ptr(), 2, -1) } < 0 {
-        let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-    Ok(())
 }
 
 fn stop_and_drain(entry: &Entry) -> Result<(), String> {
