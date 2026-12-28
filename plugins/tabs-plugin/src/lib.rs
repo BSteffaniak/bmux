@@ -3740,7 +3740,7 @@ async fn publish_tab_status(
         attention::FailedClears::parse(shared.settings.as_ref()).unwrap_or_default();
 
     let now_ms = status::now_ms();
-    let stale = {
+    let (stale, looking) = {
         let Ok(mut locked) = board.lock() else {
             return retry();
         };
@@ -3751,18 +3751,15 @@ async fn publish_tab_status(
         if let Some(signals) = &signals {
             locked.apply_signals(signals, now_ms);
         }
-        if attended {
+        let stale = if attended {
             locked.stale_git(&tabs)
         } else {
             Vec::new()
-        }
+        };
+        (stale, locked.looking())
     };
     // The board is not locked while git runs in the focused panes' directories.
-    let mut probed = Vec::with_capacity(stale.len());
-    for directory in stale {
-        let status = status::git_status(&directory).await;
-        probed.push((directory, status));
-    }
+    let probed = status::git_statuses(stale, &looking).await;
     let (statuses, bells, notifications, changed) = {
         let Ok(mut locked) = board.lock() else {
             return retry();

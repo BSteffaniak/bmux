@@ -237,6 +237,8 @@ pub fn prepare_machine() -> std::io::Result<()> {
     );
     switchy_fs::sync::create_dir_all("/run")?;
     switchy_fs::sync::create_dir_all(STATE)?;
+    // Every directory is in a repository, for the simulated `git` to tell of.
+    switchy_fs::sync::create_dir_all("/.git")?;
     switchy_fs::sync::sync_directory("/")
 }
 

@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, UNIX_EPOCH};
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
 
 use bmux_agents_plugin_api::agent_states::{AgentSnapshot, AgentState, PaneAgent};
 use bmux_plugin_sdk::rt::process::{Command, Stdio};
@@ -29,6 +30,7 @@ use bmux_tabs_plugin_api::tabs_status::{AgentActivity, GitStatus, TabAgent, TabA
 use crate::attention::{
     AgentSignal, AttentionBook, Exit, FailedClears, Loaded, Observation, PaneMarks, Signals,
 };
+use switchy_thread::sync::Arc;
 use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
@@ -201,6 +203,8 @@ pub struct StatusBoard {
     /// Each pane's apps, from the ports plugin.
     apps: BTreeMap<Uuid, Vec<TabApp>>,
     git: BTreeMap<String, (Instant, Option<GitStatus>)>,
+    /// Whether a look for a repository is still under way (see [`git_status`]).
+    looking: Arc<AtomicBool>,
     /// This machine's name, once known ([`hostname`]).
     local_host: Option<String>,
     published: Option<Vec<TabStatus>>,
@@ -819,6 +823,12 @@ impl StatusBoard {
         stale
     }
 
+    /// Whether a look for a repository is still under way, for [`git_status`].
+    #[must_use]
+    pub fn looking(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.looking)
+    }
+
     /// Record the git status `directory` has now.
     pub fn record_git(&mut self, directory: String, status: Option<GitStatus>) {
         self.git.insert(directory, (Instant::now(), status));
@@ -952,12 +962,40 @@ pub async fn hostname() -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+/// [`git_status`] of each of `directories`, one after the other.
+pub async fn git_statuses(
+    directories: Vec<String>,
+    looking: &Arc<AtomicBool>,
+) -> Vec<(String, Option<GitStatus>)> {
+    let mut probed = Vec::with_capacity(directories.len());
+    for directory in directories {
+        let status = git_status(&directory, Arc::clone(looking)).await;
+        probed.push((directory, status));
+    }
+    probed
+}
+
 /// The git status of `directory`, or `None` outside a repository, when git is
-/// unavailable, or when it takes longer than [`PROCESS_TIMEOUT`].
-pub async fn git_status(directory: &str) -> Option<GitStatus> {
+/// unavailable, or when it takes longer than [`PROCESS_TIMEOUT`]. `looking`
+/// tells that an earlier look for a repository is still under way.
+async fn git_status(directory: &str, looking: Arc<AtomicBool>) -> Option<GitStatus> {
     // Git takes a relative one from the server's own directory.
     if !switchy_fs::is_absolute(directory) {
         return None;
+    }
+    // Most directories are in no repository, and git, a process every
+    // `GIT_TTL`, is a lot to learn that with. A file system that does not
+    // answer keeps one look waiting at most.
+    if !looking.swap(true, Ordering::AcqRel) {
+        let looked_in = directory.to_owned();
+        let look = bmux_plugin_sdk::rt::spawn_blocking(move || {
+            let found = may_be_in_repository(&looked_in);
+            looking.store(false, Ordering::Release);
+            found
+        });
+        if !timeout(PROCESS_TIMEOUT, look).await.ok()?.unwrap_or(true) {
+            return None;
+        }
     }
     // Repository configuration can name commands git runs during `status`
     // (`core.fsmonitor`); the board's polling must never start one.
@@ -975,6 +1013,29 @@ pub async fn git_status(directory: &str) -> Option<GitStatus> {
     .env("GIT_OPTIONAL_LOCKS", "0")
     .env("GIT_TERMINAL_PROMPT", "0");
     parse_porcelain(&output_of(&mut git).await?)
+}
+
+/// Whether git may find a repository from `directory`: it, or a directory
+/// above it, has a `.git`, or that cannot be told.
+fn may_be_in_repository(directory: &str) -> bool {
+    use switchy_fs::sync::{canonicalize, symlink_metadata};
+    // These name a repository wherever it is.
+    if ["GIT_DIR", "GIT_WORK_TREE"]
+        .iter()
+        .any(|name| switchy_env::var_os(name).is_some())
+    {
+        return true;
+    }
+    // Git looks above where the directory really is.
+    let Ok(directory) = canonicalize(directory) else {
+        return true;
+    };
+    directory.ancestors().any(|above| {
+        !matches!(
+            symlink_metadata(above.join(".git")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        )
+    })
 }
 
 /// What `command` prints, when it succeeds within [`PROCESS_TIMEOUT`]; one that takes
@@ -1979,6 +2040,28 @@ mod tests {
             Some("/srv")
         );
         assert!(git_reads.borrow().is_empty());
+    }
+
+    #[test]
+    fn git_is_asked_only_where_it_may_find_a_repository() {
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary directory");
+        let inside = root.path().join("repository/some/where");
+        let outside = root.path().join("elsewhere");
+        for directory in [&inside, &outside] {
+            std::fs::create_dir_all(directory).expect("create directories");
+        }
+        let asked = |path: &std::path::Path| may_be_in_repository(path.to_str().expect("UTF-8"));
+        assert!(!asked(&inside) && !asked(&outside));
+        // A linked worktree's is a file.
+        std::fs::write(root.path().join("repository/.git"), "gitdir: x").expect("write .git");
+        assert!(asked(&inside) && !asked(&outside));
+        assert!(asked(&root.path().join("gone")), "git tells");
+        #[cfg(unix)]
+        {
+            let link = outside.join("link");
+            std::os::unix::fs::symlink(&inside, &link).expect("link");
+            assert!(asked(&link), "from where it really is");
+        }
     }
 
     #[test]
