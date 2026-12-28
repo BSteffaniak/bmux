@@ -9,6 +9,7 @@
 //! host restarted on the same data directory restores it.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use bmux_contexts_plugin_api::contexts_state::{
     self, ContextQueryError, ContextSelector, ContextSummary,
@@ -23,6 +24,8 @@ use bmux_snapshot_plugin_api::snapshot_participant_types_v1::{
 };
 use bmux_snapshot_plugin_api::snapshot_types::SnapshotError;
 use bmux_snapshot_plugin_api::{snapshot_changes_v1, snapshot_commands, snapshot_state};
+use bmux_tab_bar_plugin_api::status_items;
+use bmux_tab_bar_plugin_api::status_items_list::Severity;
 use bmux_workspaces_plugin_api::workspaces_commands;
 use bmux_workspaces_plugin_api::workspaces_state::{self, WorkspaceSelector};
 
@@ -354,6 +357,74 @@ async fn snapshot_save_and_restore_in_both_modes() {
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reported_change_is_saved_after_the_debounce_window_in_both_modes() {
     both_modes(debounced_save).await.unwrap();
+}
+
+/// Whether the status item was there, after each time it was set or cleared.
+#[derive(Clone, Default)]
+struct Shown(Arc<Mutex<Vec<bool>>>);
+
+impl status_items::v1::StatusItems for Shown {
+    async fn set_status_item(
+        &self,
+        _cx: &Call,
+        _id: String,
+        _text: String,
+        _severity: Severity,
+        _priority: i32,
+        _tooltip: Option<String>,
+    ) -> author::Result<Result<(), status_items::StatusItemError>> {
+        self.0.lock().unwrap().push(true);
+        Ok(Ok(()))
+    }
+
+    async fn clear_status_item(&self, _cx: &Call, _id: String) -> author::Result<bool> {
+        self.0.lock().unwrap().push(false);
+        Ok(true)
+    }
+
+    async fn clear_status_items(&self, _cx: &Call) -> author::Result<u32> {
+        Ok(0)
+    }
+}
+
+/// While nothing is saved, the status bar says so.
+async fn the_status_bar_says_that_nothing_is_saved(mode: Mode) -> author::Result<()> {
+    let dir = data_dir();
+    let path = snapshot_path(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"not a snapshot").unwrap();
+    let shown = Shown::default();
+    let host = TestHost::in_data_dir(mode, dir.path().to_path_buf())
+        .fake::<dyn status_items::v1::StatusItems, _>(shown.clone())?
+        .load(bmux_snapshot_plugin::plugin_crate())
+        .await?
+        .start()
+        .await?;
+    let shows = async |wanted: &[bool]| {
+        let started = std::time::Instant::now();
+        while *shown.0.lock().unwrap() != wanted {
+            if started.elapsed() > bmux_test_support::wait::HANG_GUARD {
+                return Err(failed(mode, "the status bar shows something else"));
+            }
+            switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        Ok(())
+    };
+    shows(&[true]).await?;
+    std::fs::rename(&path, dir.path().join("moved")).unwrap();
+    host.remote::<snapshot_commands::v2::Client>()
+        .save_now()
+        .await?
+        .map_err(|_| failed(mode, "save"))?;
+    shows(&[true, false]).await?;
+    host.shutdown().await
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_status_bar_says_that_nothing_is_saved_in_both_modes() {
+    both_modes(the_status_bar_says_that_nothing_is_saved)
+        .await
+        .unwrap();
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]

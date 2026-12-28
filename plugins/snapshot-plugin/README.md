@@ -46,7 +46,8 @@ which can be put back like a copy and also stays until you remove it.
 When a copy could not be
 written, for example on a full disk, nothing is saved either. That is tried again
 until it works, at least every 10 seconds while there is a change to save, as is
-a save that failed; `bmux server save` tries at once.
+a save that failed; `bmux server save` tries at once. While nothing is saved, the
+status bar says "layout not saved", and `bmux server status` why.
 
 ```toml
 [plugins.settings."bmux.snapshot"]

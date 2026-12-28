@@ -264,6 +264,7 @@ impl Plugin for SnapshotPlugin {
         *slot_mut(&self.orchestrator)? = Some(Arc::clone(&orchestrator));
         start_debounce(&orchestrator)?;
         *slot_mut(&self.notice)? = notice::Notice::spawn(cx)?;
+        notice::show_unsaved(cx, orchestrator.not_saved())?;
         Ok(())
     }
 

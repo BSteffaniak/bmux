@@ -144,6 +144,8 @@ world snapshot {
     // Tell the person who attaches what was not restored.
     require optional capability bmux.pane_runtime.read;
     require optional capability bmux.tab_bar.notify;
+    // Show that nothing is saved, for as long as it is so.
+    require optional capability bmux.tab_bar.status.write;
     require plugin bmux.clients ">=0.0.1-alpha.0";
     require plugin bmux.contexts ">=0.0.1-alpha.0";
     require plugin bmux.sessions ">=0.0.1-alpha.0";

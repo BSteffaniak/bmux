@@ -56,6 +56,8 @@ struct Status {
     last_write_epoch_ms: Option<u64>,
     last_restore_epoch_ms: Option<u64>,
     last_restore_error: Option<String>,
+    /// The last save failed, though writes are allowed.
+    last_save_error: Option<String>,
     writes_allowed: bool,
     restore_started: bool,
     /// The saved file was not restored, as far as it could be: it could not be
@@ -183,6 +185,8 @@ pub struct BmuxSnapshotOrchestrator {
     managed_catalog: Option<Arc<crate::managed_catalog::ManagedCatalog>>,
     status: Mutex<Status>,
     saved_last: Mutex<Option<Vec<SectionV1>>>,
+    /// Why nothing is saved, for as long as it is so.
+    not_saved: switchy_async::sync::watch::Sender<Option<String>>,
     /// Whether the directory saved to was made durable by this instance.
     durable_directory: Arc<AtomicBool>,
     // Serializes collection and replacement, not just file IO. Once finalized,
@@ -205,6 +209,7 @@ impl BmuxSnapshotOrchestrator {
             dirty_flag: Arc::new(SnapshotDirtyFlag::new()),
             contributions: None,
             saved_last: Mutex::new(None),
+            not_saved: switchy_async::sync::watch::Sender::new(None),
             durable_directory: Arc::new(AtomicBool::new(false)),
             finalized: switchy_async::sync::Mutex::new(false),
             debounce: Mutex::new(None),
@@ -342,6 +347,7 @@ impl BmuxSnapshotOrchestrator {
         }
         let saved = self.save_locked().await;
         drop(finalized);
+        self.record_saving(saved.as_ref().err());
         saved
     }
 
@@ -360,7 +366,41 @@ impl BmuxSnapshotOrchestrator {
         }
         let saved = self.save_locked().await;
         drop(finalized);
+        self.record_saving(saved.as_ref().err());
         saved
+    }
+
+    /// Why nothing is saved, whenever that changes.
+    pub(crate) fn not_saved(&self) -> switchy_async::sync::watch::Receiver<Option<String>> {
+        self.not_saved.subscribe()
+    }
+
+    /// A save or a restore ended, a save with `failed` if it did: have the
+    /// status say why nothing is saved, and who shows it. A single failed save
+    /// is not shown, as the next, a moment later, may well succeed.
+    fn record_saving(&self, failed: Option<&SnapshotOrchestratorError>) {
+        let Ok(mut status) = self.lock_status() else {
+            return;
+        };
+        let reason = if status.writes_allowed {
+            let failed = failed.map(|error| format!("the last save failed: {error}"));
+            let again = status.last_save_error.is_some();
+            status.last_save_error.clone_from(&failed);
+            if failed.is_some() && !again {
+                return;
+            }
+            failed
+        } else {
+            // The restore's error says why.
+            status.last_save_error = None;
+            status.last_restore_error.clone()
+        };
+        drop(status);
+        self.not_saved.send_if_modified(|shown| {
+            let changed = *shown != reason;
+            *shown = reason;
+            changed
+        });
     }
 
     // Caller holds the lifecycle lock across collection and atomic replacement.
@@ -1028,6 +1068,7 @@ impl BmuxSnapshotOrchestrator {
             Err(error) => Err(self.record_unreadable(error)),
         };
         drop(finalized);
+        self.record_saving(None);
         restored
     }
 
@@ -1101,7 +1142,9 @@ impl BmuxSnapshotOrchestrator {
         let reopened = self.reopen_writes(false).await;
         let before = self.collect_sections().await;
         let saved = self.read_envelope().await;
-        let summary = self.restore_locked(reopened.is_ok()).await?;
+        let restored = self.restore_locked(reopened.is_ok()).await;
+        self.record_saving(None);
+        let summary = restored?;
         let after = self.collect_sections().await;
         drop(finalized);
         let changes = match (before, saved, after) {
@@ -1224,7 +1267,10 @@ impl BmuxSnapshotOrchestrator {
             (
                 s.last_write_epoch_ms,
                 s.last_restore_epoch_ms,
-                s.last_restore_error.clone(),
+                match (&s.last_restore_error, &s.last_save_error) {
+                    (Some(restore), Some(save)) => Some(format!("{restore}; {save}")),
+                    (restore, save) => restore.clone().or_else(|| save.clone()),
+                },
             )
         });
         SnapshotStatusReport {
@@ -2613,12 +2659,23 @@ mod tests {
                 rights(0o500);
             }
             let before = std::fs::read(&path).unwrap();
+            let mut not_saved = orchestrator.not_saved();
+            let mut told = async |wanted: bool| {
+                switchy_async::time::timeout(
+                    bmux_test_support::wait::HANG_GUARD,
+                    not_saved.wait_for(|reason| reason.is_some() == wanted),
+                )
+                .await
+                .expect("people are told, or no longer")
+                .unwrap();
+            };
             crate::start_debounce(&orchestrator).unwrap();
             *counter.value.lock().unwrap() = 6;
             dirty.mark_dirty();
-            switchy_async::time::sleep(std::time::Duration::from_millis(300)).await;
+            told(true).await;
             assert_eq!(std::fs::read(&path).unwrap(), before);
-            assert!(dirty.is_dirty());
+            let reason = orchestrator.status().last_restore_error.unwrap();
+            assert!(reason.contains("Permission denied"), "{reason}");
 
             rights(0o700);
             switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
@@ -2628,6 +2685,8 @@ mod tests {
             })
             .await
             .expect("saving goes on");
+            told(false).await;
+            assert_eq!(orchestrator.status().last_restore_error.is_some(), refused);
             assert_eq!(envelope_at(&path).sections[0].bytes, 6u32.to_le_bytes());
             let kept: Vec<_> = files_beside(&path)
                 .iter()

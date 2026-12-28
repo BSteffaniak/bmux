@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
+
 /// Wake-ups a second of the server and the client together, whatever their cause, with room for a
 /// busy machine. The timers have a limit of their own.
 const LIMIT: f64 = 60.0;
@@ -47,6 +49,20 @@ impl Idle {
                     .expect("create test directory");
             }
         }
+        // One that does not come back whole, so that there is something to tell whoever attaches.
+        let saved = idle.saved();
+        std::fs::create_dir_all(&saved).expect("create the snapshot's directory");
+        let unreadable = CombinedSnapshotEnvelope::build(vec![SectionV1 {
+            id: "bmux.clients/follow-state".to_owned(),
+            version: 1,
+            bytes: b"bad".to_vec(),
+        }])
+        .expect("a snapshot");
+        std::fs::write(
+            saved.join("bmux-snapshot-v1.json"),
+            serde_json::to_vec(&unreadable).expect("encode it"),
+        )
+        .expect("write it");
         for (name, value) in idle.variables("inner") {
             args.extend(["--env".to_owned(), format!("{name}={value}")]);
         }
@@ -61,6 +77,11 @@ impl Idle {
             String::from_utf8_lossy(&started.stderr)
         );
         idle
+    }
+
+    /// Where the server saves its layout.
+    fn saved(&self) -> PathBuf {
+        self.root.join("inner/data/runtime")
     }
 
     fn variables(&self, which: &str) -> Vec<(&'static str, String)> {
@@ -220,6 +241,15 @@ fn timers(idle: &Idle) -> BTreeMap<String, u32> {
 fn an_idle_server_with_every_plugin_and_its_client_sleep() {
     let idle = Idle::start();
     std::thread::sleep(SETTLE);
+    let kept = std::fs::read_dir(idle.saved())
+        .expect("list the saved files")
+        .filter(|file| {
+            let name = file.as_ref().expect("a saved file").file_name();
+            let name = name.to_string_lossy();
+            name.contains(".unrestored-") || name.contains(".leftover-")
+        })
+        .count();
+    assert_eq!(kept, 1, "the server has to say what it did not restore");
     let (started, before) = (std::time::Instant::now(), timers(&idle));
     // The middle one of several windows: a busy machine disturbs some of them, and something that
     // polls with pauses is quiet in some.
