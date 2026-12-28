@@ -1,7 +1,7 @@
 // `EventSource` (HTML section 9.2): compiled by prelude.js on first use.
 (function (H, env) {
   "use strict";
-  const { EventTarget, Event, MessageEvent, DOMException, URL, fire, baseHref, later, clearLater, clock, network } = env;
+  const { EventTarget, Event, MessageEvent, DOMException, URL, fire, defineHandlers, baseHref, later, clearLater, clock, network } = env;
   const CONNECTING = 0, OPEN = 1, CLOSED = 2;
   // The pause before another connection, in milliseconds: what the server said, but no less than
   // `SHORTEST`. It doubles with each connection in a row that brought no event and was over before
@@ -20,7 +20,6 @@
       try { this.#url = new URL(given, baseHref()).href; } catch (e) {
         throw new DOMException("Failed to construct 'EventSource': Cannot open an EventSource to '" + given + "'. The URL is invalid.", "SyntaxError");
       }
-      this.onopen = null; this.onmessage = null; this.onerror = null;
       this.#timer = later(() => this.#connect(), 0);
     }
     get url() { return this.#url; }
@@ -88,6 +87,7 @@
       this.#tell(new Event("error"));
     }
   }
+  defineHandlers(EventSource, "open message error");
   for (const [name, value] of [["CONNECTING", CONNECTING], ["OPEN", OPEN], ["CLOSED", CLOSED]]) {
     for (const holder of [EventSource, EventSource.prototype]) Object.defineProperty(holder, name, { value, enumerable: true });
   }

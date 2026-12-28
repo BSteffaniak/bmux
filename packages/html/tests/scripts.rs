@@ -381,6 +381,89 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn event_handlers_take_their_place_among_the_listeners() {
+                let document = load(r#"<body><script>
+                    const ran = [];
+                    const say = (what) => () => { ran.push(what); };
+                    const tell = (target, type) => {
+                        ran.length = 0;
+                        target.dispatchEvent(new Event(type));
+                        return ran.join('');
+                    };
+                    window.order = (target, type) => {
+                        const on = 'on' + type, told = [target[on]];
+                        target.addEventListener(type, say('1'));
+                        const first = target[on] = say('a');
+                        target.addEventListener(type, say('2'));
+                        told.push(tell(target, type), target[on] === first);
+                        // Another one, in the same place.
+                        target[on] = say('b');
+                        told.push(tell(target, type));
+                        // None, and then one in a new place. What is no object is none, too.
+                        target[on] = null;
+                        told.push(tell(target, type), target[on]);
+                        target[on] = say('c');
+                        told.push(tell(target, type));
+                        target[on] = 5;
+                        told.push(tell(target, type), target[on]);
+                        return told.join() + (Object.hasOwn(target, on) || !(on in target) ? ' own' : '');
+                    };
+                    const request = new XMLHttpRequest();
+                    window.targets = [
+                        [new WebSocket('wss://a.test'), 'open message error close'],
+                        [new EventSource('https://a.test'), 'open message error'],
+                        [request, 'readystatechange loadstart progress abort error load timeout loadend'],
+                        [request.upload, 'loadstart progress abort error load timeout loadend'],
+                        [new FileReader(), 'loadstart progress load abort error loadend'],
+                        [new AbortController().signal, 'abort'],
+                        [new MessageChannel().port1, 'message messageerror'],
+                        [matchMedia('print'), 'change'],
+                    ];
+                </script></body>"#);
+                let orders = "[...new Set(targets.flatMap(([target, types]) => types.split(' ').map((type) => order(target, type))))].join('|')";
+                assert_eq!(eval(&document, orders), ",1a2,true,1b2,12,,12c,12,");
+            }
+
+            #[test]
+            fn event_handlers_change_while_their_event_runs() {
+                let document = load(r#"<body><script>
+                    window.run = (script) => {
+                        const { signal } = new AbortController(), log = [];
+                        const event = new Event('abort', { cancelable: true });
+                        script(signal, (what) => () => { log.push(what); }, log);
+                        log.push(signal.dispatchEvent(event));
+                        return log.join();
+                    };
+                </script></body>"#);
+                for (script, expected) in [
+                    // One that was removed does not run, also if there is a new one: that has a new place.
+                    ("(s, say) => { s.addEventListener('abort', () => { s.onabort = null; }); s.onabort = say('gone'); }", "true"),
+                    ("(s, say) => { s.addEventListener('abort', () => { s.onabort = null; s.onabort = say('new'); }); s.onabort = say('old'); }", "true"),
+                    // One that was replaced runs as what it is now.
+                    ("(s, say) => { s.addEventListener('abort', () => { s.onabort = say('new'); }); s.onabort = say('old'); }", "new,true"),
+                    ("(s, say) => { s.onabort = say('handler'); s.addEventListener('abort', say('listener')); s.addEventListener('abort', () => s.onabort); }", "handler,listener,true"),
+                    // `false` cancels, but only from a handler.
+                    ("(s) => { s.onabort = () => false; }", "false"),
+                    ("(s) => { s.addEventListener('abort', () => false); }", "true"),
+                    // The function is a listener besides if it is added as one, and stays when that goes.
+                    ("(s, say) => { const f = say('f'); s.onabort = f; s.addEventListener('abort', f); }", "f,f,true"),
+                    ("(s, say) => { const f = say('f'); s.onabort = f; s.removeEventListener('abort', f); }", "f,true"),
+                    ("(s, say) => { s.onabort = (e) => { e.stopImmediatePropagation(); }; s.addEventListener('abort', say('no')); }", "true"),
+                    ("(s, say, log) => { s.onabort = function (e) { log.push(this === s, e.type); }; }", "true,abort,true"),
+                    // An object keeps its place without being called, and one that throws holds nobody up.
+                    ("(s, say) => { s.onabort = { handleEvent: say('no') }; s.addEventListener('abort', say('1')); s.onabort = say('0'); }", "0,1,true"),
+                    ("(s, say) => { s.onabort = { handleEvent: say('no') }; }", "true"),
+                    ("(s, say) => { s.onabort = () => { throw new Error('x'); }; s.addEventListener('abort', say('1')); }", "1,true"),
+                ] {
+                    assert_eq!(eval(&document, &format!("run({script})")), expected, "{script}");
+                }
+                // Properties that only look like handlers are none.
+                let own = "(() => { let ran = 0; const target = new EventTarget(); target.onhello = () => { ran += 1; };
+                    target.dispatchEvent(new Event('hello')); return ran; })()";
+                assert_eq!(eval(&document, own), "0");
+            }
+
+            #[test]
             fn intervals_keep_their_place_among_other_timers() {
                 let document = load(r#"<body><script>
                     window.log = [];

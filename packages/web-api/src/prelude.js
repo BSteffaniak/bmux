@@ -79,6 +79,8 @@
   const HREG = Symbol("hostedHandlers");
   let nextListener = 1;
   const HS = Symbol("handlers");
+  // The event handlers of an object outside the document: type -> { value, listener }.
+  const EH = Symbol("eventHandlers");
   const ID = Symbol("node");
   const STYLE = Symbol("style");
   const CE = Symbol("customElement");
@@ -684,7 +686,8 @@
         if (ev._stopNow) return;
       }
     }
-    if (phase !== CAPTURING) runHandler(node, ev);
+    // (Those of objects outside the document are among the listeners.)
+    if (phase !== CAPTURING && (node[ID] !== undefined || node === G)) runHandler(node, ev);
   }
 
   const hostedId = (target) => (target === G ? -2 : target[ID]);
@@ -850,8 +853,46 @@
   }
   Object.assign(EventTarget.prototype, EventTargetMethods);
 
+  // HTML's event handlers of objects outside the document (`socket.onmessage`): a handler is a
+  // listener from when it is set until it is set to null, and keeps its place among the others
+  // when it is replaced.
+  function setEventHandler(target, type, value) {
+    let handlers = target[EH];
+    const old = handlers && handlers.get(type);
+    if (typeof value !== "function" && (typeof value !== "object" || value === null)) {
+      if (!old) return;
+      handlers.delete(type);
+      removeListener(target, type, old.listener);
+      return;
+    }
+    if (old) { old.value = value; return; }
+    if (!handlers) {
+      handlers = new Map();
+      Object.defineProperty(target, EH, { value: handlers });
+    }
+    const handler = { value, listener: null };
+    // (The function is this handler's own, so scripts cannot add or remove the same listener.)
+    const run = function (ev) {
+      if (typeof handler.value === "function" && handler.value.call(this, ev) === false) ev.preventDefault();
+    };
+    EventTargetMethods.addEventListener.call(target, type, run);
+    handler.listener = target[LS].get(type).at(-1);
+    handlers.set(type, handler);
+  }
+  // Gives the objects of `cls` a property `on<type>` for each of the space-separated `types`.
+  function defineHandlers(cls, types) {
+    for (const type of types.split(" ")) {
+      Object.defineProperty(cls.prototype, "on" + type, {
+        configurable: true,
+        enumerable: true,
+        get() { const handler = this[EH] && this[EH].get(type); return handler ? handler.value : null; },
+        set(value) { setEventHandler(this, type, value); },
+      });
+    }
+  }
+
   class AbortSignal extends EventTarget {
-    constructor() { super(); this.aborted = false; this.reason = undefined; this.onabort = null; }
+    constructor() { super(); this.aborted = false; this.reason = undefined; }
     throwIfAborted() { if (this.aborted) throw this.reason; }
     static abort(reason) { const c = new AbortController(); c.abort(reason); return c.signal; }
     static timeout(ms) {
@@ -860,6 +901,7 @@
       const c = new AbortController(); later(() => c.abort(new DOMException("timed out", "TimeoutError")), ms); return c.signal;
     }
   }
+  defineHandlers(AbortSignal, "abort");
   class AbortController {
     constructor() { this.signal = new AbortSignal(); }
     abort(reason) {
@@ -3639,12 +3681,13 @@
     return String(query).split(",").some(one);
   }
   const mediaLists = [];
+  class MediaQueryList extends EventTarget {}
+  defineHandlers(MediaQueryList, "change");
   G.matchMedia = function (query) {
-    const mql = new EventTarget();
+    const mql = new MediaQueryList();
     mql.media = String(query);
     mql._matches = evalMedia(query);
     Object.defineProperty(mql, "matches", { get() { return evalMedia(this.media); } });
-    mql.onchange = null;
     mql.addListener = (fn) => mql.addEventListener("change", fn);
     mql.removeListener = (fn) => mql.removeEventListener("change", fn);
     mediaLists.push(new WeakRef(mql));
@@ -3916,11 +3959,7 @@
     start() {}
     close() { this._closed = true; }
   }
-  Object.defineProperty(MessagePort.prototype, "onmessage", {
-    configurable: true,
-    get() { return this[HS] && this[HS].has("message") ? this[HS].get("message") : null; },
-    set(fn) { if (!this[HS]) Object.defineProperty(this, HS, { value: new Map(), configurable: true }); this[HS].set("message", typeof fn === "function" ? fn : null); },
-  });
+  defineHandlers(MessagePort, "message messageerror");
   class MessageChannel {
     constructor() {
       this.port1 = new MessagePort();
@@ -4151,7 +4190,6 @@
     constructor() {
       super();
       this.readyState = 0; this.result = null; this.error = null;
-      this.onloadstart = null; this.onprogress = null; this.onload = null; this.onabort = null; this.onerror = null; this.onloadend = null;
       this._read = 0;
     }
     _start(blob, as, encoding) {
@@ -4188,6 +4226,7 @@
       if (this.readyState !== 1) fire(this, new ProgressEvent("loadend"));
     }
   }
+  defineHandlers(FileReader, "loadstart progress load abort error loadend");
   FileReader.EMPTY = 0; FileReader.LOADING = 1; FileReader.DONE = 2;
 
   // A form data entry's value is a string or a File (a Blob becomes a File named "blob").
@@ -4256,17 +4295,17 @@
   let networkModule = null;
   const network = () => networkModule || (networkModule = H.module("requests")(H, {
     EventTarget, Event, ProgressEvent, DOMException, URL, Request, Response, Blob, File, FormData, BYTES, fire, streaming,
-    baseHref, extractBody, bodyBytes, blobParts, blobUrlEntry, makeBlob, blobType, fromUtf8, latin1, B64, recordResource, later,
+    baseHref, extractBody, bodyBytes, blobParts, blobUrlEntry, makeBlob, blobType, fromUtf8, latin1, B64, recordResource, later, defineHandlers,
     clearLater: clearTimer, clock: () => now,
   }));
   lazyGlobal("XMLHttpRequest", () => network().XMLHttpRequest);
   lazyGlobal("EventSource", () => H.module("event_source")(H, {
-    EventTarget, Event, MessageEvent, DOMException, URL, fire, baseHref, later,
+    EventTarget, Event, MessageEvent, DOMException, URL, fire, defineHandlers, baseHref, later,
     clearLater: clearTimer, clock: () => now, network,
   }));
   let socketModule = null;
   const sockets = () => socketModule || (socketModule = H.module("web_socket")(H, {
-    EventTarget, Event, MessageEvent, DOMException, URL, Blob, BYTES, TOKEN, fire, baseHref, later, viewBytes, makeBlob, network,
+    EventTarget, Event, MessageEvent, DOMException, URL, Blob, BYTES, TOKEN, fire, defineHandlers, baseHref, later, viewBytes, makeBlob, network,
   }));
   lazyGlobal("WebSocket", () => sockets().WebSocket);
   lazyGlobal("CloseEvent", () => sockets().CloseEvent);

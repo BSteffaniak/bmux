@@ -1,7 +1,7 @@
 // `WebSocket` (WebSockets standard) and `CloseEvent`: compiled by prelude.js on first use.
 (function (H, env) {
   "use strict";
-  const { EventTarget, Event, MessageEvent, DOMException, URL, Blob, BYTES, TOKEN, fire, baseHref, later, viewBytes, makeBlob, network } = env;
+  const { EventTarget, Event, MessageEvent, DOMException, URL, Blob, BYTES, TOKEN, fire, defineHandlers, baseHref, later, viewBytes, makeBlob, network } = env;
   const CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
   // The bytes a close frame has for its reason.
   const MAX_REASON = 123;
@@ -48,7 +48,6 @@
       this.#url = socketUrl(String(url));
       const list = protocolList(protocols);
       this.#origin = new URL(this.#url).origin;
-      this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null;
       const [id, reason] = H.socketOpen(this.#url, list);
       if (id === "") later(() => { if (this.#state === CONNECTING) this.#fail(reason); }, 0);
       else {
@@ -132,6 +131,7 @@
       this.#tell(new CloseEvent("close", { wasClean, code, reason }));
     }
   }
+  defineHandlers(WebSocket, "open message error close");
   for (const [name, value] of [["CONNECTING", CONNECTING], ["OPEN", OPEN], ["CLOSING", CLOSING], ["CLOSED", CLOSED]]) {
     for (const holder of [WebSocket, WebSocket.prototype]) Object.defineProperty(holder, name, { value, enumerable: true });
   }

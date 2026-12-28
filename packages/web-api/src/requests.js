@@ -4,7 +4,7 @@
   const {
     EventTarget, Event, ProgressEvent, DOMException, URL, Request, Response, Blob, File, FormData, BYTES, fire, streaming,
     baseHref, extractBody, bodyBytes, blobParts, blobUrlEntry, makeBlob, blobType, fromUtf8, latin1, B64, recordResource, later,
-    clearLater, clock,
+    clearLater, clock, defineHandlers,
   } = env;
 
   // ---------- forms with files ----------
@@ -253,14 +253,15 @@
     return all;
   }
   const PROGRESS_MS = 50;
-  class XMLHttpRequest extends EventTarget {
+  class XMLHttpRequestEventTarget extends EventTarget {}
+  defineHandlers(XMLHttpRequestEventTarget, "loadstart progress abort error load timeout loadend");
+  class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
+  class XMLHttpRequest extends XMLHttpRequestEventTarget {
     constructor() {
       super();
       this.readyState = 0; this.status = 0; this.statusText = "";
       this.responseType = ""; this.responseURL = ""; this.timeout = 0; this.withCredentials = false; this.responseXML = null;
-      this.onreadystatechange = null; this.onload = null; this.onerror = null; this.onloadend = null;
-      this.onabort = null; this.onloadstart = null; this.onprogress = null; this.ontimeout = null;
-      this.upload = new EventTarget();
+      this.upload = new XMLHttpRequestUpload();
       this._headers = {};
       this._send = 0;
       this._remote = null;
@@ -449,6 +450,7 @@
       if (generation === this._send) this._progress("loadend");
     }
   }
+  defineHandlers(XMLHttpRequest, "readystatechange");
   XMLHttpRequest.UNSENT = 0; XMLHttpRequest.OPENED = 1; XMLHttpRequest.HEADERS_RECEIVED = 2; XMLHttpRequest.LOADING = 3; XMLHttpRequest.DONE = 4;
 
   // ---------- beacons ----------

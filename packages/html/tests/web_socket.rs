@@ -109,10 +109,9 @@ fn messages_go_both_ways() {
         "socket.addEventListener('message', (e) => log([e.type, e.origin, e.isTrusted, e.lastEventId,
             e instanceof MessageEvent, e.source, e.ports.length].join()))",
     );
-    // (As with all objects outside the document, `onmessage` runs after the listeners.)
     assert_eq!(
         page.out(),
-        "open 1|message,wss://server.test,true,,true,,0|hello"
+        "open 1|hello|message,wss://server.test,true,,true,,0"
     );
     assert_eq!(page.eval("socket.protocol"), "two");
 
