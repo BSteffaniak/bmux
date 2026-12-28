@@ -35,6 +35,7 @@ mod shell_callback;
 #[cfg(feature = "simulator")]
 pub mod simulation;
 mod startup_capture;
+mod turns;
 pub(crate) mod viewport_owner;
 
 use crate::platform::{
@@ -2538,8 +2539,9 @@ fn grid_snapshots_for_panes(
             continue;
         }
         let grid = pane
-            .terminal_grid
-            .lock()
+            .execution
+            .turns
+            .lock(&pane.terminal_grid)
             .map_err(|_| SessionRuntimeError::Closed)?;
         // Panes that no longer fit the shared reply budget are omitted, as
         // missing panes are: callers hydrate what is returned and leave the
@@ -5945,6 +5947,7 @@ impl PaneRuntimeHandle {
     {
         // Serialize geometry publication with the reader's entire output chunk.
         // The reader acquires size before image state, grid, and output.
+        let turn = self.execution.turns.take();
         let Ok(mut last) = self.last_requested_size.lock() else {
             return Err(execution::failed("geometry lock poisoned"));
         };
@@ -5962,7 +5965,9 @@ impl PaneRuntimeHandle {
         let mut images_changed = false;
         // Whether the terminal, not open yet, takes this size from the input task's queue.
         let mut queue_terminal_resize = false;
-        if let Ok(mut grid) = self.terminal_grid.lock() {
+        let grid = self.terminal_grid.lock();
+        drop(turn);
+        if let Ok(mut grid) = grid {
             if let Some(revision) = expected_grid_revision {
                 execution::validate_alternate_source(grid.grid(), revision)?;
                 if *last == (rows, cols) {
@@ -6196,6 +6201,7 @@ struct PaneAttachDataRef {
     name: Option<String>,
     exited: Arc<AtomicBool>,
     exit_reason: Arc<switchy_thread::sync::Mutex<Option<String>>>,
+    execution: Arc<execution::ExecutionCapture>,
     output_buffer: Arc<switchy_thread::sync::Mutex<OutputFanoutBuffer>>,
     terminal_grid: Arc<switchy_thread::sync::Mutex<TerminalGridStream>>,
     grid_id: Uuid,
@@ -6262,6 +6268,7 @@ fn pane_attach_data_ref(
         name: pane.meta.name.clone(),
         exited: Arc::clone(&pane.exited),
         exit_reason: Arc::clone(&pane.exit_reason),
+        execution: Arc::clone(&pane.execution),
         output_buffer: Arc::clone(&pane.output_buffer),
         terminal_grid: Arc::clone(&pane.terminal_grid),
         grid_id: pane.grid_id,
@@ -10189,6 +10196,7 @@ impl SessionRuntimeManager {
                                 {
                                     break;
                                 }
+                                execution_for_reader.turns.let_waiting_first();
                                 // Serialize the watermark with geometry and the
                                 // entire retained parser publication, not merely read.
                                 let Ok(requested_size) = last_requested_size_for_reader.lock() else { break; };
@@ -13659,6 +13667,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                                 *pane_id,
                                 Arc::clone(&pane.signals),
                                 Arc::clone(&pane.terminal_grid),
+                                Arc::clone(&pane.execution),
                                 Arc::clone(&pane.foreground),
                             )
                         })
@@ -13668,27 +13677,31 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             .unwrap_or_default();
         panes
             .into_iter()
-            .filter_map(|(session_id, pane_id, signals, grid, foreground)| {
-                let signals = signals.lock().ok()?.clone();
-                // Content, not cursor moves or redraws that change nothing.
-                let screen_revision = grid.lock().ok()?.grid().content_revision();
-                Some(bmux_pane_runtime_state::PaneSignals {
-                    session_id,
-                    pane_id,
-                    revision: signals.revision,
-                    title: signals.title,
-                    working_directory: signals.working_directory,
-                    progress: signals.progress,
-                    exit_status: signals.exit_status,
-                    notifications: signals.notifications,
-                    last_notification: signals.last_notification,
-                    bells: signals.bells,
-                    report: signals.report,
-                    reports: signals.reports,
-                    screen_revision,
-                    foreground_revision: foreground.current().0,
-                })
-            })
+            .filter_map(
+                |(session_id, pane_id, signals, grid, execution, foreground)| {
+                    let signals = signals.lock().ok()?.clone();
+                    // Content, not cursor moves or redraws that change nothing.
+                    let grid = execution.turns.lock(&grid).ok()?;
+                    let screen_revision = grid.grid().content_revision();
+                    drop(grid);
+                    Some(bmux_pane_runtime_state::PaneSignals {
+                        session_id,
+                        pane_id,
+                        revision: signals.revision,
+                        title: signals.title,
+                        working_directory: signals.working_directory,
+                        progress: signals.progress,
+                        exit_status: signals.exit_status,
+                        notifications: signals.notifications,
+                        last_notification: signals.last_notification,
+                        bells: signals.bells,
+                        report: signals.report,
+                        reports: signals.reports,
+                        screen_revision,
+                        foreground_revision: foreground.current().0,
+                    })
+                },
+            )
             .collect()
     }
 
@@ -13697,17 +13710,13 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         session_id: SessionId,
         pane_id: Uuid,
     ) -> Option<bmux_pane_runtime_state::PaneScreenText> {
-        let grid = self
+        let (grid, execution) = self
             .with_lock_read(|manager| {
-                manager
-                    .runtimes
-                    .get(&session_id)?
-                    .panes
-                    .get(&pane_id)
-                    .map(|pane| Arc::clone(&pane.terminal_grid))
+                let pane = manager.runtimes.get(&session_id)?.panes.get(&pane_id)?;
+                Some((Arc::clone(&pane.terminal_grid), Arc::clone(&pane.execution)))
             })
             .flatten()?;
-        let stream = grid.lock().ok()?;
+        let stream = execution.turns.lock(&grid).ok()?;
         let grid = stream.grid();
         let mut lines = bmux_terminal_grid::visible_text_lines(grid, 0, grid.height())
             .into_iter()
@@ -14378,9 +14387,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     pin.stream_end,
                 )
             } else {
-                let grid = pane
-                    .terminal_grid
-                    .lock()
+                let turns = &pane.execution.turns;
+                let grid = turns
+                    .lock(&pane.terminal_grid)
                     .map_err(|_| SessionRuntimeError::Closed)?;
                 let total_scrolled_rows = grid.grid().total_scrolled_rows();
                 let max_scrollback_offset = grid.grid().max_scrollback_offset();
@@ -14661,6 +14670,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             })
             .unwrap_or(Err(SessionRuntimeError::Closed))?;
         // Same order as the PTY writer: image state, grid, then output.
+        let turn = pane.execution.turns.take();
         #[cfg(feature = "image-registry")]
         let image_guard = pane
             .image_registry
@@ -14677,6 +14687,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 .terminal_grid
                 .lock()
                 .map_err(|_| SessionRuntimeError::Closed)?;
+            drop(turn);
             // A capture copies the pane's whole retained history, so it is bounded
             // by the retained-pin budget (less one read's working set), not by
             // one response's size: a wide pane's full scrollback must pin. Only what
@@ -18398,6 +18409,120 @@ exit 7"#
                 .unwrap()
                 .contains("injected")
         );
+    }
+
+    /// A host running each of `scripts` as the only pane of a session of its own.
+    #[cfg(unix)]
+    async fn host_running(
+        scripts: &[&str],
+    ) -> (
+        PaneRuntimeHost,
+        Vec<(
+            bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionRef,
+            ExecutionTestCleanup,
+        )>,
+    ) {
+        let host = PaneRuntimeHost::detached();
+        activate_pane_runtime(
+            &host,
+            two_instance_config(),
+            PanePaddingConfig::default(),
+            viewport_owner::ViewportSettings::default(),
+        )
+        .expect("activation");
+        let handle = host.spawn_runtime_handle().expect("manager").0;
+        let mut running = Vec::new();
+        for script in scripts {
+            let session_id = SessionId(crate::ids::new_uuid());
+            let mut prepared = handle
+                .lock()
+                .unwrap()
+                .prepare_fresh_program_runtime(
+                    session_id,
+                    None,
+                    Some(PaneLaunchSpec {
+                        program: "/bin/sh".into(),
+                        args: vec!["-c".into(), (*script).into()],
+                        cwd: None,
+                        env: BTreeMap::new(),
+                    }),
+                    (24, 80),
+                )
+                .unwrap();
+            prepared.wait_until_ready().await.unwrap();
+            let mut manager = handle.lock().unwrap();
+            manager
+                .commit_fresh_runtime(session_id, &mut prepared)
+                .unwrap();
+            let (pane_id, pane) = manager.runtimes[&session_id].panes.iter().next().unwrap();
+            let execution_token = pane
+                .resurrection_state
+                .lock()
+                .unwrap()
+                .observation_execution;
+            running.push((
+                bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionRef {
+                    session_id: session_id.0,
+                    pane_id: *pane_id,
+                    execution_token,
+                },
+                ExecutionTestCleanup(Arc::clone(&pane.execution)),
+            ));
+        }
+        (host, running)
+    }
+
+    #[cfg(unix)]
+    async fn stop_all(host: &PaneRuntimeHost) {
+        let removed = host
+            .spawn_runtime_handle()
+            .expect("manager")
+            .0
+            .lock()
+            .unwrap()
+            .remove_all_runtimes();
+        shutdown_removed_runtimes(host, removed).await.unwrap();
+    }
+
+    /// Requests for a pane whose program floods it with colours wait for the read under way and
+    /// at most one more, however busy the machine is.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_flood_does_not_go_ahead_of_requests_for_its_pane() {
+        const REQUESTERS: usize = 4;
+        const REQUESTS: usize = 50;
+        let flood = "exec yes \"$(printf '\\033[31mred \\033[1;42mgreen\\033[0m \\033[38;5;99mviolet\\033[0m')\"";
+        let (host, running) = host_running(&[flood]).await;
+        let (reference, cleanup) = &running[0];
+        let turns = &cleanup.0.turns;
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+            while turns.reads().0 < 100 {
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the program floods its pane");
+        let before = turns.reads().0;
+        let requesters = (0..REQUESTERS)
+            .map(|_| {
+                let (host, reference) = (host.clone(), reference.clone());
+                switchy_thread::thread::spawn(move || {
+                    for _ in 0..REQUESTS {
+                        execution::screen(&host, &reference).expect("a screen");
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        for requester in requesters {
+            requester.join().unwrap();
+        }
+        let (reads, most_waited) = turns.reads();
+        assert!(reads > before, "the flood went on");
+        assert!(
+            most_waited <= 1,
+            "{most_waited} reads began while a request waited for its pane"
+        );
+        stop_all(&host).await;
     }
 
     #[test]

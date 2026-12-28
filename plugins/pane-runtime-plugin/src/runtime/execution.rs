@@ -61,6 +61,8 @@ pub(super) struct ExecutionCapture {
     /// The size the pane's layout last asked an ordered capture's terminal to take, until
     /// [`apply_layout_resize`] commits it through the capture (see `resize_pty_admitted`).
     pub(super) layout_size: Mutex<Option<(u16, u16)>>,
+    /// Whose turn it is to take the pane's size, image and grid locks.
+    pub(super) turns: super::turns::Turns,
     pub(super) output_drained: AtomicBool,
     pub(super) geometry_revision: AtomicU64,
     pub(super) output_watermark: AtomicU64,
@@ -94,6 +96,7 @@ impl Default for ExecutionCapture {
             capture_writer: Mutex::new(None),
             master: Mutex::new(None),
             layout_size: Mutex::new(None),
+            turns: super::turns::Turns::default(),
             output_drained: AtomicBool::new(false),
             geometry_revision: AtomicU64::new(0),
             output_watermark: AtomicU64::new(0),
@@ -709,8 +712,10 @@ pub(crate) fn live_revision(
     reference: &ExecutionRef,
 ) -> Result<LiveRevision, ExecutionError> {
     with_pane(host, reference, |pane| {
+        let turn = pane.execution.turns.take();
         let _size = pane.last_requested_size.lock().map_err(failed)?;
         let grid = pane.terminal_grid.lock().map_err(failed)?;
+        drop(turn);
         let durable_watermark = match pane.execution.writer().map_err(failed)? {
             Some(writer) => writer.progress().map_err(failed)?.boundary.bytes,
             None => pane.execution.output_watermark.load(Ordering::SeqCst),
@@ -749,8 +754,10 @@ fn capture_screen(
     let (snapshot, text, revision, barrier) = with_pane(host, reference, |pane| {
         // Capture immutable grid and its cursor in ONE geometry/grid transaction.
         // Encoding after unlocking cannot invalidate this captured publication.
+        let turn = pane.execution.turns.take();
         let _size = pane.last_requested_size.lock().map_err(failed)?;
         let stream = pane.terminal_grid.lock().map_err(failed)?;
+        drop(turn);
         let writer = pane.execution.writer().map_err(failed)?;
         let progress = writer
             .as_ref()
@@ -813,9 +820,13 @@ pub(crate) fn history(
     max_lines: u32,
 ) -> Result<bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CaptureHistory, ExecutionError> {
     // A long scrollback takes a while to read: not under the runtime manager.
-    let terminal_grid = with_pane(host, reference, |pane| Ok(Arc::clone(&pane.terminal_grid)))?;
+    let (terminal_grid, execution) = with_pane(host, reference, |pane| {
+        Ok((Arc::clone(&pane.terminal_grid), Arc::clone(&pane.execution)))
+    })?;
     let (text, truncated, alternate_screen) = {
+        let turn = execution.turns.take();
         let stream = terminal_grid.lock().map_err(failed)?;
+        drop(turn);
         let grid = stream.grid();
         (
             bmux_terminal_grid::main_content_text(grid),
