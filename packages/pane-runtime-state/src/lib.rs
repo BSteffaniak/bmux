@@ -46,10 +46,10 @@ pub use manager_handle::{
     AttachPaneScrollbackPin, AttachPaneScrollbackUnpinAck, AttachPaneSnapshotState,
     AttachSnapshotState, CaptureSlice, CaptureSlices, CaptureSlicesRequest,
     FloatingPaneRuntimeSummary, ForegroundJob, ForegroundObservation, HistoryEnd,
-    HistoryFetchError, NoopSessionRuntimeManager, OutputReader, PaneAgentReport,
-    PaneClipboardWrite, PaneProcessIdentity, PaneProcessSignal, PaneScreenText,
-    PaneScrollbackMetadata, PaneSignals, RemovedRuntimeInfo, RestoreRuntimeRequest, RuntimeFuture,
-    RuntimeStartPending, SessionRuntimeManagerApi, SessionRuntimeManagerHandle,
+    HistoryFetchError, HistorySearchRequest, HistorySearchStep, NoopSessionRuntimeManager,
+    OutputReader, PaneAgentReport, PaneClipboardWrite, PaneProcessIdentity, PaneProcessSignal,
+    PaneScreenText, PaneScrollbackMetadata, PaneSignals, RemovedRuntimeInfo, RestoreRuntimeRequest,
+    RuntimeFuture, RuntimeStartPending, SessionRuntimeManagerApi, SessionRuntimeManagerHandle,
     SessionRuntimeSnapshot,
 };
 pub use meta::{PaneCommandSource, PaneLaunchSpec, PaneResurrectionSnapshot, PaneRuntimeMeta};

@@ -12,6 +12,9 @@ use bmux_pane_runtime_plugin_api::attach_capture_slices_v1::{
 use bmux_pane_runtime_plugin_api::attach_captured_images_v1::{
     self as captured_images_api, CapturedImages,
 };
+use bmux_pane_runtime_plugin_api::attach_history_search_v1::{
+    self as history_search_api, HistoryPlace, HistorySearchStep, SearchCapture,
+};
 use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
     self as contents_api, ContentError, ContentPart, PaneImageDeltas,
 };
@@ -163,6 +166,35 @@ impl contents_api::v1::AttachImageContentsV1 for crate::PaneRuntimePlugin {
                 offset,
                 max_bytes,
                 attach_state::caller_client_id(ctx),
+            )
+        })
+        .await
+    }
+}
+
+impl history_search_api::v1::AttachHistorySearchV1 for crate::PaneRuntimePlugin {
+    async fn search_history(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        capture: Option<SearchCapture>,
+        text: String,
+        ignore_case: bool,
+        before: Option<HistoryPlace>,
+    ) -> author::Result<Result<HistorySearchStep, HistoryFetchError>> {
+        settled(self, cx, move |host, ctx| {
+            attach_state::search_history(
+                host,
+                SessionId(session_id),
+                pane_id,
+                &bmux_pane_runtime_state::HistorySearchRequest {
+                    pin: capture.map(|capture| (capture.pin_id, capture.capture_id)),
+                    text,
+                    ignore_case,
+                    before: before.as_ref().map(attach_state::search_place),
+                },
+                ctx,
             )
         })
         .await
