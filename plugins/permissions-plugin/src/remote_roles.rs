@@ -69,6 +69,14 @@ impl RemoteRoles {
                 .is_some_and(|role| role_allows(role, access))
     }
 
+    /// Whether `subject` may run commands on this host: only with the full
+    /// role, whose shells would let it anyway. As [`Self::allows`], nothing
+    /// for unknown principals and once deactivated.
+    #[must_use]
+    pub fn may_run_commands(&self, subject: Uuid) -> bool {
+        !self.withdrawn.load(Ordering::Acquire) && self.get(subject) == Some(RemoteRole::Full)
+    }
+
     /// Load persisted roles; the plugin then answers the host's remote
     /// access point.
     pub fn activate(&self, context: &bmux_plugin_sdk::NativeLifecycleContext) {
@@ -304,5 +312,18 @@ mod tests {
         assert!(!handle.allows(principal, RouteAccess::OwnerLocal));
         assert!(!handle.allows(Uuid::new_v4(), RouteAccess::Observe));
         assert_eq!(roles.policy_role(principal), Some("writer"));
+    }
+
+    #[test]
+    fn only_the_full_role_runs_commands() {
+        let roles = RemoteRoles::default();
+        let principal = Uuid::new_v4();
+        assert!(!roles.may_run_commands(principal), "without a role");
+        for (role, may) in [(RemoteRole::ViewOnly, false), (RemoteRole::Full, true)] {
+            roles.roles.write().unwrap().insert(principal, role);
+            assert_eq!(roles.may_run_commands(principal), may, "{role:?}");
+        }
+        roles.deactivate();
+        assert!(!roles.may_run_commands(principal), "once withdrawn");
     }
 }

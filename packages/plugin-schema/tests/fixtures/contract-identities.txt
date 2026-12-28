@@ -193,6 +193,7 @@ plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl remote-role-types d7
 plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl remote-role-commands 3ee55d003676cc95a16527911620a762ac7be9e81ed9db5d2b16fcb7af71b683
 plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl peer-role-commands 514c8316dd07abc226fe0d97d9eb88a661bddd683aaf0b8cd560dda9b9ded608
 plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl remote-role-state 1203bb66ae9a9155b1fbf07739f2a1177d212c09e60c025ea23f8db6bb3fcc0e
+plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl remote-rights 334834df606bcaa002f43e954bf4d6d168b503185eb9102e3ca59de4cbd52d31
 plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl session-policy-state 53cc2c161c6760acad7bb697df4f362e8029ce8a157dcef0024be20af36f5592
 plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl session-policy-commands 94c0c252668ef82b94db36a8d38e6ed9bf23440dfe2ea4f88d1c2a359ffb5d53
 plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl playbook-types 7b481f5c5a4c12f22b2752766ce986177d2ff560cc70fca25f64d6c6b00c63d1

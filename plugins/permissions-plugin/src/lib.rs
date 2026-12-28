@@ -38,8 +38,8 @@ use bmux_plugin_sdk::host_points::extension_points::remote_access_v1 as remote_a
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{StorageGetRequest, StorageSetRequest, TypedDispatchClient};
 use declaration::provides::{
-    peer_role_commands, permissions_commands, permissions_state, remote_role_commands,
-    remote_role_state, session_policy_commands, session_policy_state,
+    peer_role_commands, permissions_commands, permissions_state, remote_rights,
+    remote_role_commands, remote_role_state, session_policy_commands, session_policy_state,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -179,6 +179,7 @@ impl Plugin for PermissionsPlugin {
             .provide::<dyn remote_role_commands::v1::RemoteRoleCommands>()
             .provide::<dyn peer_role_commands::v1::PeerRoleCommands>()
             .provide::<dyn remote_role_state::v1::RemoteRoleState>()
+            .provide::<dyn remote_rights::v1::RemoteRights>()
             .provide::<dyn session_policy_state::v1::SessionPolicyState>()
             .provide::<dyn session_policy_commands::v1::SessionPolicyCommands>()
             .commands::<dyn declaration::Commands>()
@@ -392,6 +393,16 @@ impl remote_role_state::v1::RemoteRoleState for PermissionsPlugin {
             .await
             .map_err(author::Error::failed)?;
         Ok(self.remote.get(principal_id))
+    }
+}
+
+impl remote_rights::v1::RemoteRights for PermissionsPlugin {
+    async fn may_run_commands(&self, cx: &Call, principal_id: Uuid) -> author::Result<bool> {
+        let host = cx.require_host("may-run-commands")?;
+        require_local_or_internal(host)
+            .await
+            .map_err(author::Error::failed)?;
+        Ok(self.remote.may_run_commands(principal_id))
     }
 }
 
@@ -836,7 +847,7 @@ async fn require_local_or_internal(host: &impl Host) -> Result<(), String> {
     ) {
         Ok(())
     } else {
-        Err("peer grants require the local owner or a host plugin".into())
+        Err("this needs the local owner or a host plugin".into())
     }
 }
 

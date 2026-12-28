@@ -4,7 +4,7 @@
 //! the owner sets through its typed commands.
 
 use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
-use bmux_permissions_plugin_api::{remote_role_commands, remote_role_state};
+use bmux_permissions_plugin_api::{remote_rights, remote_role_commands, remote_role_state};
 use bmux_plugin_sdk::author;
 use bmux_plugin_sdk::host_points::extension_points::remote_access_v1 as remote_access;
 use bmux_plugin_sdk::host_points::host_remote_access_types::RouteAccess;
@@ -45,6 +45,8 @@ async fn contract(mode: Mode) -> author::Result<()> {
     );
     assert!(ask(RouteAccess::Observe).await?);
     assert!(!ask(RouteAccess::Input).await?);
+    let rights = host.remote::<remote_rights::v1::Client>();
+    assert!(!rights.may_run_commands(SUBJECT).await?);
 
     // Full allows every remote class; owner-local stays the owner's.
     host.remote::<remote_role_commands::v1::Client>()
@@ -52,12 +54,14 @@ async fn contract(mode: Mode) -> author::Result<()> {
         .await?;
     assert!(ask(RouteAccess::Manage).await?);
     assert!(!ask(RouteAccess::OwnerLocal).await?);
+    assert!(rights.may_run_commands(SUBJECT).await?);
 
     // Clearing the role withdraws it.
     host.remote::<remote_role_commands::v1::Client>()
         .clear_remote_role(SUBJECT)
         .await?;
     assert!(!ask(RouteAccess::Observe).await?);
+    assert!(!rights.may_run_commands(SUBJECT).await?);
     host.shutdown().await
 }
 

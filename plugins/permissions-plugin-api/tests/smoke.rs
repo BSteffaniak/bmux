@@ -14,12 +14,13 @@ fn remote_role_contract_names_a_stable_principal_and_role() {
 #[test]
 fn role_administration_is_owner_local_and_policy_checks_are_observe() {
     use bmux_permissions_plugin_api::{
-        permissions_commands, permissions_state, remote_role_commands, remote_role_state,
-        session_policy_commands, session_policy_state,
+        permissions_commands, permissions_state, remote_rights, remote_role_commands,
+        remote_role_state, session_policy_commands, session_policy_state,
     };
     use bmux_plugin_sdk::RouteAccess;
     assert_eq!(remote_role_commands::ACCESS, Some(RouteAccess::OwnerLocal));
     assert_eq!(remote_role_state::ACCESS, Some(RouteAccess::OwnerLocal));
+    assert_eq!(remote_rights::ACCESS, Some(RouteAccess::OwnerLocal));
     assert_eq!(permissions_commands::ACCESS, Some(RouteAccess::OwnerLocal));
     assert_eq!(
         session_policy_commands::ACCESS,

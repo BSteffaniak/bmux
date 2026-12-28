@@ -67,6 +67,17 @@ interface remote-role-state {
     query remote-role(principal-id: uuid) -> remote-role-types.remote-role?;
 }
 
+// What a remote principal may do besides using the host's services, each a
+// right of its own. `full` has them all: such a device may type into a shell
+// here already, so to withhold one would only look safer. `view-only` has
+// none, nor has a principal without a role.
+@capability(PERMISSIONS_READ)
+@access(owner-local)
+interface remote-rights {
+    // Run commands without a terminal, as the user this host runs as.
+    query may-run-commands(principal-id: uuid) -> bool;
+}
+
 // Providers serving an admitted caller ask this on that caller's stream.
 @capability(SESSIONS_POLICY)
 @access(observe)
@@ -153,6 +164,7 @@ world permissions {
     provide remote-role-commands;
     provide peer-role-commands;
     provide remote-role-state;
+    provide remote-rights;
     require capability bmux.clients.read;
     require capability bmux.commands;
     require capability bmux.contexts.read;
