@@ -147,6 +147,10 @@ impl SourcePaths {
 /// and their search paths), what listens or connects (web, presenter web,
 /// kiosk, connections), and theme code. Theme selection stays available.
 const LOCAL_DENIED_KEYS: &[&[&str]] = &[
+    // Shaders are programs, and can make a window flicker.
+    &["bterm", "shaders"],
+    &["bterm", "scopes", "*", "shaders"],
+    &["bterm", "profiles", "*", "shaders"],
     &["general", "default_shell"],
     &["web"],
     &["presenter", "web"],
@@ -319,6 +323,8 @@ pub struct NativeConfiguration {
     /// Shared zoom policy and explicitly scoped bindings; omitted scopes are window-local.
     /// Pane targets are resolved from committed local-view state, never server arrangements.
     pub zoom: crate::zoom::ZoomConfiguration,
+    /// What is drawn over the window's output (`docs/bterm-shaders.md`).
+    pub shaders: bmux_shader_control::ShaderConfiguration,
 }
 
 /// Managed server policy, not native window presentation. This policy is part
@@ -607,6 +613,25 @@ pub struct ConfigInputs {
     environment: BTreeMap<String, OsString>,
 }
 
+impl ConfigInputs {
+    /// Where the user keeps shaders: with bmux's configuration, where `bmux shaders` looks,
+    /// or with this window's own where that is not read.
+    #[must_use]
+    pub fn shaders_dir(&self) -> PathBuf {
+        let own = || self.paths.config_dir.join("shaders");
+        if self.options.policy != SourcePolicy::Inherit {
+            return own();
+        }
+        if let Some(named) = self.environment.get(bmux_config::paths::SHADERS_DIR_ENV)
+            && !named.is_empty()
+        {
+            return self.cwd.join(named);
+        }
+        BtermPaths::for_application("bmux", "BMUX", &self.cwd, &self.environment)
+            .map_or_else(|_| own(), |host| host.config_dir.join("shaders"))
+    }
+}
+
 /// Safe source metadata: no arbitrary TOML values or environment values.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SourceProvenance {
@@ -787,6 +812,8 @@ impl ConfigInputs {
         native.zoom.validate()?;
         native.window.validate()?;
         native.cursor.validate()?;
+        let problems = native.shaders.problems();
+        ensure!(problems.is_empty(), "{}", problems.join("; "));
         if let Some(runtime) = &native.attach.runtime {
             crate::runtime_paths::validate_runtime_name(runtime)?;
         }
@@ -872,6 +899,22 @@ impl ConfigInputs {
 }
 
 impl ResolvedConfiguration {
+    /// Where the companion's plugins are, which may ship shaders.
+    #[must_use]
+    pub fn shader_packs(&self) -> Vec<PathBuf> {
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|bterm| Some(bterm.parent()?.join("plugins")));
+        let companion = self.inputs.paths.managed_roots();
+        let companion = companion.ok().map(|roots| roots.data_dir.join("plugins"));
+        let named = self.bmux.plugins.search_paths.iter();
+        beside
+            .into_iter()
+            .chain(companion)
+            .chain(named.filter(|path| path.is_absolute()).cloned())
+            .collect()
+    }
+
     /// Allowlisted effective output. Never serialize BMUX config or raw TOML:
     /// plugin options, commands, arbitrary extensions and tokens may hold secrets.
     pub fn effective_json(&self) -> serde_json::Value {

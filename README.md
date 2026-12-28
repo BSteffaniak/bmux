@@ -76,6 +76,7 @@ Inside an attached session, `Ctrl-A d` or `bmux detach` disconnects the client w
 | [Plugin APIs and services](docs/plugins.md)      | Typed product behavior and extension contracts                                       |
 | [Theme plugin](plugins/theme-plugin)             | Theme selection and composition                                                      |
 | [Image handling](docs/images.md)                 | Protocol interception, storage, and presentation                                     |
+| [Window shaders](docs/bterm-shaders.md)          | Post-processing of bterm's windows: CRT looks, Ghostty and custom shaders            |
 
 Read the [TUI framework guide](docs/tui-framework.md) for reusable APIs and ownership boundaries. Sessions surviving client disconnects do not imply that arbitrary foreground processes survive a machine restart.
 

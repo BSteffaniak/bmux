@@ -385,6 +385,7 @@ mod tests {
                     .prepare(Damage::Full, |_| {})
                     .unwrap(),
             ),
+            regions: Arc::default(),
         }
     }
 

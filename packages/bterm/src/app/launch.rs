@@ -11,6 +11,7 @@ use super::startup::{self, AttachThread, StartupPhase};
 use super::worker::BmuxWorker;
 use super::{Application, AttachWorker};
 use crate::startup_timing;
+use crate::window_shaders::WindowShaders;
 
 /// Resolve intent, then run the real native host on this process's main thread while
 /// another connects through the verified startup boundary.
@@ -107,6 +108,12 @@ fn start(
     );
     let palette = crate::configuration::terminal_palette(&configuration.bmux, &native.cursor);
     let pipeline_cache = configuration.inputs.paths.cache_dir.join("pipelines");
+    let shaders = configuration.inputs.shaders_dir();
+    // A sandbox keeps the settings it was started with.
+    let settings = (sandbox.is_none())
+        .then(|| crate::window_shaders::Settings::of(&configuration))
+        .flatten();
+    let shader_packs = configuration.shader_packs();
     let preference_target = request.preference_target(&configuration)?;
     let preferences = crate::zoom_preferences::PreferenceStore::for_configuration(
         &configuration,
@@ -162,6 +169,8 @@ fn start(
             backlog: InputBacklog::default(),
             alerts: crate::alerts::AlertInbox::default(),
             title: crate::window_title::TitleSlot::default(),
+            glass: bmux_shader_control::Glass::default(),
+            shaders: None,
             pictures: std::sync::Arc::new(std::sync::Mutex::new(
                 bterm_native_renderer::PICTURE_CAPABILITIES,
             )),
@@ -174,6 +183,9 @@ fn start(
             palette,
             gpu,
             pipeline_cache,
+            shaders,
+            shader_packs,
+            settings,
         },
     )
 }
@@ -214,6 +226,12 @@ struct Drawing {
     palette: bterm_native_renderer::TerminalPalette,
     gpu: bmux_render_policy::AdapterRequest,
     pipeline_cache: PathBuf,
+    /// The user's own shaders.
+    shaders: PathBuf,
+    /// Where plugins are that may ship shaders.
+    shader_packs: Vec<std::path::PathBuf>,
+    /// The shaders' settings, while the window is open.
+    settings: Option<crate::window_shaders::Settings>,
 }
 
 fn run_window_prepared(
@@ -225,11 +243,14 @@ fn run_window_prepared(
     size_file: Option<PathBuf>,
     drawing: Drawing,
 ) -> Result<()> {
+    let shaders = native.shaders.clone();
     let mut application = Application::configured(worker, native, Some(preferences))?;
     application.size_file = size_file;
     application.palette = drawing.palette;
     application.gpu = drawing.gpu;
     application.pipeline_cache = Some(drawing.pipeline_cache);
+    application.shaders = WindowShaders::new(shaders, Some(drawing.shaders), &drawing.shader_packs);
+    application.shaders.follow(drawing.settings);
     event_loop
         .run(options, application)
         .context("run native window")

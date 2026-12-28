@@ -279,7 +279,7 @@ impl WindowContext<'_> {
         generation: u64,
         scene: &bmux_tui::semantic::SemanticScene,
         geometry: crate::accessibility::AccessibilityGeometry,
-        projected: Option<&std::collections::BTreeMap<String, bmux_tui::semantic::ProjectedBounds>>,
+        projected: Option<crate::accessibility::Projection<'_>>,
     ) -> Result<(), crate::accessibility::AccessibilityError> {
         self.accessibility
             .commit_projected(generation, scene, geometry, projected)

@@ -1,0 +1,247 @@
+use bmux_frontend_runtime::input::{InputEvent, KeyPhase, Modifiers, PhysicalPoint, PointerButton};
+use bmux_shader_control::ShaderConfiguration;
+
+use super::*;
+
+const FRAME: Duration = Duration::from_millis(16);
+
+fn shown(x: f32) -> CursorShown {
+    CursorShown {
+        area: [x, 40.0, 10.0, 20.0],
+        look: CursorLook::Block,
+        color: [255, 0, 0],
+    }
+}
+
+fn shaders(configuration: &str) -> WindowShaders {
+    WindowShaders::new(bmux_toml::from_str(configuration).unwrap(), None, &[])
+}
+
+/// Waits until the shader library has read everything.
+fn settled(shaders: &mut WindowShaders) {
+    bmux_test_support::wait::until("shaders to be read", || {
+        shaders.catch_up(Instant::now());
+        shaders.control.entries().iter().all(|entry| !entry.loading)
+    });
+}
+
+#[test]
+fn a_window_without_shaders_starts_nothing_and_asks_for_no_frame() {
+    let mut shaders = WindowShaders::new(ShaderConfiguration::default(), None, &[]);
+    let now = Instant::now();
+    shaders.catch_up(now);
+    assert!(shaders.library.is_none());
+    // As the first frame would.
+    shaders.repaint = false;
+    for later in 0..5 {
+        let now = now + Duration::from_secs(later);
+        assert_eq!(shaders.service(now, FRAME, true), None);
+    }
+    assert!(shaders.glass().is_flat());
+}
+
+#[test]
+fn saved_settings_are_taken_and_broken_ones_told() {
+    let root = bmux_test_tmp::FixtureDir::create("shader-settings").unwrap();
+    let file = std::fs::canonicalize(root.path())
+        .unwrap()
+        .join("bterm.toml");
+    std::fs::write(&file, "").unwrap();
+    let mut shaders = shaders("");
+    let read = file.clone();
+    let mut settings = Settings::new(vec![file.clone()], move || {
+        let text = std::fs::read_to_string(&read).unwrap();
+        bmux_toml::from_str(&text).map_err(|error| error.to_string())
+    });
+    settings.start(shaders.waker());
+    shaders.follow(Some(settings));
+    std::fs::write(&file, "stack = [{ shader = 'vignette' }]").unwrap();
+    bmux_test_support::wait::until("the settings", || {
+        shaders.catch_up(Instant::now());
+        shaders.control.entries().len() == 1
+    });
+    std::fs::write(&file, "stack = 7").unwrap();
+    bmux_test_support::wait::until("the problem", || {
+        shaders.catch_up(Instant::now());
+        shaders.telling.settings_problem.is_some()
+    });
+    assert_eq!(
+        shaders.control.entries().len(),
+        1,
+        "the last good ones stay"
+    );
+}
+
+#[test]
+fn the_cursor_is_told_from_its_bottom_edge_with_the_one_before() {
+    let mut trace = Trace::default();
+    assert!(trace.follow(Some(shown(20.0))));
+    assert!(!trace.follow(Some(shown(20.0))));
+    assert!(!trace.follow(None));
+    assert!(!trace.follow(Some(shown(20.0))));
+    assert!(trace.follow(Some(shown(50.0))));
+    let mut uniforms = FrameUniforms::default();
+    trace.tell(&mut uniforms, [10.0, 20.0]);
+    assert_eq!(uniforms.cursor, [40.0, 40.0, 10.0, 20.0]);
+    assert_eq!(uniforms.previous_cursor, [10.0, 40.0, 10.0, 20.0]);
+    assert_eq!(uniforms.cursor_color, [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(uniforms.cursor_visible, 1);
+}
+
+#[test]
+fn a_drag_is_told_as_on_shadertoy() {
+    let mut shaders = shaders("");
+    let now = Instant::now();
+    let moved = |x, y| InputEvent::PointerMoved {
+        position: PhysicalPoint { x, y },
+    };
+    let button = |phase| InputEvent::PointerButton {
+        button: PointerButton::Left,
+        phase,
+        modifiers: Modifiers::default(),
+    };
+    shaders.input(&moved(30.0, 40.0), now);
+    shaders.input(&button(KeyPhase::Press), now);
+    shaders.input(&moved(50.0, 60.0), now);
+    let mut uniforms = FrameUniforms::default();
+    shaders.pointer.tell(&mut uniforms, [10.0, 10.0]);
+    assert_eq!(uniforms.mouse, [40.0, 50.0, 20.0, 30.0]);
+    assert_eq!(uniforms.buttons, 1);
+    shaders.input(&button(KeyPhase::Release), now);
+    shaders.input(&moved(90.0, 90.0), now);
+    shaders.pointer.tell(&mut uniforms, [10.0, 10.0]);
+    assert_eq!(uniforms.mouse, [40.0, 50.0, -40.0, -50.0]);
+    assert_eq!((uniforms.pointer, uniforms.buttons), ([80.0, 80.0], 0));
+}
+
+fn order(sequence: u64, command: wire::ShaderCommand) -> wire::Numbered {
+    wire::Numbered { sequence, command }
+}
+
+/// Orders are kept by the plugin until they are reported done, so the same ones come again.
+#[test]
+fn a_command_is_carried_out_once_and_its_failure_told_once() {
+    let mut shaders = shaders("");
+    let now = Instant::now();
+    let orders = wire::Orders {
+        epoch: 7,
+        commands: vec![
+            order(
+                1,
+                wire::ShaderCommand::Enable {
+                    shader: "crt".into(),
+                    target: None,
+                },
+            ),
+            order(
+                2,
+                wire::ShaderCommand::Enable {
+                    shader: "no such shader".into(),
+                    target: None,
+                },
+            ),
+            order(
+                3,
+                wire::ShaderCommand::Toggle {
+                    shader: "crt".into(),
+                    target: None,
+                },
+            ),
+        ],
+    };
+    shaders.library = Library::new(shaders.catalog.clone(), || {}).ok();
+    shaders.carry_out(orders.clone(), now);
+    shaders.carry_out(orders, now);
+    let entries = shaders.control.entries();
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].enabled);
+    assert_eq!(shaders.telling.done, 3);
+    assert_eq!(shaders.telling.failed.len(), 1);
+    assert_eq!(shaders.telling.failed[0].sequence, 2);
+    // A plugin that started again counts from the beginning.
+    shaders.carry_out(
+        wire::Orders {
+            epoch: 8,
+            commands: vec![order(1, wire::ShaderCommand::All { on: Some(false) })],
+        },
+        now,
+    );
+    assert!(!shaders.control.is_on());
+    assert!(shaders.telling.failed.is_empty());
+}
+
+#[test]
+fn reports_say_what_a_panel_needs() {
+    let mut shaders = shaders(
+        r#"
+        stack = [{ shader = "crt", preset = "amber", params = { curvature = 0.05 } }]
+        "#,
+    );
+    settled(&mut shaders);
+    let report = words::report(
+        &shaders.control,
+        |_| Doing::default(),
+        &shaders.telling.shaders,
+        "a GPU",
+    );
+    assert!(report.on);
+    assert!(report.shaders.iter().any(|shader| shader.name == "crt"));
+    let [entry] = &report.entries[..] else {
+        panic!("{:?}", report.entries);
+    };
+    assert_eq!(
+        (entry.key.as_str(), entry.origin.as_str()),
+        ("crt@window", "configuration")
+    );
+    assert_eq!(entry.preset.as_deref(), Some("amber"));
+    let curvature = entry
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == "curvature")
+        .unwrap();
+    assert_eq!(curvature.value, "0.05");
+    assert_ne!(curvature.default_value, curvature.value);
+    assert!(entry.problems.is_empty(), "{:?}", entry.problems);
+}
+
+/// A shader drawn when the device was lost for the first time is left out if it is new, any
+/// shader if the device is lost again soon.
+#[test]
+fn a_shader_that_costs_the_device_is_left_out() {
+    let mut shaders = shaders(r#"stack = [{ shader = "crt" }]"#);
+    settled(&mut shaders);
+    let now = Instant::now();
+    let id = shaders.control.entries()[0].id;
+    let draw = |shaders: &mut WindowShaders| {
+        shaders.drawn.push(Drawn {
+            key: EffectKey {
+                pane: None,
+                effect: id,
+            },
+            policy: shaders.control.entries()[0].animation,
+            pane: None,
+        });
+    };
+    let long_ago = now.checked_sub(Duration::from_secs(60)).unwrap();
+    shaders.since.insert(id, long_ago);
+    draw(&mut shaders);
+    shaders.device_lost("lost", now);
+    assert!(shaders.control.entries()[0].suspension.is_none());
+    draw(&mut shaders);
+    shaders.device_lost("lost", now + Duration::from_secs(30));
+    assert!(matches!(
+        shaders.control.entries()[0].suspension,
+        Some(Suspension::Device(_))
+    ));
+}
+
+#[test]
+fn cells_and_bounds_as_pixels() {
+    let cells = bmux_tui::geometry::Rect::new(1, 2, 3, 1);
+    assert_eq!(pixels(cells, [9.5, 20.0]), [10.0, 40.0, 28.0, 20.0]);
+    assert_eq!(
+        bounds([[1.0, 2.0, 3.0, 4.0], [0.0, 5.0, 1.0, 9.0]]),
+        [0.0, 2.0, 4.0, 12.0]
+    );
+    assert_eq!(bounds([]), [0.0; 4]);
+}

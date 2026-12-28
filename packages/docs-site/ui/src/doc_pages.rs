@@ -327,6 +327,13 @@ pub static DOC_PAGES: &[DocPage] = &[
         nav_label: "Bterm Configuration",
     },
     docs_markdown_page! {
+        source: "docs/bterm-shaders.md",
+        route: "/docs/bterm-shaders",
+        title: "Bterm Shaders",
+        section: USAGE,
+        nav_label: "Bterm Shaders",
+    },
+    docs_markdown_page! {
         source: "docs/bterm-reconciliation.md",
         route: "/docs/bterm-reconciliation",
         title: "Bterm Reconciliation",

@@ -72,7 +72,14 @@ impl DamageTracker {
     /// unrelated baseline: compare with actual successful output, including fragments. What
     /// the producer reports as moved is only where to look: a row is moved when moving it
     /// leaves less to draw than drawing over it, and what still differs is drawn.
-    pub fn plan(&self, next: &PreparedPresentation, cell: [f32; 2], screen: [f32; 4]) -> Plan {
+    /// `moves` is whether bands can be moved at all.
+    pub fn plan(
+        &self,
+        next: &PreparedPresentation,
+        cell: [f32; 2],
+        screen: [f32; 4],
+        moves: bool,
+    ) -> Plan {
         let Some(old) = &self.previous else {
             return Plan::repaint(screen);
         };
@@ -82,7 +89,11 @@ impl DamageTracker {
             return Plan::repaint(screen);
         }
         let mut regions = Vec::new();
-        let bands = moved_bands(old, next, cell, screen);
+        let bands = if moves {
+            moved_bands(old, next, cell, screen)
+        } else {
+            Vec::new()
+        };
         buffer_damage(
             old.buffer(),
             next.buffer(),
@@ -643,15 +654,15 @@ mod tests {
         let cell = [8.25, 16.5];
         let screen = [0.0, 0.0, 66.0, 66.0];
         tracker.committed(a.clone());
-        assert_eq!(tracker.plan(&a, cell, screen), Plan::default());
-        let before = tracker.plan(&c, cell, screen);
-        let _failed = tracker.plan(&b, cell, screen);
-        assert_eq!(tracker.plan(&c, cell, screen), before);
+        assert_eq!(tracker.plan(&a, cell, screen, true), Plan::default());
+        let before = tracker.plan(&c, cell, screen, true);
+        let _failed = tracker.plan(&b, cell, screen, true);
+        assert_eq!(tracker.plan(&c, cell, screen, true), before);
         assert!(before.regions.iter().map(|r| r[2] * r[3]).sum::<f32>() < screen[2] * screen[3]);
         tracker.committed(c.clone());
-        assert_eq!(tracker.plan(&c, cell, screen), Plan::default());
+        assert_eq!(tracker.plan(&c, cell, screen, true), Plan::default());
         tracker.invalidate();
-        assert_eq!(tracker.plan(&c, cell, screen), Plan::repaint(screen));
+        assert_eq!(tracker.plan(&c, cell, screen, true), Plan::repaint(screen));
     }
 
     /// A block cursor covers both cells of a wide character, so both repaint when it leaves.
@@ -677,7 +688,7 @@ mod tests {
         let mut tracker = DamageTracker::default();
         tracker.committed(on_wide);
         let regions = tracker
-            .plan(&moved, [8.0, 16.0], [0.0, 0.0, 64.0, 32.0])
+            .plan(&moved, [8.0, 16.0], [0.0, 0.0, 64.0, 32.0], true)
             .regions;
         assert!(regions.contains(&[0.0, 0.0, 16.0, 16.0]), "{regions:?}");
     }

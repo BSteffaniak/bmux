@@ -27,7 +27,7 @@ observes, without input, for --seconds:
 
 --theme selects a theme stack (`[plugins.settings."bmux.theme"] themes = [...]`), for
 example `performance,pulse-border` to measure animated borders. --bmux-config adds a
-whole BMUX configuration overlay instead. --sleep-panes N opens N more panes in the
+whole BMUX configuration overlay instead, --bterm-config a bterm one. --sleep-panes N opens N more panes in the
 companion, each running `sleep`: a job in the foreground is what makes the server watch
 a pane's processes, which the window's own idle shell does not. Run inside a display
 (scripts/headless-window.sh gives a private headless one); never point it at a runtime
@@ -185,6 +185,7 @@ def main():
     parser.add_argument("--settle", type=float, default=15.0)
     parser.add_argument("--theme", help="comma-separated theme stack, e.g. performance,pulse-border")
     parser.add_argument("--bmux-config", help="BMUX configuration overlay file")
+    parser.add_argument("--bterm-config", help="bterm configuration file, e.g. with [bterm.shaders]")
     parser.add_argument("--sleep-panes", type=int, default=0, metavar="N",
                         help="also run `sleep` in N panes of a session of their own")
     parser.add_argument("--output")
@@ -233,6 +234,8 @@ def main():
     })
     arguments = ["--managed-root", str(root / "managed"), "--no-bmux-config",
                  "--bmux-config", str(overlay)]
+    if args.bterm_config:
+        arguments += ["--config", str(Path(args.bterm_config).resolve())]
     stderr_path = root / "bterm.stderr"
     with open(stderr_path, "wb") as stderr:
         bterm = subprocess.Popen(

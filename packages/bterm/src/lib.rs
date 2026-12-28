@@ -24,6 +24,7 @@ pub mod runtime_selection;
 mod startup_timing;
 pub mod typography;
 pub mod window;
+pub mod window_shaders;
 mod window_shortcuts;
 mod window_size;
 pub mod window_title;

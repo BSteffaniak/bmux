@@ -54,6 +54,10 @@ pub(super) struct BmuxWorker {
     pub(super) alerts: crate::alerts::AlertInbox,
     /// The shown tab's title, followed on the attach thread.
     pub(super) title: crate::window_title::TitleSlot,
+    /// How the output shown last is bent by shaders.
+    pub(super) glass: bmux_shader_control::Glass,
+    /// What plugins and the window's shaders tell each other.
+    pub(super) shaders: Option<crate::window_shaders::Link>,
 }
 
 impl AttachWorker for BmuxWorker {
@@ -83,7 +87,7 @@ impl AttachWorker for BmuxWorker {
         let point = if hovered {
             let Some(point) = self
                 .pointer
-                .and_then(|point| pointer_position(point, viewport, cell))
+                .and_then(|point| pointer_position(point, viewport, cell, &self.glass))
             else {
                 return Ok(());
             };
@@ -365,7 +369,23 @@ impl AttachWorker for BmuxWorker {
         });
         let title = self.title.clone();
         let title_wake = output.clone();
+        let shaders = self.shaders.clone();
+        if let Some(link) = shaders.clone() {
+            let window = output.clone();
+            host.set_services_tap(move |services| {
+                let window = window.clone();
+                link.connected(services, move || {
+                    let _ = window.wake();
+                });
+            });
+        }
         host.set_presentation_events_tap(move |events| {
+            if let Some(link) = shaders {
+                let window = title_wake.clone();
+                link.follow(&events, move || {
+                    let _ = window.wake();
+                });
+            }
             crate::window_title::follow(&events, title, move || {
                 let _ = title_wake.wake();
             });
@@ -467,6 +487,16 @@ impl AttachWorker for BmuxWorker {
             *shown = cell;
             self.last_geometry = self.committed_geometry;
         }
+    }
+
+    fn seen_through(&mut self, glass: &bmux_shader_control::Glass) {
+        if self.glass != *glass {
+            self.glass = glass.clone();
+        }
+    }
+
+    fn set_shader_link(&mut self, link: crate::window_shaders::Link) {
+        self.shaders = Some(link);
     }
 
     fn presented_output(
@@ -604,7 +634,7 @@ impl BmuxWorker {
                     (Some((identity, committed, cell)), Some(pointer))
                         if committed.generation == viewport.generation =>
                     {
-                        pointer_position(pointer, committed, cell).and_then(|point| {
+                        pointer_position(pointer, committed, cell, &self.glass).and_then(|point| {
                             let [x, y] = bterm_native_platform::input::scroll_lines(
                                 delta,
                                 cell.map(f64::from),
@@ -663,10 +693,16 @@ impl BmuxWorker {
             .filter(|(_, committed, _)| committed.generation == viewport.generation);
         let (identity, point) = if held {
             let (identity, shown, cell) = committed.or(self.last_geometry)?;
-            (identity, held_position(self.pointer?, shown, cell)?)
+            (
+                identity,
+                held_position(self.pointer?, shown, cell, &self.glass)?,
+            )
         } else {
             let (identity, shown, cell) = committed?;
-            (identity, pointer_position(self.pointer?, shown, cell)?)
+            (
+                identity,
+                pointer_position(self.pointer?, shown, cell, &self.glass)?,
+            )
         };
         Some((identity, point))
     }
@@ -678,7 +714,7 @@ impl BmuxWorker {
         if committed.generation != viewport.generation || *delivered != identity {
             return None;
         }
-        let [column, row] = pointer_position(self.pointer?, committed, cell)?;
+        let [column, row] = pointer_position(self.pointer?, committed, cell, &self.glass)?;
         // Within the viewport, so both fit a cell coordinate.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let point = bmux_tui::geometry::Point::new(column.floor() as u16, row.floor() as u16);
@@ -714,7 +750,7 @@ impl BmuxWorker {
         let Some(pointer) = self.pointer else {
             return false;
         };
-        let Some([column, row]) = pointer_position(pointer, committed, cell) else {
+        let Some([column, row]) = pointer_position(pointer, committed, cell, &self.glass) else {
             return false;
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -748,6 +784,8 @@ pub(super) fn worker_without_runtime() -> BmuxWorker {
         backlog: InputBacklog::default(),
         alerts: crate::alerts::AlertInbox::default(),
         title: crate::window_title::TitleSlot::default(),
+        glass: bmux_shader_control::Glass::default(),
+        shaders: None,
         pictures: Default::default(),
     }
 }

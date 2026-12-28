@@ -6,6 +6,7 @@
 //! without acknowledging output or advancing committed interaction state.
 
 use bmux_error::{Context as _, Result};
+use bterm_native_platform::accessibility::Projection;
 use bterm_native_platform::{
     PlatformError, PlatformEvent, WindowApplication, WindowContext, WindowMetrics, WindowOptions,
 };
@@ -41,7 +42,9 @@ use self::startup_screen::StartupScreen;
 use self::telemetry::IdleWindow;
 use crate::startup_timing;
 use crate::window::{NativeOutput, NativeOutputReceiver, PendingOutput, output_channel};
+use crate::window_shaders::{Shot, WindowShaders};
 use bmux_frontend_runtime::presentation::{PreparedDelivery, PresentationIdentity};
+use bmux_shader_control::ShaderConfiguration;
 
 /// Existing BMUX attach integration, not a second resource manager. Implementors
 /// must run publication off the window thread and route native input through
@@ -126,6 +129,10 @@ pub trait AttachWorker: 'static {
     /// The output last presented is shown with cells of another size, as a zoom moves:
     /// pointers are to be read against it.
     fn shown_at(&mut self, _cell: [f32; 2]) {}
+    /// Shaders bend what is shown: pointers are to be read through this from now on.
+    fn seen_through(&mut self, _glass: &bmux_shader_control::Glass) {}
+    /// Where the plugins say what the window's shaders are to do. Set before the start.
+    fn set_shader_link(&mut self, _link: crate::window_shaders::Link) {}
     fn presented_output(
         &mut self,
         _delivery: &bmux_frontend_runtime::presentation::PreparedDelivery,
@@ -226,6 +233,8 @@ pub struct Application<W: AttachWorker> {
     blink: crate::cursor_blink::CursorBlink,
     /// Shown until the attachment's first frame, then gone.
     startup_screen: Option<StartupScreen>,
+    /// What is drawn over the output.
+    shaders: WindowShaders,
 }
 
 impl<W: AttachWorker> Application<W> {
@@ -274,6 +283,7 @@ impl<W: AttachWorker> Application<W> {
             presented_pointer: Some(bterm_native_platform::CursorIcon::Default),
             blink: crate::cursor_blink::CursorBlink::default(),
             startup_screen: Some(StartupScreen::new(std::time::Instant::now())),
+            shaders: WindowShaders::new(ShaderConfiguration::default(), None, &[]),
         })
     }
 
@@ -291,6 +301,7 @@ impl<W: AttachWorker> Application<W> {
         )?;
         application.alerts = native.alerts.clone();
         application.cursor = native.cursor.clone();
+        application.shaders = WindowShaders::new(native.shaders.clone(), None, &[]);
         application.notifier = match crate::alerts::Notifier::start() {
             Ok(notifier) => Some(notifier),
             Err(error) => {
@@ -491,6 +502,7 @@ impl<W: AttachWorker> Application<W> {
         eprintln!("bterm: native presentation failing ({reason}); rebuilding the renderer");
         context.set_title(RECOVERING_TITLE);
         self.recovering_title = true;
+        self.shaders.device_lost(reason, now);
         self.renderer = None;
         self.metrics = None;
         self.worker.invalidate_presentation();
@@ -518,6 +530,7 @@ impl<W: AttachWorker> Application<W> {
         };
         self.worker
             .set_picture_capabilities(renderer.picture_capabilities());
+        self.shaders.renderer_ready(&renderer);
         self.renderer = Some(renderer);
         let metrics = context.metrics();
         self.resize(metrics)?;
@@ -642,6 +655,9 @@ impl<W: AttachWorker> Application<W> {
                 | PlatformEvent::Wake
                 | PlatformEvent::RedrawRequested
         );
+        if let PlatformEvent::Input(input) = &event {
+            self.shaders.input(input, now);
+        }
         match &event {
             PlatformEvent::Focused(focused) => self.set_focused(context, *focused),
             PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::Key(_)) => {
@@ -664,6 +680,7 @@ impl<W: AttachWorker> Application<W> {
             PlatformEvent::Suspended => {
                 self.suspend_projection(context)?;
                 self.metrics = None;
+                self.shaders.renderer_gone();
                 self.renderer = None;
                 After::Service
             }
@@ -774,6 +791,8 @@ impl<W: AttachWorker> Application<W> {
             .text_color
             .as_deref()
             .and_then(bmux_terminal_protocol::parse_hex_color);
+        self.shaders.set_palette(&self.palette);
+        self.shaders.set_configuration(native.shaders.clone());
         if let Some(renderer) = &mut self.renderer {
             renderer.set_cursor_options(self.cursor.options());
             renderer.set_palette(self.palette);
@@ -861,6 +880,13 @@ impl<W: AttachWorker> Application<W> {
             .context("initialize native renderer")?;
         self.worker
             .set_picture_capabilities(renderer.picture_capabilities());
+        let proxy = context.proxy();
+        self.shaders.set_wake(move || {
+            // A window that cannot be woken is closing.
+            let _ = proxy.wake();
+        });
+        self.shaders.set_palette(&self.palette);
+        self.shaders.renderer_ready(&renderer);
         self.renderer = Some(renderer);
         self.recovery_due.clear();
         startup_timing::mark("renderer_ready");
@@ -869,6 +895,7 @@ impl<W: AttachWorker> Application<W> {
         if self.output.is_none() {
             let (output, receiver) = output_channel(context.proxy());
             self.output = Some(receiver);
+            self.worker.set_shader_link(self.shaders.link());
             self.worker.start(output, self.viewport)?;
         } else {
             self.worker.event(PlatformEvent::Resumed, self.viewport)?;
@@ -1078,6 +1105,13 @@ impl<W: AttachWorker> Application<W> {
         if cursor_changed {
             renderer.set_cursor_blink_on(true);
         }
+        shade(
+            &mut self.shaders,
+            renderer,
+            delivery,
+            self.metrics,
+            std::time::Instant::now(),
+        );
         let prepared = std::sync::Arc::clone(&delivery.prepared);
         let rendered = if exposed {
             renderer.present_exposure(prepared)
@@ -1099,6 +1133,8 @@ impl<W: AttachWorker> Application<W> {
             }
         }
         self.retained_output = Some(delivery.clone());
+        let glass = self.shaders.glass();
+        self.worker.seen_through(glass);
         self.worker
             .presented(delivery.identity, self.viewport, renderer.shown_cell_size());
         // Accessibility and input methods get the settled geometry: a
@@ -1110,6 +1146,7 @@ impl<W: AttachWorker> Application<W> {
         // A wake, not a redraw: a redraw would present this frame again.
         context.request_wake_at(std::time::Instant::now() + frame);
         self.semantic_generation = self.semantic_generation.saturating_add(1);
+        let bent = (!glass.is_flat()).then(|| bent_semantics(delivery, glass));
         if let Err(error) = context.commit_projected_accessibility(
             self.semantic_generation,
             delivery.prepared.semantics(),
@@ -1120,10 +1157,12 @@ impl<W: AttachWorker> Application<W> {
                 cell_width: f64::from(cell[0]),
                 cell_height: f64::from(cell[1]),
             },
-            delivery
-                .prepared
-                .projected_metadata()
-                .map(|metadata| &metadata.semantics),
+            bent.as_ref().map(Projection::Shown).or_else(|| {
+                delivery
+                    .prepared
+                    .projected_metadata()
+                    .map(|metadata| Projection::Cells(&metadata.semantics))
+            }),
         ) {
             context.invalidate_accessibility();
             eprintln!("bterm: accessibility projection rejected: {error:?}");
@@ -1131,6 +1170,7 @@ impl<W: AttachWorker> Application<W> {
         if let Some(pixels) = delivery
             .prepared
             .ime_cursor_bounds()
+            .map(|bounds| bent_bounds(bounds, glass))
             .and_then(|bounds| bounds.pixel_cover([f64::from(cell[0]), f64::from(cell[1])]))
         {
             // Native viewport bounds constrain these finite pixel covers.
@@ -1166,6 +1206,8 @@ impl<W: AttachWorker> Application<W> {
         ) && !self.pacer.hidden(now)
             && let (Some(renderer), Some(retained)) = (&mut self.renderer, &self.retained_output)
         {
+            shade(&mut self.shaders, renderer, retained, self.metrics, now);
+            self.worker.seen_through(self.shaders.glass());
             if let Err(error) = renderer.present_exposure(std::sync::Arc::clone(&retained.prepared))
             {
                 // Not fatal: drop the retained frame and ask for a fresh one,
@@ -1245,6 +1287,7 @@ impl<W: AttachWorker> Application<W> {
         let now = std::time::Instant::now();
         let alerts = self.worker.take_alerts();
         if !alerts.is_empty() {
+            self.shaders.bell(now);
             let plan = self.alerts.plan(alerts, context.has_focus());
             if plan.attention {
                 context.request_attention(Some(bterm_native_platform::Attention::Informational));
@@ -1268,6 +1311,36 @@ impl<W: AttachWorker> Application<W> {
             self.flash(context, false, now);
         }
         self.service_blink(context, now);
+        self.service_shaders(context, now);
+    }
+
+    /// Give shaders that move their next frame, or ask to be woken for it.
+    fn service_shaders(&mut self, context: &mut WindowContext<'_>, now: std::time::Instant) {
+        let frame = self.frame_interval(context, now);
+        let visible = self.drawable(context) && !self.pacer.hidden(now);
+        // One frame at a time: the answer to the last one wakes the window.
+        let free = context.unanswered_frame().is_none();
+        match self.shaders.service(now, frame, visible) {
+            Some(due) if due <= now && free => {
+                self.repaint_retained(context);
+                // The one after it, unless showing it failed.
+                if let Some(next) = self.shaders.service(now, frame, visible)
+                    && next > now
+                {
+                    context.request_wake_at(next);
+                }
+            }
+            Some(due) if due > now => context.request_wake_at(due),
+            _ => {}
+        }
+        let graph = self
+            .renderer
+            .as_ref()
+            .and_then(NativeRenderer::shader_graph);
+        if let Some(graph) = graph {
+            self.shaders.enforce(graph);
+        }
+        self.shaders.tell(graph, now);
     }
 
     /// A key, or output that moved the cursor: a blinking one shows now, and blinks a while longer. This pass
@@ -1310,6 +1383,7 @@ impl<W: AttachWorker> Application<W> {
     /// The window gained or lost focus: its cursor is solid or hollow.
     fn set_focused(&mut self, context: &mut WindowContext<'_>, focused: bool) {
         self.focused = focused;
+        self.shaders.set_focused(focused, std::time::Instant::now());
         if let Some(renderer) = &mut self.renderer {
             renderer.set_focused(focused);
         }
@@ -1331,8 +1405,20 @@ impl<W: AttachWorker> Application<W> {
         }
         if let (Some(renderer), Some(retained)) = (&mut self.renderer, &self.retained_output)
             && retained.identity.viewport_generation == self.viewport.generation
-            && let Err(error) = renderer.present_exposure(std::sync::Arc::clone(&retained.prepared))
         {
+            shade(
+                &mut self.shaders,
+                renderer,
+                retained,
+                self.metrics,
+                std::time::Instant::now(),
+            );
+            let shown = renderer.present_exposure(std::sync::Arc::clone(&retained.prepared));
+            // A shader that moves may move what is under the pointer.
+            self.worker.seen_through(self.shaders.glass());
+            let Err(error) = shown else {
+                return;
+            };
             // Nothing else may ever repaint: ask for a fresh frame, whose failures are retried.
             eprintln!("bterm: repaint failed: {error}");
             self.retained_output = None;
@@ -1420,6 +1506,83 @@ struct Shown {
     /// Whether anything was drawn: a frame that changes nothing is not.
     drawn: bool,
     cursor_changed: bool,
+}
+
+/// Give `renderer` what the window's shaders draw over `delivery`.
+fn shade(
+    shaders: &mut WindowShaders,
+    renderer: &mut NativeRenderer,
+    delivery: &PreparedDelivery,
+    metrics: Option<WindowMetrics>,
+    now: std::time::Instant,
+) {
+    let Some(metrics) = metrics else {
+        return;
+    };
+    let scene = shaders.scene(
+        &Shot {
+            delivery,
+            cell: renderer.cell_size(),
+            size: [metrics.physical_size.width, metrics.physical_size.height],
+            scale_factor: metrics.scale_factor as f32,
+            cursor: renderer.cursor_shown(&delivery.prepared),
+            blink_on: renderer.cursor_blink_on(),
+        },
+        now,
+    );
+    renderer.set_shaders(scene);
+    if let Some(graph) = renderer.shader_graph_mut() {
+        graph.set_budget(shaders.budget());
+    }
+}
+
+/// `bounds` in cells, as shaders show them.
+fn bent_bounds(
+    bounds: bmux_tui::semantic::ProjectedBounds,
+    glass: &bmux_shader_control::Glass,
+) -> bmux_tui::semantic::ProjectedBounds {
+    if glass.is_flat() {
+        return bounds;
+    }
+    let ([left, top], [right, bottom]) = (bounds.min, bounds.max);
+    let [x, y, width, height] = glass
+        .shown_bounds([left, top, right - left, bottom - top].map(|side| side as f32))
+        .map(f64::from);
+    bmux_tui::semantic::ProjectedBounds {
+        min: [x.max(0.0), y.max(0.0)],
+        max: [x + width, y + height],
+    }
+}
+
+/// Where assistive technology finds the regions of `delivery`.
+fn bent_semantics(
+    delivery: &PreparedDelivery,
+    glass: &bmux_shader_control::Glass,
+) -> std::collections::BTreeMap<String, bmux_tui::semantic::ProjectedBounds> {
+    let prepared = &delivery.prepared;
+    let clip = prepared.buffer().area();
+    let projected = prepared
+        .projected_metadata()
+        .map(|metadata| &metadata.semantics);
+    prepared
+        .semantics()
+        .regions()
+        .iter()
+        .filter_map(|region| {
+            let bounds = match projected {
+                Some(projected) => projected.get(&region.id).copied(),
+                None => bmux_tui::semantic::ProjectedBounds::new(
+                    region.area,
+                    bmux_tui::grid_fragment::GridTransform::new(
+                        bmux_tui::geometry::Point::new(0, 0),
+                        1000,
+                    )?,
+                ),
+            };
+            let shown = bent_bounds(bounds?.clipped(clip)?, glass);
+            Some((region.id.clone(), shown))
+        })
+        .collect()
 }
 
 fn projection_resize_needed(

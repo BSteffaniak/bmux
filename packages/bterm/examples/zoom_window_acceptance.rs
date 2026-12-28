@@ -125,6 +125,7 @@ fn produce(state: &State, output: &NativeOutput) -> Result<()> {
                 identity,
                 pointer_shape: None,
                 prepared: Arc::new(prepared.clone()),
+                regions: Arc::default(),
             })
         });
         if matches!(result, Ok(Some(()))) {

@@ -7,7 +7,7 @@
         --perf-tools "$CARGO_TARGET_DIR/release/bmux-perf-tools" \
         [--keys 60] [--interval 0.15] [--settle 15] \
         [--load none|flood|repaint|picture] \
-        [--size 3840x2160] [--vulkan-driver ICD.json] [--running-display N] [--output keys.json]
+        [--size 3840x2160] [--bterm-config FILE] [--vulkan-driver ICD.json] [--running-display N] [--output keys.json]
 
 (inside `nix develop`). --bterm is by default the bundle built last (bterm-run/<host>/latest.json
 in the Cargo target directory).
@@ -221,6 +221,7 @@ def main():
     parser.add_argument("--load", choices=["none", "flood", "repaint", "picture"], default="none",
                         help="what a second pane draws meanwhile")
     parser.add_argument("--size", default="960x640", help="the window's size in pixels")
+    parser.add_argument("--bterm-config", help="bterm configuration file, e.g. with [bterm.shaders]")
     parser.add_argument("--vulkan-driver", help="driver manifest (default: lavapipe's)")
     parser.add_argument("--running-display", type=int, help="a private X server to use, not Xvfb")
     parser.add_argument("--display", type=int, default=0, help="X display number (default: free one)")
@@ -292,7 +293,8 @@ def main():
                 raise RuntimeError(f"no X server; see {root / 'xvfb.log'}")
             time.sleep(0.1)
         bterm = subprocess.Popen(
-            [args.bterm, "--managed-root", str(root / "managed"), "--no-bmux-config", "--bmux-config", str(overlay)],
+            [args.bterm, "--managed-root", str(root / "managed"), "--no-bmux-config", "--bmux-config", str(overlay),
+             *(["--config", str(Path(args.bterm_config).resolve())] if args.bterm_config else [])],
             env=env, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=open(root / "bterm.stderr", "wb"), start_new_session=True,
         )

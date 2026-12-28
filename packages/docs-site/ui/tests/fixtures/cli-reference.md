@@ -23,6 +23,7 @@ Server-backed terminal multiplexer CLI
 - `doctor` — Run system-wide health checks
 - `keymap` — Keymap tools and diagnostics
 - `render` — GPU, CPU thread and SIMD choices of renderers
+- `shaders` — Shaders that a bterm window draws over its content
 - `terminal` — Terminal capability tools and diagnostics
 - `sandbox` — Run bmux in an isolated ephemeral sandbox environment
 - `slot` — Manage bmux slots (multi-version installs)
@@ -506,6 +507,45 @@ List GPU adapters, CPU threads and SIMD levels, and what each renderer uses and 
 |------|-------------|--------|---------|
 | `--check` | Also draw and compute a test pattern on every GPU adapter and verify the result | `true`, `false` |  |
 | `--json` | Print the listing as JSON | `true`, `false` |  |
+
+### `bmux shaders`
+
+Shaders that a bterm window draws over its content
+
+**Subcommands:**
+
+- `list` — List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
+- `check` — Read, check and translate shaders without a window; fails when one of them is broken
+
+#### `bmux shaders list`
+
+List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
+
+**Usage:** `bmux shaders list [OPTIONS]`
+
+**Options:**
+
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print the listing as JSON | `true`, `false` |  |
+
+#### `bmux shaders check`
+
+Read, check and translate shaders without a window; fails when one of them is broken
+
+**Usage:** `bmux shaders check <SHADERS> [OPTIONS]`
+
+**Arguments:**
+
+| Name | Description | Required |
+|------|-------------|----------|
+| `shaders` | Shader files, directories with a shader.toml, or names of installed shaders | yes |
+
+**Options:**
+
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print the findings as JSON | `true`, `false` |  |
 
 ### `bmux terminal`
 

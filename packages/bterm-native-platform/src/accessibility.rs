@@ -93,6 +93,40 @@ fn lock_state(state: &Mutex<State>) -> MutexGuard<'_, State> {
     })
 }
 
+/// Where a scene's regions are, in root cells.
+#[derive(Clone, Copy, Debug)]
+pub enum Projection<'a> {
+    /// Where the cells are: each region has bounds, which its own cells cover.
+    Cells(&'a BTreeMap<String, bmux_tui::semantic::ProjectedBounds>),
+    /// Where an effect shows them, which is not where their cells are. Regions without
+    /// bounds are not visible.
+    Shown(&'a BTreeMap<String, bmux_tui::semantic::ProjectedBounds>),
+}
+
+impl<'a> Projection<'a> {
+    const fn bounds(self) -> &'a BTreeMap<String, bmux_tui::semantic::ProjectedBounds> {
+        match self {
+            Self::Cells(bounds) | Self::Shown(bounds) => bounds,
+        }
+    }
+
+    fn fits(self, scene: &SemanticScene, cell: [f64; 2]) -> bool {
+        match self {
+            Self::Cells(bounds) => {
+                bounds.len() == scene.regions().len()
+                    && scene.regions().iter().all(|region| {
+                        bounds.get(&region.id).is_some_and(|bounds| {
+                            bounds.pixel_cover(cell).is_some() && bounds.cell_cover() == region.area
+                        })
+                    })
+            }
+            Self::Shown(bounds) => bounds
+                .values()
+                .all(|bounds| bounds.pixel_cover(cell).is_some()),
+        }
+    }
+}
+
 /// A region's bounds in committed root cells, clipped to the visible clip; `None` when it is
 /// not visible.
 fn region_bounds(
@@ -157,7 +191,7 @@ impl State {
         &mut self,
         generation: u64,
         scene: &SemanticScene,
-        projected: Option<&BTreeMap<String, bmux_tui::semantic::ProjectedBounds>>,
+        projected: Option<Projection<'_>>,
         geometry: AccessibilityGeometry,
     ) -> Result<bool, AccessibilityError> {
         if generation <= self.generation {
@@ -180,17 +214,11 @@ impl State {
         if scene.regions().len() > MAX_REGIONS {
             return Err(AccessibilityError::BudgetExceeded);
         }
-        if let Some(projected) = projected
-            && (projected.len() != scene.regions().len()
-                || scene.regions().iter().any(|region| {
-                    projected.get(&region.id).is_none_or(|bounds| {
-                        bounds.pixel_cover([g.cell_width, g.cell_height]).is_none()
-                            || bounds.cell_cover() != region.area
-                    })
-                }))
+        if projected.is_some_and(|projected| !projected.fits(scene, [g.cell_width, g.cell_height]))
         {
             return Err(AccessibilityError::InvalidGeometry);
         }
+        let projected = projected.map(Projection::bounds);
         let mut bytes = 0usize;
         let mut seen = BTreeMap::new();
         for region in scene.regions() {
@@ -465,7 +493,7 @@ impl AccessibilityAdapter {
         generation: u64,
         scene: &SemanticScene,
         geometry: AccessibilityGeometry,
-        projected: Option<&BTreeMap<String, bmux_tui::semantic::ProjectedBounds>>,
+        projected: Option<Projection<'_>>,
     ) -> Result<(), AccessibilityError> {
         let committed =
             lock_state(&self.state).commit_projected(generation, scene, projected, geometry);
@@ -613,7 +641,12 @@ mod tests {
                 cell_height: 18.0,
             };
             state
-                .commit_projected(1, &scene, Some(&metadata.semantics), geometry)
+                .commit_projected(
+                    1,
+                    &scene,
+                    Some(Projection::Cells(&metadata.semantics)),
+                    geometry,
+                )
                 .unwrap();
             assert_eq!(
                 state.tree().nodes[0].1.bounds(),
@@ -626,12 +659,52 @@ mod tests {
             );
             let committed_bounds = state.tree().nodes[0].1.bounds();
             assert_eq!(
-                state.commit_projected(2, &scene, Some(&BTreeMap::new()), geometry),
+                state.commit_projected(
+                    2,
+                    &scene,
+                    Some(Projection::Cells(&BTreeMap::new())),
+                    geometry
+                ),
                 Err(AccessibilityError::InvalidGeometry)
             );
             assert_eq!(state.generation, 1);
             assert_eq!(state.tree().nodes[0].1.bounds(), committed_bounds);
         }
+    }
+
+    #[test]
+    fn regions_shown_elsewhere_than_their_cells_are_found_there() {
+        let mut state = State::new();
+        let mut scene = SemanticScene::new();
+        for id in ["bent", "outside"] {
+            scene.push(SemanticRegion::new(id, Rect::new(1, 0, 2, 1), "label"));
+        }
+        let bounds = bmux_tui::semantic::ProjectedBounds {
+            min: [2.25, 1.5],
+            max: [4.5, 2.75],
+        };
+        let shown = [("bent".into(), bounds)].into();
+        let cells = Some(Projection::Cells(&shown));
+        assert!(
+            state
+                .commit_projected(1, &scene, cells, geometry())
+                .is_err()
+        );
+        let shown = Some(Projection::Shown(&shown));
+        state
+            .commit_projected(1, &scene, shown, geometry())
+            .unwrap();
+        let g = geometry();
+        assert_eq!(state.tree().nodes.len(), 2, "one region and the window");
+        assert_eq!(
+            state.tree().nodes[0].1.bounds(),
+            Some(accesskit::Rect::new(
+                g.origin_x + 2.25 * g.cell_width,
+                g.origin_y + 1.5 * g.cell_height,
+                g.origin_x + 4.5 * g.cell_width,
+                g.origin_y + 2.75 * g.cell_height,
+            ))
+        );
     }
 
     #[test]

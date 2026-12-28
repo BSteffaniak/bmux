@@ -13,6 +13,7 @@ use crate::{
 };
 use bmux_frontend_runtime::geometry::PhysicalSize;
 use bmux_render_policy::AdapterRequest;
+use bmux_render_shaders::Layer;
 use bmux_tui::{
     image::ImagePayload,
     presentation::PreparedPresentation,
@@ -450,6 +451,11 @@ impl NativeRenderer {
     pub fn adapter_summary(&self) -> String {
         crate::device::summary(self.gpu.context())
     }
+    /// Whether the processor does the GPU's work.
+    #[must_use]
+    pub fn draws_on_processor(&self) -> bool {
+        self.gpu.context().kind() == bmux_render_policy::AdapterKind::Software
+    }
     /// What went wrong choosing the adapter: ones that failed before it, and software
     /// rendering nobody asked for.
     #[must_use]
@@ -522,6 +528,10 @@ impl NativeRenderer {
         }
         if result.is_err() {
             self.damage.invalidate();
+            // What was recorded may never have been submitted.
+            if let Some(graph) = self.shader_graph_mut() {
+                graph.invalidate();
+            }
         }
         if let Some(telemetry) = &mut self.telemetry {
             let [hits_now, misses_now] = self.text.cache_lookups();
@@ -556,6 +566,43 @@ impl NativeRenderer {
             self.flash = flash;
             self.damage.invalidate();
         }
+    }
+
+    /// Draw these shaders over the output from the next present on, or none. A device that
+    /// cannot draw shaders leaves them out.
+    pub fn set_shaders(&mut self, scene: Option<crate::ShaderScene>) {
+        if self.gpu.set_shaders(scene) {
+            self.damage.invalidate();
+        }
+    }
+
+    /// What draws the shaders, for what they cost. `None` while there are none.
+    #[must_use]
+    pub fn shader_graph(&self) -> Option<&bmux_shader_graph::Graph> {
+        self.gpu.shaders().map(|shaders| &shaders.graph)
+    }
+
+    pub fn shader_graph_mut(&mut self) -> Option<&mut bmux_shader_graph::Graph> {
+        self.gpu.shaders_mut().map(|shaders| &mut shaders.graph)
+    }
+
+    /// Start the thread that builds shaders for this renderer. It calls `built` after each.
+    ///
+    /// # Errors
+    /// The system gives no thread.
+    pub fn shader_compiler(
+        &self,
+        built: impl Fn() + Send + 'static,
+    ) -> std::io::Result<bmux_shader_graph::Compiler> {
+        self.gpu.shader_compiler(built)
+    }
+
+    /// The window's picture as shown, shaders included, for diagnosis and tests.
+    ///
+    /// # Errors
+    /// The device failed.
+    pub fn shown_readback(&self) -> Result<Vec<u8>, RenderError> {
+        self.gpu.shown_readback()
     }
 
     /// Whether the visual bell's color is laid over the window.
@@ -618,6 +665,52 @@ impl NativeRenderer {
     #[must_use]
     pub fn cursor_blinks(&self, prepared: &PreparedPresentation) -> bool {
         self.cursor_options.blinks(prepared, self.focused)
+    }
+
+    /// Where the cursor of `prepared` is drawn and how, in pixels of the composition; `None`
+    /// while its program hides it. Whether it is blinked off does not matter.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // A zoom is a small factor.
+    pub fn cursor_shown(&self, prepared: &PreparedPresentation) -> Option<CursorShown> {
+        let root = prepared
+            .cursor()
+            .filter(|cursor| cursor.visible)
+            .map(|cursor| (cursor, prepared.buffer(), Grid::window(self.cell), 1.0));
+        let (cursor, buffer, grid, scale) = root.or_else(|| {
+            prepared.grid_fragments().iter().find_map(|fragment| {
+                let cursor = fragment.cursor().filter(|cursor| cursor.visible)?;
+                let transform = fragment.transform();
+                let (origin, scale) = (transform.origin(), transform.scale() as f32);
+                let grid = Grid {
+                    origin: [
+                        f32::from(origin.x) * self.cell[0],
+                        f32::from(origin.y) * self.cell[1],
+                    ],
+                    cell: self.cell.map(|side| side * scale),
+                };
+                Some((cursor, fragment.buffer(), grid, scale))
+            })
+        })?;
+        let at = cursor.position;
+        let width = buffer.get(at).map_or(1, |cell| cell.width().max(1));
+        let [x, y, width, height] =
+            CellBox::new(grid, [f32::from(at.x), f32::from(at.y)], width).rect();
+        let thickness = self.text_scale(scale).cursor;
+        let (area, look) = match self.cursor_look(cursor.style).0 {
+            _ if !self.focused => ([x, y, width, height], CursorLook::Hollow),
+            DrawnCursor::Block => ([x, y, width, height], CursorLook::Block),
+            DrawnCursor::Underline => (
+                [x, y + height - thickness, width, thickness],
+                CursorLook::Underline,
+            ),
+            DrawnCursor::Bar => ([x, y, thickness, height], CursorLook::Bar),
+        };
+        let color = cursor
+            .style
+            .color
+            .or(self.palette.cursor)
+            .unwrap_or(self.palette.foreground);
+        Some(CursorShown { area, look, color })
     }
 
     /// The shape and blinking `style` draws with, the configured default filling in.
@@ -700,6 +793,7 @@ impl NativeRenderer {
                     CellPaint::new(cell.style, &palette).in_color(text, cell.style),
                 )
             });
+        self.gpu.set_part(Some(Layer::Cursor));
         for clip in clips {
             for quad in rects {
                 self.gpu.quad(*quad, color, *clip)?;
@@ -962,7 +1056,9 @@ impl NativeRenderer {
             self.options.size.width as f32,
             self.options.size.height as f32,
         ];
-        let crate::damage::Plan { shifts, regions } = self.damage.plan(prepared, self.cell, screen);
+        let crate::damage::Plan { shifts, regions } =
+            self.damage
+                .plan(prepared, self.cell, screen, !self.gpu.draws_layers());
         measurement.sample.damage_regions = regions.len() as u64;
         let natives = if prepared.native_pictures().is_empty() || regions.is_empty() {
             Vec::new()
@@ -976,7 +1072,12 @@ impl NativeRenderer {
         };
         // Nothing changed and the surface still shows the retained composition: presenting
         // would only copy the same pixels again (and wait for a surface image to do it).
-        if regions.is_empty() && shifts.is_empty() && !exposure && self.gpu.output_current() {
+        if regions.is_empty()
+            && shifts.is_empty()
+            && !exposure
+            && !self.gpu.shaders_moved()
+            && self.gpu.output_current()
+        {
             return Ok(PresentReport {
                 generation: 0,
                 drawn: false,
@@ -986,11 +1087,15 @@ impl NativeRenderer {
         self.gpu.shift_retained(shifts);
         for region in regions {
             self.gpu.set_damage_clip(region);
+            self.gpu.begin_region(region);
+            self.gpu.set_part(Some(Layer::Background));
             // Cells of this background, most of most screens, draw none of their own.
             self.gpu
                 .quad(region, linear(self.palette.background), region)?;
             measurement.sample.repaint_pixels += (region[2] * region[3]) as u64;
             self.draw_region(prepared, (&natives, &layers), measurement, region)?;
+            self.gpu.set_part(None);
+            self.gpu.end_region();
             if let Some(flash) = self.flash {
                 self.gpu.quad(region, flash, region)?;
             }
@@ -1155,7 +1260,9 @@ impl NativeRenderer {
                     };
                     let place = CellBox::new(grid, [f32::from(x), f32::from(run.y)], 1);
                     let paint = CellPaint::new(cell.style, &palette);
+                    self.gpu.set_part(Some(Layer::Background));
                     self.gpu.quad(place.rect(), paint.background, clip)?;
+                    self.gpu.set_part(Some(Layer::Text));
                     self.draw_cell_foreground(
                         cell.symbol.as_str(),
                         cell.width(),
@@ -1619,8 +1726,10 @@ impl NativeRenderer {
             if sparse_background != Some(false) {
                 // The region was cleared to the default background; only the root lies on it.
                 let under = (layer == 0).then(|| linear(palette.background));
+                self.gpu.set_part(Some(Layer::Background));
                 self.draw_backgrounds(buffer, grid, visible_clip, under)?;
             }
+            self.gpu.set_part(Some(Layer::Text));
             measurement.stage(Some(Stage::Text));
             let area = buffer.area();
             let cells = buffer.cells();
@@ -1674,6 +1783,7 @@ impl NativeRenderer {
                 self.draw_underlays(prepared, natives, visible_clip, measurement)?;
             }
             measurement.stage(Some(Stage::Image));
+            self.gpu.set_part(Some(Layer::Images));
             for placement in local_images {
                 self.draw_grid_image(id, placement, origin, [cw, ch], visible_clip, measurement)?;
             }
@@ -1689,6 +1799,7 @@ impl NativeRenderer {
             }
         }
         measurement.stage(Some(Stage::Image));
+        self.gpu.set_part(Some(Layer::Images));
         if natives.is_empty() && layers.is_empty() {
             for placement in prepared.image_scene().placements() {
                 self.draw_root_image(placement, [cw, ch], screen, measurement)?;
@@ -2048,6 +2159,25 @@ fn underline_rects(kind: UnderlineKind, cell: [f32; 4], thickness: f32) -> Vec<[
     }
 }
 
+/// How a cursor looks on the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorLook {
+    Block,
+    /// In a window without focus.
+    Hollow,
+    Bar,
+    Underline,
+}
+
+/// A cursor on the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CursorShown {
+    /// Left, top, width and height in pixels.
+    pub area: [f32; 4],
+    pub look: CursorLook,
+    pub color: [u8; 3],
+}
+
 /// A cursor shape as drawn, the configured default resolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DrawnCursor {
@@ -2094,7 +2224,7 @@ fn color(color: Color, default: [u8; 3], palette: &TerminalPalette) -> [f32; 4] 
 }
 
 /// An sRGB color as the linear values colours enter an sRGB framebuffer as.
-fn linear(rgb: [u8; 3]) -> [f32; 4] {
+pub(crate) fn linear(rgb: [u8; 3]) -> [f32; 4] {
     static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
         std::array::from_fn(|value| {
             let value = value as f32 / 255.0;
@@ -2281,3 +2411,6 @@ mod image_texture_tests;
 #[cfg(test)]
 #[path = "layer_tests.rs"]
 mod layer_tests;
+#[cfg(test)]
+#[path = "shader_tests.rs"]
+mod shader_tests;

@@ -6,9 +6,12 @@ use crate::gpu_timing::{GpuTiming, Pass};
 use crate::image_upload::{Uploads, has_mips};
 use crate::images::{Texels, widen};
 use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
+use crate::shaders::{LayerRun, ShaderScene, Shaders, touched};
 use bmux_frontend_runtime::geometry::PhysicalSize;
 use bmux_gpu::{GpuContext, PipelineCacheFile};
 use bmux_render_policy::AdapterRequest;
+use bmux_render_shaders::Layer;
+use bmux_shader_graph::{Graph, Rect};
 use bmux_tui::image::ImagePayload;
 use std::path::Path;
 
@@ -188,7 +191,7 @@ fn require_completion(
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct Instance {
+pub(crate) struct Instance {
     /// Left, top, right and bottom edges in clip space.
     rect: [f32; 4],
     /// The atlas texels at those edges.
@@ -362,6 +365,13 @@ pub(crate) struct Gpu {
     layer_binds: crate::layers::Binds,
     /// The sources of the layers the frame being drawn shows.
     layer_sources: Vec<Source>,
+    /// What shaders draw over the composition; `None` while there are none, and then nothing
+    /// here is any different for them.
+    shaders: Option<Box<Shaders<Instance>>>,
+    /// What the following quads are part of, for shaders that read it by itself.
+    part: Option<Layer>,
+    /// Empties places of a layer. Made when a shader first reads one.
+    erase: Option<wgpu::RenderPipeline>,
 }
 
 /// Where one run of the frame's quads is drawn.
@@ -414,6 +424,23 @@ struct PictureResources {
     draws: Vec<wgpu::BindGroup>,
     /// Where each shows its texture.
     maps: PictureMaps,
+}
+
+impl PictureResources {
+    /// Draw the following quads as the frame's picture `draw`, if it can be drawn.
+    fn set(&self, pass: &mut wgpu::RenderPass<'_>, draw: usize) -> bool {
+        let (Some(pipeline), Some(bind), Some((_, map))) = (
+            self.pipeline.as_ref(),
+            self.draws.get(draw),
+            self.maps.buffer.as_ref(),
+        ) else {
+            return false;
+        };
+        pass.set_pipeline(&pipeline.pipeline);
+        pass.set_bind_group(0, bind, &[]);
+        pass.set_bind_group(1, map, &[(draw * self.maps.stride) as u32]);
+        true
+    }
 }
 
 /// How each of a frame's draws maps frame pixels into its texture, in one uniform buffer that
@@ -684,7 +711,12 @@ fn stretched_over([x, y, width, height]: [f32; 4]) -> [[f32; 4]; 3] {
     ]
 }
 
-fn retained_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
+fn retained_target(
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+    shaders: bool,
+) -> wgpu::Texture {
+    let plain = [config.format.remove_srgb_suffix()];
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("retained native composition"),
         size: wgpu::Extent3d {
@@ -700,7 +732,52 @@ fn retained_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
+        // A texture seen in two formats cannot always be kept compressed: only when needed.
+        view_formats: if shaders { &plain } else { &[] },
+    })
+}
+
+/// The pipeline of the scene's quads.
+fn quad_pipeline(
+    device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    blend: wgpu::BlendState,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("terminal quads"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("terminal cells and images"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(Instance::LAYOUT)],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache,
     })
 }
 
@@ -865,6 +942,7 @@ impl OutputPipeline {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         to: &wgpu::TextureView,
+        bind: &wgpu::BindGroup,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         queue.write_buffer(
@@ -891,7 +969,7 @@ impl OutputPipeline {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind, &[]);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
 }
@@ -1083,41 +1161,14 @@ impl Gpu {
         let masks = Atlas::new(&device, Bitmap::Mask);
         let colours = Atlas::new(&device, Bitmap::Rgba);
         let bind = atlas_bind(&device, &layout, &masks, &colours);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("terminal quads"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terminal cells and images"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(Instance::LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
+        let pipeline = quad_pipeline(
+            &device,
             cache,
-        });
-        let retained = retained_target(&device, &config);
+            &layout,
+            config.format,
+            wgpu::BlendState::ALPHA_BLENDING,
+        );
+        let retained = retained_target(&device, &config, false);
         let output = OutputPipeline::new(&device, cache, config.format, &retained);
         let uploads = std::sync::Arc::new(Uploads::new(&device, &queue));
         Ok(Self {
@@ -1159,7 +1210,231 @@ impl Gpu {
             layer_sources: Vec::new(),
             segments: Vec::new(),
             offscreen: None,
+            shaders: None,
+            part: None,
+            erase: None,
         })
+    }
+
+    /// Draw `scene` over the composition from now on. Returns whether everything has to be
+    /// painted again.
+    pub(crate) fn set_shaders(&mut self, scene: Option<ShaderScene>) -> bool {
+        let scene = scene.filter(|_| Graph::supported(&self.context));
+        let switched = scene.is_some() != self.shaders.is_some();
+        match (scene, &mut self.shaders) {
+            (None, shaders) => *shaders = None,
+            (Some(scene), Some(shaders)) => {
+                shaders.moved |= shaders.scene != scene;
+                shaders.scene = scene;
+            }
+            (Some(scene), shaders) => {
+                *shaders = Some(Box::new(Shaders::new(&self.context, scene)));
+            }
+        }
+        if switched {
+            // Shaders read the composition's sRGB values as they are.
+            let errors = self.watch_errors();
+            self.replace_retained();
+            let _ = self.settle(errors);
+        }
+        let config = &self.config;
+        let device = &self.device;
+        let fresh = self
+            .shaders
+            .as_mut()
+            .is_some_and(|shaders| shaders.fit_layers(|_| retained_target(device, config, true)));
+        if fresh && self.erase.is_none() {
+            let cache = self.cache.as_deref().map(PipelineCacheFile::cache);
+            self.erase = Some(quad_pipeline(
+                device,
+                cache,
+                &self.layout,
+                config.format,
+                wgpu::BlendState::REPLACE,
+            ));
+        }
+        switched || fresh
+    }
+
+    /// A composition with nothing in it.
+    fn replace_retained(&mut self) {
+        self.retained_valid = false;
+        self.retained = retained_target(&self.device, &self.config, self.shaders.is_some());
+        self.scratch = None;
+        self.output.bind = self.output.bind_to(&self.device, &self.retained);
+    }
+
+    pub(crate) fn shader_compiler(
+        &self,
+        built: impl Fn() + Send + 'static,
+    ) -> std::io::Result<bmux_shader_graph::Compiler> {
+        let cache = self.cache.clone();
+        bmux_shader_graph::Compiler::new(self.context.clone(), self.config.format, cache, built)
+    }
+
+    pub(crate) fn shaders(&self) -> Option<&Shaders<Instance>> {
+        self.shaders.as_deref()
+    }
+
+    pub(crate) fn shaders_mut(&mut self) -> Option<&mut Shaders<Instance>> {
+        self.shaders.as_deref_mut()
+    }
+
+    /// Whether shaders read parts of the composition by themselves.
+    pub(crate) fn draws_layers(&self) -> bool {
+        self.shaders()
+            .is_some_and(|shaders| !shaders.layers.is_empty())
+    }
+
+    /// Whether shaders have something new to draw though the composition is as it was.
+    pub(crate) fn shaders_moved(&self) -> bool {
+        self.shaders().is_some_and(|shaders| shaders.moved)
+    }
+
+    /// Say what the following quads are part of.
+    pub(crate) const fn set_part(&mut self, part: Option<Layer>) {
+        self.part = part;
+    }
+
+    /// Begin painting the damage clip's region: its place in every layer is empty.
+    pub(crate) fn begin_region(&mut self, region: [f32; 4]) {
+        let Some(erased) = self.instance(region, [0.0; 4], SOLID, [0.0; 4], region) else {
+            return;
+        };
+        if let Some(shaders) = &mut self.shaders {
+            shaders.damage.add(touched(region));
+            for held in &mut shaders.layers {
+                held.push(LayerRun::Erase, erased);
+            }
+        }
+    }
+
+    /// Finish the region: what only layers show.
+    pub(crate) fn end_region(&mut self) {
+        let Some(mut shaders) = self.shaders.take() else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Within 0..=255.
+        let selected = crate::renderer::linear(
+            shaders
+                .scene
+                .theme
+                .selection_background
+                .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8),
+        );
+        for held in &mut shaders.layers {
+            let (areas, run, color) = match held.layer {
+                Layer::Selection => (&shaders.scene.selection, LayerRun::Atlas, selected),
+                Layer::Decorations => (&shaders.scene.content, LayerRun::Erase, [0.0; 4]),
+                _ => continue,
+            };
+            for area in areas {
+                if let Some(quad) = self.instance(*area, [0.0; 4], SOLID, color, *area) {
+                    held.push(run, quad);
+                }
+            }
+        }
+        self.shaders = Some(shaders);
+    }
+
+    /// Put the layers' quads behind the scene's. Returns where each layer's start.
+    fn gather_layers(&mut self) -> Vec<usize> {
+        let Some(shaders) = &mut self.shaders else {
+            return Vec::new();
+        };
+        shaders
+            .layers
+            .iter_mut()
+            .map(|held| {
+                let base = self.instances.len();
+                self.instances.extend_from_slice(&held.quads);
+                base
+            })
+            .collect()
+    }
+
+    /// Draw each layer into its texture.
+    fn encode_layers(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+        bases: &[usize],
+    ) {
+        let (Some(shaders), Some(erase)) = (&mut self.shaders, &self.erase) else {
+            return;
+        };
+        for (held, base) in shaders.layers.iter_mut().zip(bases) {
+            if held.quads.is_empty() && held.drawn {
+                continue;
+            }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(held.layer.name()),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &held.texture.create_view(&Default::default()),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if held.drawn {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            held.drawn = true;
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            for (range, run) in held.ranges(*base) {
+                match run {
+                    LayerRun::Erase => {
+                        pass.set_pipeline(erase);
+                        pass.set_bind_group(0, &self.bind, &[]);
+                    }
+                    LayerRun::Atlas => {
+                        pass.set_pipeline(&self.pipeline);
+                        pass.set_bind_group(0, &self.bind, &[]);
+                    }
+                    LayerRun::Picture(draw) => {
+                        if !self.pictures.set(&mut pass, draw) {
+                            continue;
+                        }
+                    }
+                }
+                pass.draw(0..6, range);
+            }
+        }
+    }
+
+    /// Record the shaders over the finished composition.
+    fn encode_shaders(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(shaders) = &mut self.shaders else {
+            return;
+        };
+        let shown = shaders.encode(encoder, &self.retained);
+        let held = shaders.shown.take();
+        shaders.shown = shown.map(|shown| match held {
+            Some(held) if held.0 == shown.texture => held,
+            _ => {
+                let bind = self.output.bind_to(&self.device, &shown.texture);
+                (shown.texture, bind)
+            }
+        });
+    }
+
+    /// What the window shows: the shaders' result, or the composition.
+    fn shown(&self) -> (&wgpu::Texture, &wgpu::BindGroup) {
+        self.shaders()
+            .and_then(|shaders| shaders.shown.as_ref())
+            .map_or((&self.retained, &self.output.bind), |(texture, bind)| {
+                (texture, bind)
+            })
+    }
+
+    /// The window's picture with its shaders, as [`Self::readback`] gives it without.
+    pub fn shown_readback(&self) -> Result<Vec<u8>, RenderError> {
+        self.read_texture(self.shown().0)
     }
     #[cfg(test)]
     pub(crate) const fn times_itself(&self) -> bool {
@@ -1259,9 +1534,13 @@ impl Gpu {
             self.retained_valid = false;
             self.config.width = size.width;
             self.config.height = size.height;
-            self.retained = retained_target(&self.device, &self.config);
-            self.scratch = None;
-            self.output.bind = self.output.bind_to(&self.device, &self.retained);
+            self.replace_retained();
+            if let Some(shaders) = &mut self.shaders {
+                shaders.layers.clear();
+                shaders.moved = true;
+                let (device, config) = (&self.device, &self.config);
+                shaders.fit_layers(|_| retained_target(device, config, true));
+            }
             if let Some(window) = &self.window {
                 window.surface.configure(&self.device, &self.config);
             }
@@ -1333,6 +1612,8 @@ impl Gpu {
         let staging = self.images.staging.iter().map(|(_, used)| due(*used));
         let staging = staging.chain(self.uploads.release_idle(now));
         let scratch = self.scratch.iter().map(|scratch| due(scratch.used));
+        let shaders = self.shaders.as_mut();
+        let scratch = scratch.chain(shaders.and_then(|shaders| shaders.graph.release_idle(now)));
         images.chain(staging).chain(scratch).chain(atlases).min()
     }
     /// The sides of the glyph and the colour atlas, in texels.
@@ -1368,6 +1649,14 @@ impl Gpu {
         self.pictures.maps.maps.clear();
         self.pictures.textures.begin_frame();
         self.images.frame += 1;
+        self.part = None;
+        if let Some(shaders) = &mut self.shaders {
+            shaders.damage = Default::default();
+            for held in &mut shaders.layers {
+                held.quads.clear();
+                held.runs.clear();
+            }
+        }
         self.layer_binds.begin_frame();
         self.layer_sources.clear();
         if let Some(timing) = &mut self.timing {
@@ -1493,14 +1782,15 @@ impl Gpu {
         self.push(rect, texels, kind | u32::from(slot.layer) << 8, color, clip)
     }
 
-    fn push(
-        &mut self,
+    /// A quad cut to `clip` and the damage clip, if any of it is left.
+    fn instance(
+        &self,
         rect: [f32; 4],
         texels: [f32; 4],
         paint: u32,
         color: [f32; 4],
         clip: [f32; 4],
-    ) -> Result<(), RenderError> {
+    ) -> Option<Instance> {
         let clip = if let Some(damage) = self.damage_clip {
             let left = clip[0].max(damage[0]);
             let top = clip[1].max(damage[1]);
@@ -1515,7 +1805,7 @@ impl Gpu {
         };
         let [x, y, w, h] = rect;
         if w <= 0.0 || h <= 0.0 {
-            return Ok(());
+            return None;
         }
         let (target_width, target_height) = match self.offscreen {
             Some(offscreen) => (offscreen.size[0] as f32, offscreen.size[1] as f32),
@@ -1526,8 +1816,35 @@ impl Gpu {
         let right = (x + w).min(clip[0] + clip[2]).min(target_width);
         let bottom = (y + h).min(clip[1] + clip[3]).min(target_height);
         if right <= left || bottom <= top {
-            return Ok(());
+            return None;
         }
+        let across = |px: f32| px / target_width * 2.0 - 1.0;
+        let down = |py: f32| 1.0 - py / target_height * 2.0;
+        let [u, v, tw, th] = texels;
+        Some(Instance {
+            rect: [across(left), down(top), across(right), down(bottom)],
+            texels: [
+                u + (left - x) / w * tw,
+                v + (top - y) / h * th,
+                u + (right - x) / w * tw,
+                v + (bottom - y) / h * th,
+            ],
+            color: color.map(unorm16),
+            paint,
+        })
+    }
+
+    fn push(
+        &mut self,
+        rect: [f32; 4],
+        texels: [f32; 4],
+        paint: u32,
+        color: [f32; 4],
+        clip: [f32; 4],
+    ) -> Result<(), RenderError> {
+        let Some(instance) = self.instance(rect, texels, paint, color, clip) else {
+            return Ok(());
+        };
         if self.instances.len() == self.instances.capacity() {
             let capacity = instance_capacity(self.instances.len() + 1, self.instances.len(), 0)?;
             self.instances
@@ -1538,26 +1855,31 @@ impl Gpu {
                     (capacity * std::mem::size_of::<Instance>()) as u64;
             }
         }
-        let across = |px: f32| px / target_width * 2.0 - 1.0;
-        let down = |py: f32| 1.0 - py / target_height * 2.0;
-        let [u, v, tw, th] = texels;
-        self.instances.push(Instance {
-            rect: [across(left), down(top), across(right), down(bottom)],
-            texels: [
-                u + (left - x) / w * tw,
-                v + (top - y) / h * th,
-                u + (right - x) / w * tw,
-                v + (bottom - y) / h * th,
-            ],
-            color: color.map(unorm16),
-            paint,
-        });
+        self.instances.push(instance);
+        if let (Some(shaders), Some(part), None) = (&mut self.shaders, self.part, &self.offscreen) {
+            let run = match self.segments.last().map(|segment| segment.target) {
+                Some(Target::Picture(draw)) => LayerRun::Picture(draw),
+                _ => LayerRun::Atlas,
+            };
+            for held in &mut shaders.layers {
+                if held.takes(part) {
+                    held.push(run, instance);
+                }
+            }
+        }
         Ok(())
     }
 
     /// Move bands of the retained composition before this frame's quads are drawn over it. All
     /// are read before any is written.
     pub(crate) fn shift_retained(&mut self, shifts: Vec<Shift>) {
+        if let Some(shaders) = &mut self.shaders {
+            for shift in &shifts {
+                shaders
+                    .damage
+                    .add(Rect::new(shift.x, shift.to, shift.width, shift.height));
+            }
+        }
         self.shifts = shifts;
     }
 
@@ -1581,7 +1903,7 @@ impl Gpu {
             return;
         }
         let scratch = self.scratch.get_or_insert_with(|| {
-            let texture = retained_target(&self.device, &self.config);
+            let texture = retained_target(&self.device, &self.config, self.shaders.is_some());
             Scratch {
                 bind: self.output.bind_to(&self.device, &texture),
                 texture,
@@ -2161,15 +2483,20 @@ impl Gpu {
         self.read_texture(&self.retained)
     }
 
+    #[cfg(test)]
+    pub(crate) const fn target_format(&self) -> wgpu::TextureFormat {
+        self.config.format
+    }
     /// What a window would show of the retained composition, for tests.
     #[cfg(test)]
     pub(crate) fn output_readback(&self) -> Result<Vec<u8>, RenderError> {
-        let shown = retained_target(&self.device, &self.config);
+        let shown = retained_target(&self.device, &self.config, false);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.output.draw(
             &self.queue,
             &mut encoder,
             &shown.create_view(&Default::default()),
+            self.shown().1,
             None,
         );
         self.queue.submit([encoder.finish()]);
@@ -2302,6 +2629,7 @@ impl Gpu {
         }
         let encode_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let scene = self.instances.len() as u32;
+        let layers = self.gather_layers();
         let recent = self.peak.note(self.instances.len());
         let slot = &mut self.instance_slots[self.instance_slot];
         let capacity = instance_capacity(self.instances.len(), slot.capacity, recent)?;
@@ -2457,17 +2785,9 @@ impl Gpu {
                             pass.set_bind_group(0, &self.bind, &[]);
                         }
                         Target::Picture(draw) => {
-                            let maps = &self.pictures.maps;
-                            let (Some(pipeline), Some(bind), Some((_, map))) = (
-                                self.pictures.pipeline.as_ref(),
-                                self.pictures.draws.get(draw),
-                                maps.buffer.as_ref(),
-                            ) else {
+                            if !self.pictures.set(&mut pass, draw) {
                                 continue;
-                            };
-                            pass.set_pipeline(&pipeline.pipeline);
-                            pass.set_bind_group(0, bind, &[]);
-                            pass.set_bind_group(1, map, &[(draw * maps.stride) as u32]);
+                            }
                         }
                         Target::Scene => {}
                     }
@@ -2476,11 +2796,19 @@ impl Gpu {
                 }
             }
         }
+        if self.shaders.is_some() {
+            if let Some(buffer) = self.instance_slots[self.instance_slot].buffer.clone() {
+                self.encode_layers(&mut encoder, &buffer, &layers);
+            }
+            self.encode_shaders(&mut encoder);
+        }
         if let Some((frame, _)) = &output {
+            let bind = self.shown().1.clone();
             self.output.draw(
                 &self.queue,
                 &mut encoder,
                 &frame.texture.create_view(&Default::default()),
+                &bind,
                 self.timing
                     .as_mut()
                     .and_then(|timing| timing.pass(Pass::Composite)),
@@ -2490,6 +2818,10 @@ impl Gpu {
             timing.finish(&mut encoder, self.instance_slot);
         }
         let submission = self.queue.submit([encoder.finish()]);
+        if let Some(shaders) = &mut self.shaders {
+            shaders.graph.submitted(&submission);
+            shaders.moved = false;
+        }
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.gpu_encode_submit_ns = elapsed_ns(encode_start);
         }

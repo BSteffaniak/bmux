@@ -206,6 +206,11 @@ async fn connect_selection_inner(
             "BMUX_LOG_DIR".into(),
             configuration.inputs.paths.log_dir.as_os_str().to_owned(),
         );
+        // `bmux shaders` in its panes finds what the window draws.
+        environment.insert(
+            bmux_config::paths::SHADERS_DIR_ENV.into(),
+            configuration.inputs.shaders_dir().into(),
+        );
     }
     let expected_identity = selection
         .managed_identity()

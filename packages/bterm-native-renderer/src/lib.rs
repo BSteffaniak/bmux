@@ -15,6 +15,7 @@ mod layers;
 mod native;
 pub mod palette;
 mod renderer;
+mod shaders;
 pub mod text;
 mod text_cache;
 
@@ -28,6 +29,7 @@ pub use bmux_gpu::drivers;
 pub use native::PICTURE_CAPABILITIES;
 pub use palette::{CursorOptions, DefaultCursorShape, TerminalPalette};
 pub use renderer::{
-    FrameTelemetry, NativeRenderer, PresentPolicy, PresentReport, RenderError, RendererOptions,
-    TelemetrySummary,
+    CursorLook, CursorShown, FrameTelemetry, NativeRenderer, PresentPolicy, PresentReport,
+    RenderError, RendererOptions, TelemetrySummary,
 };
+pub use shaders::{ShaderChain, ShaderEffect, ShaderScene};
