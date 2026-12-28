@@ -1,0 +1,48 @@
+# Slate theme - quiet gray-blue for long days.
+
+background           = "#1c2026"
+cursor               = "#8fb8de"
+description          = "Quiet gray-blue for long days"
+foreground           = "#d3d9e1"
+name                 = "slate"
+selection_background = "#37424f"
+
+[border]
+active   = "#8fb8de"
+inactive = "#434d59"
+
+[status]
+active_window  = "#a5c8e8"
+background     = "#16191e"
+foreground     = "#aab4c0"
+mode_indicator = "#e0b97d"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#434d59"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "single-line"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#8fb8de"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "single-line"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#e0b97d"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "thick"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

@@ -1,0 +1,49 @@
+# Dune theme - sun-bleached sand and clay.
+
+background           = "#f7eedd"
+cursor               = "#b4502a"
+description          = "Sun-bleached sand and clay"
+foreground           = "#3d3022"
+name                 = "dune"
+selection_background = "#ebd4ad"
+
+[border]
+active   = "#b4502a"
+inactive = "#d3bf9c"
+
+[status]
+active_window  = "#94401f"
+background     = "#ecdfc6"
+foreground     = "#665440"
+mode_indicator = "#20646a"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#d3bf9c"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "dotted"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#b4502a"
+glyphs_custom = []
+gradient_axis = "vertical"
+gradient_from = "#b4502a"
+gradient_to   = "#a87608"
+style         = "thick"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#20646a"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "double"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

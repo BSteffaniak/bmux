@@ -1,0 +1,49 @@
+# Porcelain theme - cool white, cobalt glaze.
+
+background           = "#f6f8fc"
+cursor               = "#2f5fd0"
+description          = "Cool white, cobalt glaze"
+foreground           = "#1f2a3d"
+name                 = "porcelain"
+selection_background = "#cfdcf6"
+
+[border]
+active   = "#2f5fd0"
+inactive = "#bcc8dc"
+
+[status]
+active_window  = "#264fb4"
+background     = "#e7ecf6"
+foreground     = "#45536b"
+mode_indicator = "#0a6a6a"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#bcc8dc"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "rounded"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#2f5fd0"
+glyphs_custom = []
+gradient_axis = "horizontal"
+gradient_from = "#2f5fd0"
+gradient_to   = "#0d8f8f"
+style         = "thick"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#0a6a6a"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "heavy-double"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

@@ -1,0 +1,49 @@
+# Moss theme - deep forest, soft light.
+
+background           = "#121a16"
+cursor               = "#a5d46a"
+description          = "Deep forest, soft light"
+foreground           = "#d6e2d3"
+name                 = "moss"
+selection_background = "#2a3d31"
+
+[border]
+active   = "#7fbf7a"
+inactive = "#34473a"
+
+[status]
+active_window  = "#b4de7d"
+background     = "#0c120f"
+foreground     = "#aabfab"
+mode_indicator = "#e6c86e"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#34473a"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "rounded"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#7fbf7a"
+glyphs_custom = []
+gradient_axis = "vertical"
+gradient_from = "#4fae7b"
+gradient_to   = "#c3dc6b"
+style         = "rounded"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#e6c86e"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "thick"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

@@ -1,0 +1,49 @@
+# Aurora theme - teal to violet over a polar night.
+
+background           = "#0c1220"
+cursor               = "#6ee7c8"
+description          = "Teal to violet over a polar night"
+foreground           = "#dbe6f5"
+name                 = "aurora"
+selection_background = "#22314e"
+
+[border]
+active   = "#6ee7c8"
+inactive = "#2f3d5a"
+
+[status]
+active_window  = "#6ee7c8"
+background     = "#080d18"
+foreground     = "#aebdd6"
+mode_indicator = "#c4a5ff"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#2f3d5a"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "rounded"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#6ee7c8"
+glyphs_custom = []
+gradient_axis = "diagonal"
+gradient_from = "#45e0b8"
+gradient_to   = "#a779ff"
+style         = "thick"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#c4a5ff"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "heavy-double"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

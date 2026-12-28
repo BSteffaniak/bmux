@@ -1,0 +1,49 @@
+# Harbor theme - night water and lamplight.
+
+background           = "#0f1724"
+cursor               = "#ffb454"
+description          = "Night water and lamplight"
+foreground           = "#d5deeb"
+name                 = "harbor"
+selection_background = "#24354f"
+
+[border]
+active   = "#5aa9e6"
+inactive = "#33445e"
+
+[status]
+active_window  = "#ffb454"
+background     = "#0a101a"
+foreground     = "#a9b9cf"
+mode_indicator = "#7fd1ae"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#33445e"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "rounded"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#5aa9e6"
+glyphs_custom = []
+gradient_axis = "horizontal"
+gradient_from = "#5aa9e6"
+gradient_to   = "#ffb454"
+style         = "rounded"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#ffb454"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "thick"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

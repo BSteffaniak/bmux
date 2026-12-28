@@ -1,0 +1,49 @@
+# Copper theme - patina on old metal.
+
+background           = "#17191a"
+cursor               = "#e39a6b"
+description          = "Patina on old metal"
+foreground           = "#e3dcd2"
+name                 = "copper"
+selection_background = "#3b3a34"
+
+[border]
+active   = "#d98b5f"
+inactive = "#454540"
+
+[status]
+active_window  = "#eba97d"
+background     = "#101212"
+foreground     = "#bfb5a7"
+mode_indicator = "#6fc7b2"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#454540"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "dashed"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#d98b5f"
+glyphs_custom = []
+gradient_axis = "vertical"
+gradient_from = "#d98b5f"
+gradient_to   = "#4fb8a2"
+style         = "heavy-double"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#6fc7b2"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "double"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

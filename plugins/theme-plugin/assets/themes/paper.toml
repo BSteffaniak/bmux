@@ -1,0 +1,48 @@
+# Paper theme - ink on warm white.
+
+background           = "#faf6ee"
+cursor               = "#1f5fa8"
+description          = "Ink on warm white"
+foreground           = "#2f2b26"
+name                 = "paper"
+selection_background = "#d9e2ec"
+
+[border]
+active   = "#1f5fa8"
+inactive = "#cbc1b0"
+
+[status]
+active_window  = "#1a5290"
+background     = "#efe8da"
+foreground     = "#5a5248"
+mode_indicator = "#96451a"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#cbc1b0"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "rounded"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#1f5fa8"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "rounded"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#96451a"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "thick"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

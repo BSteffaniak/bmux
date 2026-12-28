@@ -1,0 +1,49 @@
+# Meadow theme - early light on wet grass.
+
+background           = "#f3f8ef"
+cursor               = "#2e7d43"
+description          = "Early light on wet grass"
+foreground           = "#243326"
+name                 = "meadow"
+selection_background = "#cfe5cc"
+
+[border]
+active   = "#2e7d43"
+inactive = "#b9ccb5"
+
+[status]
+active_window  = "#25693a"
+background     = "#e3eedd"
+foreground     = "#47594a"
+mode_indicator = "#7f4f00"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#b9ccb5"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "single-line"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#2e7d43"
+glyphs_custom = []
+gradient_axis = "diagonal"
+gradient_from = "#2e7d43"
+gradient_to   = "#a07c00"
+style         = "rounded"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#7f4f00"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "thick"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

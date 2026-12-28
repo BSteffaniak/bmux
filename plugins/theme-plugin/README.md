@@ -91,6 +91,17 @@ same highest-precedence file and reports malformed overrides. Saved interactive
 provider values are restored for persisted presets across server restarts;
 configured selection bypasses those values without deleting them.
 
+## Bundled Themes
+
+- Dark: `aurora`, `copper`, `cyberpunk`, `ember`, `hacker`, `harbor`, `minimal`,
+  `moss`, `orchid`, `slate`.
+- Light: `dune`, `meadow`, `paper`, `porcelain`, `rosewater`.
+- With animated or live borders: `performance`, `pong`, `pulse-border`,
+  `rainbow-snake`, `tetris`.
+- `mode-aware` is a layer for a stack: it only colors the input modes.
+
+A theme file may have a `description` of a few words, shown in the gallery.
+
 ## Theme File Precedence
 
 User `themes/*.toml` files override bundled presets with the same filename stem.

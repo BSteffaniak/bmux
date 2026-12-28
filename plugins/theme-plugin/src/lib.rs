@@ -24,6 +24,7 @@ use std::path::Path;
 use switchy_log::{info, warn};
 
 mod appearance_wire;
+mod presets;
 mod providers;
 mod shaders;
 mod views;
@@ -816,6 +817,9 @@ impl ThemeView {
 #[serde(default)]
 struct ThemeConfig {
     name: String,
+    /// A few words about it, for the gallery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
     foreground: Option<String>,
     background: Option<String>,
     cursor: Option<String>,
@@ -949,6 +953,7 @@ impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             name: "default".to_string(),
+            description: None,
             foreground: None,
             background: None,
             cursor: None,
@@ -2821,7 +2826,7 @@ fn load_theme_catalog(config_dir_candidates: &[std::path::PathBuf]) -> Vec<Theme
         theme: ThemeConfig::default(),
     }];
 
-    for (name, text) in bundled_theme_presets() {
+    for (name, text) in bundled_theme_presets().iter().chain(presets::GALLERY) {
         if let Ok(theme) = bmux_toml::from_str::<ThemeConfig>(text) {
             upsert_theme_catalog_entry(&mut entries, (*name).to_string(), theme);
         }

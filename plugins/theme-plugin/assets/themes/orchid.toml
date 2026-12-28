@@ -1,0 +1,49 @@
+# Orchid theme - plum shadows, pink bloom.
+
+background           = "#1b1322"
+cursor               = "#f49ad1"
+description          = "Plum shadows, pink bloom"
+foreground           = "#eadff0"
+name                 = "orchid"
+selection_background = "#432f52"
+
+[border]
+active   = "#d98cf0"
+inactive = "#48375a"
+
+[status]
+active_window  = "#f7a8d8"
+background     = "#140d1a"
+foreground     = "#c5b3d1"
+mode_indicator = "#9fd0ff"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#48375a"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "rounded"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#d98cf0"
+glyphs_custom = []
+gradient_axis = "horizontal"
+gradient_from = "#f27fc1"
+gradient_to   = "#a98bff"
+style         = "double"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#9fd0ff"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "thick"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"

@@ -1,0 +1,49 @@
+# Ember theme - warm coals in a dark room.
+
+background           = "#1a1413"
+cursor               = "#ff8a4c"
+description          = "Warm coals in a dark room"
+foreground           = "#eaddd3"
+name                 = "ember"
+selection_background = "#43302a"
+
+[border]
+active   = "#ff8a4c"
+inactive = "#4b3a35"
+
+[status]
+active_window  = "#ff9d66"
+background     = "#130e0d"
+foreground     = "#cbb8ab"
+mode_indicator = "#f2c14e"
+
+[plugins."bmux.decoration"]
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#4b3a35"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "single-line"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#ff8a4c"
+glyphs_custom = []
+gradient_axis = "diagonal"
+gradient_from = "#ff5d5d"
+gradient_to   = "#ffb347"
+style         = "thick"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#f2c14e"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "heavy-double"
+
+[plugins."bmux.decoration".badges]
+exited  = "○"
+running = "●"
