@@ -1942,3 +1942,112 @@ fn typed_arrays_inherit_no_names_that_are_numbers() {
         ",,,own,own,own,3,3,3",
     );
 }
+
+#[test]
+fn properties_are_added_in_a_loop() {
+    // The same assignment for many objects, and something else about the last ones.
+    let tools = "function Point(x) { this.x = x; this.y = 1; }
+         const add = (o, v) => { 'use strict'; try { o.z = v; } catch (e) { return e.name; } return Object.keys(o).join('') + o.z; };
+         const run = (change, make = () => new Point(1)) => {
+             let out = [];
+             for (let i = 0; i < 40; i++) {
+                 if (i === 30) change();
+                 const o = make(i);
+                 out.push(add(o, i));
+             }
+             return out[29] + '>' + out[30] + '>' + out[39];
+         };";
+    for (code, expected) in [
+        ("run(() => {})", "xyz29>xyz30>xyz39"),
+        // The prototype gets a setter, or a property that cannot be written.
+        (
+            "let got = 0; run(() => Object.defineProperty(Point.prototype, 'z', { get: () => 7, set(v) { got += v; } })) + got",
+            "xyz29>xy7>xy7345",
+        ),
+        (
+            "run(() => Object.defineProperty(Object.prototype, 'z', { get: () => 7, set() {}, configurable: true }))",
+            "xyz29>xy7>xy7",
+        ),
+        (
+            "run(() => Object.defineProperty(Point.prototype, 'z', { value: 8 }))",
+            "xyz29>TypeError>TypeError",
+        ),
+        (
+            "run(() => { Point.prototype.z = 3; })",
+            "xyz29>xyz30>xyz39",
+        ),
+        // Another prototype, that of all or of one.
+        (
+            "run(() => Object.setPrototypeOf(Point.prototype, { set z(v) {}, get z() { return 5; } }))",
+            "xyz29>xy5>xy5",
+        ),
+        (
+            "run(() => {}, (i) => i < 30 ? new Point(1) : Object.setPrototypeOf(new Point(1), { set z(v) {}, get z() { return 5; } }))",
+            "xyz29>xy5>xy5",
+        ),
+        // Objects that take no more.
+        (
+            "run(() => {}, (i) => i < 30 ? new Point(1) : Object.preventExtensions(new Point(1)))",
+            "xyz29>TypeError>TypeError",
+        ),
+        (
+            "run(() => {}, (i) => i < 30 ? new Point(1) : Object.freeze(new Point(1)))",
+            "xyz29>TypeError>TypeError",
+        ),
+        // One that is a prototype itself: those that inherit from it see what it got.
+        (
+            "let all = []; const kids = [];
+             run(() => {}, (i) => { const o = new Point(1); if (i > 30) { const kid = Object.create(o); all.push(kid.z); kids.push(kid); } return o; });
+             all.join('') + kids.map((k) => k.z).join()",
+            "31,32,33,34,35,36,37,38,39",
+        ),
+        (
+            "let names = ''; run(() => {}, (i) => i < 30 ? new Point(1) : new Proxy(new Point(1), { set(o, k, v) { names += k; return Reflect.set(o, k, v + 1); } })) + names",
+            "xyz29>xyz31>xyz40zzzzzzzzzz",
+        ),
+    ] {
+        check(&format!("{tools} {code}"), expected);
+    }
+    // Objects of the same shape that differ in something else, with any number of properties: some
+    // have room for one more.
+    check(
+        "const wrong = [], proto = { set z(v) { this.got = v; }, get z() { return 5; } };
+         const add = () => Function('o', 'v', '\"use strict\"; try { o.z = v; } catch (e) { return e.name; } return Object.keys(o).length + \"/\" + o.z;');
+         const nan = () => Function('o', 'o.NaN = 1; return Object.keys(o).length;');
+         for (let n = 0; n < 12; n++) {
+             const fill = (o) => { for (let i = 0; i < n; i++) o['p' + i] = i; return o; };
+             const see = (of, make, name, expected, base = () => ({})) => {
+                 const set = of();
+                 for (let i = 0; i < 9; i++) set(fill(base()), i);
+                 const got = set(make(), 1);
+                 if (got !== expected) wrong.push([n, name, got]);
+             };
+             see(add, () => fill(Object.create(proto)), 'prototype', n + 1 + '/5');
+             see(add, () => Object.preventExtensions(fill({})), 'not extensible', 'TypeError');
+             see(add, () => Object.freeze(fill({})), 'frozen', 'TypeError');
+             see(nan, () => fill(new Uint8Array(1)), 'number', n + 1, () => Object.create(Uint8Array.prototype));
+             // One that inherits from it learns what it got.
+             const parent = fill({}), kid = Object.create(parent), read = Function('o', 'return o.z');
+             for (let i = 0; i < 9; i++) read(kid);
+             see(add, () => parent, 'parent', n + 1 + '/1');
+             if (read(kid) !== 1) wrong.push([n, 'kid', read(kid)]);
+         }
+         wrong.join(' ') || 'right'",
+        "right",
+    );
+    // Objects that look like ordinary ones and do something else with the name.
+    check(
+        "const wrong = [], ordinary = [], put = (o, v) => { o.a = 1; o.Infinity = v; return Object.keys(o).join(); }, size = (o, v) => { o.a = 1; try { o.length = v; } catch (e) { return e.name; } return o.length; };
+         const strict = (o, v) => { 'use strict'; o.a = 1; try { o.length = v; } catch (e) { return e.name; } return o.length; };
+         const as = (o) => Object.setPrototypeOf(o, Object.prototype);
+         for (let i = 0; i < 6; i++) {
+             if (put({}, i) !== 'a,Infinity') wrong.push('object');
+             if (put(as(new Uint8Array(1)), i) !== '0,a') wrong.push('typed array');
+             if (size({}, 2) !== 2 || strict({}, 2) !== 2) wrong.push('length');
+             if (strict(as(new String('abc')), 1) !== 'TypeError') wrong.push('string');
+             const list = as([1, 2, 3]); if (strict(list, 1) !== 1 || 1 in list) wrong.push('array');
+         }
+         wrong.join(' ') || 'right'",
+        "right",
+    );
+}

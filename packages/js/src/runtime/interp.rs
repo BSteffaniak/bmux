@@ -819,6 +819,9 @@ impl Runtime {
                                 self.heap.obj_mut_storing(g, &v).set_slot_at(e.slot, v);
                                 continue;
                             }
+                            if e.kind == IcKind::Transition && self.add_known(g, ic, &r!(src)) {
+                                continue;
+                            }
                         }
                         slow!(i);
                     }
@@ -1191,9 +1194,35 @@ impl Runtime {
         Ok(())
     }
 
-    /// Executes one instruction outside the fast paths of [`Runtime::exec`] (the full
-    /// implementation of every instruction). The current frame is the top one, and its `pc`
-    /// already points past `instr`.
+    /// Executes one instruction outside the fast paths of [`Runtime::exec`]. The current frame is
+    /// the top one, and its `pc` already points past `instr`.
+    #[inline(never)]
+    fn exec_slow(&mut self, instr: Instr, pc: usize, entry: usize) -> JsResult<Flow> {
+        // Neither calls a script nor allocates a cell: `exec_any` prepares for that, which costs
+        // more than these do.
+        let is_done = match instr {
+            Instr::SetProp { obj, name, src, ic } => self.set_prop_known(obj, name, src, ic),
+            _ => false,
+        };
+        if is_done {
+            return Ok(Flow::Next);
+        }
+        self.exec_any(instr, pc, entry)
+    }
+
+    /// `SetProp` if the shared cache knows how; returns whether it did.
+    #[inline(never)] // `exec_slow` stays small.
+    fn set_prop_known(&mut self, obj: u16, name: u32, src: u16, ic: u32) -> bool {
+        let frame = &self.frames[self.frames.len() - 1];
+        let Some(g) = self.stack[frame.base + usize::from(obj)].as_object() else {
+            return false;
+        };
+        let v = self.stack[frame.base + usize::from(src)].clone();
+        let code = Rc::clone(&frame.code);
+        self.set_prop_cached(g, name, &v, ic, &code)
+    }
+
+    /// Executes any instruction, in the full implementation of all of them (see `exec_slow`).
     #[inline(never)]
     #[allow(
         clippy::too_many_lines,
@@ -1202,7 +1231,7 @@ impl Runtime {
         unused_assignments
     )] // The complete instruction set; `reload!` keeps every frame local current even where
     // the instruction ends right after it.
-    fn exec_slow(&mut self, mut instr: Instr, pc: usize, entry: usize) -> JsResult<Flow> {
+    fn exec_any(&mut self, mut instr: Instr, pc: usize, entry: usize) -> JsResult<Flow> {
         self.drop_pins();
         let mut fi = self.frames.len() - 1;
         let mut code: Rc<FunctionCode> = self.frames[fi].code.clone();
@@ -1856,16 +1885,6 @@ impl Runtime {
                     r!(dst) = Val::from(v);
                 }
                 Instr::SetProp { obj, name, src, ic } => {
-                    if let Some(g) = r!(obj).as_object() {
-                        let e = code.feedback.prop(ic);
-                        if e.kind == IcKind::Own
-                            && self.heap.obj(g).shape().map(|s| s + 1) == Some(e.shape)
-                        {
-                            let v = r!(src).clone();
-                            self.heap.obj_mut_storing(g, &v).set_slot_at(e.slot, v);
-                            break 'body;
-                        }
-                    }
                     // A cached setter that is bytecode runs in this loop (its result is dropped).
                     if let Some(g) = r!(obj).as_object()
                         && let Some(f) =
@@ -1884,7 +1903,11 @@ impl Runtime {
                         break 'body;
                     }
                     let (o, v) = (r!(obj).get(), r!(src).get());
-                    self.set_prop_ic(&o, Atom(name), v, ic, &code)?;
+                    if let Value::Object(g) = o {
+                        self.set_prop_miss(g, &o, Atom(name), v, ic, &code)?;
+                    } else {
+                        self.put_v(&o, PropertyKey::Atom(Atom(name)), v, code.strict)?;
+                    }
                 }
                 Instr::GetElem { dst, obj, key } => {
                     if let (Some(g), Some(n)) = (r!(obj).as_object(), r!(key).as_number()) {
@@ -3157,63 +3180,66 @@ impl Runtime {
         self.get_with_receiver(g, PropertyKey::Atom(name), obj)
     }
 
+    /// Adds a property to `g` as site `ic` of the running function did it to another object, if
+    /// `g` has the shape of that one, nothing that matters has changed since then, and there is
+    /// room for one more; returns whether it did.
+    #[inline(never)] // The loop of the interpreter stays small.
+    fn add_known(&mut self, g: Gc, ic: u32, v: &Val) -> bool {
+        let e = self.frames[self.frames.len() - 1].code.feedback.prop(ic);
+        self.heap.obj(g).shape().map(|s| s + 1) == Some(e.shape) && self.add_cached(g, &e, v)
+    }
+
+    /// Does that when `g` has the shape.
     #[inline]
-    fn set_prop_ic(
-        &mut self,
-        obj: &Value,
-        name: Atom,
-        v: Value,
-        ic: u32,
-        code: &FunctionCode,
-    ) -> JsResult<()> {
-        if let Value::Object(g) = obj {
-            let epoch = self.shapes.epoch();
-            if let Some(shape) = self.heap.obj(*g).shape() {
-                // The site's entry, then (a polymorphic site) the shared cache's.
-                let site = code.feedback.prop(ic);
-                for shared in [false, true] {
-                    let e = if shared {
-                        match self.set_cached(*g, shape, name) {
-                            Some(m) => m,
-                            None => break,
-                        }
-                    } else if site.shape == shape + 1 {
-                        site
-                    } else {
-                        continue;
-                    };
-                    let live = self.shapes.is_live(e.holder);
-                    let o = self.heap.obj_mut(*g);
-                    let done = match e.kind {
-                        IcKind::Own => {
-                            o.set_slot_at(e.slot, Val::from(&v));
-                            true
-                        }
-                        IcKind::Transition
-                            if o.extensible()
-                                && !o.is_proto()
-                                && !o.slots_full()
-                                && e.epoch == epoch
-                                && proto_key(o.proto) == e.proto
-                                && live =>
-                        {
-                            o.push_slot(e.holder, Val::from(&v));
-                            self.heap.note_growth(24);
-                            true
-                        }
-                        _ => false,
-                    };
-                    if done {
-                        if shared {
-                            code.feedback.set_prop(ic, e);
-                        }
-                        return Ok(());
-                    }
-                }
-            }
-            return self.set_prop_miss(*g, obj, name, v, ic, code);
+    fn add_cached(&mut self, g: Gc, e: &IcEntry, v: &Val) -> bool {
+        let o = self.heap.obj(g);
+        if !(e.epoch == self.shapes.epoch()
+            && proto_key(o.proto) == e.proto
+            // Not to arrays: their `length` is no name of the shape, so one that has the shape
+            // of an ordinary object without it would get a second one.
+            && !matches!(o.kind, ObjectKind::Array { .. })
+            && ic_kind_ok(&o.kind)
+            && o.extensible()
+            && !o.is_proto()
+            && !o.slots_full()
+            && self.shapes.is_live(e.holder))
+        {
+            return false;
         }
-        self.put_v(obj, PropertyKey::Atom(name), v, code.strict)
+        self.heap
+            .obj_mut_storing(g, v)
+            .push_slot(e.holder, v.clone());
+        self.heap.note_growth(24);
+        true
+    }
+
+    /// Sets the property of `g` that `code` has as its name `name` to `v` if the shared cache knows
+    /// how, for places that see objects of several kinds; the site gets its entry then. Returns
+    /// whether it did.
+    #[inline]
+    fn set_prop_cached(&mut self, g: Gc, name: u32, v: &Val, ic: u32, code: &FunctionCode) -> bool {
+        let Some(shape) = self.heap.obj(g).shape() else {
+            return false;
+        };
+        // (The loop has asked the entry of the site.)
+        let site = code.feedback.prop(ic);
+        if site.shape == shape + 1 && site.kind == IcKind::Setter {
+            return false;
+        }
+        let name = code.names()[name as usize];
+        let Some(e) = self.set_cached(g, shape, name) else {
+            return false;
+        };
+        match e.kind {
+            IcKind::Own => self
+                .heap
+                .obj_mut_storing(g, v)
+                .set_slot_at(e.slot, v.clone()),
+            IcKind::Transition if self.add_cached(g, &e, v) => {}
+            _ => return false,
+        }
+        code.feedback.set_prop(ic, e);
+        true
     }
 
     /// `DefineNamed` off its cache: defines the property and records the shape transition
@@ -3286,26 +3312,12 @@ impl Runtime {
             && !(name == names::LENGTH && matches!(o.kind, ObjectKind::Array { .. }))
             && let Some(e) = self.set_cached(g, shape, name)
         {
-            let epoch = self.shapes.epoch();
-            let live = self.shapes.is_live(e.holder);
-            let o = self.heap.obj_mut(g);
             match e.kind {
                 IcKind::Own => {
-                    o.set_slot_at(e.slot, Val::from(&v));
+                    self.heap.obj_mut(g).set_slot_at(e.slot, Val::from(&v));
                     return Ok(());
                 }
-                IcKind::Transition
-                    if o.extensible()
-                        && !o.is_proto()
-                        && !o.slots_full()
-                        && e.epoch == epoch
-                        && proto_key(o.proto) == e.proto
-                        && live =>
-                {
-                    o.push_slot(e.holder, Val::from(&v));
-                    self.heap.note_growth(24);
-                    return Ok(());
-                }
+                IcKind::Transition if self.add_cached(g, &e, &Val::from(&v)) => return Ok(()),
                 _ => {}
             }
         }
