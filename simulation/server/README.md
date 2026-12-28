@@ -37,6 +37,13 @@ must outlast the crash though nobody asked for a save. Half
 the time a server is left up until a tab change is answered, so that there is
 something to lose.
 
+With `SIMULATOR_PTY_FAULTS`, terminals have faults: the system sometimes refuses
+to start a process, and reads and writes are interrupted or cut short. A new
+session or tab, or a playbook, whose program is refused is no finding when the
+answer says so and nothing of it is left: the client asks again. A restored pane
+whose shell is refused stays, and says why when typed into; the client restarts
+it. Any other answer is a finding, with faults too.
+
 `SERVER_SIM_LOG=debug` (or `bmux_server=debug`) prints bmux's own logs.
 
 `tests/processes.rs` starts simulated processes through the plugin SDK's process

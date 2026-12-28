@@ -24,3 +24,6 @@
 15 SERVER_SIM_PANES=1 # the program playing a playbook went on after its server was killed
 20 SERVER_SIM_PANES=1 # the same
 142 SERVER_SIM_PANES=1 # not a bug: four clients waited for a server to start, and one's greeting took longer than the five seconds a server waits
+337184488545059777 62756084490302 SERVER_SIM_PANES=1 SIMULATOR_PTY_FAULTS=0.1 SIMULATOR_SCHEDULE_STRATEGY=swarm SIMULATOR_WEAK_MEMORY=swarm SIMULATOR_ASYNC_WORKERS=swarm # typing into a pane whose shell could not start again was told that the session does not exist
+10339416015260671732 26542079863287 SERVER_SIM_PANES=1 SIMULATOR_PTY_FAULTS=0.1 SIMULATOR_SCHEDULE_STRATEGY=swarm SIMULATOR_WEAK_MEMORY=swarm SIMULATOR_ASYNC_WORKERS=swarm # the same
+13762847267737432084 54133521937155 SERVER_SIM_PANES=1 SIMULATOR_PTY_FAULTS=0.1 SIMULATOR_SCHEDULE_STRATEGY=swarm SIMULATOR_WEAK_MEMORY=swarm SIMULATOR_ASYNC_WORKERS=swarm # the same

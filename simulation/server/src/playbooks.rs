@@ -27,7 +27,7 @@ use crate::{
     Connected, Invariant, Machine, connect,
     host::SETTLE,
     one_in_of,
-    panes::{Lost, lost},
+    panes::{Lost, lost, no_process},
 };
 
 /// The program that plays them, which the client names.
@@ -102,8 +102,8 @@ struct State {
     running: u64,
     /// The runs whose owners are watched, by the program that watches.
     owners: BTreeMap<String, OwnerGone>,
-    /// [`Machine::downs`] of the servers that have an attempt that was never cleaned up.
-    messes: Vec<u64>,
+    /// [`Machine::downs`] of the server that has an attempt, by the attempt.
+    servers: BTreeMap<u64, u64>,
 }
 
 /// A program that runs.
@@ -129,9 +129,22 @@ impl Playbooks {
         self.state().played.get(&attempt).copied().unwrap_or(0)
     }
 
+    fn fate(&self, attempt: u64) -> Fate {
+        self.state()
+            .fates
+            .get(&attempt)
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// Whether the server that went down as the `downs`th may say that it could not clean up.
     pub fn may_leave_a_mess(&self, downs: u64) -> bool {
-        self.state().messes.contains(&downs)
+        let state = self.state();
+        state.fates.iter().any(|(attempt, fate)| {
+            // One whose server is not known was restarted, and the client never heard so.
+            let server = state.servers.get(attempt);
+            fate.leaves_a_mess() && server.is_none_or(|server| *server == downs)
+        })
     }
 
     /// Whether every program ends by itself now that its server is gone.
@@ -184,8 +197,7 @@ fn play(process: &mut Process, playbooks: &Playbooks) -> Result<(), String> {
     let attempt = variable("BMUX_PLAYBOOK_MANAGED_GENERATION")?
         .parse()
         .map_err(text)?;
-    let fate = playbooks.state().fates.get(&attempt).copied();
-    let fate = fate.unwrap_or_default();
+    let fate = playbooks.fate(attempt);
     if let Ok(probe) = variable("BMUX_PLAYBOOK_PROTOCOL_PROBE") {
         process.sleep(Duration::from_millis(draw(100)));
         return match fate {
@@ -212,7 +224,11 @@ fn play(process: &mut Process, playbooks: &Playbooks) -> Result<(), String> {
             .state()
             .owners
             .insert(watched.clone(), owner.clone());
-        process.spawn(&[WATCH, &watched], false).map_err(text)?;
+        if let Err(error) = process.spawn(&[WATCH, &watched], false) {
+            // The engine without the thread that watches: it ends before it can clean up.
+            playbooks.state().fates.insert(attempt, Fate::Dies);
+            return Err(text(error));
+        }
     }
     let mut control =
         ManagedRun::new(root, Some(runtime_dir.into()), attempt, owner).map_err(text)?;
@@ -340,8 +356,13 @@ pub async fn client(machine: Arc<Machine>, count: u64) {
 /// An attempt the client looks at.
 struct Watched {
     attempt: u64,
-    fate: Fate,
     actions: u64,
+}
+
+/// Whether `seen` ended before it played, as the system could not start its program: cleaned up,
+/// and saying so.
+fn never_started(seen: &Attempt) -> bool {
+    seen.phase == "failed" && seen.cleanup_acknowledged && no_process(&seen.diagnostic)
 }
 
 fn wrong(machine: &Machine, current: &Connected, what: impl std::fmt::Debug) -> Lost {
@@ -362,6 +383,11 @@ fn answered<R: std::fmt::Debug, E: std::fmt::Debug>(
 }
 
 impl Watched {
+    /// What becomes of its program, as is known now: one that was to play may break.
+    fn fate(&self, machine: &Machine) -> Fate {
+        machine.playbooks.fate(self.attempt)
+    }
+
     /// Look at it until `enough`.
     async fn until(
         &self,
@@ -374,8 +400,8 @@ impl Watched {
         loop {
             let answer = playbook_state::client::status(&mut current.client, self.attempt).await;
             let seen = answered(machine, current, "looking at a playbook", answer)?;
-            if seen.phase == "cleanup-failed" && !self.fate.leaves_a_mess() {
-                return Err(wrong(machine, current, (self.fate, seen)));
+            if seen.phase == "cleanup-failed" && !self.fate(machine).leaves_a_mess() {
+                return Err(wrong(machine, current, (self.fate(machine), seen)));
             }
             if seen.cleanup_acknowledged && switchy_fs::exists(&seen.runtime_dir) {
                 return Err(wrong(machine, current, ("its directory is left", seen)));
@@ -384,7 +410,7 @@ impl Watched {
                 return Ok(seen);
             }
             if deadline.remaining().is_zero() {
-                return Err(wrong(machine, current, (what, self.fate, seen)));
+                return Err(wrong(machine, current, (what, self.fate(machine), seen)));
             }
             switchy_async::time::sleep(Duration::from_millis(1 + draw(40))).await;
         }
@@ -398,6 +424,9 @@ impl Watched {
             answered(machine, current, "stepping a playbook", answer)?;
             let deadline = switchy_time::Instant::now() + SETTLE;
             while machine.playbooks.played(self.attempt) < allowed {
+                if self.fate(machine) != Fate::Plays {
+                    return Ok(());
+                }
                 if deadline.remaining().is_zero() {
                     return Err(wrong(machine, current, "a step was never played"));
                 }
@@ -425,24 +454,34 @@ impl Watched {
     ) -> Result<Attempt, Lost> {
         let started = |seen: &Attempt| !matches!(seen.phase.as_str(), "probing" | "starting");
         let seen = self.until(machine, current, "starting", started).await?;
-        if matches!(self.fate, Fate::Old | Fate::Silent) {
+        if never_started(&seen) {
+            return Ok(seen);
+        }
+        let fate = self.fate(machine);
+        if matches!(fate, Fate::Old | Fate::Silent) {
             if seen.phase != "failed" && seen.phase != "stopping" {
-                return Err(wrong(machine, current, (self.fate, seen)));
+                return Err(wrong(machine, current, (fate, seen)));
             }
             let failed = |seen: &Attempt| seen.phase == "failed" && seen.cleanup_acknowledged;
             return self.until(machine, current, "failing", failed).await;
         }
         if paused {
-            if self.fate == Fate::Plays {
+            if fate == Fate::Plays {
                 self.steps(machine, current).await?;
             }
             let answer =
                 playbook_commands::client::resume_script(&mut current.client, self.attempt).await;
             answered(machine, current, "resuming a playbook", answer)?;
         }
-        if self.fate == Fate::Plays && one_in(2) {
-            let complete = |seen: &Attempt| seen.phase == "script-complete";
-            self.until(machine, current, "playing", complete).await?;
+        if self.fate(machine) == Fate::Plays && one_in(2) {
+            // One that breaks meanwhile leaves a mess, and never completes.
+            let complete = |seen: &Attempt| {
+                matches!(seen.phase.as_str(), "script-complete" | "cleanup-failed")
+            };
+            let seen = self.until(machine, current, "playing", complete).await?;
+            if seen.phase == "cleanup-failed" {
+                return Ok(seen);
+            }
             if machine.playbooks.played(self.attempt) != self.actions {
                 return Err(wrong(machine, current, "it did not play every action"));
             }
@@ -451,11 +490,10 @@ impl Watched {
         }
         let answer = playbook_commands::client::stop(&mut current.client, self.attempt).await;
         answered(machine, current, "stopping a playbook", answer)?;
-        let messy = self.fate.leaves_a_mess();
-        // One that was to break may have been stopped before.
+        // One that was to break may have been stopped before. That one with nothing to clean up
+        // after says so is checked wherever it is looked at.
         let ended = |seen: &Attempt| {
-            (seen.phase == "settled" && seen.cleanup_acknowledged)
-                || (messy && seen.phase == "cleanup-failed")
+            (seen.phase == "settled" && seen.cleanup_acknowledged) || seen.phase == "cleanup-failed"
         };
         self.until(machine, current, "ending", ended).await
     }
@@ -499,15 +537,13 @@ async fn run(machine: &Machine, current: &mut Connected, number: u64) -> Result<
     }
     let mut watched = Watched {
         attempt: prepared.generation,
-        fate: Fate::drawn(),
         actions,
     };
+    let fate = Fate::drawn();
     {
         let mut state = machine.playbooks.state();
-        state.fates.insert(watched.attempt, watched.fate);
-        if watched.fate.leaves_a_mess() {
-            state.messes.push(current.downs);
-        }
+        state.fates.insert(watched.attempt, fate);
+        state.servers.insert(watched.attempt, current.downs);
     }
     let paused = one_in(2);
     if paused {
@@ -515,10 +551,26 @@ async fn run(machine: &Machine, current: &mut Connected, number: u64) -> Result<
             playbook_commands::client::pause_script(&mut current.client, watched.attempt).await;
         answered(machine, current, "pausing a playbook", answer)?;
     }
-    let answer = playbook_commands::client::start(&mut current.client, watched.attempt).await;
-    answered(machine, current, "starting a playbook", answer)?;
+    loop {
+        let answer = playbook_commands::client::start(&mut current.client, watched.attempt).await;
+        match answer {
+            // It is still prepared: somebody starts it again.
+            Ok(Err(refused)) if no_process(&refused) => {}
+            answer => {
+                answered(machine, current, "starting a playbook", answer)?;
+                break;
+            }
+        }
+    }
     let ended = watched.plays(machine, current, paused).await?;
-    let again = playbook_commands::client::restart(&mut current.client, watched.attempt).await;
+    let again = loop {
+        let again = playbook_commands::client::restart(&mut current.client, watched.attempt).await;
+        match again {
+            // Nothing came of it: somebody asks again.
+            Ok(Err(refused)) if no_process(&refused) => {}
+            again => break again,
+        }
+    };
     if !ended.cleanup_acknowledged {
         return match again {
             Ok(Err(_refused)) => Ok(()),
@@ -532,6 +584,10 @@ async fn run(machine: &Machine, current: &mut Connected, number: u64) -> Result<
     let again = answered(machine, current, "restarting a playbook", again)?;
     // The program is the same, and this time it plays.
     watched.attempt = again.generation;
-    watched.fate = Fate::Plays;
+    machine
+        .playbooks
+        .state()
+        .servers
+        .insert(watched.attempt, current.downs);
     watched.plays(machine, current, false).await.map(drop)
 }
