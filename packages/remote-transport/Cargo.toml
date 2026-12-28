@@ -25,6 +25,8 @@ switchy_async = { workspace = true, features = [
 switchy_digest = { workspace = true }
 switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
+switchy_process = { workspace = true }
+switchy_pty = { workspace = true }
 switchy_random = { workspace = true }
 switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
@@ -83,6 +85,8 @@ simulator = [
     "switchy_async/thread-simulator",
     "switchy_fs/simulator",
     "switchy_p2p/simulator",
+    "switchy_process/simulator",
+    "switchy_pty/simulator",
     "switchy_random/simulator",
     "switchy_thread/simulator",
     "switchy_time/simulator",
@@ -93,4 +97,5 @@ simulator = [
 # Windows's storage. A simulation has Unix's directory handles on every system.
 [package.metadata.switchy.simulation]
 native      = ["storage/windows.rs", "storage/windows_security.rs"]
-os-named-in = ["storage.rs", "storage/unix.rs"]
+# Only Unix says which signal ended a process.
+os-named-in = ["command/host.rs", "storage.rs", "storage/unix.rs"]
