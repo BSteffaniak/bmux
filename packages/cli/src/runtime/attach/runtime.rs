@@ -6092,6 +6092,7 @@ impl<T: AttachTerminal> super::reconnect::ReconnectHost for NativeReconnectHost<
             };
             Ok(match banner_input(&AttachHostEvent::Terminal(event)) {
                 BannerInput::Key(key) => ReconnectInput::Key(key),
+                BannerInput::Typed => ReconnectInput::Typed,
                 BannerInput::Repaint => ReconnectInput::Repaint,
                 BannerInput::Close => ReconnectInput::Closed(AttachExitReason::Detached),
                 BannerInput::Drop | BannerInput::Other => ReconnectInput::Ignored,
@@ -8025,6 +8026,7 @@ impl<T: AttachHost + ?Sized> super::reconnect::ReconnectHost for ReconnectBanner
             outage.note(&event);
             Ok(match banner_input(&event) {
                 BannerInput::Key(key) => ReconnectInput::Key(key),
+                BannerInput::Typed => ReconnectInput::Typed,
                 BannerInput::Repaint => ReconnectInput::Repaint,
                 BannerInput::Close => ReconnectInput::Closed(AttachExitReason::Detached),
                 BannerInput::Drop | BannerInput::Other => ReconnectInput::Ignored,
@@ -8054,6 +8056,8 @@ impl<T: AttachHost + ?Sized> super::reconnect::ReconnectHost for ReconnectBanner
 enum BannerInput {
     /// A plain key press the banner may answer.
     Key(char),
+    /// Anything else that was typed or pasted: dropped.
+    Typed,
     /// The screen changed size or was uncovered: paint the banner again.
     Repaint,
     /// The host closed the view: an explicit detach.
@@ -8065,10 +8069,20 @@ enum BannerInput {
 }
 
 fn banner_input(event: &AttachHostEvent) -> BannerInput {
-    use bmux_frontend_runtime::input::InputEvent;
+    use bmux_frontend_runtime::input::{InputEvent, KeyPhase};
     match event {
+        AttachHostEvent::Terminal(Event::Key(KeyEvent {
+            kind: KeyEventKind::Release,
+            ..
+        }))
+        | AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Key(
+            bmux_frontend_runtime::input::KeyEvent {
+                phase: KeyPhase::Release,
+                ..
+            },
+        ))) => BannerInput::Drop,
         AttachHostEvent::Terminal(Event::Key(key)) => {
-            banner_key(key).map_or(BannerInput::Drop, BannerInput::Key)
+            banner_key(key).map_or(BannerInput::Typed, BannerInput::Key)
         }
         AttachHostEvent::Terminal(Event::Resize(..) | Event::FocusGained)
         | AttachHostEvent::Native(
@@ -8079,20 +8093,23 @@ fn banner_input(event: &AttachHostEvent) -> BannerInput {
                 .and_then(|key| key.to_terminal())
                 .as_ref()
                 .and_then(banner_key)
-                .map_or(BannerInput::Drop, BannerInput::Key)
+                .map_or(BannerInput::Typed, BannerInput::Key)
         }
         // Losing the keyboard is not input: a banner must not hide it.
         AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Focus(false))) => {
             BannerInput::Other
         }
-        AttachHostEvent::Terminal(Event::Mouse(_) | Event::Paste(_))
+        AttachHostEvent::Terminal(Event::Paste(_))
+        | AttachHostEvent::Native(
+            NativeAttachEvent::Input(InputEvent::Ime(_)) | NativeAttachEvent::PasteFromClipboard,
+        ) => BannerInput::Typed,
+        AttachHostEvent::Terminal(Event::Mouse(_))
         | AttachHostEvent::Native(
             NativeAttachEvent::Input(_)
             | NativeAttachEvent::PointerAt { .. }
             | NativeAttachEvent::Mouse { .. }
             | NativeAttachEvent::Motion { .. }
             | NativeAttachEvent::Scroll { .. }
-            | NativeAttachEvent::PasteFromClipboard
             | NativeAttachEvent::CopySelection
             | NativeAttachEvent::Accessibility { .. },
         ) => BannerInput::Drop,
@@ -8634,6 +8651,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // rendered; a rendered frame replaces it.
     let mut unrendered_paint: Option<UnrenderedPaint> = None;
     let reconnect_seed = super::reconnect::jitter_seed();
+    let mut banner_presses = super::connection_banner::BannerPresses::default();
     let mut loop_rate = AttachLoopRate::new();
     // The last pass left work that nothing else would wake the loop for: do it now.
     let mut pass_due = false;
@@ -8775,6 +8793,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             .into_iter()
             .flatten()
             .min();
+        let banner_takes_keys = view_state
+            .link
+            .banner()
+            .is_some_and(|banner| banner.modal());
+        banner_presses.showing(banner_takes_keys, switchy_async::time::Instant::now());
         // This pass only draws: the last one's leftovers, an expired status, or a plugin's surface
         // (the status line is one). None of these can make a refused layout come.
         let mut only_draws = false;
@@ -8827,18 +8850,16 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     .filter(super::connection_banner::ConnectionBanner::modal)
                 {
                     match banner_input(&result) {
-                        BannerInput::Key(key) => {
-                            match banner.action_for(key) {
-                                Some(super::connection_banner::BannerAction::Retry) => {
-                                    view_state.link.retry_stalled();
-                                }
-                                Some(action) => {
-                                    if let Some(reason) = super::reconnect::banner_exit(action) {
-                                        exit_reason = reason;
-                                        break 'attach_loop;
-                                    }
-                                }
-                                None => {}
+                        typed @ (BannerInput::Key(_) | BannerInput::Typed) => {
+                            let key = match typed {
+                                BannerInput::Key(key) => Some(key),
+                                _ => None,
+                            };
+                            let now = switchy_async::time::Instant::now();
+                            if banner_presses.typed(&banner, key, now)
+                                == Some(super::connection_banner::BannerAction::Retry)
+                            {
+                                view_state.link.retry_stalled();
                             }
                             break 'host_input;
                         }
@@ -9267,6 +9288,15 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             }
             }
+            // After the input: a key that is waiting to be read keeps the one before it from
+            // counting.
+            action = banner_presses.leaving(), if producer_fences.is_empty() => {
+                if let Some(reason) = super::reconnect::banner_exit(action) {
+                    exit_reason = reason;
+                    break 'attach_loop;
+                }
+            }
+
             // Armed only while a throttled window resize burst has an unapplied trailing size.
             () = async {
                 match resize_flush_deadline {

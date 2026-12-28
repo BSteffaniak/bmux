@@ -1756,13 +1756,16 @@ async fn a_lost_connection_reconnects_in_place_and_rehydrates_the_view() {
         0,
         "attach mode kept while reconnecting"
     );
-    // A key that is not the banner's is dropped (nothing to send it to).
-    handle
-        .send_event(Event::Key(KeyEvent::new(
-            KeyCode::Char('x'),
-            KeyModifiers::NONE,
-        )))
-        .unwrap();
+    // Typed on as the connection is lost: dropped (nothing to send it to), the letters of the
+    // banner's keys too.
+    for character in "dxq".chars() {
+        handle
+            .send_event(Event::Key(KeyEvent::new(
+                KeyCode::Char(character),
+                KeyModifiers::NONE,
+            )))
+            .unwrap();
+    }
 
     // Re-admitted on the new connection, then rebuilt from the server.
     eventually("the rehydrate on the new connection", || {
@@ -1797,6 +1800,7 @@ async fn a_lost_connection_reconnects_in_place_and_rehydrates_the_view() {
     .await;
     // Nothing to reconnect to this time.
     slots.lock().unwrap().clear();
+    switchy_async::time::sleep(super::super::connection_banner::BANNER_SEEN).await;
     handle
         .send_event(Event::Key(KeyEvent::new(
             KeyCode::Char('q'),

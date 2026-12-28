@@ -8,7 +8,7 @@
 //! attachment (the caller's `reattach`); the attach loop then re-registers
 //! what it holds with the server and rehydrates the view.
 
-use super::connection_banner::{BannerAction, ConnectionBanner};
+use super::connection_banner::{BannerAction, BannerPresses, ConnectionBanner};
 use super::state::AttachExitReason;
 use crate::runtime::KernelClientFactory;
 use bmux_client::BmuxClient;
@@ -263,11 +263,14 @@ impl ReattachFailure {
 pub enum ReconnectInput {
     /// A plain key press.
     Key(char),
+    /// Something else that was typed or pasted (dropped: there is nothing to
+    /// send it to).
+    Typed,
     /// The screen changed size or was uncovered: paint the banner again.
     Repaint,
     /// The terminal went away; the attachment ends this way.
     Closed(AttachExitReason),
-    /// Nothing the banner answers (dropped: there is nothing to send it to).
+    /// Nothing the banner answers.
     Ignored,
 }
 
@@ -297,11 +300,17 @@ pub const fn banner_exit(action: BannerAction) -> Option<AttachExitReason> {
 /// What `input` does while `banner` shows: `Some` ends reconnecting.
 fn answer(
     host: &mut (impl ReconnectHost + ?Sized),
+    presses: &mut BannerPresses,
     banner: &ConnectionBanner,
     input: ReconnectInput,
 ) -> bmux_error::Result<Option<AttachExitReason>> {
     Ok(match input {
-        ReconnectInput::Key(key) => banner.action_for(key).and_then(banner_exit),
+        ReconnectInput::Key(key) => presses
+            .typed(banner, Some(key), Instant::now())
+            .and_then(banner_exit),
+        ReconnectInput::Typed => presses
+            .typed(banner, None, Instant::now())
+            .and_then(banner_exit),
         ReconnectInput::Closed(reason) => Some(reason),
         ReconnectInput::Repaint => {
             host.show(banner)?;
@@ -309,6 +318,21 @@ fn answer(
         }
         ReconnectInput::Ignored => None,
     })
+}
+
+/// Waits for one input, or until a key pressed before counts, while `banner`
+/// shows: `Some` ends reconnecting.
+async fn next_exit(
+    host: &mut (impl ReconnectHost + ?Sized),
+    presses: &mut BannerPresses,
+    banner: &ConnectionBanner,
+) -> bmux_error::Result<Option<AttachExitReason>> {
+    switchy_async::select! {
+        biased;
+        // First: a key that is waiting to be read keeps the one before it from counting.
+        input = host.next_input() => answer(host, presses, banner, input?),
+        action = presses.leaving() => Ok(banner_exit(action)),
+    }
 }
 
 /// When the countdown on a banner due at `due` next changes (it shows whole
@@ -320,12 +344,44 @@ fn next_countdown_change(now: Instant, due: Instant) -> Instant {
     due.checked_sub(next).unwrap_or(due).max(now)
 }
 
+/// Count down to `attempt`, which is due at `due`: `Some` ends reconnecting.
+async fn wait_until_due(
+    host: &mut (impl ReconnectHost + ?Sized),
+    presses: &mut BannerPresses,
+    attempt: u32,
+    refused: bool,
+    due: Instant,
+) -> bmux_error::Result<Option<AttachExitReason>> {
+    loop {
+        let now = Instant::now();
+        if now >= due {
+            return Ok(None);
+        }
+        let banner = ConnectionBanner::Reconnecting {
+            attempt,
+            next_in: Some(due - now),
+            refused,
+        };
+        host.show(&banner)?;
+        switchy_async::select! {
+            biased;
+            exit = next_exit(host, presses, &banner) => {
+                if let Some(reason) = exit? {
+                    return Ok(Some(reason));
+                }
+            }
+            () = switchy_async::time::sleep_until(next_countdown_change(now, due)) => {}
+        }
+    }
+}
+
 /// Reconnect a lost attachment in place: wait out the backoff, then run
 /// `attempt_once` (connect and re-admit the attachment), until that
 /// succeeds, the session is gone, no attempt can succeed any more, or the
 /// user leaves: never just because attempts keep failing.
 /// The banner says which attempt is next and when; keys it does not answer
-/// are dropped.
+/// are dropped, and those that leave count when pressed on purpose
+/// ([`BannerPresses`]).
 ///
 /// # Errors
 /// Returns a terminal failure (showing the banner, reading input), or the
@@ -348,29 +404,14 @@ where
     let mut gone_answers = 0_u32;
     // The last attempt reached a host that refuses this device.
     let mut refused = false;
+    let mut presses = BannerPresses::default();
+    presses.showing(true, lost_at);
     loop {
         attempt = attempt.saturating_add(1);
         let backoff = policy.delay(attempt, seed);
         let due = Instant::now() + backoff;
-        loop {
-            let now = Instant::now();
-            if now >= due {
-                break;
-            }
-            let banner = ConnectionBanner::Reconnecting {
-                attempt,
-                next_in: Some(due - now),
-                refused,
-            };
-            host.show(&banner)?;
-            switchy_async::select! {
-                () = switchy_async::time::sleep_until(next_countdown_change(now, due)) => {}
-                input = host.next_input() => {
-                    if let Some(reason) = answer(host, &banner, input?)? {
-                        return Ok(ReconnectEnd::Exit(reason));
-                    }
-                }
-            }
+        if let Some(reason) = wait_until_due(host, &mut presses, attempt, refused, due).await? {
+            return Ok(ReconnectEnd::Exit(reason));
         }
 
         let banner = ConnectionBanner::Reconnecting {
@@ -388,9 +429,10 @@ where
         switchy_async::pin!(reattached);
         let outcome = loop {
             switchy_async::select! {
+                biased;
                 outcome = &mut reattached => break outcome,
-                input = host.next_input() => {
-                    if let Some(reason) = answer(host, &banner, input?)? {
+                exit = next_exit(host, &mut presses, &banner) => {
+                    if let Some(reason) = exit? {
                         return Ok(ReconnectEnd::Exit(reason));
                     }
                 }

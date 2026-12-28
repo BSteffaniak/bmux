@@ -2449,6 +2449,39 @@ fn gate10_a_cluster_attach_outlives_its_ingress_restarting() {
     assert!(!attach.text().contains("NOWHERE"), "{}", attach.text());
 }
 
+/// Text with the letters of the banner's keys, typed as the ingress dies and on under the
+/// banner, does not end the attach; one of them pressed by itself does.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_typed_text_does_not_answer_the_banner_of_a_cluster_attach() {
+    let (mut node_a, _node_b) = cluster_home("banner");
+    echo_workspace(&node_a, "dev", "node-b");
+    let mut attach = node_a.terminal("banner-attach", &["attach", "cluster://home/dev"]);
+    attach.wait_text("ready", STEP);
+    let [before, after] = ["before", "after"].map(marker);
+    answered(&mut attach, &before);
+
+    attach.send(b"add quid\r");
+    node_a.env.kill();
+    // Some of it is read only once the connection is lost.
+    attach.send(b"dq");
+    attach.wait_text(LOST, STEP);
+    attach.send(b"quid add\r");
+    node_a.env.start();
+    shown_again(&mut attach, &before);
+    // Ends whatever part of a line arrived before the break.
+    attach.send(b"\r");
+    answered(&mut attach, &after);
+
+    node_a.env.kill();
+    attach.wait_text(LOST, STEP);
+    // Longer than the banner has to be seen before a key counts.
+    std::thread::sleep(Duration::from_secs(2));
+    attach.send(b"q");
+    let exit = attach.wait_exit(STEP).expect("q ends the attach");
+    assert_eq!(exit.code(), Some(0), "{}", attach.text());
+}
+
 /// The control state moves on while the attach is cut off: the resume no longer matches,
 /// and the attach takes a fresh snapshot. The viewer is stopped meanwhile, so that it
 /// cannot reconnect before the commit.

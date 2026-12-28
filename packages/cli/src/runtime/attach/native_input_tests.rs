@@ -1541,7 +1541,7 @@ fn native_and_terminal_keys_answer_the_banner_alike() {
             BannerInput::Key(key)
         );
     }
-    // Releases and chords are not banner keys on either host.
+    // Releases and chords are not banner keys on either host; a chord is typed all the same.
     assert_eq!(
         banner_input(&native("q", KeyPhase::Release, Modifiers::default())),
         BannerInput::Drop
@@ -1555,11 +1555,19 @@ fn native_and_terminal_keys_answer_the_banner_alike() {
                 ..Modifiers::default()
             }
         )),
-        BannerInput::Drop
+        BannerInput::Typed
     );
     assert_eq!(
         banner_input(&terminal('q', KeyEventKind::Press, KeyModifiers::CONTROL)),
+        BannerInput::Typed
+    );
+    assert_eq!(
+        banner_input(&terminal('q', KeyEventKind::Release, KeyModifiers::NONE)),
         BannerInput::Drop
+    );
+    assert_eq!(
+        banner_input(&AttachHostEvent::Terminal(Event::Paste("q".to_owned()))),
+        BannerInput::Typed
     );
     assert_eq!(
         banner_input(&AttachHostEvent::Native(NativeAttachEvent::Close)),
@@ -1577,7 +1585,7 @@ fn native_and_terminal_keys_answer_the_banner_alike() {
         banner_input(&AttachHostEvent::Native(
             NativeAttachEvent::PasteFromClipboard
         )),
-        BannerInput::Drop
+        BannerInput::Typed
     );
 }
 

@@ -171,11 +171,11 @@ async fn the_countdown_is_repainted_as_whole_seconds_pass() {
 }
 
 #[switchy_async::test(start_paused = true)]
-async fn q_while_waiting_quits_and_other_keys_are_dropped() {
+async fn q_quits_while_attempts_go_on_and_other_keys_are_dropped() {
     let mut host = ScriptedHost::new([
         (50, ReconnectInput::Key('x')),
         (60, ReconnectInput::Repaint),
-        (150, ReconnectInput::Key('q')),
+        (1_550, ReconnectInput::Key('q')),
     ]);
     let mut attempts = 0;
     let end = reconnect_in_place(&mut host, &policy(), false, 0, |attempt| {
@@ -185,12 +185,13 @@ async fn q_while_waiting_quits_and_other_keys_are_dropped() {
     .await
     .unwrap();
     assert!(matches!(end, ReconnectEnd::Exit(AttachExitReason::Quit)));
-    assert_eq!(attempts, 1, "one attempt ran before q");
+    assert_eq!(host.started.elapsed(), Duration::from_millis(1_950));
+    assert_eq!(attempts, 6, "attempts went on until q counted");
 }
 
 #[switchy_async::test(start_paused = true)]
 async fn d_during_a_running_attempt_detaches_locally() {
-    let mut host = ScriptedHost::new([(500, ReconnectInput::Key('d'))]);
+    let mut host = ScriptedHost::new([(1_000, ReconnectInput::Key('d'))]);
     let end = reconnect_in_place(&mut host, &policy(), false, 0, |_| {
         std::future::pending::<Result<(), ReattachFailure>>()
     })
@@ -200,6 +201,114 @@ async fn d_during_a_running_attempt_detaches_locally() {
         end,
         ReconnectEnd::Exit(AttachExitReason::Detached)
     ));
+}
+
+/// Input at `inputs` while nothing answers: when it ended reconnecting, and how, or `None` when
+/// it had not after a minute.
+async fn left(
+    inputs: impl IntoIterator<Item = (u64, ReconnectInput)>,
+) -> Option<(u128, AttachExitReason)> {
+    let mut host = ScriptedHost::new(inputs);
+    let started = host.started;
+    let policy = policy();
+    let ended = switchy_async::time::timeout(
+        Duration::from_mins(1),
+        reconnect_in_place(&mut host, &policy, false, 0, failing_then_ok(u32::MAX)),
+    )
+    .await;
+    match ended {
+        Ok(Ok(ReconnectEnd::Exit(reason))) => Some((started.elapsed().as_millis(), reason)),
+        Ok(Ok(ReconnectEnd::Reattached(_))) => panic!("nothing answers"),
+        Ok(Err(error)) => panic!("{error:#}"),
+        Err(_) => None,
+    }
+}
+
+/// `text` typed from `at` on, a key every `every` milliseconds.
+fn typed(at: u64, every: u64, text: &str) -> Vec<(u64, ReconnectInput)> {
+    (0..)
+        .map(|index| at + index * every)
+        .zip(text.chars().map(|character| match character {
+            '\r' => ReconnectInput::Typed,
+            character => ReconnectInput::Key(character),
+        }))
+        .collect()
+}
+
+/// Who types as the connection is lost, or goes on without looking, stays: the letters of the
+/// banner's keys are part of the text.
+#[switchy_async::test(start_paused = true)]
+async fn typed_text_with_the_banners_letters_does_not_leave() {
+    // Waiting to be read when the connection was lost.
+    assert_eq!(left(typed(0, 0, "across-d0q1\r")).await, None);
+    // The last letters, and a single one before the banner can have been seen.
+    assert_eq!(left(typed(0, 0, "d")).await, None);
+    assert_eq!(left(typed(999, 0, "q")).await, None);
+    // Under the banner: a word that begins, ends or consists of them, slowly and at once.
+    for word in ["quid", "add", "faq", "dd", "qqqq", "q\r", "d\r"] {
+        for every in [0, 30, 150, 399] {
+            assert_eq!(left(typed(5_000, every, word)).await, None, "{word:?}");
+        }
+    }
+    // Pasted, and typed right beside a paste.
+    let paste = |at| (at, ReconnectInput::Typed);
+    let key = |at, key| (at, ReconnectInput::Key(key));
+    assert_eq!(left([paste(5_000)]).await, None);
+    assert_eq!(left([paste(5_000), key(5_300, 'q')]).await, None);
+    assert_eq!(left([key(5_000, 'd'), paste(5_300)]).await, None);
+}
+
+/// A key pressed by itself leaves, once nothing followed it.
+#[switchy_async::test(start_paused = true)]
+async fn a_banner_key_pressed_alone_leaves() {
+    let quit = Some((2_400, AttachExitReason::Quit));
+    let detached = Some((2_400, AttachExitReason::Detached));
+    assert_eq!(left(typed(2_000, 0, "q")).await, quit);
+    assert_eq!(left(typed(2_000, 0, "d")).await, detached);
+    // As soon as the banner was seen.
+    let soon = Some((1_400, AttachExitReason::Quit));
+    assert_eq!(left(typed(1_000, 0, "q")).await, soon);
+    // After text that was typed on, and a pause.
+    let mut inputs = typed(0, 100, "add quid");
+    inputs.extend(typed(2_000, 0, "q"));
+    assert_eq!(left(inputs).await, quit);
+    // Input that is not typed does not count against it.
+    let inputs = [
+        (1_900, ReconnectInput::Ignored),
+        (2_000, ReconnectInput::Key('q')),
+        (2_050, ReconnectInput::Ignored),
+        (2_100, ReconnectInput::Repaint),
+    ];
+    assert_eq!(left(inputs).await, quit);
+}
+
+/// The banner of a view that is out of sync: retrying is at once, leaving is not, and what was
+/// pressed before it went away is forgotten.
+#[switchy_async::test(start_paused = true)]
+async fn a_retry_counts_at_once_and_a_banner_that_went_away_forgets_its_keys() {
+    let banner = ConnectionBanner::Stalled {
+        reason: "denied".to_owned(),
+    };
+    let mut presses = BannerPresses::default();
+    let shown = Instant::now();
+    presses.showing(true, shown);
+    assert_eq!(
+        presses.typed(&banner, Some('r'), shown),
+        Some(BannerAction::Retry)
+    );
+    let later = shown + Duration::from_secs(5);
+    presses.showing(true, later);
+    assert_eq!(presses.typed(&banner, Some('q'), later), None);
+    assert_eq!(presses.leaving().await, BannerAction::Quit);
+
+    presses.showing(false, later);
+    let forgotten = switchy_async::time::timeout(Duration::from_mins(1), presses.leaving()).await;
+    assert!(forgotten.is_err());
+    // Shown again, it has to be seen again.
+    presses.showing(true, later);
+    assert_eq!(presses.typed(&banner, Some('q'), later), None);
+    let unseen = switchy_async::time::timeout(Duration::from_mins(1), presses.leaving()).await;
+    assert!(unseen.is_err());
 }
 
 #[switchy_async::test(start_paused = true)]

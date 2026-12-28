@@ -225,7 +225,10 @@ says what is wrong until it is resolved:
   backoff, to the same session and tab, then redraws it. A bare `bmux` starts
   the server again if none runs (unless it was stopped on purpose); an explicit
   `bmux attach` waits for one. `q` quits, `d` detaches locally; other keys are
-  dropped (there is nothing to send them to). A paired remote host
+  dropped (there is nothing to send them to). `q` and `d` count only when
+  pressed by themselves: once the banner has shown for a second, with nothing
+  else typed or pasted 0.4 s before and after, so text you were typing when the
+  connection dropped does not end the attachment. A paired remote host
   (`--target`) is retried until it answers or you quit; the client never
   gives up on its own. If the host refuses this device (it was revoked), the
   banner says "host refuses this device (pair it again)" and retrying goes on,

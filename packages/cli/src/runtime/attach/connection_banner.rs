@@ -6,7 +6,9 @@
 //! (which sets its colors) and the keys it answers. A banner with keys is
 //! *modal*: while it shows, keys go to it, never to a pane. Only states with
 //! nothing to send input to are modal (the connection is lost, or the view is
-//! known not to match the server and is no longer resynced).
+//! known not to match the server and is no longer resynced). Whoever types as
+//! such a banner appears types on for a moment: a key that leaves the attach
+//! client counts only when pressed on purpose ([`BannerPresses`]).
 //!
 //! The banner reaches the screen two ways: as an attach-local overlay surface
 //! when a frame is rendered ([`super::local_presentation::publish_banner`]),
@@ -21,6 +23,7 @@ use bmux_terminal::style::{
 };
 use std::io::{self, Write};
 use std::time::Duration;
+use switchy_async::time::Instant;
 
 /// What the connection banner says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +110,74 @@ const BANNER_KEYS: [BannerKey; 3] = [
         hint: "d detach-local",
     },
 ];
+
+/// How long a banner shows before a key can leave the attach client: what was
+/// typed until then was meant for a pane.
+pub const BANNER_SEEN: Duration = Duration::from_secs(1);
+
+/// How long before and after a key that leaves the attach client nothing else
+/// is typed: a letter within text, typed or pasted, is not such a key.
+pub const PRESS_ALONE: Duration = Duration::from_millis(400);
+
+/// Which of the keys typed while a modal banner shows were pressed on purpose.
+#[derive(Debug, Default)]
+pub struct BannerPresses {
+    /// Since when a modal banner shows.
+    shown_at: Option<Instant>,
+    /// When something was typed last.
+    typed_at: Option<Instant>,
+    /// What a key asked for, and when it counts if nothing follows it.
+    leaving: Option<(BannerAction, Instant)>,
+}
+
+impl BannerPresses {
+    /// Note whether a modal banner shows at `now`.
+    pub fn showing(&mut self, modal: bool, now: Instant) {
+        if modal {
+            self.shown_at.get_or_insert(now);
+        } else {
+            *self = Self::default();
+        }
+    }
+
+    /// Something was typed while `banner` shows: `key`, or what no banner
+    /// answers (`None`: another key, a paste). Returns what to do at once; an
+    /// action that leaves the attach client comes from [`Self::leaving`].
+    pub fn typed(
+        &mut self,
+        banner: &ConnectionBanner,
+        key: Option<char>,
+        now: Instant,
+    ) -> Option<BannerAction> {
+        let alone = self
+            .typed_at
+            .replace(now)
+            .is_none_or(|last| now.saturating_duration_since(last) >= PRESS_ALONE);
+        let seen = self
+            .shown_at
+            .is_some_and(|shown| now.saturating_duration_since(shown) >= BANNER_SEEN);
+        self.leaving = None;
+        match banner.action_for(key?)? {
+            BannerAction::Retry => Some(BannerAction::Retry),
+            action @ (BannerAction::Quit | BannerAction::DetachLocal) => {
+                if alone && seen {
+                    self.leaving = Some((action, now + PRESS_ALONE));
+                }
+                None
+            }
+        }
+    }
+
+    /// Waits until a key that leaves the attach client counts, and returns
+    /// what it asked for; forever without one.
+    pub async fn leaving(&self) -> BannerAction {
+        let Some((action, due)) = self.leaving else {
+            return std::future::pending().await;
+        };
+        switchy_async::time::sleep_until(due).await;
+        action
+    }
+}
 
 /// How a banner state looks and which keys it answers.
 struct BannerSpec {
