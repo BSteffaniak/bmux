@@ -1118,8 +1118,10 @@ pub fn regression(name: &str, path: &str) -> Result<(), Box<dyn std::error::Erro
                 .into());
             }
         }
-        let status = command.stdout(std::process::Stdio::null()).status()?;
-        if !status.success() {
+        let run = command.stderr(std::process::Stdio::inherit()).output()?;
+        if !run.status.success() {
+            // Why it failed: the host it failed on may be one only a log shows.
+            println!("{}", String::from_utf8_lossy(&run.stdout));
             eprintln!("regression seed failed; replay with: {replay} cargo sim {name}");
             failed.push(seed.to_owned());
         }
