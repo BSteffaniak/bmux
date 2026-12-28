@@ -443,6 +443,250 @@ async fn a_view_of_an_earlier_servers_tabs_shows_the_live_ones() {
     );
 }
 
+/// `closed` closes, and is pruned from every view, right after the tabs are
+/// listed for the `nth` time.
+fn while_closing(fixture: &Fixture, nth: usize, closed: Uuid) {
+    during(fixture, "list-contexts", nth, move |fixture, repo| {
+        fixture.remove_tab(closed);
+        repo.prune_deleted_context(closed).unwrap();
+    });
+}
+
+/// `change` happens during the `nth` coming call of `operation`: between the
+/// listing of the tabs and what is written from it. Another process does it, as
+/// commands are, which shares only what is stored.
+fn during(
+    fixture: &Fixture,
+    operation: &'static str,
+    nth: usize,
+    change: impl FnOnce(&Fixture, &Repository<'_, MemoryHost>) + Send + 'static,
+) {
+    let storage = fixture.storage.clone();
+    fixture.storage.during(operation, nth, move || {
+        let fixture = Fixture {
+            storage,
+            host: FakeHost::default(),
+            sink: CapturingSink::default(),
+            attachments: Attachments::default(),
+        };
+        let states = TabsHost::default();
+        change(&fixture, &Repository::new(&fixture.storage, Some(&states)));
+    });
+}
+
+impl Fixture {
+    /// Refresh as the plugin does, with its shared state.
+    async fn refresh_with(&self, states: &Arc<TabsHost>) {
+        let mut env = self.env(&self.storage);
+        env.states = Some(Arc::clone(states));
+        let failures = self.attachments.refresh(&env).await;
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    fn default_view(&self, states: &Arc<TabsHost>) -> PersonalView {
+        let repo = Repository::new(&self.storage, Some(states));
+        repo.default_view(owner(1)).unwrap()
+    }
+
+    /// The tabs the default view holds in `workspace`, live or not.
+    fn view_tabs(&self, states: &Arc<TabsHost>, workspace: Uuid) -> Vec<Uuid> {
+        let workspaces = self.default_view(states).workspaces;
+        let of = workspaces.iter().find(|of| of.workspace_id == workspace);
+        let of = of.expect("an arranged workspace");
+        of.members.iter().map(|member| member.context_id).collect()
+    }
+}
+
+/// A tab created while a view is seeded for the first time finds nothing to
+/// join, and is not in the tabs that were listed for the seeding.
+#[switchy_async::test]
+async fn a_tab_created_while_its_workspace_is_seeded_is_shown() {
+    let (fixture, states) = (Fixture::new(2), Arc::new(TabsHost::default()));
+    fixture.host.attach(client(1), Some(principal(1)), tab(1));
+    fixture.refresh_with(&states).await;
+    fixture.sink.take();
+    // Another workspace of the same view, not visited yet.
+    let other = id(0xBEEF);
+    fixture.add_tab(tab(3), None, other);
+    fixture.host.select(client(1), tab(3));
+    during(&fixture, "list-contexts", 2, move |fixture, repo| {
+        fixture.add_tab(tab(4), None, other);
+        let joined = repo.join_created_tab(owner(1), tab(4), other, None);
+        assert!(matches!(
+            joined,
+            Ok(CreatedTabJoin::WorkspaceNotInitialized { .. })
+        ));
+    });
+    fixture.refresh_with(&states).await;
+    assert_eq!(fixture.view_tabs(&states, other), [tab(3), tab(4)]);
+}
+
+/// The view holds only tabs of an earlier server and is seeded again: a tab
+/// created before, or while that is done, is not all it shows from then on.
+#[switchy_async::test]
+async fn a_tab_created_while_a_lost_workspace_is_seeded_joins_the_others() {
+    // The listing after which it is created: of the refresh, for the new
+    // attachment's binding, for the seeding.
+    for listing in 1..=3 {
+        let mut fixture = Fixture::new(1);
+        let states = Arc::new(TabsHost::default());
+        fixture.host.attach(client(1), Some(principal(1)), tab(1));
+        fixture.refresh_with(&states).await;
+        fixture.attachments = Attachments::default();
+        let states = Arc::new(TabsHost {
+            seen_tabs: fixture.attachments.seen_tabs(),
+            ..TabsHost::default()
+        });
+        fixture.remove_tab(tab(1));
+        fixture.add_tab(tab(2), None, WS);
+        fixture.add_tab(tab(3), None, WS);
+        fixture.host.select(client(1), tab(2));
+        during(&fixture, "list-contexts", listing, |fixture, repo| {
+            fixture.add_tab(tab(4), None, WS);
+            let joined = repo.join_created_tab(owner(1), tab(4), WS, None);
+            assert!(matches!(
+                joined,
+                Ok(CreatedTabJoin::WorkspaceNotInitialized { .. })
+            ));
+        });
+        fixture.refresh_with(&states).await;
+        assert_eq!(
+            fixture.view_tabs(&states, WS),
+            [tab(1), tab(2), tab(3), tab(4)],
+            "{listing}"
+        );
+    }
+}
+
+/// Without any attachment yet, a created tab joins a view of tabs that this
+/// server restored, and leaves one of tabs that are gone to its seeding.
+#[switchy_async::test]
+async fn a_tab_created_before_any_refresh_joins_a_view_of_restored_tabs() {
+    for restored in [true, false] {
+        let fixture = Fixture::new(2);
+        fixture.host.attach(client(1), Some(principal(1)), tab(1));
+        fixture.refresh_with(&Arc::new(TabsHost::default())).await;
+        let states = Arc::new(TabsHost::default());
+        if !restored {
+            fixture.remove_tab(tab(1));
+            fixture.remove_tab(tab(2));
+        }
+        fixture.add_tab(tab(3), None, WS);
+        let caller = fixture.as_client(Some(1));
+        let joined = join_created_tab_for_caller(&caller, states.clone(), tab(3), WS, None).await;
+        let joined = matches!(joined, Ok(CreatedTabJoin::Joined { .. }));
+        assert_eq!(joined, restored);
+    }
+}
+
+/// A tab closed while its workspace is seeded was pruned before the seeding
+/// could write it, and does not stay as an entry of a tab that is gone. Nor
+/// does one that is added to a view while it closes.
+#[switchy_async::test]
+async fn a_tab_closed_while_it_is_written_leaves_no_dead_entry() {
+    let (fixture, states) = (Fixture::new(3), Arc::new(TabsHost::default()));
+    fixture.host.attach(client(1), Some(principal(1)), tab(1));
+    while_closing(&fixture, 3, tab(2));
+    fixture.refresh_with(&states).await;
+    assert_eq!(fixture.view_tabs(&states, WS), [tab(1), tab(3)]);
+
+    let view = fixture.default_view(&states);
+    let remove = Command::RemoveTab {
+        view_id: view.view_id,
+        expected_revision: view.revision,
+        member_id: view.workspaces[0].members[1].member_id,
+    };
+    let caller = fixture.as_client(Some(1));
+    let apply =
+        |n, command| super::super::apply_for_caller(&caller, Arc::clone(&states), id(n), command);
+    let removed = apply(1, remove).await.unwrap();
+    let add = Command::AddTab {
+        view_id: view.view_id,
+        expected_revision: removed.revision,
+        context_id: tab(3),
+        before: None,
+    };
+    while_closing(&fixture, 1, tab(3));
+    assert_eq!(
+        apply(2, add).await,
+        Err(PersonalViewError::InvalidReference)
+    );
+    assert_eq!(fixture.view_tabs(&states, WS), [tab(1)]);
+}
+
+/// A view that arranges a workspace while a tab moves there still sees the tab
+/// where it was, after the views were told of the move.
+#[switchy_async::test]
+async fn a_tab_that_moves_while_its_new_workspace_is_seeded_is_shown() {
+    let (fixture, states) = (Fixture::new(3), Arc::new(TabsHost::default()));
+    let ensured = Repository::new(&fixture.storage, Some(&states)).apply(
+        owner(1),
+        id(1),
+        &Command::EnsureDefault,
+        &LiveCatalog::new(
+            &fixture.storage,
+            super::super::CatalogListing::of(Vec::new()),
+        ),
+        NOW,
+    );
+    let ensured = ensured.unwrap();
+    fixture.move_tab_to(tab(3), OTHER_WS);
+    let orders = BTreeMap::from([(WS, vec![tab(1), tab(2)]), (OTHER_WS, vec![tab(3)])]);
+    crate::arrangements::write(&states, &fixture.storage, &orders).unwrap();
+    during(
+        &fixture,
+        "set-context-attributes",
+        1,
+        move |fixture, repo| {
+            let listed = fixture.storage.contexts.lock().unwrap().clone();
+            let seed = Command::InitializeWorkspace {
+                view_id: ensured.view_id,
+                expected_revision: ensured.revision,
+                workspace_id: WS,
+            };
+            let catalog =
+                LiveCatalog::new(&fixture.storage, super::super::CatalogListing::of(listed));
+            repo.apply(owner(1), id(2), &seed, &catalog, NOW).unwrap();
+        },
+    );
+    crate::complete_tab_placement(&states, &fixture.storage, tab(3), WS)
+        .await
+        .unwrap();
+    assert_eq!(fixture.view_tabs(&states, WS), [tab(1), tab(2), tab(3)]);
+}
+
+/// Tabs are listed once more only when they changed while a view was written,
+/// and a tab its owner removed from the view stays removed.
+#[switchy_async::test]
+async fn a_change_of_the_tabs_costs_an_arranged_view_nothing() {
+    let (fixture, states) = (Fixture::new(3), Arc::new(TabsHost::default()));
+    fixture.host.attach(client(1), Some(principal(1)), tab(1));
+    fixture.refresh_with(&states).await;
+    let view = fixture.default_view(&states);
+    let remove = Command::RemoveTab {
+        view_id: view.view_id,
+        expected_revision: view.revision,
+        member_id: view.workspaces[0].members[1].member_id,
+    };
+    let caller = fixture.as_client(Some(1));
+    super::super::apply_for_caller(&caller, Arc::clone(&states), id(1), remove)
+        .await
+        .unwrap();
+    for n in 4..6 {
+        fixture.add_tab(tab(n), None, WS);
+        join_created_tab_for_caller(&caller, Arc::clone(&states), tab(n), WS, None)
+            .await
+            .unwrap();
+        let before = *fixture.storage.listings.lock().unwrap();
+        fixture.refresh_with(&states).await;
+        assert_eq!(*fixture.storage.listings.lock().unwrap(), before + 1);
+    }
+    assert_eq!(
+        fixture.view_tabs(&states, WS),
+        [tab(1), tab(3), tab(4), tab(5)]
+    );
+}
+
 /// Closing the last tab of a view does not fill it with the tabs of others,
 /// also before the deletion is pruned from it.
 #[switchy_async::test]

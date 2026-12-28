@@ -919,6 +919,7 @@ pub(crate) struct TabsHost {
     principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
     pub(crate) arrangement_cache: arrangements::ArrangementCache,
     pub(crate) personal_views_cache: personal_views::PersonalViewsCache,
+    pub(crate) seen_tabs: personal_views::SeenTabs,
     /// This instance's installation root, which its transactions lock; `None`
     /// until activation (and in unit tests, which use in-memory storage).
     pub(crate) durable_root: Option<std::path::PathBuf>,
@@ -1067,6 +1068,7 @@ impl Plugin for TabsPlugin {
         // Tell the snapshot plugin when saved tab state changes, in either
         // packaging mode, and reach the host's ports.
         let states = Arc::new(TabsHost {
+            seen_tabs: self.attachments.seen_tabs(),
             changes: Some(snapshot_changes(host.clone())),
             sink: bmux_plugin::wire_events::WireEventPort::for_activation(&native.capabilities)
                 .map(bmux_plugin::wire_events::WireEventPort::into_sink),
@@ -1937,25 +1939,25 @@ async fn complete_tab_placement(
     let mut client = dispatch_client(caller);
     // Re-read after the durable append: a retry must preserve unrelated
     // attributes updated since the transfer began.
-    let context = list_contexts(caller)
-        .await?
+    let contexts = list_contexts(caller).await?;
+    states.seen_tabs.extend(&contexts);
+    let context = contexts
         .into_iter()
         .find(|context| context.id == context_id)
         .ok_or_else(|| format!("tab disappeared during placement: {context_id}"))?;
+    // It keeps running and stays discoverable when this fails.
+    let from = context_workspace_id(&context);
+    let join_views = async || {
+        let states = Arc::clone(states);
+        let joined =
+            personal_views::join_moved_tab(caller, states, context_id, from, workspace_id).await;
+        if let Err(error) = joined {
+            log_tab_rename_error(caller, error).await;
+        }
+    };
     // Before the tab leaves: a retry then still knows where it was. Views show
-    // it once it has arrived. It keeps running and stays discoverable when
-    // this fails.
-    if let Err(error) = personal_views::join_moved_tab(
-        caller,
-        Arc::clone(states),
-        context_id,
-        context_workspace_id(&context),
-        workspace_id,
-    )
-    .await
-    {
-        log_tab_rename_error(caller, error).await;
-    }
+    // it once it has arrived.
+    join_views().await;
     let mut attributes = context.attributes;
     attributes.insert("workspace".into(), workspace_id.to_string());
     contexts_commands::client::set_context_attributes(
@@ -1966,6 +1968,8 @@ async fn complete_tab_placement(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("{error:?}"))?;
+    // Views that arranged the workspace since, from tabs without this one.
+    join_views().await;
     let _mutation = states.lock_order().await?;
     let write_states = Arc::clone(states);
     storage(caller, move |caller| {

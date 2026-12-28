@@ -69,8 +69,9 @@ use bmux_tabs_plugin_api::tabs_personal_views::{
     PersonalMember, PersonalView, PersonalViewError, PersonalViewSummary, PersonalWorkspace,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
-use switchy_thread::sync::Arc;
+use switchy_thread::sync::{Arc, Mutex};
 use switchy_uuid::Uuid;
 
 pub mod attachments;
@@ -91,6 +92,9 @@ pub const MAX_OUTCOMES: usize = 4096;
 /// Outcomes are retained at least this long; older ones are pruned on the
 /// owner's next commit.
 pub const OUTCOME_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
+/// How often work that consults the live tabs lists them again because they
+/// changed meanwhile.
+const MAX_LISTINGS: usize = 8;
 const DEFAULT_VIEW_NAME: &str = "default";
 pub const SNAPSHOT_ID: PluginEventKind = PluginEventKind::from_static("bmux.tabs/personal-views");
 
@@ -1016,10 +1020,57 @@ impl PersonalViewsCache {
 /// canonical order through the existing arrangement helpers. The contexts are
 /// listed once, before the mutation's synchronous storage section; a failed
 /// listing is reported only when the mutation consults the catalog.
+///
+/// A tab created, closed or moved since the listing makes it outdated: what
+/// the mutation would write misses the tab, or keeps it as a dead entry, for
+/// good. The mutation then fails, and [`with_current_tabs`] lists again.
 pub struct LiveCatalog<'a, C: ?Sized> {
     caller: &'a C,
     states: Option<&'a TabsHost>,
     listing: CatalogListing,
+    /// Whether they changed since, looked up once in the mutation's transaction.
+    outdated: OnceCell<bool>,
+}
+
+/// Every tab found live so far. An arrangement of tabs none of which this
+/// server ever ran is from an earlier one ([lost](StoredView::lost)); one whose
+/// tabs were just closed is about to be emptied, and stays so.
+#[derive(Clone, Default)]
+pub struct SeenTabs(Arc<Mutex<BTreeSet<Uuid>>>);
+
+impl SeenTabs {
+    pub fn extend(&self, contexts: &[ContextSummary]) {
+        if let Ok(mut seen) = self.0.lock() {
+            seen.extend(contexts.iter().map(|context| context.id));
+        }
+    }
+
+    /// Whether an arrangement of `tabs` is of this server, or its owner
+    /// emptied it.
+    pub fn arranged(&self, mut tabs: impl ExactSizeIterator<Item = Uuid>) -> bool {
+        tabs.len() == 0
+            || self
+                .0
+                .lock()
+                .map_or(true, |seen| tabs.any(|tab| seen.contains(&tab)))
+    }
+}
+
+/// The stored mark of the last tab created, closed or moved, `None` before the
+/// first. The transaction that tells the views of one writes a new mark. A
+/// mutation, in a transaction of its own, that finds it as it was before its
+/// listing therefore writes before the views are told, and the tab then joins
+/// or leaves what it wrote. Stored, because commands change tabs in processes
+/// of their own.
+type TabMark = Option<Vec<u8>>;
+
+fn tab_mark_key() -> bmux_plugin_sdk::StorageKey {
+    super::storage_key("tabs.personal-tab-mark.v1")
+}
+
+fn tab_mark(storage: &(impl HostRuntimeApi + ?Sized)) -> Result<TabMark> {
+    let request = StorageGetRequest::new(tab_mark_key());
+    Ok(storage.storage_get(&request).map_err(unavailable)?.value)
 }
 
 /// What a mutation's catalog lists before its synchronous storage section:
@@ -1029,17 +1080,28 @@ pub struct LiveCatalog<'a, C: ?Sized> {
 pub struct CatalogListing {
     contexts: std::result::Result<Vec<ContextSummary>, String>,
     creation: crate::CreationOrder,
+    /// The mark before the tabs were listed; absent for tabs given.
+    as_of: Option<TabMark>,
 }
 
 impl CatalogListing {
     pub async fn list(caller: &impl crate::Host) -> Self {
-        let contexts = super::list_contexts(caller).await;
+        let mark = on_repository(caller, None, |repository| tab_mark(repository.storage)).await;
+        let (as_of, contexts) = match mark {
+            Ok(Ok(mark)) => (Some(mark), super::list_contexts(caller).await),
+            Ok(Err(error)) => (None, Err(format!("{error:?}"))),
+            Err(error) => (None, Err(error)),
+        };
         let creation = if contexts.is_ok() {
             crate::context_creation_order(caller).await
         } else {
             crate::CreationOrder::default()
         };
-        Self { contexts, creation }
+        Self {
+            contexts,
+            creation,
+            as_of,
+        }
     }
 
     /// Listed `contexts` with no creation order (id order places unordered
@@ -1049,6 +1111,7 @@ impl CatalogListing {
         Self {
             contexts: Ok(contexts),
             creation: crate::CreationOrder::default(),
+            as_of: None,
         }
     }
 }
@@ -1068,10 +1131,23 @@ impl<'a, C: HostRuntimeApi> LiveCatalog<'a, C> {
             caller,
             states,
             listing,
+            outdated: OnceCell::new(),
         }
     }
 
+    /// The listed tabs, for a mutation that holds the personal views lock.
     fn contexts(&self) -> Result<&[ContextSummary]> {
+        if let Some(as_of) = &self.listing.as_of {
+            let outdated = if let Some(outdated) = self.outdated.get() {
+                *outdated
+            } else {
+                let changed = tab_mark(self.caller)? != *as_of;
+                *self.outdated.get_or_init(|| changed)
+            };
+            if outdated {
+                return Err(unavailable("the tabs changed since they were listed"));
+            }
+        }
         self.listing.contexts.as_deref().map_err(unavailable)
     }
 }
@@ -1115,8 +1191,8 @@ pub enum CreatedTabJoin {
     },
     /// The caller has no principal, or no view to join.
     NoView,
-    /// The view never arranged this workspace; seeding it later includes the
-    /// tab from the canonical order.
+    /// The view never arranged this workspace, or only holds tabs of an earlier
+    /// server there; seeding it later includes the tab from the canonical order.
     WorkspaceNotInitialized {
         view_id: Uuid,
     },
@@ -1383,8 +1459,10 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
     /// ([`creation_target_view`]: the creating attachment's `bound` view, else
     /// the default view), at the end of its workspace arrangement.
     /// Idempotent by content: a retry finds the existing member. Joins only
-    /// an initialized arrangement; an uninitialized one picks the tab up from
-    /// the canonical order when it is seeded.
+    /// an initialized arrangement; an uninitialized one, or one of an earlier
+    /// server's tabs, picks the tab up from the canonical order when it is
+    /// seeded. (Had the tab joined those, it would never be seeded again and
+    /// lack the other live ones.)
     ///
     /// # Errors
     /// Storage, bound, version or corruption errors.
@@ -1396,6 +1474,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         bound: Option<Uuid>,
     ) -> Result<CreatedTabJoin> {
         let _guard = self.transaction().map_err(unavailable)?;
+        self.mark_tab_change()?;
         let Some(mut document) = self.load_uncached(owner)? else {
             return Ok(CreatedTabJoin::NoView);
         };
@@ -1416,6 +1495,9 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
                 member_id: member.member_id,
             });
         }
+        if !self.is_of_this_server(&view.workspaces[index]) {
+            return Ok(CreatedTabJoin::WorkspaceNotInitialized { view_id });
+        }
         if view.member_count() >= MAX_MEMBERS_PER_VIEW {
             return Err(limit("members"));
         }
@@ -1433,7 +1515,8 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
     /// Add a tab that moves from workspace `from` to `to` to every view that
     /// arranges `to`, at the end and with its label. A view that arranges
     /// `from` without the tab does not show it, and still does not. One that
-    /// never arranged `to` picks the tab up when it is seeded. Idempotent.
+    /// never arranged `to`, or only tabs of an earlier server there, picks the
+    /// tab up when it is seeded. Idempotent.
     ///
     /// # Errors
     /// As [`Self::prune_deleted_context`].
@@ -1462,7 +1545,9 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
                 let Some(index) = view.workspace_index(to) else {
                     continue;
                 };
-                if holds(&view.workspaces[index]).is_some() {
+                if holds(&view.workspaces[index]).is_some()
+                    || !self.is_of_this_server(&view.workspaces[index])
+                {
                     continue;
                 }
                 if view.member_count() >= MAX_MEMBERS_PER_VIEW {
@@ -1510,9 +1595,27 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         )
     }
 
-    /// Apply `update` to every indexed owner's document and commit those it
-    /// reports as changed; returns how many. One owner's failure does not
-    /// stop the others.
+    /// See [`SeenTabs`].
+    fn is_of_this_server(&self, workspace: &StoredWorkspace) -> bool {
+        self.states.is_none_or(|states| {
+            let members = workspace.members.iter();
+            states
+                .seen_tabs
+                .arranged(members.map(|member| member.context_id))
+        })
+    }
+
+    /// See [`TabMark`].
+    fn mark_tab_change(&self) -> Result<()> {
+        let mark = Uuid::new_v4().as_bytes().to_vec();
+        self.storage
+            .storage_set(&StorageSetRequest::new(tab_mark_key(), mark))
+            .map_err(unavailable)
+    }
+
+    /// Tell the views of a changed tab: apply `update` to every indexed owner's
+    /// document and commit those it reports as changed; returns how many. One
+    /// owner's failure does not stop the others.
     fn update_every_owner(
         &self,
         what: &str,
@@ -1521,6 +1624,8 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         let _guard = self
             .transaction()
             .map_err(|error| format!("personal views unavailable: {error}"))?;
+        self.mark_tab_change()
+            .map_err(|error| format!("personal views unavailable: {error:?}"))?;
         let index = self
             .read_index_uncached()
             .map_err(|error| format!("personal view index: {error:?}"))?;
@@ -1724,6 +1829,38 @@ pub async fn default_view_for_caller_with_states(
     .map_err(unavailable)?
 }
 
+/// Repository work that consults the live tabs, `listing` holding them. When
+/// they changed since they were listed, the work wrote nothing: `listing` is
+/// renewed and the work runs again.
+///
+/// # Errors
+/// Those of `work`, the blocking pool could not run it, or the tabs changed
+/// again each time.
+pub async fn with_current_tabs<H: crate::Host, T: Send + 'static>(
+    caller: &H,
+    states: Option<Arc<TabsHost>>,
+    listing: &mut CatalogListing,
+    work: impl Fn(&Repository<'_, H>, &LiveCatalog<'_, H>) -> Result<T> + Clone + Send + 'static,
+) -> Result<T> {
+    for _ in 0..MAX_LISTINGS {
+        let (work, listed) = (work.clone(), listing.clone());
+        let (outcome, outdated) = on_repository(caller, states.clone(), move |repository| {
+            let catalog = LiveCatalog::with_states(repository.storage, repository.states, listed);
+            (
+                work(repository, &catalog),
+                catalog.outdated.get() == Some(&true),
+            )
+        })
+        .await
+        .map_err(unavailable)?;
+        if !outdated {
+            return outcome;
+        }
+        *listing = CatalogListing::list(caller).await;
+    }
+    Err(unavailable("the tabs kept changing; try again"))
+}
+
 /// Apply `command` for `owner` against the live catalog: contexts are listed
 /// first, then the repository transaction runs on the blocking pool.
 ///
@@ -1737,18 +1874,11 @@ pub async fn apply_for_owner<H: crate::Host>(
     command: Command,
     now_ms: u64,
 ) -> Result<PersonalAck> {
-    let listing = CatalogListing::list(caller).await;
-    on_repository(caller, states, move |repository| {
-        repository.apply(
-            owner,
-            mutation_id,
-            &command,
-            &LiveCatalog::with_states(repository.storage, repository.states, listing),
-            now_ms,
-        )
+    let mut listing = CatalogListing::list(caller).await;
+    with_current_tabs(caller, states, &mut listing, move |repository, catalog| {
+        repository.apply(owner, mutation_id, &command, catalog, now_ms)
     })
     .await
-    .map_err(unavailable)?
 }
 
 /// One `tabs-personal-commands` operation for the invoking client's owner.
@@ -1794,11 +1924,22 @@ pub async fn join_created_tab_for_caller(
     };
     // A binding is honoured only for the owner it was made for.
     let bound = bound.and_then(|(bound_owner, view_id)| (bound_owner == owner).then_some(view_id));
-    on_repository(caller, Some(states), move |repository| {
-        repository.join_created_tab(owner, context_id, workspace_id, bound)
-    })
-    .await?
-    .map_err(|error| format!("adding the new tab to its personal view failed: {error:?}"))
+    let join = async || {
+        on_repository(caller, Some(Arc::clone(&states)), move |repository| {
+            repository.join_created_tab(owner, context_id, workspace_id, bound)
+        })
+        .await?
+        .map_err(|error| format!("adding the new tab to its personal view failed: {error:?}"))
+    };
+    let joined = join().await?;
+    // Nothing may have listed this server's tabs yet, as without attachments.
+    if matches!(joined, CreatedTabJoin::WorkspaceNotInitialized { .. })
+        && let Ok(contexts) = crate::list_contexts(caller).await
+    {
+        states.seen_tabs.extend(&contexts);
+        return join().await;
+    }
+    Ok(joined)
 }
 
 /// Remove a confirmed-deleted tab from every owner's views.

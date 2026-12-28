@@ -20,9 +20,47 @@ pub(super) struct MemoryHost {
     /// Storage `set` fails for keys starting with this prefix.
     fail_set_prefix: Arc<Mutex<Option<String>>>,
     sets: Arc<Mutex<Vec<String>>>,
+    /// Runs at the given one of the coming calls of an operation.
+    during: Arc<Mutex<Option<During>>>,
+    pub(super) listings: Arc<Mutex<usize>>,
+}
+
+struct During {
+    operation: &'static str,
+    calls_left: usize,
+    change: Box<dyn FnOnce() + Send>,
 }
 
 impl MemoryHost {
+    /// Run `change` during the `nth` call of `operation` from now on: once
+    /// `list-contexts` has its answer, before `set-context-attributes` acts.
+    pub(super) fn during(
+        &self,
+        operation: &'static str,
+        nth: usize,
+        change: impl FnOnce() + Send + 'static,
+    ) {
+        *self.during.lock().unwrap() = Some(During {
+            operation,
+            calls_left: nth,
+            change: Box::new(change),
+        });
+    }
+
+    fn reached(&self, operation: &str) {
+        let mut during = self.during.lock().unwrap();
+        let due = during.as_mut().is_some_and(|during| {
+            during.calls_left -= usize::from(during.operation == operation);
+            during.calls_left == 0
+        });
+        let due = if due { during.take() } else { None };
+        // `change` calls this host itself.
+        drop(during);
+        if let Some(due) = due {
+            (due.change)();
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             storage: Arc::default(),
@@ -31,6 +69,8 @@ impl MemoryHost {
             contexts: Arc::default(),
             fail_set_prefix: Arc::default(),
             sets: Arc::default(),
+            during: Arc::default(),
+            listings: Arc::default(),
         }
     }
 
@@ -40,6 +80,25 @@ impl MemoryHost {
             principal,
             ..self.clone()
         }
+    }
+
+    fn set_context_attributes(&self, payload: &[u8]) -> bmux_plugin_sdk::Result<Vec<u8>> {
+        let request: contexts_commands::client::SetContextAttributesRequest =
+            decode_service_message(payload)?;
+        let id = request.selector.id.expect("selected by id");
+        for context in self.contexts.lock().unwrap().iter_mut() {
+            if context.id == id {
+                context.attributes.clone_from(&request.attributes);
+            }
+        }
+        let ok: std::result::Result<
+            contexts_commands::ContextAck,
+            contexts_commands::SetContextAttributesError,
+        > = Ok(contexts_commands::ContextAck {
+            id,
+            session_id: None,
+        });
+        encode_service_message(&ok)
     }
 
     fn snapshot_storage(&self) -> BTreeMap<String, Vec<u8>> {
@@ -104,7 +163,10 @@ impl ServiceCaller for MemoryHost {
                 encode_service_message(&result)?
             }
             ("contexts-state", "list-contexts") => {
-                encode_service_message(&self.contexts.lock().unwrap().clone())?
+                let listed = encode_service_message(&self.contexts.lock().unwrap().clone())?;
+                *self.listings.lock().unwrap() += 1;
+                self.reached(operation);
+                listed
             }
             ("contexts-commands", "create-context") => {
                 let request: contexts_commands::client::CreateContextRequest =
@@ -123,6 +185,10 @@ impl ServiceCaller for MemoryHost {
                     session_id: None,
                 });
                 encode_service_message(&ok)?
+            }
+            ("contexts-commands", "set-context-attributes") => {
+                self.reached(operation);
+                self.set_context_attributes(&payload)?
             }
             ("storage-query/v1", "get") => {
                 let request: StorageGetRequest = decode_service_message(&payload)?;
@@ -1084,12 +1150,18 @@ async fn confirmed_deletion_prunes_every_owner_idempotently() {
     assert_eq!(f.members(a, va.view_id, WS), vec![order[0], order[2]]);
     assert_eq!(f.members(b, vb.view_id, WS), vec![order[0], order[2]]);
     assert_eq!(f.view(a, va.view_id).revision, va.revision + 1);
-    let stored = f.host.snapshot_storage();
+    // Every closed tab leaves a new mark for listings made before it, and nothing else.
+    let views = || {
+        let mut stored = f.host.snapshot_storage();
+        assert!(stored.remove("tabs.personal-tab-mark.v1").is_some());
+        stored
+    };
+    let stored = views();
     assert_eq!(
         prune_deleted_context(&f.host, states.clone(), order[1]).await,
         Ok(0)
     );
-    assert_eq!(f.host.snapshot_storage(), stored);
+    assert_eq!(views(), stored);
     // A merely absent tab is not pruned: only confirmation removes it.
     assert_eq!(f.members(a, va.view_id, WS), vec![order[0], order[2]]);
 }
@@ -1136,6 +1208,8 @@ async fn a_moved_tab_joins_the_views_that_arrange_its_new_workspace() {
     let elsewheres = f.initialize(elsewhere, &f.ensure_default(elsewhere), other);
 
     let states = Arc::new(TabsHost::default());
+    f.host.add_context(here[0], Some(WS));
+    states.seen_tabs.extend(&f.host.contexts.lock().unwrap());
     let join = async || join_moved_tab(&f.host, states.clone(), moved, other, WS).await;
     assert_eq!(join().await, Ok(2));
     let with_it = [here[0], here[1], moved];

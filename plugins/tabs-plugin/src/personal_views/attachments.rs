@@ -37,7 +37,7 @@
 //! against the last payload published to it. Bindings are retired, and their
 //! retained value cleared, when the client's attach stream ends or the sink
 //! reports the client disconnected.
-use super::{Command, Owner, OwnerResolution, PersonalViewError, resolve_caller};
+use super::{Command, Owner, OwnerResolution, PersonalViewError, SeenTabs, resolve_caller};
 use crate::Host;
 use crate::TabsHost;
 use bmux_contexts_plugin_api::contexts_state::ContextSummary;
@@ -167,17 +167,11 @@ impl<C: Host> Env<'_, C> {
         &self,
         owner: Owner,
         command: Command,
-        catalog: &super::CatalogListing,
+        catalog: &mut super::CatalogListing,
     ) -> std::result::Result<PersonalAck, PersonalViewError> {
-        let (catalog, now_ms) = (catalog.clone(), self.now_ms);
-        self.repository(move |repository| {
-            repository.apply(
-                owner,
-                Uuid::new_v4(),
-                &command,
-                &super::LiveCatalog::with_states(repository.storage, repository.states, catalog),
-                now_ms,
-            )
+        let (states, now_ms) = (self.states.clone(), self.now_ms);
+        super::with_current_tabs(self.caller, states, catalog, move |repository, catalog| {
+            repository.apply(owner, Uuid::new_v4(), &command, catalog, now_ms)
         })
         .await
     }
@@ -267,10 +261,7 @@ pub struct Attachments {
     /// Serializes refreshes so publications for one client never reorder.
     /// Held across the refresh's onward calls.
     refresh: switchy_async::sync::Mutex<()>,
-    /// Every tab a refresh found live. An arrangement of tabs none of which
-    /// this server ever ran is from an earlier one; one whose tabs were just
-    /// closed is about to be emptied, and stays so.
-    seen: Mutex<BTreeSet<Uuid>>,
+    seen: SeenTabs,
     wake: switchy_async::sync::Notify,
 }
 
@@ -428,6 +419,11 @@ impl Attachments {
         self.wake.notify_one();
     }
 
+    /// The tabs refreshes found live, for what else asks for them.
+    pub fn seen_tabs(&self) -> SeenTabs {
+        self.seen.clone()
+    }
+
     /// Resolves after [`Self::schedule`].
     pub async fn woken(&self) {
         self.wake.notified().await;
@@ -454,9 +450,9 @@ impl Attachments {
 
     /// A fresh binding for `owner`: its default view, created when absent.
     async fn new_binding<C: Host>(env: &Env<'_, C>, owner: Owner) -> Result<Binding> {
-        let catalog = env.catalog().await;
+        let mut catalog = env.catalog().await;
         let ack = env
-            .apply(owner, Command::EnsureDefault, &catalog)
+            .apply(owner, Command::EnsureDefault, &mut catalog)
             .await
             .map_err(view_error)?;
         Ok(Binding {
@@ -716,9 +712,7 @@ impl Attachments {
                 return failures;
             }
         };
-        if let Ok(mut seen) = self.seen.lock() {
-            seen.extend(contexts.iter().map(|context| context.id));
-        }
+        self.seen.extend(&contexts);
         for client in clients {
             if let Err(error) = self.track_follow(env, client, &contexts).await {
                 failures.push(format!("follow of {client}: {error}"));
@@ -864,18 +858,12 @@ impl Attachments {
     /// Whether `view` arranges `workspace`, with a tab this server ran or with
     /// none because its owner emptied it.
     fn is_arranged(&self, view: &PersonalView, workspace: Uuid) -> bool {
-        let Ok(seen) = self.seen.lock() else {
-            return true;
-        };
         view.workspaces
             .iter()
             .find(|arrangement| arrangement.workspace_id == workspace)
             .is_some_and(|arrangement| {
-                arrangement.members.is_empty()
-                    || arrangement
-                        .members
-                        .iter()
-                        .any(|member| seen.contains(&member.context_id))
+                let members = arrangement.members.iter();
+                self.seen.arranged(members.map(|member| member.context_id))
             })
     }
 
@@ -886,7 +874,7 @@ impl Attachments {
         mut view: PersonalView,
         workspace: Uuid,
     ) -> std::result::Result<PersonalView, String> {
-        let catalog = env.catalog().await;
+        let mut catalog = env.catalog().await;
         let arranged = |view: &PersonalView| {
             view.workspaces
                 .iter()
@@ -903,7 +891,7 @@ impl Attachments {
                         expected_revision: view.revision,
                         workspace_id: workspace,
                     },
-                    &catalog,
+                    &mut catalog,
                 )
                 .await
             {
@@ -1053,7 +1041,7 @@ impl Attachments {
             .filter(|candidate| workspace_of(candidate) == workspace)
             .map(|candidate| candidate.id)
             .collect();
-        let catalog = env.catalog().await;
+        let mut catalog = env.catalog().await;
         for _ in 0..4 {
             let view = self.arranged_view(env, &binding, workspace).await?;
             let order = arrangement_order(&view, workspace).unwrap_or_default();
@@ -1095,7 +1083,7 @@ impl Attachments {
                 was_selected,
                 removed_at_ms: env.now_ms,
             });
-            match env.apply(binding.owner, command, &catalog).await {
+            match env.apply(binding.owner, command, &mut catalog).await {
                 Ok(ack) => {
                     if let Some(removal) = removal {
                         self.with_binding(client, |current| {
@@ -1492,7 +1480,7 @@ impl Attachments {
         view_id: Uuid,
         build: impl Fn(&PersonalView) -> Result<Option<Command>>,
     ) -> Result<PersonalAck> {
-        let catalog = env.catalog().await;
+        let mut catalog = env.catalog().await;
         for _ in 0..4 {
             let view = env.get_view(owner, view_id).await.map_err(view_error)?;
             let Some(command) = build(&view)? else {
@@ -1502,7 +1490,7 @@ impl Attachments {
                     member_id: None,
                 });
             };
-            match env.apply(owner, command, &catalog).await {
+            match env.apply(owner, command, &mut catalog).await {
                 Ok(ack) => return Ok(ack),
                 Err(PersonalViewError::RevisionConflict { .. }) => {}
                 Err(error) => return Err(view_error(error)),
@@ -1542,7 +1530,7 @@ impl Attachments {
             workspaces
         };
         let view_id = Uuid::new_v4();
-        let catalog = env.catalog().await;
+        let mut catalog = env.catalog().await;
         env.apply(
             owner,
             Command::CreateViewFrom {
@@ -1551,7 +1539,7 @@ impl Attachments {
                 copy_from: copy.then_some(current),
                 empty_workspaces,
             },
-            &catalog,
+            &mut catalog,
         )
         .await
         .map_err(view_error)?;
@@ -1676,14 +1664,14 @@ impl Attachments {
         view_id: Option<Uuid>,
     ) -> Result<PersonalAck> {
         let (owner, current, _) = self.caller_view(env, client).await?;
-        let catalog = env.catalog().await;
+        let mut catalog = env.catalog().await;
         let ack = env
             .apply(
                 owner,
                 Command::SetDefaultView {
                     view_id: view_id.unwrap_or(current),
                 },
-                &catalog,
+                &mut catalog,
             )
             .await
             .map_err(view_error)?;
