@@ -4504,20 +4504,30 @@ fn queue_pane_content_for_surface(
     render_stats: &mut Option<&mut AttachSceneRenderStats>,
     render_trace: &mut Option<&mut AttachRenderTrace>,
 ) -> Option<AttachCursorState> {
+    let mut entry = pane_buffers.get_mut(&stage.pane_id);
     let size = (stage.content.w.max(1), stage.content.h.max(1));
-    let kept = pane_buffers.get_mut(&stage.pane_id).and_then(|entry| {
+    let mut kept = None;
+    if let Some(entry) = &mut entry {
         let grid = entry.terminal_grid.grid();
-        let differs = (grid.width(), grid.height()) != (size.0.into(), size.1.into());
-        if entry.replica.epoch == 0 || !differs {
-            return None;
+        if (grid.width(), grid.height()) != (size.0.into(), size.1.into()) {
+            if entry.replica.epoch != 0
+                && let Some(copy) = grid.try_clone_with_budget(usize::MAX)
+            {
+                let copy = bmux_terminal_grid::TerminalGridStream::from_grid(copy);
+                kept = Some(std::mem::replace(&mut entry.terminal_grid, copy));
+            }
+            resize_pane_grid(entry, stage, size);
         }
-        let copy = grid.try_clone_with_budget(usize::MAX)?;
-        let copy = bmux_terminal_grid::TerminalGridStream::from_grid(copy);
-        Some(std::mem::replace(&mut entry.terminal_grid, copy))
-    });
-    let cursor = draw_pane_content(canvas, pane_buffers, stage, render_stats, render_trace);
+    }
+    let cursor = draw_pane_content(
+        canvas,
+        entry.as_deref_mut(),
+        stage,
+        render_stats,
+        render_trace,
+    );
     if let Some(kept) = kept
-        && let Some(entry) = pane_buffers.get_mut(&stage.pane_id)
+        && let Some(entry) = entry
     {
         entry.terminal_grid = kept;
         // The host shows the copy's rows.
@@ -4526,10 +4536,35 @@ fn queue_pane_content_for_surface(
     cursor
 }
 
+/// Give the grid a pane is drawn from the `size` its surface has.
+fn resize_pane_grid(
+    entry: &mut PaneRenderBuffer,
+    stage: &PaneContentRenderStage<'_>,
+    (width, height): (u16, u16),
+) {
+    let size = |entry: &PaneRenderBuffer| {
+        let grid = entry.terminal_grid.grid();
+        (grid.width(), grid.height())
+    };
+    let previous = size(entry);
+    let _ = entry.terminal_grid.resize(width, height);
+    if size(entry) == previous {
+        return;
+    }
+    // At a different size the host's rows are no longer the pane's rows: draw them all.
+    entry.forget_drawn_rows();
+    // A pinned window is immutable, independent of the resized live
+    // grid. Retain it until its replacement is published so selection
+    // remapping can still inspect the previous content origins.
+    if !entry.retained_screen_copy && stage.scrollback.is_none_or(|view| view.pin.is_none()) {
+        entry.scrollback_window = None;
+    }
+}
+
 #[allow(clippy::too_many_lines)] // Preserve pane-row byte emission order while extracting the content stage.
 fn draw_pane_content(
     canvas: &mut Canvas<'_, '_, '_>,
-    pane_buffers: &mut BTreeMap<Uuid, PaneRenderBuffer>,
+    entry: Option<&mut PaneRenderBuffer>,
     stage: &PaneContentRenderStage<'_>,
     render_stats: &mut Option<&mut AttachSceneRenderStats>,
     render_trace: &mut Option<&mut AttachRenderTrace>,
@@ -4539,29 +4574,7 @@ fn draw_pane_content(
     let inner_w = usize::from(inner_width);
     let inner_h = usize::from(inner_height);
     let mut cursor_state = None;
-    if let Some(entry) = pane_buffers.get_mut(&stage.pane_id) {
-        let previous_grid_size = (
-            entry.terminal_grid.grid().width(),
-            entry.terminal_grid.grid().height(),
-        );
-        let _ = entry
-            .terminal_grid
-            .resize(inner_width.max(1), inner_height.max(1));
-        // At a different size the host's rows are no longer the pane's rows: draw them all.
-        let next_grid_size = (
-            entry.terminal_grid.grid().width(),
-            entry.terminal_grid.grid().height(),
-        );
-        if next_grid_size != previous_grid_size {
-            entry.forget_drawn_rows();
-            // A pinned window is immutable, independent of the resized live
-            // grid. Retain it until its replacement is published so selection
-            // remapping can still inspect the previous content origins.
-            if !entry.retained_screen_copy && stage.scrollback.is_none_or(|view| view.pin.is_none())
-            {
-                entry.scrollback_window = None;
-            }
-        }
+    if let Some(entry) = entry {
         // Rows the application scrolled since the last drawn frame are moved on the host instead
         // of drawn again. Taken only when this frame draws, so moves accumulate across frames
         // that do not.
