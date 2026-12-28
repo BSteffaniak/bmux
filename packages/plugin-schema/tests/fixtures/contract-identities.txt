@@ -238,6 +238,7 @@ plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl status-items-state 2d3238218
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl notifications-list 172248f64712069653ab11d07716cbc521160dfeb2078e20129acd90723da712
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl notifications 129c8d4edb47958f00bdd2e310fe8eb6caaef306fce62bf6b3a5bf559ff1c03d
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-placement-v1 2bc13c6b5b4240197cf19fb239e354b5738d9d35894ce8ce028900618f5781a2
+plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-stored-changes-v1 08e38de1b4471dabc7e3a823f219012e3005cc024062ed6db0a3ed9e5436a101
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-state e9b26caf259c622daf33aa43c2d3f2f26c5289275a06f6699056f856f5d8a43f
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-catalog-v1 26c142fcf66cf9572b423be0ec7eab149886a0dfdca9b76f34a7f82ccb7e17e0
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-commands ad11e259a779db9c5f501bb4cf0942008c73bf0f1889154f0221a0342679f181

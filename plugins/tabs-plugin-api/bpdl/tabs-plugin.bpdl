@@ -25,6 +25,17 @@ interface tabs-placement-v1 {
     command place-tab(context-id: uuid, workspace-id: uuid) -> result<unit, string>;
 }
 
+// How a tabs instance that serves nobody (a command run in a process of its
+// own) tells the running one that it wrote tab documents, so what it changed
+// shows at once.
+@capability(TABS_WRITE)
+@access(input)
+interface tabs-stored-changes-v1 {
+    // Read the stored tab documents again and publish what changed. Changes
+    // nothing itself.
+    command announce() -> unit;
+}
+
 @capability(TABS_READ)
 @access(observe)
 interface tabs-state {
@@ -1015,6 +1026,7 @@ world tabs {
     provide tabs-session-commands;
     provide tabs-client-commands;
     provide tabs-pane-moves-v1;
+    provide tabs-stored-changes-v1;
     provide tabs-personal-views;
     provide tabs-personal-commands;
     provide tabs-personal-attachment;

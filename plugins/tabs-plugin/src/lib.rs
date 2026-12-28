@@ -923,6 +923,9 @@ pub(crate) struct TabsHost {
     /// until activation (and in unit tests, which use in-memory storage).
     pub(crate) durable_root: Option<std::path::PathBuf>,
     pub(crate) transactions: durable_storage::Transactions,
+    /// Whether this instance wrote tab documents since it last announced it
+    /// ([`Self::take_stored_change`]).
+    stored_change: switchy_thread::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for TabsHost {
@@ -942,6 +945,64 @@ impl TabsHost {
             changes.signal();
         }
     }
+
+    /// Start a read, change and write of the shared arrangement. The cached
+    /// arrangement is forgotten under the lock: an instance in another process
+    /// may have written it, and a change must start from what is stored.
+    pub(crate) async fn lock_order(&self) -> Result<durable_storage::ArrangementGuard<'_>, String> {
+        let guard = self
+            .transactions
+            .order
+            .lock(self.durable_root.as_deref())
+            .await?;
+        self.arrangement_cache.forget();
+        Ok(guard)
+    }
+
+    /// [`Self::lock_order`] for synchronous storage bodies.
+    pub(crate) fn lock_order_blocking(
+        &self,
+    ) -> Result<durable_storage::ArrangementGuard<'_>, String> {
+        let guard = self
+            .transactions
+            .order
+            .lock_blocking(self.durable_root.as_deref())?;
+        self.arrangement_cache.forget();
+        Ok(guard)
+    }
+
+    /// Note that this instance wrote a tab document.
+    pub(crate) fn note_stored_change(&self) {
+        self.stored_change
+            .store(true, switchy_thread::sync::atomic::Ordering::Release);
+    }
+
+    fn take_stored_change(&self) -> bool {
+        self.stored_change
+            .swap(false, switchy_thread::sync::atomic::Ordering::AcqRel)
+    }
+
+    /// Forget every cached tab document, so the next read is of storage.
+    pub(crate) fn forget_stored(&self) {
+        self.arrangement_cache.forget();
+        self.personal_views_cache.clear();
+    }
+}
+
+/// Tell the running tabs plugin that this instance, which serves nobody (a
+/// command in a process of its own), wrote tab documents: it shows them at
+/// once. An instance with an event bus is the running one.
+async fn announce_stored_change(caller: &impl Host, runtime_state: &TabRuntimeStateHandle) {
+    if !tab_states(runtime_state).take_stored_change() || tab_events(runtime_state).is_some() {
+        return;
+    }
+    let mut client = dispatch_client(caller);
+    if let Err(error) =
+        bmux_tabs_plugin_api::tabs_stored_changes_v1::client::announce(&mut client).await
+    {
+        // No server, or one older than the interface: nobody to tell.
+        switchy_log::debug!(%error, "stored tab changes were not announced");
+    }
 }
 
 /// A report of saved-state changes to the snapshot plugin through `host`.
@@ -957,6 +1018,7 @@ impl Plugin for TabsPlugin {
             .provide::<dyn declaration::provides::tabs_state::v1::TabsState>()
             .provide::<dyn declaration::provides::tabs_commands::v1::TabsCommands>()
             .provide::<dyn declaration::provides::tabs_placement_v1::v1::TabsPlacementV1>()
+            .provide::<dyn declaration::provides::tabs_stored_changes_v1::v1::TabsStoredChangesV1>()
             .provide::<dyn declaration::provides::tabs_personal_views::v1::TabsPersonalViews>()
             .provide::<dyn declaration::provides::tabs_personal_commands::v1::TabsPersonalCommands>()
             .provide::<dyn declaration::provides::tabs_personal_attachment::v1::TabsPersonalAttachment>()
@@ -1036,10 +1098,7 @@ impl Plugin for TabsPlugin {
         );
         author::blocking("bmux.tabs.activate", move || {
             {
-                let _migration = activation_states
-                    .transactions
-                    .order
-                    .lock_blocking(activation_states.durable_root.as_deref())?;
+                let _migration = activation_states.lock_order_blocking()?;
                 storage_migration::migrate(std::path::Path::new(&data_dir))?;
             }
             let arrangement = arrangements::activate(
@@ -1338,6 +1397,7 @@ impl TabsPlugin {
             tabs_catalog_v1, tabs_commands as commands, tabs_personal_actions,
             tabs_personal_attachment, tabs_personal_commands, tabs_personal_labels,
             tabs_personal_views as views, tabs_placement_v1, tabs_state as state,
+            tabs_stored_changes_v1,
         };
         let call = author::Call::from_service(
             bmux_plugin_sdk::PluginCallContext {
@@ -1361,6 +1421,9 @@ impl TabsPlugin {
             }
             id if id == tabs_placement_v1::INTERFACE_ID.as_str() => {
                 tabs_placement_v1::v1::dispatch(self, call, context).await
+            }
+            id if id == tabs_stored_changes_v1::INTERFACE_ID.as_str() => {
+                tabs_stored_changes_v1::v1::dispatch(self, call, context).await
             }
             id if id == views::INTERFACE_ID.as_str() => {
                 views::v1::dispatch(self, call, context).await
@@ -1840,11 +1903,7 @@ async fn place_tab(
         .lock(states.durable_root.as_deref())
         .await?;
     {
-        let _mutation = states
-            .transactions
-            .order
-            .lock(states.durable_root.as_deref())
-            .await?;
+        let _mutation = states.lock_order().await?;
         let write_states = Arc::clone(&states);
         storage(caller, move |caller| {
             let mut state = arrangements::read_state_cached(&write_states, caller)?
@@ -1905,11 +1964,7 @@ async fn complete_tab_placement(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("{error:?}"))?;
-    let _mutation = states
-        .transactions
-        .order
-        .lock(states.durable_root.as_deref())
-        .await?;
+    let _mutation = states.lock_order().await?;
     let write_states = Arc::clone(states);
     storage(caller, move |caller| {
         let mut state = arrangements::read_state_cached(&write_states, caller)?
@@ -1956,11 +2011,7 @@ async fn append_context_to_workspace_order(
     workspace_id: Uuid,
     context_id: Uuid,
 ) -> Result<(), String> {
-    let _mutation = states
-        .transactions
-        .order
-        .lock(states.durable_root.as_deref())
-        .await?;
+    let _mutation = states.lock_order().await?;
     let mut order = stored_tab_order_cached(Some(states), caller, workspace_id).await?;
     // Seed pre-existing resources before appending, including installations
     // predating persisted order. Never let a new tab precede those resources.
@@ -1989,11 +2040,7 @@ async fn remove_context_from_all_workspace_orders(
     caller: &impl Host,
     context_id: Uuid,
 ) -> Result<(), String> {
-    let _mutation = states
-        .transactions
-        .order
-        .lock(states.durable_root.as_deref())
-        .await?;
+    let _mutation = states.lock_order().await?;
     let write_states = Arc::clone(states);
     let migrated = storage(caller, move |caller| {
         let Some(mut state) = arrangements::read_state_cached(&write_states, caller)? else {
@@ -2202,7 +2249,10 @@ impl TabsPlugin {
         )
         .map_err(author::Error::failed)?;
         let host = cx.require_host(&context.command)?.clone();
-        handle_command(self, cx, &host, context).await?;
+        let handled = handle_command(self, cx, &host, context).await;
+        // A command that failed may have written before it did.
+        announce_stored_change(&host, &self.runtime_state).await;
+        handled?;
         Ok(EXIT_OK)
     }
 }
@@ -3633,11 +3683,7 @@ async fn reset_tab_order(
     runtime_state: &TabRuntimeStateHandle,
 ) -> Result<usize, String> {
     let states = tab_states(runtime_state);
-    let _mutation = states
-        .transactions
-        .order
-        .lock(states.durable_root.as_deref())
-        .await?;
+    let _mutation = states.lock_order().await?;
     let contexts = list_contexts_in_active_workspace(caller).await?;
     let creation = context_creation_order(caller).await;
     let mut ids: Vec<Uuid> = contexts.iter().map(|context| context.id).collect();
@@ -4167,11 +4213,7 @@ async fn move_tab(
     }
 
     let states = tab_states(runtime_state);
-    let _mutation = states
-        .transactions
-        .order
-        .lock(states.durable_root.as_deref())
-        .await?;
+    let _mutation = states.lock_order().await?;
     let workspace_id = active_workspace_id(caller).await;
     let mut order_ids = stored_tab_order_cached(Some(&states), caller, workspace_id).await?;
     for id in resolve_tab_order_ids_with_states(caller, Some(&states), &contexts).await? {
@@ -9277,6 +9319,39 @@ mod tests {
             Some(vec![tab_b, tab_a])
         );
         assert_eq!(storage.gets.load(Ordering::Relaxed), gets_before + 1);
+
+        // A command in another process moves a tab: a change made here starts
+        // from that, and once told, reads show it too.
+        let command = TabsHost::default();
+        let tab_c = Uuid::from_u128(3);
+        let moved = BTreeMap::from([(ws, vec![tab_b, tab_c, tab_a])]);
+        arrangements::write(&command, &storage, &moved).unwrap();
+        assert!(command.take_stored_change() && !command.take_stored_change());
+        drop(states.lock_order_blocking().unwrap());
+        assert_eq!(
+            arrangements::read_cached(&states, &storage).unwrap(),
+            Some(moved)
+        );
+        arrangements::write(&command, &storage, &reordered).unwrap();
+        states.forget_stored();
+        assert_eq!(
+            arrangements::read_cached(&states, &storage).unwrap(),
+            Some(reordered)
+        );
+
+        // So does a restore, which adds what is missing.
+        let [tab_d, tab_e] = [4, 5].map(Uuid::from_u128);
+        let made = BTreeMap::from([(ws, vec![tab_b, tab_c, tab_a, tab_d])]);
+        arrangements::write(&command, &storage, &made).unwrap();
+        let saved = arrangements::State {
+            orders: BTreeMap::from([(ws, vec![tab_a, tab_e])]),
+            pending: BTreeMap::new(),
+        };
+        arrangements::add_saved(&states, &storage, saved).unwrap();
+        assert_eq!(
+            arrangements::read_state(&storage).unwrap().unwrap().orders,
+            BTreeMap::from([(ws, vec![tab_b, tab_c, tab_a, tab_d, tab_e])])
+        );
 
         // Personal views write-through cache: apply warms cache; repeat reads hit
         // memory with zero storage_get calls.

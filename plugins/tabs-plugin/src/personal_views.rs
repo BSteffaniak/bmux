@@ -907,8 +907,15 @@ enum CachedDocument {
 /// attachment refreshes on every tab switch.
 #[derive(Default)]
 pub struct PersonalViewsCache {
-    documents:
-        switchy_thread::sync::RwLock<std::collections::BTreeMap<Owner, Option<OwnerDocument>>>,
+    documents: switchy_thread::sync::RwLock<CachedDocuments>,
+}
+
+/// The cached documents and how often one was written or all were forgotten,
+/// which tells a read of storage whether what it read is still the latest.
+#[derive(Default)]
+struct CachedDocuments {
+    generation: u64,
+    by_owner: std::collections::BTreeMap<Owner, Option<OwnerDocument>>,
 }
 
 impl PersonalViewsCache {
@@ -916,7 +923,7 @@ impl PersonalViewsCache {
         let Ok(guard) = self.documents.read() else {
             return CachedDocument::Miss;
         };
-        let entry = match guard.get(&owner) {
+        let entry = match guard.by_owner.get(&owner) {
             None => CachedDocument::Miss,
             Some(None) => CachedDocument::Absent,
             Some(Some(document)) => CachedDocument::Present(document.clone()),
@@ -925,15 +932,33 @@ impl PersonalViewsCache {
         entry
     }
 
-    fn set_document(&self, owner: Owner, document: Option<OwnerDocument>) {
+    /// Hold `document`, which was just written.
+    fn set_written(&self, owner: Owner, document: OwnerDocument) {
         if let Ok(mut guard) = self.documents.write() {
-            guard.insert(owner, document);
+            guard.generation += 1;
+            guard.by_owner.insert(owner, Some(document));
         }
     }
 
-    fn clear(&self) {
+    fn generation(&self) -> u64 {
+        self.documents.read().map_or(0, |guard| guard.generation)
+    }
+
+    /// Hold `document`, read from storage since `generation`, unless a write
+    /// or [`Self::clear`] came between.
+    fn set_read(&self, generation: u64, owner: Owner, document: Option<OwnerDocument>) {
+        if let Ok(mut guard) = self.documents.write()
+            && guard.generation == generation
+        {
+            guard.by_owner.insert(owner, document);
+        }
+    }
+
+    /// Forget what is held: another instance may have written since.
+    pub fn clear(&self) {
         if let Ok(mut guard) = self.documents.write() {
-            guard.clear();
+            guard.generation += 1;
+            guard.by_owner.clear();
         }
     }
 
@@ -1148,6 +1173,9 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
     /// concurrent or cross-process writers are never overwritten by stale cache
     /// entries.
     fn load_uncached(&self, owner: Owner) -> Result<Option<OwnerDocument>> {
+        let generation = self
+            .states
+            .map(|states| states.personal_views_cache.generation());
         let loaded = self
             .storage
             .storage_get(&StorageGetRequest::new(document_key(owner)))
@@ -1155,10 +1183,10 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
             .value
             .map(|bytes| OwnerDocument::decode(owner, &bytes))
             .transpose()?;
-        if let Some(states) = self.states {
+        if let Some((states, generation)) = self.states.zip(generation) {
             states
                 .personal_views_cache
-                .set_document(owner, loaded.clone());
+                .set_read(generation, owner, loaded.clone());
         }
         Ok(loaded)
     }
@@ -1239,7 +1267,8 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         if let Some(states) = self.states {
             states
                 .personal_views_cache
-                .set_document(owner, Some(document.clone()));
+                .set_written(owner, document.clone());
+            states.note_stored_change();
         }
         self.mark_snapshot_dirty();
         Ok(())

@@ -58,19 +58,51 @@ pub enum CachedArrangement {
 /// file-lock probes on read-only tab-switch observer events.
 #[derive(Default)]
 pub struct ArrangementCache {
-    state: switchy_thread::sync::RwLock<CachedArrangement>,
+    state: switchy_thread::sync::RwLock<Versioned>,
+}
+
+/// The cached arrangement and how often it was replaced or forgotten, which
+/// tells a read of storage whether what it read is still the latest.
+#[derive(Default)]
+struct Versioned {
+    generation: u64,
+    arrangement: CachedArrangement,
 }
 
 impl ArrangementCache {
     pub fn get(&self) -> CachedArrangement {
         self.state
             .read()
-            .map_or(CachedArrangement::Cold, |guard| guard.clone())
+            .map_or(CachedArrangement::Cold, |guard| guard.arrangement.clone())
     }
 
+    /// Hold `state`, which was just written.
     pub fn set(&self, state: Option<State>) {
         if let Ok(mut guard) = self.state.write() {
-            *guard = state.map_or(CachedArrangement::Legacy, CachedArrangement::Loaded);
+            guard.generation += 1;
+            guard.arrangement = state.map_or(CachedArrangement::Legacy, CachedArrangement::Loaded);
+        }
+    }
+
+    /// Forget what is held: another instance may have written since.
+    pub fn forget(&self) {
+        if let Ok(mut guard) = self.state.write() {
+            guard.generation += 1;
+            guard.arrangement = CachedArrangement::Cold;
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        self.state.read().map_or(0, |guard| guard.generation)
+    }
+
+    /// Hold `state`, read from storage since `generation`, unless a write or
+    /// [`Self::forget`] came between.
+    fn set_read(&self, generation: u64, state: Option<State>) {
+        if let Ok(mut guard) = self.state.write()
+            && guard.generation == generation
+        {
+            guard.arrangement = state.map_or(CachedArrangement::Legacy, CachedArrangement::Loaded);
         }
     }
 
@@ -79,7 +111,7 @@ impl ArrangementCache {
     /// or `None` if the cache has not been populated yet.
     pub fn has_pending(&self) -> Option<bool> {
         let guard = self.state.read().ok()?;
-        let pending = match &*guard {
+        let pending = match &guard.arrangement {
             CachedArrangement::Cold => None,
             CachedArrangement::Legacy => Some(false),
             CachedArrangement::Loaded(state) => Some(!state.pending.is_empty()),
@@ -96,7 +128,7 @@ impl ArrangementCache {
         workspace_id: switchy_uuid::Uuid,
     ) -> Option<Vec<switchy_uuid::Uuid>> {
         let guard = self.state.read().ok()?;
-        let order = match &*guard {
+        let order = match &guard.arrangement {
             CachedArrangement::Loaded(state) => {
                 Some(state.orders.get(&workspace_id).cloned().unwrap_or_default())
             }
@@ -147,8 +179,11 @@ pub fn read_state_cached(
         CachedArrangement::Legacy => return Ok(None),
         CachedArrangement::Cold => {}
     }
+    let generation = states.arrangement_cache.generation();
     let loaded = read_state(caller)?;
-    states.arrangement_cache.set(loaded.clone());
+    states
+        .arrangement_cache
+        .set_read(generation, loaded.clone());
     Ok(loaded)
 }
 
@@ -169,6 +204,7 @@ pub fn write_state_cached(
     write_state(caller, state)?;
     states.arrangement_cache.set(Some(state.clone()));
     states.signal_snapshot_change();
+    states.note_stored_change();
     Ok(())
 }
 
@@ -227,10 +263,7 @@ pub fn activate(
     recovery: Arc<switchy_async::sync::Notify>,
 ) -> Result<StatefulPluginHandle, String> {
     {
-        let _guard = registry
-            .transactions
-            .order
-            .lock_blocking(registry.durable_root.as_deref())?;
+        let _guard = registry.lock_order_blocking()?;
         if let Some(existing) = read_state(&caller)? {
             registry.arrangement_cache.set(Some(existing));
         } else {
@@ -290,6 +323,21 @@ fn snapshot_state(snapshot: &StatefulPluginSnapshot) -> Result<State, String> {
     }
 }
 
+/// Add what `saved` has and the stored state does not (see [`State::add`]).
+///
+/// # Errors
+/// The stored state cannot be locked, read or written.
+pub fn add_saved(
+    states: &TabsHost,
+    caller: &impl HostRuntimeApi,
+    saved: State,
+) -> Result<(), String> {
+    let _guard = states.lock_order_blocking()?;
+    let mut state = read_state_cached(states, caller)?.unwrap_or_default();
+    state.add(saved);
+    write_state_cached(states, caller, &state)
+}
+
 struct Arrangements {
     caller: PluginHostServices,
     states: Arc<TabsHost>,
@@ -312,15 +360,12 @@ impl StatefulPlugin for Arrangements {
     }
 
     fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
-        let _guard = self
-            .states
-            .transactions
-            .order
-            .lock_blocking(self.states.durable_root.as_deref())
-            .map_err(|details| StatefulPluginError::SnapshotFailed {
+        let _guard = self.states.lock_order_blocking().map_err(|details| {
+            StatefulPluginError::SnapshotFailed {
                 plugin: ID.as_str().into(),
                 details,
-            })?;
+            }
+        })?;
         let orders = read_state_cached(&self.states, &self.caller)
             .and_then(|value| value.ok_or_else(|| "arrangement authority missing".into()))
             .map_err(|details| StatefulPluginError::SnapshotFailed {
@@ -351,20 +396,12 @@ impl StatefulPlugin for Arrangements {
     }
     fn restore_snapshot(&self, snapshot: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
         self.validate_snapshot(&snapshot)?;
-        let restore = || -> Result<(), String> {
-            let _guard = self
-                .states
-                .transactions
-                .order
-                .lock_blocking(self.states.durable_root.as_deref())?;
-            let mut state = read_state_cached(&self.states, &self.caller)?.unwrap_or_default();
-            state.add(snapshot_state(&snapshot)?);
-            write_state_cached(&self.states, &self.caller, &state)
-        };
-        restore().map_err(|details| StatefulPluginError::RestoreFailed {
-            plugin: ID.as_str().into(),
-            details,
-        })?;
+        snapshot_state(&snapshot)
+            .and_then(|saved| add_saved(&self.states, &self.caller, saved))
+            .map_err(|details| StatefulPluginError::RestoreFailed {
+                plugin: ID.as_str().into(),
+                details,
+            })?;
         // Completing restored placements calls other plugins, which this
         // synchronous participant cannot await: the catalog observer does it.
         self.recovery.notify_one();
@@ -375,6 +412,24 @@ impl StatefulPlugin for Arrangements {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read that a write or an announcement overtook is not held: it would
+    /// hide the newer state from every later read.
+    #[test]
+    fn a_read_from_before_a_change_is_not_cached() {
+        let cache = ArrangementCache::default();
+        let before = cache.generation();
+        cache.set(Some(State::default()));
+        cache.set_read(before, None);
+        assert!(matches!(cache.get(), CachedArrangement::Loaded(_)));
+        let before = cache.generation();
+        cache.forget();
+        cache.set_read(before, None);
+        assert!(matches!(cache.get(), CachedArrangement::Cold));
+        cache.set_read(cache.generation(), None);
+        assert!(matches!(cache.get(), CachedArrangement::Legacy));
+    }
+
     #[test]
     fn snapshot_versions_preserve_pending_intent_and_reject_unknown_versions() {
         let state = State {

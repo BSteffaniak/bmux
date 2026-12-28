@@ -3,6 +3,8 @@
 //! removes it once, and a graceful or abrupt restart restores each owner's
 //! arrangement, labels and recorded outcomes without bringing back removed
 //! or closed tabs. A fresh attachment after the restart receives it.
+//! What a CLI command changes, in a process of its own, reaches an attachment
+//! and later changes by the daemon at once.
 // Restarts restore the arrangement from the snapshot plugin.
 #![cfg(all(unix, feature = "bundled-plugin-snapshot"))]
 
@@ -39,6 +41,11 @@ struct Daemon {
 
 impl Daemon {
     fn new() -> Result<Self> {
+        Self::with_config("")
+    }
+
+    /// A daemon whose configuration also has `extra`.
+    fn with_config(extra: &str) -> Result<Self> {
         let env = support::ServerEnv::new("personal-view-restart");
         std::fs::set_permissions(env.root(), std::fs::Permissions::from_mode(0o700))?;
         for name in ["home", "tmp", "cache"] {
@@ -53,7 +60,7 @@ impl Daemon {
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700))?;
         // Restoring the layout brings the same tabs back after a restart.
         env.write_config(&format!(
-            "[general]\ndefault_shell = {}\n[behavior]\nrestore_last_layout = true\npane_shell_integration = false\n[multi_client]\ndefault_follow_mode = false\n",
+            "[general]\ndefault_shell = {}\n[behavior]\nrestore_last_layout = true\npane_shell_integration = false\n[multi_client]\ndefault_follow_mode = false\n{extra}",
             serde_json::to_string(&shell.to_string_lossy())?,
         ));
         Ok(Self {
@@ -637,6 +644,11 @@ async fn attach_and_wait(
     tab: Uuid,
     ready: impl Fn(&PersonalViewProjection) -> bool,
 ) -> Result<PersonalViewProjection> {
+    let mut client = attach_to(server, principal, tab).await?;
+    wait_for_projection(&mut client, ready).await
+}
+
+async fn attach_to(server: &Daemon, principal: Uuid, tab: Uuid) -> Result<StreamingBmuxClient> {
     let mut client = StreamingBmuxClient::from_client(connect_as(server, principal).await?)?;
     let grant = attach::client::attach_context(
         &mut client,
@@ -652,6 +664,14 @@ async fn attach_and_wait(
         .await?
         .map_err(|error| bmux_error::err!("attach open: {error:?}"))?;
     client.enable_event_push().await?;
+    Ok(client)
+}
+
+/// The first projection delivered to `client` from now on that is `ready`.
+async fn wait_for_projection(
+    client: &mut StreamingBmuxClient,
+    ready: impl Fn(&PersonalViewProjection) -> bool,
+) -> Result<PersonalViewProjection> {
     let until = switchy_async::time::Instant::now() + STARTUP;
     let mut last = None;
     loop {
@@ -670,6 +690,80 @@ async fn attach_and_wait(
             Err(_) => bmux_error::bail!("the attachment never received the arrangement: {last:?}"),
         }
     }
+}
+
+/// The names `projection` lists, in order.
+fn shown(projection: &PersonalViewProjection) -> Vec<&str> {
+    projection
+        .workspaces
+        .iter()
+        .flat_map(|workspace| &workspace.members)
+        .map(|member| member.name.as_str())
+        .collect()
+}
+
+/// `(name, id)` of the live tabs in the shared order.
+async fn shared_order(client: &mut BmuxClient) -> Result<Vec<(String, String)>> {
+    Ok(catalog::client::list_tabs(client)
+        .await?
+        .map_err(|error| bmux_error::err!("list tabs: {error}"))?
+        .into_iter()
+        .map(|tab| (tab.name, tab.id))
+        .collect())
+}
+
+/// CLI commands create, label and move tabs while `server` serves an
+/// attachment of the same principal.
+async fn change_tabs_from_the_cli(server: &Daemon) -> Result<()> {
+    let mut control = connect_as(server, Uuid::new_v4()).await?;
+    server.run(&["new-tab", "--name", "first"])?;
+    let principal = std::fs::read_to_string(server.env.data_dir.join("runtime/principal-id"))?;
+    let principal = Uuid::parse_str(principal.trim())?;
+    let (_, first) = shared_order(&mut control).await?.remove(0);
+    let mut attached = attach_to(server, principal, Uuid::parse_str(&first)?).await?;
+    wait_for_projection(&mut attached, |view| shown(view) == ["first"]).await?;
+
+    server.run(&["new-tab", "--name", "second"])?;
+    wait_for_projection(&mut attached, |view| shown(view) == ["first", "second"]).await?;
+    server.run(&["set-tab-label", "--tab", &first, "mine"])?;
+    wait_for_projection(&mut attached, |view| shown(view) == ["mine", "second"]).await?;
+
+    // The daemon's next change of the shared order keeps the CLI's.
+    let (_, second) = shared_order(&mut control).await?.remove(1);
+    server.run(&["move-tab", "--placement", "after", &first, &second])?;
+    create_tab(&mut control, "third").await?;
+    let until = Instant::now() + STARTUP;
+    loop {
+        let names: Vec<_> = shared_order(&mut control)
+            .await?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        ensure!(
+            names[..2] == ["second", "first"],
+            "the move was lost: {names:?}"
+        );
+        if stored_order_has(server, 3)? {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < until,
+            "the daemon never stored the third tab"
+        );
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Whether the stored shared order holds `count` tabs.
+fn stored_order_has(server: &Daemon, count: usize) -> Result<bool> {
+    let path = server
+        .env
+        .data_dir
+        .join("plugin-storage/bmux.tabs/tabs.arrangements.v2.bin");
+    let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    Ok(stored["orders"][Uuid::nil().to_string()]
+        .as_array()
+        .is_some_and(|order| order.len() == count))
 }
 
 /// Reorder once more, so the abrupt restart has something new to keep.
@@ -733,6 +827,23 @@ fn exercise(runtime: &switchy_async::runtime::Runtime) -> Result<()> {
             (&removed, &created),
         ))
         .with_context(|| format!("after an abrupt restart: {}", server.logs()))?;
+    server.finish()
+}
+
+/// Nothing else makes the daemon read the stored documents again while this
+/// runs: it is not due to save a snapshot of them.
+#[test]
+fn tabs_changed_by_the_cli_show_in_an_attachment_and_are_kept() -> Result<()> {
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut server =
+        Daemon::with_config("[plugins.settings.\"bmux.snapshot\"]\ndebounce-ms = 3600000\n")?;
+    server.start()?;
+    runtime
+        .block_on(change_tabs_from_the_cli(&server))
+        .with_context(|| server.logs())?;
     server.finish()
 }
 

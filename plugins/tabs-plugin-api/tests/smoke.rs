@@ -66,6 +66,10 @@ fn interface_ids_match_bpdl_source() {
         "tabs-personal-labels/v1"
     );
     assert_eq!(
+        bmux_tabs_plugin_api::tabs_stored_changes_v1::INTERFACE_ID,
+        "tabs-stored-changes-v1"
+    );
+    assert_eq!(
         bmux_tabs_plugin_api::personal_view::STATE_KIND,
         "bmux.tabs/personal-view"
     );

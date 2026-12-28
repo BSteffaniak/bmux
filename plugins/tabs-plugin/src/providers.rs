@@ -21,6 +21,7 @@ use crate::declaration::provides::{
     tabs_catalog_v1, tabs_client_commands, tabs_commands, tabs_pane_moves_v1,
     tabs_personal_actions, tabs_personal_attachment, tabs_personal_commands, tabs_personal_labels,
     tabs_personal_views, tabs_placement_v1, tabs_session_commands, tabs_state,
+    tabs_stored_changes_v1,
 };
 use crate::floating_panes::{self, Change, Target};
 use bmux_plugin_sdk::PluginHostServices;
@@ -74,6 +75,16 @@ impl tabs_placement_v1::v1::TabsPlacementV1 for TabsPlugin {
         // Attachments may show the tab in another workspace now.
         self.attachments.schedule();
         Ok(placed)
+    }
+}
+
+impl tabs_stored_changes_v1::v1::TabsStoredChangesV1 for TabsPlugin {
+    fn announce(&self, _cx: &Call) -> impl Future<Output = author::Result<()>> + Send {
+        tab_states(&self.runtime_state).forget_stored();
+        // The catalog observer completes placements the writer left pending,
+        // republishes the tab list and refreshes every attachment's view.
+        self.recovery.notify_one();
+        std::future::ready(Ok(()))
     }
 }
 
