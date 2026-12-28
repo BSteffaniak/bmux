@@ -419,7 +419,13 @@ impl Owner {
         let mut spec = run.spec.clone();
         spec.request_id = switchy_uuid::Uuid::new_v4().to_string();
         let next = self.prepare(spec)?;
-        self.start(next.generation)
+        let started = self.start(next.generation);
+        if started.is_err() {
+            // Nobody is told of the new attempt, so nobody could start or stop it. Dropping it
+            // removes its runtime directory.
+            self.runs.remove(&next.generation);
+        }
+        started
     }
 
     fn run(&mut self, generation: u64) -> Result<&mut Run> {
@@ -1098,6 +1104,41 @@ pub(super) mod tests {
                 .is_err()
         );
         owner.runs[&attempt.generation].cleanup_runtime().unwrap();
+    }
+
+    #[test]
+    fn a_restart_that_cannot_start_leaves_no_attempt_behind() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        fs::write(
+            root.path().join("deck.playbook"),
+            "new-session name='one'\n",
+        )
+        .unwrap();
+        // It passes preparation, and no system runs it.
+        let program = root.path().join("not-a-program");
+        fs::write(&program, "").unwrap();
+        let mut specification = specification(root.path());
+        specification.executable = program.to_string_lossy().into_owned();
+        let mut owner = Owner::default();
+        let attempt = owner.prepare(specification).unwrap();
+        let runtime_dirs = |root: &Path| {
+            let mut dirs = Vec::new();
+            for entry in std::fs::read_dir(root).unwrap() {
+                let manifest = entry.unwrap().path().join("runtime.json");
+                if let Ok(bytes) = std::fs::read(manifest) {
+                    let owner: RuntimeOwnership = serde_json::from_slice(&bytes).unwrap();
+                    dirs.push(PathBuf::from(owner.runtime_dir));
+                }
+            }
+            dirs
+        };
+
+        assert!(owner.restart(attempt.generation).is_err());
+
+        assert_eq!(owner.runs.keys().collect::<Vec<_>>(), [&attempt.generation]);
+        let made = runtime_dirs(&root.path().canonicalize().unwrap());
+        assert_eq!(made.len(), 2, "the restart prepared an attempt: {made:?}");
+        assert!(made.iter().all(|dir| !dir.exists()), "{made:?}");
     }
 
     #[test]
