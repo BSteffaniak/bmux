@@ -91,6 +91,12 @@ impl Trouble {
         }
     }
 
+    /// Draw one that is only between the machines.
+    pub fn draw_between() -> Self {
+        [Self::NoWay, Self::OneWay, Self::Offline, Self::NoRelays]
+            [usize::try_from(below(4)).unwrap_or(0)]
+    }
+
     /// Whether someone notices nothing of it but a delay, when it is over within `lasted`.
     pub fn loses_nothing(self, lasted: Duration) -> bool {
         !matches!(self, Self::Crash | Self::Restart) && lasted < UNNOTICED

@@ -20,6 +20,10 @@ use crate::window::Window;
 
 /// Where `bmux` is installed.
 const BMUX: &str = "/usr/local/bin/bmux";
+/// What a `bmux` that is asked something about the server, or is it, is called here.
+const SERVER: &str = "bmux server";
+/// Where a machine keeps its name.
+const HOST_NAME: &str = "/etc/hostname";
 /// The home of the one who uses the machine.
 const HOME: &str = "/home/sim";
 /// What a machine does not keep when it goes down.
@@ -93,7 +97,8 @@ impl System {
         });
         sockets::set_buffer(1 << (4 + crate::draw(12)));
         register_program("bmux", |process| {
-            place(process, "bmux");
+            let serves = process.args().iter().any(|word| word == "server");
+            place(process, if serves { SERVER } else { "bmux" });
             switchy_process::simulator::run_program(
                 process,
                 || i32::from(bmux_cli::program::main()),
@@ -132,7 +137,7 @@ impl Machine {
             data_local: Some(home.join(".local/share")),
             home: Some(home),
         }));
-        with_filesystem(&disk, fill)?;
+        with_filesystem(&disk, || fill(name))?;
         Ok(Self { name, disk })
     }
 
@@ -184,7 +189,13 @@ impl Machine {
 
     /// End every `bmux` on it, as `kill -9` does.
     pub async fn kill_bmux(&self) {
-        self.kill(|placed| placed.program == "bmux").await;
+        self.kill(|placed| ["bmux", SERVER].contains(&placed.program))
+            .await;
+    }
+
+    /// End the `bmux` server on it, as `kill -9` does.
+    pub async fn kill_server(&self) {
+        self.kill(|placed| placed.program == SERVER).await;
     }
 
     /// Cut its power, and give it back: nothing on it runs any more, nobody was told, and its
@@ -293,16 +304,19 @@ fn shell(process: &mut Process) -> i32 {
     }
 }
 
-/// Put on the machine's disk what it comes with, and `bmux`.
-fn fill() -> io::Result<()> {
+/// Put on the disk of the machine `name` what it comes with, and `bmux`.
+fn fill(name: &str) -> io::Result<()> {
     init_standard_fs()?;
-    for directory in [HOME, "/usr/local/bin", "/tmp", "/run", "/bin"] {
+    for directory in [HOME, "/usr/local/bin", "/tmp", "/run", "/bin", "/etc"] {
         switchy_fs::sync::create_dir_all(directory)?;
     }
     switchy_fs::sync::write(BMUX, b"the program below")?;
     switchy_fs::sync::set_permissions(BMUX, switchy_fs::Permissions::from_mode(0o755))?;
-    // It was there long before anyone used the machine.
-    switchy_fs::sync::File::open(BMUX)?.sync_all()?;
+    switchy_fs::sync::write(HOST_NAME, format!("{name}\n"))?;
+    // They were there long before anyone used the machine.
+    for file in [BMUX, HOST_NAME] {
+        switchy_fs::sync::File::open(file)?.sync_all()?;
+    }
     switchy_fs::sync::sync_directory("/")?;
     for entry in switchy_fs::sync::walk_dir_sorted("/")? {
         if entry.file_type()?.is_dir() {

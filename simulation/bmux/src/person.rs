@@ -206,14 +206,15 @@ impl<'a> Person<'a> {
         };
         self.saved().await;
         let mut window = guest.window(&["connect", self.name(), &target], drawn_size())?;
-        self.goes_on(&id, guest, &mut window).await?;
+        let line = guest.goes_on(&mut self.lines, &mut window).await?;
+        self.typed.insert(id.clone(), line);
         for _ in 0..troubles {
             let trouble = Trouble::draw();
             let lasts = trouble::duration();
             sim_support::event("trouble", format!("{trouble:?} for {lasts:?}"), Tone::Bad);
             trouble.begin(self, guest, relays).await?;
             switchy_async::time::sleep(lasts / 2).await;
-            let typed = self.types(guest, &mut window)?;
+            let typed = guest.types(&mut self.lines, &mut window)?;
             switchy_async::time::sleep(lasts / 2).await;
             trouble.end(self, relays).await?;
             if trouble.loses_nothing(lasts) {
@@ -221,54 +222,55 @@ impl<'a> Person<'a> {
                     .shows(&mut window, &answer(&typed), Invariant::Holds)
                     .await?;
             }
-            self.goes_on(&id, guest, &mut window).await?;
+            let line = guest.goes_on(&mut self.lines, &mut window).await?;
+            self.typed.insert(id.clone(), line);
         }
         guest.leave(window).await?;
         // The server may hold a place for each connection that broke.
         self.alone(Left::Closed.forgotten_after()).await
     }
 
-    /// Have `guest` type a line into `window`, and return it.
-    fn types(&mut self, guest: &Person<'_>, window: &mut Window) -> Option<String> {
-        self.lines += 1;
-        let line = format!("line-{}", self.lines);
+    /// Type a line into `window`, one after the `lines` typed before, and return it.
+    pub fn types(&self, lines: &mut u32, window: &mut Window) -> Option<String> {
+        *lines += 1;
+        let line = format!("line-{lines}");
         sim_support::event("type", line.clone(), Tone::Info);
-        guest.does(Invariant::Holds, window.press(&format!("{line}\r")))?;
+        self.does(Invariant::Holds, window.press(&format!("{line}\r")))?;
         Some(line)
     }
 
-    /// `guest` can use the session `id` in `window`: they type a line, and another one if it is
-    /// not answered, as what is typed while the connection is lost goes nowhere.
-    async fn goes_on(&mut self, id: &str, guest: &Person<'_>, window: &mut Window) -> Option<()> {
+    /// The shell in `window` can be used: a line is typed after the `lines` typed before, and
+    /// another one if it is not answered, as what is typed while the connection is lost goes
+    /// nowhere. Returns the one that was answered.
+    pub async fn goes_on(&self, lines: &mut u32, window: &mut Window) -> Option<String> {
         checked(Invariant::Holds);
         let deadline = switchy_time::Instant::now() + trouble::BACK;
-        loop {
-            let line = self.types(guest, window)?;
+        let line = loop {
+            let line = self.types(lines, window)?;
             if window.shows(&answer(&line), RETYPED).await {
-                self.typed.insert(id.to_owned(), line);
-                break;
+                break line;
             }
             if deadline.remaining().is_zero() {
-                guest.wrong(
+                self.wrong(
                     Invariant::Holds,
                     format!("{line:?} is not answered: {:#?}", window.lines()),
                 );
                 return None;
             }
-        }
+        };
         let answered: Vec<u32> = window
             .lines()
             .iter()
             .filter_map(|line| line.split(&answer("line-")).nth(1)?.trim().parse().ok())
             .collect();
         if !answered.is_sorted_by(|one, next| one < next) {
-            guest.wrong(
+            self.wrong(
                 Invariant::Holds,
                 format!("lines were answered twice, or out of order: {answered:?}"),
             );
             return None;
         }
-        Some(())
+        Some(line)
     }
 
     /// One of the sessions, and its id or name to call it by.
@@ -466,6 +468,15 @@ impl<'a> Person<'a> {
         Some(())
     }
 
+    /// The server ends without a word, and what others run here goes on.
+    pub async fn crash_server(&mut self) {
+        self.crashed = Some(switchy_time::Instant::now());
+        self.typed.clear();
+        let what = format!("the server on {} is killed", self.name());
+        sim_support::event("crash", what, Tone::Bad);
+        self.machine.kill_server().await;
+    }
+
     /// Wait until no crash undoes what was done to the sessions.
     pub async fn saved(&self) {
         let changed = self.ever.values().map(|(_, changed)| *changed).max();
@@ -516,9 +527,48 @@ impl<'a> Person<'a> {
         }
     }
 
+    /// The `bmux` in `window`, which was told to do `what`, ends by itself and did it.
+    pub async fn done(&self, window: &mut Window, what: &str, invariant: Invariant) -> Option<()> {
+        let ended = self.does(invariant, window.ends(PATIENCE).await)?;
+        if ended.as_ref().is_some_and(switchy_pty::ChildExit::success) {
+            return Some(());
+        }
+        self.wrong(
+            invariant,
+            format!(
+                "bmux {what} ended with {ended:?}, showing {:#?}",
+                window.lines()
+            ),
+        );
+        None
+    }
+
     /// What `bmux` with `args` says, if it succeeds and that has `expected` in it.
     pub async fn says(&self, args: &[&str], expected: &str) -> Option<String> {
-        let Ran { code, said, error } = self.ran(args).await?;
+        let ran = self.ran(args).await?;
+        self.judge(args, expected, ran)
+    }
+
+    /// As [`says`](Self::says), for a command that may find a machine or the cluster's leader out
+    /// of reach: whoever runs it is told so, and tries it again a few times. Any other failure is
+    /// one at once.
+    pub async fn gets(&self, args: &[&str], expected: &str) -> Option<String> {
+        const TRIES: usize = 3;
+        const OUT_OF_REACH: [&str; 2] = ["cannot be reached", "NotLeader"];
+        let mut ran = self.ran(args).await?;
+        for _ in 1..TRIES {
+            if ran.code == Some(0) || !OUT_OF_REACH.iter().any(|reason| ran.error.contains(reason))
+            {
+                break;
+            }
+            switchy_async::time::sleep(std::time::Duration::from_secs(5)).await;
+            ran = self.ran(args).await?;
+        }
+        self.judge(args, expected, ran)
+    }
+
+    fn judge(&self, args: &[&str], expected: &str, ran: Ran) -> Option<String> {
+        let Ran { code, said, error } = ran;
         if code == Some(0) && said.contains(expected) {
             return Some(said);
         }
@@ -544,12 +594,12 @@ impl<'a> Person<'a> {
 }
 
 /// What the shell answers `line`.
-fn answer(line: &str) -> String {
+pub fn answer(line: &str) -> String {
     format!("got:{line}")
 }
 
 /// The size of a window.
-fn drawn_size() -> PtySize {
+pub fn drawn_size() -> PtySize {
     let between = |least: u16, more: u64| least + u16::try_from(draw(more)).unwrap_or(0);
     PtySize::new(between(40, 160), between(10, 50))
 }

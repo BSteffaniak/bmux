@@ -25,6 +25,15 @@ detach or close it.
 Where there are several machines, one of them then lets someone at another use its
 `bmux` (`src/visit.rs`): they pair as people do, looking at both screens, and the
 guest uses the host's sessions over the simulated network until the host revokes that.
+While the guest is attached, things go wrong (`src/trouble.rs`): the machines lose their
+way to each other, wholly or in one direction, the guest goes offline, the relays go
+down, or the host's `bmux` is stopped or killed or its machine loses power, and comes
+back. The guest does nothing about it but type on.
+
+Half the time all of them then make their machines a cluster (`src/gathering.rs`), as
+people do: one runs `bmux cluster create`, each other one `bmux cluster join` with the
+invite a member shows. They create workspaces whose shells run on any of the machines,
+attach to them at any member, through trouble too, and leave the cluster.
 
 `SIMULATOR_BMUX_LOGS=1` prints the machine's logs, and the threads left, at the end
 of a run.
@@ -43,5 +52,11 @@ Invariants checked:
 6. An attached `bmux` ends when it is detached or its window is closed, and leaves the
    terminal as it found it. The server then counts it as attached no more.
 7. Someone paired with a host reaches its sessions from another machine, as if there.
-8. A host serves nobody it revoked.
-9. Every simulated thread ends with the run.
+8. A host serves nobody it revoked, and a cluster no machine that left it.
+9. Someone attached from another machine goes on after broken links, failed relays, and a
+   server or machine that went down and came back, without doing anything about it. What they
+   type reaches the shell at most once, in order, and all of it does if the network fails for
+   a few seconds only.
+10. Machines that joined are one cluster: each lists the same members and workspaces, and what
+    someone types into a workspace at any of them reaches its shell, on whichever it runs.
+11. Every simulated thread ends with the run.

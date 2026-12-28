@@ -19,10 +19,13 @@ pub fn machine_name() -> String {
     }
 }
 
-/// A simulated machine has no name of its own: the real one's must not reach a run.
+/// A simulated machine's name is on its disk, if it has one: the real one's must not reach a run.
 #[cfg(feature = "simulator")]
-const fn raw() -> String {
-    String::new()
+fn raw() -> String {
+    switchy_fs::sync::read_to_string("/etc/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
 }
 
 #[cfg(all(unix, not(feature = "simulator")))]

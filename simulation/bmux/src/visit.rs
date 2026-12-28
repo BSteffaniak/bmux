@@ -6,13 +6,13 @@ use switchy_pty::PtySize;
 
 use crate::{
     Invariant, one_in,
-    person::{HERE, PATIENCE, Person},
+    person::{HERE, Person},
     trouble::{self, Relays},
     window::Window,
 };
 
 /// Wide enough for a pairing link on one line, and high enough for its code above what follows.
-const LARGE: PtySize = PtySize::new(400, 120);
+pub const LARGE: PtySize = PtySize::new(400, 120);
 
 /// `host` pairs with `guest`, who uses its sessions until `host` revokes that. `None` if
 /// something went wrong.
@@ -111,14 +111,8 @@ async fn pair(host: &Person<'_>, guest: &Person<'_>) -> Option<Window> {
     }
     host.shows(&mut owner, "[y/N]", Invariant::Reaches).await?;
     host.does(Invariant::Reaches, owner.press("y\r"))?;
-    let ended = host.does(Invariant::Reaches, owner.ends(PATIENCE).await)?;
-    if !ended.as_ref().is_some_and(switchy_pty::ChildExit::success) {
-        host.wrong(
-            Invariant::Reaches,
-            format!("bmux remote pair ended with {ended:?}"),
-        );
-        return None;
-    }
+    host.done(&mut owner, "remote pair", Invariant::Reaches)
+        .await?;
     guest
         .shows(
             &mut device,

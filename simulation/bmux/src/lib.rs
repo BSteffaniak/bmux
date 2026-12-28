@@ -19,16 +19,19 @@
 //! 6. An attached `bmux` ends when it is detached or its window is closed, and leaves the
 //!    terminal as it found it. The server then counts it as attached no more.
 //! 7. Someone paired with a host reaches its sessions from another machine, as if there.
-//! 8. A host serves nobody it revoked.
+//! 8. A host serves nobody it revoked, and a cluster no machine that left it.
 //! 9. Someone attached from another machine goes on after broken links, failed relays, and a
 //!    server or machine that went down and came back, without doing anything about it. What they
 //!    type reaches the shell at most once, in order, and all of it does if the network fails for
 //!    a few seconds only.
-//! 10. Every simulated thread ends with the run.
+//! 10. Machines that joined are one cluster: each lists the same members and workspaces, and what
+//!     someone types into a workspace at any of them reaches its shell, on whichever it runs.
+//! 11. Every simulated thread ends with the run.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
+mod gathering;
 mod machine;
 mod person;
 mod trouble;
@@ -66,6 +69,8 @@ pub enum Invariant {
     /// 9.
     Holds,
     /// 10.
+    Gathers,
+    /// 11.
     ThreadsEnd,
 }
 
@@ -80,6 +85,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Reaches,
         Self::ShutOut,
         Self::Holds,
+        Self::Gathers,
         Self::ThreadsEnd,
     ];
 
@@ -92,8 +98,9 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Shows => "an attached session shows what was typed and answered",
             Self::Detaches => "an attached bmux ends when asked, leaving the terminal as it was",
             Self::Reaches => "someone paired with a host reaches its sessions",
-            Self::ShutOut => "a host serves nobody it revoked",
+            Self::ShutOut => "a host or cluster serves nobody who is out",
             Self::Holds => "someone attached from another machine goes on after trouble",
+            Self::Gathers => "machines that joined are one cluster",
             Self::ThreadsEnd => "every simulated thread ends with the run",
         }
     }
@@ -202,12 +209,9 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         Some(())
     }))
     .await;
-    if let [host, guest, ..] = people.as_mut_slice()
-        && worked.iter().all(Option::is_some)
-    {
+    if people.len() > 1 && worked.iter().all(Option::is_some) {
         trouble::draw_links();
-        let mut relays = Relays::start();
-        visit::visit(host, guest, &mut relays).await;
+        together(&mut people, &mut Relays::start()).await;
     }
     drop(people);
     if switchy_env::var_os("SIMULATOR_BMUX_LOGS").is_some() {
@@ -225,6 +229,18 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
     } else {
         Err(violations)
     }
+}
+
+/// What `people` at several machines do with each other's `bmux`. `None` if something went wrong.
+async fn together(people: &mut [Person<'_>], relays: &mut Relays) -> Option<()> {
+    let [host, guest, ..] = people else {
+        return Some(());
+    };
+    visit::visit(host, guest, relays).await?;
+    if gathering::one_in(2) {
+        gathering::gather(people, relays).await?;
+    }
+    Some(())
 }
 
 /// Wait for the run's threads to end.
