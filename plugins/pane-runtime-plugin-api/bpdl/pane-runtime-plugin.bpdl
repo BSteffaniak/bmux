@@ -2183,6 +2183,70 @@ interface attach-capture-slices-v1 {
     ) -> result<capture-slices, attach-runtime-state.history-fetch-error>;
 }
 
+// Finding text in a pane's history and main screen, from the newest line to
+// the oldest. Each request is one bounded step, so a search never holds up
+// the pane, and ends when the caller stops asking.
+@capability(ATTACH_RUNTIME_READ)
+@access(observe)
+interface attach-history-search-v1 {
+    // The caller's capture to search instead of the live history.
+    record search-capture {
+        pin_id: u64,
+        capture_id: uuid,
+    }
+
+    // A logical line and the column in all of it, however it soft-wraps. Lines
+    // of a capture are counted from its first, as history slices count them.
+    // Live lines are counted from the first there ever was, so neither output
+    // nor eviction renumbers them.
+    record history-place {
+        line: u64,
+        column: u32,
+    }
+
+    record history-match {
+        start: history-place,
+        // The column after the last cell.
+        end: history-place,
+        // The row the match starts in as of this step, to scroll to:
+        // `total_scrolled_rows` is the first row of the screen. Below zero where
+        // a narrower pane wraps its history into more rows than ever scrolled.
+        // Not a name: rows are renumbered when a wrapped line that ends in
+        // blanks leaves the screen, as it takes fewer rows then.
+        row: i64,
+    }
+
+    record history-search-step {
+        // Newest first. Soft-wrapped rows are searched as one line.
+        matches: list<history-match>,
+        // What the next step passes as `before`; none once all is searched.
+        next: history-place?,
+        // The pane's terminal, which is a new one when the pane is restarted, or
+        // the capture. When this or the size changes, or the count falls,
+        // places and rows are named anew, and a search starts over.
+        history_id: uuid,
+        width: u32,
+        screen_rows: u32,
+        total_scrolled_rows: u64,
+        // The oldest live line held.
+        oldest_line: u64,
+        // Live lines before this one no longer change.
+        settled_line: u64,
+        // The program is on the alternate screen, which has no history.
+        alternate_screen: bool,
+    }
+
+    // `text` is at most 256 bytes, and no pattern.
+    query search-history(
+        session_id: uuid,
+        pane_id: uuid,
+        capture: search-capture?,
+        text: string,
+        ignore_case: bool,
+        before: history-place?,
+    ) -> result<history-search-step, attach-runtime-state.history-fetch-error>;
+}
+
 interface pane-runtime-events {
     enum attach-view-component {
         scene,
@@ -2425,6 +2489,7 @@ world pane-runtime {
     provide attach-image-contents-v1;
     provide attach-captured-images-v1;
     provide attach-capture-slices-v1;
+    provide attach-history-search-v1;
     provide pane-runtime-events capability bmux.pane_runtime.read;
     provide pane-runtime-terminal-events capability bmux.pane_runtime.read;
     provide pane-runtime-environment-v1;

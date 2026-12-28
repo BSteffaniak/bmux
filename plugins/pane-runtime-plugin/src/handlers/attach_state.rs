@@ -177,6 +177,71 @@ pub fn capture_slices(
     })
 }
 
+pub fn search_place(
+    place: &bmux_pane_runtime_plugin_api::attach_history_search_v1::HistoryPlace,
+) -> bmux_terminal_grid::SearchPlace {
+    bmux_terminal_grid::SearchPlace {
+        line: place.line,
+        column: place.column as usize,
+    }
+}
+
+/// `attach-history-search-v1`'s `search-history`: one step of a search.
+pub fn search_history(
+    host: &crate::runtime::PaneRuntimeHost,
+    session_id: SessionId,
+    pane_id: Uuid,
+    request: &bmux_pane_runtime_state::HistorySearchRequest,
+    ctx: &NativeServiceContext,
+) -> Result<
+    bmux_pane_runtime_plugin_api::attach_history_search_v1::HistorySearchStep,
+    bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError,
+> {
+    use bmux_pane_runtime_plugin_api::attach_history_search_v1::{
+        HistoryMatch, HistoryPlace, HistorySearchStep,
+    };
+    use bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError;
+    let handle = host
+        .registered_session_runtime()
+        .ok_or_else(|| HistoryFetchError::Runtime {
+            error: failed("runtime unavailable"),
+        })?;
+    let found = handle
+        .0
+        .attach_history_search(session_id, caller_client_id(ctx), pane_id, request)
+        .map_err(|error| history_fetch_error(&error))?;
+    let number = |value: usize| u32::try_from(value).map_err(|_| HistoryFetchError::InvalidOffset);
+    let place = |place: bmux_terminal_grid::SearchPlace| {
+        Ok::<_, HistoryFetchError>(HistoryPlace {
+            line: place.line,
+            column: number(place.column)?,
+        })
+    };
+    let matches = found
+        .step
+        .matches
+        .into_iter()
+        .map(|found| {
+            Ok(HistoryMatch {
+                start: place(found.start)?,
+                end: place(found.end)?,
+                row: found.row,
+            })
+        })
+        .collect::<Result<Vec<_>, HistoryFetchError>>()?;
+    Ok(HistorySearchStep {
+        matches,
+        next: found.step.next.map(place).transpose()?,
+        history_id: found.history_id,
+        width: number(found.width)?,
+        screen_rows: number(found.screen_rows)?,
+        total_scrolled_rows: found.total_scrolled_rows,
+        oldest_line: found.oldest_line,
+        settled_line: found.settled_line,
+        alternate_screen: found.alternate_screen,
+    })
+}
+
 fn history_fetch_error(
     error: &bmux_pane_runtime_state::HistoryFetchError,
 ) -> bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryFetchError {

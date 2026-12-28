@@ -6977,6 +6977,7 @@ dependencies = [
  "bmux_error",
  "bmux_ipc",
  "bmux_session_models",
+ "bmux_terminal_grid",
  "proptest",
  "serde",
  "serde_json",

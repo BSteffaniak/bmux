@@ -1163,6 +1163,7 @@ dependencies = [
  "bmux_error",
  "bmux_ipc",
  "bmux_session_models",
+ "bmux_terminal_grid",
  "serde",
  "switchy_error_derive",
  "switchy_uuid",

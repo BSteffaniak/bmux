@@ -2924,6 +2924,8 @@ struct PaneRuntimeHandle {
     input_tx: mpsc::UnboundedSender<PaneRuntimeCommand>,
     output_buffer: Arc<switchy_thread::sync::Mutex<OutputFanoutBuffer>>,
     terminal_grid: Arc<switchy_thread::sync::Mutex<TerminalGridStream>>,
+    /// Names the grid: a restarted pane has a new one.
+    grid_id: Uuid,
     /// What the pane's program last signalled beyond its screen.
     signals: Arc<switchy_thread::sync::Mutex<RetainedPaneSignals>>,
     /// What runs in the pane's terminal foreground, as last observed.
@@ -6151,6 +6153,7 @@ struct PaneAttachDataRef {
     exit_reason: Arc<switchy_thread::sync::Mutex<Option<String>>>,
     output_buffer: Arc<switchy_thread::sync::Mutex<OutputFanoutBuffer>>,
     terminal_grid: Arc<switchy_thread::sync::Mutex<TerminalGridStream>>,
+    grid_id: Uuid,
     /// Each attached client's replica of the grid: what it was last sent frames from.
     frame_replicas: Arc<switchy_thread::sync::Mutex<BTreeMap<ClientId, PaneFrameReplica>>>,
     output_dirty: Arc<OutputPending>,
@@ -6216,6 +6219,7 @@ fn pane_attach_data_ref(
         exit_reason: Arc::clone(&pane.exit_reason),
         output_buffer: Arc::clone(&pane.output_buffer),
         terminal_grid: Arc::clone(&pane.terminal_grid),
+        grid_id: pane.grid_id,
         frame_replicas: Arc::clone(&pane.frame_replicas),
         output_dirty: Arc::clone(&pane.output_dirty),
         mouse_protocol_state: Arc::clone(&pane.mouse_protocol_state),
@@ -10939,6 +10943,7 @@ impl SessionRuntimeManager {
             input_tx,
             output_buffer,
             terminal_grid,
+            grid_id: crate::ids::new_uuid(),
             signals,
             foreground,
             frame_replicas,
@@ -13181,6 +13186,11 @@ fn frames_for_panes(
     Ok((frames, still_pending))
 }
 
+/// The text one step of a history search goes through (a line longer than this is one step), and
+/// the places it may name.
+const HISTORY_SEARCH_STEP_BYTES: usize = 128 * 1024;
+const HISTORY_SEARCH_STEP_MATCHES: usize = 4096;
+
 /// One slice of a captured grid: a logical history line's, or a main-screen
 /// row's (`main_row`), with the per-slice limits the server allows.
 fn capture_slice(
@@ -14321,7 +14331,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     .saturating_add(usize::try_from(anchor_growth).unwrap_or(usize::MAX));
                 let adjusted_offset = desired_offset.min(max_scrollback_offset);
                 (
-                    grid.try_snapshot(adjusted_offset, window.rows, remaining)
+                    grid.try_history_window(adjusted_offset, window.rows, remaining)
                         .ok_or(SessionRuntimeError::ResponseBudgetExceeded)?,
                     max_scrollback_offset,
                     total_scrolled_rows,
@@ -14509,6 +14519,67 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             styles: serde_json::to_vec(&styles).map_err(|_| SessionRuntimeError::Closed)?,
             slices,
         })
+    }
+
+    fn attach_history_search(
+        &self,
+        session_id: SessionId,
+        client_id: ClientId,
+        pane_id: Uuid,
+        request: &bmux_pane_runtime_state::HistorySearchRequest,
+    ) -> Result<bmux_pane_runtime_state::HistorySearchStep, bmux_pane_runtime_state::HistoryFetchError>
+    {
+        use bmux_pane_runtime_state::{HistoryFetchError, HistorySearchStep};
+        use bmux_terminal_grid::{GridMode, SearchNumbering, SearchStep, SearchText, TerminalGrid};
+        if request.text.len() > SearchText::MAX_BYTES {
+            return Err(HistoryFetchError::BudgetExhausted);
+        }
+        let _working = self.reserve_grid_working_set()?;
+        let copy = |history_id, grid: &TerminalGrid, numbering| {
+            let chunk = grid.search_chunk(numbering, request.before, HISTORY_SEARCH_STEP_BYTES);
+            let step = HistorySearchStep {
+                step: SearchStep {
+                    matches: Vec::new(),
+                    next: None,
+                },
+                history_id,
+                width: grid.width(),
+                screen_rows: grid.height(),
+                total_scrolled_rows: grid.total_scrolled_rows(),
+                oldest_line: grid.search_oldest_line(),
+                settled_line: grid.search_settled_line(),
+                alternate_screen: grid.mode() == GridMode::Alternate,
+            };
+            (chunk, step)
+        };
+        let (chunk, mut step) = if let Some(pin_id) = request.pin {
+            let pin = self.captured_pin(
+                "attach_history_search",
+                session_id,
+                client_id,
+                pane_id,
+                pin_id,
+            )?;
+            copy(pin.capture_id, &pin.grid.grid, SearchNumbering::Held)
+        } else {
+            let pane = self
+                .with_lock_read_named("attach_history_search.resolve", |manager| {
+                    manager
+                        .attach_pane_data_refs_for_scene_panes(session_id, client_id, &[pane_id])
+                        .and_then(|mut panes| panes.pop().ok_or(SessionRuntimeError::NotFound))
+                })
+                .unwrap_or(Err(SessionRuntimeError::Closed))?;
+            // The pane's output waits for this lock: only the copy is made under it.
+            let grid = pane
+                .terminal_grid
+                .lock()
+                .map_err(|_| SessionRuntimeError::Closed)?;
+            copy(pane.grid_id, grid.grid(), SearchNumbering::Lifetime)
+        };
+        if let Some(text) = SearchText::new(&request.text, request.ignore_case) {
+            step.step = chunk.find(&text, HISTORY_SEARCH_STEP_MATCHES);
+        }
+        Ok(step)
     }
 
     #[allow(
@@ -20373,12 +20444,14 @@ exit 7"#
         manager
             .set_padding_override(session_id, Some(pane_id), Some(spec))
             .expect("set override before restart");
+        let grid = manager.runtimes[&session_id].panes[&pane_id].grid_id;
 
         manager
             .restart_pane(session_id, Some(PaneSelector::ById(pane_id)))
             .expect("restart pane");
 
         let restarted = &manager.runtimes[&session_id].panes[&pane_id];
+        assert_ne!(restarted.grid_id, grid);
         assert_eq!(restarted.padding_override, Some(spec));
         assert_eq!(*restarted.last_requested_size.lock().unwrap(), (38, 40));
         let removed = manager.remove_runtime(session_id).expect("remove runtime");
@@ -21408,6 +21481,7 @@ exit 7"#
             output_buffer: Arc::new(switchy_thread::sync::Mutex::new(OutputFanoutBuffer::new(
                 MAX_WINDOW_OUTPUT_BUFFER_BYTES,
             ))),
+            grid_id: crate::ids::new_uuid(),
             terminal_grid: Arc::new(switchy_thread::sync::Mutex::new(
                 TerminalGridStream::new(1, 1, GridLimits::default())
                     .expect("dummy pane terminal grid dimensions are valid"),
@@ -22998,7 +23072,12 @@ exit 7"#
             .lock()
             .unwrap()
             .process(&vec![b'x'; 1000]);
-        let expected = pane.terminal_grid.lock().unwrap().snapshot(0, 2);
+        let expected = pane
+            .terminal_grid
+            .lock()
+            .unwrap()
+            .try_history_window(0, 2, usize::MAX)
+            .unwrap();
         let encoded_size = serde_json::to_vec(&expected).unwrap().len();
         let request = bmux_pane_runtime_state::AttachPaneGridWindowRequest {
             pane_id,
@@ -24354,8 +24433,14 @@ exit 7"#
             let bulk = interface_id == "attach-capture-slices-v1";
             let contents = interface_id == "attach-image-contents-v1";
             let captured = interface_id == "attach-captured-images-v1";
+            let search = interface_id == "attach-history-search-v1";
             async move {
-                let response = if contents {
+                let response = if search {
+                    serve_provider::<
+                        dyn bmux_pane_runtime_plugin_api::attach_history_search_v1::v1::AttachHistorySearchV1,
+                    >(&host, context)
+                    .await
+                } else if contents {
                     serve_provider::<
                         dyn bmux_pane_runtime_plugin_api::attach_image_contents_v1::v1::AttachImageContentsV1,
                     >(&host, context)
@@ -25178,6 +25263,139 @@ exit 7"#
             };
         }
         slices
+    }
+
+    /// Every place of `text` in a pane's history, newest first, one step after the other, with
+    /// what `between` does to the pane after each.
+    async fn search_all(
+        dispatch: &mut HistoryDispatch,
+        session: SessionId,
+        pane: Uuid,
+        capture: Option<bmux_pane_runtime_plugin_api::attach_history_search_v1::SearchCapture>,
+        text: &str,
+        mut between: impl FnMut(),
+    ) -> Vec<bmux_pane_runtime_plugin_api::attach_history_search_v1::HistorySearchStep> {
+        use bmux_pane_runtime_plugin_api::attach_history_search_v1::client;
+        let mut steps = Vec::new();
+        let mut before = None;
+        loop {
+            let step = client::search_history(
+                dispatch,
+                session.0,
+                pane,
+                capture.clone(),
+                text.to_string(),
+                true,
+                before.take(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            before.clone_from(&step.next);
+            steps.push(step);
+            if before.is_none() {
+                return steps;
+            }
+            between();
+        }
+    }
+
+    #[switchy_async::test]
+    async fn a_history_is_searched_in_steps_while_output_arrives_and_in_captures() {
+        use bmux_pane_runtime_plugin_api::attach_history_search_v1::{SearchCapture, client};
+        use bmux_pane_runtime_plugin_api::attach_runtime_state::client as state;
+
+        let session = SessionId(crate::ids::new_uuid());
+        let caller = ClientId(crate::ids::new_uuid());
+        let pane = crate::ids::new_uuid();
+        let mut runtime = runtime_with_panes(&[pane]);
+        runtime.attached_clients.insert(caller);
+        let grid = Arc::clone(&runtime.panes[&pane].terminal_grid);
+        grid.lock().unwrap().resize(80, 24).unwrap();
+        for line in 0..6000 {
+            let text = if line % 100 == 0 { "Needle" } else { "straw" };
+            grid.lock()
+                .unwrap()
+                .process(format!("{line:04} {text} {}\r\n", "x".repeat(60)).as_bytes());
+        }
+        let adapter = adapter_for_manager(manager_with_runtime(session, runtime));
+        let host = PaneRuntimeHost::detached();
+        host.install_runtime(|handles| {
+            handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+                adapter,
+            ));
+        });
+        let mut dispatch = HistoryDispatch(caller.0, host);
+        let capture = state::attach_history_capture_v1(&mut dispatch, session.0, pane)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Output between the steps scrolls the history on: every place is still found once.
+        let steps = search_all(&mut dispatch, session, pane, None, "needle", || {
+            grid.lock().unwrap().process(b"needle, but later\r\n");
+        })
+        .await;
+        assert!(steps.len() > 2, "{} steps", steps.len());
+        let found: Vec<_> = steps.iter().flat_map(|step| &step.matches).collect();
+        assert_eq!(found.len(), 60);
+        assert!(found.windows(2).all(|pair| pair[0].start.line > pair[1].start.line));
+        let first = found[59];
+        assert_eq!((first.start.line, first.start.column), (0, 5));
+        assert_eq!((first.end.line, first.end.column), (0, 11));
+        assert_eq!((steps[0].oldest_line, first.row), (0, 0));
+        assert!(steps.iter().all(|step| step.history_id == steps[0].history_id));
+        assert_ne!(steps[0].history_id, capture.capture_id);
+
+        // The capture was made before that output, and never has it.
+        let frozen = SearchCapture {
+            pin_id: capture.pin.pin_id,
+            capture_id: capture.capture_id,
+        };
+        let steps = search_all(
+            &mut dispatch,
+            session,
+            pane,
+            Some(frozen.clone()),
+            "NEEDLE",
+            || {},
+        )
+        .await;
+        assert_eq!(steps.iter().map(|step| step.matches.len()).sum::<usize>(), 60);
+        assert!(steps.iter().all(|step| step.history_id == capture.capture_id));
+        let none = search_all(
+            &mut dispatch,
+            session,
+            pane,
+            Some(frozen.clone()),
+            "later",
+            || {},
+        )
+        .await;
+        assert!(none.iter().all(|step| step.matches.is_empty()));
+
+        // Neither a capture that is gone nor an endless text is searched.
+        for (pin_id, text) in [
+            (frozen.pin_id + 1, "needle".to_string()),
+            (frozen.pin_id, "x".repeat(bmux_terminal_grid::SearchText::MAX_BYTES + 1)),
+        ] {
+            let capture = SearchCapture {
+                pin_id,
+                capture_id: frozen.capture_id,
+            };
+            client::search_history(
+                &mut dispatch,
+                session.0,
+                pane,
+                Some(capture),
+                text,
+                true,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        }
     }
 
     #[switchy_async::test]

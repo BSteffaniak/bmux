@@ -152,6 +152,35 @@ pub struct CaptureSlices {
     pub slices: Vec<CaptureSlice>,
 }
 
+/// One step of a text search in a pane's history, from the newest line to the oldest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistorySearchRequest {
+    /// The caller's capture to search (its pin and identity) instead of the live history. Its
+    /// lines are counted from its first, live ones from the first there ever was.
+    pub pin: Option<(u64, Uuid)>,
+    pub text: String,
+    pub ignore_case: bool,
+    /// Where the step before left off.
+    pub before: Option<bmux_terminal_grid::SearchPlace>,
+}
+
+/// What a step found, and in what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistorySearchStep {
+    pub step: bmux_terminal_grid::SearchStep,
+    /// The pane's terminal, which is a new one when the pane is restarted, or the capture.
+    pub history_id: Uuid,
+    pub width: usize,
+    pub screen_rows: usize,
+    pub total_scrolled_rows: u64,
+    /// The oldest line the live history holds.
+    pub oldest_line: u64,
+    /// The first line of it that can still change.
+    pub settled_line: u64,
+    /// The program is on the alternate screen; the history is the main screen's.
+    pub alternate_screen: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryFetchError {
     StaleCapture,
@@ -749,6 +778,17 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         _pin_id: (u64, Uuid),
         _request: &CaptureSlicesRequest,
     ) -> Result<CaptureSlices, HistoryFetchError> {
+        Err(HistoryFetchError::Unavailable)
+    }
+
+    /// Search a pane's history for text, one bounded step at a time.
+    fn attach_history_search(
+        &self,
+        _session_id: SessionId,
+        _client_id: ClientId,
+        _pane_id: Uuid,
+        _request: &HistorySearchRequest,
+    ) -> Result<HistorySearchStep, HistoryFetchError> {
         Err(HistoryFetchError::Unavailable)
     }
 
