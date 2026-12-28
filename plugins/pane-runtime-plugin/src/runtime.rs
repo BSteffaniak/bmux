@@ -5795,6 +5795,14 @@ impl PaneRuntimeHandle {
     }
 
     #[cfg(feature = "image-registry")]
+    fn warn_of_images_left_out(&self, errors: &[std::io::Error]) {
+        if let Some(error) = errors.first() {
+            let (pane_id, images) = (self.meta.id, errors.len());
+            warn!(%pane_id, images, %error, "images cannot be shown at the pane's new size");
+        }
+    }
+
+    #[cfg(feature = "image-registry")]
     fn publish_resized_images(&self) {
         if self
             .image_dirty
@@ -5957,10 +5965,14 @@ impl PaneRuntimeHandle {
         let (previous_rows, previous_cols) = *last;
         // Pinned captures hold image state before grid/output. Participate in
         // that ordering so a resize cannot bisect a combined capture.
+        //
+        // The rule for images here: a pane always takes its size. Nothing that goes wrong with an
+        // image returns from this function; the image stays where it is or is not shown.
         #[cfg(feature = "image-registry")]
-        let Ok(mut images) = self.image_registry.lock() else {
-            return Err(execution::failed("image lock poisoned"));
-        };
+        let mut images = self
+            .image_registry
+            .lock()
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         #[cfg(feature = "image-registry")]
         let mut images_changed = false;
         #[cfg(feature = "image-registry")]
@@ -6012,21 +6024,21 @@ impl PaneRuntimeHandle {
                 && cols > 0
                 && images.has_main_images()
             {
-                let Some(positions) = grid.grid().resized_positions(cols, rows) else {
-                    return Err(execution::failed("image reflow geometry rejected"));
-                };
-                if let Err(error) = images.remap_positions(rows, |row, column| {
+                let positions = grid.grid().resized_positions(cols, rows);
+                let remapped = images.remap_positions(rows, |row, column| {
                     // An image over the second half of a wide character keeps its row. One whose
-                    // row cannot be found stays where it is: no image keeps a pane from
-                    // taking its size.
-                    let (row, column) = positions
-                        .get(row, usize::from(column))
-                        .or_else(|| positions.get(row, 0))
-                        .unwrap_or_else(|| (row, usize::from(column)));
-                    Ok((row, u16::try_from(column).map_err(std::io::Error::other)?))
-                }) {
-                    warn!(%error, "image resize failed; retaining previous geometry");
-                    return Err(execution::failed(error));
+                    // row cannot be found stays where it is.
+                    let moved = positions.as_ref().and_then(|positions| {
+                        let (row, column) = positions
+                            .get(row, usize::from(column))
+                            .or_else(|| positions.get(row, 0))?;
+                        Some((row, u16::try_from(column).ok()?))
+                    });
+                    Ok(moved.unwrap_or((row, column)))
+                });
+                match remapped {
+                    Ok(errors) => self.warn_of_images_left_out(&errors),
+                    Err(error) => warn!(%error, "images keep their places after a resize"),
                 }
                 images_changed = true;
                 main_images_moved = true;
@@ -6034,10 +6046,7 @@ impl PaneRuntimeHandle {
             #[cfg(feature = "image-registry")]
             if rows > 0 && cols > 0 && rows != previous_rows && !images_changed {
                 let revision = images.sequence();
-                if let Err(error) = images.resize_alternate_viewport(rows) {
-                    warn!(%error, "alternate image resize failed; retaining previous geometry");
-                    return Err(execution::failed(error));
-                }
+                self.warn_of_images_left_out(&images.resize_alternate_viewport(rows));
                 images_changed = images.sequence() != revision;
             }
             if let Some(reservation) = reservation {
@@ -27144,39 +27153,81 @@ exit 7"#
         assert_eq!(pane.last_requested_size.lock().unwrap().0, 5);
     }
 
+    /// Growing brings an image partly on screen that cannot be cut. The pane grows all the same:
+    /// what is on the normal and on the alternate screen has the new size, and its text.
     #[cfg(feature = "image-registry")]
     #[switchy_async::test]
-    async fn failed_image_height_growth_preserves_both_grids() {
-        let pane_id = crate::ids::new_uuid();
-        let runtime = runtime_with_panes(&[pane_id]);
-        let pane = runtime.panes.get(&pane_id).unwrap();
-        pane.resize_pty(3, 80);
-        // A placement crossing the new bottom requires a decode to crop it.
-        // An absent payload makes that projection fail deterministically.
-        let mut images = pane.image_registry.lock().unwrap();
-        images.handle_event(
-            bmux_image::ImageEvent::SixelImage {
-                data: Vec::new(),
-                position: bmux_image::ImagePosition { row: 4, col: 0 },
-                pixel_size: bmux_image::ImagePixelSize {
-                    width: 8,
-                    height: 64,
-                },
-                filtered_byte_offset: 0,
-            },
-            8,
-            16,
-        );
-        let revision = images.sequence();
-        let original = images.images().to_vec();
-        drop(images);
-        pane.resize_pty(5, 80);
-        assert_eq!(*pane.last_requested_size.lock().unwrap(), (3, 80));
-        assert_eq!(pane.terminal_grid.lock().unwrap().grid().height(), 3);
-        assert_eq!(pane.last_requested_size.lock().unwrap().0, 3);
-        let images = pane.image_registry.lock().unwrap();
-        assert_eq!(images.sequence(), revision);
-        assert_eq!(images.images(), original);
+    async fn an_image_that_cannot_be_cut_does_not_keep_a_pane_from_growing() {
+        for (on_normal, on_alternate) in [(true, false), (false, true), (true, true)] {
+            let pane_id = crate::ids::new_uuid();
+            let runtime = runtime_with_panes(&[pane_id]);
+            let pane = runtime.panes.get(&pane_id).unwrap();
+            pane.resize_pty(3, 20);
+            let mut reader = PaneReader::new(ProtocolProfile::Bmux, None);
+            let mut protocol = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+            let mut collector = image_collector();
+            let mut write = |bytes: &[u8]| {
+                follow_image_chunk(
+                    &mut reader,
+                    &mut pane.terminal_grid.lock().unwrap(),
+                    &mut protocol,
+                    &mut pane.image_registry.lock().unwrap(),
+                    &mut collector,
+                    bytes,
+                    &mut Vec::new(),
+                )
+                .unwrap();
+            };
+            // A placement crossing the new bottom requires a decode to crop it.
+            // An absent payload makes that projection fail deterministically.
+            let place = || {
+                pane.image_registry.lock().unwrap().handle_event(
+                    bmux_image::ImageEvent::SixelImage {
+                        data: Vec::new(),
+                        position: bmux_image::ImagePosition { row: 4, col: 0 },
+                        pixel_size: bmux_image::ImagePixelSize {
+                            width: 8,
+                            height: 64,
+                        },
+                        filtered_byte_offset: 0,
+                    },
+                    8,
+                    16,
+                );
+            };
+            let screen = || {
+                let grid = pane.terminal_grid.lock().unwrap();
+                let grid = grid.grid();
+                let rows = bmux_terminal_grid::visible_text_lines(grid, 0, grid.height());
+                let text = rows.iter().map(|row| row.trim_end().to_owned());
+                ((grid.height(), grid.width()), text.collect::<Vec<_>>())
+            };
+            let shown = |text: [&str; 3]| {
+                let rows = text.into_iter().chain(["", ""]).map(str::to_owned);
+                ((5, 30), rows.collect::<Vec<_>>())
+            };
+            write(b"one\r\ntwo\r\nthree");
+            if on_normal {
+                place();
+            }
+            write(b"\x1b[?1049h\x1b[Hfour\r\nfive\r\nsix");
+            if on_alternate {
+                place();
+            }
+            pane.resize_pty(5, 30);
+            assert_eq!(*pane.last_requested_size.lock().unwrap(), (5, 30));
+            assert_eq!(screen(), shown(["four", "five", "six"]));
+            assert_eq!(pane.image_registry.lock().unwrap().images(), []);
+            write(b"\x1b[?1049l");
+            assert_eq!(screen(), shown(["one", "two", "three"]));
+            let images = pane.image_registry.lock().unwrap();
+            assert_eq!(images.images(), []);
+            assert_eq!(images.has_main_images(), on_normal, "an image is kept");
+            drop(images);
+            // Entering the alternate screen clears it; the normal one keeps its text.
+            write(b"\x1b[?1049h\x1b[Hseven\x1b[?1049l");
+            assert_eq!(screen(), shown(["one", "two", "three"]));
+        }
     }
 
     #[cfg(feature = "image-registry")]

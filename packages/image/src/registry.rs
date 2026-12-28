@@ -993,14 +993,16 @@ impl ImageRegistry {
 
     /// Reproject the active alternate screen after a height change without
     /// moving its placements or touching hidden normal-screen history.
-    pub fn resize_alternate_viewport(&mut self, height: u16) -> std::io::Result<()> {
+    ///
+    /// Images that cannot be shown at the new height are left out; returns why.
+    pub fn resize_alternate_viewport(&mut self, height: u16) -> Vec<std::io::Error> {
         if self.normal_screen.is_none() {
             if self.history.is_empty() {
                 self.viewport_height = height;
             }
-            return Ok(());
+            return Vec::new();
         }
-        let projected = self.project_live(height, false)?;
+        let (projected, errors) = self.project_resized(height);
         // An empty hidden screen still needs the new geometry. Otherwise
         // leaving alternate mode restores a stale height for future images.
         if let Some(normal) = self.normal_screen.as_mut()
@@ -1011,7 +1013,7 @@ impl ImageRegistry {
         self.commit_alternate_projection(projected);
         self.viewport_height = height;
         self.settle();
-        Ok(())
+        errors
     }
 
     fn commit_alternate_projection(&mut self, projected: Vec<PaneImage>) {
@@ -1038,49 +1040,35 @@ impl ImageRegistry {
     }
 
     /// Atomically remap retained normal-screen anchors during a geometry change.
-    /// The caller maps against the pre-resize text capture. A failed mapping or
-    /// crop leaves all placement state and revisions unchanged.
+    /// The caller maps against the pre-resize text capture. A failed mapping
+    /// leaves all placement state and revisions unchanged. Images that cannot be
+    /// shown at the new height are left out; returns why. None keeps a screen
+    /// from taking its size.
     pub fn remap_positions(
         &mut self,
         height: u16,
         mut map: impl FnMut(i64, u16) -> std::io::Result<(i64, u16)>,
-    ) -> std::io::Result<()> {
-        if self.normal_screen.is_some() {
-            let projected = self.project_live(height, false)?;
-            if let Some(normal) = self.normal_screen.as_mut() {
-                normal.remap_positions(height, map)?;
-            }
+    ) -> std::io::Result<Vec<std::io::Error>> {
+        if let Some(normal) = self.normal_screen.as_mut() {
+            let mut errors = normal.remap_positions(height, map)?;
+            let (projected, more) = self.project_resized(height);
+            errors.extend(more);
             self.commit_alternate_projection(projected);
             self.viewport_height = height;
             self.settle();
-            return Ok(());
+            return Ok(errors);
         }
         let positions = self
             .history
             .iter()
             .map(|(&id, (image, row))| map(*row, image.position.col).map(|position| (id, position)))
             .collect::<std::io::Result<std::collections::BTreeMap<_, _>>>()?;
-        let original = self
-            .history
-            .iter()
-            .map(|(&id, (image, row))| (id, (*row, image.position.col)))
-            .collect::<std::collections::BTreeMap<_, _>>();
         for (id, (image, row)) in &mut self.history {
             let (mapped_row, column) = positions[id];
             *row = mapped_row;
             image.position.col = column;
         }
-        let projected = match self.project_live(height, false) {
-            Ok(projected) => projected,
-            Err(error) => {
-                for (id, (image, row)) in &mut self.history {
-                    let (old_row, column) = original[id];
-                    *row = old_row;
-                    image.position.col = column;
-                }
-                return Err(error);
-            }
-        };
+        let (projected, errors) = self.project_resized(height);
         self.sequence += 1;
         for old in &self.images {
             if !projected.iter().any(|image| image.id == old.id) {
@@ -1100,7 +1088,7 @@ impl ImageRegistry {
         self.viewport_height = height;
         self.compact_change_log();
         self.settle();
-        Ok(())
+        Ok(errors)
     }
 
     /// Replace the registry contents with a caller-projected image scene.
@@ -1333,6 +1321,33 @@ impl ImageRegistry {
                 }))
             })
             .collect()
+    }
+
+    /// The live projection at a new `height`, without the images that cannot be cut to it; also
+    /// why they cannot. They are kept: a cut that is too large, or lacks memory, says nothing
+    /// about the image, which may be shown again at another height.
+    fn project_resized(&mut self, height: u16) -> (Vec<PaneImage>, Vec<std::io::Error>) {
+        if let Ok(projected) = self.project_live(height, false) {
+            return (projected, Vec::new());
+        }
+        let mut errors = Vec::new();
+        let mut left_out = Vec::new();
+        for (&id, (image, row)) in &self.history {
+            if let Some(Err(error)) = project_image(image, *row, height) {
+                errors.push(error);
+                left_out.push(id);
+            }
+        }
+        let left_out = left_out
+            .into_iter()
+            .filter_map(|id| Some((id, self.history.remove(&id)?)))
+            .collect::<Vec<_>>();
+        let projected = self.project_live(height, false).unwrap_or_else(|error| {
+            errors.push(error);
+            Vec::new()
+        });
+        self.history.extend(left_out);
+        (projected, errors)
     }
 
     /// The payload of an image in the live projection: only its bytes in a deferred registry,
@@ -2495,7 +2510,7 @@ mod tests {
         for (initial, resized) in [(3, 6), (6, 3)] {
             let mut registry = ImageRegistry::default().with_viewport_height(initial);
             registry.set_alternate_screen(true);
-            registry.resize_alternate_viewport(resized).unwrap();
+            assert!(registry.resize_alternate_viewport(resized).is_empty());
             registry.set_alternate_screen(false);
             assert_eq!(registry.viewport_height, resized);
             registry.add_image(

@@ -92,8 +92,10 @@ mod pipeline {
         assert_eq!(registry.images()[0].protocol, ImageProtocol::Sixel);
     }
 
+    /// The alternate screen's image cannot be cut to the new height. It is left out, and the
+    /// hidden normal screen's image moves with its text.
     #[test]
-    fn failed_alternate_crop_preserves_hidden_normal_anchors() {
+    fn failed_alternate_crop_does_not_stop_hidden_normal_anchors() {
         let mut registry = ImageRegistry::default();
         registry.handle_event(
             ImageEvent::SixelImage {
@@ -123,22 +125,20 @@ mod pipeline {
             8,
             16,
         );
-        let alternate = registry.images().to_vec();
+        let alternate = registry.images()[0].id;
         let revision = registry.sequence();
-        let mut mapped = false;
-        assert!(
-            registry
-                .remap_positions(3, |row, column| {
-                    mapped = true;
-                    Ok((row - 1, column))
-                })
-                .is_err()
-        );
-        assert!(!mapped);
-        assert_eq!(registry.images(), alternate);
-        assert_eq!(registry.sequence(), revision);
+        let errors = registry
+            .remap_positions(3, |row, column| Ok((row - 1, column)))
+            .unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(registry.images(), []);
+        assert_eq!(registry.delta_since(revision).removed, [alternate]);
         registry.set_alternate_screen(false);
-        assert_eq!(registry.images(), normal);
+        let [image] = registry.images() else {
+            panic!("the normal screen's image is shown");
+        };
+        assert_eq!(image.position, ImagePosition { row: 0, col: 2 });
+        assert_eq!(image.payload, normal[0].payload);
     }
 
     #[test]
@@ -177,7 +177,7 @@ mod pipeline {
             .remove(0);
         event.set_position(ImagePosition { row: 4, col: 0 });
         registry.handle_event(event, 8, 16);
-        registry.resize_alternate_viewport(3).unwrap();
+        assert!(registry.resize_alternate_viewport(3).is_empty());
         registry.scroll_up(1).unwrap();
         assert!(registry.images().is_empty());
         registry.scroll_up(1).unwrap();
@@ -218,7 +218,7 @@ mod pipeline {
         registry.handle_event(event, 8, 16);
         let alternate = registry.images().to_vec();
         let revision = registry.sequence();
-        registry.resize_alternate_viewport(3).unwrap();
+        assert!(registry.resize_alternate_viewport(3).is_empty());
         assert!(registry.images().is_empty());
         assert!(
             registry
@@ -226,7 +226,7 @@ mod pipeline {
                 .removed
                 .contains(&alternate[0].id)
         );
-        registry.resize_alternate_viewport(6).unwrap();
+        assert!(registry.resize_alternate_viewport(6).is_empty());
         assert_eq!(registry.images(), alternate);
         registry.set_alternate_screen(false);
         assert_eq!(registry.images(), normal);
