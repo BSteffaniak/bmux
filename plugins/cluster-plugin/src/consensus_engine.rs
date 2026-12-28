@@ -928,6 +928,21 @@ impl Engine {
         });
     }
 
+    /// Have this voter campaign before the candidate it just refused can again.
+    ///
+    /// There is no leader, and that candidate cannot be elected with this voter, whose log is
+    /// newer, while this one can with its. Left to its own deadline, widened by its back-off, it
+    /// would refuse one campaign after the other: of two voters, neither led for half a minute.
+    fn campaign_soon(&mut self, effects: &mut Vec<Effect>) {
+        self.timers.0 += 1;
+        effects.push(Effect::SetTimer {
+            kind: TimerKind::Election,
+            generation: self.timers.0,
+            min: std::time::Duration::ZERO,
+            max: self.config.election_timeout.0,
+        });
+    }
+
     fn reset_heartbeat_timer(&mut self, effects: &mut Vec<Effect>) {
         self.timers.1 += 1;
         effects.push(Effect::SetTimer {
@@ -1186,6 +1201,13 @@ impl Engine {
                 if decision.response.granted {
                     // Granting resets the deadline so a viable candidate can finish.
                     self.reset_election_timer(effects);
+                } else if term == self.hard_state.term
+                    && self.hard_state.voted_for.is_none()
+                    && Self::is_voter(membership.as_ref(), self.id)
+                    && LogIdentity::compare_freshness(last_log, self.log.last())
+                        == std::cmp::Ordering::Less
+                {
+                    self.campaign_soon(effects);
                 }
                 decision.response
             }
