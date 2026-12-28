@@ -238,7 +238,7 @@ async fn pair(client: &mut BmuxClient, args: &[String]) -> Result<()> {
                 switchy_process::eprintln!("\nPairing cancelled; the link no longer works.");
                 // A y/N prompt may be blocked reading the terminal, which no
                 // future can cancel: end the process as Ctrl-C always did.
-                std::process::exit(130);
+                switchy_process::exit(130);
             }
         }
         None => wait_for_requests(client, &session.session_id, role, json).await,

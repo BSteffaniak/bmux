@@ -6,10 +6,13 @@ pub mod host;
 pub mod kiosk;
 pub mod status;
 
-#[cfg(unix)]
+#[cfg(feature = "simulator")]
+#[path = "echo_simulated.rs"]
+mod echo;
+#[cfg(all(unix, not(feature = "simulator")))]
 #[path = "echo_unix.rs"]
 mod echo;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "simulator")))]
 #[path = "echo_windows.rs"]
 mod echo;
 

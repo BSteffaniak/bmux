@@ -72,7 +72,7 @@ pub(in crate::runtime) struct ProductionPlugin {
     /// The host's events that wait for this instance.
     events: Arc<super::event_queue::EventQueue>,
     /// The calls an active process plugin makes on its own.
-    own_calls: Arc<std::sync::Mutex<Option<ProcessCalls>>>,
+    own_calls: Arc<switchy_thread::sync::Mutex<Option<ProcessCalls>>>,
     /// Where a process plugin's calls run.
     process_runtime: Option<switchy_async::runtime::Handle>,
 }

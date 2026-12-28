@@ -18,13 +18,16 @@
 //!    answer; attaching again shows what was there.
 //! 6. An attached `bmux` ends when it is detached or its window is closed, and leaves the
 //!    terminal as it found it.
-//! 7. Every simulated thread ends with the run.
+//! 7. Someone paired with a host reaches its sessions from another machine, as if there.
+//! 8. A host serves nobody it revoked.
+//! 9. Every simulated thread ends with the run.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 mod machine;
 mod person;
+mod visit;
 mod window;
 
 use std::{io, time::Duration};
@@ -33,6 +36,7 @@ use machine::{Machine, System};
 use person::Person;
 use sim_support::invariants::{checked, violated};
 use simvar::{Sim, SimBootstrap, SimConfig};
+use switchy_p2p::simulator::{DEFAULT_RELAY, SimRelay};
 use switchy_thread::sync::{Mutex, PoisonError};
 
 /// The invariants a run checks (see the crate documentation).
@@ -51,6 +55,10 @@ pub enum Invariant {
     /// 6.
     Detaches,
     /// 7.
+    Reaches,
+    /// 8.
+    ShutOut,
+    /// 9.
     ThreadsEnd,
 }
 
@@ -62,6 +70,8 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Sessions,
         Self::Shows,
         Self::Detaches,
+        Self::Reaches,
+        Self::ShutOut,
         Self::ThreadsEnd,
     ];
 
@@ -73,6 +83,8 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Sessions => "the sessions listed are those there are",
             Self::Shows => "an attached session shows what was typed and answered",
             Self::Detaches => "an attached bmux ends when asked, leaving the terminal as it was",
+            Self::Reaches => "someone paired with a host reaches its sessions",
+            Self::ShutOut => "a host serves nobody it revoked",
             Self::ThreadsEnd => "every simulated thread ends with the run",
         }
     }
@@ -134,6 +146,9 @@ impl Violations {
 /// The run's machines, in the order they are there.
 const MACHINES: [&str; 3] = ["desktop", "laptop", "studio"];
 
+/// The relays `bmux` uses: the default one, and its own (`BMUX_RELAYS`).
+const RELAYS: [&str; 2] = [DEFAULT_RELAY, "use1.relay.bmux.io"];
+
 /// How many machines the run has: `SIMULATOR_BMUX_MACHINES`, or drawn (apart from everything else, so
 /// that a seed does the same on one machine as before there were several).
 fn machine_count() -> usize {
@@ -170,17 +185,24 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         format!("servers:{servers}"),
     ]);
     // Each machine has someone at it, all at once.
-    futures::future::join_all(machines.iter().map(|machine| {
-        let mut person = Person::new(machine, &violations);
-        async move {
-            for _ in 0..servers {
-                if person.serve_once().await.is_none() {
-                    break;
-                }
-            }
+    let mut people: Vec<Person<'_>> = machines
+        .iter()
+        .map(|machine| Person::new(machine, &violations))
+        .collect();
+    let worked = futures::future::join_all(people.iter_mut().map(|person| async move {
+        for _ in 0..servers {
+            person.serve_once().await?;
         }
+        Some(())
     }))
     .await;
+    if let [host, guest, ..] = people.as_mut_slice()
+        && worked.iter().all(Option::is_some)
+    {
+        let _relays = RELAYS.map(|relay| SimRelay::spawn(relay, None));
+        visit::visit(host, guest).await;
+    }
+    drop(people);
     if switchy_env::var_os("SIMULATOR_BMUX_LOGS").is_some() {
         sim_support::say!("threads: {:#?}", sim_support::kernel::live_threads());
         for machine in &machines {

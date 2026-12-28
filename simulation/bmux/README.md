@@ -22,6 +22,10 @@ They also attach, in a window of their own: a simulated terminal emulator
 asks. They type commands, read the answers from the screen, resize the window, and
 detach or close it.
 
+Where there are several machines, one of them then lets someone at another use its
+`bmux` (`src/visit.rs`): they pair as people do, looking at both screens, and the
+guest uses the host's sessions over the simulated network until the host revokes that.
+
 `SIMULATOR_BMUX_LOGS=1` prints the machine's logs, and the threads left, at the end
 of a run.
 
@@ -38,4 +42,6 @@ Invariants checked:
    answer; attaching again shows what was there.
 6. An attached `bmux` ends when it is detached or its window is closed, and leaves the
    terminal as it found it.
-7. Every simulated thread ends with the run.
+7. Someone paired with a host reaches its sessions from another machine, as if there.
+8. A host serves nobody it revoked.
+9. Every simulated thread ends with the run.

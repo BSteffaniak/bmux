@@ -29,7 +29,7 @@ const MAX_LOG_LIMIT: u32 = 1_000;
 /// never creates anything when its socket does not exist.
 async fn running_server(paths: &bmux_config::ConfigPaths) -> Option<BmuxClient> {
     #[cfg(unix)]
-    if !paths.server_socket().exists() {
+    if !switchy_fs::exists(paths.server_socket()) {
         return None;
     }
     connect(paths).await.ok()

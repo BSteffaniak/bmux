@@ -18,12 +18,12 @@ use crate::{
 const SAVED_AFTER: Duration = Duration::from_secs(12);
 
 /// How long someone waits for the screen to show what it should.
-const PATIENCE: Duration = Duration::from_mins(1);
+pub const PATIENCE: Duration = Duration::from_mins(1);
 /// The keys that detach.
 const DETACH: &str = "\x01d";
 
 /// The sessions the server said it has, by id, with their names.
-type Sessions = BTreeMap<String, String>;
+pub type Sessions = BTreeMap<String, String>;
 
 /// Someone who uses `bmux` from a shell.
 pub struct Person<'a> {
@@ -53,21 +53,25 @@ impl<'a> Person<'a> {
         }
     }
 
+    /// The name of the machine.
+    pub const fn name(&self) -> &'static str {
+        self.machine.name()
+    }
+
+    /// The sessions of its server.
+    pub const fn sessions(&self) -> &Sessions {
+        &self.sessions
+    }
+
     /// Note that `invariant` was violated here.
-    fn wrong(&self, invariant: Invariant, what: impl std::fmt::Display) {
+    pub fn wrong(&self, invariant: Invariant, what: impl std::fmt::Display) {
         self.violations
             .add(invariant, format!("on {}: {what}", self.machine.name()));
     }
 
     /// Start a server, use it, and end it. `None` if something went wrong.
     pub async fn serve_once(&mut self) -> Option<()> {
-        self.says(&["server", "start", "--daemon"], "started")
-            .await?;
-        if let Some(crashed) = self.crashed.take() {
-            self.recover(crashed).await?;
-        } else {
-            self.list().await?;
-        }
+        self.start().await?;
         for _ in 0..draw(8) {
             switchy_async::time::sleep(Duration::from_millis(draw(3_000))).await;
             match draw(7) {
@@ -92,7 +96,18 @@ impl<'a> Person<'a> {
         self.gone()
     }
 
-    async fn create(&mut self) -> Option<()> {
+    /// Start a server, which has the sessions of the last one.
+    pub async fn start(&mut self) -> Option<()> {
+        self.says(&["server", "start", "--daemon"], "started")
+            .await?;
+        if let Some(crashed) = self.crashed.take() {
+            self.recover(crashed).await
+        } else {
+            self.list().await
+        }
+    }
+
+    pub async fn create(&mut self) -> Option<()> {
         let name = format!("work-{}", self.ever.len());
         let said = self
             .says(&["new-session", "--name", &name], "created session: ")
@@ -128,21 +143,42 @@ impl<'a> Person<'a> {
     }
 
     /// Attach to a session in a window of its own, use it, and leave it.
-    async fn attach(&mut self) -> Option<()> {
-        let which = usize::try_from(draw(self.sessions.len() as u64)).ok()?;
-        let Some((id, name)) = self.sessions.iter().nth(which) else {
+    pub async fn attach(&mut self) -> Option<()> {
+        let Some((id, target)) = self.pick() else {
             return Some(());
         };
-        let (id, name) = (id.clone(), name.clone());
-        let target = if one_in(2) { &id } else { &name };
-        sim_support::event("attach", target.clone(), Tone::Info);
-        let mut window = match self.machine.window(&["attach", target], drawn_size()) {
-            Ok(window) => window,
-            Err(error) => {
-                self.wrong(Invariant::Shows, format!("no window: {error}"));
-                return None;
-            }
+        let window = self.window(&["attach", &target], drawn_size())?;
+        self.uses(id, window).await
+    }
+
+    /// Have `guest`, at another machine, attach to a session here, use it, and leave it.
+    pub async fn attach_from(&mut self, guest: &Person<'_>) -> Option<()> {
+        let Some((id, target)) = self.pick() else {
+            return Some(());
         };
+        let window = guest.window(&["connect", self.name(), &target], drawn_size())?;
+        self.uses(id, window).await
+    }
+
+    /// One of the sessions, and its id or name to call it by.
+    fn pick(&self) -> Option<(String, String)> {
+        let which = usize::try_from(draw(self.sessions.len() as u64)).ok()?;
+        let (id, name) = self.sessions.iter().nth(which)?;
+        let target = if one_in(2) { id } else { name };
+        sim_support::event("attach", target.clone(), Tone::Info);
+        Some((id.clone(), target.clone()))
+    }
+
+    /// Open a window with `bmux` run with `args` in it.
+    pub fn window(&self, args: &[&str], size: PtySize) -> Option<Window> {
+        self.machine
+            .window(args, size)
+            .map_err(|error| self.wrong(Invariant::Shows, format!("no window: {error}")))
+            .ok()
+    }
+
+    /// Use the session `id` in `window`, which is attached to it, and leave it.
+    async fn uses(&mut self, id: String, mut window: Window) -> Option<()> {
         checked(Invariant::Shows);
         let there = self
             .typed
@@ -168,7 +204,7 @@ impl<'a> Person<'a> {
     }
 
     /// Detach, or close the window.
-    async fn leave(&self, mut window: Window) -> Option<()> {
+    pub async fn leave(&self, mut window: Window) -> Option<()> {
         checked(Invariant::Detaches);
         if one_in(4) {
             sim_support::event("close", "the window", Tone::Warn);
@@ -208,25 +244,30 @@ impl<'a> Person<'a> {
 
     /// `text` comes to be on the screen.
     async fn sees(&self, window: &mut Window, text: &str) -> Option<()> {
+        self.shows(window, text, Invariant::Shows).await
+    }
+
+    /// `text` comes to be on the screen, as `invariant` says.
+    pub async fn shows(&self, window: &mut Window, text: &str, invariant: Invariant) -> Option<()> {
         if window.shows(text, PATIENCE).await {
             return Some(());
         }
         self.wrong(
-            Invariant::Shows,
+            invariant,
             format!("{text:?} is not on the screen: {:#?}", window.lines()),
         );
         None
     }
 
     /// What `result` has, if it did not fail.
-    fn does<T>(&self, invariant: Invariant, result: std::io::Result<T>) -> Option<T> {
+    pub fn does<T>(&self, invariant: Invariant, result: std::io::Result<T>) -> Option<T> {
         result.map_err(|error| self.wrong(invariant, error)).ok()
     }
 
     /// The sessions listed are those there are.
     async fn list(&self) -> Option<()> {
         checked(Invariant::Sessions);
-        let listed = self.listed().await?;
+        let listed = self.listed_at(None).await?;
         if listed != self.sessions {
             self.wrong(
                 Invariant::Sessions,
@@ -241,7 +282,7 @@ impl<'a> Person<'a> {
     /// changed just before.
     async fn recover(&mut self, crashed: switchy_time::Instant) -> Option<()> {
         checked(Invariant::Sessions);
-        let listed = self.listed().await?;
+        let listed = self.listed_at(None).await?;
         let unsaved = |id: &String| {
             self.ever.get(id).is_some_and(|(_, changed)| {
                 crashed.saturating_duration_since(*changed) < SAVED_AFTER
@@ -270,8 +311,11 @@ impl<'a> Person<'a> {
         Some(())
     }
 
-    async fn listed(&self) -> Option<Sessions> {
-        let said = self.says(&["list-sessions", "--json"], "[").await?;
+    /// The sessions `bmux` lists here, or those of the paired host `there`.
+    pub async fn listed_at(&self, there: Option<&str>) -> Option<Sessions> {
+        let mut args = there.map_or_else(Vec::new, |there| vec!["--target", there]);
+        args.extend(["list-sessions", "--json"]);
+        let said = self.says(&args, "[").await?;
         let listed = serde_json::from_str::<Vec<serde_json::Value>>(&said).map(|sessions| {
             let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
             sessions
@@ -300,7 +344,7 @@ impl<'a> Person<'a> {
     }
 
     /// Nothing of the server is left.
-    fn gone(&self) -> Option<()> {
+    pub fn gone(&self) -> Option<()> {
         checked(Invariant::Stops);
         let left = self.machine.running();
         if left.is_empty() {
@@ -311,21 +355,29 @@ impl<'a> Person<'a> {
     }
 
     /// What `bmux` with `args` says, if it succeeds and that has `expected` in it.
-    async fn says(&self, args: &[&str], expected: &str) -> Option<String> {
+    pub async fn says(&self, args: &[&str], expected: &str) -> Option<String> {
+        let Ran { code, said, error } = self.ran(args).await?;
+        if code == Some(0) && said.contains(expected) {
+            return Some(said);
+        }
+        let command = args.join(" ");
+        self.wrong(
+            Invariant::Answers,
+            format!("bmux {command} exited with {code:?}, saying {said:?} and {error:?}"),
+        );
+        None
+    }
+
+    /// How `bmux` with `args` ends.
+    pub async fn ran(&self, args: &[&str]) -> Option<Ran> {
         checked(Invariant::Answers);
         let command = args.join(" ");
         sim_support::event("bmux", command.clone(), Tone::Info);
-        let wrong = match self.machine.bmux(args).await {
-            Ok(Ran { code, said, .. }) if code == Some(0) && said.contains(expected) => {
-                return Some(said);
-            }
-            Ok(Ran { code, said, error }) => {
-                format!("bmux {command} exited with {code:?}, saying {said:?} and {error:?}")
-            }
-            Err(problem) => format!("bmux {command}: {problem}"),
-        };
-        self.wrong(Invariant::Answers, wrong);
-        None
+        self.machine
+            .bmux(args)
+            .await
+            .map_err(|problem| self.wrong(Invariant::Answers, format!("bmux {command}: {problem}")))
+            .ok()
     }
 }
 

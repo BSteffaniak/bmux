@@ -1,0 +1,118 @@
+//! Someone lets a person at another machine use their `bmux`, over the network.
+
+use bmux_simvar_tui::Tone;
+use sim_support::invariants::checked;
+use switchy_pty::PtySize;
+
+use crate::{
+    Invariant, one_in,
+    person::{PATIENCE, Person},
+    window::Window,
+};
+
+/// Wide enough for a pairing link on one line, and high enough for its code above what follows.
+const LARGE: PtySize = PtySize::new(400, 120);
+
+/// `host` pairs with `guest`, who uses its sessions until `host` revokes that. `None` if
+/// something went wrong.
+pub async fn visit(host: &mut Person<'_>, guest: &Person<'_>) -> Option<()> {
+    host.start().await?;
+    host.create().await?;
+    host.says(&["remote", "enable", "--yes"], "Remote access enabled")
+        .await?;
+    let window = pair(host, guest).await?;
+    guest.leave(window).await?;
+
+    checked(Invariant::Reaches);
+    let (there, here) = (host.name(), guest.name());
+    let listed = guest.listed_at(Some(there)).await?;
+    if &listed != host.sessions() {
+        guest.wrong(
+            Invariant::Reaches,
+            format!("{there} lists {listed:?}, and has {:?}", host.sessions()),
+        );
+        return None;
+    }
+    if one_in(2) {
+        host.attach_from(guest).await?;
+        // What was typed from afar is there for the one at the machine.
+        host.attach().await?;
+    }
+
+    sim_support::event("revoke", here, Tone::Info);
+    host.says(&["remote", "revoke", here], here).await?;
+    checked(Invariant::ShutOut);
+    let refused = guest.ran(&["--target", there, "list-sessions"]).await?;
+    if refused.code == Some(0) {
+        guest.wrong(
+            Invariant::ShutOut,
+            format!("{there} revoked it, and still says {:?}", refused.said),
+        );
+        return None;
+    }
+    host.says(&["server", "stop"], "stop").await?;
+    host.gone()
+}
+
+/// Pair `guest` with `host`, both looking at what `bmux` tells them. What `guest` has then is
+/// attached to `host`.
+async fn pair(host: &Person<'_>, guest: &Person<'_>) -> Option<Window> {
+    checked(Invariant::Reaches);
+    let (there, here) = (host.name(), guest.name());
+    sim_support::event("pair", format!("{here} with {there}"), Tone::Info);
+    let mut owner = host.window(&["remote", "pair", "--role", "full", "--name", here], LARGE)?;
+    let link = told(host, &mut owner, "Pairing link: ").await?;
+    let mut device = guest.window(
+        &["connect", "--pair", "--name", there, "--device-name", here],
+        LARGE,
+    )?;
+    guest
+        .shows(
+            &mut device,
+            "Pairing link (input hidden):",
+            Invariant::Reaches,
+        )
+        .await?;
+    guest.does(Invariant::Reaches, device.press(&format!("{link}\r")))?;
+    let phrase = told(guest, &mut device, "Verify on the host: ").await?;
+    let compared = told(
+        host,
+        &mut owner,
+        "Compare this phrase on the other device: ",
+    )
+    .await?;
+    if phrase != compared {
+        guest.wrong(
+            Invariant::Reaches,
+            format!("it says {phrase:?}, and {there} says {compared:?}"),
+        );
+        return None;
+    }
+    host.shows(&mut owner, "[y/N]", Invariant::Reaches).await?;
+    host.does(Invariant::Reaches, owner.press("y\r"))?;
+    let ended = host.does(Invariant::Reaches, owner.ends(PATIENCE).await)?;
+    if !ended.as_ref().is_some_and(switchy_pty::ChildExit::success) {
+        host.wrong(
+            Invariant::Reaches,
+            format!("bmux remote pair ended with {ended:?}"),
+        );
+        return None;
+    }
+    guest
+        .shows(
+            &mut device,
+            crate::machine::PROMPT.trim_end(),
+            Invariant::Reaches,
+        )
+        .await?;
+    Some(device)
+}
+
+/// What stands after `label` in `window`, once it does.
+async fn told(person: &Person<'_>, window: &mut Window, label: &str) -> Option<String> {
+    person.shows(window, label, Invariant::Reaches).await?;
+    window.lines().iter().find_map(|line| {
+        line.split_once(label)
+            .map(|(_, rest)| rest.trim().to_owned())
+    })
+}

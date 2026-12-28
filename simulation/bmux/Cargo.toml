@@ -42,6 +42,7 @@ switchy_env = { workspace = true, features = ["simulator"] }
 switchy_fs = { workspace = true, features = ["simulator", "sync"] }
 switchy_local_socket = { workspace = true, features = ["simulator"] }
 switchy_network = { workspace = true }
+switchy_p2p = { workspace = true, features = ["simulator"] }
 switchy_process = { workspace = true, features = ["simulator"] }
 switchy_pty = { workspace = true, features = ["simulator"] }
 switchy_simulation = { workspace = true }

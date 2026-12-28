@@ -30,7 +30,8 @@ use bmux_ipc::compression_policy::{CompressionPolicy, ConnectionLocality};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_remote_transport::transport::links::StreamKind;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_time::Instant;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_WAIT: Duration = Duration::from_secs(5);
@@ -222,7 +223,9 @@ fn print_report(report: &Report) {
                 .round_trip
                 .map_or_else(String::new, |rt| format!(", round trip {}ms", millis(rt)))
         ),
-        Some((failure, message)) => switchy_process::println!("Problem ({}): {message}", failure.code()),
+        Some((failure, message)) => {
+            switchy_process::println!("Problem ({}): {message}", failure.code());
+        }
     }
     for (title, observation) in [
         ("This device's endpoint", &report.endpoint),
