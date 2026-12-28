@@ -717,10 +717,10 @@ async fn start_forwarding_nodes(
     (leader, follower)
 }
 
-/// Three forwarded mutations, then a forwarded read: each is a fresh peer
+/// Two forwarded mutations, then a forwarded read: each is a fresh peer
 /// proof followed by the signed request.
 fn expected_forwarded_requests() -> Vec<String> {
-    ["cluster-peer-mutate/v1/mutate"; 3]
+    ["cluster-peer-mutate/v1/mutate"; 2]
         .into_iter()
         .chain(["cluster-peer-read/v1/read_linearizable"])
         .flat_map(|request| {
@@ -730,6 +730,22 @@ fn expected_forwarded_requests() -> Vec<String> {
             ]
         })
         .collect()
+}
+
+/// Waits until `follower` has applied what `leader` has applied now.
+async fn applied_as_far_as(
+    follower: &crate::consensus_runtime::ConsensusNode,
+    leader: &crate::consensus_runtime::ConsensusNode,
+) {
+    let decided = leader.control_revision();
+    let mut applied = follower.revision_watch();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        applied.wait_for(|revision| *revision >= decided),
+    )
+    .await
+    .expect("the follower applies the command")
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -805,6 +821,9 @@ async fn follower_forwards_mutations_and_linearizable_reads_once() {
             reason
         } if reason.contains("retry the same CommandId")
     ));
+    // Its effect has reached the follower, which then answers the retry itself: a decided command
+    // is only looked up.
+    applied_as_far_as(&follower, &leader).await;
     let replay = follower_service.mutate(command(2, 200)).await.unwrap();
     assert_eq!(replay.command_id.value, switchy_uuid::Uuid::from_u128(2));
     let view = follower_service.read_linearizable().await.unwrap();
