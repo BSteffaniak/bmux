@@ -1737,11 +1737,23 @@ fn a_run_past_its_capture_limit_goes_on_and_finishes_incomplete() {
         write!(expected, "{name}\r\n").expect("write to a string");
     }
     expected.push_str("last\r\n");
+    let expected = expected.as_bytes();
+    let same = seen
+        .iter()
+        .zip(expected)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let around = |bytes: &[u8]| {
+        let bytes = &bytes[same.saturating_sub(24)..bytes.len().min(same + 24)];
+        bytes.escape_ascii().to_string()
+    };
     assert!(
-        seen == expected.as_bytes(),
-        "read {} of {}",
+        seen == expected,
+        "read {} of {}, different from {same} on: {:?} instead of {:?}",
         seen.len(),
-        expected.len()
+        expected.len(),
+        around(&seen),
+        around(expected)
     );
 }
 

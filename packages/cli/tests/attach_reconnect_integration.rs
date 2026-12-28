@@ -4,7 +4,12 @@
 //!
 //! The client runs under `bmux drive` (a real terminal); its server is an
 //! isolated fixture server.
-#![cfg(all(unix, feature = "bundled-plugin-playbook"))]
+// `server save` comes from the snapshot plugin, `bmux drive` from the playbook plugin.
+#![cfg(all(
+    unix,
+    feature = "bundled-plugin-playbook",
+    feature = "bundled-plugin-snapshot"
+))]
 
 #[allow(dead_code)]
 mod support;

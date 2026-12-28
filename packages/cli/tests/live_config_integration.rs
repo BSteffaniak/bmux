@@ -132,7 +132,12 @@ async fn config_set_reaches_a_running_server_and_all_its_clients() {
 async fn a_slot_follows_its_own_file_and_the_one_under_it() {
     let mut server = support::ServerEnv::new("live-slot");
     server.isolate_shell_config();
-    let shared = server.root().join("home/.config/bmux");
+    // Where the shared layer is: the system's own configuration directory.
+    let shared = server.root().join(if cfg!(target_os = "macos") {
+        "home/Library/Application Support/bmux"
+    } else {
+        "home/.config/bmux"
+    });
     let own = server.root().join("slot");
     for dir in [&shared, &own] {
         std::fs::create_dir_all(dir).expect("directory");
