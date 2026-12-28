@@ -53,16 +53,11 @@ const CLUSTER_PROVIDER_ID: &str = "bmux.cluster";
 /// that are later than that show that they are being waited for.
 const LATE_PANES_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Waits before each retry of an input write that failed in a way that can pass; the input is
-/// given up once they are spent (about 6 s in all).
-const INPUT_RETRY_DELAYS: [std::time::Duration; 6] = [
-    std::time::Duration::from_millis(100),
-    std::time::Duration::from_millis(200),
-    std::time::Duration::from_millis(400),
-    std::time::Duration::from_millis(800),
-    std::time::Duration::from_millis(1600),
-    std::time::Duration::from_millis(3200),
-];
+/// The wait before an input write that failed in a way that can pass is retried, which doubles
+/// up to [`INPUT_RETRY_MAX`]. It stays short: what kept the input from arriving (a leader being
+/// elected, say) can be over any moment, and the key is late by the rest of the wait.
+const INPUT_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(100);
+const INPUT_RETRY_MAX: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// How long one input may take to reach its worker, retries included. One that takes longer is
 /// given up, so nothing typed arrives long after.
@@ -1021,7 +1016,7 @@ impl ClusterAttachSession {
         };
         let deadline = Instant::now() + limit;
         let mut failed = format!("no answer for {} s", limit.as_secs());
-        let mut retry_delays = INPUT_RETRY_DELAYS.iter();
+        let mut delay = INPUT_RETRY_FIRST;
         loop {
             let mut ingress = self.ingress.clone();
             let workspace = self.workspace();
@@ -1062,15 +1057,13 @@ impl ClusterAttachSession {
                 Err(InputFailure::Refused(reason)) => return Ok(Delivery::Refused(reason)),
                 Err(InputFailure::CanPass(reason)) => reason,
             };
-            let Some(delay) = retry_delays.next() else {
-                return Ok(Delivery::Unconfirmed(failed));
-            };
             switchy_log::warn!(
                 stream = batch.stream_id.as_str(),
                 retry_in_ms = delay.as_millis(),
                 "cluster attach retry: {failed}"
             );
-            let wait = switchy_async::time::sleep(*delay);
+            let wait = switchy_async::time::sleep(delay);
+            delay = (delay * 2).min(INPUT_RETRY_MAX);
             match self.while_followed(&batch.stream_id, deadline, wait).await {
                 Waited::Done(()) => {}
                 Waited::WorkerDown => return Ok(Delivery::WorkerDown),
@@ -3412,6 +3405,49 @@ mod tests {
         assert!(ack.unwrap().accepted);
         let (text, _) = shown(&mut session).expect("the mark goes");
         assert!(!text.contains("refused"), "{text}");
+    }
+
+    /// Input that nobody can let through while a leader is elected arrives soon after that,
+    /// however long it took within the limit.
+    #[switchy_async::test(start_paused = true)]
+    async fn input_arrives_soon_after_what_kept_it() {
+        use bmux_cluster_plugin_api::cluster_types::{
+            PaneAvailability, WorkerMutationAck, WorkerServiceError,
+        };
+        for kept in [1_000, 3_300, 5_000, 7_000].map(std::time::Duration::from_millis) {
+            let pane = switchy_uuid::Uuid::from_u128(11);
+            let layout = layout_with(
+                vec![(pane, PaneAvailability::Ready, Some(assignment(1, 1)), None)],
+                5,
+            );
+            let (mut session, mut asked, _revisions) = session_of(&layout);
+            let mut worker = WorkerPane::new(40, 5);
+            let replica = session.replicas.get_mut(&execution_stream(1)).unwrap();
+            replica.apply_upstream(&worker.push(), false).unwrap();
+            let input = AttachProviderInput {
+                command_sequence: 1,
+                stream_id: execution_stream(1),
+                generation: 1,
+                payload: bmux_client::AttachInputPayload::Bytes(b"a".to_vec()),
+            };
+            let began = Instant::now();
+            let (ack, ()) = switchy_async::join!(session.send_input(input), async {
+                while let Some(invocation) = asked.recv().await {
+                    if began.elapsed() >= kept {
+                        let accepted = Ok::<_, WorkerServiceError>(accepted_input());
+                        answer(invocation, encode_service_message(&accepted));
+                        return;
+                    }
+                    let reason = "no leader".to_string();
+                    let refused = WorkerServiceError::Unavailable { reason };
+                    let refused = Err::<WorkerMutationAck, _>(refused);
+                    answer(invocation, encode_service_message(&refused));
+                }
+            });
+            let took = began.elapsed();
+            assert!(ack.unwrap().accepted, "refused after {took:?}");
+            assert!(took <= kept + INPUT_RETRY_MAX, "{kept:?} took {took:?}");
+        }
     }
 
     /// Tabs `current` and `other`, of a pane each, and a session that shows the first.

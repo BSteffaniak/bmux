@@ -659,6 +659,31 @@ async fn input_goes_on_through_a_short_loss_of_quorum_and_stops_after_the_lease(
     typing.stop().await;
 }
 
+/// The leader's machine goes away while nobody holds a lease: a key waits for the next leader,
+/// and is not refused because the one that is gone does not answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_waits_for_the_successor_of_a_leader_that_is_gone() {
+    let typing = Typing::new(3).await;
+    let ingress = typing.ingress((typing.leader + 2) % 3);
+    let gone = typing.cluster.callers[typing.leader].endpoint.clone();
+    typing.cluster.network.down.lock().unwrap().insert(gone);
+    let sent = Instant::now();
+    let command_id = typing.command_id();
+    let first = typing.send(&ingress, &command_id, "a").await;
+    // On a busy machine the election can take longer than a key waits.
+    let waited = sent.elapsed() + RENEW_RETRY * 2 >= ACQUIRE_WAIT;
+    assert!(
+        first.is_ok() || waited,
+        "refused after {:?}: {first:?}",
+        sent.elapsed()
+    );
+    if first.is_err() {
+        typing.type_text(&ingress, "a").await;
+    }
+    assert!(typing.pane.text().starts_with('a'));
+    typing.stop().await;
+}
+
 /// Acquiring a lease takes longer than input waits, unless the ingress or the worker leads
 /// after the outage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

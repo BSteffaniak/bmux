@@ -5,7 +5,7 @@
 //! The panes are placed through the internal control API: `cluster workspace create` makes one
 //! pane only.
 use crate::cluster_frame_replication::{
-    Attached, LAUNCH_DEADLINE, PUSH_DEADLINE, ServerConfigConnector, control_view,
+    Attached, LAUNCH_DEADLINE, PUSH_DEADLINE, ServerConfigConnector, command, control_view,
     local_connection, marker_launch, mutate,
 };
 use crate::cluster_paired_membership::{enrollment_token, host, join, pair_mesh};
@@ -13,9 +13,9 @@ use crate::harness::Host;
 use bmux_attach_layout_protocol::{PaneLayoutNode, PaneSplitDirection};
 use bmux_client::BmuxClient;
 use bmux_cluster_plugin_api::cluster_types::{
-    ControlCommandRequest, ExecutionAssignment, ExecutionId, LogicalPaneId, LogicalPaneRecord,
-    LogicalTabId, LogicalTabRecord, PaneAvailability, PaneRestartPolicy, PlacementIntent,
-    WorkspaceId,
+    ControlCommandRequest, ControlServiceError, ExecutionAssignment, ExecutionId, LogicalPaneId,
+    LogicalPaneRecord, LogicalTabId, LogicalTabRecord, PaneAvailability, PaneRestartPolicy,
+    PlacementIntent, WorkspaceId,
 };
 use serial_test::serial;
 use std::collections::BTreeSet;
@@ -26,6 +26,10 @@ const WORKSPACE: &str = "two-machines";
 /// What a pane that no machine holds up takes at most, on a loaded machine too. It is less than
 /// the time after which a silent machine is given up, so nothing waited for that.
 const AT_ONCE: Duration = Duration::from_secs(4);
+
+/// How long a key to a healthy pane waits at least for a leader that lets it through. The client
+/// gives it 8 s.
+const INPUT_WAITS: Duration = Duration::from_millis(7_500);
 
 /// Selecting a tab has shown it by then, or failed.
 const SELECTION_OVER: Duration = Duration::from_secs(20);
@@ -76,6 +80,36 @@ impl Nodes {
     fn wake(&mut self, index: usize) {
         self.signal(index, "CONT");
         self.asleep.remove(&index);
+    }
+
+    /// The node that leads the cluster, as the ones awake know.
+    async fn leader(&self) -> usize {
+        let deadline = Instant::now() + PUSH_DEADLINE;
+        loop {
+            for index in (0..self.hosts.len()).filter(|index| !self.asleep.contains(index)) {
+                let mut client = local_connection(&self.hosts[index].env).await;
+                if leads(&mut client).await {
+                    return index;
+                }
+            }
+            assert!(Instant::now() < deadline, "the cluster has a leader");
+            switchy_async::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Has the node at `index` lead: others that do sleep until another one leads.
+    async fn make_leader(&mut self, index: usize) {
+        let deadline = Instant::now() + LAUNCH_DEADLINE;
+        loop {
+            let leader = self.leader().await;
+            if leader == index {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{} leads in time", NAMES[index]);
+            self.sleep(leader);
+            self.leader().await;
+            self.wake(leader);
+        }
     }
 
     async fn attach(&self, cluster_id: &str) -> Attached {
@@ -178,6 +212,24 @@ impl Workspace {
             right,
         }
     }
+}
+
+/// Whether the node of `client` leads: only a leader looks at a mutation at all. This one, of a
+/// workspace that does not exist, is rejected.
+async fn leads(client: &mut BmuxClient) -> bool {
+    let answer = bmux_cluster_plugin_api::cluster_control_command::client::mutate(
+        client,
+        command(ControlCommandRequest::RenameWorkspace {
+            workspace_id: WorkspaceId {
+                value: switchy_uuid::Uuid::from_u128(1),
+            },
+            expected_revision: 0,
+            name: None,
+        }),
+    )
+    .await
+    .expect("dispatch a control mutation");
+    matches!(answer, Err(ControlServiceError::Rejected { .. }))
 }
 
 fn pane_record(
@@ -305,6 +357,24 @@ impl Attached {
         })
         .await;
         start.elapsed()
+    }
+
+    /// `pane` answers what is typed there, though it may have to wait for the cluster's leader.
+    /// It is refused only when there was none for as long as a key may wait: on a busy machine
+    /// an election can take that long.
+    async fn arrives(&mut self, pane: &Pane, word: &str) {
+        let start = Instant::now();
+        if !self.try_line(pane.execution, word).await {
+            let took = start.elapsed();
+            assert!(took >= INPUT_WAITS, "{word:?} was refused after {took:?}");
+            while !self.try_line(pane.execution, word).await {
+                assert!(start.elapsed() < PUSH_DEADLINE, "{word:?} arrives in time");
+                switchy_async::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        self.wait(pane, &format!("SEEN:{}", word.to_uppercase()))
+            .await;
+        println!("typing {word:?} took {:?}", start.elapsed());
     }
 
     /// `pane` answers what is typed there, at once.
@@ -514,10 +584,16 @@ fn a_machine_that_stops_takes_only_its_own_pane_with_it() {
         attached.answers(&right, "awake").await;
         println!("{}", attached.screen(&right));
 
+        // It may lead the cluster since it woke, and then the key waits for the next leader.
+        let led = nodes.leader().await == 2;
         nodes.hosts[2].env.kill();
         attached.unreachable(&right, "node-c").await;
         attached.refuses(&right, "kept", 1).await;
-        attached.answers(&left, "alone").await;
+        if led {
+            attached.arrives(&left, "alone").await;
+        } else {
+            attached.answers(&left, "alone").await;
+        }
         nodes.hosts[2].env.restart();
         // The program ended with its server: what the machine says of it takes the notice's
         // place.
@@ -528,6 +604,29 @@ fn a_machine_that_stops_takes_only_its_own_pane_with_it() {
             .await;
         println!("{}", attached.screen(&right));
         attached.answers(&left, "last").await;
+        attached.session.detach().await.expect("detach");
+    });
+}
+
+/// The machine that stops leads the cluster: a pane of another machine loses no key while the
+/// next leader is chosen, though nothing was typed there before.
+#[test]
+#[serial]
+fn a_leader_that_stops_costs_the_other_panes_no_key() {
+    run(async {
+        let mut nodes = Nodes::start();
+        let Workspace {
+            cluster_id,
+            left,
+            right,
+        } = Workspace::create(&nodes, 1, 2).await;
+        nodes.make_leader(2).await;
+        let mut attached = nodes.attach(&cluster_id).await;
+        attached.wait(&left, "ready:left").await;
+        nodes.hosts[2].env.kill();
+        attached.arrives(&left, "alone").await;
+        attached.unreachable(&right, "node-c").await;
+        attached.arrives(&left, "still").await;
         attached.session.detach().await.expect("detach");
     });
 }

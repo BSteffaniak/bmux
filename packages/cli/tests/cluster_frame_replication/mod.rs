@@ -91,7 +91,7 @@ pub async fn local_connection(server: &ServerEnv) -> BmuxClient {
     .expect("connect to isolated local owner endpoint")
 }
 
-fn command(request: ControlCommandRequest) -> ControlCommand {
+pub fn command(request: ControlCommandRequest) -> ControlCommand {
     ControlCommand {
         schema_version: 1,
         principal_id: PRINCIPAL.to_string(),
@@ -584,7 +584,8 @@ impl Attached {
     pub async fn try_line(&mut self, execution_id: switchy_uuid::Uuid, line: &str) -> bool {
         let stream = execution_stream(&self.state, execution_id);
         self.command_sequence += 1;
-        self.session
+        let ack = self
+            .session
             .send_input(AttachProviderInput {
                 command_sequence: self.command_sequence,
                 stream_id: stream.stream_id,
@@ -592,8 +593,11 @@ impl Attached {
                 payload: AttachInputPayload::Bytes(format!("{line}\r").into_bytes()),
             })
             .await
-            .expect("the provider answers for the input")
-            .accepted
+            .expect("the provider answers for the input");
+        if !ack.accepted {
+            println!("{line:?} was not accepted: {:?}", ack.message);
+        }
+        ack.accepted
     }
 
     async fn type_line(&mut self, execution_id: switchy_uuid::Uuid, line: &str) {
