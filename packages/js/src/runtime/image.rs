@@ -243,7 +243,11 @@ fn load(
         .map(|(path, idx, g)| {
             let (script, path) = path.split_first()?;
             let body = body_at(tops.get(*script as usize)?, path, &mut decoded)?;
-            Some(((Runtime::code_key(&body), *idx), *g))
+            let template = super::TemplateObject {
+                code: Rc::downgrade(&body),
+                object: *g,
+            };
+            Some(((Runtime::code_key(&body), *idx), template))
         })
         .collect::<Option<BTreeMap<_, _>>>();
     let (Some(codes), Some(layouts), Some(templates)) = (codes, layouts, templates) else {
@@ -525,7 +529,7 @@ impl Named {
     fn templates(&self, rt: &Runtime) -> Result<Vec<Template>, Declined> {
         let outside = Declined::Cell("template of code outside the scripts");
         let mut templates = Vec::with_capacity(rt.template_cache.len());
-        for (&(addr, idx), &g) in &rt.template_cache {
+        for (&(addr, idx), template) in &rt.template_cache {
             let path = self.codes.get(&addr).ok_or(outside)?;
             let (script, rest) = path.split_first().ok_or(outside)?;
             let body = self
@@ -542,7 +546,7 @@ impl Named {
             if body.is_none() {
                 return Err(outside);
             }
-            templates.push((path.clone(), idx, g));
+            templates.push((path.clone(), idx, template.object));
         }
         Ok(templates)
     }

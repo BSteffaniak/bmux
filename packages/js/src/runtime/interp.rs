@@ -2371,16 +2371,18 @@ impl Runtime {
                 }
                 Instr::TemplateObject { dst, idx } => {
                     let key = (Self::code_key(&code), idx);
-                    let v = if let Some(g) = self.template_cache.get(&key) {
-                        Value::Object(*g)
+                    let v = if let Some(made) = self.template_cache.get(&key) {
+                        Value::Object(made.object)
                     } else {
                         let t = match &code.consts[idx as usize] {
                             Const::Template(t) => t.clone(),
                             _ => break 'body,
                         };
-                        let g = self.template_object(&t)?;
-                        self.template_cache.insert(key, g);
-                        Value::Object(g)
+                        let object = self.template_object(&t)?;
+                        let code = Rc::downgrade(&code);
+                        self.template_cache
+                            .insert(key, super::TemplateObject { code, object });
+                        Value::Object(object)
                     };
                     r!(dst) = Val::from(v);
                 }

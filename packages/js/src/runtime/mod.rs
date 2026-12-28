@@ -77,6 +77,13 @@ impl Default for RuntimeOptions {
     }
 }
 
+/// The object that a tagged template gives to its function each time.
+pub(crate) struct TemplateObject {
+    /// The code with the template: while this refers to it, no other code has its address.
+    pub(crate) code: std::rc::Weak<crate::bytecode::FunctionCode>,
+    pub(crate) object: Gc,
+}
+
 /// A builtin method created on first access (see `Slot::LazyBuiltin`). Its name is the key of
 /// the slot that refers to it, so it is not kept here (every document holds some 400).
 #[derive(Clone, Copy)]
@@ -600,7 +607,8 @@ pub struct Runtime {
     /// (a sweep walks every live object).
     names_at_sweep: usize,
     pub(crate) max_call_depth: usize,
-    pub(crate) template_cache: BTreeMap<(usize, u32), Gc>,
+    /// The template objects by the address of the code that made each, and its constant.
+    pub(crate) template_cache: BTreeMap<(usize, u32), TemplateObject>,
     /// A direct-mapped cache of named-property lookups by (receiver shape, name), shared by
     /// all get sites: a site whose own inline cache holds another shape (a polymorphic site)
     /// finds the lookup here instead of walking shapes and prototypes again.
@@ -1817,8 +1825,11 @@ impl Runtime {
             heap.mark_value(v);
         }
         self.host_roots.mark(heap);
-        for g in self.template_cache.values() {
-            heap.mark(*g);
+        // Code that is gone runs no more, and gives its address back here.
+        self.template_cache
+            .retain(|_, template| template.code.strong_count() > 0);
+        for template in self.template_cache.values() {
+            heap.mark(template.object);
         }
         for b in self.global_lex.values() {
             heap.mark_value(&b.value);
