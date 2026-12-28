@@ -237,7 +237,7 @@ impl Shared {
             let process = self.running(Purpose::of(request))?;
             let answer = process
                 .begin(request, with, &self.limits, self.declared.running)
-                .and_then(|exchange| exchange.wait(&self.limits));
+                .and_then(|exchange| exchange.wait(&process, &self.limits));
             let failure = match answer {
                 Ok(response) => {
                     if Purpose::of(request) == Purpose::Serve {
@@ -324,7 +324,7 @@ impl Shared {
         let Some(activation) = activation else {
             return Ok(process);
         };
-        let failure = match activation.and_then(|exchange| exchange.wait(&self.limits)) {
+        let failure = match activation.and_then(|exchange| exchange.wait(&process, &self.limits)) {
             Ok(response) => match refused(&response) {
                 None => return Ok(process),
                 Some(reason) => Failure::Refused(reason),
@@ -442,7 +442,7 @@ impl Shared {
         let answer = if idle {
             process
                 .begin(request, &with, &self.limits, usize::MAX)
-                .and_then(|exchange| exchange.wait(&self.limits))
+                .and_then(|exchange| exchange.wait(&process, &self.limits))
         } else {
             warn!(
                 plugin_id = self.program.plugin_id,
@@ -882,8 +882,16 @@ impl Exchange {
     /// Wait for the answer. A plugin has `limits.answer` to work on it, not
     /// counting while it waits ([`ProcessTurn`], or for the host), unless it
     /// streams: a stream may be quiet for as long as somebody follows it.
-    fn wait(self, limits: &Limits) -> std::result::Result<ProcessInvocationResponse, Failure> {
+    ///
+    /// Only while the plugin is active does a supervisor see the end of a `process` whose
+    /// children keep its stdout open. So this looks for itself before it goes on waiting.
+    fn wait(
+        self,
+        process: &Process,
+        limits: &Limits,
+    ) -> std::result::Result<ProcessInvocationResponse, Failure> {
         let mut written = false;
+        let mut exited = false;
         let mut turn = ProcessTurn::Runs;
         let mut deadline = Instant::now() + limits.answer;
         loop {
@@ -904,6 +912,12 @@ impl Exchange {
                 Ok(Step::Cancelled) => return Err(Failure::Cancelled),
                 Ok(Step::Ended(why)) if written => return Err(Failure::Unanswered(why)),
                 Ok(Step::Ended(why)) => return Err(self.whether_written(why)),
+                Err(_) if exited => return Err(Failure::Unanswered("it exited".to_string())),
+                Err(_) if !process.runs() => {
+                    // Its last output may still be read.
+                    exited = true;
+                    deadline = Instant::now() + LAST_OUTPUT_WAIT;
+                }
                 // Whose turn it is has a time of its own, unless that one
                 // streams. So this waits for as long as anything happens.
                 Err(_) if turn == ProcessTurn::Queued => {
@@ -1248,11 +1262,12 @@ impl Link {
         drop(open);
         self.changed.notify_all();
         self.backlog.end();
+        // Whoever hears of the end finds the calls ended.
+        calls.into_values().for_each(Call::abort);
         for invocation in invocations.into_values() {
             let _ = invocation.steps.send(Step::Ended(why.to_string()));
             invocation.stopped.stop(Why::Ended(why.to_string()));
         }
-        calls.into_values().for_each(Call::abort);
     }
 
     /// Read `stdout` to its end, or to a frame that breaks the protocol.

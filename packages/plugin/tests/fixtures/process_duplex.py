@@ -33,6 +33,14 @@ HOST = t.Interface(
     },
 )
 
+HANG = {
+    "capability": "test.host",
+    "kind": "command",
+    "interface": HOST.id,
+    "operation": "hang",
+    "payload": HOST.frame(b""),
+}
+
 plugin = Plugin()
 
 
@@ -48,6 +56,8 @@ def activated(call):
     operation = asks.read_text() if asks.exists() else None
     if operation == "fail":
         sys.exit("it failed on purpose")
+    if operation == "die-with-a-child":
+        do_die_with_a_child(call)
     if operation == "gate-fail":
         call.invoke(HOST, "gate", {})
         sys.exit("it failed on purpose")
@@ -109,7 +119,23 @@ def do_background(call):
 
 
 def do_die(call):
+    """Ends during a call that its host serves."""
+    next(iter(call.stream(HOST, "count", {"to": 1_000_000})))
+    os._exit(3)
+
+
+def do_die_at_once(call):
+    """Ends when it has made a call, whether its host serves that yet or not."""
     call.stream(HOST, "count", {"to": 1_000_000})
+    os._exit(3)
+
+
+def do_die_with_a_child(call):
+    """Ends while its host works, and leaves its pipes open in another process."""
+    plugin._call(call, HANG, False, None)
+    if os.fork() == 0:
+        while DIRECTORY.exists():
+            time.sleep(0.1)
     os._exit(3)
 
 
@@ -144,18 +170,7 @@ def do_oversize(call):
 def do_calls(call, count):
     """Opens so many calls at once; returns how many were refused for that."""
     for _ in range(int(count)):
-        plugin._call(
-            call,
-            {
-                "capability": "test.host",
-                "kind": "command",
-                "interface": HOST.id,
-                "operation": "hang",
-                "payload": HOST.frame(b""),
-            },
-            False,
-            None,
-        )
+        plugin._call(call, HANG, False, None)
     time.sleep(0.5)
     refused = 0
     for pending in list(plugin._asked.values()):

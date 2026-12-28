@@ -25,6 +25,8 @@ struct Host {
     root: PathBuf,
     hanging: Arc<AtomicUsize>,
     ended: Arc<AtomicUsize>,
+    /// How many streams began.
+    streams: AtomicUsize,
     /// Answers `gate`.
     opened: Arc<AtomicBool>,
 }
@@ -117,6 +119,7 @@ impl HostServiceDispatch for Host {
         request: HostServiceOwnedRequest,
         stream: ServiceStreamContext,
     ) -> PluginFuture<'static, Result<Vec<u8>>> {
+        self.streams.fetch_add(1, Ordering::SeqCst);
         let to = argument(&request);
         let ends = Ends(Arc::clone(&self.ended));
         Box::pin(async move {
@@ -150,6 +153,16 @@ fn request(arguments: &[&str]) -> ProcessInvocationRequest {
         command_name: "command".to_string(),
         arguments: arguments.iter().map(ToString::to_string).collect(),
         context: None,
+    }
+}
+
+fn lifecycle_request(symbol: &str) -> ProcessInvocationRequest {
+    ProcessInvocationRequest::Lifecycle {
+        protocol_version: PROCESS_RUNTIME_PROTOCOL_V2,
+        invocation_id: PluginInvocationId::new(),
+        plugin_id: "test.duplex".to_string(),
+        symbol: symbol.to_string(),
+        context: crate::loader::process_worker::tests::lifecycle_context(),
     }
 }
 
@@ -208,6 +221,7 @@ impl Fixture {
             root,
             hanging: Arc::default(),
             ended: Arc::default(),
+            streams: AtomicUsize::default(),
             opened: Arc::default(),
         });
         let instance = InstanceScope::new(PluginRuntimeScopeId::new());
@@ -238,16 +252,7 @@ impl Fixture {
 
     fn lifecycle(&self, symbol: &str) -> Option<ProcessInvocationResponse> {
         self.worker
-            .invoke(
-                &ProcessInvocationRequest::Lifecycle {
-                    protocol_version: PROCESS_RUNTIME_PROTOCOL_V2,
-                    invocation_id: PluginInvocationId::new(),
-                    plugin_id: "test.duplex".to_string(),
-                    symbol: symbol.to_string(),
-                    context: crate::loader::process_worker::tests::lifecycle_context(),
-                },
-                &self.with,
-            )
+            .invoke(&lifecycle_request(symbol), &self.with)
             .expect("the lifecycle request is answered")
     }
 
@@ -432,6 +437,79 @@ fn a_plugin_that_dies_during_a_call_fails_what_waits_and_is_replaced() {
     );
 }
 
+/// The host may be too busy to begin a call before the plugin that made it is gone. That call is
+/// never begun, so nothing of it ends, and whoever waits for the plugin hears at once.
+#[test]
+fn a_call_that_the_host_had_not_begun_when_its_plugin_died_is_never_begun() {
+    let fixture = Fixture::new(LONG);
+    let busy = switchy_async::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (taken, waiting) = std::sync::mpsc::channel();
+    drop(busy.handle().spawn(async move {
+        taken.send(()).expect("the test waits");
+        let _ = held.recv();
+    }));
+    waiting.recv().expect("its only thread is taken");
+    let mut with = fixture.with.clone();
+    with.host.as_mut().expect("a host").runtime = busy.handle();
+
+    let error = run(&fixture.worker, &["die_at_once"], &with).expect_err("it died");
+    assert!(
+        error.to_string().contains("ended without answering"),
+        "{error}"
+    );
+    drop(release);
+    // Whatever waited for the thread was looked at before this.
+    let (say, heard) = std::sync::mpsc::channel();
+    drop(busy.handle().spawn(async move {
+        let _ = say.send(());
+    }));
+    heard.recv().expect("the thread is free again");
+    assert_eq!(fixture.host.streams.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.ended(), 0);
+    assert_eq!(fixture.run(&["echo", "4"]).expect("answered"), 4);
+}
+
+/// A process that the plugin forked keeps its pipes open, so its end does not show there. Before
+/// the plugin is active nothing else looks after it.
+#[test]
+fn whoever_waits_for_a_plugin_hears_of_its_end_though_its_child_lives_on() {
+    for activating in [false, true] {
+        let fixture = Fixture::new(SHORT);
+        fixture.activation_calls("die-with-a-child");
+        let (tell, answer) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let failed = if activating {
+                    fixture
+                        .worker
+                        .invoke(&lifecycle_request(PROCESS_ACTIVATE_HOOK), &fixture.with)
+                        .expect_err("it died")
+                } else {
+                    fixture.run(&["die_with_a_child"]).expect_err("it died")
+                };
+                let _ = tell.send(failed.to_string());
+            });
+            let told = answer.recv_timeout(LONG);
+            // Lets go of what still waits, so that the test ends.
+            if told.is_err() {
+                lock(&fixture.worker.0.state)
+                    .process
+                    .clone()
+                    .expect("a process")
+                    .stop("the test failed");
+            }
+            let error = told.expect("whoever waits for the plugin is told");
+            assert!(error.contains("ended without answering"), "{error}");
+        });
+        wait::until("the end of its call", || fixture.ended() == 1);
+    }
+}
+
 #[test]
 fn streams_arrive_whole_and_in_order_both_ways() {
     let fixture = Fixture::new(LONG);
@@ -461,7 +539,8 @@ fn a_plugin_over_a_limit_is_refused_or_replaced() {
     let opened = (PROCESS_RUNTIME_MAX_OPEN_CALLS + 3).to_string();
     assert_eq!(fixture.run(&["calls", &opened]).expect("answered"), 3);
     wait::until("the end of its calls", || {
-        fixture.ended() == PROCESS_RUNTIME_MAX_OPEN_CALLS
+        // One that the host had not begun yet has no end.
+        fixture.ended() == fixture.hanging()
     });
 
     for (what, why) in [
