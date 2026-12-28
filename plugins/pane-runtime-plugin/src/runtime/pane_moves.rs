@@ -25,6 +25,9 @@ use switchy_uuid::Uuid;
 /// pane whose program takes longer does not move, as the rest of its input would be lost.
 const QUEUED_INPUT_WAIT: Duration = Duration::from_millis(500);
 
+pub(crate) const FLOATING_HAS_NO_PLACE: &str =
+    "a floating pane has no place in the layout to exchange";
+
 /// How [`arrange_panes`] places the panes of a layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arrangement {
@@ -61,6 +64,8 @@ pub(crate) struct MovedPane {
     /// Whether it was the last pane of the session it left, which has ended. Holds whether
     /// clients were attached to that session.
     pub(crate) ended: Option<bool>,
+    /// Whether it was a floating pane of every client or session, which others show too.
+    pub(crate) shared: bool,
 }
 
 /// Run `operation` while no pane input, output subscription or snapshot sees the panes.
@@ -131,13 +136,25 @@ pub(crate) fn move_pane(
     destination: Destination,
     focus: bool,
 ) -> Result<MovedPane> {
-    let (pane_id, ended) = with_panes(host, |manager| {
-        manager.move_pane(source, pane, target, destination, focus)
+    let ((pane_id, ended), shared) = with_panes(host, |manager| {
+        let shared = manager.runtimes.get(&source).is_some_and(|runtime| {
+            runtime.is_shared_pane(pane.unwrap_or(runtime.focused_pane_id))
+        });
+        let moved = manager.move_pane(source, pane, target, destination, focus)?;
+        Ok((moved, shared))
     })?;
     tell_new_session(host, target);
     Ok(MovedPane {
         pane_id,
         ended: ended.map(|removed| !removed.handle.attached_clients.is_empty()),
+        shared,
+    })
+}
+
+/// The pane of `session` that has the focus.
+pub(crate) fn focused_pane(host: &PaneRuntimeHost, session_id: SessionId) -> Result<Uuid> {
+    with_panes(host, |manager| {
+        Ok(manager.moving_session(session_id)?.focused_pane_id)
     })
 }
 
@@ -415,7 +432,7 @@ impl SessionRuntimeManager {
                 .layout_root
                 .as_ref()
                 .is_some_and(|layout| layout_has_leaf(layout, pane)),
-            "a floating pane has no place in the layout to exchange"
+            "{FLOATING_HAS_NO_PLACE}"
         );
         let order = ordered_tiled_pane_ids(session);
         let place = order.iter().position(|id| *id == pane).unwrap_or(0);

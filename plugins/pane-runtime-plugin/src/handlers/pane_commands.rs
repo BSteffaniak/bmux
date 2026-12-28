@@ -283,14 +283,22 @@ fn addressed(
     session_id: SessionId,
     target: Option<Uuid>,
 ) -> (SessionId, Option<Uuid>) {
+    addressed_by(handle, ctx.caller_client_id, session_id, target)
+}
+
+/// [`addressed`] for a command that acts for `client`.
+pub(super) fn addressed_by(
+    handle: &bmux_pane_runtime_state::SessionRuntimeManagerHandle,
+    client: Option<Uuid>,
+    session_id: SessionId,
+    target: Option<Uuid>,
+) -> (SessionId, Option<Uuid>) {
     let addressed = match target {
         Some(pane_id) => handle
             .0
             .floating_owner(session_id, pane_id)
             .map(|owner| (owner, pane_id)),
-        None => ctx
-            .caller_client_id
-            .and_then(|client| handle.0.shared_focus(session_id, ClientId(client))),
+        None => client.and_then(|client| handle.0.shared_focus(session_id, ClientId(client))),
     };
     addressed.map_or((session_id, target), |(owner, pane_id)| {
         (owner, Some(pane_id))

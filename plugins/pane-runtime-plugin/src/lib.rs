@@ -309,6 +309,7 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_floating_state_v1::v1::PaneRuntimeFloatingStateV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_layout_v1::v1::PaneRuntimeLayoutV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_moves_v1::v1::PaneRuntimeMovesV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_moves_state_v1::v1::PaneRuntimeMovesStateV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::v1::PaneRuntimeExecutionV4>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::v1::PaneRuntimeEnvironmentV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_pointer_grid_v3::v1::PaneRuntimePointerGridV3>()

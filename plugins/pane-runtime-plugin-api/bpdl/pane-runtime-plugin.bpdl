@@ -1298,6 +1298,22 @@ interface pane-runtime-moves-v1 {
     ) -> result<pane-moved, pane-runtime-commands.pane-command-error>;
 }
 
+@capability(PANE_RUNTIME_READ)
+@access(observe)
+interface pane-runtime-moves-state-v1 {
+    record pane-place {
+        session-id: uuid,
+        pane-id: uuid,
+    }
+
+    // The pane that a move out of `session-id` takes, and the session it is in.
+    // Without `pane-id` it is the one `client-id` (the caller, if none is
+    // given) has in focus while it shows `session-id`. A floating pane of every
+    // client or session may be in another one.
+    query pane-to-move(session-id: uuid, pane-id: uuid?, client-id: uuid?)
+        -> result<pane-place, pane-runtime-commands.pane-command-error>;
+}
+
 // Which attached client sizes a session. Every client that may resize the
 // session (`pane.resize`) reports its viewport with `attach-set-viewport`; the
 // session uses one report, picked by the pane-runtime `viewport.sizing`
@@ -2399,6 +2415,7 @@ world pane-runtime {
     provide pane-runtime-floating-state-v1;
     provide pane-runtime-layout-v1;
     provide pane-runtime-moves-v1;
+    provide pane-runtime-moves-state-v1;
     provide attach-runtime-commands;
     provide attach-viewport-owner-v1;
     provide attach-client-restrictions-v1;

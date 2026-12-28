@@ -763,9 +763,9 @@ impl tabs_pane_moves_v1::v1::TabsPaneMovesV1 for TabsPlugin {
         let host = host(cx, "join-pane")?;
         let settings = self.settings();
         let joined = async {
+            let session = pane_moves::source_session(&host, session_id).await?;
             let join = pane_moves::Join {
-                session: pane_moves::source_session(&host, session_id).await?,
-                pane: pane_id,
+                from: pane_moves::pane_to_move(&host, session, pane_id, None).await?,
                 tab: tab_id,
                 beside,
                 side,
