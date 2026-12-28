@@ -16,8 +16,9 @@ use bmux_html_parser::{
 use crate::dom::Dom;
 use crate::error::{DomError, DomResult};
 use crate::mutation::AdjacentPosition;
-use crate::node::{Attr, NodeData, NodeId, Ns, QualName, ShadowRootMode};
+use crate::node::{Attr, NodeData, NodeFlags, NodeId, Ns, QualName, ShadowRootMode};
 use crate::shadow::AttachShadowInit;
+use crate::style::Invalidation;
 
 /// A `TreeSink` building into a document of a [`Dom`].
 #[derive(Debug)]
@@ -683,6 +684,7 @@ impl Dom {
             .map_or((true, bmux_html_parser::QuirksMode::NoQuirks), |d| {
                 (d.is_html, d.quirks_mode)
             });
+        let noted = self.invalidations.len();
         let temp = self.create_document(is_html);
         if let Some(d) = self.document_data_mut(temp) {
             d.quirks_mode = quirks;
@@ -728,6 +730,12 @@ impl Dom {
             }
         }
         let _ = self.free(temp);
+        // The changes in the document just freed are of no use to the styles: what was parsed
+        // is new wherever it is inserted. (Past the limit all is kept, so that the host sees
+        // that markup was left out.)
+        if !self.memory_full() {
+            self.drop_invalidations(noted);
+        }
         fragment
     }
 
@@ -776,12 +784,13 @@ impl Dom {
         declarative: bool,
     ) -> DomResult<()> {
         let n = self.check(node)?;
+        let mut made = None;
         let context = match &n.data {
             NodeData::ShadowRoot(data) => data.host,
             NodeData::Element(_) => node,
             NodeData::Fragment { .. } | NodeData::Document(_) => {
                 let document = if n.is_document() { node } else { n.owner };
-                self.new_html_element(document, "body")
+                *made.insert(self.new_html_element(document, "body"))
             }
             _ => return Err(DomError::InvalidNodeType),
         };
@@ -792,7 +801,29 @@ impl Dom {
             .filter(|_| self.is_html_element(node, "template"))
             .unwrap_or(node);
         self.replace_all(Some(fragment), target);
+        self.free_parsed(fragment, made);
         Ok(())
+    }
+
+    /// Drop the pending invalidations from the one at `from` on.
+    fn drop_invalidations(&mut self, from: usize) {
+        for change in self.invalidations.split_off(from) {
+            if let Invalidation::ChildrenChanged(node) = change
+                && self.is_alive(node)
+            {
+                self.node_mut(node)
+                    .flags
+                    .set(NodeFlags::CHILDREN_CHANGED_PENDING, false);
+            }
+        }
+    }
+
+    /// Free what a parse leaves once its nodes are in their place: the fragment, and the `body`
+    /// made as its context when no element was that.
+    fn free_parsed(&mut self, fragment: NodeId, made: Option<NodeId>) {
+        for node in std::iter::once(fragment).chain(made) {
+            let _ = self.free(node);
+        }
     }
 
     /// `outerHTML` setter.
@@ -807,15 +838,17 @@ impl Dom {
         if self.node(parent).is_document() {
             return Err(DomError::NoModificationAllowed);
         }
+        let mut made = None;
         let context = if self.node(parent).is_fragment() {
             let document = self.node(element).owner;
-            self.new_html_element(document, "body")
+            *made.insert(self.new_html_element(document, "body"))
         } else {
             parent
         };
         let fragment = self.parse_fragment(context, markup, false);
-        self.replace_child(parent, fragment, element)?;
-        Ok(())
+        let replaced = self.replace_child(parent, fragment, element);
+        self.free_parsed(fragment, made);
+        replaced.map(|_| ())
     }
 
     /// `insertAdjacentHTML(position, text)`.
@@ -840,15 +873,17 @@ impl Dom {
             }
             AdjacentPosition::AfterBegin | AdjacentPosition::BeforeEnd => element,
         };
+        let mut made = None;
         if !self.node(context).is_element()
             || (self.in_html_document(context) && self.is_html_element(context, "html"))
         {
             let document = self.node(element).owner;
-            context = self.new_html_element(document, "body");
+            context = *made.insert(self.new_html_element(document, "body"));
         }
         let fragment = self.parse_fragment(context, markup, false);
-        self.insert_adjacent(element, position, fragment)
-            .map(|_| ())
+        let inserted = self.insert_adjacent(element, position, fragment);
+        self.free_parsed(fragment, made);
+        inserted.map(|_| ())
     }
 
     /// The html5lib tree-construction test dump of `node`'s children.
@@ -1096,6 +1131,39 @@ mod tests {
             dom.inner_html(body)
                 .starts_with("<i>0</i><span>1<u>!</u></span><span>2</span>")
         );
+    }
+
+    #[test]
+    fn markup_that_is_set_leaves_nothing_else_behind() {
+        let mut dom = parse("<p id=p></p><template id=t></template>");
+        let doc = dom.document();
+        let p = dom.get_element_by_id(doc, "p").unwrap();
+        let template = dom.get_element_by_id(doc, "t").unwrap();
+        let fragment = dom.create_document_fragment(doc);
+        let live = dom.live_nodes();
+        for node in [p, template, fragment] {
+            dom.set_inner_html(node, "").unwrap();
+        }
+        assert_eq!(dom.live_nodes(), live);
+        let mut bytes = 0;
+        for round in 0..100 {
+            dom.set_inner_html(fragment, "<i>a<b>b</b></i>").unwrap();
+            let i = dom.first_child(fragment).unwrap();
+            dom.remove(i);
+            dom.free(i).unwrap();
+            // (The first one brings the names.)
+            if round == 0 {
+                bytes = dom.memory_bytes();
+            }
+        }
+        assert_eq!(dom.memory_bytes(), bytes);
+        dom.set_inner_html(fragment, "<i></i>").unwrap();
+        let i = dom.first_child(fragment).unwrap();
+        dom.set_outer_html(i, "<b></b><b></b>").unwrap();
+        dom.insert_adjacent_html(p, AdjacentPosition::AfterEnd, "<u></u>")
+            .unwrap();
+        // The `i` is out of the tree, not gone.
+        assert_eq!(dom.live_nodes(), live + 4);
     }
 
     #[test]
