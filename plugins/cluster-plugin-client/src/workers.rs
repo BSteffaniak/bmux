@@ -758,6 +758,31 @@ impl Workers {
             joins: false,
         });
     }
+
+    /// The machine asked for `stream_id` starts to push it, as `pane`, with the whole screen
+    /// `encoded`.
+    pub fn answer(&self, stream_id: &AttachStreamId, pane: switchy_uuid::Uuid, encoded: Vec<u8>) {
+        let group = self.group_of(stream_id).expect("the stream is followed");
+        let task = group.task.as_ref().expect("its machine is asked").0;
+        let panes = BTreeMap::from([(pane, stream_id.clone())]);
+        let frame = PaneFrame {
+            pane_id: pane,
+            sync_update_active: false,
+            sync_updates_ended: 0,
+            encoded,
+            replay_markers: Vec::new(),
+            clipboard_writes: Vec::new(),
+        };
+        for event in [
+            WorkerEvent::Following { task, panes },
+            WorkerEvent::Frames {
+                task,
+                frames: vec![frame],
+            },
+        ] {
+            assert!(self.events_tx.send(event).is_ok(), "the session listens");
+        }
+    }
 }
 
 #[cfg(test)]

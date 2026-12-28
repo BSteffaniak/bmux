@@ -49,9 +49,9 @@ use switchy_async::time::Instant;
 
 const CLUSTER_PROVIDER_ID: &str = "bmux.cluster";
 
-/// How much longer a view waits for the other panes once the first of them has its screen. Those
-/// that are later than that show that they are being waited for.
-const LATE_PANES_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long a pane without a screen stays empty before it says that its machine is waited for. Its
+/// screen mostly comes before that, and then nothing was shown in its place.
+const LATE_PANE_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The wait before an input write that failed in a way that can pass is retried, which doubles
 /// up to [`INPUT_RETRY_MAX`]. It stays short: what kept the input from arriving (a leader being
@@ -794,6 +794,8 @@ impl From<LayoutError> for AttachSessionError {
 struct ShownPane {
     node_id: String,
     name: Option<String>,
+    /// Until when it stays empty while its screen is waited for; `None` once it says so.
+    quiet_until: Option<Instant>,
     /// How many inputs were refused since the last one that arrived.
     refused: usize,
     /// How many inputs since then may have arrived or not: nobody confirmed them.
@@ -1124,6 +1126,26 @@ impl ClusterAttachSession {
         }
     }
 
+    /// Wait for the screen of `stream_id` while its pane is still quiet about that, so that what is
+    /// typed as the view opens is not refused.
+    async fn await_quiet_pane(&mut self, stream_id: &AttachStreamId) {
+        while self.refuses_input(stream_id)
+            && let Some(until) = self.panes.get(stream_id).and_then(|pane| pane.quiet_until)
+        {
+            let screen = async {
+                let event = self.workers.event().await;
+                self.apply_worker_event(event);
+            };
+            if switchy_async::time::timeout_at(until, screen)
+                .await
+                .is_err()
+                || self.workers.down(stream_id).is_some()
+            {
+                return;
+            }
+        }
+    }
+
     /// Whether input for `stream_id` can only be refused: its screen is not there.
     fn refuses_input(&self, stream_id: &AttachStreamId) -> bool {
         self.replicas
@@ -1299,6 +1321,9 @@ impl ClusterAttachSession {
                 pane.marked_until = None;
                 self.changed.insert(stream_id.clone());
             }
+            if pane.quiet_until.is_some_and(|until| until <= now) {
+                pane.quiet_until = None;
+            }
         }
     }
 
@@ -1351,11 +1376,15 @@ impl ClusterAttachSession {
             return None;
         }
         let pane = self.panes.get(stream_id)?;
+        let down = self.workers.down(stream_id);
+        if down.is_none() && pane.quiet_until.is_some() {
+            return Some(Notice::empty(size));
+        }
         Some(Notice::of_pane(
             &PaneNotice {
                 machine: machine_name(&self.machines, &pane.node_id),
                 pane: pane.name.as_deref(),
-                down: self.workers.down(stream_id),
+                down,
                 refused: pane.refused,
                 unconfirmed: pane.unconfirmed > 0,
             },
@@ -1363,27 +1392,28 @@ impl ClusterAttachSession {
         ))
     }
 
-    /// Wait until each of `panes` has its screen or its worker is down. The ones that are late
-    /// hold back the others only for a moment.
+    /// Wait until one of `panes` has its screen, or the workers of all are down: a machine that is
+    /// late, or asleep, holds back no pane of another one. Its own show their screens when they
+    /// come.
     async fn await_screens(&mut self, panes: &[ReadyPane]) {
-        let mut limit = Instant::now() + SILENCE_LIMIT;
-        let mut some_shown = false;
+        let limit = Instant::now() + SILENCE_LIMIT;
         loop {
             self.tick();
-            let shown = |session: &Self, pane: &ReadyPane| {
-                session
-                    .replicas
+            // What is there already is shown with the first.
+            while let Some(event) = self.workers.ready_event() {
+                self.apply_worker_event(event);
+            }
+            let shown = panes.iter().any(|pane| {
+                self.replicas
                     .get(&pane.followed.stream_id)
                     .is_some_and(StreamReplica::hydrated)
-            };
-            if panes.iter().all(|pane| {
-                shown(self, pane) || self.workers.down(&pane.followed.stream_id).is_some()
-            }) {
+            });
+            if shown
+                || panes
+                    .iter()
+                    .all(|pane| self.workers.down(&pane.followed.stream_id).is_some())
+            {
                 return;
-            }
-            if !some_shown && panes.iter().any(|pane| shown(self, pane)) {
-                some_shown = true;
-                limit = limit.min(Instant::now() + LATE_PANES_GRACE);
             }
             if Instant::now() >= limit {
                 return;
@@ -1438,6 +1468,9 @@ impl ClusterAttachSession {
             {
                 self.replicas
                     .insert(stream_id.clone(), StreamReplica::new(execution.generation)?);
+                if let Some(shown) = self.panes.get_mut(stream_id) {
+                    shown.quiet_until = Some(Instant::now() + LATE_PANE_QUIET);
+                }
             }
             let shown = self
                 .panes
@@ -1830,9 +1863,15 @@ impl ClusterAttachSession {
             })
             .filter_map(|(_, pane)| pane.resize_at);
         let marks = self.panes.values().filter_map(|pane| pane.marked_until);
+        let quiet = self
+            .panes
+            .iter()
+            .filter(|(stream_id, _)| self.refuses_input(stream_id))
+            .filter_map(|(_, pane)| pane.quiet_until);
         resizes
             .chain(layout)
             .chain(marks)
+            .chain(quiet)
             .chain(self.workers.next_due())
             .min()
     }
@@ -1896,10 +1935,11 @@ impl ClusterAttachSession {
 }
 
 impl ShownPane {
-    const fn new(node_id: String) -> Self {
+    fn new(node_id: String) -> Self {
         Self {
             node_id,
             name: None,
+            quiet_until: Some(Instant::now() + LATE_PANE_QUIET),
             refused: 0,
             unconfirmed: 0,
             marked_until: None,
@@ -2025,6 +2065,7 @@ impl AttachSession for ClusterAttachSession {
             let mut refusal = None;
             let mut encoded = Vec::with_capacity(inputs.len());
             for input in inputs {
+                self.await_quiet_pane(&input.stream_id).await;
                 if self.refuses_input(&input.stream_id) {
                     refusal = Some(self.refuse_input(&input.stream_id, None));
                     continue;
@@ -3560,6 +3601,79 @@ mod tests {
         assert_eq!(session.workers.followed(), followed);
         assert!(session.relayout, "what changed meanwhile is taken");
         assert!(session.next_due().is_some_and(|at| at <= Instant::now()));
+    }
+
+    /// Tab `other` with the pane of `node-a`, which is awake, and the one of `node-b`, which sleeps.
+    fn beside_a_sleeping_machine(other: &AttachLayout) -> AttachLayout {
+        use bmux_cluster_plugin_api::cluster_types::PaneAvailability;
+        let asleep = bmux_cluster_plugin_api::cluster_types::ExecutionAssignment {
+            node_id: "node-b".to_string(),
+            ..assignment(5, 1)
+        };
+        let mut layout = layout_with(
+            vec![
+                (
+                    switchy_uuid::Uuid::from_u128(14),
+                    PaneAvailability::Ready,
+                    Some(assignment(4, 1)),
+                    None,
+                ),
+                (
+                    switchy_uuid::Uuid::from_u128(15),
+                    PaneAvailability::Ready,
+                    Some(asleep),
+                    None,
+                ),
+            ],
+            5,
+        );
+        layout.tab_id = other.tab_id.clone();
+        layout
+    }
+
+    /// The screen `text` as a worker sends it whole.
+    fn whole_screen(text: &[u8]) -> Vec<u8> {
+        let mut worker = WorkerPane::new(30, 20);
+        worker.grid.process(text);
+        worker.push()
+    }
+
+    /// What is typed into a pane whose screen is about to come waits for it, and is refused only
+    /// once the pane says that its machine is waited for.
+    #[switchy_async::test(start_paused = true)]
+    async fn input_waits_for_a_screen_that_is_about_to_come() {
+        let (other, mut session, _asked, _revisions) = two_tabs();
+        let layout = beside_a_sleeping_machine(&other);
+        session.machines =
+            BTreeMap::from(["node-a", "node-b"].map(|name| (name.into(), name.into())));
+        let pane = switchy_uuid::Uuid::from_u128(14);
+        let stream_id = execution_stream(4);
+        let wanted = ready_panes(&layout).unwrap().into_iter();
+        let wanted = wanted.map(|pane| (pane.node_id, vec![pane.followed]));
+        session.workers.follow(wanted.collect());
+        for (pane, node) in [(4, "node-a"), (5, "node-b")] {
+            let stream_id = execution_stream(pane);
+            session
+                .panes
+                .insert(stream_id.clone(), ShownPane::new(node.to_string()));
+            session
+                .replicas
+                .insert(stream_id, StreamReplica::new(1).unwrap());
+        }
+        session
+            .workers
+            .answer(&stream_id, pane, whole_screen(b"soon"));
+        let began = Instant::now();
+        session.await_quiet_pane(&stream_id).await;
+        assert!(!session.refuses_input(&stream_id));
+        assert_eq!(began.elapsed(), std::time::Duration::ZERO);
+
+        session.await_quiet_pane(&execution_stream(5)).await;
+        assert!(session.refuses_input(&execution_stream(5)));
+        assert_eq!(began.elapsed(), LATE_PANE_QUIET);
+        session.tick();
+        session.await_quiet_pane(&execution_stream(5)).await;
+        assert_eq!(began.elapsed(), LATE_PANE_QUIET, "it waits once");
     }
 
     fn accepted_input() -> bmux_cluster_plugin_api::cluster_types::WorkerMutationAck {

@@ -33,6 +33,11 @@ impl Notice {
         Self { text, size }
     }
 
+    /// An empty screen without a cursor, while it is too early to say anything.
+    pub fn empty(size: (u16, u16)) -> Self {
+        Self::new("\x1b[?25l".to_string(), size)
+    }
+
     /// The notice for a pane whose worker is not followed. It says what this viewer sees: that a
     /// machine does not answer is no word about the program that runs there.
     pub fn of_pane(pane: &PaneNotice<'_>, size: (u16, u16)) -> Self {
