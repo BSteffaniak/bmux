@@ -283,6 +283,14 @@ fn an_added_computer_keeps_its_identity_and_is_only_forgotten() {
         combined_output(&run)
     );
     std::fs::write(&records, kept).expect("mend the record");
+    // Commands run there also when the PATH leads to no shell, as a service's may.
+    let profile = host.env.root().join("home/.profile");
+    let usual = std::fs::read(&profile).expect("the host's profile");
+    let bare = quoted(host.env.root().join("bin").as_os_str());
+    std::fs::write(&profile, format!("PATH={bare}\n")).expect("leave only bmux on the PATH");
+    let run = client.run(&["remote", "exec", "desk.local", "/bin/echo", "here"]);
+    assert_eq!(run.stdout, b"here\n", "{}", combined_output(&run));
+    std::fs::write(&profile, usual).expect("restore the profile");
 
     let hosts = client.run(&["remote", "hosts", "--check", "--json"]);
     let hosts: serde_json::Value = serde_json::from_slice(&hosts.stdout).expect("JSON");
