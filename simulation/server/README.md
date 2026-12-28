@@ -42,7 +42,8 @@ to start a process, and reads and writes are interrupted or cut short. A new
 session or tab, or a playbook, whose program is refused is no finding when the
 answer says so and nothing of it is left: the client asks again. A restored pane
 whose shell is refused stays, and says why when typed into; the client restarts
-it. Any other answer is a finding, with faults too.
+it. With these faults, input whose delivery is unconfirmed is typed again, for two
+simulated minutes at most. Any other answer is a finding, with faults too.
 
 `SERVER_SIM_LOG=debug` (or `bmux_server=debug`) prints bmux's own logs.
 

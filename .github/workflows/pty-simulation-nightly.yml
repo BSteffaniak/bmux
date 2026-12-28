@@ -220,7 +220,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        simulation: [pane-runtime, pty, local-terminal, server, remote]
+        simulation: [pane-runtime, pty, local-terminal, server, remote, bmux]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -234,7 +234,8 @@ jobs:
       - name: Check the claims against what runs
         shell: bash
         env:
-          SIMULATOR_RUNS: "300"
+          # Runs of all of bmux are the longest and take the most memory.
+          SIMULATOR_RUNS: ${{ matrix.simulation == 'bmux' && '20' || '300' }}
           PANE_RUNTIME_SIM_GUIDED: "1"
         run: cargo sim ${{ matrix.simulation }} --coverage
 
