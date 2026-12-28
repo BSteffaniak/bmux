@@ -9425,69 +9425,96 @@ mod tests {
         });
     }
 
-    /// A block takes the same columns of every row, lines take whole rows, and what a search
-    /// found is marked where neither is.
-    #[test]
-    fn selection_shapes_and_search_marks_are_drawn() {
+    /// A selection's shape, and its two ends as `(row, column)`.
+    type ShownSelection = (SelectionShape, (usize, usize), (usize, usize));
+
+    /// How each cell of three rows of `text`, 8 columns wide, is shown: `S` selected, `m` in a
+    /// search match, `M` in the match the cursor is on, `.` unmarked. `matches` are `(line,
+    /// columns, current)`.
+    fn shown_marks(
+        text: &str,
+        matches: &[(u64, std::ops::Range<usize>, bool)],
+        selection: Option<ShownSelection>,
+    ) -> [String; 3] {
         use bmux_terminal_grid::Color;
         let pane_id = Uuid::from_u128(21);
         let scene = single_pane_scene(pane_id, 8, 3);
         let mut host = TestHost::new(8, 3);
-        let mut marked = |shape| {
-            let mut buffer = PaneRenderBuffer::default();
-            feed_pane_buffer(&mut buffer, 3, 8, b"abcdefg\r\nab\r\nabcdefg");
-            buffer.search_marks = [(0, 0..2, false), (1, 0..4, true), (2, 5..7, false)]
-                .into_iter()
-                .map(|(line, cols, current)| SearchMark {
-                    line,
-                    start_col: cols.start,
-                    end_col: cols.end,
-                    current,
+        let mut buffer = PaneRenderBuffer::default();
+        feed_pane_buffer(&mut buffer, 3, 8, text.as_bytes());
+        buffer.search_marks = matches
+            .iter()
+            .map(|(line, cols, current)| SearchMark {
+                line: *line,
+                start_col: cols.start,
+                end_col: cols.end,
+                current: *current,
+            })
+            .collect();
+        let mut buffers = BTreeMap::from([(pane_id, buffer)]);
+        let (shape, anchor, cursor) = selection.map_or(
+            (SelectionShape::Characters, None, (0, 0)),
+            |(shape, anchor, cursor)| (shape, Some(anchor), cursor),
+        );
+        let view = PaneScrollbackView {
+            offset: 0,
+            cursor: AttachScrollbackCursor {
+                row: cursor.0,
+                col: cursor.1,
+            },
+            selection_anchor: anchor.map(|(row, col)| AttachScrollbackPosition {
+                line: u64::try_from(row).expect("a row of the test pane"),
+                col,
+            }),
+            selection_shape: shape,
+            captured_selection: None,
+            pin: None,
+            opened_by_mouse: false,
+        };
+        host.frame(true, |canvas| {
+            render_attach_scene(
+                canvas,
+                &scene,
+                &[],
+                &mut buffers,
+                &FrameDamage::full_frame(),
+                0,
+                0,
+                &scrollback_views_for(pane_id, view),
+                false,
+                (8, 3),
+                &bmux_appearance::RuntimeAppearance::default(),
+                DamageCoalescingPolicy::default(),
+                &[],
+            )
+            .expect("render should succeed")
+        });
+        [0, 1, 2].map(|row| {
+            (0..8)
+                .map(|col| {
+                    let (_, style) = host.cell(col, row);
+                    match style.bg {
+                        _ if style.inverse => 'S',
+                        Some(Color::Indexed(3)) => 'm',
+                        Some(Color::Indexed(5)) => 'M',
+                        _ => '.',
+                    }
                 })
-                .collect();
-            let mut buffers = BTreeMap::from([(pane_id, buffer)]);
-            let view = PaneScrollbackView {
-                offset: 0,
-                cursor: AttachScrollbackCursor { row: 1, col: 2 },
-                selection_anchor: Some(AttachScrollbackPosition { line: 0, col: 4 }),
-                selection_shape: shape,
-                captured_selection: None,
-                pin: None,
-                opened_by_mouse: false,
-            };
-            host.frame(true, |canvas| {
-                render_attach_scene(
-                    canvas,
-                    &scene,
-                    &[],
-                    &mut buffers,
-                    &FrameDamage::full_frame(),
-                    0,
-                    0,
-                    &scrollback_views_for(pane_id, view),
-                    false,
-                    (8, 3),
-                    &bmux_appearance::RuntimeAppearance::default(),
-                    DamageCoalescingPolicy::default(),
-                    &[],
-                )
-                .expect("render should succeed")
-            });
-            (0..3)
-                .map(|row| {
-                    (0..8)
-                        .map(|col| {
-                            let (_, style) = host.cell(col, row);
-                            match style.bg {
-                                _ if style.inverse => 'S',
-                                Some(Color::Indexed(3)) => 'm',
-                                Some(Color::Indexed(5)) => 'M',
-                                _ => '.',
-                            }
-                        })
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
+                .collect()
+        })
+    }
+
+    /// A block takes the same columns of every row, lines take whole rows, and what a search
+    /// found is marked where neither is.
+    #[test]
+    fn selection_shapes_and_search_marks_are_drawn() {
+        let matches = [(0, 0..2, false), (1, 0..4, true), (2, 5..7, false)];
+        let marked = |shape| {
+            shown_marks(
+                "abcdefg\r\nab\r\nabcdefg",
+                &matches,
+                Some((shape, (0, 4), (1, 2))),
+            )
         };
         assert_eq!(
             marked(SelectionShape::Block),
@@ -9500,6 +9527,94 @@ mod tests {
         assert_eq!(
             marked(SelectionShape::Characters),
             ["mm..SSSS", "SSSM....", ".....mm."]
+        );
+    }
+
+    /// Marks that touch a row's first or last cell stay in it, in rows the selection reaches
+    /// and in those next to them.
+    #[test]
+    fn marks_reach_the_first_and_last_cell_of_a_row() {
+        let text = "abcdefgh\r\nabcdefgh\r\nabcdefgh";
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(0, 0..1, false), (0, 7..8, true), (2, 0..8, false)],
+                None
+            ),
+            ["m......M", "........", "mmmmmmmm"]
+        );
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(0, 7..8, false)],
+                Some((SelectionShape::Block, (0, 0), (2, 0)))
+            ),
+            ["S......m", "S.......", "S......."]
+        );
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(1, 0..1, false)],
+                Some((SelectionShape::Block, (0, 7), (1, 7)))
+            ),
+            [".......S", "m......S", "........"]
+        );
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(0, 6..8, false), (1, 0..2, true)],
+                Some((SelectionShape::Characters, (0, 7), (1, 0)))
+            ),
+            ["......mS", "SM......", "........"]
+        );
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(0, 7..8, false), (1, 0..8, true), (2, 0..1, false)],
+                Some((SelectionShape::Lines, (1, 3), (1, 3)))
+            ),
+            [".......m", "SSSSSSSS", "m......."]
+        );
+    }
+
+    /// Both halves of a wide character are marked alike, by themselves and where a selection
+    /// and a match meet.
+    #[test]
+    fn marks_cover_wide_characters_whole() {
+        // Columns: a 0, 日 1-2, 本 3-4, b 5, 語 6-7.
+        let text = "a日本b語\r\na日本b語\r\na日本b語";
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(0, 1..3, false), (0, 6..8, true), (1, 3..5, false)],
+                None
+            ),
+            [".mm...MM", "...mm...", "........"]
+        );
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(0, 1..5, false), (1, 6..8, true)],
+                Some((SelectionShape::Block, (0, 3), (2, 4)))
+            ),
+            [".mmSS...", "...SS.MM", "...SS..."]
+        );
+        // From the left half of the last character to the left half of the second.
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(1, 1..5, false)],
+                Some((SelectionShape::Characters, (0, 6), (1, 1)))
+            ),
+            ["......SS", "SSSmm...", "........"]
+        );
+        assert_eq!(
+            shown_marks(
+                text,
+                &[(0, 6..8, false), (2, 1..3, true)],
+                Some((SelectionShape::Lines, (1, 2), (1, 2)))
+            ),
+            ["......mm", "SSSSSSSS", ".MM....."]
         );
     }
 
