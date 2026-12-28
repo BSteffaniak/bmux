@@ -98,9 +98,9 @@ pub enum VoterTransitionError {
     NotLeader(NotLeader),
     /// The leadership term changed while this leader applied the transition:
     /// it stopped, possibly after admitting the target as a learner (which
-    /// moves the membership epoch the authorization was signed for). The
-    /// authorization was not refused; the next leader can apply the same
-    /// change under a fresh authorization.
+    /// moves the membership epoch the authorization was signed for), or that
+    /// epoch had moved before. The change was not refused; the leader can
+    /// apply it under a fresh authorization.
     LeadershipChanged(String),
     Failed(String),
 }
@@ -1480,14 +1480,7 @@ impl ConsensusNode {
             .and_then(membership_epoch)
             .ok_or_else(|| failed("committed membership epoch is unavailable".into()))?;
         let current = view.state.members.values().cloned().collect::<Vec<_>>();
-        crate::consensus_membership::verify_voter_change_authorization(
-            authorization,
-            &self.inner.cluster_id,
-            &epoch,
-            &current,
-            proposed,
-        )
-        .map_err(failed)?;
+        self.verify_voter_change(authorization, &epoch, &current, proposed)?;
         Ok(proposed
             .iter()
             .find(|member| member.node_id == authorization.target_node_id)
@@ -1498,6 +1491,34 @@ impl ConsensusNode {
                     .contains_key(&authorization.target_node_id)
             })
             .cloned())
+    }
+
+    /// Whether a signed transition may be applied to the `current` members of `epoch`.
+    ///
+    /// The epoch may have moved since it was signed, as when a new leader finished the change that
+    /// an election interrupted: that is not final, as the same change may be authorized again.
+    fn verify_voter_change(
+        &self,
+        authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
+        epoch: &str,
+        current: &[bmux_cluster_plugin_api::cluster_types::ClusterMember],
+        proposed: &[bmux_cluster_plugin_api::cluster_types::ClusterMember],
+    ) -> Result<(), VoterTransitionError> {
+        if authorization.membership_epoch != epoch {
+            return Err(VoterTransitionError::LeadershipChanged(
+                "voter-change authorization has a stale epoch: the voters changed after it was \
+                 signed"
+                    .into(),
+            ));
+        }
+        crate::consensus_membership::verify_voter_change_authorization(
+            authorization,
+            &self.inner.cluster_id,
+            epoch,
+            current,
+            proposed,
+        )
+        .map_err(VoterTransitionError::Failed)
     }
 
     /// Applies a signed exact transition under the membership submission lock.
@@ -1554,14 +1575,7 @@ impl ConsensusNode {
         }
         let epoch = membership_epoch(committed)
             .ok_or_else(|| failed("committed membership epoch is unavailable".into()))?;
-        crate::consensus_membership::verify_voter_change_authorization(
-            authorization,
-            &self.inner.cluster_id,
-            &epoch,
-            &current,
-            &proposed,
-        )
-        .map_err(failed)?;
+        self.verify_voter_change(authorization, &epoch, &current, &proposed)?;
         if authorization.current_members_digest == authorization.proposed_members_digest {
             // Successful join retry: quorum and signature were checked above.
             // A metadata entry alone is insufficient evidence of promotion.

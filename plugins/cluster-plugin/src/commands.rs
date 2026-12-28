@@ -151,7 +151,7 @@ pub async fn join_with_token(
         .await
         {
             Err(JoinFailure::LeadershipChanged(reason)) if attempt < JOIN_ATTEMPTS => {
-                switchy_log::info!(%reason, attempt, "a leadership change interrupted the voter promotion; joining again");
+                switchy_log::info!(%reason, attempt, "the voters or their leader changed during the voter promotion; joining again");
                 attempt += 1;
                 adopted = true;
             }

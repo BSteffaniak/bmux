@@ -1284,7 +1284,8 @@ pub(crate) const VOTER_CHANGE_LEADERSHIP_CHANGED: &str = "consensus_leadership_c
 /// Why a signed voter transition was not applied.
 #[derive(Debug)]
 enum VoterChangeFailure {
-    /// The leader's term ended while it applied the transition (see
+    /// The leader's term ended while it applied the transition, or the voters
+    /// changed after it was signed (see
     /// [`consensus_runtime::VoterTransitionError::LeadershipChanged`]). The
     /// authorization was not refused, but it may be stale now.
     LeadershipChanged(String),
@@ -1417,10 +1418,10 @@ async fn apply_signed_voter_transition(
                 }
                 // That node stopped leading before it applied the change.
                 Err(ControlServiceError::NotLeader { .. }) => {}
-                // Its term ended while it applied the change.
+                // Its term ended while it applied the change, or the voters had changed.
                 Err(ControlServiceError::QuorumUnavailable { reason }) => {
                     return Err(VoterChangeFailure::LeadershipChanged(format!(
-                        "the leader's term ended during the voter change: {reason}"
+                        "the leader did not finish the voter change: {reason}"
                     )));
                 }
                 Err(error) => {

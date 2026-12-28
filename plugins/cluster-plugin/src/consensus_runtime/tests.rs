@@ -1024,6 +1024,11 @@ async fn a_voter_taken_out_before_its_record_was_published_can_finish_leaving() 
                     match node.apply_voter_transition(&authorization, proposed).await {
                         // What it refuses is an answer too.
                         Err(VoterTransitionError::Failed(reason)) => Ok(Err(reason)),
+                        Err(VoterTransitionError::LeadershipChanged(reason))
+                            if reason.contains("stale epoch") =>
+                        {
+                            Ok(Err(reason))
+                        }
                         other => other.map(|_| Ok(())),
                     }
                 }
@@ -1043,7 +1048,8 @@ async fn a_voter_taken_out_before_its_record_was_published_can_finish_leaving() 
             .state
     };
 
-    // While it is a voter, it proves that it knows the membership it changes.
+    // While it is a voter, it proves that it knows the membership it changes. It is told that it
+    // may ask again, as the voters may have changed since it read them.
     let refused = transition(leave.clone()).await.unwrap_err();
     assert!(refused.contains("stale epoch"), "{refused}");
 
