@@ -11,3 +11,5 @@
 11804354238157287006 58553838205676 # a power cut in a role change left the listed role and the enforced one different
 12044576848522037694 55501070797873 # a device paired again was told it is revoked, by the connection from before
 12341935577121908084 68155805805402 # not a bug in bmux: the simulated network let another endpoint of the host close a connection
+6124967201216594662 4907903409117 # a device paired again was told that a command it ran before never ran
+3541497388840013840 19419689217817 # not a bug in bmux: both halves of a stream shared a lock the simulator does not know, and a run stood still

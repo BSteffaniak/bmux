@@ -21,10 +21,15 @@
 //! 6. Once every fault is over, each paired device is served and any other is told why not.
 //! 7. A host asked to stop does.
 //! 8. Every simulated thread ends with the run.
+//! 9. A command runs once at most, and only for a device that may.
+//! 10. A device that sees a command end has all it wrote and its code; of one it lost, the host
+//!     can tell what became.
+//! 11. A command does not outlive the connection it was run on.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
+mod commands;
 mod device;
 mod host;
 pub mod program;
@@ -35,7 +40,9 @@ use bmux_connections_plugin_api::{
     hosting_admin_state, hosting_commands,
     hosting_types::{DeviceRole, DeviceState, PairingEventKind},
 };
+use bmux_remote_transport::command::{Ending, Stop, Why};
 use bmux_remote_transport::{link::PairingLink, transport::manager::HostRoute, trust::Role};
+use commands::{Learned, Leave, Ledger};
 use device::{CallError, Device};
 use host::{Host, Notes, OwnerError};
 use program::{Program, SETTLE};
@@ -75,6 +82,12 @@ pub enum Invariant {
     Stops,
     /// 8.
     ThreadsEnd,
+    /// 9.
+    RunsOnce,
+    /// 10.
+    ToldTheEnd,
+    /// 11.
+    CommandsEnd,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -87,6 +100,9 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Recovers,
         Self::Stops,
         Self::ThreadsEnd,
+        Self::RunsOnce,
+        Self::ToldTheEnd,
+        Self::CommandsEnd,
     ];
 
     fn statement(self) -> &'static str {
@@ -99,6 +115,9 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Recovers => "once faults end, paired devices are served and others told why not",
             Self::Stops => "a host asked to stop does",
             Self::ThreadsEnd => "every simulated thread ends with the run",
+            Self::RunsOnce => "a command runs once at most, for a device that may",
+            Self::ToldTheEnd => "a command's end is told whole, or the host knows it",
+            Self::CommandsEnd => "a command does not outlive its connection",
         }
     }
 
@@ -178,6 +197,8 @@ struct World {
     /// The key it hosts under, once it has.
     host_key: Mutex<Option<String>>,
     notes: Notes,
+    /// The commands that ran on the host.
+    commands: Ledger,
     /// Notes whose calls were not allowed when they were sent.
     forbidden: Mutex<Vec<(Invariant, Vec<u8>)>>,
     /// The owner pairs one device at a time.
@@ -291,6 +312,8 @@ struct Person {
     route: Option<HostRoute>,
     principal: Uuid,
     calls: u64,
+    /// Commands whose end it was not told.
+    lost: Vec<String>,
 }
 
 const fn transport_role(role: DeviceRole) -> Role {
@@ -327,6 +350,7 @@ impl Person {
             }
             (Standing::Paired(_), 3) => self.device.disconnect(),
             (Standing::Unpaired | Standing::Revoked, 0..6) => self.pair().await,
+            (_, 4 | 5) if self.route.is_some() => self.command().await,
             _ if self.route.is_some() => {
                 let _ = self.call(one_in(2)).await;
             }
@@ -573,6 +597,121 @@ impl Person {
         answer.map(|_| ())
     }
 
+    /// Run a command on the host, which it sometimes leaves, and check what came of it.
+    async fn command(&mut self) {
+        let leave = match draw(6) {
+            0 => Leave::Goes,
+            1 => Leave::Stops(Stop::Terminate),
+            2 => Leave::Stops(Stop::Kill),
+            _ => Leave::Stays,
+        };
+        let _ = self
+            .run_command(leave, usize::try_from(draw(20)).unwrap_or(0))
+            .await;
+    }
+
+    async fn run_command(&mut self, leave: Leave, lines: usize) -> Option<Learned> {
+        let route = self.route.clone()?;
+        self.calls += 1;
+        let (name, id) = (
+            self.device.node.clone(),
+            format!("{}-{}", self.device.node, self.calls),
+        );
+        let code = i32::try_from(draw(200)).unwrap_or(0);
+        self.log(format!("runs {id}: {lines} lines, {code}, {leave:?}"));
+        let after = Duration::from_millis(draw(3_000));
+        let learned = self
+            .device
+            .command(&route, &id, lines, code, (leave, after))
+            .await;
+        self.log(format!("learned of {id}: {learned}"));
+        let work = self.world.commands.of(&id);
+        checked(Invariant::RunsOnce);
+        let may = matches!(
+            self.standing,
+            Standing::Paired(DeviceRole::Full) | Standing::Unsure
+        );
+        let refused = matches!(learned, Learned::Unreached(_) | Learned::Refused(_));
+        if work.starts > usize::from(may && !refused) {
+            self.world.fail(
+                Invariant::RunsOnce,
+                format!(
+                    "{name} is {:?}, learned \"{learned}\", and it was {work:?}",
+                    self.standing
+                ),
+            );
+        }
+        match &learned {
+            Learned::Ended { ending, output } => {
+                checked(Invariant::ToldTheEnd);
+                let whole = output == commands::output(&id, lines).as_bytes();
+                let ended = *ending == Ending::Exited { code } && work.finished == Some(code);
+                let stopped = matches!(leave, Leave::Stops(_)) && commands::is_stopped(*ending);
+                let told = (whole && ended) || stopped;
+                if !told {
+                    self.world.fail(
+                        Invariant::ToldTheEnd,
+                        format!("{id} was told {ending:?} (whole: {whole}), and was {work:?}"),
+                    );
+                }
+            }
+            Learned::Lost(_) => self.lost.push(id),
+            Learned::Unreached(_) | Learned::Refused(_) => {}
+        }
+        Some(learned)
+    }
+
+    /// Invariants 9 to 11 for a device whose host is reached again.
+    async fn settle_commands(&mut self, route: &HostRoute) {
+        let lost = std::mem::take(&mut self.lost);
+        // One that is not paired is told nothing at all.
+        let asks = matches!(self.standing, Standing::Paired(_));
+        for id in lost.into_iter().filter(|_| asks) {
+            checked(Invariant::ToldTheEnd);
+            let deadline = switchy_time::Instant::now() + SETTLE;
+            loop {
+                let outcome = self.device.outcome(route, &id).await;
+                let ended = outcome.as_ref().is_ok_and(|outcome| {
+                    outcome
+                        .as_ref()
+                        .is_none_or(|outcome| outcome.ending.is_some())
+                });
+                if ended {
+                    let work = self.world.commands.of(&id);
+                    if let Some(wrong) = outcome
+                        .ok()
+                        .and_then(|outcome| commands::contradiction(&work, outcome.as_ref()))
+                    {
+                        self.world
+                            .fail(Invariant::ToldTheEnd, format!("{id}: {wrong}"));
+                    }
+                    break;
+                }
+                if deadline.remaining().is_zero() {
+                    self.world.fail(
+                        Invariant::ToldTheEnd,
+                        format!("{id} never ended for its device: {outcome:?}"),
+                    );
+                    break;
+                }
+                switchy_async::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        match (self.standing, self.run_command(Leave::Stays, 3).await) {
+            (Standing::Paired(DeviceRole::Full), Some(Learned::Ended { .. }))
+            | (Standing::Revoked | Standing::Unpaired, Some(Learned::Unreached(_))) => {}
+            (Standing::Paired(DeviceRole::ViewOnly), Some(Learned::Refused(refused)))
+                if refused.why == Why::NotAllowed => {}
+            (standing, learned) => self.world.fail(
+                Invariant::Recovers,
+                format!(
+                    "{} is {standing:?}, and its command was {learned:?}",
+                    self.device.node
+                ),
+            ),
+        }
+    }
+
     /// Invariant 6, with every machine and link working.
     async fn settle(&mut self) {
         // What its host has of it is what it said: invariant 2.
@@ -627,6 +766,9 @@ impl Person {
                 Invariant::Recovers,
                 format!("{} may write, and got {answer:?}", self.device.node),
             );
+        }
+        if let Some(route) = self.route.clone() {
+            self.settle_commands(&route).await;
         }
     }
 }
@@ -719,6 +861,23 @@ async fn drain_threads(world: &World) {
     }
 }
 
+/// Invariant 11, once every device had time to notice what it lost.
+async fn end_commands(world: &World) {
+    checked(Invariant::CommandsEnd);
+    let deadline = switchy_time::Instant::now() + SETTLE;
+    loop {
+        let running = commands::running();
+        if running.is_empty() {
+            return;
+        }
+        if deadline.remaining().is_zero() {
+            world.fail(Invariant::CommandsEnd, format!("{running:?} still run"));
+            return;
+        }
+        switchy_async::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// One run's workload.
 ///
 /// # Errors
@@ -730,11 +889,13 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         host: Mutex::new(None),
         host_key: Mutex::new(None),
         notes: Notes::default(),
+        commands: Ledger::default(),
         forbidden: Mutex::new(Vec::new()),
         pairing: switchy_async::sync::Mutex::new(()),
         faulty: AtomicBool::new(true),
         violations: Mutex::new(Vec::new()),
     });
+    world.commands.install();
     let devices = 1 + usize::try_from(draw(3)).unwrap_or(0);
     let (crashes, stormy) = (draw(4), !one_in(4));
     sim_support::shape(vec![
@@ -751,6 +912,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
             route: None,
             principal: Uuid::nil(),
             calls: 0,
+            lost: Vec::new(),
         });
     }
     world.faulty.store(stormy, Ordering::SeqCst);
@@ -785,6 +947,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         for person in &mut people {
             person.settle().await;
         }
+        end_commands(&world).await;
         let forbidden = std::mem::take(&mut *lock(&world.forbidden));
         for (invariant, note) in forbidden {
             if lock(&world.notes).contains(&note) {

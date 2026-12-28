@@ -8,6 +8,7 @@ use bmux_ipc::{
     transport::ErasedIpcStream,
 };
 use bmux_remote_transport::{
+    command::{self, Outcome, Run, client::Event},
     identity::DeviceKey,
     link::PairingLink,
     pairing::client::{Paired, pair},
@@ -22,6 +23,7 @@ use switchy_thread::sync::Arc;
 use switchy_uuid::Uuid;
 
 use crate::{
+    commands::{Learned, Leave, PROGRAM},
     host::{CAPABILITY, INTERFACE, READ, WRITE},
     program::Program,
 };
@@ -177,6 +179,106 @@ impl Device {
             .unwrap_or_else(|error| (None, Err(CallError::Failed(error.to_string()))));
         self.client = client;
         answer
+    }
+
+    /// Run [`PROGRAM`] on the host as `id`: `lines` of output, then `code`.
+    pub fn command(
+        &self,
+        route: &HostRoute,
+        id: &str,
+        lines: usize,
+        code: i32,
+        leave: (Leave, Duration),
+    ) -> impl Future<Output = Learned> + Send + use<> {
+        let (manager, route) = (Arc::clone(&self.manager), route.clone());
+        let program = self.program.clone();
+        let run = Run {
+            id: id.to_owned(),
+            command: [PROGRAM, id, &lines.to_string(), &code.to_string()]
+                .map(ToOwned::to_owned)
+                .to_vec(),
+            ..Run::default()
+        };
+        async move {
+            program.run(async move {
+                let stream = match open(&manager, &route).await {
+                    Ok(stream) => stream,
+                    Err(error) => return Learned::Unreached(error),
+                };
+                let lost = |error: std::io::Error| Learned::Lost(error.to_string());
+                let (input, mut output) = match command::client::run(stream, run).await {
+                    Ok(Ok(running)) => running,
+                    Ok(Err(refused)) => return Learned::Refused(refused),
+                    Err(error) => return lost(error),
+                };
+                let (leave, after) = leave;
+                let stopper = input.stopper();
+                let mut leaving = std::pin::pin!(switchy_async::time::sleep(after));
+                let mut left = leave == Leave::Stays;
+                let mut written = Vec::new();
+                loop {
+                    switchy_async::select! {
+                        event = output.next() => match event {
+                            Ok(Event::Output(bytes) | Event::Error(bytes)) => written.extend(bytes),
+                            Ok(Event::Ended(ending)) => {
+                                return Learned::Ended { ending, output: written };
+                            }
+                            Err(error) => return lost(error),
+                        },
+                        () = &mut leaving, if !left => {
+                            left = true;
+                            match leave {
+                                Leave::Stops(stop) => {
+                                    let _ = stopper.stop(stop).await;
+                                }
+                                Leave::Goes | Leave::Stays => {
+                                    return Learned::Lost("the device left".to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|error| Learned::Lost(error.to_string()))
+        }
+    }
+
+    /// Ask the host what became of the command `id`.
+    ///
+    /// # Errors
+    ///
+    /// * What kept it from answering
+    pub fn outcome(
+        &self,
+        route: &HostRoute,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<Outcome>, String>> + Send + use<> {
+        let (manager, route, id) = (Arc::clone(&self.manager), route.clone(), id.to_owned());
+        let program = self.program.clone();
+        async move {
+            program
+                .run(async move {
+                    let stream = open(&manager, &route).await?;
+                    command::client::outcome(stream, &id)
+                        .await
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())?
+        }
+    }
+}
+
+/// A stream to what runs commands on the host.
+async fn open(
+    manager: &ConnectionManager,
+    route: &HostRoute,
+) -> Result<bmux_remote_transport::transport::forward::ForwardStream, String> {
+    match manager.open_forward(route, command::TARGET, CONNECT).await {
+        Ok(Ok(forwarded)) => Ok(forwarded.stream),
+        Ok(Err(refusal)) => Err(format!("forward: {refusal}")),
+        Err(error) => Err(format!("connect: {error:#}")),
     }
 }
 

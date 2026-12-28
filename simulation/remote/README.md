@@ -15,7 +15,8 @@ cargo test --manifest-path simulation/Cargo.toml -p remote
 REMOTE_SIM_LOG=bmux=debug SIMULATOR_RUNS=1 SIMULATOR_SEED=1 cargo sim remote
 ```
 
-In a run the devices pair (or are turned down), read and write, leave, restart,
+In a run the devices pair (or are turned down), read and write, run commands
+that they stop, leave or lose, leave, restart,
 and are given other roles or revoked, while the host is killed or loses power
 and links and relays fail. Then everything is mended. It checks that:
 
@@ -26,7 +27,12 @@ and links and relays fail. Then everything is mended. It checks that:
 5. each device gets the answers to its own requests;
 6. once mended, every device gets what its standing allows;
 7. the host stops when asked;
-8. every simulated thread ends with the run.
+8. every simulated thread ends with the run;
+9. a command (`bmux remote exec`) runs once at most, and only for a device that
+   may run some;
+10. a device that sees a command end has all its output and its code, and of one
+    whose connection it lost, the host tells what really became;
+11. no command outlives the connection it was run on.
 
 `tests/conformance.rs` runs `switchy_p2p`'s conformance suite between two
 machines, the same one `rt::quic` passes natively over iroh, and checks that

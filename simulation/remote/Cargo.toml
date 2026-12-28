@@ -32,6 +32,7 @@ switchy_network     = { workspace = true }
 switchy_p2p         = { workspace = true, features = ["simulator", "test-utils"] }
 # iroh, linked beside the simulated endpoints but never run, reaches `getrandom` 0.4, which
 # simulation builds send to the run's seed through switchy_random's custom backend.
+switchy_pty = { workspace = true, features = ["simulator"] }
 switchy_random      = { workspace = true, features = ["getrandom"] }
 switchy_simulation = { workspace = true }
 switchy_thread = { workspace = true, features = ["simulator"] }
