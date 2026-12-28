@@ -18243,7 +18243,14 @@ pub fn build_attach_help_lines_from(
             } if plugin_id == "bmux.tabs"
                 && matches!(
                     command_name.as_str(),
-                    "split-pane" | "zoom-pane" | "restart-pane"
+                    "split-pane"
+                        | "zoom-pane"
+                        | "restart-pane"
+                        | "swap-pane"
+                        | "rotate-panes"
+                        | "select-layout"
+                        | "break-pane"
+                        | "join-pane"
                 ) =>
             {
                 "Pane"
@@ -36539,7 +36546,7 @@ mod tests {
 
         let normal_actions = attach_key_event_actions(
             &TermKeyEvent::new_with_kind(
-                TermKeyCode::Char('m'),
+                TermKeyCode::Char('s'),
                 KeyModifiers::NONE,
                 TermKeyEventKind::Press,
             ),

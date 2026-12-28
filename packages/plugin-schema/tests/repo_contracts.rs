@@ -234,3 +234,21 @@ fn every_repo_service_operation_declares_an_access_class() {
         missing.join("\n")
     );
 }
+
+/// Of two plugins that propose one key, only the first by id gets it, so the other's key does
+/// something else without a word.
+#[test]
+fn no_two_plugins_propose_the_same_key() {
+    let mut owners = BTreeMap::<String, Vec<String>>::new();
+    for (plugin, schema) in repo_schemas().by_plugin {
+        for binding in &schema.surface.keybindings {
+            owners
+                .entry(format!("{:?} {}", binding.scope, binding.key))
+                .or_default()
+                .push(binding.action_string(&plugin));
+        }
+    }
+    assert!(!owners.is_empty());
+    owners.retain(|_, actions| actions.len() > 1);
+    assert!(owners.is_empty(), "{owners:#?}");
+}

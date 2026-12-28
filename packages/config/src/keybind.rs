@@ -240,6 +240,24 @@ fn default_runtime_bindings() -> BTreeMap<String, String> {
     );
     map.insert("shift+arrow_up".to_string(), tabs_resize_command("up"));
     map.insert("shift+arrow_down".to_string(), tabs_resize_command("down"));
+    // Moving panes. Taken after the prefix, so no program misses them; none
+    // may be a global binding, which would hide it.
+    for (key, command) in [
+        ("{", "swap-pane --direction prev"),
+        ("}", "swap-pane --direction next"),
+        ("alt+shift+arrow_left", "swap-pane --direction left"),
+        ("alt+shift+arrow_right", "swap-pane --direction right"),
+        ("alt+shift+arrow_up", "swap-pane --direction up"),
+        ("alt+shift+arrow_down", "swap-pane --direction down"),
+        ("shift+o", "rotate-panes --direction next"),
+        ("shift+e", "select-layout equal"),
+        ("shift+n", "select-layout next"),
+        ("!", "break-pane"),
+        ("shift+m", "join-pane prev"),
+        ("m", "join-pane next"),
+    ] {
+        map.insert(key.to_string(), format!("plugin:bmux.tabs:{command}"));
+    }
     // Window prev/next: (, ) bind via the windows plugin so the tab
     // bar and navigation stay in lockstep on whatever ordering the
     // plugin owns.
@@ -556,6 +574,33 @@ fn default_modal_modes() -> BTreeMap<String, ModeBindingConfig> {
 mod tests {
     use super::{KeyBindingConfig, ModeBindingConfig};
     use std::collections::BTreeMap;
+
+    /// A global binding goes first in every mode, so a normal-mode key it takes does nothing.
+    #[test]
+    fn the_keys_that_move_panes_are_no_global_ones() {
+        let global = super::default_global_runtime_bindings();
+        let moving: Vec<_> = super::default_normal_bindings()
+            .into_iter()
+            .filter(|(_, action)| {
+                [
+                    "swap-pane",
+                    "rotate-panes",
+                    "select-layout",
+                    "break-pane",
+                    "join-pane",
+                ]
+                .iter()
+                .any(|command| action.contains(command))
+            })
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(moving.len(), 12);
+        assert!(
+            moving.iter().all(|key| !global.contains_key(key)),
+            "{moving:?}"
+        );
+        assert!(super::default_insert_bindings().is_empty());
+    }
 
     #[test]
     fn defaults_to_passthrough_insert_mode() {
