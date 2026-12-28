@@ -1,4 +1,5 @@
 //! The saved computers and the `ssh` command that reaches them.
+use bmux_connections_plugin_api::host_types::HostProgram;
 use bmux_machines_plugin_api::machine_types::{Machine, MachineError, MachineState, Reach};
 use bmux_plugin_sdk::rt::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
@@ -8,20 +9,32 @@ use std::sync::{Mutex, PoisonError};
 /// Keeps these identifiers apart from other providers'.
 const ID_PREFIX: &str = "ssh-";
 
-/// Runs as `sh -c REACH ssh -t|-T ADDRESS [COMMAND]`. The command arrives as
+/// Runs as `sh -c REACH ssh OPTIONS ADDRESS [COMMAND]`. The command arrives as
 /// letters and digits inside quotes that every login shell reads alike, and a
 /// POSIX shell runs it. It also finds what is installed in the usual places,
 /// which a login shell may leave out for a command over SSH, as fish does with
 /// nix-darwin.
-const REACH: &str = r#"if [ $# -lt 3 ]; then exec "$0" "$1" -- "$2"; fi
+const REACH: &str = r#"if [ $# -lt 3 ]; then exec "$0" $1 -- "$2"; fi
 command=$(printf %s "$3" | base64 | tr -d '\n')
-exec "$0" "$1" -- "$2" "exec sh -c 'PATH=\"\$PATH:\$HOME/.local/bin:\$HOME/.nix-profile/bin:/etc/profiles/per-user/\$(id -un)/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/opt/homebrew/bin:/usr/local/bin\"; export PATH; eval \"\$(echo $command | base64 -d)\"'""#;
+exec "$0" $1 -- "$2" "exec sh -c 'PATH=\"\$PATH:\$HOME/.local/bin:\$HOME/.nix-profile/bin:/etc/profiles/per-user/\$(id -un)/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/opt/homebrew/bin:/usr/local/bin\"; export PATH; eval \"\$(echo $command | base64 -d)\"'""#;
+
+/// How a program reaches a computer: nobody is there to answer a question, and
+/// a connection that is gone is noticed in seconds.
+const UNATTENDED: &str = "-T -o BatchMode=yes -o ConnectTimeout=10 \
+     -o ServerAliveInterval=5 -o ServerAliveCountMax=3";
 
 type Result<T> = std::result::Result<T, MachineError>;
 
 fn failed(reason: impl Into<String>) -> MachineError {
     MachineError::Failed {
         reason: reason.into(),
+    }
+}
+
+fn reason(error: MachineError) -> String {
+    match error {
+        MachineError::Failed { reason } => reason,
+        error => format!("{error:?}"),
     }
 }
 
@@ -143,14 +156,38 @@ impl Ssh {
         let computer = find(&computers, id)?;
         Ok(Reach {
             program: "sh".to_owned(),
-            args: vec![
-                "-c".to_owned(),
-                REACH.to_owned(),
-                self.program.display().to_string(),
-                if terminal { "-t" } else { "-T" }.to_owned(),
-                computer.address.clone(),
-            ],
+            args: self.arguments(computer, if terminal { "-t" } else { "-T" }),
         })
+    }
+
+    /// The names of the saved computers.
+    pub fn hosts(&self) -> std::result::Result<Vec<String>, String> {
+        let computers = self.saved().and_then(load).map_err(reason)?;
+        Ok(computers
+            .into_iter()
+            .map(|computer| computer.name)
+            .collect())
+    }
+
+    /// The program that runs a command line on the computer called `name`
+    /// while nobody watches.
+    pub fn reach_host(&self, name: &str) -> std::result::Result<Option<HostProgram>, String> {
+        let computers = self.saved().and_then(load).map_err(reason)?;
+        let computer = computers.iter().find(|computer| computer.name == name);
+        Ok(computer.map(|computer| HostProgram {
+            program: "sh".to_owned(),
+            args: self.arguments(computer, UNATTENDED),
+        }))
+    }
+
+    fn arguments(&self, computer: &Computer, options: &str) -> Vec<String> {
+        vec![
+            "-c".to_owned(),
+            REACH.to_owned(),
+            self.program.display().to_string(),
+            options.to_owned(),
+            computer.address.clone(),
+        ]
     }
 
     fn saved(&self) -> Result<&Path> {

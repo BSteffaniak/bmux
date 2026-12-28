@@ -240,6 +240,66 @@ fn an_added_computer_keeps_its_identity_and_is_only_forgotten() {
         "{}",
         combined_output(&failed)
     );
+
+    // Commands run there as on a paired host, by the name the user knows, and
+    // whatever a login shell says is not theirs.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(host.env.root().join("home/.profile"))
+        .and_then(|mut profile| std::io::Write::write_all(&mut profile, b"echo Welcome\n"))
+        .expect("greet every login");
+    let run = client.run(&["remote", "exec", "desk.local", "printf", "%s", "a  $b"]);
+    assert_eq!(run.stdout, b"a  $b", "{}", combined_output(&run));
+    let run = client.run(&["remote", "exec", "ssh:desk.local", "sh", "-c", "exit 9"]);
+    assert_eq!(run.status.code(), Some(9), "{}", combined_output(&run));
+    // A bmux there that is killed leaves nothing running.
+    let run = client.run(&[
+        "remote",
+        "exec",
+        "desk.local",
+        "sh",
+        "-c",
+        "sleep 1000 & echo $$ $!; sleep 1; kill -9 $PPID; wait",
+    ]);
+    assert_eq!(run.status.code(), Some(255), "{}", combined_output(&run));
+    let left: Vec<u32> = String::from_utf8_lossy(&run.stdout)
+        .split_whitespace()
+        .map(|pid| pid.parse().expect("a process id"))
+        .collect();
+    assert_eq!(left.len(), 2, "{}", combined_output(&run));
+    crate::commands::wait_gone(&left);
+    // One that can keep no record says so.
+    let records = host
+        .env
+        .state_dir
+        .join("connections/commands/commands.json");
+    let kept = std::fs::read(&records).expect("the record of commands");
+    std::fs::write(&records, "not json").expect("damage the record");
+    let run = client.run(&["remote", "exec", "desk.local", "true"]);
+    assert_eq!(run.status.code(), Some(255));
+    assert!(
+        combined_output(&run).contains("can't keep its record"),
+        "{}",
+        combined_output(&run)
+    );
+    std::fs::write(&records, kept).expect("mend the record");
+
+    let hosts = client.run(&["remote", "hosts", "--check", "--json"]);
+    let hosts: serde_json::Value = serde_json::from_slice(&hosts.stdout).expect("JSON");
+    let desk = hosts["hosts"]
+        .as_array()
+        .and_then(|hosts| hosts.iter().find(|host| host["name"] == "desk.local"))
+        .unwrap_or_else(|| panic!("{hosts}"));
+    assert_eq!(
+        (
+            &desk["source"],
+            &desk["how"],
+            &desk["online"],
+            &desk["may_run"]
+        ),
+        (&"ssh".into(), &"SSH".into(), &true.into(), &true.into())
+    );
+
     let stopped = combined_output(&client.run(&["machine", "stop", "desk.local"]));
     assert!(stopped.contains("your own computer"), "{stopped}");
 
