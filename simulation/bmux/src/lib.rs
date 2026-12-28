@@ -1,7 +1,7 @@
 //! Deterministic simulation testing for all of bmux, as people run it.
 //!
-//! Each simvar run is a machine with its own disk, processes and clock, where people run the
-//! real `bmux` program: every command goes through its real entry point
+//! Each simvar run has one to three machines, each with its own disk, processes and place on the
+//! network, where someone at each, all at once, runs the real `bmux` program: every command goes through its real entry point
 //! (`bmux_cli::program::main`), in a simulated process with arguments, an environment, standard
 //! streams and process-wide state of its own. `bmux server start` starts the server as another
 //! such process, as it does on a real machine. The seed decides every interleaving, fault and
@@ -29,7 +29,7 @@ mod window;
 
 use std::{io, time::Duration};
 
-use machine::Machine;
+use machine::{Machine, System};
 use person::Person;
 use sim_support::invariants::{checked, violated};
 use simvar::{Sim, SimBootstrap, SimConfig};
@@ -131,31 +131,63 @@ impl Violations {
     }
 }
 
+/// The run's machines, in the order they are there.
+const MACHINES: [&str; 3] = ["desktop", "laptop", "studio"];
+
+/// How many machines the run has: `SIMULATOR_BMUX_MACHINES`, or drawn (apart from everything else, so
+/// that a seed does the same on one machine as before there were several).
+fn machine_count() -> usize {
+    let most = MACHINES.len();
+    switchy_env::var("SIMULATOR_BMUX_MACHINES")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or_else(|| {
+            1 + switchy_simulation::stream("bmux_machines")
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .index(most)
+        })
+        .clamp(1, most)
+}
+
 /// Drive one run.
 ///
 /// # Errors
 ///
 /// * Every invariant the run violated
 pub async fn run_workload() -> Result<(), Vec<String>> {
-    let machine = Machine::start().map_err(|error| vec![format!("the machine: {error}")])?;
+    let system = System::draw();
+    let machines = MACHINES[..machine_count()]
+        .iter()
+        .map(|name| Machine::install(name))
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(|error| vec![format!("the machines: {error}")])?;
     let violations = Violations::default();
     let servers = 1 + draw(3);
     sim_support::shape(vec![
-        format!("system:{}", machine.system()),
+        format!("system:{}", system.name()),
+        format!("machines:{}", machines.len()),
         format!("servers:{servers}"),
     ]);
-    let mut person = Person::new(&machine, &violations);
-    for _ in 0..servers {
-        if person.serve_once().await.is_none() {
-            break;
+    // Each machine has someone at it, all at once.
+    futures::future::join_all(machines.iter().map(|machine| {
+        let mut person = Person::new(machine, &violations);
+        async move {
+            for _ in 0..servers {
+                if person.serve_once().await.is_none() {
+                    break;
+                }
+            }
         }
-    }
-    drop(person);
+    }))
+    .await;
     if switchy_env::var_os("SIMULATOR_BMUX_LOGS").is_some() {
         sim_support::say!("threads: {:#?}", sim_support::kernel::live_threads());
-        sim_support::say!("{}", machine.logs());
+        for machine in &machines {
+            sim_support::say!("==== {}\n{}", machine.name(), machine.logs());
+        }
     }
-    Machine::power_off();
+    machine::power_off();
     drain_threads(&violations).await;
     sim_support::finish_run();
     let violations = violations.take();

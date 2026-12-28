@@ -33,6 +33,7 @@ bmux_cli = { workspace = true, features = [
 bmux_simvar_tui = { workspace = true }
 bmux_terminal_grid = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
+futures = { workspace = true }
 serde_json = { workspace = true }
 sim_support = { workspace = true }
 simvar = { workspace = true, features = ["fs", "random", "thread", "time"] }
@@ -40,6 +41,7 @@ switchy_async = { workspace = true, features = ["io", "macros", "process", "sync
 switchy_env = { workspace = true, features = ["simulator"] }
 switchy_fs = { workspace = true, features = ["simulator", "sync"] }
 switchy_local_socket = { workspace = true, features = ["simulator"] }
+switchy_network = { workspace = true }
 switchy_process = { workspace = true, features = ["simulator"] }
 switchy_pty = { workspace = true, features = ["simulator"] }
 switchy_simulation = { workspace = true }

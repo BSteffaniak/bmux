@@ -1,6 +1,6 @@
-//! A simulated machine with `bmux` installed, and the commands people run on it.
+//! Simulated machines with `bmux` installed, and the commands people run on them.
 
-use std::{io, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 
 use switchy_async::io::AsyncReadExt as _;
 use switchy_async::process::Command;
@@ -14,7 +14,7 @@ use switchy_pty::simulator::{
     Config, Faults, Personality, Process, configure, register_program, signal_process,
 };
 use switchy_pty::{PtySize, Signal, SpawnCommand};
-use switchy_thread::sync::Arc;
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 use crate::window::Window;
 
@@ -43,15 +43,16 @@ pub struct Ran {
     pub error: String,
 }
 
-/// A machine people run `bmux` on.
-pub struct Machine {
-    disk: Arc<Filesystem>,
-    personality: Personality,
-}
+/// Which machine each `bmux` process of the run is on, by its id. (No id is used twice.)
+#[derive(Default)]
+struct Processes(Mutex<BTreeMap<u32, String>>);
 
-impl Machine {
-    /// Install one.
-    pub fn start() -> io::Result<Self> {
+/// What the run's machines run on, and the programs they have.
+pub struct System(Personality);
+
+impl System {
+    /// Draw one.
+    pub fn draw() -> Self {
         switchy_time::simulator::set_step_multiplier(1);
         sim_support::watch_run();
         // The command line asks the host's build which system it is for, which on every host
@@ -72,15 +73,14 @@ impl Machine {
             sockets::Personality::Linux
         });
         sockets::set_buffer(1 << (4 + crate::draw(12)));
-        let home = PathBuf::from(HOME);
-        let disk = Arc::new(Filesystem::with_directory_locations(DirectoryLocations {
-            config: Some(home.join(".config")),
-            data: Some(home.join(".local/share")),
-            data_local: Some(home.join(".local/share")),
-            home: Some(home),
-        }));
-        with_filesystem(&disk, install)?;
         register_program("bmux", |process| {
+            if let Some(machine) = switchy_network::current_node() {
+                switchy_simulation::state::<Processes>()
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(process.pid(), machine);
+            }
             switchy_process::simulator::run_program(
                 process,
                 || i32::from(bmux_cli::program::main()),
@@ -88,14 +88,46 @@ impl Machine {
         });
         register_program("sh", shell);
         register_program("hostname", |process| {
-            i32::from(process.write(b"machine\n").is_err())
+            let name = switchy_network::current_node().unwrap_or_default();
+            i32::from(process.write(format!("{name}\n").as_bytes()).is_err())
         });
-        Ok(Self { disk, personality })
+        Self(personality)
     }
 
-    /// What the machine runs on.
-    pub fn system(&self) -> String {
-        format!("{:?}", self.personality).to_lowercase()
+    /// Its name.
+    pub fn name(&self) -> String {
+        format!("{:?}", self.0).to_lowercase()
+    }
+}
+
+/// A machine people run `bmux` on: a disk and a place on the network of its own.
+pub struct Machine {
+    name: &'static str,
+    disk: Arc<Filesystem>,
+}
+
+impl Machine {
+    /// Install the one called `name`.
+    pub fn install(name: &'static str) -> io::Result<Self> {
+        let home = PathBuf::from(HOME);
+        let disk = Arc::new(Filesystem::with_directory_locations(DirectoryLocations {
+            config: Some(home.join(".config")),
+            data: Some(home.join(".local/share")),
+            data_local: Some(home.join(".local/share")),
+            home: Some(home),
+        }));
+        with_filesystem(&disk, fill)?;
+        Ok(Self { name, disk })
+    }
+
+    /// Its name.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Do `work` on this machine, which what it starts is then on too.
+    fn on<T>(&self, work: impl FnOnce() -> T) -> T {
+        switchy_network::with_node(self.name, || with_filesystem(&self.disk, work))
     }
 
     /// Run `bmux` with `args`, as from a login shell with its output captured.
@@ -108,7 +140,7 @@ impl Machine {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = with_filesystem(&self.disk, || command.spawn())?;
+        let mut child = self.on(|| command.spawn())?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let ran = async {
             let (said, error, status) =
@@ -131,7 +163,7 @@ impl Machine {
         for (name, value) in LOGIN {
             command.env(name, value);
         }
-        with_filesystem(&self.disk, || Window::open(&command, size))
+        self.on(|| Window::open(&command, size))
     }
 
     /// End the process `pid`, as `kill -9` does.
@@ -164,19 +196,20 @@ impl Machine {
         })
     }
 
-    /// End every program that runs, as the machine does when it goes down.
-    pub fn power_off() {
-        switchy_pty::simulator::kill_all();
-    }
-
-    /// The `bmux` processes that run.
-    #[expect(clippy::unused_self, reason = "a run has one machine for now")]
+    /// The `bmux` processes that run on it.
     pub fn running(&self) -> Vec<u32> {
+        let processes = switchy_simulation::state::<Processes>();
+        let processes = processes.0.lock().unwrap_or_else(PoisonError::into_inner);
         sim_support::kernel::running()
-            .filter(|process| process.program == "bmux")
             .map(|process| process.pid)
+            .filter(|pid| processes.get(pid).is_some_and(|on| on == self.name))
             .collect()
     }
+}
+
+/// End every program that runs on any machine, as when all of them go down.
+pub fn power_off() {
+    switchy_pty::simulator::kill_all();
 }
 
 /// What the shell panes run asks for a line with.
@@ -205,7 +238,7 @@ fn shell(process: &mut Process) -> i32 {
 }
 
 /// Put on the machine's disk what it comes with, and `bmux`.
-fn install() -> io::Result<()> {
+fn fill() -> io::Result<()> {
     init_standard_fs()?;
     for directory in [HOME, "/usr/local/bin", "/tmp", "/run", "/bin"] {
         switchy_fs::sync::create_dir_all(directory)?;

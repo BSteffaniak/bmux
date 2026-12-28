@@ -53,6 +53,12 @@ impl<'a> Person<'a> {
         }
     }
 
+    /// Note that `invariant` was violated here.
+    fn wrong(&self, invariant: Invariant, what: impl std::fmt::Display) {
+        self.violations
+            .add(invariant, format!("on {}: {what}", self.machine.name()));
+    }
+
     /// Start a server, use it, and end it. `None` if something went wrong.
     pub async fn serve_once(&mut self) -> Option<()> {
         self.says(&["server", "start", "--daemon"], "started")
@@ -110,7 +116,7 @@ impl<'a> Person<'a> {
             .await?;
         let killed = after(&said, "killed session: ");
         if killed != id {
-            self.violations.add(
+            self.wrong(
                 Invariant::Sessions,
                 format!("asked to kill {name} ({id}), it killed {killed}"),
             );
@@ -133,8 +139,7 @@ impl<'a> Person<'a> {
         let mut window = match self.machine.window(&["attach", target], drawn_size()) {
             Ok(window) => window,
             Err(error) => {
-                self.violations
-                    .add(Invariant::Shows, format!("no window: {error}"));
+                self.wrong(Invariant::Shows, format!("no window: {error}"));
                 return None;
             }
         };
@@ -171,7 +176,7 @@ impl<'a> Person<'a> {
             let deadline = switchy_time::Instant::now() + PATIENCE;
             while matches!(child.try_wait(), Ok(None)) {
                 if deadline.remaining().is_zero() {
-                    self.violations.add(
+                    self.wrong(
                         Invariant::Detaches,
                         "bmux still runs after its window was closed",
                     );
@@ -194,7 +199,7 @@ impl<'a> Person<'a> {
         let Some(wrong) = wrong else {
             return Some(());
         };
-        self.violations.add(
+        self.wrong(
             Invariant::Detaches,
             format!("{wrong}, showing {:#?}", window.lines()),
         );
@@ -206,7 +211,7 @@ impl<'a> Person<'a> {
         if window.shows(text, PATIENCE).await {
             return Some(());
         }
-        self.violations.add(
+        self.wrong(
             Invariant::Shows,
             format!("{text:?} is not on the screen: {:#?}", window.lines()),
         );
@@ -215,9 +220,7 @@ impl<'a> Person<'a> {
 
     /// What `result` has, if it did not fail.
     fn does<T>(&self, invariant: Invariant, result: std::io::Result<T>) -> Option<T> {
-        result
-            .map_err(|error| self.violations.add(invariant, error))
-            .ok()
+        result.map_err(|error| self.wrong(invariant, error)).ok()
     }
 
     /// The sessions listed are those there are.
@@ -225,7 +228,7 @@ impl<'a> Person<'a> {
         checked(Invariant::Sessions);
         let listed = self.listed().await?;
         if listed != self.sessions {
-            self.violations.add(
+            self.wrong(
                 Invariant::Sessions,
                 format!("it lists {listed:?}, and there are {:?}", self.sessions),
             );
@@ -253,7 +256,7 @@ impl<'a> Person<'a> {
                 || !(self.sessions.contains_key(*id) || unsaved(id))
         });
         if lost.is_some() || wrong.is_some() {
-            self.violations.add(
+            self.wrong(
                 Invariant::Sessions,
                 format!(
                     "after a crash it lists {listed:?}, and there were {:?}: {lost:?} was saved, \
@@ -279,7 +282,7 @@ impl<'a> Person<'a> {
         match listed {
             Ok(listed) => Some(listed),
             Err(error) => {
-                self.violations.add(
+                self.wrong(
                     Invariant::Answers,
                     format!("bmux list-sessions --json said {said:?}: {error}"),
                 );
@@ -303,8 +306,7 @@ impl<'a> Person<'a> {
         if left.is_empty() {
             return Some(());
         }
-        self.violations
-            .add(Invariant::Stops, format!("still running: {left:?}"));
+        self.wrong(Invariant::Stops, format!("still running: {left:?}"));
         None
     }
 
@@ -322,7 +324,7 @@ impl<'a> Person<'a> {
             }
             Err(problem) => format!("bmux {command}: {problem}"),
         };
-        self.violations.add(Invariant::Answers, wrong);
+        self.wrong(Invariant::Answers, wrong);
         None
     }
 }

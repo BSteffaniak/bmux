@@ -102,20 +102,21 @@ struct Record {
     owner: Option<u64>,
 }
 
-/// The servers of a run: the next incarnation, and those still running.
+/// The servers of a run: the next incarnation, and those not known to have ended, each with the
+/// serial of the process it runs in if that is a simulated one.
 #[derive(Default)]
 struct Incarnations {
     next: AtomicU64,
-    running: switchy_thread::sync::Mutex<std::collections::BTreeSet<u64>>,
+    running: switchy_thread::sync::Mutex<std::collections::BTreeMap<u64, Option<u64>>>,
 }
 
 fn incarnations() -> switchy_thread::sync::Arc<Incarnations> {
-    crate::run_shared::run_shared::<Incarnations, _>(Incarnations::default)
+    crate::run_shared::system_shared::<Incarnations, _>(Incarnations::default)
 }
 
-/// The server records name. Every activation in a simulated run shares one process, so a
-/// server is its activation's incarnation, running until it crashes ([`Self::end`], as
-/// `abandon` models) the way a native server runs until its process dies.
+/// The server records name: its activation's incarnation. It runs until its process dies, as a
+/// native server does, or, where every activation of a run shares one process, until it crashes
+/// ([`Self::end`], as `abandon` models).
 #[derive(Debug)]
 pub(crate) struct Owner(u64);
 
@@ -124,7 +125,10 @@ impl Owner {
         let incarnations = incarnations();
         let incarnation = incarnations.next.fetch_add(1, Ordering::SeqCst) + 1;
         if let Ok(mut running) = incarnations.running.lock() {
-            running.insert(incarnation);
+            running.insert(
+                incarnation,
+                switchy_simulation::process::current().map(|process| process.serial()),
+            );
         }
         Self(incarnation)
     }
@@ -136,10 +140,20 @@ impl Owner {
     }
 
     fn running(incarnation: u64) -> bool {
-        incarnations()
+        let process = incarnations()
             .running
             .lock()
-            .is_ok_and(|running| running.contains(&incarnation))
+            .ok()
+            .and_then(|running| running.get(&incarnation).copied());
+        // Outside of the lock: asking the system may let other threads run.
+        match process {
+            None => false,
+            Some(None) => true,
+            Some(Some(serial)) => simulator::snapshot()
+                .processes
+                .iter()
+                .any(|process| process.serial == serial && process.state == ProcessState::Running),
+        }
     }
 }
 

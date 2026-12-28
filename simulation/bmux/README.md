@@ -3,8 +3,9 @@
 Deterministic simulation testing for all of bmux, as people run it. Run it with
 `cargo sim`; see [the simulation README](../README.md).
 
-Each run is a machine (Linux or macOS, drawn from the seed) with its own
-disk, processes, environment and clock. Someone uses the real `bmux` program
+Each run has one to three machines (all Linux or all macOS, drawn from the seed),
+each with its own disk, processes, environment and place on the network. Someone at
+each of them, all at once, uses the real `bmux` program
 there: every command goes through its real entry point
 (`bmux_cli::program::main`), as a simulated process with its own arguments,
 standard streams and process-wide state, and `bmux server start --daemon` starts
@@ -23,6 +24,8 @@ detach or close it.
 
 `SIMULATOR_BMUX_LOGS=1` prints the machine's logs, and the threads left, at the end
 of a run.
+
+`SIMULATOR_BMUX_MACHINES=N` gives every run N machines.
 
 Invariants checked:
 

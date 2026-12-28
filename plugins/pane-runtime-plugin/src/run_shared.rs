@@ -3,23 +3,36 @@
 //! Some bounds (writer threads, cleanup tasks, probes) are per process natively: every
 //! activation in the process draws from them. Concurrent simulated runs in one process must not
 //! share them, or one run's load would change what another does; with the `simulator` feature
-//! each run has its own.
+//! each run has its own, and each whole program of a run that has several.
 
 use switchy_thread::sync::Arc;
 
-/// The value keyed by `K`, created with `init` on first use: one per process natively, one per
-/// simulated run with the `simulator` feature.
+/// A value for key `K` (one state slot per key, even for values of one type).
+#[cfg(feature = "simulator")]
+struct Keyed<K, T>(Arc<T>, std::marker::PhantomData<fn() -> K>);
+
+#[cfg(feature = "simulator")]
+impl<K, T> Keyed<K, T> {
+    fn new(value: T) -> Self {
+        Self(Arc::new(value), std::marker::PhantomData)
+    }
+}
+
+/// The run's value keyed by `K`, whichever process asks: for what the simulated system knows, not
+/// one of its processes.
+#[cfg(feature = "simulator")]
+pub(crate) fn system_shared<K: 'static, T: Send + Sync + 'static>(
+    init: impl FnOnce() -> T,
+) -> Arc<T> {
+    Arc::clone(&switchy_simulation::state_with(|| Keyed::<K, T>::new(init())).0)
+}
+
+/// The value keyed by `K`, created with `init` on first use: one per process natively, and with
+/// the `simulator` feature one per simulated process, or per run for what runs in none.
 pub(crate) fn run_shared<K: 'static, T: Send + Sync + 'static>(init: impl FnOnce() -> T) -> Arc<T> {
     #[cfg(feature = "simulator")]
     {
-        /// A run's value for key `K` (one state slot per key, even for values of one type).
-        struct Keyed<K, T>(Arc<T>, std::marker::PhantomData<fn() -> K>);
-        Arc::clone(
-            &switchy_simulation::state_with(|| {
-                Keyed::<K, T>(Arc::new(init()), std::marker::PhantomData)
-            })
-            .0,
-        )
+        Arc::clone(&switchy_simulation::process::state_with(|| Keyed::<K, T>::new(init())).0)
     }
     #[cfg(not(feature = "simulator"))]
     {

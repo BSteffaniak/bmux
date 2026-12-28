@@ -1222,7 +1222,7 @@ fn attaching_client(client: u64) -> ClientId {
 struct ReleasedSessions;
 
 fn released() -> Arc<Mutex<Vec<u64>>> {
-    crate::run_shared::run_shared::<ReleasedSessions, _>(|| Mutex::new(Vec::new()))
+    crate::run_shared::system_shared::<ReleasedSessions, _>(|| Mutex::new(Vec::new()))
 }
 
 /// Record that the runtime released the jobs of the session `leader` (a serial) led.
