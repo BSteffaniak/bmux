@@ -93,7 +93,7 @@ enum Object {
 }
 
 struct Child {
-    child: switchy_async::os::process::Child,
+    child: super::process::Spawned<switchy_async::os::process::Child>,
     pid: Option<u32>,
     stdin: Option<u64>,
     stdout: Option<u64>,
@@ -459,6 +459,10 @@ impl PlugRtHost {
         }
         let _runtime = self.runtime.enter();
         let io_error = |error| (RT_IO_ERROR, error);
+        let spawn = |request: &SpawnRequest| {
+            let child = Object::Child(Box::new(self.spawn_child(scope, request)?));
+            Ok((self.insert_io(scope, State::Open(Box::new(child))), true))
+        };
         match request {
             OpenRequest::TcpConnect { addr } => {
                 let opening: Opening = Box::pin(async move {
@@ -575,13 +579,11 @@ impl PlugRtHost {
                     true,
                 ))
             }
-            OpenRequest::Spawn(request) => {
-                let child = self.spawn_child(scope, &request).map_err(io_error)?;
-                Ok((
-                    self.insert_io(scope, State::Open(Box::new(Object::Child(Box::new(child))))),
-                    true,
-                ))
+            OpenRequest::SpawnGroup(mut request) => {
+                request.process_group = true;
+                spawn(&request).map_err(io_error)
             }
+            OpenRequest::Spawn(request) => spawn(&request).map_err(io_error),
             #[cfg(bmux_quic_local)]
             quic_request => match self.open_quic(scope, quic_request).map_err(io_error)? {
                 quic::Step::Ready(object) => {
@@ -639,6 +641,10 @@ impl PlugRtHost {
             command.stderr(mode.to_std()?);
         }
         command.kill_on_drop(request.kill_on_drop);
+        #[cfg(unix)]
+        if request.process_group {
+            command.process_group(0);
+        }
         let mut child = command.spawn()?;
         let pipe =
             |stream: Stream| self.insert_io(scope, State::Open(Box::new(Object::Stream(stream))));
@@ -647,7 +653,7 @@ impl PlugRtHost {
             stdin: child.stdin.take().map(|pipe_| pipe(Stream::Stdin(pipe_))),
             stdout: child.stdout.take().map(|pipe_| pipe(Stream::Stdout(pipe_))),
             stderr: child.stderr.take().map(|pipe_| pipe(Stream::Stderr(pipe_))),
-            child,
+            child: super::process::Spawned::new(child, request),
         })
     }
 }

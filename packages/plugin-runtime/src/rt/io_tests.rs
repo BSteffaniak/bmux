@@ -321,6 +321,81 @@ async fn udp_sockets_exchange_datagrams_bundled_and_through_the_boundary() {
     host.unbind_scope(49);
 }
 
+/// A signal to a child's own group reaches what the child left behind, and so
+/// does dropping a kill-on-drop child.
+#[cfg(unix)]
+async fn group_contract(spawn: &impl Fn(&mut Command) -> io::Result<super::process::Child>) {
+    use super::process::Signal;
+
+    /// Read `output` up to the line that says the sleeper runs.
+    async fn started(output: &mut super::process::ChildStdout) {
+        let mut line = [0; 3];
+        output.read_exact(&mut line).await.unwrap();
+        assert_eq!(&line, b"up\n");
+    }
+    let group = |script: &str| {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", script])
+            .stdout(Stdio::piped())
+            .process_group(true);
+        command
+    };
+
+    // The leader is gone; what holds its output is not.
+    let mut child = spawn(&mut group("sleep 30 & echo up; exit 4")).unwrap();
+    let mut output = child.stdout.take().unwrap();
+    started(&mut output).await;
+    child.signal_group(Signal::Terminate).unwrap();
+    assert_eq!(output.read(&mut [0; 8]).await.unwrap(), 0, "all ended");
+    child.wait().await.unwrap();
+    // Nothing is signalled once the number may be another's.
+    child.signal_group(Signal::Kill).unwrap();
+
+    let mut child = spawn(group("sleep 30 & echo up; wait").kill_on_drop(true)).unwrap();
+    let mut output = child.stdout.take().unwrap();
+    started(&mut output).await;
+    drop(child);
+    assert_eq!(output.read(&mut [0; 8]).await.unwrap(), 0, "all ended");
+
+    // One that ends while it is signalled still says how. (macOS refuses to
+    // signal a group of which only zombies are left.)
+    for _ in 0..100 {
+        let mut child = spawn(&mut group("echo up")).unwrap();
+        let mut output = child.stdout.take().unwrap();
+        started(&mut output).await;
+        let _ = child.signal_group(Signal::Terminate);
+        let status = child.wait_ending_group().await.unwrap();
+        assert!(matches!(status.code(), Some(0) | None), "{status}");
+    }
+
+    // What gave its output away is reached with the leader's end.
+    let mut child = spawn(&mut group("sleep 30 >/dev/null & echo $!")).unwrap();
+    let mut sleeper = String::new();
+    let mut output = child.stdout.take().unwrap();
+    output.read_to_string(&mut sleeper).await.unwrap();
+    let runs = || {
+        // A zombie nobody reaps counts as ended.
+        let state = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", sleeper.trim()])
+            .output()
+            .unwrap();
+        !matches!(state.stdout.first(), None | Some(b'Z'))
+    };
+    assert!(runs());
+    assert!(child.wait_ending_group().await.unwrap().success());
+    while runs() {
+        super::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let mut alone = spawn(Command::new("sleep").arg("30").kill_on_drop(true)).unwrap();
+    assert_eq!(
+        alone.signal_group(Signal::Kill).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput,
+        "it shares the group of this process"
+    );
+}
+
 /// Spawn, pipe, wait, try_wait, kill and capture output, either through the
 /// facade (bundled, `None`) or an explicit host route.
 #[cfg(unix)]
@@ -360,6 +435,8 @@ async fn process_contract(route: Option<HostIoRoute>) {
     let status = child.wait().await.unwrap();
     assert!(!status.success());
     assert!(child.id().is_none(), "no pid once waited");
+
+    group_contract(&spawn).await;
 
     let mut cwd = Command::new("pwd");
     cwd.current_dir("/").stdout(Stdio::piped());

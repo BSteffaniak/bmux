@@ -7292,6 +7292,7 @@ dependencies = [
  "switchy_error_derive",
  "switchy_log",
  "switchy_p2p",
+ "switchy_pty",
  "switchy_simulation",
  "switchy_thread",
  "switchy_time",
