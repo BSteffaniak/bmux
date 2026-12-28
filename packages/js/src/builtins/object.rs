@@ -600,7 +600,7 @@ pub fn group_by_generic(
         return rt.type_error("groupBy called on null or undefined");
     }
     if !rt.is_callable(cb) {
-        return rt.type_error("groupBy callback is not a function");
+        return rt.throw_not_callable(cb);
     }
     let (iter, next) = rt.get_iterator(items)?;
     let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();

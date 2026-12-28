@@ -2,6 +2,7 @@
 
 mod call;
 pub(crate) mod call_sites;
+mod callee;
 pub(crate) mod code_paths;
 pub mod diagnostics;
 mod eval;

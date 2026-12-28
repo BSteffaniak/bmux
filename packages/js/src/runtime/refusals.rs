@@ -7,10 +7,28 @@ use crate::atoms::{names, symbols};
 use crate::object::ObjectKind;
 use crate::runtime::Runtime;
 use crate::runtime::ops::PropDesc;
+use crate::string::JsStr;
 use crate::value::{Gc, JsResult, PropertyKey, Value};
 
 /// How far prototypes are asked.
 const MOST_PROTOTYPES: usize = 10_000;
+
+/// The longest text of the program in a message: a program that makes errors of long texts in a
+/// loop is not to copy them each time.
+pub(super) const LONGEST: usize = 2048;
+
+/// `text`, cut where it is too long for a message.
+pub(super) fn shortened(text: impl AsRef<str> + Into<String>) -> String {
+    let whole = text.as_ref();
+    if whole.len() <= LONGEST {
+        return text.into();
+    }
+    let mut end = LONGEST;
+    while !whole.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &whole[..end])
+}
 
 /// What a chain of prototypes has for a name.
 enum Found {
@@ -24,7 +42,7 @@ impl Runtime {
     /// The error of an assignment to the property `key` of `base` that failed.
     #[cold]
     pub(crate) fn refuse_set<T>(&mut self, base: &Value, key: PropertyKey) -> JsResult<T> {
-        let name = self.key_name(key);
+        let name = shortened(self.key_name(key));
         let (start, is_primitive) = match base {
             Value::Object(g) => (*g, false),
             _ => (self.proto_of_primitive(base), true),
@@ -36,7 +54,7 @@ impl Runtime {
                     PropertyKey::Atom(atom) => atom == names::LENGTH,
                 };
                 if is_own {
-                    let text = text.to_rust_string(&self.heap);
+                    let text = self.start_of(*text);
                     return self.type_error(&format!(
                         "Cannot assign to read only property '{name}' of string '{text}'"
                     ));
@@ -77,7 +95,7 @@ impl Runtime {
     /// The error of a property `key` that `g` did not let go.
     #[cold]
     pub(crate) fn refuse_delete<T>(&mut self, g: Gc, key: PropertyKey) -> JsResult<T> {
-        let name = self.key_name(key);
+        let name = shortened(self.key_name(key));
         if self.has_trap(g, "deleteProperty") {
             return self.type_error(&format!(
                 "'deleteProperty' on proxy: trap returned falsish for property '{name}'"
@@ -90,7 +108,7 @@ impl Runtime {
     /// The error of a property `key` that could not be defined on `g`.
     #[cold]
     pub(crate) fn refuse_define<T>(&mut self, g: Gc, key: PropertyKey) -> JsResult<T> {
-        let name = self.key_name(key);
+        let name = shortened(self.key_name(key));
         if self.has_trap(g, "defineProperty") {
             return self.type_error(&format!(
                 "'defineProperty' on proxy: trap returned falsish for property '{name}'"
@@ -162,14 +180,52 @@ impl Runtime {
 
     fn quiet_text(&mut self, g: Gc, key: PropertyKey) -> Option<String> {
         match self.quiet_value(g, key)? {
-            Value::String(text) => Some(text.to_rust_string(&self.heap)),
+            Value::String(text) => Some(self.start_of(text)),
             _ => None,
         }
     }
 
+    /// `text` in a message, cut where it is too long for one.
+    pub(super) fn start_of(&mut self, text: JsStr) -> String {
+        if text.len(&self.heap) <= LONGEST {
+            return text.to_rust_string(&self.heap);
+        }
+        let start = text.slice(0, LONGEST, &mut self.heap);
+        start.to_rust_string(&self.heap) + "..."
+    }
+
+    /// Any value in a message: as itself, if it is no object.
+    pub(super) fn value_text(&mut self, value: &Value) -> String {
+        match value {
+            Value::Object(_) => self.object_text(value),
+            Value::String(text) => self.start_of(*text),
+            _ => self.display_value(value),
+        }
+    }
+
+    /// The error of a class that is called without `new`.
+    #[cold]
+    pub(super) fn throw_needs_new<T>(&mut self, class: Gc) -> JsResult<T> {
+        let name = self.quiet_text(class, names::NAME.into());
+        let class = match name.as_deref() {
+            None | Some("") => "constructors".to_string(),
+            Some(name) => format!("constructor {name}"),
+        };
+        self.type_error(&format!("Class {class} cannot be invoked without 'new'"))
+    }
+
+    /// The error of a class that extends `value`.
+    #[cold]
+    pub(super) fn throw_not_extendable<T>(&mut self, value: &Value) -> JsResult<T> {
+        let value = self.value_text(value);
+        self.type_error(&format!(
+            "Class extends value {value} is not a constructor or null"
+        ))
+    }
+
     /// `value` in a message: the text of a function or error, `#<Name>` with the name of its
     /// class, or `[object Name]` for what has a `toString` of its own.
-    fn object_text(&mut self, value: &Value) -> String {
+    pub(super) fn object_text(&mut self, value: &Value) -> String {
         let g = match value {
             Value::Object(g) => self.behind(*g),
             Value::String(_) => return "[object String]".to_string(),
@@ -182,7 +238,7 @@ impl Runtime {
                 let (from, to) = closure.code().span;
                 let source = closure.code().source();
                 let text = source.and_then(|source| source.get(from as usize..to as usize));
-                return text.map_or_else(|| native_text(""), ToString::to_string);
+                return text.map_or_else(|| native_text(""), shortened);
             }
             ObjectKind::Native(_) => {
                 let name = self.quiet_text(g, names::NAME.into());

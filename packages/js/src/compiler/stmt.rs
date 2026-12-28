@@ -1,7 +1,7 @@
 //! Statement compilation and declaration scanning.
 
 use super::pattern::BindMode;
-use super::{BindKind, CResult, Compiler, Jump, Route, ScopeKind};
+use super::{BindKind, CResult, Compiler, Jump, Route, ScopeKind, places};
 use crate::ast::{
     Block, ExportDecl, Expr, ForHead, ForInit, Function, Name, Pattern, Stmt, SwitchCase, VarKind,
 };
@@ -364,8 +364,9 @@ impl<'s> Compiler<'_, 's> {
                                 self.init_name(n, reg);
                             }
                         }
-                        Some(_) if let Some(v) = in_place => {
+                        Some(init) if let Some(v) = in_place => {
                             self.add_resource(using, v);
+                            self.array_value(&d.target, init, true);
                             self.bind_pattern(&d.target, v, mode)?;
                         }
                         Some(init) => {
@@ -388,6 +389,7 @@ impl<'s> Compiler<'_, 's> {
                                 self.expr(init, r)?;
                             }
                             self.add_resource(using, r);
+                            self.array_value(&d.target, init, true);
                             self.bind_pattern(&d.target, r, mode)?;
                         }
                         None => {
@@ -1064,6 +1066,7 @@ impl<'s> Compiler<'_, 's> {
                 let obj = self.reg();
                 self.for_head_tdz_expr(left, right, obj)?;
                 let iter = self.regs(2);
+                self.mark_position(places::value(&self.source, right));
                 self.emit(Instr::GetIterator {
                     dst: iter,
                     obj,

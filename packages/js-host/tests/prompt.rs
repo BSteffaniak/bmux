@@ -145,7 +145,7 @@ fn errors_do_not_end_the_session() {
             "      ^",
             "Uncaught SyntaxError: unexpected Semicolon",
             "Nothing is left that could end this await",
-            "Uncaught TypeError: cannot read properties of null (reading 'x')",
+            "Uncaught TypeError: Cannot read properties of null (reading 'x')",
             "[input 9]:1:1",
             "import x from './x.mjs'",
             "^",

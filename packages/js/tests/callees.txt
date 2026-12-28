@@ -1,0 +1,466 @@
+u() => 1:1 u is not a function
+five() => 1:1 five is not a function
+o() => 1:1 o is not a function
+o.b() => 1:3 o.b is not a function
+o['b']() => 1:7 o.b is not a function
+o[s]() => 1:5 o[s] is not a function
+o['a-b']() => 1:9 o.a-b is not a function
+o[0]() => 1:5 o[0] is not a function
+o[7]() => 1:5 o[7] is not a function
+o[s + 1]() => 1:9 o[(s + 1)] is not a function
+o[o.b]() => 1:7 o[o.b] is not a function
+o.n.m() => 1:5 o.n.m is not a function
+o.n.m.x() => 1:7 o.n.m.x is not a function
+o.g().h() => 1:7 o.g(...).h is not a function
+o.g()() => 1:6 o.g(...) is not a function
+fn()() => 1:5 fn(...) is not a function
+fn(1, 2)() => 1:9 fn(...) is not a function
+arr[0]() => 1:7 arr[0] is not a function
+arr[1 + 1]() => 1:11 arr[2] is not a function
+(1, u)() => 1:7 (1 , u) is not a function
+(u)() => 1:4 u is not a function
+((o)).b() => 1:7 o.b is not a function
+(o.b)() => 1:6 o.b is not a function
+(u || nul)() => 1:11 (u || nul) is not a function
+(u ?? five)() => 1:12 (u ?? five) is not a function
+(u && 1)() => 1:9 (u && 1) is not a function
+(five && u)() => 1:12 (five && u) is not a function
+(u ? 1 : 2)() => 1:12 (intermediate value)(intermediate value)(intermediate value) is not a function
+(-five)() => 1:8 (-five) is not a function
+(!u)() => 1:5 (!u) is not a function
+(typeof u)() => 1:11 (typeof u) is not a function
+(void 0)() => 1:9 (void 0) is not a function
+(five + 1)() => 1:11 (five + 1) is not a function
+(five === 1)() => 1:13 (five === 1) is not a function
+(five++)() => 1:9 (five++) is not a function
+(--five)() => 1:9 (--five) is not a function
+(u = 3)() => 1:8 u is not a function
+(o.b = 3)() => 1:10 o.b is not a function
+(delete o.zz)() => 1:14 (delete o.zz) is not a function
+''() => 1:3 "" is not a function
+'str'() => 1:6 "str" is not a function
+'str'.x() => 1:7 "str".x is not a function
+5() => 1:2 5 is not a function
+(5).x() => 1:5 5.x is not a function
+1.5.x() => 1:5 1.5.x is not a function
+true() => 1:5 true is not a function
+null() => 1:5 null is not a function
+undefined() => 1:1 undefined is not a function
+NaN() => 1:1 NaN is not a function
+/a/g() => 1:5 /a/g is not a function
+/a/.x() => 1:5 /a/.x is not a function
+`t`() => 1:4 "t" is not a function
+`t${1}`() => 1:8 1 is not a function
+`t`.x() => 1:5 "t".x is not a function
+[]() => 1:3 [] is not a function
+[1, 2]() => 1:7 [1,2] is not a function
+[].x() => 1:4 [].x is not a function
+({})() => 1:5 {} is not a function
+({ a: 1 })() => 1:11 {(intermediate value)} is not a function
+({ a: 1 }).a() => 1:12 {(intermediate value)}.a is not a function
+({ a: 1, ...o }).a() => 1:18 {(intermediate value)(intermediate value)}.a is not a function
+[1, o].x() => 1:8 [1,o].x is not a function
+[...arr].x() => 1:10 [(...arr)].x is not a function
+(function () {}).x() => 1:18 (intermediate value).x is not a function
+(function foo() {})()() => 1:22 (intermediate value)(...) is not a function
+(() => {})()() => 1:13 (intermediate value)(...) is not a function
+(() => 1).x() => 1:11 (intermediate value).x is not a function
+(class {}).x() => 1:12 (intermediate value).x is not a function
+(class A {}).x() => 1:14 (intermediate value).x is not a function
+new o() => 1:1 o is not a constructor
+new o.b() => 1:1 o.b is not a constructor
+new (o.g())() => 1:1 o.g(...) is not a constructor
+new (() => {})() => 1:1 (intermediate value) is not a constructor
+new five => 1:1 five is not a constructor
+new Date().x() => 1:12 (intermediate value).x is not a function
+new (class { x = 1 })().x() => 1:25 (intermediate value).x is not a function
+new o.n.m() => 1:1 o.n.m is not a constructor
+new Math.max() => 1:1 Math.max is not a constructor
+new (u)() => 1:1 u is not a constructor
+new 5 => 1:1 5 is not a constructor
+new (o.g().h) => 1:1 o.g(...).h is not a constructor
+this.x() => 1:6 this.x is not a function
+this() => 1:5 this is not a function
+globalThis.x() => 1:12 globalThis.x is not a function
+globalThis() => 1:1 globalThis is not a function
+o?.b() => 1:4 o?.b is not a function
+o?.b?.() => 1:7 o?.b is not a function
+o.b?.() => 1:6 o.b is not a function
+o?.n.m() => 1:6 o?.n.m is not a function
+o?.['b']() => 1:9 o?.b is not a function
+u?.x.y(), o.b() => 1:13 o.b is not a function
+o.n?.m() => 1:6 o.n?.m is not a function
+o.b(u()) => 1:5 u is not a function
+o.g(o.b()) => 1:7 o.b is not a function
+Math.max(1, u()) => 1:13 u is not a function
+[u()] => 1:2 u is not a function
+({ a: u() }) => 1:7 u is not a function
+u(...arr) => 1:1 u is not a function
+o.b(...arr) => 1:3 o.b is not a function
+new o(...arr) => 1:1 o is not a constructor
+new o.b(...arr) => 1:1 o.b is not a constructor
+fn`x`() => 1:6 fn(...) is not a function
+u`x` => 1:2 u is not a function
+o.b`x` => 1:4 o.b is not a function
+o.b`x${1}` => 1:4 o.b is not a function
+\u0075() => 1:1 u is not a function
+o
+  .b() => 2:4 o.b is not a function
+o . b () => 1:5 o.b is not a function
+o /* c */ .b() => 1:12 o.b is not a function
+eval('u()') => 1:1 u is not a function
+[1].map(u) => 1:5 undefined is not a function
+[1].map(five) => 1:5 number 5 is not a function
+[1].forEach(o) => 1:5 object is not a function
+[1].reduce('a') => 1:5 string "a" is not a function
+new Promise(five) => 1:1 Promise resolver 5 is not a function
+new Promise(o) => 1:1 Promise resolver #<Object> is not a function
+Reflect.apply(five) => 1:9 Function.prototype.apply was called on 5, which is a number and not a function
+Reflect.construct(five, []) => 1:9 5 is not a constructor
+[].sort(5) => 1:4 The comparison function must be either a function or undefined: 5
+'a'.replace(/a/, () => u()) => 1:24 u is not a function
+JSON.parse('1', () => u()) => 1:23 u is not a function
+[3].map(() => o.b()) => 1:17 o.b is not a function
+C() => 1:1 Class constructor C cannot be invoked without 'new'
+new (class A extends five {}) => 1:22 Class extends value 5 is not a constructor or null
+Symbol()() => 1:9 Symbol(...) is not a function
+Symbol('d')() => 1:12 Symbol(...) is not a function
+10n() => 1:4 (intermediate value) is not a function
+o[Symbol.iterator]() => 1:19 o[Symbol.iterator] is not a function
+o[Symbol()]() => 1:12 o[Symbol(...)] is not a function
+o[`b`]() => 1:7 o.b is not a function
+o[five]() => 1:8 o[five] is not a function
+o[u]() => 1:5 o[u] is not a function
+o[null]() => 1:8 o[null] is not a function
+o[true]() => 1:8 o[true] is not a function
+o[1.5]() => 1:7 o[1.5] is not a function
+o[-1]() => 1:6 o[-1] is not a function
+o[fn()]() => 1:8 o[fn(...)] is not a function
+o[(s)]() => 1:7 o[s] is not a function
+o[s = 'b']() => 1:11 o[s] is not a function
+arr.length() => 1:5 arr.length is not a function
+arr.at(0)() => 1:10 arr.at(...) is not a function
+function k() { u(); } k() => 1:16 u is not a function
+class D { static { u(); } } => 1:20 u is not a function
+for (const x of [1]) u(x) => 1:22 u is not a function
+if (u()) ; => 1:5 u is not a function
+async function a() { await u(); } a() => nothing
+for (u();;) ; => 1:6 u is not a function
+switch (u()) {} => 1:9 u is not a function
+try { u() } finally { } => 1:7 u is not a function
+label: u() => 1:8 u is not a function
+var z = u() => 1:9 u is not a function
+let { a = u() } = {} => 1:11 u is not a function
+((a = u()) => 1)() => 1:7 u is not a function
+throw u() => 1:7 u is not a function
+while (o.b()) ; => 1:10 o.b is not a function
+do u(); while (0) => 1:4 u is not a function
+o.b(), 1 => 1:3 o.b is not a function
+1, o.b() => 1:6 o.b is not a function
+x => 1, u() => 1:9 u is not a function
+(() => { with (o) b(); })() => 1:19 b is not a function
+with (o) f() => 1:10 f is not a function
+[...five] => 1:5 five is not iterable
+[...o] => 1:5 o is not iterable
+[...o.n] => 1:7 o.n is not iterable
+[...u] => 1:5 u is not iterable
+[...null] => 1:5 null is not iterable
+[...o.g()] => 1:7 o.g is not a function or its return value is not iterable
+fn(...five) => 1:1 Spread syntax requires ...iterable[Symbol.iterator] to be a function
+fn(...o) => 1:1 Spread syntax requires ...iterable[Symbol.iterator] to be a function
+fn(...u) => 1:1 u is not iterable (cannot read property undefined)
+fn(...null) => 1:1 null is not iterable (cannot read property null)
+fn(1, ...five) => 1:1 Spread syntax requires ...iterable[Symbol.iterator] to be a function
+new Date(...five) => 1:1 Spread syntax requires ...iterable[Symbol.iterator] to be a function
+for (const x of five) ; => 1:17 five is not iterable
+for (const x of o) ; => 1:17 o is not iterable
+for (const x of o.n) ; => 1:19 o.n is not iterable
+for (const x of u) ; => 1:17 u is not iterable
+for (const x of null) ; => 1:17 null is not iterable
+for (const x of o.g()) ; => 1:19 o.g is not a function or its return value is not iterable
+for (x of 5) ; => 1:11 5 is not iterable
+const [a] = five => 1:13 five is not iterable
+const [a] = o => 1:13 o is not iterable
+const [a] = u => 1:13 u is not iterable
+const [a] = null => 1:13 null is not iterable
+const [a] = o.n => 1:13 object is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = o.g() => 1:13 object is not iterable (cannot read property Symbol(Symbol.iterator))
+let a; [a] = five => 1:12 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+let a; [a] = u => 1:12 undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+let a; [a] = o.n => 1:12 object is not iterable (cannot read property Symbol(Symbol.iterator))
+const [[a]] = [five] => 1:8 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+const [[a]] = [u] => 1:8 undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = {} => 1:13 {} is not iterable
+const [a] = 5 => 1:13 5 is not iterable
+new Map(five) => 1:1 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+new Map(o) => 1:1 object is not iterable (cannot read property Symbol(Symbol.iterator))
+new Set(five) => 1:1 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+new Set({}) => 1:1 object is not iterable (cannot read property Symbol(Symbol.iterator))
+Object.fromEntries(5) => 1:8 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+Object.fromEntries(o) => 1:8 object is not iterable (cannot read property Symbol(Symbol.iterator))
+function* g() { yield* five; } [...g()] => 1:17 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+function* g() { yield* o; } [...g()] => 1:17 object is not iterable (cannot read property Symbol(Symbol.iterator))
+function* g() { yield* u; } [...g()] => 1:17 undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+[...{ [Symbol.iterator]() { return 1; } }] => 1:5 Result of the Symbol.iterator method is not an object
+new WeakSet(5) => 1:1 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+new Uint8Array(o).x() => 1:19 (intermediate value).x is not a function
+const { a } = u => 1:9 Cannot destructure property 'a' of 'u' as it is undefined.
+const { a } = null => 1:9 Cannot destructure property 'a' of 'null' as it is null.
+const { a } = nul => 1:9 Cannot destructure property 'a' of 'nul' as it is null.
+const { a } = o.zz => 1:9 Cannot destructure property 'a' of 'o.zz' as it is undefined.
+const { a } = o.n.zz => 1:9 Cannot destructure property 'a' of 'o.n.zz' as it is undefined.
+const { a, b } = u => 1:9 Cannot destructure property 'a' of 'u' as it is undefined.
+const { a: b } = u => 1:12 Cannot destructure property 'a' of 'u' as it is undefined.
+const { 'a-b': b } = u => 1:16 Cannot destructure property 'a-b' of 'u' as it is undefined.
+const { 0: b } = u => 1:12 Cannot destructure property '0' of 'u' as it is undefined.
+const { [s]: b } = u => 1:7 Cannot destructure 'u' as it is undefined.
+const { ['x']: b } = u => 1:7 Cannot destructure 'u' as it is undefined.
+const {} = u => 1:7 Cannot destructure 'u' as it is undefined.
+const {} = null => 1:7 Cannot destructure 'null' as it is null.
+const { ...r } = u => 1:12 Cannot destructure 'u' as it is undefined.
+const { a = 1 } = u => 1:9 Cannot read properties of undefined (reading 'a')
+const { a: { b } } = {} => 1:14 Cannot read properties of undefined (reading 'b')
+const { a: { b } } = { a: null } => 1:14 Cannot read properties of null (reading 'b')
+const { a: { b } } = o => 1:14 Cannot read properties of undefined (reading 'b')
+const { n: { zz: { c } } } = o => 1:20 Cannot read properties of undefined (reading 'c')
+const { a } = fn() => 1:9 Cannot destructure property 'a' of 'fn(...)' as it is undefined.
+const { a } = o.g().x => 1:9 Cannot destructure property 'a' of 'o.g(...).x' as it is undefined.
+const { a } = (1, u) => 1:9 Cannot destructure property 'a' of '(1 , u)' as it is undefined.
+let a; ({ a } = u) => 1:11 Cannot destructure property 'a' of 'u' as it is undefined.
+let a; ({ a } = o.zz) => 1:11 Cannot destructure property 'a' of 'o.zz' as it is undefined.
+let a; ({} = u) => 1:9 Cannot destructure 'u' as it is undefined.
+let a; ({ a: { a } } = {}) => 1:16 Cannot read properties of undefined (reading 'a')
+(({ a }) => a)() => 1:5 Cannot destructure property 'a' of 'undefined' as it is undefined.
+(({ a }) => a)(null) => 1:5 Cannot destructure property 'a' of 'object null' as it is null.
+(({ a: { b } }) => b)({}) => 1:10 Cannot read properties of undefined (reading 'b')
+(function f({ a }) {})(u) => 1:15 Cannot destructure property 'a' of 'undefined' as it is undefined.
+(({}) => 1)() => 1:3 Cannot destructure 'undefined' as it is undefined.
+(({ ...r }) => 1)() => 1:8 Cannot destructure 'undefined' as it is undefined.
+const [{ a }] = [u] => 1:10 Cannot read properties of undefined (reading 'a')
+const [{ a }] = [null] => 1:10 Cannot read properties of null (reading 'a')
+class E { m({ a }) {} } new E().m() => 1:15 Cannot destructure property 'a' of 'undefined' as it is undefined.
+((x, { a }) => a)(1) => 1:8 Cannot destructure property 'a' of 'undefined' as it is undefined.
+[u].map(({ a }) => a) => 1:12 Cannot destructure property 'a' of 'undefined' as it is undefined.
+const { a } = undefined => 1:9 Cannot destructure property 'a' of 'undefined' as it is undefined.
+const { a } = void 0 => 1:9 Cannot destructure property 'a' of '(void 0)' as it is undefined.
+const { a } = arr[9] => 1:9 Cannot destructure property 'a' of 'arr[9]' as it is undefined.
+const { a } = this.zz => 1:9 Cannot destructure property 'a' of 'this.zz' as it is undefined.
+var { a } = u, { b } = o => 1:7 Cannot destructure property 'a' of 'u' as it is undefined.
+(five + 1 + 2)() => 1:15 (five + 1 + 2) is not a function
+(u || nul || 0)() => 1:16 (u || nul || 0) is not a function
+(1, 2, u)() => 1:10 (1 , 2 , u) is not a function
+(five + s - 1)() => 1:15 ((five + s) - 1) is not a function
+(five * 2 * 3)() => 1:15 (five * 2 * 3) is not a function
+(u &&= 1, u)() => 1:13 (u , u) is not a function
+(five += 1)() => 1:12 five is not a function
+(k -= 1)() => 1:9 k is not a function
+(o.b *= 2)() => 1:11 o.b is not a function
+(nul ??= 3)() => 1:12 nul is not a function
+(o.zy ||= 3)() => 1:13 o.zy is not a function
+(!0)() => 1:5 true is not a function
+(-1)() => 1:5 -1 is not a function
+(+five)() => 1:8 (+five) is not a function
+(~five)() => 1:8 (~five) is not a function
+(+5)() => 1:5 5 is not a function
+(-(-5))() => 1:8 5 is not a function
+(1 + 1)() => 1:8 2 is not a function
+(6 - 1)() => 1:8 5 is not a function
+(2 * 3)() => 1:8 6 is not a function
+(6 / 4)() => 1:8 1.5 is not a function
+('a' + 'b')() => 1:12 "ab" is not a function
+(5 % 3)() => 1:8 2 is not a function
+(1 + five)() => 1:11 (1 + five) is not a function
+(five + 1 + 1)() => 1:15 (five + 1 + 1) is not a function
+('b' in o)() => 1:11 ("b" in o) is not a function
+(o instanceof Object)() => 1:22 (o instanceof Object) is not a function
+(s == 1)() => 1:9 (s == 1) is not a function
+(s != 1)() => 1:9 (!(s == 1)) is not a function
+(s !== 1)() => 1:10 (!(s === 1)) is not a function
+(s < 1)() => 1:8 (s < 1) is not a function
+(typeof s === 'x')() => 1:19 ((typeof s) === "x") is not a function
+[,]() => 1:4 [(intermediate value)] is not a function
+[1,,2]() => 1:7 [1,(intermediate value),2] is not a function
+[,].x() => 1:5 [(intermediate value)].x is not a function
+o?.[s]() => 1:7 o?.[s] is not a function
+o?.[1]() => 1:7 o?.[1] is not a function
+o?.g()() => 1:7 o?.g(...) is not a function
+o?.g?.()() => 1:9 o?.g(...) is not a function
+(o?.g)()() => 1:9 (intermediate value)(...) is not a function
+(o?.b)() => 1:7 (intermediate value) is not a function
+`a${s}b${five}`() => 1:16 sfive is not a function
+`a${s}b${five}`.x() => 1:17 sfive.x is not a function
+[[1],'a',null].x() => 1:16 [[1],"a",null].x is not a function
+[{a:1},()=>1].x() => 1:15 [{(intermediate value)},(intermediate value)].x is not a function
+/a\/b/gi.x() => 1:10 /a\/b/gi.x is not a function
+'a"b'.x() => 1:7 "a"b".x is not a function
+'a\nb'.x() => 1:8 "a
+b".x is not a function
+'é'.x() => 1:5 "é".x is not a function
+0x10() => 1:5 16 is not a function
+1e21() => 1:5 1e+21 is not a function
+1e-7.x() => 1:6 1e-7.x is not a function
+(-0)() => 1:5 0 is not a function
+o[-five]() => 1:9 o[(-five)] is not a function
+o[1 + 2]() => 1:9 o[3] is not a function
+o[!0]() => 1:6 o[true] is not a function
+o[() => 1]() => 1:11 o[(intermediate value)] is not a function
+o[[1]]() => 1:7 o[[1]] is not a function
+o[{}]() => 1:6 o[{}] is not a function
+o[/a/]() => 1:7 o[/a/] is not a function
+o[void 0]() => 1:10 o[(void 0)] is not a function
+o['']() => 1:6 o. is not a function
+o['0']() => 1:7 o.0 is not a function
+o['1a']() => 1:8 o.1a is not a function
+o['a b']() => 1:9 o.a b is not a function
+o?.['a b']() => 1:11 o?.a b is not a function
+o['b'].c() => 1:8 o.b.c is not a function
+o[1n]() => 1:6 o[(intermediate value)] is not a function
+new new o() => 1:5 o is not a constructor
+new (new Date())() => 1:1 (intermediate value) is not a constructor
+new Date()() => 1:11 (intermediate value) is not a function
+new (o.g().h()) => 1:12 o.g(...).h is not a function
+(async () => 1)()() => 1:18 (intermediate value)(...) is not a function
+(function* () {})()() => 1:20 (intermediate value)(...) is not a function
+(() => {}).a.b() => 1:14 Cannot read properties of undefined (reading 'b')
+(function () { arguments[0]() })() => 1:28 arguments[0] is not a function
+(function () { arguments() })() => 1:16 arguments is not a function
+(function () { return this.x() }).call({}) => 1:28 this.x is not a function
+class A { m() { super['x'](); } } new A().m() => 1:27 (intermediate value).x is not a function
+class A { m() { super[s](); } } new A().m() => 1:25 (intermediate value)[s] is not a function
+class A extends Object { constructor() { super()(); } } new A() => 1:49 super(...) is not a function
+class A extends Object { constructor() { super().x(); } } new A() => 1:50 super(...).x is not a function
+class A { #q; m() { (#q in this)(); } } new A().m() => 1:33 (#q in this) is not a function
+class A { #q; m() { this.#q(); } } new A().m() => 1:28 this[#q] is not a function
+class A { #q; m() { this?.#q(); } } new A().m() => 1:29 this?.[#q] is not a function
+class A { #q; m() { new this.#q(); } } new A().m() => 1:21 this[#q] is not a constructor
+class A { x = u(); } new A() => 1:15 u is not a function
+class A { static x = u(); } => 1:22 u is not a function
+class A extends u() {} => 1:17 u is not a function
+function* y1() { (yield)(); } y1().next(); const it = y1(); it.next(); it.next() => 1:25 (intermediate value) is not a function
+function* y2() { (yield 5)(); } const it = y2(); it.next(); it.next() => 1:27 (intermediate value) is not a function
+JSON.parse('{}')() => 1:17 JSON.parse(...) is not a function
+a1 = u() => 1:6 u is not a function
+(a1 = o.n)() => 1:11 a1 is not a function
+o.n.m.k.l() => 1:9 Cannot read properties of undefined (reading 'l')
+o['n']['m']() => 1:12 o.n.m is not a function
+o.n['a-b']() => 1:11 o.n.a-b is not a function
+fn(1)(2)(3) => 1:6 fn(...) is not a function
+fn?.()() => 1:7 fn(...) is not a function
+fn?.()?.x, o.b?.x() => 1:17 o.b?.x is not a function
+nul?.x, nul.x() => 1:13 Cannot read properties of null (reading 'x')
+[...arr, ...arr].x() => 1:18 [(...arr),(...arr)].x is not a function
+[...five, 1] => 1:5 five is not iterable
+[1, ...five] => 1:8 five is not iterable
+[...[...five]] => 1:9 five is not iterable
+fn(...five, 1) => 1:7 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fn(...u, 1) => 1:7 undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+fn(...arr, ...five) => 1:15 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+o.g(...five) => 1:3 Spread syntax requires ...iterable[Symbol.iterator] to be a function
+new fn(...five) => 1:1 Spread syntax requires ...iterable[Symbol.iterator] to be a function
+new Date(...u) => 1:1 u is not iterable (cannot read property undefined)
+for ([a1] of [5]) ; => 1:6 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+for (const x of o.n.m) ; => 1:21 o.n.m is not iterable
+for (const x of (o)) ; => 1:18 o is not iterable
+for (const x of o.g) ; => 1:19 o.g is not iterable
+for (const x of new Date()) ; => 1:17 Date is not a function or its return value is not iterable
+[...{}] => 1:5 {} is not iterable
+[...{ a: 1 }] => 1:5 {(intermediate value)} is not iterable
+[...() => 1] => 1:5 (intermediate value) is not iterable
+[...true] => 1:5 true is not iterable
+[...Symbol()] => 1:5 Symbol is not a function or its return value is not iterable
+const [a] = (o) => 1:13 object is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = o?.b => 1:13 number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = five + 1 => 1:13 number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = fn => 1:13 fn is not iterable
+const [a] = new Date() => 1:13 Date is not a function or its return value is not iterable
+const [a] = [...five] => 1:17 five is not iterable
+const [a] = true => 1:13 true is not iterable
+const [a] = () => 1 => 1:13 (intermediate value) is not iterable
+let [[a] = 5] = [] => 1:6 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+let { x: [a] = 5 } = {} => 1:10 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+const [...[a]] = 5 => 1:18 5 is not iterable
+const [...{ a }] = 5 => 1:20 5 is not iterable
+(({ a }, b) => a)(null) => 1:5 Cannot destructure property 'a' of 'object null' as it is null.
+((...[a]) => a.b.c)() => 1:16 Cannot read properties of undefined (reading 'b')
+((...{ a }) => a())() => 1:16 a is not a function
+const { x: { 0: r } } = {} => 1:17 Cannot read properties of undefined (reading '0')
+const { 0: { b } } = {} => 1:14 Cannot read properties of undefined (reading 'b')
+const { 1.5: b } = u => 1:14 Cannot destructure property '1.5' of 'u' as it is undefined.
+const { a: b = 2 } = nul => 1:12 Cannot read properties of null (reading 'a')
+const { a: b = 2 } = o.zz => 1:12 Cannot read properties of undefined (reading 'a')
+const { a: [b] } = u => 1:12 Cannot destructure property 'a' of 'u' as it is undefined.
+const { a, b: { c } } = u => 1:9 Cannot destructure property 'a' of 'u' as it is undefined.
+const { a, ...r } = u => 1:9 Cannot destructure property 'a' of 'u' as it is undefined.
+const { [s]: { c } } = {} => 1:16 Cannot read properties of undefined (reading 'c')
+const { [s]: a, b } = u => 1:7 Cannot destructure 'u' as it is undefined.
+const { a } = (u) => 1:9 Cannot destructure property 'a' of 'u' as it is undefined.
+const { a } = o?.zz => 1:9 Cannot destructure property 'a' of '(intermediate value)' as it is undefined.
+const { a } = u ?? nul => 1:9 Cannot destructure property 'a' of '(u ?? nul)' as it is null.
+const { a } = { a: 1 }.b => 1:9 Cannot destructure property 'a' of '{(intermediate value)}.b' as it is undefined.
+const { a } = [][0] => 1:9 Cannot destructure property 'a' of '[][0]' as it is undefined.
+const { a } = '' .x => 1:9 Cannot destructure property 'a' of '"".x' as it is undefined.
+let a, b; a = { b } = u => 1:17 Cannot destructure property 'b' of 'u' as it is undefined.
+let a; for ({ a } = u;;) ; => 1:15 Cannot destructure property 'a' of 'u' as it is undefined.
+for (let { a } = u;;) ; => 1:12 Cannot destructure property 'a' of 'u' as it is undefined.
+for (let [a] = five;;) ; => 1:16 five is not iterable
+for (let [a] = o.n;;) ; => 1:16 object is not iterable (cannot read property Symbol(Symbol.iterator))
+let a; ({ a } = o.g().x) => 1:11 Cannot destructure property 'a' of 'o.g(...).x' as it is undefined.
+let a; ({ a } = null) => 1:11 Cannot destructure property 'a' of 'null' as it is null.
+let a; ({ a, b: a } = nul) => 1:11 Cannot destructure property 'a' of 'nul' as it is null.
+let a; ({ a = 1 } = nul) => 1:11 Cannot read properties of null (reading 'a')
+let a; ({ ...a } = nul) => 1:14 Cannot destructure 'nul' as it is null.
+let a; ({ [s]: a } = nul) => 1:9 Cannot destructure 'nul' as it is null.
+let a; ({ 'q': a } = nul) => 1:16 Cannot destructure property 'q' of 'nul' as it is null.
+let a; [a] = nul => 1:12 object null is not iterable (cannot read property Symbol(Symbol.iterator))
+let a; [a] = 'x', [a] = true => 1:23 boolean true is not iterable (cannot read property Symbol(Symbol.iterator))
+let a; [[a]] = [5] => 1:9 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+let a; ([{ a }] = [u]) => 1:12 Cannot read properties of undefined (reading 'a')
+var { log: { zork } } = Math => nothing
+async function f() { const { a } = await u; } f() => nothing
+(await1)() => 1:1 await1 is not defined
+const [a]  =  five => 1:15 five is not iterable
+const { a }  =  u => 1:9 Cannot destructure property 'a' of 'u' as it is undefined.
+const { a, b }  =  u => 1:9 Cannot destructure property 'a' of 'u' as it is undefined.
+const {}  =  u => 1:7 Cannot destructure 'u' as it is undefined.
+let a; [a]  =  five => 1:13 number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+let a; ({ a }  =  u) => 1:11 Cannot destructure property 'a' of 'u' as it is undefined.
+for (const x of  five) ; => 1:18 five is not iterable
+[1,  ...five] => 1:9 five is not iterable
+fn(1,  ...five) => 1:1 Spread syntax requires ...iterable[Symbol.iterator] to be a function
+(({  a }) => 1)() => 1:6 Cannot destructure property 'a' of 'undefined' as it is undefined.
+fn( )( ) => 1:6 fn(...) is not a function
+arr[0] ( ) => 1:8 arr[0] is not a function
+(o.n) ( ) => 1:7 o.n is not a function
+o.n ( ) => 1:3 o.n is not a function
+(1,u) ( ) => 1:7 (1 , u) is not a function
+o.n?.( ) => 1:6 o.n is not a function
+o?.n( ) => 1:4 o?.n is not a function
+new  five( ) => 1:1 five is not a constructor
+new (o.n)( ) => 1:1 o.n is not a constructor
+u `x` => 1:3 u is not a function
+o.n `x` => 1:5 o.n is not a function
+o.n[0] `x` => 1:8 o.n[0] is not a function
+class A { #p; m() { this.#p ( ); } } new A().m() => 1:29 this[#p] is not a function
+x => 1, (function () {  })( ) ( ) => 1:31 (intermediate value)(...) is not a function
+const { a: { b }  } = { a: null } => 1:14 Cannot read properties of null (reading 'b')
+yield1 => 1:1 yield1 is not defined
+super1 => 1:1 super1 is not defined
+const { [fn()]:  a } = u => 1:7 Cannot destructure 'u' as it is undefined.
+const { a = 1 }  =  u => 1:9 Cannot read properties of undefined (reading 'a')
+(five || 1) || 2() => nothing
+((five + 1) + 1)() => 1:17 (five + 1 + 1) is not a function
+(five - 1 - 1)() => 1:15 (five - 1 - 1) is not a function
+(five && 1 || u)() => 1:17 ((five && 1) || u) is not a function
+class A9 {} A9() => 1:13 Class constructor A9 cannot be invoked without 'new'
+(class {})() => 1:11 Class constructors cannot be invoked without 'new'
+new (class A9 extends o {}) => 1:23 Class extends value #<Object> is not a constructor or null
+new (class extends u {}) => 1:20 Class extends value undefined is not a constructor or null
+'use strict'; const long = 'x'.repeat(5); long[0] = 1 => 1:51 Cannot assign to read only property '0' of string 'xxxxx'
+Reflect.construct(o, []) => 1:9 #<Object> is not a constructor
+Reflect.construct(() => 1, []) => 1:9 () => 1 is not a constructor
+nul.x => 1:5 Cannot read properties of null (reading 'x')
+u.x.y => 1:3 Cannot read properties of undefined (reading 'x')
+o.zz[s] => 1:5 Cannot read properties of undefined (reading 'b')
+function f1() { return () => { u(); }; } f1()() => 1:32 u is not a function
+const f2 = () => { class B { m() { return [1].map((x) => { o . b(x); }); } } new B().m(); }; f2() => 1:64 o.b is not a function
+(function () { (() => { (function () { o.n.m(); })(); })(); })() => 1:44 o.n.m is not a function

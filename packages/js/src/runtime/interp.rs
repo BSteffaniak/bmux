@@ -3654,7 +3654,7 @@ impl Runtime {
                 "null"
             };
             let k = self.display_value(key);
-            return self.type_error(&format!("cannot read properties of {what} (reading '{k}')"));
+            return self.type_error(&format!("Cannot read properties of {what} (reading '{k}')"));
         }
         let k = self.to_property_key(key)?;
         if let (Value::Object(g), PropertyKey::Atom(name)) = (obj, k) {
@@ -4045,7 +4045,7 @@ impl Runtime {
             }
             UnOp::ToObject => {
                 if x.is_nullish() {
-                    return self.type_error("cannot destructure 'undefined' or 'null'");
+                    return self.throw_not_destructurable(x);
                 }
                 x.clone()
             }
@@ -5265,11 +5265,9 @@ impl Runtime {
             ),
             Some(Value::Null) => (None, self.intrinsics.function_prototype),
             Some(h) => {
-                if !self.is_constructor(&h) {
-                    return self.type_error("Class extends value is not a constructor or null");
-                }
-                let Value::Object(hg) = h else {
-                    return self.type_error("Class extends value is not a constructor or null");
+                let hg = match h {
+                    Value::Object(hg) if self.is_constructor(&h) => hg,
+                    _ => return self.throw_not_extendable(&h),
                 };
                 let pp = self.get(hg, names::PROTOTYPE.into())?;
                 let pp = match pp {
@@ -5512,9 +5510,11 @@ impl Runtime {
         if let Some(r) = self.plain_array_iterator(o) {
             return Ok(r);
         }
+        if o.is_nullish() {
+            return self.throw_not_iterable(o);
+        }
         let Some(m) = self.get_method(o, symbols::ITERATOR.into())? else {
-            let s = self.display_iterable_name(o);
-            return self.type_error(&format!("{s} is not iterable"));
+            return self.throw_not_iterable(o);
         };
         let it = self.call(&m, o, &[])?;
         if !it.is_object() {
@@ -5557,14 +5557,6 @@ impl Runtime {
         }
         let it = crate::builtins::create_array_iterator(self, *g, IterKind::Values);
         Some((it, Value::Object(next)))
-    }
-
-    fn display_iterable_name(&mut self, o: &Value) -> String {
-        match o {
-            Value::Object(_) => "object".into(),
-            Value::String(_) => "string".into(),
-            v => self.display_value(v),
-        }
     }
 
     pub(crate) fn get_async_iterator(&mut self, o: &Value) -> JsResult<(Value, Value)> {

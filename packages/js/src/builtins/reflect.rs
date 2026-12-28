@@ -50,7 +50,7 @@ fn target(rt: &mut Runtime, args: &[Value], method: &str) -> JsResult<Gc> {
 fn apply(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let f = arg(args, 0);
     if !rt.is_callable(&f) {
-        return rt.type_error("Reflect.apply target is not callable");
+        return rt.throw_not_applicable(&f);
     }
     let list = rt.list_from_array_like(&arg(args, 2))?;
     rt.call(&f, &arg(args, 1), &list)
@@ -59,7 +59,7 @@ fn apply(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsRe
 fn construct(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let f = arg(args, 0);
     if !rt.is_constructor(&f) {
-        return rt.type_error("Reflect.construct target is not a constructor");
+        return rt.throw_not_constructor(&f);
     }
     let nt = if args.len() > 2 {
         args[2].clone()

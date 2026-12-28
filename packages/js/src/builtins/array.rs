@@ -569,10 +569,10 @@ fn values(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsR
     Ok(create_array_iterator(rt, o, IterKind::Values))
 }
 
-fn callback(rt: &mut Runtime, args: &[Value], what: &str) -> JsResult<Callback> {
+fn callback(rt: &mut Runtime, args: &[Value]) -> JsResult<Callback> {
     let f = arg(args, 0);
     if !rt.is_callable(&f) {
-        return rt.type_error(&format!("{what}: callback is not a function"));
+        return rt.throw_not_callable(&f);
     }
     Ok(rt.callback(&f, &arg(args, 1)))
 }
@@ -601,7 +601,7 @@ const fn num_v(i: u64) -> Val {
 
 fn every(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let mut f = callback(rt, args, "Array.prototype.every")?;
+    let mut f = callback(rt, args)?;
     for k in 0..len {
         rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)?
@@ -617,7 +617,7 @@ fn every(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
 
 fn some(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let mut f = callback(rt, args, "Array.prototype.some")?;
+    let mut f = callback(rt, args)?;
     for k in 0..len {
         rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)?
@@ -633,7 +633,7 @@ fn some(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
 
 fn for_each(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let mut f = callback(rt, args, "Array.prototype.forEach")?;
+    let mut f = callback(rt, args)?;
     for k in 0..len {
         rt.loop_tick(k)?;
         if let Some(v) = present_i(rt, o, k)? {
@@ -646,7 +646,7 @@ fn for_each(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
 fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let mut f = callback(rt, args, "Array.prototype.map")?;
+    let mut f = callback(rt, args)?;
     let a =
         if len <= 1 << 16 && plain_species(rt, o) && rt.heap.obj(o).element_slots() as u64 >= len {
             // The result will hold a value per present element of this filled array: room for
@@ -681,7 +681,7 @@ fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
 #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
 fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let mut f = callback(rt, args, "Array.prototype.filter")?;
+    let mut f = callback(rt, args)?;
     let a = species_create(rt, o, 0)?;
     let mut to = 0;
     for k in 0..len {
@@ -739,7 +739,7 @@ fn find_generic(
     want_index: bool,
 ) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let mut f = callback(rt, args, "Array.prototype.find")?;
+    let mut f = callback(rt, args)?;
     let mut k: i128 = if reverse { i128::from(len) - 1 } else { 0 };
     while (reverse && k >= 0) || (!reverse && k < i128::from(len)) {
         let ku = u64::try_from(k).unwrap_or(0);
@@ -859,7 +859,7 @@ fn flat(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
 
 fn flat_map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (o, len) = this_obj(rt, this)?;
-    let mut f = callback(rt, args, "Array.prototype.flatMap")?;
+    let mut f = callback(rt, args)?;
     let a = species_create(rt, o, 0)?;
     flatten_into(
         rt,
@@ -1095,7 +1095,7 @@ fn reduce_generic(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -
     let (o, len) = this_obj(rt, this)?;
     let f = arg(args, 0);
     if !rt.is_callable(&f) {
-        return rt.type_error("reduce: callback is not a function");
+        return rt.throw_not_callable(&f);
     }
     let mut f = rt.callback(&f, &Value::Undefined);
     let mut k: i128 = if right { i128::from(len) - 1 } else { 0 };
@@ -1362,7 +1362,7 @@ fn sort_values(rt: &mut Runtime, items: Vec<Value>, cmp: &Value) -> JsResult<Vec
 fn sort(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let cmp = arg(args, 0);
     if !cmp.is_undefined() && !rt.is_callable(&cmp) {
-        return rt.type_error("The comparison function must be either a function or undefined");
+        return rt.throw_not_comparing(&cmp);
     }
     let (o, len) = this_obj(rt, this)?;
     // ES2026: nothing to sort, and no element is read or written.
@@ -1473,7 +1473,7 @@ fn to_reversed(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -
 fn to_sorted(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let cmp = arg(args, 0);
     if !cmp.is_undefined() && !rt.is_callable(&cmp) {
-        return rt.type_error("The comparison function must be either a function or undefined");
+        return rt.throw_not_comparing(&cmp);
     }
     let (o, len) = this_obj(rt, this)?;
     let a = array_create(rt, len, None)?;

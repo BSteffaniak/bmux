@@ -9,6 +9,7 @@ mod class;
 mod expr;
 mod module;
 mod pattern;
+pub(crate) mod places;
 mod stmt;
 
 use std::collections::BTreeSet;
@@ -287,6 +288,8 @@ pub struct Compiler<'a, 's> {
     analysis: Analysis<'s>,
     fns: Vec<FnCtx<'s>>,
     source: std::sync::Arc<str>,
+    /// Where the value of the array pattern bound next is in the source.
+    array_value: Option<u32>,
     /// The source and name every function compiled here shares.
     script: Arc<crate::bytecode::Script>,
     /// Register receiving statement completion values (scripts and eval code).
@@ -513,6 +516,7 @@ impl<'a, 's> Compiler<'a, 's> {
             script,
             source,
             completion_reg: None,
+            array_value: None,
             plain_sum: None,
             chain_exits: parts.chain_exits,
             self_name: None,

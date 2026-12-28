@@ -95,9 +95,7 @@ impl Runtime {
                 if c.code().is_class_constructor {
                     // The error is made in the callee's context (its realm).
                     let realm = Realm(c.realm);
-                    return self.with_realm(realm, |rt| {
-                        rt.type_error("class constructor cannot be invoked without 'new'")
-                    });
+                    return self.with_realm(realm, |rt| rt.throw_needs_new(g));
                 }
                 let held = self.hold_args(args.len())?;
                 let r = self
@@ -435,12 +433,11 @@ impl Runtime {
     ) -> JsResult<Value> {
         let nt = new_target.cloned().unwrap_or_else(|| f.clone());
         let Value::Object(g) = f else {
-            return self.type_error("not a constructor");
+            return self.throw_not_constructor(f);
         };
         let g = *g;
         if !self.is_constructor(f) {
-            let s = self.display_value_short(f);
-            return self.type_error(&format!("{s} is not a constructor"));
+            return self.throw_not_constructor(f);
         }
         match &self.heap.obj(g).kind {
             ObjectKind::Function(_) => {
@@ -503,13 +500,6 @@ impl Runtime {
                 Ok(r)
             }
             _ => self.type_error("not a constructor"),
-        }
-    }
-
-    fn display_value_short(&mut self, v: &Value) -> String {
-        match v {
-            Value::Object(_) => "object".into(),
-            _ => self.display_value(v),
         }
     }
 

@@ -857,7 +857,7 @@ fn predicate(rt: &mut Runtime, this: &Value, args: &[Value], pred: Pred) -> JsRe
     let (g, _, len) = validate(rt, this, "TypedArray.prototype method")?;
     let callback = arg(args, 0);
     if !rt.is_callable(&callback) {
-        return rt.type_error("callback is not a function");
+        return rt.throw_not_callable(&callback);
     }
     let mut cb = rt.callback(&callback, &arg(args, 1));
     let reverse = matches!(pred, Pred::FindLast | Pred::FindLastIndex);
@@ -902,7 +902,7 @@ fn filter(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> 
     let (g, _, len) = validate(rt, this, "TypedArray.prototype.filter")?;
     let f = arg(args, 0);
     if !rt.is_callable(&f) {
-        return rt.type_error("callback is not a function");
+        return rt.throw_not_callable(&f);
     }
     let mut cb = rt.callback(&f, &arg(args, 1));
     let mut kept = Vec::new();
@@ -1019,7 +1019,7 @@ fn map(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsR
     let (g, _, len) = validate(rt, this, "TypedArray.prototype.map")?;
     let callback = arg(args, 0);
     if !rt.is_callable(&callback) {
-        return rt.type_error("callback is not a function");
+        return rt.throw_not_callable(&callback);
     }
     let mut cb = rt.callback(&callback, &arg(args, 1));
     let a = species_create(rt, g, &[num(len)], Some(len))?;
@@ -1037,7 +1037,7 @@ fn reduce(rt: &mut Runtime, this: &Value, args: &[Value], right: bool) -> JsResu
     let (g, _, len) = validate(rt, this, "TypedArray.prototype.reduce")?;
     let f = arg(args, 0);
     if !rt.is_callable(&f) {
-        return rt.type_error("callback is not a function");
+        return rt.throw_not_callable(&f);
     }
     let mut f = rt.callback(&f, &Value::Undefined);
     let mut it = (0..len).map(|k| if right { len - 1 - k } else { k });

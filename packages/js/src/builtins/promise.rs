@@ -412,7 +412,7 @@ fn promise_ctor(
     };
     let executor = arg(args, 0);
     if !rt.is_callable(&executor) {
-        return rt.type_error("Promise resolver is not a function");
+        return rt.throw_not_resolving(&executor);
     }
     let pp = rt.intrinsics.promise_prototype;
     let proto = rt.proto_from_ctor(Some(nt), pp)?;

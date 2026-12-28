@@ -1244,7 +1244,7 @@ impl Runtime {
                     "null"
                 };
                 self.type_error(&format!(
-                    "cannot read properties of {what} (reading '{name}')"
+                    "Cannot read properties of {what} (reading '{name}')"
                 ))
             }
             _ => {
@@ -2634,15 +2634,6 @@ impl Runtime {
             Value::Symbol(_) => self.type_error("cannot convert symbol to BigInt"),
             _ => self.type_error("cannot convert to BigInt"),
         }
-    }
-
-    /// Throws a `TypeError` unless the value is a valid `this` for a builtin.
-    pub(crate) fn throw_not_callable<T>(&mut self, v: &Value) -> JsResult<T> {
-        let s = match v {
-            Value::String(_) | Value::Number(_) | Value::Bool(_) => self.display_value(v),
-            _ => self.type_of(v).to_string(),
-        };
-        self.type_error(&format!("{s} is not a function"))
     }
 }
 

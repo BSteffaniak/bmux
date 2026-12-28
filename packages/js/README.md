@@ -183,8 +183,16 @@ V8 (frames above and including the topmost call of `fn` are left out). Native
 frames (builtins)
 do not appear, and there are no async stack traces (`at async ...`).
 A read or an assignment is reported where V8 does it: at the name of the property or its `[`, and
-at the `=`. Compound assignments, destructuring and operators are reported at the start of the
-expression or statement.
+at the `=`. So are calls, `new`, loops, spreads and patterns that fail. Compound assignments,
+operators and names that are not defined are reported at the start of the expression or statement.
+
+Messages name what failed as V8 does (`o.g(...).x is not a function`,
+`Cannot destructure property 'a' of 'u' as it is undefined.`). Nothing is kept for them: when the
+error is thrown, the function is parsed again, and the expression is found by its position. A
+runtime parses at most 64 MB for this; afterwards, and for an expression of more than 2 KB, the
+message has the value instead (`undefined is not a function`). Texts of a program are cut after
+2 KB, too. For a pattern in a loop, a `catch` or another pattern, where V8 names variables of its
+own (`'.for'`) or nothing, the message has the value.
 
 `Error.prepareStackTrace(error, callSites)` works as in V8
 (`runtime::call_sites`): the first

@@ -55,6 +55,8 @@ impl Default for ErrorSlots {
 /// What a runtime keeps for the stacks of errors.
 #[derive(Debug, Default)]
 pub struct StackTraces {
+    /// How many bytes of source were parsed again to word errors (see `runtime::callee`).
+    pub parsed_again: usize,
     /// Line tables of the sources positions were last asked for.
     pub(crate) sources: Vec<SourceIndex>,
     /// Where code comes from that is not source itself.

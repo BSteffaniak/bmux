@@ -181,9 +181,7 @@ fn callback(rt: &mut Runtime, o: &Value, f: &Value) -> JsResult<()> {
     if rt.is_callable(f) {
         return Ok(());
     }
-    let e = rt
-        .type_error::<()>("the callback is not a function")
-        .unwrap_err();
+    let e = rt.throw_not_callable::<()>(f).unwrap_err();
     Err(close_on_throw(rt, o, e))
 }
 

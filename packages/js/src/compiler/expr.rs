@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use super::analysis::{CALLEE, HOME, NEW_TARGET};
 use super::pattern::BindMode;
-use super::{BindKind, CResult, Compiler, Resolved};
+use super::{BindKind, CResult, Compiler, Resolved, places};
 use crate::ast::{
     AssignOp, BinaryOp, Expr, ExprOrSpread, LogicalOp, MemberProp, Name, Pattern, Prop, PropKey,
     UnaryOp,
 };
 use crate::bytecode::{BinOp, Const, ImmOp, Instr, Reg, TypeofKind, UnOp};
+use crate::lexer::Span;
 use crate::string::ConstStr;
 
 /// `typeof x` compared with one of the eight `typeof` strings (on either side): `x` and the kind.
@@ -526,6 +527,7 @@ impl<'s> Compiler<'_, 's> {
                 for (i, x) in exprs.iter().enumerate() {
                     self.expr(x, args + 1 + u16::try_from(i).unwrap_or(0))?;
                 }
+                self.mark_position(places::after(&self.source, tag));
                 self.emit(Instr::Call {
                     dst,
                     callee,
@@ -558,6 +560,7 @@ impl<'s> Compiler<'_, 's> {
                             let t = self.reg();
                             self.expr(expr, t)?;
                             if *spread {
+                                self.mark_position(places::value(&self.source, expr));
                                 self.emit(Instr::ArraySpread { arr: dst, src: t });
                             } else {
                                 self.emit(Instr::ArrayPush { arr: dst, src: t });
@@ -671,7 +674,7 @@ impl<'s> Compiler<'_, 's> {
                     c
                 };
                 if args.iter().any(|a| a.spread) {
-                    let arr = self.spread_args(args)?;
+                    let arr = self.spread_args(args, span.start)?;
                     self.mark_position(span.start);
                     self.emit(Instr::NewSpread {
                         dst,
@@ -727,7 +730,7 @@ impl<'s> Compiler<'_, 's> {
                 self.emit(Instr::SuperBase { dst: base });
                 self.emit(Instr::GetSuper { dst, base, key });
             }
-            Expr::SuperCall(args, _) => self.super_call(args, dst)?,
+            Expr::SuperCall(args, span) => self.super_call(args, *span, dst)?,
             Expr::OptionalChain(inner, _) => {
                 self.chain_exits.push(Vec::new());
                 self.expr(inner, dst)?;
@@ -873,13 +876,20 @@ impl<'s> Compiler<'_, 's> {
         Ok(base)
     }
 
-    fn spread_args(&mut self, args: &'s [ExprOrSpread<'s>]) -> CResult<Reg> {
+    /// The arguments of the call at `call` as an array.
+    fn spread_args(&mut self, args: &'s [ExprOrSpread<'s>], call: u32) -> CResult<Reg> {
+        let spreads_last = places::spreads_last(args);
         let arr = self.reg();
         self.emit(Instr::NewArray { dst: arr, cap: 0 });
         for a in args {
             let t = self.reg();
             self.expr(&a.expr, t)?;
             if a.spread {
+                self.mark_position(if spreads_last {
+                    call
+                } else {
+                    places::value(&self.source, &a.expr)
+                });
                 self.emit(Instr::ArraySpread { arr, src: t });
             } else {
                 self.emit(Instr::ArrayPush { arr, src: t });
@@ -1030,9 +1040,9 @@ impl<'s> Compiler<'_, 's> {
         if optional {
             self.optional_check(f);
         }
-        let pos = call_position(callee);
+        let pos = places::call(&self.source, callee);
         if args.iter().any(|a| a.spread) {
-            let arr = self.spread_args(args)?;
+            let arr = self.spread_args(args, pos)?;
             self.mark_position(pos);
             if is_eval {
                 let scope = self.eval_scope_desc();
@@ -1123,7 +1133,7 @@ impl<'s> Compiler<'_, 's> {
         self.konst(Const::Scope(Arc::new(desc)))
     }
 
-    fn super_call(&mut self, args: &'s [ExprOrSpread<'s>], dst: Reg) -> CResult<()> {
+    fn super_call(&mut self, args: &'s [ExprOrSpread<'s>], span: Span, dst: Reg) -> CResult<()> {
         let func = self.regs(2);
         self.load_special(CALLEE, func);
         self.load_special(NEW_TARGET, func + 1);
@@ -1140,7 +1150,7 @@ impl<'s> Compiler<'_, 's> {
             self.load_name(n, arr);
             self.emit(Instr::SuperCallSpread { dst, func, arr });
         } else if args.iter().any(|a| a.spread) {
-            let arr = self.spread_args(args)?;
+            let arr = self.spread_args(args, span.start)?;
             self.emit(Instr::SuperCallSpread { dst, func, arr });
         } else {
             let base = self.args(args)?;
@@ -1575,11 +1585,7 @@ impl<'s> Compiler<'_, 's> {
 
     /// Where the operator after the operand `e` is, or the comment between them.
     fn after(&self, e: &'s Expr<'s>) -> u32 {
-        let end = e.span().end;
-        let rest = self.source.as_bytes().get(end as usize..);
-        let rest = rest.unwrap_or_default();
-        let space = rest.iter().position(|byte| !byte.is_ascii_whitespace());
-        end + space.and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
+        places::after(&self.source, e)
     }
 
     /// The source position a get of the member `e` is reported at (error stacks), as V8 does it:
@@ -1600,7 +1606,12 @@ impl<'s> Compiler<'_, 's> {
                 let length = u32::try_from(name.len() + 1).unwrap_or(0);
                 span.end.saturating_sub(length).max(span.start)
             }
-            _ => call_position(e),
+            Expr::Member {
+                prop: MemberProp::Name(name),
+                span,
+                ..
+            } => places::name_place(name.len(), *span),
+            e => e.span().start,
         }
     }
 
@@ -1809,6 +1820,7 @@ impl<'s> Compiler<'_, 's> {
                 }
                 p => {
                     self.expr(value, dst)?;
+                    self.array_value(p, value, false);
                     self.bind_pattern(p, dst, BindMode::Assign)?;
                 }
             },
@@ -2116,26 +2128,6 @@ impl<'s> Compiler<'_, 's> {
         });
         self.emit(Instr::Await { dst: r, src: r });
         self.patch_here(missing);
-    }
-}
-
-/// The source position a call is reported at (error stacks): the property name of a method
-/// call, as V8 reports it, otherwise the callee.
-fn call_position<'s>(callee: &'s Expr<'s>) -> u32 {
-    match callee.unparen() {
-        Expr::Member {
-            prop: crate::ast::MemberProp::Name(name),
-            span,
-            ..
-        } => span
-            .end
-            .saturating_sub(u32::try_from(name.len()).unwrap_or(0))
-            .max(span.start),
-        Expr::Member {
-            prop: crate::ast::MemberProp::Computed(key),
-            ..
-        } => key.span().start,
-        e => e.span().start,
     }
 }
 

@@ -77,7 +77,8 @@
     // From the names before the function's to the parenthesis that closes the call, or the end of
     // the line.
     const at = column - 1 - first;
-    const names = /(?:[\w$]+\s*(?:\?\.|\.|\[)\s*['"]?)*$/.exec(code.slice(0, at))[0];
+    // (That of `a["b"]()` is told at its parenthesis.)
+    const names = /(?:[\w$]*\s*(?:\?\.|\.|\[[^[\]]*\]\s*(?:\?\.|\.)?)\s*)*$/.exec(code.slice(0, at))[0];
     const start0 = at - names.length;
     let depth = 0;
     let end = code.length;

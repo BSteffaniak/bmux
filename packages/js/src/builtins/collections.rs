@@ -316,7 +316,7 @@ fn map_size(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> J
 fn for_each_generic(rt: &mut Runtime, this: &Value, args: &[Value], kind: Coll) -> JsResult<Value> {
     let f = arg(args, 0);
     if !rt.is_callable(&f) {
-        return rt.type_error("forEach callback is not a function");
+        return rt.throw_not_callable(&f);
     }
     let mut cb = rt.callback(&f, &arg(args, 1));
     let receiver = Val::from(this);

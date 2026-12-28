@@ -1,6 +1,6 @@
 //! Destructuring for declarations, parameters and assignment.
 
-use super::{CResult, Compiler, Jump};
+use super::{CResult, Compiler, Jump, places};
 use crate::ast::{Expr, MemberProp, Pattern, PropKey};
 use crate::bytecode::{Handler, Instr, Reg, UnOp};
 
@@ -64,13 +64,24 @@ impl<'s> Compiler<'_, 's> {
                 self.free_to(m);
                 Ok(())
             }
-            Pattern::Object { props, rest, .. } => {
+            Pattern::Object { props, rest, span } => {
+                self.array_value = None;
+                self.mark_position(places::object_pattern(&self.source, props, *rest, *span));
                 self.bind_object(props, rest.as_deref(), src, mode)
             }
-            Pattern::Array { elems, rest, .. } => {
+            Pattern::Array { elems, rest, span } => {
+                let place = self.array_value.take().unwrap_or(span.start);
+                self.mark_position(place);
                 self.bind_array(elems, rest.as_deref(), src, mode)
             }
         }
+    }
+
+    /// Notes where `value` is, for the error that it cannot be taken apart by `target`, which
+    /// is bound next.
+    pub(super) fn array_value(&mut self, target: &Pattern<'s>, value: &Expr<'s>, declares: bool) {
+        self.array_value = matches!(target, Pattern::Array { .. })
+            .then(|| places::array_value(&self.source, target, value, declares));
     }
 
     /// Binds `{ name: x }` or `{ name: x = d }` (and the shorthands) by reading the property

@@ -101,6 +101,7 @@ impl<'s> Compiler<'_, 's> {
             Some(h) => {
                 let r = self.reg();
                 self.expr(h, r)?;
+                self.mark_position(h.span().start);
                 r
             }
             None => Reg::MAX,
