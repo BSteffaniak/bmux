@@ -1543,6 +1543,9 @@ mod tests {
         writer.rotate(5 * SECOND_NS).expect("rotates");
         writer.rotate(50 * SECOND_NS).expect("rotates");
         assert!(first.exists(), "a cut reads it");
+        // Not by closing it: a program that another test starts meanwhile has the file open, and
+        // with it the lock, for a moment.
+        cut.unlock().expect("the cut is done");
         drop(cut);
         writer.rotate(55 * SECOND_NS).expect("rotates");
         assert!(!first.exists(), "the cut is done");
