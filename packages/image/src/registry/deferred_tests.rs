@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::codec::kitty::parse_command;
-use std::collections::BTreeMap;
 
 const HEIGHT: u16 = 10;
 
@@ -16,10 +15,15 @@ fn deferred() -> ImageRegistry {
 
 /// Transmit and place raw pixels of one shade as `image`, 8 pixels wide and 16 a row.
 fn place(registry: &mut ImageRegistry, image: u32, shade: u8, row: u16, rows: u32) {
+    place_at(registry, 0, image, shade, row, rows);
+}
+
+/// [`place`] at `layer`.
+fn place_at(registry: &mut ImageRegistry, layer: u64, image: u32, shade: u8, row: u16, rows: u32) {
     let height = rows * 16;
     let pixels = [shade, 2, 3].repeat(8 * height as usize);
     let text = crate::codec::base64::base64_encode(&pixels);
-    let body = format!("Ga=T,f=24,i={image},s=8,v={height};{text}");
+    let body = format!("Ga=T,f=24,i={image},z={layer},s=8,v={height};{text}");
     let at = ImagePosition { row, col: 0 };
     let command = parse_command(body.as_bytes(), at).unwrap();
     registry.handle_event(
@@ -63,19 +67,19 @@ fn finish_all(registry: &mut ImageRegistry) {
 /// What a client shows, from the deltas it is sent.
 #[derive(Default)]
 struct Client {
-    images: BTreeMap<u64, PaneImage>,
+    /// Lowest first.
+    images: Vec<PaneImage>,
     sequence: u64,
 }
 
 impl Client {
     fn update(&mut self, registry: &ImageRegistry) {
         let delta = registry.delta_since(self.sequence);
-        for id in delta.removed {
-            self.images.remove(&id);
-        }
+        self.images
+            .retain(|image| !delta.removed.contains(&image.id));
         for image in delta.added {
             assert!(image.payload.raw.is_some(), "sent without its bytes");
-            self.images.insert(image.id, image);
+            self.images.push(image);
         }
         self.sequence = delta.sequence;
     }
@@ -83,7 +87,24 @@ impl Client {
     /// The first channel of each image's first pixel.
     fn shades(&self) -> Vec<u8> {
         let shade = |image| crate::compositor::clipping::decoded(image).unwrap().data[0];
-        self.images.values().map(shade).collect()
+        self.images.iter().map(shade).collect()
+    }
+}
+
+/// Of any two images that overlap, the same one is over the other in both.
+#[track_caller]
+fn assert_same_overlaps(shown: &[PaneImage], expected: &[PaneImage], seed: u64) {
+    let rows = |image: &PaneImage| {
+        let top = image.position.row;
+        top..top + image.cell_size.rows
+    };
+    for (index, over) in expected.iter().enumerate() {
+        for under in &expected[..index] {
+            if rows(under).start < rows(over).end && rows(over).start < rows(under).end {
+                let place = |id| shown.iter().position(|image| image.id == id).unwrap();
+                assert!(place(under.id) < place(over.id), "seed {seed}");
+            }
+        }
     }
 }
 
@@ -192,12 +213,13 @@ fn deferred_work_ends_as_work_done_at_once() {
         let mut alternate = false;
         for step in 0..40 {
             let (kind, a, b, c) = (draw(12), draw(3), draw(10), draw(5));
+            let layer = draw(3);
             if kind == 8 {
                 alternate = !alternate;
             }
             #[allow(clippy::cast_possible_truncation)] // All are below 13.
             let act = |registry: &mut ImageRegistry| match kind {
-                0..=4 => place(registry, a as u32 + 1, step, b as u16, c as u32 + 1),
+                0..=4 => place_at(registry, layer, a as u32 + 1, step, b as u16, c as u32 + 1),
                 5 | 6 => registry.scroll_up(a as u16 + 1).unwrap(),
                 7 => delete(registry, a as u32 + 1),
                 8 => registry.set_alternate_screen(alternate),
@@ -229,8 +251,10 @@ fn deferred_work_ends_as_work_done_at_once() {
             assert_eq!(as_sent(&later), as_sent(&at_once), "seed {seed}");
             let mut shown = as_sent(&later);
             shown.sort_by_key(|image| image.id);
-            let clients = client.images.values().cloned().collect::<Vec<_>>();
+            let mut clients = client.images.clone();
+            clients.sort_by_key(|image| image.id);
             assert_eq!(clients, shown, "seed {seed}");
+            assert_same_overlaps(&client.images, &later.delta_since(0).added, seed);
             assert!(later.replaced.is_empty(), "seed {seed}");
             alternate = !alternate;
             at_once.set_alternate_screen(alternate);

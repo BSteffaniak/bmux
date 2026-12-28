@@ -173,7 +173,8 @@ struct Replica {
 struct ReplicaImages {
     /// Whose they are: a restarted pane starts over, which clients are told.
     registry: Arc<Mutex<bmux_image::ImageRegistry>>,
-    shown: std::collections::BTreeMap<u64, bmux_image::PaneImage>,
+    /// Lowest first.
+    shown: Vec<bmux_image::PaneImage>,
     /// The last change taken.
     sequence: u64,
 }
@@ -772,11 +773,27 @@ impl Panes {
                         raw.map(bmux_image::ImageBytes::checksum),
                     )
                 };
-                let shown = shown.values().map(describe).collect::<Vec<_>>();
-                let expected = expected.iter().map(describe).collect::<Vec<_>>();
-                if shown == expected {
+                // Both are lowest first. Images that do not overlap may lie either way round.
+                let pairs = |images: &[bmux_image::PaneImage]| {
+                    let mut pairs = std::collections::BTreeSet::new();
+                    for (index, upper) in images.iter().enumerate() {
+                        let over = images[..index].iter().filter(|lower| overlap(lower, upper));
+                        pairs.extend(over.map(|lower| (lower.id, upper.id)));
+                    }
+                    pairs
+                };
+                let stacked = pairs(shown) == pairs(&expected);
+                let by_id = |images: &[bmux_image::PaneImage]| {
+                    let mut images = images.iter().map(describe).collect::<Vec<_>>();
+                    images.sort_by_key(|image| image.0);
+                    images
+                };
+                let same = by_id(shown) == by_id(&expected);
+                if same && stacked {
                     Ok(())
                 } else {
+                    let shown = shown.iter().map(describe).collect::<Vec<_>>();
+                    let expected = expected.iter().map(describe).collect::<Vec<_>>();
                     let registry = lock(&pane_ref.image_registry);
                     let live = registry.images().iter().map(describe).collect::<Vec<_>>();
                     Err(format!(
@@ -1334,6 +1351,28 @@ pub(crate) fn record_release(leader: u64) {
     }
 }
 
+/// Whether two images cover a cell in common.
+#[cfg(feature = "image-registry")]
+fn overlap(one: &bmux_image::PaneImage, other: &bmux_image::PaneImage) -> bool {
+    let apart = |at: u16, length: u16, other_at: u16, other_length: u16| {
+        length == 0
+            || other_length == 0
+            || at.saturating_add(length) <= other_at
+            || other_at.saturating_add(other_length) <= at
+    };
+    !apart(
+        one.position.row,
+        one.cell_size.rows,
+        other.position.row,
+        other.cell_size.rows,
+    ) && !apart(
+        one.position.col,
+        one.cell_size.cols,
+        other.position.col,
+        other.cell_size.cols,
+    )
+}
+
 /// Take what changed in `pane`'s images, as a client does when it is told of them (and once at
 /// first).
 #[cfg(feature = "image-registry")]
@@ -1347,18 +1386,19 @@ fn take_images(
     }
     let images = images.get_or_insert_with(|| ReplicaImages {
         registry: Arc::clone(&pane.image_registry),
-        shown: std::collections::BTreeMap::new(),
+        shown: Vec::new(),
         sequence: 0,
     });
     let delta = lock(&pane.image_registry).delta_since(images.sequence);
-    for id in delta.removed {
-        images.shown.remove(&id);
-    }
+    // Without a list of what was removed, it names again what the client has.
+    images.shown.retain(|image| {
+        !delta.removed.contains(&image.id) && !delta.added.iter().any(|new| new.id == image.id)
+    });
     for image in delta.added {
         if image.payload.raw.is_none() {
             return Err(format!("image {} was sent without its bytes", image.id));
         }
-        images.shown.insert(image.id, image);
+        images.shown.push(image);
     }
     images.sequence = delta.sequence;
     Ok(())

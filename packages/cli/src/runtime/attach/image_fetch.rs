@@ -110,6 +110,8 @@ pub(super) struct ImageFetch {
     asked: Option<Asked>,
     answer: BackgroundCall<Result<Answer, String>>,
     waiting: Vec<Waiting>,
+    /// The images of each pane as the server stacks them, lowest first, with those waiting.
+    stacks: BTreeMap<Uuid, Vec<u64>>,
     /// The contents being fetched, as they arrive. The task ends with its receiver.
     arriving: Option<mpsc::UnboundedReceiver<(u64, Fetched)>>,
     /// Images changed while the contents were under way.
@@ -141,6 +143,7 @@ impl ImageFetch {
             asked: None,
             answer: BackgroundCall::new(),
             waiting: Vec::new(),
+            stacks: BTreeMap::new(),
             arriving: None,
             stale: false,
             failed: 0,
@@ -405,6 +408,10 @@ impl ImageFetch {
                             &delta.removed,
                             delta.added,
                         );
+                        // It gives them as they changed. Ids count up as images are placed.
+                        if let Some(images) = view.pane_images.get_mut(&delta.pane_id) {
+                            images.sort_by_key(|image| image.id);
+                        }
                     }
                 }
             }
@@ -412,11 +419,26 @@ impl ImageFetch {
                 let held = view.held_images.clone();
                 held.lock().enter(answer.epoch);
                 self.waiting.clear();
+                self.stacks.retain(|pane, _| has_pane(view, *pane));
                 let mut missing = BTreeMap::new();
                 for delta in answer.deltas {
                     if !current(view, delta.pane_id) {
                         continue;
                     }
+                    let stack = self.stacks.entry(delta.pane_id).or_default();
+                    if view
+                        .image_sequences
+                        .get(&delta.pane_id)
+                        .is_none_or(|it| *it == 0)
+                    {
+                        stack.clear();
+                    }
+                    // Without a list of what was removed, it names again what is known.
+                    stack.retain(|id| {
+                        !delta.removed.contains(id)
+                            && !delta.added.iter().any(|image| image.id == *id)
+                    });
+                    stack.extend(delta.added.iter().map(|image| image.id));
                     let mut ready = Vec::new();
                     for image in delta.added {
                         let bytes = held.lock().get(image.content.id);
@@ -434,6 +456,9 @@ impl ImageFetch {
                     }
                     applied.updated |=
                         place(view, delta.pane_id, delta.sequence, &delta.removed, ready);
+                    if let Some(images) = view.pane_images.get_mut(&delta.pane_id) {
+                        sort_as(images, stack);
+                    }
                 }
                 if let Some(services) = services
                     && !missing.is_empty()
@@ -480,6 +505,9 @@ impl ImageFetch {
                 } else if view.attached_id == image.session && sequence == image.sequence {
                     let images = view.pane_images.entry(image.pane).or_default();
                     images.push(placed(&image.image, Arc::clone(bytes)));
+                    if let Some(stack) = self.stacks.get(&image.pane) {
+                        sort_as(images, stack);
+                    }
                     updated |= redraw(view, image.pane);
                 } else {
                     self.stale = true;
@@ -523,10 +551,21 @@ fn place(
         return changed && redraw(view, pane);
     }
     let before = images.len();
-    images.retain(|image| !removed.contains(&image.id));
+    // A server that no longer knows what changed names again what the pane has already.
+    images.retain(|image| {
+        !removed.contains(&image.id) && !added.iter().any(|added| added.id == image.id)
+    });
     let changed = images.len() != before || !added.is_empty();
     images.extend(added);
     changed && redraw(view, pane)
+}
+
+/// Put `images` in the order of their ids in `stack`.
+pub(super) fn sort_as(images: &mut [AttachPaneImage], stack: &[u64]) {
+    images.sort_by_key(|image| {
+        let place = stack.iter().position(|id| *id == image.id);
+        place.unwrap_or(usize::MAX)
+    });
 }
 
 /// Whether `pane` is still open in the view's layout.
@@ -1047,6 +1086,10 @@ mod tests {
         fn parts(&self) -> usize {
             self.0.lock().unwrap().parts
         }
+
+        fn sent(&self) -> usize {
+            self.0.lock().unwrap().sent
+        }
     }
 
     fn view() -> AttachViewState {
@@ -1087,6 +1130,43 @@ mod tests {
         ask_again: false,
     };
 
+    fn shown_ids(view: &AttachViewState) -> Vec<u64> {
+        shown(view).into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// The server gives images lowest first, and what it removes and adds goes on top.
+    #[switchy_async::test]
+    async fn images_lie_as_the_server_stacks_them_whenever_they_arrive() {
+        let (server, mut view) = (Server::default(), view());
+        let mut fetch = ImageFetch::new(false);
+        let (large, small, tiny) = (noise(1, 300_000), noise(2, 5000), noise(3, 50));
+        server.show(1, &[], &[(9, 1, &large), (3, 2, &small), (5, 3, &tiny)]);
+        ask(&mut fetch, &mut view, &server).await;
+        assert_eq!(shown_ids(&view), [9, 3, 5], "the lowest arrived last");
+        // The lowest is replaced by one still to be fetched, those over it are put there again.
+        let other = noise(4, 400_000);
+        let over: [(u64, u64, &[u8]); 2] = [(3, 2, &small), (5, 3, &tiny)];
+        server.show(2, &[9, 3, 5], &[(10, 4, &other), over[0], over[1]]);
+        let sent = server.sent();
+        ask(&mut fetch, &mut view, &server).await;
+        assert_eq!(shown_ids(&view), [10, 3, 5]);
+        // In how many parts depends on which of those asked for at once comes back first.
+        assert_eq!(server.sent() - sent, other.len(), "only it is fetched");
+        // One that no longer knows what changed names all there are, in another order.
+        server.show(3, &[], &[over[1], (10, 4, &other), over[0]]);
+        ask(&mut fetch, &mut view, &server).await;
+        assert_eq!(shown_ids(&view), [5, 10, 3]);
+        // An older server gives them as they changed; its ids count up as they are placed.
+        view.pane_images
+            .get_mut(&PANE)
+            .unwrap()
+            .sort_by_key(|image| image.id);
+        server.0.lock().unwrap().without_contents = true;
+        ask(&mut fetch, &mut view, &server).await;
+        ask(&mut fetch, &mut view, &server).await;
+        assert_eq!(shown_ids(&view), [3, 5, 7, 10]);
+    }
+
     #[switchy_async::test]
     async fn images_larger_than_a_reply_arrive_and_are_fetched_once() {
         for remote in [false, true] {
@@ -1096,7 +1176,7 @@ mod tests {
             server.show(1, &[], &[(1, 1, &large), (2, 2, &small)]);
             assert_eq!(ask(&mut fetch, &mut view, &server).await, SHOWN);
             // What takes least showed first.
-            assert_eq!(shown(&view), [(2, small.clone()), (1, large.clone())]);
+            assert_eq!(shown(&view), [(1, large.clone()), (2, small.clone())]);
             assert!(view.dirty.needs_render(), "nothing would draw the images");
 
             // Moved, or shown again after the view forgot its images: nothing is fetched.

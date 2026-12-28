@@ -502,6 +502,7 @@ async fn at_hand(
     let mut to_cut = Vec::new();
     let ids = named.images.iter().map(|named| named.image.content.id);
     let at_hand = held.lock().get_all(named.epoch, ids);
+    let stack: Vec<_> = named.images.iter().map(|named| named.image.id).collect();
     for (named, bytes) in named.images.into_iter().zip(at_hand) {
         let image = named.image;
         let Some(bytes) = bytes else {
@@ -537,7 +538,7 @@ async fn at_hand(
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
         whole.extend(cut);
-        whole.sort_by_key(|image| image.id);
+        super::image_fetch::sort_as(&mut whole, &stack);
     }
     let mut contents: Vec<_> = contents.into_values().collect();
     // What takes least shows first.
@@ -794,6 +795,47 @@ mod tests {
             }
             .reusable_capture(request.session, None, Some((80, 24)))
         );
+    }
+
+    /// Images cut to the window lie where the server put them among the whole ones.
+    #[cfg(feature = "image-kitty")]
+    #[switchy_async::test]
+    async fn cut_images_keep_their_place_among_whole_ones() {
+        use bmux_pane_runtime_plugin_api::attach_captured_images_v1::{
+            CapturedImage, CapturedImages,
+        };
+        use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
+            ImageContent, ImageProtocol, PaneImage,
+        };
+        let png = bmux_raster::encode_png(8, 32, 4, &[9; 8 * 32 * 4]).unwrap();
+        let epoch = Uuid::from_u128(7);
+        let held = super::super::held_images::HeldImages::default();
+        held.lock().enter(epoch);
+        held.lock().insert(1, &png.clone().into());
+        let image = |(id, hidden_rows)| CapturedImage {
+            image: PaneImage {
+                id,
+                protocol: ImageProtocol::KittyGraphics,
+                content: ImageContent {
+                    id: 1,
+                    length: png.len() as u64,
+                    checksum: 0,
+                },
+                position_row: 0,
+                position_col: 0,
+                cell_rows: 2,
+                cell_cols: 1,
+                pixel_width: 8,
+                pixel_height: 32,
+            },
+            hidden_rows,
+        };
+        let images = [(8, 0), (6, 1), (7, 0), (2, 1)].map(image).to_vec();
+        let named = CapturedImages { epoch, images };
+        let (images, missing) = at_hand(named, held, 80, 10).await.unwrap();
+        assert!(missing.is_none());
+        let ids: Vec<_> = images.iter().map(|image| image.id).collect();
+        assert_eq!(ids, [8, 6, 7, 2]);
     }
 
     #[switchy_async::test]

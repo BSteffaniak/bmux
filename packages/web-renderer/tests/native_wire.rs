@@ -196,14 +196,14 @@ fn version_six_round_trips_draws_layers_and_a_frame_without_draws() {
     let native = native.without_native_underlays();
     assert_eq!(decoded, native);
     assert_eq!(decoded.native_pictures(), native.native_pictures());
-    // Images stack with the draw by paint order: "below" (first key) under it, "above" over.
+    // Images stack with the draw by paint order: "below" under it, "above" over.
     let keys: Vec<_> = decoded
         .image_scene()
         .placements()
         .map(|placement| placement.key.as_str().to_owned())
         .collect();
-    assert_eq!(keys, ["above", "below"]);
-    assert_eq!(decoded.image_layers(), &[1, 0]);
+    assert_eq!(keys, ["below", "above"]);
+    assert_eq!(decoded.image_layers(), &[0, 1]);
     let cells = frame(PictureCapabilities::CELLS_ONLY, 0.0, 1);
     assert_eq!(
         decode_binary(&encode_picture_binary(&cells).unwrap(), None).unwrap(),

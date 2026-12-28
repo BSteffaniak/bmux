@@ -319,6 +319,9 @@ fn paint_surface(
         // The snapshot contains the complete reconciled scene. Its host
         // contribution is frame-scoped so removing the embedding removes it.
         image.lifecycle = ImageLifecycle::Frame;
+        // They come in the order they are drawn: a layer above the text is not to lift them over
+        // images of the surface around this one.
+        image.z = image.z.min(0);
         child.push_image(ImageContribution::Present(image));
     }
 }
@@ -616,6 +619,7 @@ mod tests {
                             image.key.as_str(),
                         ));
                         image.lifecycle = ImageLifecycle::Frame;
+                        image.z = image.z.min(0);
                         child.push_image(ImageContribution::Present(image));
                     }
                 },

@@ -287,6 +287,30 @@ Supported decode formats in exports:
 - **Kitty**: Raw RGB/RGBA pixels and PNG-compressed payloads
 - **iTerm2**: PNG, JPEG, GIF, and BMP via the `image` crate
 
+## Overlapping images
+
+Images that overlap always lie in the same order: while they are shown live, in frozen
+scrollback, after you attach again, in bterm, and in a terminal bmux passes them on to.
+
+- A Kitty image with a higher `z` is over one with a lower `z`. Sixel and iTerm2 images count as
+  `z=0`. `z` counts among the images of one pane only.
+- Otherwise the later one is on top. For Kitty images that is the image whose data was sent later,
+  whenever it is placed; of two placements of one image, the one made later. An image whose data
+  is sent again under its id, or a placement made again under its ids, stays where it was. One
+  that is deleted with its data and sent again is new.
+
+This differs from the Kitty graphics protocol as it is written, which puts the image with the
+lower id below. Kitty itself does not do that: it compares when images were first sent, which we
+checked in Kitty 0.49.2 with ids that count down. bmux does what Kitty does, so programs made with
+Kitty look the same, and the one rule also fits images of the other protocols, which have no ids.
+
+Not done yet: an image with a negative `z` lies below the other images, but still over the text of
+its pane. Kitty shows the text over it.
+
+With Sixel and iTerm2 a picture cannot be changed below another: those over it are sent to your
+terminal again. Only the ones that overlap it are, so a video beside or below other images costs
+little more than its own pictures. A Kitty terminal keeps the images and is only told their order.
+
 ## Images over a connection
 
 Your terminal and the bmux server exchange images apart from the text of your panes. The server

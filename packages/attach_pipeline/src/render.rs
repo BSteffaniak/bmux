@@ -7052,7 +7052,8 @@ mod tests {
         assert!(first.contains("\u{1b}_Ga=t,"), "{first:?}");
         assert!(first.contains(",q=2;"), "{first:?}");
         assert!(first.contains("\u{1b}[2;3H\u{1b}_Ga=p,"), "{first:?}");
-        assert!(first.contains(",z=8,c=4,r=1,q=2"), "{first:?}");
+        // The only image, so the lowest of those over the text.
+        assert!(first.contains(",z=0,c=4,r=1,q=2"), "{first:?}");
 
         let (queued, second) = with_graphics(&mut kitty_host, |canvas| {
             queue_render_items(

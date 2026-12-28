@@ -146,10 +146,22 @@ impl DamageTracker {
                     }
                 }
                 if old.images() != next.images() {
+                    // Images both show, but with others on top.
+                    let both = |shown: &[std::sync::Arc<bmux_tui::image::ImagePlacement>],
+                                other: &[std::sync::Arc<bmux_tui::image::ImagePlacement>]| {
+                        let mut keys = shown.iter().map(|image| image.key.clone()).collect::<Vec<_>>();
+                        keys.retain(|key| other.iter().any(|image| image.key == *key));
+                        keys
+                    };
+                    let restacked = both(old.images(), next.images())
+                        .into_iter()
+                        .zip(both(next.images(), old.images()))
+                        .filter_map(|(old, next)| (old != next).then_some(next))
+                        .collect::<Vec<_>>();
                     for image in old.images().iter().chain(next.images()) {
                         let a = old.images().iter().find(|a| a.key == image.key);
                         let b = next.images().iter().find(|b| b.key == image.key);
-                        if a != b {
+                        if a != b || restacked.contains(&image.key) {
                             let rect = image.clip.intersection(image.destination);
                             let mut rect = pixels(rect, scaled);
                             rect[0] += origin[0];
@@ -189,6 +201,10 @@ impl DamageTracker {
                 if old.image_scene().get(&image.key) != next.image_scene().get(&image.key) {
                     regions.push(pixels(image.clip.intersection(image.destination), cell));
                 }
+            }
+            // The same images, but others on top.
+            for image in next.image_scene().restacked(old.image_scene()) {
+                regions.push(pixels(image.clip.intersection(image.destination), cell));
             }
         }
         if old.cursor() != next.cursor() {
@@ -691,6 +707,51 @@ mod tests {
             .plan(&moved, [8.0, 16.0], [0.0, 0.0, 64.0, 32.0], true)
             .regions;
         assert!(regions.contains(&[0.0, 0.0, 16.0, 16.0]), "{regions:?}");
+    }
+
+    /// The same images in another order show another picture where they overlap.
+    #[test]
+    fn images_that_change_places_are_repainted() {
+        use bmux_tui::{geometry::Rect, image};
+        let state = bmux_tui::presentation::PresentationState::new(Rect::new(0, 0, 8, 4));
+        let frame = |keys: [&str; 2]| {
+            std::sync::Arc::new(
+                state
+                    .prepare(bmux_tui::damage::Damage::Full, |cx| {
+                        for key in keys {
+                            let place = Rect::new(if key == "a" { 1 } else { 2 }, 1, 2, 1);
+                            cx.push_image(bmux_tui::image::ImageContribution::Present(
+                                image::ImagePlacement {
+                                    key: image::ImageKey::new(key),
+                                    payload: image::ImagePayload::Png {
+                                        bytes: vec![1].into(),
+                                        width: 1,
+                                        height: 1,
+                                    },
+                                    destination: place,
+                                    fit: image::ImageFit::Stretch,
+                                    allocation: None,
+                                    clip: place,
+                                    lifecycle: image::ImageLifecycle::Frame,
+                                    z: 0,
+                                },
+                            ));
+                        }
+                    })
+                    .unwrap(),
+            )
+        };
+        let mut tracker = DamageTracker::default();
+        tracker.committed(frame(["a", "b"]));
+        let screen = [0.0, 0.0, 64.0, 64.0];
+        let plan = |next: std::sync::Arc<PreparedPresentation>| {
+            tracker.plan(&next, [8.0, 16.0], screen, true).regions
+        };
+        assert!(plan(frame(["a", "b"])).is_empty());
+        let regions = plan(frame(["b", "a"]));
+        let painted = |x: f32| regions.iter().any(|it| it[0] <= x && x < it[0] + it[2]);
+        assert!(painted(20.0), "where they overlap: {regions:?}");
+        assert!(!painted(40.0), "{regions:?}");
     }
 
     #[test]

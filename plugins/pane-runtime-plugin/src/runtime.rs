@@ -14056,7 +14056,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             let since = since_sequences.get(i).copied().unwrap_or(0);
             #[cfg(feature = "image-registry")]
             if let Ok(reg) = pane.image_registry.lock() {
-                let delta = reg.delta_since(since);
+                let delta = reg.changes_since(since);
                 result.push(delta.to_ipc(*pane_id, payload_codec));
             }
             #[cfg(not(feature = "image-registry"))]

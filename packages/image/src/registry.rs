@@ -193,6 +193,18 @@ pub struct ImageLimits {
 #[cfg(feature = "kitty")]
 const KITTY_IMAGE_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 
+/// Where an image lies among those it overlaps, lowest first: Kitty's rule for its images. Others
+/// have no layer and are created as they are placed, so they lie in the order of placement.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct StackPlace {
+    /// Kitty's `z`.
+    layer: i32,
+    /// When the image was created: data sent again under an id does not create it again.
+    created: u64,
+    /// When the placement was created: placing it again does not either.
+    placed: u64,
+}
+
 /// Per-pane image storage with scroll tracking and delta queries.
 #[derive(Clone)]
 #[allow(dead_code)] // Fields used when image features are enabled; dead in minimal feature combos
@@ -205,6 +217,10 @@ pub struct ImageRegistry {
     /// Height used for subsequent live scroll projections.
     viewport_height: u16,
     next_id: u64,
+    /// Where each image lies among the others.
+    stack: std::collections::BTreeMap<u64, StackPlace>,
+    /// Counts what [`StackPlace`] calls created.
+    created: u64,
     /// Monotonic sequence counter; incremented on every change of the live images.
     sequence: u64,
     /// Maximum number of images kept per pane.
@@ -229,6 +245,9 @@ pub struct ImageRegistry {
     kitty_transmitted: std::collections::BTreeMap<u32, crate::model::KittyTransmittedImage>,
     #[cfg(feature = "kitty")]
     kitty_placements: std::collections::BTreeMap<(u32, u32), u64>,
+    /// When the Kitty images that are transmitted or placed were created.
+    #[cfg(feature = "kitty")]
+    kitty_created: std::collections::BTreeMap<u32, u64>,
     /// Accumulator for kitty chunked transmissions.
     #[cfg(feature = "kitty")]
     kitty_pending_chunks: std::collections::BTreeMap<u32, KittyChunkAccumulator>,
@@ -305,7 +324,7 @@ impl ImageHistorySnapshot {
         mut map: impl FnMut(i64, u16) -> std::io::Result<(i64, u16)>,
     ) -> std::io::Result<Vec<(PaneImage, u16)>> {
         let mut placed = Vec::new();
-        for (image, row) in self.registry.history.values() {
+        for (image, row) in self.registry.stacked() {
             let (row, col) = map(*row, image.position.col)?;
             let end = row.saturating_add(i64::from(image.cell_size.rows));
             if col >= width || row >= i64::from(height) || end <= 0 {
@@ -440,6 +459,8 @@ impl ImageRegistry {
         }
         registry.sequence = source.sequence;
         registry.next_id = source.next_id;
+        registry.stack.clone_from(&source.stack);
+        registry.created = source.created;
         *budget = remaining;
         Ok(ImageHistorySnapshot { registry })
     }
@@ -469,6 +490,8 @@ impl ImageRegistry {
             normal_screen: None,
             viewport_height: u16::MAX,
             next_id: 1,
+            stack: std::collections::BTreeMap::new(),
+            created: 0,
             sequence: 0,
             max_images,
             max_bytes,
@@ -482,6 +505,8 @@ impl ImageRegistry {
             kitty_transmitted: std::collections::BTreeMap::new(),
             #[cfg(feature = "kitty")]
             kitty_placements: std::collections::BTreeMap::new(),
+            #[cfg(feature = "kitty")]
+            kitty_created: std::collections::BTreeMap::new(),
             #[cfg(feature = "kitty")]
             kitty_pending_chunks: std::collections::BTreeMap::new(),
             #[cfg(feature = "kitty")]
@@ -529,6 +554,7 @@ impl ImageRegistry {
         let old_ids = self.images.iter().map(|image| image.id).collect::<Vec<_>>();
         let sequence = self.sequence;
         let next_id = self.next_id;
+        let created = self.created;
         let log = std::mem::take(&mut self.change_log);
         if alternate {
             let mut empty = Self::with_limits(self.unbudgeted_limits());
@@ -541,6 +567,7 @@ impl ImageRegistry {
             *self = *normal;
         }
         self.next_id = next_id;
+        self.created = created;
         // Without images on either screen clients see no change ([`Self::note_live_change`]).
         self.sequence = sequence + u64::from(!old_ids.is_empty() || !self.images.is_empty());
         self.change_log = log;
@@ -662,6 +689,30 @@ impl ImageRegistry {
         cell_size: ImageCellSize,
         pixel_size: ImagePixelSize,
     ) {
+        let now = self.create();
+        let place = StackPlace {
+            layer: 0,
+            created: now,
+            placed: now,
+        };
+        self.add_image_at(place, protocol, payload, position, cell_size, pixel_size);
+    }
+
+    const fn create(&mut self) -> u64 {
+        self.created += 1;
+        self.created
+    }
+
+    #[allow(dead_code)] // Called from add_image which is feature-gated
+    fn add_image_at(
+        &mut self,
+        place: StackPlace,
+        protocol: ImageProtocol,
+        payload: ImagePayload,
+        position: ImagePosition,
+        cell_size: ImageCellSize,
+        pixel_size: ImagePixelSize,
+    ) {
         // The image as the program sent it or as it is passed on, whichever is larger: not both
         // together, or a screenful of raw pixels would be over a limit it is well within.
         let largest = payload.raw.as_deref().map_or(0, <[u8]>::len).max(
@@ -697,6 +748,7 @@ impl ImageRegistry {
             });
         }
         self.history.insert(id, (image, i64::from(position.row)));
+        self.stack.insert(id, place);
         self.compact_change_log();
         self.enforce_limits();
     }
@@ -805,6 +857,13 @@ impl ImageRegistry {
     /// Charge what this registry (and a hidden normal screen) holds to its budget.
     fn settle(&mut self) {
         self.drop_replaced();
+        self.stack.retain(|id, _| self.history.contains_key(id));
+        #[cfg(feature = "kitty")]
+        self.kitty_created.retain(|id, _| {
+            self.kitty_transmitted.contains_key(id)
+                || self.kitty_pending_chunks.contains_key(id)
+                || self.kitty_placements.keys().any(|(placed, _)| placed == id)
+        });
         let held = self.retained_bytes();
         self.charge.set(held);
         if let Some(normal) = self.normal_screen.as_mut() {
@@ -1062,6 +1121,42 @@ impl ImageRegistry {
         self.settle();
     }
 
+    /// Where the image lies; one nobody said it of, by its id.
+    fn place_of(&self, id: u64) -> StackPlace {
+        self.stack.get(&id).copied().unwrap_or(StackPlace {
+            layer: 0,
+            created: id,
+            placed: id,
+        })
+    }
+
+    /// The retained images and their rows, lowest first.
+    fn stacked(&self) -> Vec<&(PaneImage, i64)> {
+        let mut images = self.history.values().collect::<Vec<_>>();
+        images.sort_by_key(|(image, _)| self.place_of(image.id));
+        images
+    }
+
+    /// The live images, lowest first.
+    fn stacked_live(&self) -> Vec<&PaneImage> {
+        let mut images = self.images.iter().collect::<Vec<_>>();
+        images.sort_by_key(|image| self.place_of(image.id));
+        images
+    }
+
+    /// Have `images`, given lowest first, lie in that order.
+    fn stack_as_given(&mut self, images: impl Iterator<Item = u64>) {
+        for id in images {
+            let now = self.create();
+            let place = StackPlace {
+                layer: 0,
+                created: now,
+                placed: now,
+            };
+            self.stack.insert(id, place);
+        }
+    }
+
     /// Get all images currently in the registry.
     pub fn images(&self) -> &[PaneImage] {
         &self.images
@@ -1081,7 +1176,7 @@ impl ImageRegistry {
             .collect()
     }
 
-    /// Cut what [`ImageHistorySnapshot::placed_in_window`] gave to that window.
+    /// Cut what [`ImageHistorySnapshot::placed_in_window`] gave to that window, in the order given.
     ///
     /// # Errors
     /// When an image that has to be cut cannot be decoded or encoded again.
@@ -1091,6 +1186,7 @@ impl ImageRegistry {
         height: u16,
     ) -> std::io::Result<Vec<PaneImage>> {
         let mut registry = Self::default();
+        registry.stack_as_given(images.iter().map(|(image, _)| image.id));
         for (image, hidden) in images {
             let row = i64::from(image.position.row) - i64::from(hidden);
             registry.history.insert(image.id, (image, row));
@@ -1111,6 +1207,7 @@ impl ImageRegistry {
         height: u16,
     ) -> std::io::Result<Vec<PaneImage>> {
         let mut registry = Self::default();
+        registry.stack_as_given(images.iter().map(|image| image.id));
         for image in images {
             registry.history.insert(
                 image.id,
@@ -1134,12 +1231,10 @@ impl ImageRegistry {
             .replaced
             .values()
             .collect::<std::collections::BTreeSet<_>>();
-        self.history
-            .iter()
-            .filter(|(id, _)| !replaced.contains(id))
-            .filter_map(|(_, (image, row))| {
-                project_image(image, row.saturating_add(offset), height)
-            })
+        self.stacked()
+            .into_iter()
+            .filter(|(image, _)| !replaced.contains(&image.id))
+            .filter_map(|(image, row)| project_image(image, row.saturating_add(offset), height))
             .collect()
     }
 
@@ -1149,8 +1244,8 @@ impl ImageRegistry {
             .replaced
             .values()
             .collect::<std::collections::BTreeSet<_>>();
-        self.images
-            .iter()
+        self.stacked_live()
+            .into_iter()
             .filter(|live| !replaced.contains(&live.id))
             .filter_map(|live| self.history.get(&live.id).map(|source| (live, source)))
             .filter_map(|(live, (image, row))| {
@@ -1173,7 +1268,10 @@ impl ImageRegistry {
     /// [`Self::work`]; whole ones without their bytes do in any deferred registry.
     fn project_live(&self, height: u16, later: bool) -> std::io::Result<Vec<PaneImage>> {
         if !self.deferred {
-            return self.project_viewport(0, height);
+            // Oldest first, as below: that is the order limits remove them in.
+            let mut images = self.project_viewport(0, height)?;
+            images.sort_by_key(|image| image.id);
+            return Ok(images);
         }
         self.history
             .values()
@@ -1336,13 +1434,27 @@ impl ImageRegistry {
         self.settle();
     }
 
-    /// The live images that wait for nothing.
+    /// The live images that wait for nothing, lowest first.
     fn ready(&self) -> impl Iterator<Item = &PaneImage> {
-        self.images.iter().filter(|image| !self.waits(image))
+        let images = self.stacked_live().into_iter();
+        images.filter(|image| !self.waits(image))
     }
 
-    /// Compute a delta since the given sequence number.
+    /// Compute a delta since the given sequence number, for a client that drops the images removed
+    /// and puts those added on top, in their order. Images that lie over a changed one are among
+    /// both, though they are what they were, so that they are over it again; those that overlap
+    /// none of them are not.
     pub fn delta_since(&self, since_sequence: u64) -> ImageDelta {
+        self.delta(since_sequence, true)
+    }
+
+    /// [`Self::delta_since`] with the changed images alone, for clients that are sent the bytes of
+    /// all that is added and order the images by themselves.
+    pub fn changes_since(&self, since_sequence: u64) -> ImageDelta {
+        self.delta(since_sequence, false)
+    }
+
+    fn delta(&self, since_sequence: u64, in_order: bool) -> ImageDelta {
         if since_sequence == 0 || since_sequence >= self.sequence {
             // Either first request (full snapshot) or already up to date.
             if since_sequence == 0 {
@@ -1395,21 +1507,26 @@ impl ImageRegistry {
                 _ => None,
             })
             .collect::<std::collections::BTreeSet<_>>();
+        let gone = |id: &u64| !self.images.iter().any(|image| image.id == *id);
+        let mut removed = touched.iter().copied().filter(gone).collect::<Vec<_>>();
         let mut added = Vec::new();
-        let mut removed = Vec::new();
-        for id in touched {
-            if let Some(image) = self.images.iter().find(|image| image.id == id) {
-                if self.waits(image) {
-                    // What the client has of it stays until the rest is made.
-                    continue;
-                }
+        let mut areas = Vec::new();
+        // One that waits is left out: what the client has of it stays until the rest is made.
+        for image in self.ready() {
+            let area = bmux_tui::geometry::Rect::new(
+                image.position.col,
+                image.position.row,
+                image.cell_size.cols,
+                image.cell_size.rows,
+            );
+            let over = |lower: &bmux_tui::geometry::Rect| !lower.intersection(area).is_empty();
+            if touched.contains(&image.id) || in_order && areas.iter().any(over) {
+                areas.push(area);
                 // Consumers apply removals before additions. Include the ID
                 // even when it survives so a moved/cropped placement replaces
                 // its previous projection rather than accumulating duplicates.
-                removed.push(id);
+                removed.push(image.id);
                 added.push(sent(image));
-            } else {
-                removed.push(id);
             }
         }
 
@@ -1668,7 +1785,14 @@ impl ImageRegistry {
         };
         let key = (placement.image_id, placement.placement_id);
         let retained_id = self.next_id;
+        let now = self.create();
+        let mut place = StackPlace {
+            layer: placement.z_index,
+            created: *self.kitty_created.entry(placement.image_id).or_insert(now),
+            placed: now,
+        };
         if let Some(old_id) = self.kitty_placements.remove(&key) {
+            place.placed = self.place_of(old_id).placed;
             // Clients keep the image they have until this one can be sent.
             let kept = if raw.is_some() {
                 None
@@ -1684,7 +1808,8 @@ impl ImageRegistry {
                 self.replaced.insert(retained_id, kept);
             }
         }
-        self.add_image(
+        self.add_image_at(
+            place,
             ImageProtocol::KittyGraphics,
             ImagePayload {
                 raw: raw.map(Into::into),
@@ -1784,6 +1909,8 @@ impl ImageRegistry {
                             break 'transmit;
                         }
                     };
+                    let now = self.create();
+                    self.kitty_created.entry(image_id).or_insert(now);
                     self.kitty_transmitted.insert(
                         image_id,
                         KittyTransmittedImage {
@@ -2237,6 +2364,8 @@ fn pixel_size_to_cells(
 
 #[cfg(all(test, feature = "kitty"))]
 mod deferred_tests;
+#[cfg(all(test, feature = "kitty"))]
+mod order_tests;
 
 #[cfg(test)]
 mod tests {

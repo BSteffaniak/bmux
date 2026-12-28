@@ -379,8 +379,12 @@ pub struct TuiImageCompositor {
     // Raster protocols have no reusable placement deletion. A prior footprint
     // requires its cells repainted before the next overlay.
     raster_pending: bool,
-    // The cells raster images were written over since the last repair.
-    raster_footprints: Vec<bmux_tui::geometry::Rect>,
+    // The cells raster images were written over since they were last repaired, by image.
+    raster_footprints: Vec<RasterFootprint>,
+    // The cells the frame under way repairs.
+    raster_repaired: Vec<bmux_tui::geometry::Rect>,
+    // The raster images the next render leaves as the host shows them.
+    raster_kept: std::collections::BTreeSet<ImageKey>,
     // A write failed, so what reached the host is unknown: only ED2 and a full repaint repair it.
     raster_footprints_uncertain: bool,
     // Retained bytes only grow on insertion. Unset after a trim leaves every
@@ -665,6 +669,8 @@ impl TuiImageCompositor {
         out.write_all(b"\x1b[2J")?;
         self.raster_pending = false;
         self.raster_footprints.clear();
+        self.raster_repaired.clear();
+        self.raster_kept.clear();
         self.raster_footprints_uncertain = false;
         // ED2 may discard Kitty resources too, notably after a protocol switch.
         self.kitty_state.reset(out)?;
@@ -677,12 +683,17 @@ impl TuiImageCompositor {
     /// moved or removed raster image costs its footprint, not the screen. Otherwise (after a
     /// failed write) it clears the screen and asks for every cell.
     ///
+    /// Given what `changed` in the scene since it was last rendered, it repairs only what the
+    /// changed images left; [`Self::keep_rasters`] then finds which others can stay.
+    ///
     /// # Errors
     /// Returns an output error; pending repair remains set on failure.
     pub fn prepare_output_regions(
         &mut self,
         out: &mut impl Write,
+        changed: Option<&bmux_tui::image_scene::ImageSceneDelta>,
     ) -> std::io::Result<bmux_tui::terminal::Repaint> {
+        self.raster_repaired.clear();
         if !self.raster_pending {
             return Ok(bmux_tui::terminal::Repaint::Changes);
         }
@@ -691,10 +702,58 @@ impl TuiImageCompositor {
                 .prepare_output(out)
                 .map(bmux_tui::terminal::Repaint::from);
         }
-        self.raster_pending = false;
-        Ok(bmux_tui::terminal::Repaint::Regions(std::mem::take(
-            &mut self.raster_footprints,
-        )))
+        let repaired = &mut self.raster_repaired;
+        self.raster_footprints
+            .retain(|RasterFootprint { key, area, shown }| {
+                let kept = *shown
+                    && changed.is_some_and(|changed| {
+                        !changed.removed.contains(key)
+                            && !changed.upserted.iter().any(|image| image.key == *key)
+                    });
+                if !kept && !repaired.contains(area) {
+                    repaired.push(*area);
+                }
+                kept
+            });
+        self.raster_pending = !self.raster_footprints.is_empty();
+        Ok(bmux_tui::terminal::Repaint::Regions(repaired.clone()))
+    }
+
+    /// Have the next render leave the raster images the host still shows as they are: those
+    /// neither changed, nor under cells the frame wrote (which `written` tells of an area), nor
+    /// over an image that is written again. For a frame that did not write every cell, on a host
+    /// that is the same as for the last one.
+    pub fn keep_rasters(
+        &mut self,
+        scene: &ImageScene,
+        terminal: PaneRect,
+        written: impl Fn(bmux_tui::geometry::Rect) -> bool,
+    ) {
+        let terminal =
+            bmux_tui::geometry::Rect::new(terminal.x, terminal.y, terminal.w, terminal.h);
+        let mut rewritten = std::mem::take(&mut self.raster_repaired);
+        self.raster_kept.clear();
+        // Lowest first: what is over an image written again follows it.
+        for image in scene.placements() {
+            if self.left_out.contains(&image.key) {
+                continue;
+            }
+            let footprint = raster_footprint(image, terminal);
+            let shown = self
+                .raster_footprints
+                .iter()
+                .any(|it| it.shown && it.key == image.key && it.area == footprint);
+            if shown
+                && !written(footprint)
+                && !rewritten
+                    .iter()
+                    .any(|area| !area.intersection(footprint).is_empty())
+            {
+                self.raster_kept.insert(image.key.clone());
+            } else {
+                rewritten.push(footprint);
+            }
+        }
     }
 
     fn render_candidate(
@@ -708,6 +767,8 @@ impl TuiImageCompositor {
         #[cfg(feature = "sixel")]
         self.kitty_state.set_sixel_options(config.sixel);
         self.kitty_state.begin_frame();
+        self.raster_repaired.clear();
+        let kept = std::mem::take(&mut self.raster_kept);
         // The caller renders during a transfer only when its image is not wanted any more.
         #[cfg(feature = "kitty")]
         if self.kitty_state.transferring() {
@@ -765,11 +826,26 @@ impl TuiImageCompositor {
         if host_caps.preferred_protocol() == Some(ImageProtocol::KittyGraphics) {
             self.prefetch_rasters(scene, terminal_clip, host_caps, config)?;
         }
+        // Hosts stack the images of one Kitty layer their own way, by when they were first sent:
+        // each gets the layer of its place in the scene, below the text as many as belong there.
+        let below = scene.placements().filter(|image| image.z < 0).count();
         for (index, placement) in scene.placements().enumerate() {
             if self.left_out.contains(&placement.key) {
+                // What it wrote before, if anything, is not it any more.
+                for footprint in &mut self.raster_footprints {
+                    footprint.shown &= footprint.key != placement.key;
+                }
                 continue;
             }
             self.placing = Some(index);
+            let layer =
+                i64::try_from(index).unwrap_or(i64::MAX) - i64::try_from(below).unwrap_or(i64::MAX);
+            self.kitty_state
+                .set_placement_layer(i16::try_from(layer).unwrap_or(if layer < 0 {
+                    i16::MIN
+                } else {
+                    i16::MAX
+                }));
             if placement
                 .allocation
                 .is_some_and(|bounds| !bounds.covers(placement.destination))
@@ -871,6 +947,10 @@ impl TuiImageCompositor {
                 self.trim_sources();
                 continue;
             }
+            if kept.contains(&placement.key) && unchanged {
+                self.trim_sources();
+                continue;
+            }
             #[cfg(feature = "sixel")]
             let whole = Arc::clone(&source);
             let image = if placement.fit == bmux_tui::image::ImageFit::Contain
@@ -884,12 +964,15 @@ impl TuiImageCompositor {
             if host_caps.preferred_protocol() != Some(ImageProtocol::KittyGraphics) {
                 // Set before writes: even a partial raster sequence needs repair.
                 self.raster_pending = true;
-                let footprint = placement
-                    .destination
-                    .intersection(placement.clip)
-                    .intersection(terminal_clip);
-                if !footprint.is_empty() && !self.raster_footprints.contains(&footprint) {
-                    self.raster_footprints.push(footprint);
+                let area = raster_footprint(placement, terminal_clip);
+                self.raster_footprints
+                    .retain(|it| it.key != placement.key || it.area != area);
+                if !area.is_empty() {
+                    self.raster_footprints.push(RasterFootprint {
+                        key: placement.key.clone(),
+                        area,
+                        shown: true,
+                    });
                 }
             }
             // Parts of one picture share its colours, so no edge shows between them.
@@ -906,7 +989,6 @@ impl TuiImageCompositor {
             }
             #[cfg(feature = "sixel")]
             self.kitty_state.set_colors(placement.key.colors());
-            self.kitty_state.set_placement_layer(placement.z);
             let rendered = render_image_clipped(
                 out,
                 &image,
@@ -917,7 +999,6 @@ impl TuiImageCompositor {
                 &mut self.kitty_state,
                 Some(image.shared()),
             );
-            self.kitty_state.set_placement_layer(0);
             #[cfg(feature = "sixel")]
             {
                 self.kitty_state.set_colors(None);
@@ -1598,6 +1679,26 @@ fn relative_destination(placement: &bmux_tui::image::ImagePlacement) -> bmux_tui
         placement.destination.width,
         placement.destination.height,
     )
+}
+
+/// Cells a raster image was written over.
+#[derive(Clone, Debug)]
+struct RasterFootprint {
+    key: ImageKey,
+    area: bmux_tui::geometry::Rect,
+    /// Whether the image is there; if not, what is left of it wants repair.
+    shown: bool,
+}
+
+/// The cells a raster image is written over.
+fn raster_footprint(
+    image: &bmux_tui::image::ImagePlacement,
+    terminal: bmux_tui::geometry::Rect,
+) -> bmux_tui::geometry::Rect {
+    image
+        .destination
+        .intersection(image.clip)
+        .intersection(terminal)
 }
 
 fn clipped_destination(
@@ -3962,12 +4063,16 @@ mod tests {
         let mut compositor = TuiImageCompositor::new();
         let mut output = Vec::new();
         assert_eq!(
-            compositor.prepare_output_regions(&mut output).unwrap(),
+            compositor
+                .prepare_output_regions(&mut output, None)
+                .unwrap(),
             Repaint::Changes
         );
         render(&mut compositor, 2);
         assert_eq!(
-            compositor.prepare_output_regions(&mut output).unwrap(),
+            compositor
+                .prepare_output_regions(&mut output, None)
+                .unwrap(),
             Repaint::Regions(vec![Rect::new(2, 1, 4, 2)])
         );
         assert!(output.is_empty(), "no screen clear: {output:?}");
@@ -3976,10 +4081,65 @@ mod tests {
         render(&mut failed, 20);
         compositor.invalidate_after_failed_output(&failed);
         assert_eq!(
-            compositor.prepare_output_regions(&mut output).unwrap(),
+            compositor
+                .prepare_output_regions(&mut output, None)
+                .unwrap(),
             Repaint::All
         );
         assert!(String::from_utf8_lossy(&output).contains("\x1b[2J"));
+    }
+
+    /// An image that was written and then could not be is not taken for shown: once it can be
+    /// written, it is, though nothing else changed.
+    #[cfg(feature = "sixel")]
+    #[test]
+    fn a_raster_image_left_out_after_it_showed_is_written_again() {
+        let terminal = PaneRect {
+            x: 0,
+            y: 0,
+            w: 40,
+            h: 10,
+        };
+        let caps = HostImageCapabilities {
+            sixel: true,
+            cell_pixel_width: 8,
+            cell_pixel_height: 16,
+            ..HostImageCapabilities::default()
+        };
+        let mut scene = ImageScene::default();
+        let area = Rect::new(2, 1, 4, 2);
+        scene.reconcile(&[ImageContribution::Present(placement(
+            "picture",
+            area,
+            Rect::new(0, 0, 40, 10),
+            1,
+        ))]);
+        let mut compositor = TuiImageCompositor::new();
+        let render = |compositor: &mut TuiImageCompositor| {
+            compositor.keep_rasters(&scene, terminal, |_| false);
+            let mut output = Vec::new();
+            let config = ImageConfig::default();
+            let failures =
+                compositor.render_showable(&mut output, &scene, terminal, &caps, &config);
+            assert!(failures.is_empty());
+            String::from_utf8_lossy(&output).contains("\u{1b}Pq")
+        };
+        assert!(render(&mut compositor), "first");
+        assert!(!render(&mut compositor), "shown");
+        compositor.left_out.insert(ImageKey::new("picture"));
+        assert!(!render(&mut compositor), "left out");
+        compositor.retry_left_out();
+        assert!(render(&mut compositor), "again");
+        // What is left of it is repaired even if it did not change.
+        compositor.left_out.insert(ImageKey::new("picture"));
+        assert!(!render(&mut compositor));
+        let changed = bmux_tui::image_scene::ImageSceneDelta::default();
+        assert_eq!(
+            compositor
+                .prepare_output_regions(&mut Vec::new(), Some(&changed))
+                .unwrap(),
+            bmux_tui::terminal::Repaint::Regions(vec![area])
+        );
     }
 
     /// A raster image that moves, staying whole inside its clip, is written again from the

@@ -22,31 +22,119 @@ pub struct ImageSceneDelta {
 
 /// Protocol-neutral visible image scene with composer-local retained sources.
 ///
-/// Equality and serialization describe only visible placements. Hidden originals
+/// Images lie as they were painted: what is painted later is on top, like cells, except that
+/// [`ImagePlacement::z`] comes first. Keys play no part.
+///
+/// Equality and serialization describe only visible placements and their order. Hidden originals
 /// and fragment provenance belong to the authoritative composer, are preserved by
 /// cloning, and are not transferred to audience snapshots as resource ownership.
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ImageScene {
     active: BTreeMap<ImageKey, ImagePlacement>,
-    #[cfg_attr(feature = "serde", serde(skip))]
+    /// The keys of `active`, lowest first.
+    drawn: Vec<ImageKey>,
     sources: BTreeMap<ImageKey, ImagePlacement>,
-    #[cfg_attr(feature = "serde", serde(skip))]
+    /// The keys of `sources` as they were painted, first to last.
+    painted: Vec<ImageKey>,
     visibility_sources: BTreeMap<ImageKey, ImageKey>,
 }
 
 impl PartialEq for ImageScene {
     fn eq(&self, other: &Self) -> bool {
-        self.active == other.active
+        self.active == other.active && self.drawn == other.drawn
+    }
+}
+
+/// A scene is serialized as the map of its visible placements by key, its entries in the order
+/// they are drawn. Versions that kept no order read and write the same map, sorted by key.
+#[cfg(feature = "serde")]
+mod wire {
+    use super::{BTreeMap, ImageKey, ImagePlacement, ImageScene};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    struct Active<'a>(&'a ImageScene);
+
+    impl Serialize for Active<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_map(self.0.placements().map(|image| (&image.key, image)))
+        }
+    }
+
+    impl Serialize for ImageScene {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeStruct;
+            let mut scene = serializer.serialize_struct("ImageScene", 1)?;
+            scene.serialize_field("active", &Active(self))?;
+            scene.end()
+        }
+    }
+
+    /// The entries of a map, in the order they are written.
+    struct Entries(Vec<(ImageKey, ImagePlacement)>);
+
+    impl<'de> Deserialize<'de> for Entries {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Entries;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    formatter.write_str("a map of image placements")
+                }
+
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Entries, A::Error> {
+                    let mut entries = Vec::new();
+                    while let Some(entry) = map.next_entry()? {
+                        entries.push(entry);
+                    }
+                    Ok(Entries(entries))
+                }
+            }
+            deserializer.deserialize_map(Visitor)
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename = "ImageScene")]
+    struct Read {
+        active: Entries,
+    }
+
+    impl<'de> Deserialize<'de> for ImageScene {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let Entries(entries) = Read::deserialize(deserializer)?.active;
+            let mut active = BTreeMap::new();
+            let mut drawn = Vec::with_capacity(entries.len());
+            for (key, placement) in entries {
+                if active.insert(key.clone(), placement).is_none() {
+                    drawn.push(key);
+                }
+            }
+            Ok(Self {
+                active,
+                drawn,
+                ..Self::default()
+            })
+        }
     }
 }
 
 impl Eq for ImageScene {}
 
 impl ImageScene {
-    /// Return active image placements in stable key order.
+    /// Return active image placements in the order they are drawn, lowest first.
     pub fn placements(&self) -> impl ExactSizeIterator<Item = &ImagePlacement> {
-        self.active.values()
+        self.drawn.iter().map(|key| &self.active[key])
+    }
+
+    /// The images both scenes show that lie elsewhere among those in the other: of any two that
+    /// changed places, at least one.
+    pub fn restacked<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a ImagePlacement> {
+        restacked((&self.drawn, &self.active), (&other.drawn, &other.active))
+            .map(|key| &self.active[key])
     }
 
     /// Return the active placement for `key`.
@@ -73,8 +161,9 @@ impl ImageScene {
         &self,
         regions: &[crate::geometry::Rect],
     ) -> Vec<ImageContribution> {
-        self.sources
-            .values()
+        self.painted
+            .iter()
+            .filter_map(|key| self.sources.get(key))
             .filter(|placement| {
                 let mut pieces = vec![placement.clip.intersection(placement.destination)];
                 for region in regions {
@@ -95,34 +184,104 @@ impl ImageScene {
     /// Frame-scoped images omitted from `contributions` are removed. Persistent
     /// images remain until replaced or explicitly removed. If a key occurs more
     /// than once, contributions are applied in render order and the last one
-    /// determines the final scene.
+    /// determines the final scene. Images lie in the order of their contributions; one kept
+    /// without a contribution stays where it is among them.
     pub fn reconcile(&mut self, contributions: &[ImageContribution]) -> ImageSceneDelta {
         #[cfg(test)]
         RECONCILE_WORK.with(|work| work.set((work.get().0 + 1, work.get().1)));
         let previous = self.active.clone();
-        self.apply_contributions(contributions, true);
+        let previously_drawn = self.drawn.clone();
+        self.apply_contributions(contributions, contributions, true);
+        self.active.clone_from(&self.sources);
+        self.drawn = self.sources_as_drawn().cloned().collect();
+        self.delta((&previously_drawn, &previous))
+    }
+
+    /// What changed since the scene showed `previous`.
+    fn delta(
+        &self,
+        previous: (&[ImageKey], &BTreeMap<ImageKey, ImagePlacement>),
+    ) -> ImageSceneDelta {
         #[cfg(test)]
         RECONCILE_WORK.with(|work| work.set((work.get().0, work.get().1 + 1)));
-        let upserted = self
-            .active
-            .iter()
-            .filter(|(key, placement)| previous.get(*key) != Some(*placement))
-            .map(|(_, placement)| placement.clone())
-            .collect();
-        let removed = previous
-            .keys()
-            .filter(|key| !self.active.contains_key(*key))
-            .cloned()
-            .collect();
-
-        ImageSceneDelta { upserted, removed }
+        let moved = restacked((&self.drawn, &self.active), previous).collect::<BTreeSet<_>>();
+        let (_, previous) = previous;
+        ImageSceneDelta {
+            upserted: self
+                .active
+                .iter()
+                .filter(|(key, placement)| {
+                    previous.get(*key) != Some(*placement) || moved.contains(key)
+                })
+                .map(|(_, placement)| placement.clone())
+                .collect(),
+            removed: previous
+                .keys()
+                .filter(|key| !self.active.contains_key(*key))
+                .cloned()
+                .collect(),
+        }
     }
+
+    /// The sources' keys in the order they are drawn: by layer, then as they were painted.
+    fn sources_as_drawn(&self) -> impl Iterator<Item = &ImageKey> {
+        let mut keys = self.painted.iter().collect::<Vec<_>>();
+        keys.sort_by_key(|key| self.sources[*key].z);
+        keys.into_iter()
+    }
+
+    /// Put what a frame painted, in its order, among the images kept from before. One it does not
+    /// paint stays above and below those it was, as far as the frame leaves that open.
+    fn stack_painted(&mut self, contributions: &[ImageContribution]) {
+        // An image is where it was painted last.
+        let mut seen = BTreeSet::new();
+        let mut fresh = contributions
+            .iter()
+            .rev()
+            .filter_map(|contribution| match contribution {
+                ImageContribution::Present(placement) => Some(&placement.key),
+                ImageContribution::Remove(_) => None,
+            })
+            .filter(|key| self.sources.contains_key(*key) && seen.insert(*key))
+            .collect::<Vec<_>>();
+        fresh.reverse();
+        self.painted.retain(|key| self.sources.contains_key(key));
+        if self.painted.iter().all(|key| seen.contains(key)) {
+            // The frame painted all there is.
+            self.painted = fresh.into_iter().cloned().collect();
+            return;
+        }
+        let mut last = None;
+        for key in fresh {
+            let at = self.painted.iter().position(|painted| painted == key);
+            last = Some(match (at, last) {
+                (Some(at), last) if last.is_none_or(|last| last < at) => at,
+                (at, last) => {
+                    let mut target = last.map_or(self.painted.len(), |last| last + 1);
+                    if let Some(at) = at {
+                        self.painted.remove(at);
+                        // It was below: what follows it moved down by one.
+                        target -= 1;
+                    }
+                    self.painted.insert(target, key.clone());
+                    target
+                }
+            });
+        }
+    }
+
     /// Apply `contributions` to the sources; when they are a frame's `complete` image set,
-    /// frame-scoped images they omit are removed.
-    fn apply_contributions(&mut self, contributions: &[ImageContribution], complete: bool) {
+    /// frame-scoped images they omit are removed. `fresh` are those the frame painted itself.
+    fn apply_contributions(
+        &mut self,
+        contributions: &[ImageContribution],
+        fresh: &[ImageContribution],
+        complete: bool,
+    ) {
         if self.sources.is_empty() && self.visibility_sources.is_empty() {
-            // Older serialized scenes contain only the original active map.
+            // Serialized scenes contain only the active placements.
             self.sources.clone_from(&self.active);
+            self.painted.clone_from(&self.drawn);
         }
         let contributed_keys = contributions
             .iter()
@@ -150,7 +309,7 @@ impl ImageScene {
             }
         }
 
-        self.active.clone_from(&self.sources);
+        self.stack_painted(fresh);
         self.visibility_sources.clear();
     }
 
@@ -159,6 +318,7 @@ impl ImageScene {
             // Bootstrap legacy serialized active-only scenes before detaching
             // their payloads; normal composed scenes already own originals.
             self.sources.clone_from(&self.active);
+            self.painted.clone_from(&self.drawn);
         }
         std::mem::take(&mut self.active)
     }
@@ -206,6 +366,7 @@ impl ImageScene {
         #[cfg(test)]
         RECONCILE_WORK.with(|work| work.set((work.get().0 + 1, work.get().1)));
         let previous = self.snapshot_active();
+        let previously_drawn = std::mem::take(&mut self.drawn);
         let previous_sources = self.visibility_sources.clone();
         let mut retained_pieces: BTreeMap<_, Vec<_>> = BTreeMap::new();
         if regional.is_some() {
@@ -217,15 +378,18 @@ impl ImageScene {
                     .push(placement.clip.intersection(placement.destination));
             }
         }
-        self.apply_contributions(contributions, complete);
+        // A regional frame's contributions begin with those of images it keeps.
+        let kept = regional.map_or(0, |(_, kept)| kept.min(contributions.len()));
+        self.apply_contributions(contributions, &contributions[kept..], complete);
         let mut painted_at = BTreeMap::new();
         for (index, contribution) in contributions.iter().enumerate() {
             if let ImageContribution::Present(placement) = contribution {
                 painted_at.insert(placement.key.clone(), index);
             }
         }
-        self.active.clear();
-        for (key, source) in &self.sources {
+        let mut drawn = Vec::with_capacity(self.sources.len());
+        for key in &self.sources_as_drawn().cloned().collect::<Vec<_>>() {
+            let source = &self.sources[key];
             let mut pieces = if let Some((regions, retained_count)) = regional
                 && painted_at
                     .get(key)
@@ -254,6 +418,7 @@ impl ImageScene {
             pieces.sort_by_key(|piece| (piece.y, piece.x, piece.height, piece.width));
             if pieces.len() == 1 && pieces[0] == source.clip.intersection(source.destination) {
                 self.active.insert(key.clone(), source.clone());
+                drawn.push(key.clone());
                 continue;
             }
             for clip in pieces {
@@ -282,25 +447,28 @@ impl ImageScene {
                 fragment.lifecycle = ImageLifecycle::Frame;
                 self.visibility_sources
                     .insert(fragment_key.clone(), key.clone());
+                drawn.push(fragment_key.clone());
                 self.active.insert(fragment_key, fragment);
             }
         }
-        #[cfg(test)]
-        RECONCILE_WORK.with(|work| work.set((work.get().0, work.get().1 + 1)));
-        ImageSceneDelta {
-            upserted: self
-                .active
-                .iter()
-                .filter(|(key, placement)| previous.get(*key) != Some(*placement))
-                .map(|(_, placement)| placement.clone())
-                .collect(),
-            removed: previous
-                .keys()
-                .filter(|key| !self.active.contains_key(*key))
-                .cloned()
-                .collect(),
-        }
+        self.drawn = drawn;
+        self.delta((&previously_drawn, &previous))
     }
+}
+
+/// The keys `scene` shows that lie elsewhere among those `other` shows too: of any two that
+/// changed places, at least one. A scene is its keys as drawn, and its placements.
+fn restacked<'a>(
+    scene: (&'a [ImageKey], &'a BTreeMap<ImageKey, ImagePlacement>),
+    other: (&'a [ImageKey], &'a BTreeMap<ImageKey, ImagePlacement>),
+) -> impl Iterator<Item = &'a ImageKey> {
+    let common = |keys: &'a [ImageKey], shown: &'a BTreeMap<ImageKey, ImagePlacement>| {
+        keys.iter().filter(|key| shown.contains_key(*key))
+    };
+    common(scene.0, other.1)
+        .zip(common(other.0, scene.1))
+        .filter(|(here, there)| here != there)
+        .map(|(here, _)| here)
 }
 
 /// Disjoint rectangular complement shared by staged metadata and image projection.
@@ -390,6 +558,7 @@ mod tests {
         legacy
             .active
             .insert(persistent.key.clone(), persistent.clone());
+        legacy.drawn = vec![persistent.key.clone(), stale.key.clone()];
         legacy.active.insert(stale.key.clone(), stale);
         let mut canonical = ImageScene::default();
         canonical.reconcile(&[
@@ -461,6 +630,7 @@ mod tests {
         let last = placement("frame", 2, ImageLifecycle::Frame);
         // Model deserialization: only active placements, no composer-local maps.
         let legacy = ImageScene {
+            drawn: vec![persistent.key.clone(), frame.key.clone()],
             active: [
                 (persistent.key.clone(), persistent.clone()),
                 (frame.key.clone(), frame.clone()),
@@ -521,6 +691,7 @@ mod tests {
         );
         let audience = ImageScene {
             active: composer.active.clone(),
+            drawn: composer.drawn.clone(),
             ..ImageScene::default()
         };
         assert_eq!(composer, audience);
@@ -561,10 +732,11 @@ mod tests {
         let cut = Rect::new(3, 1, 2, 2);
         let delta = scene.reconcile_occluded(&[], &[(0, cut)]);
         assert_eq!(delta.upserted.len(), 4);
-        let keys = scene
+        let mut keys = scene
             .placements()
             .map(|image| image.key.clone())
             .collect::<Vec<_>>();
+        keys.sort();
         for image in scene.placements() {
             assert_eq!(scene.source_key(&image.key), Some(&source.key));
             assert_eq!(image.payload, source.payload);
@@ -686,5 +858,130 @@ mod tests {
             &retained[0],
             ImageContribution::Present(placement) if placement.key.as_str() == "right"
         ));
+    }
+
+    /// The keys of `scene` as they are drawn, lowest first, and the clips of pieces.
+    fn drawn(scene: &ImageScene) -> Vec<(String, Rect)> {
+        scene
+            .placements()
+            .map(|image| {
+                let source = scene.source_key(&image.key).unwrap_or(&image.key);
+                (source.as_str().to_owned(), image.clip)
+            })
+            .collect()
+    }
+
+    fn names(scene: &ImageScene) -> Vec<String> {
+        let mut names: Vec<_> = drawn(scene).into_iter().map(|(name, _)| name).collect();
+        names.dedup();
+        names
+    }
+
+    fn wide(key: &str) -> ImagePlacement {
+        ImagePlacement {
+            destination: Rect::new(0, 0, 8, 8),
+            ..placement(key, 0, ImageLifecycle::Frame)
+        }
+    }
+
+    fn present(images: &[ImagePlacement]) -> Vec<ImageContribution> {
+        images
+            .iter()
+            .cloned()
+            .map(ImageContribution::Present)
+            .collect()
+    }
+
+    #[test]
+    fn images_are_drawn_as_they_were_painted_whatever_their_keys() {
+        let mut scene = ImageScene::default();
+        let keys: Vec<_> = (1..=11).map(|index| format!("image {index}")).collect();
+        let images: Vec<_> = keys.iter().map(|key| wide(key)).collect();
+        scene.reconcile_occluded(&present(&images), &[]);
+        assert_eq!(names(&scene), keys);
+    }
+
+    #[test]
+    fn a_partly_covered_image_keeps_its_place() {
+        let mut scene = ImageScene::default();
+        let images = present(&[wide("b"), wide("a"), wide("c")]);
+        // Something opaque painted between the first two, then nothing again.
+        for occlusions in [vec![], vec![(2, Rect::new(3, 3, 2, 2))], vec![]] {
+            scene.reconcile_occluded(&images, &occlusions);
+            assert_eq!(names(&scene), ["b", "a", "c"], "{occlusions:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_order_alone_is_a_change() {
+        let mut scene = ImageScene::default();
+        let far = placement("far", 40, ImageLifecycle::Frame);
+        scene.reconcile_occluded(&present(&[far.clone(), wide("a"), wide("b")]), &[]);
+        let before = scene.clone();
+        let same = scene.reconcile_occluded(&present(&[far.clone(), wide("a"), wide("b")]), &[]);
+        assert_eq!(same, ImageSceneDelta::default());
+        let delta = scene.reconcile_occluded(&present(&[far, wide("b"), wide("a")]), &[]);
+        assert_ne!(scene, before);
+        let changed: Vec<_> = delta.upserted.iter().map(|it| it.key.as_str()).collect();
+        assert_eq!(changed, ["a", "b"]);
+        assert_eq!(delta.removed, Vec::<ImageKey>::new());
+    }
+
+    #[test]
+    fn layers_come_before_paint_order() {
+        let mut scene = ImageScene::default();
+        let at = |key, z| ImagePlacement { z, ..wide(key) };
+        scene.reconcile(&present(&[
+            at("over", 2),
+            at("first", 0),
+            at("under", -1),
+            at("last", 0),
+        ]));
+        assert_eq!(names(&scene), ["under", "first", "last", "over"]);
+    }
+
+    /// Part of a frame painted again: what it paints keeps its place below what it does not.
+    #[test]
+    fn a_partial_repaint_does_not_raise_an_image() {
+        let mut scene = ImageScene::default();
+        scene.reconcile_occluded(&present(&[wide("low"), wide("high")]), &[]);
+        scene.reconcile_painted_over(&present(&[wide("low")]), &[], false);
+        assert_eq!(names(&scene), ["low", "high"], "painted over");
+        // The regional form gives what it keeps first.
+        let kept = [wide("high"), wide("low")];
+        let region = [Rect::new(20, 20, 1, 1)];
+        scene.reconcile_occluded_regions(&present(&kept), &[], Some((&region, 1)));
+        assert_eq!(names(&scene), ["low", "high"], "regional");
+        // A new one goes on top, or between those it was painted between.
+        scene.reconcile_painted_over(&present(&[wide("new")]), &[], false);
+        assert_eq!(names(&scene), ["low", "high", "new"]);
+        scene.reconcile_painted_over(
+            &present(&[wide("low"), wide("mid"), wide("high")]),
+            &[],
+            false,
+        );
+        assert_eq!(names(&scene), ["low", "mid", "high", "new"]);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_serialized_scene_keeps_its_order_and_its_format() {
+        /// The scene as older versions read and write it.
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Older {
+            active: std::collections::BTreeMap<ImageKey, ImagePlacement>,
+        }
+
+        let mut scene = ImageScene::default();
+        scene.reconcile(&present(&[wide("b"), wide("a")]));
+        let text = serde_json::to_string(&scene).unwrap();
+        let read: ImageScene = serde_json::from_str(&text).unwrap();
+        assert_eq!(names(&read), ["b", "a"]);
+        assert_eq!(read, scene);
+        let older: Older = serde_json::from_str(&text).unwrap();
+        assert_eq!(older.active.len(), 2);
+        let read: ImageScene =
+            serde_json::from_str(&serde_json::to_string(&older).unwrap()).unwrap();
+        assert_eq!(names(&read), ["a", "b"], "by key, as it was sent");
     }
 }

@@ -91,7 +91,7 @@ impl Images {
                 cx.declare_images();
                 racer.render(cx, Rect::new(0, 0, area.width, area.height));
             },
-            |writer, _| staged.borrow_mut().prepare_output_regions(writer),
+            |writer, _| staged.borrow_mut().prepare_output_regions(writer, None),
             |writer, scene, _, _| {
                 writer.write_all(b"\x1b7")?;
                 staged

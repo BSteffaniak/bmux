@@ -109,7 +109,8 @@ impl ImageFrame<'_> {
         {
             return Ok(bmux_tui::terminal::Repaint::Changes);
         }
-        self.staged().prepare_output_regions(writer)
+        let changed = delta.filter(|_| !self.images.reconfigured);
+        self.staged().prepare_output_regions(writer, changed)
     }
 
     /// After the frame's cells: write the image scene, keeping the frame's cursor. The scene is
@@ -166,6 +167,12 @@ impl ImageFrame<'_> {
         let changed = self.images.reconfigured || !delta_is_empty(delta);
         if changed {
             staged.retry_left_out();
+        }
+        if raster
+            && !self.images.reconfigured
+            && !matches!(written, bmux_tui::terminal::Written::All)
+        {
+            staged.keep_rasters(scene, terminal, |area| written.touches(area));
         }
         let left_out = staged.render_showable(writer, scene, terminal, capabilities, config);
         if changed || !left_out.is_empty() {
@@ -1129,6 +1136,172 @@ mod image_tests {
         assert!(
             over.contains("under") && over.contains("\u{1b}P"),
             "{over:?}"
+        );
+    }
+
+    fn named(key: &str, destination: Rect, value: u8) -> ImagePlacement {
+        ImagePlacement {
+            key: ImageKey::new(key),
+            payload: ImagePayload::Pixels {
+                bytes: vec![value; 8 * 8 * 4].into(),
+                width: 8,
+                height: 8,
+                format: ImagePixelFormat::Rgba8,
+            },
+            ..image(destination)
+        }
+    }
+
+    /// The cells (row, column) at which `output` writes sixel images, in its order.
+    fn sixels(output: &str) -> Vec<(u16, u16)> {
+        let mut written = output.split("\u{1b}P").collect::<Vec<_>>();
+        written.pop();
+        written
+            .into_iter()
+            .map(|before| {
+                let (_, position) = before.rsplit_once("\u{1b}[").unwrap();
+                let (row, column) = position.split_once('H').unwrap().0.split_once(';').unwrap();
+                (row.parse().unwrap(), column.parse().unwrap())
+            })
+            .collect()
+    }
+
+    /// The Kitty layer of the image placed at each cell (row, column).
+    fn layers(output: &str) -> std::collections::BTreeMap<(u16, u16), i32> {
+        let placed = output.split("\u{1b}[").filter_map(|command| {
+            let (cell, place) = command.split_once("H\u{1b}_Ga=p")?;
+            let (row, column) = cell.split_once(';')?;
+            let (_, z) = place.split_once(",z=")?;
+            let end = z.find([',', '\u{1b}'])?;
+            Some((
+                (row.parse().unwrap(), column.parse().unwrap()),
+                z[..end].parse().unwrap(),
+            ))
+        });
+        placed.collect()
+    }
+
+    /// Images overlapping by a cell, each painted over the one before, whatever their keys.
+    fn staircase() -> Vec<ImagePlacement> {
+        [(9, 40), (10, 80), (2, 120), (11, 160)]
+            .into_iter()
+            .zip(0..)
+            .map(|((id, value), step)| {
+                named(
+                    &format!("pane:{id}"),
+                    Rect::new(step * 3, step, 4, 2),
+                    value,
+                )
+            })
+            .collect()
+    }
+
+    const STAIRS: [(u16, u16); 4] = [(1, 1), (2, 4), (3, 7), (4, 10)];
+
+    #[test]
+    fn raster_images_are_written_in_the_order_they_were_painted() {
+        let mut presenter = presenter(false);
+        let output = frame(&mut presenter, Some((5, "text")), Some(&staircase()));
+        assert_eq!(sixels(&output), STAIRS);
+    }
+
+    /// Kitty stacks images of one layer by when they were first sent, so each gets its own.
+    #[test]
+    fn kitty_images_get_layers_in_the_order_they_were_painted() {
+        let mut presenter = presenter(true);
+        let mut images = staircase();
+        let mut below = named("below", Rect::new(16, 0, 2, 2), 7);
+        below.z = -3;
+        images.push(below);
+        let output = frame(&mut presenter, Some((5, "text")), Some(&images));
+        let shown = layers(&output);
+        assert_eq!(STAIRS.map(|cell| shown[&cell]), [0, 1, 2, 3], "{output:?}");
+        assert_eq!(shown[&(1, 17)], -1, "still below the text");
+        // Another order is only that: nothing is sent again.
+        images.swap(0, 1);
+        let output = frame(&mut presenter, None, Some(&images));
+        let shown = layers(&output);
+        assert_eq!(STAIRS.map(|cell| shown[&cell]), [1, 0, 2, 3], "{output:?}");
+        assert!(!output.contains("a=t"), "{output:?}");
+    }
+
+    /// Ten still pictures and a video below them.
+    fn video(step: u8, overlapping: u16) -> Vec<ImagePlacement> {
+        let video = named("video", Rect::new(0, 0, 4, 2), 100 + step);
+        let still = |index: u16| {
+            let (x, y) = if index < overlapping {
+                (3, 1)
+            } else {
+                (6 + index, 2)
+            };
+            named(&format!("still {index}"), Rect::new(x, y, 1, 2), 9)
+        };
+        std::iter::once(video).chain((0..10).map(still)).collect()
+    }
+
+    #[test]
+    fn a_video_below_still_images_costs_its_own_pictures() {
+        for overlapping in [0, 2] {
+            let mut presenter = presenter(false);
+            frame(
+                &mut presenter,
+                Some((5, "text")),
+                Some(&video(0, overlapping)),
+            );
+            for step in 1..4 {
+                let output = frame(&mut presenter, None, Some(&video(step, overlapping)));
+                let expected: Vec<_> = std::iter::once((1, 1))
+                    .chain((0..overlapping).map(|_| (2, 4)))
+                    .collect();
+                assert_eq!(sixels(&output), expected, "step {step}");
+            }
+            // Kitty keeps the pictures: placing them again takes few bytes.
+            let mut presenter = self::presenter(true);
+            frame(
+                &mut presenter,
+                Some((5, "text")),
+                Some(&video(0, overlapping)),
+            );
+            let output = frame(&mut presenter, None, Some(&video(1, overlapping)));
+            assert_eq!(output.matches("a=t").count(), 1, "{output:?}");
+            assert!(output.len() < 2500, "{} bytes", output.len());
+        }
+    }
+
+    /// Writing cells over the corner of an image writes it again, and those over it, but not the
+    /// one below, which the cells did not touch.
+    #[test]
+    fn a_raster_image_written_again_stays_below_those_over_it() {
+        let mut presenter = presenter(false);
+        let mut images = staircase();
+        images.push(named("apart", Rect::new(16, 0, 2, 2), 7));
+        frame(&mut presenter, Some((5, "text")), Some(&images));
+        let output = frame(&mut presenter, Some((2, "   xy")), None);
+        assert_eq!(sixels(&output), &STAIRS[1..], "{output:?}");
+        // One removed uncovers what it lay over.
+        images.remove(3);
+        let output = frame(&mut presenter, None, Some(&images));
+        assert_eq!(sixels(&output), &STAIRS[2..3], "{output:?}");
+    }
+
+    /// A picture that is left out counts for nothing: the others keep their order, and those over
+    /// it are not written again because of it.
+    #[test]
+    fn a_left_out_picture_does_not_disturb_the_others() {
+        let mut images = staircase();
+        images.insert(1, large_image("large", Rect::new(0, 0, 20, 5)));
+        let mut raster = presenter(false);
+        let output = frame(&mut raster, Some((5, "text")), Some(&images));
+        assert_eq!(sixels(&output), STAIRS, "{output:?}");
+        // Cells written over the last image, and in the large one's place.
+        let output = frame(&mut raster, Some((4, "          xy")), None);
+        assert_eq!(sixels(&output), &STAIRS[3..], "{output:?}");
+        let mut kitty = presenter(true);
+        let output = frame(&mut kitty, Some((5, "text")), Some(&images));
+        let shown = layers(&output);
+        assert!(
+            STAIRS.is_sorted_by(|low, high| shown[low] < shown[high]),
+            "{output:?}"
         );
     }
 }

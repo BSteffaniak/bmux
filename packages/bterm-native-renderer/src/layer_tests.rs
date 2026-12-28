@@ -111,17 +111,15 @@ fn a_layer_shows_what_an_image_of_its_pixels_does() {
     };
     let bytes = shades(RED);
     let shared = texture(renderer.context(), &bytes, 1);
-    // Images alone are drawn in the order of their keys, and pieces of one that is cut have its
-    // key after "bmux-clip:7:" (its length): these names keep the order either way.
     let paint = |cx: &mut PaintCx<'_, '_>, view: &dyn Fn(&mut PaintCx<'_, '_>)| {
         cx.push_image(image(
-            "a below",
+            "below",
             &shades([9, 9, 9, 255]),
             Rect::new(2, 1, 8, 4),
         ));
         view(cx);
         cx.push_image(image(
-            "c above",
+            "above",
             &shades([90, 9, 99, 255]),
             Rect::new(10, 4, 8, 6),
         ));
