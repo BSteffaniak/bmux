@@ -10,6 +10,7 @@ use crate::{
     Invariant, Violations, draw,
     machine::{Machine, PROMPT, Ran},
     one_in,
+    trouble::{self, Relays, Trouble},
     window::Window,
 };
 
@@ -38,6 +39,9 @@ impl Left {
         }
     }
 }
+
+/// How long someone waits for an answer before they type again.
+const RETYPED: Duration = Duration::from_secs(5);
 
 /// How long a server may still count someone who left at its own machine as attached.
 pub const HERE: Duration = Duration::from_secs(3);
@@ -108,15 +112,20 @@ impl<'a> Person<'a> {
             }
         }
         self.alone(HERE).await?;
+        if one_in(3) {
+            self.crash().await?;
+        } else {
+            self.stop().await?;
+        }
+        self.gone().await
+    }
+
+    /// Ask the server to stop.
+    pub async fn stop(&mut self) -> Option<()> {
         // A server started again starts the sessions' shells again.
         self.typed.clear();
-        if one_in(3) {
-            self.crashed = Some(switchy_time::Instant::now());
-            self.crash().await;
-        } else {
-            self.says(&["server", "stop"], "stop").await?;
-        }
-        self.gone()
+        self.says(&["server", "stop"], "stop").await?;
+        Some(())
     }
 
     /// Start a server, which has the sessions of the last one.
@@ -182,6 +191,84 @@ impl<'a> Person<'a> {
         };
         let window = guest.window(&["connect", self.name(), &target], drawn_size())?;
         self.uses(id, window).await
+    }
+
+    /// Have `guest`, at another machine, attach to a session here and go on using it through
+    /// `troubles`, as `bmux` finds its way back on its own.
+    pub async fn attach_through(
+        &mut self,
+        guest: &Person<'_>,
+        relays: &mut Relays,
+        troubles: u64,
+    ) -> Option<()> {
+        let Some((id, target)) = self.pick() else {
+            return Some(());
+        };
+        self.saved().await;
+        let mut window = guest.window(&["connect", self.name(), &target], drawn_size())?;
+        self.goes_on(&id, guest, &mut window).await?;
+        for _ in 0..troubles {
+            let trouble = Trouble::draw();
+            let lasts = trouble::duration();
+            sim_support::event("trouble", format!("{trouble:?} for {lasts:?}"), Tone::Bad);
+            trouble.begin(self, guest, relays).await?;
+            switchy_async::time::sleep(lasts / 2).await;
+            let typed = self.types(guest, &mut window)?;
+            switchy_async::time::sleep(lasts / 2).await;
+            trouble.end(self, relays).await?;
+            if trouble.loses_nothing(lasts) {
+                guest
+                    .shows(&mut window, &answer(&typed), Invariant::Holds)
+                    .await?;
+            }
+            self.goes_on(&id, guest, &mut window).await?;
+        }
+        guest.leave(window).await?;
+        // The server may hold a place for each connection that broke.
+        self.alone(Left::Closed.forgotten_after()).await
+    }
+
+    /// Have `guest` type a line into `window`, and return it.
+    fn types(&mut self, guest: &Person<'_>, window: &mut Window) -> Option<String> {
+        self.lines += 1;
+        let line = format!("line-{}", self.lines);
+        sim_support::event("type", line.clone(), Tone::Info);
+        guest.does(Invariant::Holds, window.press(&format!("{line}\r")))?;
+        Some(line)
+    }
+
+    /// `guest` can use the session `id` in `window`: they type a line, and another one if it is
+    /// not answered, as what is typed while the connection is lost goes nowhere.
+    async fn goes_on(&mut self, id: &str, guest: &Person<'_>, window: &mut Window) -> Option<()> {
+        checked(Invariant::Holds);
+        let deadline = switchy_time::Instant::now() + trouble::BACK;
+        loop {
+            let line = self.types(guest, window)?;
+            if window.shows(&answer(&line), RETYPED).await {
+                self.typed.insert(id.to_owned(), line);
+                break;
+            }
+            if deadline.remaining().is_zero() {
+                guest.wrong(
+                    Invariant::Holds,
+                    format!("{line:?} is not answered: {:#?}", window.lines()),
+                );
+                return None;
+            }
+        }
+        let answered: Vec<u32> = window
+            .lines()
+            .iter()
+            .filter_map(|line| line.split(&answer("line-")).nth(1)?.trim().parse().ok())
+            .collect();
+        if !answered.is_sorted_by(|one, next| one < next) {
+            guest.wrong(
+                Invariant::Holds,
+                format!("lines were answered twice, or out of order: {answered:?}"),
+            );
+            return None;
+        }
+        Some(())
     }
 
     /// One of the sessions, and its id or name to call it by.
@@ -359,11 +446,31 @@ impl<'a> Person<'a> {
         }
     }
 
-    /// The server's process is killed, as when the system runs out of memory.
-    async fn crash(&self) {
-        for pid in self.machine.running() {
-            sim_support::event("crash", format!("bmux ({pid}) is killed"), Tone::Bad);
-            self.machine.kill(pid).await;
+    /// The server ends without a word: it is killed, as when the system runs out of memory, or
+    /// the machine loses power.
+    pub async fn crash(&mut self) -> Option<()> {
+        self.crashed = Some(switchy_time::Instant::now());
+        // A server started again starts the sessions' shells again.
+        self.typed.clear();
+        if trouble::one_in(2) {
+            sim_support::event("crash", format!("{} loses power", self.name()), Tone::Bad);
+            let back = self.machine.lose_power().await;
+            return self.does(Invariant::StaysUp, back);
+        }
+        sim_support::event(
+            "crash",
+            format!("bmux on {} is killed", self.name()),
+            Tone::Bad,
+        );
+        self.machine.kill_bmux().await;
+        Some(())
+    }
+
+    /// Wait until no crash undoes what was done to the sessions.
+    pub async fn saved(&self) {
+        let changed = self.ever.values().map(|(_, changed)| *changed).max();
+        if let Some(changed) = changed {
+            switchy_async::time::sleep(SAVED_AFTER.saturating_sub(changed.elapsed())).await;
         }
     }
 
@@ -388,15 +495,25 @@ impl<'a> Person<'a> {
         }
     }
 
-    /// Nothing of the server is left.
-    pub fn gone(&self) -> Option<()> {
+    /// Nothing of the server is left, nor of what it ran.
+    pub async fn gone(&self) -> Option<()> {
         checked(Invariant::Stops);
-        let left = self.machine.running();
-        if left.is_empty() {
-            return Some(());
+        let deadline = switchy_time::Instant::now() + HERE;
+        loop {
+            let left = self.machine.running();
+            if left.is_empty() {
+                return Some(());
+            }
+            if deadline.remaining().is_zero() {
+                let ended = self.crashed.map_or("stopped", |_| "crashed");
+                self.wrong(
+                    Invariant::Stops,
+                    format!("bmux {ended}, and still running: {left:?}"),
+                );
+                return None;
+            }
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
         }
-        self.wrong(Invariant::Stops, format!("still running: {left:?}"));
-        None
     }
 
     /// What `bmux` with `args` says, if it succeeds and that has `expected` in it.

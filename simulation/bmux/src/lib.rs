@@ -20,13 +20,18 @@
 //!    terminal as it found it. The server then counts it as attached no more.
 //! 7. Someone paired with a host reaches its sessions from another machine, as if there.
 //! 8. A host serves nobody it revoked.
-//! 9. Every simulated thread ends with the run.
+//! 9. Someone attached from another machine goes on after broken links, failed relays, and a
+//!    server or machine that went down and came back, without doing anything about it. What they
+//!    type reaches the shell at most once, in order, and all of it does if the network fails for
+//!    a few seconds only.
+//! 10. Every simulated thread ends with the run.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 mod machine;
 mod person;
+mod trouble;
 mod visit;
 mod window;
 
@@ -36,8 +41,8 @@ use machine::{Machine, System};
 use person::Person;
 use sim_support::invariants::{checked, violated};
 use simvar::{Sim, SimBootstrap, SimConfig};
-use switchy_p2p::simulator::{DEFAULT_RELAY, SimRelay};
 use switchy_thread::sync::{Mutex, PoisonError};
+use trouble::Relays;
 
 /// The invariants a run checks (see the crate documentation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,6 +64,8 @@ pub enum Invariant {
     /// 8.
     ShutOut,
     /// 9.
+    Holds,
+    /// 10.
     ThreadsEnd,
 }
 
@@ -72,6 +79,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Detaches,
         Self::Reaches,
         Self::ShutOut,
+        Self::Holds,
         Self::ThreadsEnd,
     ];
 
@@ -85,6 +93,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Detaches => "an attached bmux ends when asked, leaving the terminal as it was",
             Self::Reaches => "someone paired with a host reaches its sessions",
             Self::ShutOut => "a host serves nobody it revoked",
+            Self::Holds => "someone attached from another machine goes on after trouble",
             Self::ThreadsEnd => "every simulated thread ends with the run",
         }
     }
@@ -146,9 +155,6 @@ impl Violations {
 /// The run's machines, in the order they are there.
 const MACHINES: [&str; 3] = ["desktop", "laptop", "studio"];
 
-/// The relays `bmux` uses: the default one, and its own (`BMUX_RELAYS`).
-const RELAYS: [&str; 2] = [DEFAULT_RELAY, "use1.relay.bmux.io"];
-
 /// How many machines the run has: `SIMULATOR_BMUX_MACHINES`, or drawn (apart from everything else, so
 /// that a seed does the same on one machine as before there were several).
 fn machine_count() -> usize {
@@ -199,8 +205,9 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
     if let [host, guest, ..] = people.as_mut_slice()
         && worked.iter().all(Option::is_some)
     {
-        let _relays = RELAYS.map(|relay| SimRelay::spawn(relay, None));
-        visit::visit(host, guest).await;
+        trouble::draw_links();
+        let mut relays = Relays::start();
+        visit::visit(host, guest, &mut relays).await;
     }
     drop(people);
     if switchy_env::var_os("SIMULATOR_BMUX_LOGS").is_some() {

@@ -7,6 +7,7 @@ use switchy_pty::PtySize;
 use crate::{
     Invariant, one_in,
     person::{HERE, PATIENCE, Person},
+    trouble::{self, Relays},
     window::Window,
 };
 
@@ -15,7 +16,7 @@ const LARGE: PtySize = PtySize::new(400, 120);
 
 /// `host` pairs with `guest`, who uses its sessions until `host` revokes that. `None` if
 /// something went wrong.
-pub async fn visit(host: &mut Person<'_>, guest: &Person<'_>) -> Option<()> {
+pub async fn visit(host: &mut Person<'_>, guest: &Person<'_>, relays: &mut Relays) -> Option<()> {
     host.start().await?;
     host.create().await?;
     host.says(&["remote", "enable", "--yes"], "Remote access enabled")
@@ -41,10 +42,28 @@ pub async fn visit(host: &mut Person<'_>, guest: &Person<'_>) -> Option<()> {
         host.attach().await?;
         host.alone(HERE).await?;
     }
+    host.attach_through(guest, relays, trouble::below(4))
+        .await?;
 
     sim_support::event("revoke", here, Tone::Info);
     host.says(&["remote", "revoke", here], here).await?;
+    refused(host, guest).await?;
+    if trouble::one_in(2) {
+        // It stays revoked.
+        host.saved().await;
+        host.crash().await?;
+        host.gone().await?;
+        host.start().await?;
+        refused(host, guest).await?;
+    }
+    host.stop().await?;
+    host.gone().await
+}
+
+/// `host` does not let `guest` do anything.
+async fn refused(host: &Person<'_>, guest: &Person<'_>) -> Option<()> {
     checked(Invariant::ShutOut);
+    let there = host.name();
     let refused = guest.ran(&["--target", there, "list-sessions"]).await?;
     if refused.code == Some(0) {
         guest.wrong(
@@ -53,8 +72,7 @@ pub async fn visit(host: &mut Person<'_>, guest: &Person<'_>) -> Option<()> {
         );
         return None;
     }
-    host.says(&["server", "stop"], "stop").await?;
-    host.gone()
+    Some(())
 }
 
 /// Pair `guest` with `host`, both looking at what `bmux` tells them. What `guest` has then is

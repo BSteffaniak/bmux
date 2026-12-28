@@ -6,7 +6,7 @@ use switchy_async::io::AsyncReadExt as _;
 use switchy_async::process::Command;
 use switchy_fs::{
     directories::DirectoryLocations,
-    simulator::{Filesystem, init_standard_fs, with_filesystem},
+    simulator::{CrashPolicy, Filesystem, init_standard_fs, with_filesystem},
 };
 use switchy_local_socket::simulator as sockets;
 use switchy_process::Stdio;
@@ -22,6 +22,8 @@ use crate::window::Window;
 const BMUX: &str = "/usr/local/bin/bmux";
 /// The home of the one who uses the machine.
 const HOME: &str = "/home/sim";
+/// What a machine does not keep when it goes down.
+const VOLATILE: [&str; 2] = ["/run", "/tmp"];
 /// How long a command may take.
 const COMMAND: Duration = Duration::from_mins(5);
 /// The environment of a login on the machine.
@@ -43,9 +45,26 @@ pub struct Ran {
     pub error: String,
 }
 
-/// Which machine each `bmux` process of the run is on, by its id. (No id is used twice.)
+/// What a process runs, and on which machine.
+struct Placed {
+    program: &'static str,
+    machine: String,
+}
+
+/// Each process of the run, by its id. (No id is used twice.)
 #[derive(Default)]
-struct Processes(Mutex<BTreeMap<u32, String>>);
+struct Processes(Mutex<BTreeMap<u32, Placed>>);
+
+/// Note that `process` runs `program` on the machine it was started on.
+fn place(process: &Process, program: &'static str) {
+    if let Some(machine) = switchy_network::current_node() {
+        switchy_simulation::state::<Processes>()
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(process.pid(), Placed { program, machine });
+    }
+}
 
 /// What the run's machines run on, and the programs they have.
 pub struct System(Personality);
@@ -74,19 +93,16 @@ impl System {
         });
         sockets::set_buffer(1 << (4 + crate::draw(12)));
         register_program("bmux", |process| {
-            if let Some(machine) = switchy_network::current_node() {
-                switchy_simulation::state::<Processes>()
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(process.pid(), machine);
-            }
+            place(process, "bmux");
             switchy_process::simulator::run_program(
                 process,
                 || i32::from(bmux_cli::program::main()),
             )
         });
-        register_program("sh", shell);
+        register_program("sh", |process| {
+            place(process, "sh");
+            shell(process)
+        });
         register_program("hostname", |process| {
             let name = switchy_network::current_node().unwrap_or_default();
             i32::from(process.write(format!("{name}\n").as_bytes()).is_err())
@@ -166,11 +182,36 @@ impl Machine {
         self.on(|| Window::open(&command, size))
     }
 
-    /// End the process `pid`, as `kill -9` does.
-    pub async fn kill(&self, pid: u32) {
-        // It may have ended meanwhile.
-        let _ = signal_process(pid, Signal::Kill);
-        while self.running().contains(&pid) {
+    /// End every `bmux` on it, as `kill -9` does.
+    pub async fn kill_bmux(&self) {
+        self.kill(|placed| placed.program == "bmux").await;
+    }
+
+    /// Cut its power, and give it back: nothing on it runs any more, nobody was told, and its
+    /// disk has what was made durable, and some of what was not.
+    pub async fn lose_power(&self) -> io::Result<()> {
+        switchy_network::node_down(self.name);
+        self.kill(|_| true).await;
+        self.disk.crash(&CrashPolicy::power_loss());
+        with_filesystem(&self.disk, || {
+            for directory in VOLATILE {
+                switchy_fs::sync::remove_dir_all(directory)?;
+                switchy_fs::sync::create_dir_all(directory)?;
+            }
+            Ok::<_, io::Error>(())
+        })?;
+        switchy_network::node_up(self.name);
+        Ok(())
+    }
+
+    /// End the processes on it that are `among` those meant.
+    async fn kill(&self, among: impl Fn(&Placed) -> bool) {
+        let pids = self.processes(&among);
+        for pid in &pids {
+            // It may have ended meanwhile.
+            let _ = signal_process(*pid, Signal::Kill);
+        }
+        while self.processes(&among).iter().any(|pid| pids.contains(pid)) {
             switchy_async::time::sleep(Duration::from_millis(1)).await;
         }
     }
@@ -196,13 +237,28 @@ impl Machine {
         })
     }
 
-    /// The `bmux` processes that run on it.
-    pub fn running(&self) -> Vec<u32> {
+    /// The programs that run on it, each with its process's id.
+    pub fn running(&self) -> Vec<(&'static str, u32)> {
+        let processes = switchy_simulation::state::<Processes>();
+        let running = self.processes(|_| true);
+        let processes = processes.0.lock().unwrap_or_else(PoisonError::into_inner);
+        running
+            .into_iter()
+            .filter_map(|pid| Some((processes.get(&pid)?.program, pid)))
+            .collect()
+    }
+
+    /// The processes on it that are `among` those meant.
+    fn processes(&self, among: impl Fn(&Placed) -> bool) -> Vec<u32> {
         let processes = switchy_simulation::state::<Processes>();
         let processes = processes.0.lock().unwrap_or_else(PoisonError::into_inner);
         sim_support::kernel::running()
             .map(|process| process.pid)
-            .filter(|pid| processes.get(pid).is_some_and(|on| on == self.name))
+            .filter(|pid| {
+                processes
+                    .get(pid)
+                    .is_some_and(|placed| placed.machine == self.name && among(placed))
+            })
             .collect()
     }
 }
@@ -244,7 +300,16 @@ fn fill() -> io::Result<()> {
         switchy_fs::sync::create_dir_all(directory)?;
     }
     switchy_fs::sync::write(BMUX, b"the program below")?;
-    switchy_fs::sync::set_permissions(BMUX, switchy_fs::Permissions::from_mode(0o755))
+    switchy_fs::sync::set_permissions(BMUX, switchy_fs::Permissions::from_mode(0o755))?;
+    // It was there long before anyone used the machine.
+    switchy_fs::sync::File::open(BMUX)?.sync_all()?;
+    switchy_fs::sync::sync_directory("/")?;
+    for entry in switchy_fs::sync::walk_dir_sorted("/")? {
+        if entry.file_type()?.is_dir() {
+            switchy_fs::sync::sync_directory(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 async fn read(stream: Option<impl switchy_async::io::AsyncRead + Unpin>) -> io::Result<String> {

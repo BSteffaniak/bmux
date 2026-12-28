@@ -3486,7 +3486,7 @@ dependencies = [
 [[package]]
 name = "hyperchad_docs_config"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "iana-time-zone"
@@ -4281,7 +4281,7 @@ dependencies = [
 [[package]]
 name = "moosicbox_assert"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "colored",
  "moosicbox_env_utils",
@@ -4290,12 +4290,12 @@ dependencies = [
 [[package]]
 name = "moosicbox_env_utils"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "moosicbox_log_runtime"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_env",
  "switchy_error_derive",
@@ -4311,7 +4311,7 @@ dependencies = [
 [[package]]
 name = "moosicbox_log_watch"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "bmux_terminal",
  "bmux_tui",
@@ -4325,7 +4325,7 @@ dependencies = [
 [[package]]
 name = "moosicbox_profiles"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_async",
 ]
@@ -5948,7 +5948,7 @@ dependencies = [
 [[package]]
 name = "simvar"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "simvar_explore",
  "simvar_harness",
@@ -5957,7 +5957,7 @@ dependencies = [
 [[package]]
 name = "simvar_explore"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_simulation",
 ]
@@ -5965,7 +5965,7 @@ dependencies = [
 [[package]]
 name = "simvar_harness"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "btparse",
  "color-backtrace",
@@ -5983,12 +5983,12 @@ dependencies = [
 [[package]]
 name = "simvar_observer"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "simvar_utils"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy",
 ]
@@ -6197,7 +6197,7 @@ dependencies = [
 [[package]]
 name = "switchy"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_async",
  "switchy_async_macros",
@@ -6221,7 +6221,7 @@ dependencies = [
 [[package]]
 name = "switchy_async"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "flume",
  "futures",
@@ -6244,7 +6244,7 @@ dependencies = [
 [[package]]
 name = "switchy_async_macros"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_macro_toolkit",
 ]
@@ -6252,7 +6252,7 @@ dependencies = [
 [[package]]
 name = "switchy_cargo"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "cargo_metadata",
  "clap",
@@ -6268,7 +6268,7 @@ dependencies = [
 [[package]]
 name = "switchy_connect"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "async-trait",
  "log",
@@ -6287,7 +6287,7 @@ dependencies = [
 [[package]]
 name = "switchy_database"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6306,7 +6306,7 @@ dependencies = [
 [[package]]
 name = "switchy_database_connection"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "log",
  "switchy_async",
@@ -6318,17 +6318,17 @@ dependencies = [
 [[package]]
 name = "switchy_deflate"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "switchy_digest"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "switchy_env"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "log",
  "switchy_simulation",
@@ -6338,7 +6338,7 @@ dependencies = [
 [[package]]
 name = "switchy_error_derive"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_macro_toolkit",
 ]
@@ -6346,7 +6346,7 @@ dependencies = [
 [[package]]
 name = "switchy_fs"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "libc",
  "rustix",
@@ -6363,7 +6363,7 @@ dependencies = [
 [[package]]
 name = "switchy_http"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6386,7 +6386,7 @@ dependencies = [
 [[package]]
 name = "switchy_http_models"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "strum",
  "thiserror 2.0.21",
@@ -6395,12 +6395,12 @@ dependencies = [
 [[package]]
 name = "switchy_http_wire"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "switchy_local_socket"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_async",
  "switchy_fs",
@@ -6410,7 +6410,7 @@ dependencies = [
 [[package]]
 name = "switchy_log"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "log",
  "switchy_regex",
@@ -6421,12 +6421,12 @@ dependencies = [
 [[package]]
 name = "switchy_macro_toolkit"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "switchy_mdns"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "async-trait",
  "hostname",
@@ -6438,7 +6438,7 @@ dependencies = [
 [[package]]
 name = "switchy_network"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "log",
  "switchy_simulation",
@@ -6449,7 +6449,7 @@ dependencies = [
 [[package]]
 name = "switchy_p2p"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6472,7 +6472,7 @@ dependencies = [
 [[package]]
 name = "switchy_process"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_env",
  "switchy_pty",
@@ -6482,7 +6482,7 @@ dependencies = [
 [[package]]
 name = "switchy_pty"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "libc",
  "switchy_simulation",
@@ -6493,7 +6493,7 @@ dependencies = [
 [[package]]
 name = "switchy_random"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "getrandom 0.4.3",
  "libm",
@@ -6504,12 +6504,12 @@ dependencies = [
 [[package]]
 name = "switchy_regex"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "switchy_rustls"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "rustls",
  "switchy_async",
@@ -6518,12 +6518,12 @@ dependencies = [
 [[package]]
 name = "switchy_simulation"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "switchy_tcp"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6539,7 +6539,7 @@ dependencies = [
 [[package]]
 name = "switchy_telemetry"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "moosicbox_log_runtime",
  "opentelemetry",
@@ -6554,7 +6554,7 @@ dependencies = [
 [[package]]
 name = "switchy_thread"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_simulation",
  "switchy_time",
@@ -6563,7 +6563,7 @@ dependencies = [
 [[package]]
 name = "switchy_time"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "chrono",
  "switchy_random",
@@ -6573,7 +6573,7 @@ dependencies = [
 [[package]]
 name = "switchy_udp"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_async",
  "switchy_network",
@@ -6583,12 +6583,12 @@ dependencies = [
 [[package]]
 name = "switchy_unicode_normalization"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "switchy_upnp"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "async-recursion",
  "async-trait",
@@ -6613,7 +6613,7 @@ dependencies = [
 [[package]]
 name = "switchy_url"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "switchy_unicode_normalization",
 ]
@@ -6621,7 +6621,7 @@ dependencies = [
 [[package]]
 name = "switchy_uuid"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "serde",
  "switchy_random",
@@ -6632,7 +6632,7 @@ dependencies = [
 [[package]]
 name = "switchy_web_server"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -6653,7 +6653,7 @@ dependencies = [
 [[package]]
 name = "switchy_web_server_core"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#06990bc2b17013ce390a2a6cecc34258bf5d7eea"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#d668a996dcc2a489a150346f32788c5035a3b34b"
 
 [[package]]
 name = "syn"
