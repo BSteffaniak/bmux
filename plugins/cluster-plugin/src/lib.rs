@@ -295,7 +295,13 @@ async fn ensure_persistent_consensus_runtime(
         activity.clone(),
     );
     if let Some(node) = start().await? {
-        bmux_plugin_sdk::rt::spawn(keep_consensus_node(Some(node), start, nodes, activity));
+        bmux_plugin_sdk::rt::spawn(keep_consensus_node(
+            Some(node),
+            None,
+            start,
+            nodes,
+            activity,
+        ));
     }
     Ok(())
 }
@@ -334,9 +340,10 @@ const START_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Keeps a consensus node running until `activity` ends: `node`, or else one that `start` starts,
 /// and a new one whenever its disk was full. Ends when there is nothing to run, or when the node
-/// stops for another reason.
+/// stops for another reason. Requests wait during a start, `starting` if that is under way.
 async fn keep_consensus_node(
     mut node: Option<consensus_runtime::ConsensusNode>,
+    mut starting: Option<consensus_network::NodeStart>,
     start: impl Fn() -> Started + Send + Sync,
     nodes: consensus_network::ConsensusNodeRegistry,
     activity: consensus_network::Activity,
@@ -346,6 +353,8 @@ async fn keep_consensus_node(
     let mut missing = false;
     loop {
         if let Some(running) = node.take() {
+            // Before the node goes, so that no request finds neither it nor its start.
+            starting = Some(nodes.starting());
             if !release_out_of_space_node(&running, &nodes).await {
                 return;
             }
@@ -353,7 +362,10 @@ async fn keep_consensus_node(
         } else if activity.has_ended() {
             return;
         } else {
-            match start().await {
+            let attempt = starting.take().unwrap_or_else(|| nodes.starting());
+            let result = start().await;
+            attempt.ended(&result);
+            match result {
                 Ok(Some(started)) => {
                     if std::mem::take(&mut missing) {
                         // The first report may be lost: the log can be on the same disk.
@@ -708,6 +720,8 @@ impl Plugin for ClusterPlugin {
         let bootstrap = Arc::clone(&self.bootstrap);
         let preflight = self.preflight.clone();
         let trust = self.trust.clone();
+        // From here on, as requests may come before the task runs.
+        let starting = nodes.starting();
         drop(
             tasks.spawn_with_name("bmux-cluster-consensus-bootstrap", async move {
                 let activity = nodes.activity();
@@ -720,7 +734,7 @@ impl Plugin for ClusterPlugin {
                     trust,
                     activity.clone(),
                 );
-                keep_consensus_node(None, start, nodes, activity).await;
+                keep_consensus_node(None, Some(starting), start, nodes, activity).await;
             }),
         );
         Ok(())
@@ -1158,14 +1172,19 @@ where
     })
 }
 
+/// How long a request waits for this machine's consensus node to start.
+const NODE_START_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The control service of this node's consensus runtime, for workspace
 /// administration served in this process.
-fn workspace_control_handle(
+///
+/// A server takes requests while its node still starts, so this waits for it.
+async fn workspace_control_handle(
     ctx: &NativeServiceContext,
     nodes: &consensus_network::ConsensusNodeRegistry,
 ) -> Result<consensus_network::ControlServiceHandle<NativeServiceContext>, String> {
     let identity = load_or_create_node_identity(ctx)?;
-    if !nodes.contains(*identity.node_id())? {
+    if !nodes.started(*identity.node_id(), NODE_START_WAIT).await? {
         return Err(
             "this machine is not a cluster voter here; create or join a cluster first (`bmux cluster create <name>`)"
                 .to_string(),
@@ -1719,15 +1738,25 @@ mod tests {
         let guard = std::time::Duration::from_secs(120);
 
         let nodes = consensus_network::ConsensusNodeRegistry::default();
-        let kept = keep_consensus_node(None, start(2), nodes.clone(), nodes.activity());
+        let kept = keep_consensus_node(None, None, start(2), nodes.clone(), nodes.activity());
         tokio::time::timeout(guard, kept).await.expect("it ends");
         assert_eq!(attempts.load(order), 2);
 
         let activity = nodes.activity();
-        let kept = tokio::spawn(keep_consensus_node(None, start(0), nodes.clone(), activity));
+        let kept = tokio::spawn(keep_consensus_node(
+            None,
+            None,
+            start(0),
+            nodes.clone(),
+            activity,
+        ));
         while attempts.load(order) == 0 {
             tokio::task::yield_now().await;
         }
+        // Meanwhile a request hears why there is no node, not that there is no cluster.
+        let node_id = NodeId::from_secret_key(&bmux_plugin_sdk::rt::quic::SecretKey::generate());
+        let error = nodes.started(node_id, guard).await.unwrap_err();
+        assert!(error.contains("no space left on device"), "{error}");
         nodes.end_activity();
         tokio::time::timeout(guard, kept)
             .await

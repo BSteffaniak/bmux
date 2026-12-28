@@ -1102,3 +1102,58 @@ async fn an_idle_reconciler_ends_with_its_node() {
         .expect("it ends")
         .unwrap();
 }
+
+/// A server takes requests before its node runs: they wait for the node, rather
+/// than hear that this machine has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_waits_for_the_node_that_is_starting() {
+    let mut cluster = EndpointCluster::new(1);
+    let (registry, id) = (cluster.registries[0].clone(), cluster.id(0));
+    assert_eq!(registry.started(id, HANG_GUARD).await, Ok(false));
+
+    let start = registry.starting();
+    let error = registry
+        .started(id, Duration::from_millis(20))
+        .await
+        .unwrap_err();
+    assert!(error.contains("still starting"), "{error}");
+
+    let request = tokio::spawn({
+        let registry = registry.clone();
+        async move { registry.started(id, HANG_GUARD).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!request.is_finished());
+    // Answered as soon as the node is there, not once the start has ended.
+    cluster.start(0).await;
+    assert_eq!(request.await.unwrap(), Ok(true));
+    start.ended(&Ok(()));
+    cluster.stop(0).await;
+    assert_eq!(registry.started(id, HANG_GUARD).await, Ok(false));
+}
+
+/// A start that ends without a node ends the wait for it, and one that failed
+/// says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_hears_why_the_node_did_not_start() {
+    let cluster = EndpointCluster::new(1);
+    let (registry, id) = (cluster.registries[0].clone(), cluster.id(0));
+    let failed: Result<(), _> = Err("its disk is full".to_string());
+    for (ended, answer) in [
+        (Ok(()), Ok(false)),
+        (
+            failed,
+            Err("this machine's cluster node did not start: its disk is full".to_string()),
+        ),
+    ] {
+        let start = registry.starting();
+        let request = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.started(id, HANG_GUARD).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!request.is_finished());
+        start.ended(&ended);
+        assert_eq!(request.await.unwrap(), answer);
+    }
+}

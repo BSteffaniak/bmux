@@ -1080,6 +1080,7 @@ pub struct ConsensusNodeRegistry {
     nodes: Arc<switchy_thread::sync::RwLock<std::collections::BTreeMap<NodeId, ConsensusNode>>>,
     /// How many activations of the plugin have ended.
     ended: Arc<switchy_async::sync::watch::Sender<u64>>,
+    starts: Arc<switchy_async::sync::watch::Sender<Starts>>,
 }
 
 impl Default for ConsensusNodeRegistry {
@@ -1087,6 +1088,7 @@ impl Default for ConsensusNodeRegistry {
         Self {
             nodes: Arc::default(),
             ended: Arc::new(switchy_async::sync::watch::Sender::new(0)),
+            starts: Arc::default(),
         }
     }
 }
@@ -1107,6 +1109,32 @@ impl Activity {
     pub async fn ended(&self) {
         let mut ended = self.ended.clone();
         let _ = ended.wait_for(|ended| *ended != self.this).await;
+    }
+}
+
+/// The starts of local consensus nodes: a host serves requests before its
+/// node runs.
+#[derive(Clone, Default)]
+struct Starts {
+    running: usize,
+    /// Why the last start to end failed, if it did.
+    failed: Option<String>,
+}
+
+/// A start of the local consensus node, until dropped.
+pub struct NodeStart(Arc<switchy_async::sync::watch::Sender<Starts>>);
+
+impl NodeStart {
+    /// How the start ended, for requests that find no node.
+    pub fn ended<T>(self, result: &Result<T, String>) {
+        let failed = result.as_ref().err().cloned();
+        self.0.send_modify(|starts| starts.failed = failed);
+    }
+}
+
+impl Drop for NodeStart {
+    fn drop(&mut self) {
+        self.0.send_modify(|starts| starts.running -= 1);
     }
 }
 
@@ -1139,7 +1167,54 @@ impl ConsensusNodeRegistry {
         }
         nodes.insert(node_id, node);
         drop(nodes);
+        // A request that waits for the node looks again.
+        self.starts.send_modify(|starts| starts.failed = None);
         Ok(())
+    }
+
+    /// The local node is about to start: requests wait for it meanwhile.
+    #[must_use]
+    pub fn starting(&self) -> NodeStart {
+        self.starts.send_modify(|starts| starts.running += 1);
+        NodeStart(Arc::clone(&self.starts))
+    }
+
+    /// Whether the node runs here, once no start of it is under way.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the node did not start, is still starting after
+    /// `limit`, or the registry lock is poisoned.
+    pub async fn started(
+        &self,
+        node_id: NodeId,
+        limit: std::time::Duration,
+    ) -> Result<bool, String> {
+        let mut starts = self.starts.subscribe();
+        let settled = async {
+            loop {
+                let Starts { running, failed } = starts.borrow_and_update().clone();
+                // Read after the starts: a node is registered before its start ends.
+                if self.contains(node_id)? {
+                    return Ok(true);
+                }
+                if running == 0 {
+                    return failed.map_or(Ok(false), |error| {
+                        Err(format!(
+                            "this machine's cluster node did not start: {error}"
+                        ))
+                    });
+                }
+                if starts.changed().await.is_err() {
+                    return Ok(false);
+                }
+            }
+        };
+        bmux_plugin_sdk::rt::time::timeout(limit, settled)
+            .await
+            .unwrap_or_else(|_| {
+                Err("this machine's cluster node is still starting; try again shortly".to_string())
+            })
     }
 
     /// Removes one active local consensus node.

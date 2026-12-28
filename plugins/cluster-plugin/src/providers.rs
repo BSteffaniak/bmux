@@ -1849,6 +1849,7 @@ async fn create_workspace(
     ServiceResponse,
 > {
     let handle = workspace_control_handle(ctx, nodes)
+        .await
         .map_err(|error| ServiceResponse::error("workspace_create_failed", error))?;
     Ok(workspace_service::create(&handle, name, launch).await)
 }
@@ -1885,6 +1886,7 @@ impl bmux_cluster_plugin_api::cluster_workspace_command_v2::v2::ClusterWorkspace
         let nodes = &self.nodes;
         serving(ctx, async {
             let handle = workspace_control_handle(ctx, nodes)
+                .await
                 .map_err(|error| ServiceResponse::error("workspace_remove_failed", error))?;
             Ok::<_, ServiceResponse>(workspace_service::remove(&handle, &name).await)
         })
@@ -1906,6 +1908,7 @@ impl bmux_cluster_plugin_api::cluster_workspace_state::v1::ClusterWorkspaceState
         let nodes = &self.nodes;
         serving(ctx, async {
             let handle = workspace_control_handle(ctx, nodes)
+                .await
                 .map_err(|error| ServiceResponse::error("workspace_list_failed", error))?;
             Ok::<_, ServiceResponse>(workspace_service::list(&handle).await)
         })
