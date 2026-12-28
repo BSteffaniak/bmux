@@ -156,7 +156,7 @@ impl ServerCertVerifier for Trust {
             ),
         };
         result.map_err(|error| {
-            code(&error, end_entity, intermediates)
+            code(&error, end_entity, intermediates, now)
                 .map_or(error, |code| refused("certificate", code))
         })
     }
@@ -303,7 +303,7 @@ impl Check {
             }
             Self::Only(voucher) => voucher.server(leaf, others, name, now),
         };
-        Ok(told(result, leaf, others))
+        Ok(told(result, leaf, others, now))
     }
 
     /// What is wrong with the certificates of a client. The system vouches for none.
@@ -313,7 +313,7 @@ impl Check {
             Self::System(_) => Err(CertificateError::UnknownIssuer.into()),
             Self::Only(voucher) => voucher.client(leaf, others, now),
         };
-        told(result, leaf, others)
+        told(result, leaf, others, now)
     }
 }
 
@@ -332,9 +332,10 @@ fn told(
     result: Result<(), Error>,
     leaf: &CertificateDer<'_>,
     others: &[CertificateDer<'_>],
+    now: UnixTime,
 ) -> Option<&'static str> {
     let error = result.err()?;
-    Some(code(&error, leaf, others).unwrap_or("CERT_REJECTED"))
+    Some(code(&error, leaf, others, now).unwrap_or("CERT_REJECTED"))
 }
 
 /// Whether a certificate is good now, as far as time goes.
@@ -349,16 +350,33 @@ fn in_time(cert: &[u8], now: UnixTime) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether the time of one of the certificates is still to come, and that of none is over.
+/// (Windows has one error for both.)
+fn is_early(leaf: &CertificateDer<'_>, others: &[CertificateDer<'_>], now: UnixTime) -> bool {
+    let mut times = std::iter::once(leaf)
+        .chain(others)
+        .map(|cert| in_time(cert, now));
+    let is = |time: &Result<(), Error>, wrong| matches!(time, Err(Error::InvalidCertificate(error)) if *error == wrong);
+    let mut found = false;
+    let is_over = times.any(|time| {
+        found |= is(&time, CertificateError::NotValidYet);
+        is(&time, CertificateError::Expired)
+    });
+    found && !is_over
+}
+
 /// What Node calls `error`, which `leaf` and the certificates sent with it led to.
 fn code(
     error: &Error,
     leaf: &CertificateDer<'_>,
     others: &[CertificateDer<'_>],
+    now: UnixTime,
 ) -> Option<&'static str> {
     let Error::InvalidCertificate(error) = error else {
         return None;
     };
     Some(match error {
+        CertificateError::Expired if is_early(leaf, others, now) => "CERT_NOT_YET_VALID",
         CertificateError::Expired | CertificateError::ExpiredContext { .. } => "CERT_HAS_EXPIRED",
         CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
             "CERT_NOT_YET_VALID"
@@ -474,12 +492,12 @@ fn element<'a>(rest: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
 #[cfg(test)]
 #[allow(clippy::disallowed_types)] // The servers of tests.
 pub mod tests {
-    use super::{element, in_time, is_own_issuer, seconds, validity};
+    use super::{code, element, in_time, is_own_issuer, seconds, validity};
     use rcgen::{
         BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, date_time_ymd,
     };
     use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, UnixTime};
-    use rustls::{ServerConfig, ServerConnection, StreamOwned};
+    use rustls::{CertificateError, Error, ServerConfig, ServerConnection, StreamOwned};
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::Arc;
@@ -613,6 +631,31 @@ pub mod tests {
             ("old", serve(&old, &[]), expired, expired),
             ("early", serve(&early, &[]), not_yet, not_yet),
         ]
+    }
+
+    /// Windows says that a certificate is expired also if its time is still to come.
+    #[test]
+    fn early_and_expired_are_told_apart() {
+        let time = |from, to| {
+            let mut params = params("some", false);
+            (params.not_before, params.not_after) =
+                (date_time_ymd(from, 1, 1), date_time_ymd(to, 1, 1));
+            sign(params, None).cert
+        };
+        let (old, good, early) = (time(2000, 2001), time(2000, 2100), time(2100, 2101));
+        // (In 2020.)
+        let now = UnixTime::since_unix_epoch(std::time::Duration::from_hours(438_288));
+        let expired = Error::from(CertificateError::Expired);
+        for (leaf, other, expected) in [
+            (&early, &good, "CERT_NOT_YET_VALID"),
+            (&good, &early, "CERT_NOT_YET_VALID"),
+            (&old, &good, "CERT_HAS_EXPIRED"),
+            (&early, &old, "CERT_HAS_EXPIRED"),
+            (&good, &good, "CERT_HAS_EXPIRED"),
+        ] {
+            let others = std::slice::from_ref(other);
+            assert_eq!(code(&expired, leaf, others, now), Some(expected));
+        }
     }
 
     #[test]
