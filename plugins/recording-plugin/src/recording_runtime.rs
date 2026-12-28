@@ -504,7 +504,7 @@ impl RecordingRuntime {
         let id = Uuid::new_v4();
         let name = normalize_recording_name(name)?;
         let started_epoch_ms = epoch_millis_now();
-        let dir = self.root_dir.join(id.to_string());
+        let dir = switchy_fs::join(&self.root_dir, id.to_string());
         crate::durable::private_directory(&dir)
             .with_context(|| format!("failed creating recording dir {}", dir.display()))?;
 

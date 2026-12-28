@@ -345,7 +345,7 @@ fn write_source_closure(closure: &SourceClosure, destination: &Path) -> Result<P
         fs::create_dir_all(target.parent().context("source parent missing")?)?;
         fs::write(target, bytes)?;
     }
-    Ok(destination.join(&closure.entry))
+    Ok(switchy_fs::join(destination, &closure.entry))
 }
 
 fn read_source_one(

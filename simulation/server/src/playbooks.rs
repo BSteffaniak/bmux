@@ -503,7 +503,7 @@ impl Watched {
 async fn run(machine: &Machine, current: &mut Connected, number: u64) -> Result<(), Lost> {
     checked(Invariant::Played);
     let actions = 1 + draw(4);
-    let source = Path::new(KEPT).join(format!("{number}.playbook"));
+    let source = switchy_fs::join(KEPT, format!("{number}.playbook"));
     let script: String = (0..actions).map(|_| "new-session\n").collect();
     let approved = fs::write(&source, script)
         .map_err(text)
