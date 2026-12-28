@@ -19,6 +19,8 @@
 //! library, so tests can tell one build from another. Two names misbehave on
 //! purpose: `broken` fails to activate and `stuck` never lets go. Only
 //! `listening` handles the host's events, and names each on standard error.
+//! The one without a name has nothing to do and never wakes; all others tick,
+//! so that a reload has work to end.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
 /// Plugin declaration and manifest generated from the BPDL package.
@@ -52,8 +54,9 @@ use std::time::Duration;
 /// The edition this library was built as.
 pub const EDITION: &str = match option_env!("BMUX_LIVE_PLUGIN_EDITION") {
     Some(edition) => edition,
-    None => "default",
+    None => UNNAMED,
 };
+const UNNAMED: &str = "default";
 
 /// The `label` that `settings` have, checked.
 fn label(settings: Option<&bmux_toml::Value>) -> author::Result<String> {
@@ -217,6 +220,9 @@ impl Plugin for Live {
         }
         // Work that would go on forever, but ends with the activation.
         cx.spawn("tick", async {
+            if EDITION == UNNAMED {
+                std::future::pending::<()>().await;
+            }
             loop {
                 bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(20)).await;
             }

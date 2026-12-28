@@ -2,8 +2,10 @@
 //! are left alone, and the kernel says how often each of their threads woke.
 #![cfg(all(target_os = "linux", feature = "bundled-plugin-playbook"))]
 
-#[path = "support/stable_executable.rs"]
-mod stable_executable;
+#[path = "support/packaging.rs"]
+mod packaging;
+#[allow(dead_code)] // Only what the packager uses and the binary under test.
+mod support;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -13,12 +15,12 @@ use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
 
 /// Wake-ups a second of the server and the client together, whatever their cause, with room for a
 /// busy machine. The timers have a limit of their own.
-const LIMIT: f64 = 60.0;
+const LIMIT: f64 = 20.0;
 /// The threads that write the logs, which this test alone keeps busy.
 const LOG_THREADS: [&str; 2] = ["tracing-appende", "bmux-stderr-log"];
-/// How often a second the timers made at one place may end. A task that looks every 250 ms is
+/// How often a second the timers made at one place may end. A task that looks every second is
 /// over it. Load makes timers end later, never more often.
-const TIMER_LIMIT: f64 = 2.0;
+const TIMER_LIMIT: f64 = 0.5;
 /// What starts with the server is done after this long.
 const SETTLE: Duration = Duration::from_secs(8);
 const WINDOW: Duration = Duration::from_secs(8);
@@ -30,12 +32,14 @@ struct Idle {
 }
 
 impl Idle {
-    fn start() -> Self {
+    /// Start with the configuration `configure` makes, which may keep files in the directory
+    /// it is given.
+    fn start(configure: impl FnOnce(&Path) -> String) -> Self {
         let id = switchy_uuid::Uuid::new_v4().simple();
         let idle = Self {
             root: bmux_test_tmp::root().join(format!("bmi-{}", &id[..8])),
         };
-        let bmux = stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"));
+        let bmux = support::bmux_binary();
         let mut args: Vec<String> = ["start", "--size", "80x24", "--timeout", "120"]
             .map(str::to_owned)
             .into();
@@ -49,6 +53,11 @@ impl Idle {
                     .expect("create test directory");
             }
         }
+        std::fs::write(
+            idle.root.join("inner/config/bmux.toml"),
+            configure(&idle.root),
+        )
+        .expect("write the configuration");
         // One that does not come back whole, so that there is something to tell whoever attaches.
         let saved = idle.saved();
         std::fs::create_dir_all(&saved).expect("create the snapshot's directory");
@@ -104,7 +113,7 @@ impl Idle {
     }
 
     fn drive(&self, args: &[String]) -> Output {
-        Command::new(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")))
+        Command::new(support::bmux_binary())
             .arg("drive")
             .args(args)
             .current_dir(&self.root)
@@ -151,7 +160,10 @@ impl Idle {
     }
 }
 
-/// A thread's name with its process's command, and its voluntary context switches.
+/// A thread's name with its process's command, and how often it went to sleep by itself: its
+/// voluntary context switches without the waits for memory the system had taken from it (major
+/// page faults), which count as such. A machine short of memory causes hundreds of them in a
+/// second, and nothing woke.
 fn thread(task: &Path) -> Option<(String, u64)> {
     let status = std::fs::read_to_string(task.join("status")).ok()?;
     let command = std::fs::read(task.join("cmdline")).ok()?;
@@ -162,8 +174,14 @@ fn thread(task: &Path) -> Option<(String, u64)> {
         "client"
     };
     let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name));
-    let switches = field("voluntary_ctxt_switches:")?.trim().parse().ok()?;
-    Some((format!("{role} {}", field("Name:")?.trim()), switches))
+    let switches: u64 = field("voluntary_ctxt_switches:")?.trim().parse().ok()?;
+    // The tenth field after the name, which is in parentheses and may have spaces.
+    let stat = std::fs::read_to_string(task.join("stat")).ok()?;
+    let faults: u64 = (stat.rsplit_once(')')?.1.split_whitespace().nth(9)?)
+        .parse()
+        .ok()?;
+    let sleeps = switches.saturating_sub(faults);
+    Some((format!("{role} {}", field("Name:")?.trim()), sleeps))
 }
 
 impl Drop for Idle {
@@ -212,9 +230,9 @@ fn total(woke: &[(f64, String)]) -> f64 {
     woke.iter().map(|(rate, _)| rate).sum()
 }
 
-/// How often the timers made at each place have ended so far, as the logs tell.
-fn timers(idle: &Idle) -> BTreeMap<String, u32> {
-    let mut ended = BTreeMap::new();
+/// Everything the server and the client logged so far.
+fn logs(idle: &Idle) -> String {
+    let mut logs = String::new();
     let mut folders = vec![idle.root.join("inner/logs")];
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).expect("read the logs").flatten() {
@@ -222,16 +240,22 @@ fn timers(idle: &Idle) -> BTreeMap<String, u32> {
             let kind = entry.file_type().expect("a log's kind");
             if kind.is_dir() {
                 folders.push(entry.path());
+            } else if kind.is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                logs.push_str(&String::from_utf8_lossy(&bytes));
+                logs.push('\n');
             }
-            if !kind.is_file() {
-                continue;
-            }
-            let bytes = std::fs::read(entry.path()).unwrap_or_default();
-            for line in String::from_utf8_lossy(&bytes).lines() {
-                if let Some((_, place)) = line.split_once("timer ended, made at ") {
-                    *ended.entry(place.trim().to_owned()).or_default() += 1;
-                }
-            }
+        }
+    }
+    logs
+}
+
+/// How often the timers made at each place have ended so far, as the logs tell.
+fn timers(idle: &Idle) -> BTreeMap<String, u32> {
+    let mut ended = BTreeMap::new();
+    for line in logs(idle).lines() {
+        if let Some((_, place)) = line.split_once("timer ended, made at ") {
+            *ended.entry(place.trim().to_owned()).or_default() += 1;
         }
     }
     ended
@@ -239,7 +263,7 @@ fn timers(idle: &Idle) -> BTreeMap<String, u32> {
 
 #[test]
 fn an_idle_server_with_every_plugin_and_its_client_sleep() {
-    let idle = Idle::start();
+    let idle = Idle::start(|_| String::new());
     std::thread::sleep(SETTLE);
     let kept = std::fs::read_dir(idle.saved())
         .expect("list the saved files")
@@ -289,5 +313,98 @@ fn an_idle_server_with_every_plugin_and_its_client_sleep() {
     assert!(
         total(woke) <= LIMIT,
         "an idle bmux has {LIMIT} wake-ups a second at most; {report}"
+    );
+}
+
+/// A plugin that runs in the server and has nothing to do.
+const EXAMPLE: &str = "example.live";
+const COPIES: usize = 50;
+/// How many wake-ups a second the copies may add together: none have a cause, and one timer in
+/// each that ends every five seconds is over it.
+const COPIES_LIMIT: f64 = 5.0;
+
+/// The configuration of a server with `count` copies of the example plugin, kept in `root`: the
+/// same library under other names of the same length, as nothing else differs between plugins
+/// that have nothing to do.
+fn copies(count: usize, root: &Path) -> String {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root")
+        .join("examples/live-plugin/Cargo.toml");
+    let library = packaging::package_plugin_dylib(&manifest, "live-idle");
+    let sidecar = packaging::sidecar(&library);
+    let original = std::fs::read(&library).expect("read the example plugin");
+    let mut config = String::new();
+    for copy in 0..count {
+        // Its command's name would be taken by another copy, too.
+        let names = [
+            (EXAMPLE, format!("example.l{copy:03}")),
+            ("edition", format!("e{copy:06}")),
+        ];
+        let mut bytes = original.clone();
+        let mut manifest = sidecar.replace(
+            &library.display().to_string(),
+            &root.join(format!("copy-{copy}.so")).display().to_string(),
+        );
+        for (name, new) in &names {
+            assert_eq!(name.len(), new.len(), "a library keeps its layout");
+            replace(&mut bytes, name.as_bytes(), new.as_bytes());
+            manifest = manifest.replace(name, new);
+        }
+        std::fs::write(root.join(format!("copy-{copy}.so")), bytes).expect("write a copy");
+        let sidecar = root.join(format!("copy-{copy}.toml"));
+        std::fs::write(&sidecar, manifest).expect("write its manifest");
+        config.push_str(&format!(
+            "[plugins.sources.\"{}\"]\nsource = \"dynamic\"\nmanifest = {:?}\n",
+            names[0].1,
+            sidecar.display().to_string()
+        ));
+    }
+    config
+}
+
+fn replace(bytes: &mut [u8], from: &[u8], to: &[u8]) {
+    let mut at = 0;
+    while let Some(found) = bytes[at..]
+        .windows(from.len())
+        .position(|window| window == from)
+    {
+        at += found;
+        bytes[at..at + to.len()].copy_from_slice(to);
+        at += to.len();
+    }
+}
+
+/// The middle one of the wake-ups a second in several windows.
+fn middle(idle: &Idle) -> (f64, Vec<(f64, String)>) {
+    let mut windows: Vec<_> = (0..WINDOWS).map(|_| window(idle)).collect();
+    windows.sort_by(|a, b| total(a).total_cmp(&total(b)));
+    let woke = windows.swap_remove(WINDOWS / 2);
+    (total(&woke), woke)
+}
+
+/// How often an idle bmux wakes does not depend on how many plugins it runs.
+#[test]
+fn plugins_with_nothing_to_do_cost_no_wakeups() {
+    let measure = |count: usize| {
+        let idle = Idle::start(|root| copies(count, root));
+        std::thread::sleep(SETTLE);
+        let logs = logs(&idle);
+        let started = (0..count)
+            .filter(|copy| {
+                logs.contains(&format!("plugin_id=\"example.l{copy:03}\" succeeded=true"))
+            })
+            .count();
+        assert_eq!(started, count, "every copy runs in the server");
+        middle(&idle)
+    };
+    let (one, _) = measure(1);
+    let (many, woke) = measure(COPIES);
+    println!("wake-ups a second with 1 copy: {one:.1}, with {COPIES}: {many:.1}");
+    assert!(
+        many - one <= COPIES_LIMIT,
+        "{COPIES} plugins with nothing to do add {:.1} wake-ups a second: {woke:#.1?}",
+        many - one
     );
 }
