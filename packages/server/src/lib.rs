@@ -6067,7 +6067,7 @@ mod tests {
         assert!(server.state.command_access.lock().unwrap().is_empty());
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn supplied_listener_initialization_failure_does_not_rebind() {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -6181,7 +6181,7 @@ mod tests {
         assert_eq!(response.kind, EnvelopeKind::Response);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     async fn retained_transport_recipient(state: &ServerState, principal: Uuid) -> Uuid {
         switchy_async::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -6209,10 +6209,10 @@ mod tests {
     }
 
     /// Records each `bmux.host.connections/v1` call the server makes.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     struct ConnectionRecorder(Arc<Mutex<Vec<String>>>);
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     impl bmux_plugin::ExtensionInvoker for ConnectionRecorder {
         fn invoke(
             &self,
@@ -6245,7 +6245,7 @@ mod tests {
     /// A connection's principal is the one its handshake bound: plugins
     /// learn it once, a later `Hello` on the same connection is refused and
     /// announces nothing, and the connection's end is announced once.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn a_connection_announces_one_principal_and_its_end() {
         use bmux_plugin_sdk::host_points::extension_points::connections_v1 as point;
@@ -6360,7 +6360,7 @@ mod tests {
         path.parent().map_or(Ok(()), std::fs::remove_dir)
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn retained_transport_push_is_private_and_public_flow_is_preserved() {
         let path = private_socket_path();
@@ -7376,7 +7376,7 @@ mod tests {
         cols: u16,
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn nonreading_socket_terminates_writer_and_releases_admission() {
         let path = private_socket_path();
@@ -7415,7 +7415,7 @@ mod tests {
         remove_private_socket(&path).unwrap(); // This isolated fixture owns the socket pathname.
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn write_queued_frames_drains_control_ahead_of_bulk() {
         let path = private_socket_path();
@@ -7483,7 +7483,7 @@ mod tests {
     /// A long run of control frames lets a waiting bulk frame through after
     /// every [`CONTROL_FRAMES_PER_BULK_TURN`] of them, so streamed output is
     /// never starved by replies.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn write_queued_frames_gives_bulk_a_turn_in_a_long_control_run() {
         let path = private_socket_path();
@@ -7660,6 +7660,7 @@ mod tests {
         assert_eq!(pool.available_permits(), 1);
     }
 
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test]
     async fn transport_admission_remains_charged_until_writer_finishes() {
         let pool = Arc::new(switchy_async::sync::Semaphore::new(1));
@@ -7675,6 +7676,7 @@ mod tests {
         assert!(Arc::clone(&pool).try_acquire_owned().is_ok());
     }
 
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test]
     async fn stalled_writer_is_aborted_and_releases_owned_frames() {
         let owned = Arc::new(vec![0_u8; 1024]);
@@ -7687,6 +7689,7 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test]
     async fn response_queue_waits_for_slow_consumer_and_preserves_burst_order() {
         let (tx, mut rx) = mpsc::channel(16);
@@ -7741,6 +7744,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test]
     async fn response_queue_deadline_cancellation_and_closure_are_distinct() {
         let (tx, mut rx) = mpsc::channel(1);
@@ -7932,6 +7936,7 @@ mod tests {
         ));
         assert!(!is_frame_too_large_error(&bmux_error::err!("other")));
     }
+    #[cfg(not(feature = "simulator"))]
     #[test]
     fn an_invalid_configuration_is_refused_not_replaced_by_defaults() {
         let root = switchy_fs::tempdir().expect("tempdir");

@@ -243,6 +243,7 @@ pub async fn watch_invocation<F: Future>(
 mod tests {
     use super::*;
 
+    #[cfg(not(feature = "simulator"))]
     #[test]
     fn trace_lists_running_calls_in_order_and_keeps_the_slowest() {
         let scope = RequestScope::root(None);
