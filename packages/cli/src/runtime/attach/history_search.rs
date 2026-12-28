@@ -9,6 +9,7 @@
 //! that could still change are searched again. Rows only say how far to scroll.
 
 use std::ops::Range;
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::{Duration, Instant};
 
 use bmux_attach_pipeline::{
