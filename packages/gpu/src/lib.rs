@@ -8,6 +8,15 @@
 mod adapters;
 mod check;
 mod context;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod exit;
+/// Nothing waits for a driver's start here: see `exit.rs`.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+mod exit {
+    pub fn starting<T>(call: impl FnOnce() -> T) -> T {
+        call()
+    }
+}
 mod pipeline_cache;
 mod readback;
 mod shared;

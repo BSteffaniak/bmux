@@ -1,6 +1,7 @@
 //! One device and queue on a chosen adapter.
 
 use crate::adapters::{adapters_of, backend_groups, instance};
+use crate::exit::starting;
 use bmux_render_policy::{
     AdapterInfo, AdapterKind, AdapterRequest, GpuClass, GraphicsApi, NoAdapter, choose,
 };
@@ -223,7 +224,8 @@ impl GpuContext {
                 .and_then(|window| window.display)
                 .map(|display| display());
             let instance = instance(backends, display);
-            let surface = match window.map(|window| (window.surface)(&instance)).transpose() {
+            let surface = window.map(|window| starting(|| (window.surface)(&instance)));
+            let surface = match surface.transpose() {
                 Ok(surface) => surface,
                 Err(error) => {
                     surface_error = Some(error.to_string());
@@ -259,7 +261,7 @@ impl GpuContext {
                 }
             })?;
             let chosen = &mut candidates[choice.position];
-            match request_device(&chosen.adapter, chosen.info.api, options) {
+            match starting(|| request_device(&chosen.adapter, chosen.info.api, options)) {
                 Ok((device, queue)) => {
                     let group = &mut groups[chosen.group];
                     let mut warnings = failures;

@@ -29,5 +29,9 @@ adapter are read by `bmux_render_policy`. GPU objects are labelled only with
 `WGPU_DEBUG=1`: Vulkan loaders before 1.4.345 can crash on labels while another
 thread makes or drops a device.
 
+A process that ends while a thread still starts a driver waits for that, for up to
+five seconds, and then ends without unloading libraries: NVIDIA's can otherwise wait
+for ever, in the start and in the exit for each other.
+
 The tests run on whatever adapters exist and require a software one (lavapipe,
 WARP). `BMUX_GPU_TESTS=off` skips them on a machine without.

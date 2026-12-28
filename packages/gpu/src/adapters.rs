@@ -1,5 +1,6 @@
 //! Instances and the adapters they offer.
 
+use crate::exit::starting;
 use bmux_render_policy::{AdapterInfo, AdapterKind, GraphicsApi};
 use std::sync::{Mutex, PoisonError};
 use wgpu::{Backend, Backends, DeviceType};
@@ -37,7 +38,7 @@ pub fn instance(
     let mut descriptor = descriptor(backends);
     descriptor.display = display;
     let _loading = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
-    wgpu::Instance::new(descriptor)
+    starting(|| wgpu::Instance::new(descriptor))
 }
 
 fn descriptor(backends: Backends) -> wgpu::InstanceDescriptor {
@@ -82,7 +83,7 @@ pub fn adapters_of(
     first: usize,
 ) -> Vec<(AdapterInfo, wgpu::Adapter)> {
     // Native backends enumerate synchronously, so this never really waits.
-    switchy_async::owned::block_on(instance.enumerate_adapters(backends))
+    starting(|| switchy_async::owned::block_on(instance.enumerate_adapters(backends)))
         .into_iter()
         .enumerate()
         .map(|(offset, adapter)| (describe(first + offset, adapter.get_info()), adapter))
