@@ -19,6 +19,28 @@ const SAVED_AFTER: Duration = Duration::from_secs(12);
 
 /// How long someone waits for the screen to show what it should.
 pub const PATIENCE: Duration = Duration::from_mins(1);
+/// How someone left a session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// They detached.
+    Detached,
+    /// They closed the window, which ends `bmux` before it can tell anyone.
+    Closed,
+}
+
+impl Left {
+    /// How long a server at another machine may still count them as attached. It keeps the place
+    /// of who vanished for a while: their connection may only have broken.
+    pub const fn forgotten_after(self) -> Duration {
+        match self {
+            Self::Detached => HERE,
+            Self::Closed => Duration::from_mins(1),
+        }
+    }
+}
+
+/// How long a server may still count someone who left at its own machine as attached.
+pub const HERE: Duration = Duration::from_secs(3);
 /// The keys that detach.
 const DETACH: &str = "\x01d";
 
@@ -85,6 +107,7 @@ impl<'a> Person<'a> {
                 _ => self.list().await?,
             }
         }
+        self.alone(HERE).await?;
         // A server started again starts the sessions' shells again.
         self.typed.clear();
         if one_in(3) {
@@ -148,13 +171,14 @@ impl<'a> Person<'a> {
             return Some(());
         };
         let window = self.window(&["attach", &target], drawn_size())?;
-        self.uses(id, window).await
+        self.uses(id, window).await?;
+        Some(())
     }
 
     /// Have `guest`, at another machine, attach to a session here, use it, and leave it.
-    pub async fn attach_from(&mut self, guest: &Person<'_>) -> Option<()> {
+    pub async fn attach_from(&mut self, guest: &Person<'_>) -> Option<Left> {
         let Some((id, target)) = self.pick() else {
-            return Some(());
+            return Some(Left::Detached);
         };
         let window = guest.window(&["connect", self.name(), &target], drawn_size())?;
         self.uses(id, window).await
@@ -178,7 +202,7 @@ impl<'a> Person<'a> {
     }
 
     /// Use the session `id` in `window`, which is attached to it, and leave it.
-    async fn uses(&mut self, id: String, mut window: Window) -> Option<()> {
+    async fn uses(&mut self, id: String, mut window: Window) -> Option<Left> {
         checked(Invariant::Shows);
         let there = self
             .typed
@@ -204,7 +228,7 @@ impl<'a> Person<'a> {
     }
 
     /// Detach, or close the window.
-    pub async fn leave(&self, mut window: Window) -> Option<()> {
+    pub async fn leave(&self, mut window: Window) -> Option<Left> {
         checked(Invariant::Detaches);
         if one_in(4) {
             sim_support::event("close", "the window", Tone::Warn);
@@ -220,7 +244,7 @@ impl<'a> Person<'a> {
                 }
                 switchy_async::time::sleep(Duration::from_millis(20)).await;
             }
-            return Some(());
+            return Some(Left::Closed);
         }
         sim_support::event("detach", "", Tone::Info);
         self.does(Invariant::Detaches, window.press(DETACH))?;
@@ -233,7 +257,7 @@ impl<'a> Person<'a> {
             None => Some("bmux still runs after it was detached".to_owned()),
         };
         let Some(wrong) = wrong else {
-            return Some(());
+            return Some(Left::Detached);
         };
         self.wrong(
             Invariant::Detaches,
@@ -340,6 +364,27 @@ impl<'a> Person<'a> {
         for pid in self.machine.running() {
             sim_support::event("crash", format!("bmux ({pid}) is killed"), Tone::Bad);
             self.machine.kill(pid).await;
+        }
+    }
+
+    /// The server comes to count nobody as attached within `patience`, as nobody is.
+    pub async fn alone(&self, patience: Duration) -> Option<()> {
+        checked(Invariant::Detaches);
+        let deadline = switchy_time::Instant::now() + patience;
+        loop {
+            let said = self.says(&["list-sessions", "--json"], "[").await?;
+            let counts = serde_json::from_str::<Vec<serde_json::Value>>(&said).unwrap_or_default();
+            if counts.iter().all(|session| session["client_count"] == 0) {
+                return Some(());
+            }
+            if deadline.remaining().is_zero() {
+                self.wrong(
+                    Invariant::Detaches,
+                    format!("nobody is attached any more, and it says {said}"),
+                );
+                return None;
+            }
+            switchy_async::time::sleep(Duration::from_millis(100)).await;
         }
     }
 

@@ -41,7 +41,7 @@ Invariants checked:
 5. What someone types into an attached session reaches its shell, and the screen shows the
    answer; attaching again shows what was there.
 6. An attached `bmux` ends when it is detached or its window is closed, and leaves the
-   terminal as it found it.
+   terminal as it found it. The server then counts it as attached no more.
 7. Someone paired with a host reaches its sessions from another machine, as if there.
 8. A host serves nobody it revoked.
 9. Every simulated thread ends with the run.

@@ -6,7 +6,7 @@ use switchy_pty::PtySize;
 
 use crate::{
     Invariant, one_in,
-    person::{PATIENCE, Person},
+    person::{HERE, PATIENCE, Person},
     window::Window,
 };
 
@@ -21,7 +21,8 @@ pub async fn visit(host: &mut Person<'_>, guest: &Person<'_>) -> Option<()> {
     host.says(&["remote", "enable", "--yes"], "Remote access enabled")
         .await?;
     let window = pair(host, guest).await?;
-    guest.leave(window).await?;
+    let left = guest.leave(window).await?;
+    host.alone(left.forgotten_after()).await?;
 
     checked(Invariant::Reaches);
     let (there, here) = (host.name(), guest.name());
@@ -34,9 +35,11 @@ pub async fn visit(host: &mut Person<'_>, guest: &Person<'_>) -> Option<()> {
         return None;
     }
     if one_in(2) {
-        host.attach_from(guest).await?;
+        let left = host.attach_from(guest).await?;
+        host.alone(left.forgotten_after()).await?;
         // What was typed from afar is there for the one at the machine.
         host.attach().await?;
+        host.alone(HERE).await?;
     }
 
     sim_support::event("revoke", here, Tone::Info);
