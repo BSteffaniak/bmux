@@ -229,7 +229,7 @@ fn label(rt: &mut Runtime, args: &[Value]) -> JsResult<String> {
 }
 
 /// How long something took, in the unit that suits it.
-fn duration_text(duration: Duration) -> String {
+pub fn duration_text(duration: Duration) -> String {
     let seconds = duration.as_secs_f64();
     if seconds >= 60.0 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Whole minutes.
@@ -459,7 +459,7 @@ fn table_cell(rt: &mut Runtime, state: &State, value: &Value) -> JsResult<String
 }
 
 /// `console.table`: the rows of an array, object, map or set; `None` for a primitive.
-fn table(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Option<String>> {
+pub fn table(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Option<String>> {
     const VALUES: &str = "Values";
     let Some(data @ Value::Object(object)) = args.first() else {
         return Ok(None);

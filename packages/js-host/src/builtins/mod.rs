@@ -21,6 +21,7 @@ mod zlib;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::time::Duration;
 
 use bmux_js::host::{HostProperty, Rooted};
 use bmux_js::module::ModuleFailure;
@@ -30,7 +31,7 @@ use bmux_js_resolve::Code as ErrorCode;
 
 use crate::commonjs::quoted;
 use crate::console;
-use crate::host::State;
+use crate::host::{State, define_clock};
 use crate::inspect::{Compact, Getters, InspectOptions, Sorted};
 use crate::modules::exception;
 use crate::schedule;
@@ -94,6 +95,10 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("internal/inspect", include_str!("internal/inspect.js")),
     ("internal/channel", include_str!("internal/channel.js")),
+    (
+        "internal/performance",
+        include_str!("internal/performance.js"),
+    ),
     ("internal/wire", include_str!("internal/wire.js")),
     ("internal/look-up", include_str!("internal/look-up.js")),
     ("internal/messages", include_str!("internal/messages.js")),
@@ -423,6 +428,7 @@ impl State {
             ports::define(rt, self, object);
             terminals::define(rt, self, object);
             schedule::define(rt, self, object);
+            define_clock(rt, self, object);
         }
         for (name, function) in [
             ("listenersOf", &self.listeners_of),
@@ -501,6 +507,21 @@ fn define_inspect(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
         options.given = None;
         *own.shown_as.borrow_mut() = options;
         Ok(Value::Undefined)
+    });
+    // The table that `console.table(value, columns)` prints of an object.
+    let own = Rc::clone(state);
+    rt.define_function(object, "table", 2, move |rt, _, args| {
+        let text = console::table(rt, &own, args)?.unwrap_or_default();
+        Ok(rt.string_value(&text))
+    });
+    // How `console.timeEnd` tells a number of milliseconds.
+    rt.define_function(object, "took", 1, |rt, _, args| {
+        let ms = match args.first() {
+            Some(Value::Number(ms)) => *ms,
+            _ => 0.0,
+        };
+        let took = Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default();
+        Ok(rt.string_value(&console::duration_text(took)))
     });
     // The class of an object; `''` for primitives.
     rt.define_function(object, "typeOf", 1, |rt, _, args| {

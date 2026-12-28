@@ -97,7 +97,6 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => require("vm").runInNewContext("1"));
         attempt(() => require("readline").createInterface({}));
         attempt(() => createHook({}).enable());
-        attempt(() => new (require("console").Console)(process.stdout));
         const socket = new net.Socket();
         socket.on("error", (error) => console.log("error", error.message));
         socket.write("x");
@@ -116,7 +115,6 @@ fn what_cannot_act_yet_says_so() {
         "vm.runInNewContext",
         "readline.createInterface",
         "async_hooks.AsyncHook.enable",
-        "console.Console",
     ];
     let lines: Vec<_> = refused.out.lines().collect();
     let expected: Vec<_> = expected
@@ -145,7 +143,7 @@ fn what_cannot_act_yet_says_so() {
             for (const key of Object.keys(all)) {
                 if (!/^[A-Z]/.test(key) || typeof all[key] !== "function") continue;
                 const Own = class extends all[key] { own() { return true; } };
-                if (Own.prototype.own() && Own.prototype instanceof all[key]) classes++;
+                if (Own.prototype.own() && Object.getPrototypeOf(Own.prototype) === all[key].prototype) classes++;
                 else console.log(name, key);
             }
         }

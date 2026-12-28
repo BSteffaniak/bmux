@@ -1300,12 +1300,23 @@ const LATE_GLOBALS: &[(&str, &str, bool)] = &[
     ("MessageEvent", "internal/messages", false),
     ("MessagePort", "internal/messages", false),
     ("Navigator", "internal/small-globals", false),
+    ("Performance", "internal/performance", false),
+    ("PerformanceEntry", "internal/performance", false),
+    ("PerformanceMark", "internal/performance", false),
+    ("PerformanceMeasure", "internal/performance", false),
+    ("PerformanceObserver", "internal/performance", false),
+    (
+        "PerformanceObserverEntryList",
+        "internal/performance",
+        false,
+    ),
     ("Request", "internal/web-fetch", false),
     ("Response", "internal/web-fetch", false),
     ("SubtleCrypto", "internal/webcrypto", false),
     ("crypto", "internal/webcrypto", true),
     ("fetch", "internal/web-fetch", true),
     ("navigator", "internal/small-globals", true),
+    ("performance", "internal/performance", true),
 ];
 
 /// Defines one of [`LATE_GLOBALS`].
@@ -1417,6 +1428,16 @@ fn define_now(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
     });
 }
 
+/// Defines `now` on `object`, and `timeOrigin`: when the program started, on the clock of the day.
+pub fn define_clock(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
+    define_now(rt, state, object);
+    let running = state.machine.elapsed().as_secs_f64() * 1000.0;
+    let origin = Value::Number(state.machine.wall_ms() - running);
+    let key = rt.key("timeOrigin");
+    // A new property of a plain object: it cannot fail.
+    let _ = rt.create_data_property(object, key, origin);
+}
+
 /// Defines `nextTick` on `object`: the function runs before any microtask that is queued.
 fn define_next_tick(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
     let state = Rc::clone(state);
@@ -1451,7 +1472,7 @@ fn callback(rt: &mut Runtime, args: &[Value], from: usize) -> JsResult<Callback>
     })
 }
 
-/// Defines the timer functions, `queueMicrotask` and `performance`.
+/// Defines the timer functions and `queueMicrotask`.
 fn install_timers(rt: &mut Runtime, state: &Rc<State>) {
     crate::schedule::install(rt, state);
     let global = rt.global_object();
@@ -1475,14 +1496,6 @@ fn install_timers(rt: &mut Runtime, state: &Rc<State>) {
         rt.enqueue_callback(run.value(), vec![callback.function.value()]);
         Ok(Value::Undefined)
     });
-    let performance = rt.new_object();
-    define_now(rt, state, performance);
-    let running = state.machine.elapsed().as_secs_f64() * 1000.0;
-    let origin = state.machine.wall_ms() - running;
-    let key = rt.key("timeOrigin");
-    // A plain new property of a plain object: it cannot fail.
-    let _ = rt.create_data_property(performance, key, Value::Number(origin));
-    rt.set_global("performance", Value::Object(performance));
 }
 
 #[cfg(test)]

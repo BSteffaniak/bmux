@@ -1,0 +1,114 @@
+### a console of its own
+process.removeAllListeners("warning").on("warning", (w) => console.log(w.name, w.message));
+const { Console } = require("console"), { Writable, PassThrough } = require("stream"), util = require("util");
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+const sink = (extra) => { const all = []; const s = { write(text, ...rest) { all.push(text); return true; }, on() {}, once() {}, removeListener() {}, listenerCount() { return 0; }, all, ...extra }; return s; };
+const out = sink(), err = sink();
+const c = new Console(out, err);
+c.log("a %s %d", "b", 5, { x: 1 }); c.info(1); c.debug([1]); c.warn("w"); c.error("e", new Map()); c.log(); c.dirxml({ a: 1 }, [2]); c.dir({ a: { b: { c: { d: 1 } } } }, { depth: 0 });
+c.group("G", 1); c.log("in\nside"); c.group(); c.warn("deeper"); c.groupEnd(); c.groupEnd(); c.groupEnd(); c.groupCollapsed("C"); c.log("x"); c.groupEnd(); c.log("after");
+c.assert(true, "no"); c.assert(false); c.assert(false, "why %s", 1); c.assert(0, { a: 1 });
+c.count(); c.count("n"); c.count(); c.countReset(); c.count(); c.countReset("zz");
+c.table([{ a: 1, b: "x" }, { a: 2 }]); c.table([[1, 2]], ["1"]); c.table(5); c.table(new Map([["k", 1]]));
+c.clear();
+console.log(out.all, err.all);
+const o2 = sink();
+const one = new Console({ stdout: o2, inspectOptions: { depth: 0, compact: false }, groupIndentation: 4 });
+one.log({ a: { b: 1 } }); one.error("same"); one.group("g"); one.log("i"); one.time("t"); one.timeEnd("t"); one.timeLog("none"); one.timeEnd("none"); one.time("d"); one.time("d");
+console.log(o2.all.map((t) => String(t).replace(/[\d.]+ms/, "Nms")));
+const col = sink(); new Console({ stdout: col, colorMode: true }).log({ a: 1 }, "s", 5); console.log(col.all);
+const tty = sink({ isTTY: true, getColorDepth: () => 8 }); const t = new Console(tty); t.log({ a: 1 }); t.clear(); console.log(tty.all);
+told(() => new Console()); told(() => new Console({})); told(() => new Console({ stdout: {} })); told(() => new Console(sink(), {})); told(() => new Console({ stdout: sink(), colorMode: "x" })); told(() => new Console({ stdout: sink(), inspectOptions: 1 })); told(() => new Console({ stdout: sink(), inspectOptions: { colors: true }, colorMode: "auto" }).log); told(() => new Console({ stdout: sink(), groupIndentation: -1 })); told(() => new Console({ stdout: sink(), groupIndentation: "2" }));
+const plain = Console(out); console.log(plain instanceof Console, Object.prototype.toString.call(c), c instanceof console.Console, console instanceof Console, Console.name, Console.length);
+console.log(Object.keys(c)); console.log(Object.keys(Console.prototype).length, Object.getOwnPropertyNames(Console).sort().join());
+class Mine extends Console { constructor(s) { super(s); this.kept = []; } log(...a) { this.kept.push(a); super.log("mine", ...a); } }
+const m = new Mine(out); out.all.length = 0; m.log(1); m.info(2); const { log } = m; log(3); m.warn(4); console.log(m.kept, out.all, m._stdout === out, m._stderr === out);
+const w = new Writable({ write(chunk, _, done) { done(new Error("broken")); } }); new Console(w).log("x"); setTimeout(() => console.log("ignored", w.listenerCount("error"), w.destroyed), 20);
+const loud = new Writable({ write(chunk, _, done) { done(new Error("loud")); } }); loud.on("error", (e) => console.log("heard", e.message)); new Console({ stdout: loud, ignoreErrors: false }).log("x");
+const throwing = sink({ write() { throw new Error("thrown"); } }); told(() => new Console(throwing).log(1)); told(() => new Console({ stdout: throwing, ignoreErrors: false }).log(1));
+const tr = sink(); new Console(tr).trace("here %d", 1); console.log(tr.all.length, tr.all[0].split("\n")[0], tr.all[0].includes("\n    at "));
+const p = new PassThrough(); new Console(p).log("through"); console.log(String(p.read()));
+told(() => c.group.name + c.groupCollapsed.name + c.log.name + c.dirxml.name + c.warn.name);
+console.log(util.inspect(c).split("\n")[0]);
+---
+[
+  'a b 5 { x: 1 }\n',
+  '1\n',
+  '[ 1 ]\n',
+  '\n',
+  '{ a: 1 } [ 2 ]\n',
+  '{ a: [Object] }\n',
+  'G 1\n',
+  '  in\n  side\n',
+  'C\n',
+  '  x\n',
+  'after\n',
+  'default: 1\n',
+  'n: 1\n',
+  'default: 2\n',
+  'default: 1\n',
+  '┌─────────┬───┬─────┐\n' +
+    '│ (index) │ a │ b   │\n' +
+    '├─────────┼───┼─────┤\n' +
+    "│ 0       │ 1 │ 'x' │\n" +
+    '│ 1       │ 2 │     │\n' +
+    '└─────────┴───┴─────┘\n',
+  '┌─────────┬───┐\n' +
+    '│ (index) │ 1 │\n' +
+    '├─────────┼───┤\n' +
+    '│ 0       │ 2 │\n' +
+    '└─────────┴───┘\n',
+  '5\n',
+  '┌───────────────────┬─────┬────────┐\n' +
+    '│ (iteration index) │ Key │ Values │\n' +
+    '├───────────────────┼─────┼────────┤\n' +
+    "│ 0                 │ 'k' │ 1      │\n" +
+    '└───────────────────┴─────┴────────┘\n'
+] [
+  'w\n',
+  'e Map(0) {}\n',
+  '    deeper\n',
+  'Assertion failed\n',
+  'Assertion failed: why 1\n',
+  'Assertion failed { a: 1 }\n'
+]
+[ '{\n  a: [Object]\n}\n', 'same\n', 'g\n', '    i\n', '    t: Nms\n' ]
+[ '{ a: \x1B[33m1\x1B[39m } s \x1B[33m5\x1B[39m\n' ]
+[ '{ a: \x1B[33m1\x1B[39m }\n', '\x1B[1;1H', '\x1B[0J' ]
+TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stdout
+TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stdout
+TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stdout
+TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stderr
+TypeError ERR_INVALID_ARG_VALUE The argument 'colorMode' must be one of: 'auto', true, false. Received 'x'
+TypeError ERR_INVALID_ARG_TYPE The "options.inspectOptions" property must be of type object. Received type number (1)
+TypeError ERR_INCOMPATIBLE_OPTION_PAIR Option "options.inspectOptions.color" cannot be used in combination with option "colorMode"
+RangeError ERR_OUT_OF_RANGE The value of "groupIndentation" is out of range. It must be >= 0 && <= 1000. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "groupIndentation" argument must be of type number. Received type string ('2')
+true [object console] true true Console 1
+[
+  'log',            'info',
+  'debug',          'warn',
+  'error',          'dir',
+  'time',           'timeEnd',
+  'timeLog',        'trace',
+  'assert',         'clear',
+  'count',          'countReset',
+  'group',          'groupEnd',
+  'table',          'dirxml',
+  'groupCollapsed'
+]
+19 length,name,prototype
+[ [ 1 ], [ 3 ] ] [ 'mine 1\n', '2\n', 'mine 3\n', '4\n' ] true true
+undefined
+Error undefined thrown
+1 Trace: here 1 true
+through
+
+groupgroupCollapsedlogdirxmlwarn
+Console [console] {
+Warning Count for 'zz' does not exist
+Warning No such label 'none' for console.timeLog()
+Warning No such label 'none' for console.timeEnd()
+Warning Label 'd' already exists for console.time()
+heard loud
+ignored 0 true

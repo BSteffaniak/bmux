@@ -24,8 +24,9 @@ whole run, and time for one turn. Every host needs a thread with
   `countReset`, `time`, `timeLog`, `timeEnd`, `clear`, with Node's `%`
   substitutions, and in colors on a terminal that has some.
 - `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions,
-  `queueMicrotask`, `performance.now()` and
-  `performance.timeOrigin`.
+  `queueMicrotask`.
+- `performance`: `now`, `timeOrigin`, `mark`, `measure` and what asks for them and removes
+  them, and `PerformanceObserver`.
 - `process`: `argv`, `env`, `exit()`, `exitCode`, `nextTick()`, `cwd()`,
   `platform`, `arch`, `pid`, and the streams `stdin`, `stdout` and `stderr`.
 - `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16),
@@ -88,7 +89,7 @@ so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
-act yet: `console`, `dns`, `dns/promises`, `http2`, `perf_hooks`,
+act yet: `dns`, `dns/promises`, `http2`, `perf_hooks`,
 `readline`, `readline/promises`, `v8`, `vm` and `worker_threads`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
@@ -142,9 +143,9 @@ What else differs from Node:
 - What a program puts in place of `process.stdout.write` or `stderr.write` gets
   what is printed, but only one argument. `table` has no colors. What is printed
   just after `stdout.end()` is not lost.
-- `Console` cannot make another console yet. `profile`, `profileEnd`, `timeStamp`
-  and `createTask`, which only a debugger would show, are there once a program
-  asks for the module `console`.
+- `Console`, `profile`, `profileEnd`, `timeStamp` and `createTask`, of which the last four only show
+  in a debugger, are there once a program asks for the module `console`.
+- A `Console` takes any object with `write` for a stream; Node wants `removeListener`, too.
 
 **`child_process`**
 
@@ -472,12 +473,13 @@ extend. What would really act, also most classes when an object is made, throws
 `ERR_METHOD_NOT_IMPLEMENTED` and names the function; functions of `dns/promises`
 reject with it. This works:
 
-- **`console`**: all of the global `console`, but not the `Console` class.
 - **`dns`**: `lookup`, `setDefaultResultOrder` and `Resolver` objects. The system
   tells why it knows no address only in words, so each error but `EAI_AGAIN` is
   `ENOTFOUND`; `hints` change nothing.
 - **`http2`**: `constants` and `getDefaultSettings`.
-- **`perf_hooks`**: `performance`, with `now` and `timeOrigin` alone.
+- **`perf_hooks`**: `performance` with marks, measures and `PerformanceObserver`s of the two. Nothing
+  else is recorded, and `supportedEntryTypes` says so. There is no `nodeTiming`, and `timerify` and
+  `eventLoopUtilization` throw.
 - **`readline`**: `cursorTo`, `moveCursor`, `clearLine` and `clearScreenDown`.
 - **`v8`**: `serialize`, `deserialize` and their four classes, with the same bytes as Node, and
   `startupSnapshot.isBuildingSnapshot`.

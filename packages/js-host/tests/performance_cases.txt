@@ -1,0 +1,165 @@
+### marks, measures and observers
+// (The marks that say no time come after those that do.)
+setTimeout(() => {
+const { performance: p, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, Performance } = require("perf_hooks"), { inspect } = require("util");
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+const near = (value, wanted = p.now()) => Math.abs(value - wanted) < 1000;
+told(() => p.mark("a", { detail: { x: 1 }, startTime: 5 }));
+told(() => JSON.stringify(p.getEntriesByName("a")[0]));
+told(() => { const m = p.measure("m", "a"); return [m.startTime, near(m.duration), m.detail, m instanceof PerformanceMeasure, m instanceof PerformanceEntry]; });
+told(() => { const m = p.mark("now"); return [near(m.startTime), m.duration, m.detail, m instanceof PerformanceMark]; });
+told(() => p.measure("m2", { start: 1, duration: 3, detail: 1 }));
+told(() => p.measure("m3", { start: "a", end: 9 }));
+told(() => p.measure("m4", undefined, "a"));
+told(() => p.measure("m5", {}).startTime);
+told(() => p.measure("m6", { duration: 1, end: 5 }));
+told(() => p.measure("m7", null).startTime);
+told(() => p.measure("m8", 5).startTime);
+for (const options of [{ start: 1, end: 2, duration: 3 }, { duration: 1 }, { detail: 1 }, { start: "q" }, { start: -1 }, { end: "q" }]) told(() => p.measure("x", options).startTime);
+told(() => p.measure("x", "zz")); told(() => p.measure("x", "a", "zz")); told(() => p.measure("x", { start: 1, end: 2 }, "a")); told(() => p.measure());
+told(() => p.mark()); told(() => p.mark("n", { startTime: -1 })); told(() => p.mark("nodeStart")); told(() => p.mark("n", { startTime: "x" })); told(() => p.mark("n", 5)); told(() => p.mark("n", { detail: () => 1 })); told(() => p.mark("n", null).name); told(() => p.mark(5).name);
+told(() => { const detail = { list: [1] }; const m = p.mark("copy", { detail }); return [m.detail !== detail, m.detail]; });
+told(() => p.getEntries().slice(0, 9).map((e) => e.name + " " + e.entryType));
+told(() => p.getEntriesByName("m").length); told(() => p.getEntriesByName("a", "measure")); told(() => p.getEntriesByType("mark").map((e) => e.name)); told(() => p.getEntriesByType("other")); told(() => p.getEntriesByName()); told(() => p.getEntriesByType());
+p.clearMarks("a"); told(() => p.getEntriesByType("mark").length); p.clearMeasures(); told(() => p.getEntries().map((e) => e.name)); p.clearMarks(); told(() => p.getEntries());
+told(() => new PerformanceEntry()); told(() => new Performance()); told(() => new PerformanceMark()); told(() => new PerformanceMark("q", { startTime: 1 })); told(() => new PerformanceObserver()); told(() => PerformanceMark.prototype.detail); told(() => p.mark.call({}, "a"));
+told(() => new PerformanceObserver(() => {}).observe({})); told(() => new PerformanceObserver(() => {}).observe({ type: "zzz" })); told(() => new PerformanceObserver(() => {}).observe()); told(() => new PerformanceObserver(() => {}).observe({ entryTypes: 5 })); told(() => new PerformanceObserver(() => {}).observe({ entryTypes: ["mark"], type: "mark" }));
+console.log(p === performance, p instanceof Performance, p instanceof EventTarget, String(p), String(p.mark("a")), Object.keys(p), typeof p.timeOrigin, Math.abs(p.timeOrigin + p.now() - Date.now()) < 1000, p.toJSON().timeOrigin === p.timeOrigin);
+console.log(inspect(new PerformanceMark("a"), { depth: -1 }), inspect([[[new PerformanceMark("a")]]]), Object.keys(new PerformanceMark("a")));
+for (const Class of [PerformanceMark, PerformanceMeasure, PerformanceObserver]) console.log(Class.name, Class.length, Object.keys(Class.prototype));
+console.log(p.mark.length, p.measure.length, p.clearMarks.length, p.getEntriesByName.length, p.now.name);
+const names = (list) => list.getEntries().map((e) => e.name);
+const o = new PerformanceObserver((list, by) => {
+  console.log("told", names(list), by === o, list.getEntriesByType("measure").length, list.getEntriesByName("z3").length);
+  o.disconnect();
+  if (list.getEntriesByName("later").length) return;
+  p.mark("unheard");
+  told(() => o.observe({ type: "measure" }));
+  p.measure("later");
+  p.mark("no");
+  setTimeout(() => {
+    const first = p.getEntriesByType("mark")[0].name;
+    const all = new PerformanceObserver((list) => { console.log("kept", first, names(list)); });
+    all.observe({ type: "mark", buffered: true });
+    told(() => all.observe({ entryTypes: ["mark"] }));
+    told(() => { all.disconnect(); all.observe({ entryTypes: ["mark"] }); all.observe({ type: "mark" }); });
+    p.mark("again");
+  }, 20);
+});
+o.observe({ entryTypes: ["mark", "measure", "unknown"] });
+p.mark("z1"); p.measure("z2"); console.log(names({ getEntries: () => o.takeRecords() })); p.mark("z3", { startTime: 3 }); p.mark("z4", { startTime: 2 });
+console.log("first");
+}, 100);
+---
+PerformanceMark {
+  name: 'a',
+  entryType: 'mark',
+  startTime: 5,
+  duration: 0,
+  detail: { x: 1 }
+}
+{"name":"a","entryType":"mark","startTime":5,"duration":0,"detail":{"x":1}}
+[ 5, true, null, true, true ]
+[ true, 0, null, true ]
+PerformanceMeasure {
+  name: 'm2',
+  entryType: 'measure',
+  startTime: 1,
+  duration: 3,
+  detail: 1
+}
+PerformanceMeasure {
+  name: 'm3',
+  entryType: 'measure',
+  startTime: 5,
+  duration: 4,
+  detail: null
+}
+PerformanceMeasure {
+  name: 'm4',
+  entryType: 'measure',
+  startTime: 0,
+  duration: 5,
+  detail: null
+}
+0
+PerformanceMeasure {
+  name: 'm6',
+  entryType: 'measure',
+  startTime: 4,
+  duration: 1,
+  detail: null
+}
+0
+0
+TypeError ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS Must not have options.start, options.end, and options.duration specified
+0
+0
+SyntaxError 12 The "q" performance mark has not been set
+TypeError ERR_PERFORMANCE_INVALID_TIMESTAMP -1 is not a valid timestamp
+SyntaxError 12 The "q" performance mark has not been set
+SyntaxError 12 The "zz" performance mark has not been set
+SyntaxError 12 The "zz" performance mark has not been set
+TypeError ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS endMark must not be specified
+TypeError ERR_MISSING_ARGS The "name" argument must be specified
+TypeError ERR_MISSING_ARGS The "name" argument must be specified
+TypeError ERR_PERFORMANCE_INVALID_TIMESTAMP -1 is not a valid timestamp
+TypeError ERR_INVALID_ARG_VALUE The argument 'name' is invalid. Received 'nodeStart'
+TypeError ERR_INVALID_ARG_TYPE The "startTime" argument must be of type number. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+DataCloneError 25 () => 1 could not be cloned.
+n
+5
+[ true, { list: [ 1 ] } ]
+[
+  'm4 measure',
+  'm5 measure',
+  'm7 measure',
+  'm8 measure',
+  'x measure',
+  'x measure',
+  'm2 measure',
+  'm6 measure',
+  'a mark'
+]
+1
+[]
+[ 'a', 'now', 'n', '5', 'copy' ]
+[]
+TypeError ERR_MISSING_ARGS The "name" argument must be specified
+TypeError ERR_MISSING_ARGS The "type" argument must be specified
+4
+[ 'now', 'n', '5', 'copy' ]
+[]
+TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+TypeError ERR_MISSING_ARGS The "name" argument must be specified
+PerformanceMark {
+  name: 'q',
+  entryType: 'mark',
+  startTime: 1,
+  duration: 0,
+  detail: null
+}
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+TypeError ERR_INVALID_THIS Value of "this" must be of type PerformanceMark
+TypeError ERR_INVALID_THIS Value of "this" must be of type Performance
+TypeError ERR_MISSING_ARGS The "options.entryTypes" and "options.type" arguments must be specified
+undefined
+TypeError ERR_MISSING_ARGS The "options.entryTypes" and "options.type" arguments must be specified
+TypeError ERR_INVALID_ARG_TYPE The "options.entryTypes" property must be string[]. Received type number (5)
+TypeError ERR_INVALID_ARG_VALUE The property 'options.entryTypes' options.entryTypes can not set with options.type together. Received [ 'mark' ]
+true true true [object Performance] [object PerformanceMark] [] number true true
+[PerformanceMark] [ [ [ [PerformanceMark] ] ] ] []
+PerformanceMark 1 [ 'detail' ]
+PerformanceMeasure 0 [ 'detail' ]
+PerformanceObserver 1 [ 'observe', 'disconnect', 'takeRecords' ]
+1 1 0 1 now
+[ 'z1', 'z2' ]
+first
+told [ 'z4', 'z3' ] true 0 1
+undefined
+told [ 'later' ] true 1 0
+InvalidModificationError 13 PerformanceObserver can not change to multiple observations
+InvalidModificationError 13 PerformanceObserver can not change to single observation
+kept z4 [ 'again' ]
