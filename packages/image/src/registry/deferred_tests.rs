@@ -195,6 +195,95 @@ fn a_capture_made_before_the_work_is_done_has_the_newest_image() {
     assert!(images[0].payload.raw.is_some());
 }
 
+/// Place a PNG as an iTerm2 image of four rows at `row`.
+#[cfg(feature = "iterm2")]
+fn place_png(registry: &mut ImageRegistry, png: &[u8], row: u16) {
+    registry.handle_event(
+        ImageEvent::ITerm2Image {
+            data: crate::codec::iterm2::encode_body_with_cells(png, 4, 4),
+            position: ImagePosition { row, col: 0 },
+            filtered_byte_offset: 0,
+        },
+        8,
+        16,
+    );
+}
+
+/// Wider than an image may be to be cut.
+#[cfg(feature = "iterm2")]
+fn wide_png() -> Vec<u8> {
+    bmux_raster::encode_png(5000, 64, 3, &[7].repeat(5000 * 64 * 3)).unwrap()
+}
+
+#[cfg(feature = "iterm2")]
+#[test]
+fn an_image_too_large_to_be_cut_is_kept_and_shown_again_once_whole() {
+    let (mut registry, mut client) = (deferred(), Client::default());
+    place_png(&mut registry, &wide_png(), 0);
+    finish_all(&mut registry);
+    client.update(&registry);
+    assert_eq!(client.images.len(), 1);
+    registry.scroll_up(1).unwrap();
+    assert_eq!(registry.finish(run(registry.work())).len(), 1);
+    // It is not tried again with each row, but still counts.
+    for _ in 0..2 {
+        assert!(registry.work().is_empty());
+        client.update(&registry);
+        assert!(client.images.is_empty());
+        assert!(registry.held_bytes() > 0);
+        registry.scroll_up(1).unwrap();
+    }
+    assert!(
+        registry
+            .remap_positions(HEIGHT, |row, col| Ok((row + 3, col)))
+            .unwrap()
+            .is_empty()
+    );
+    finish_all(&mut registry);
+    client.update(&registry);
+    assert_eq!(client.images.len(), 1);
+    assert_eq!(client.images[0].cell_size.rows, 4);
+    // Left out again, it goes once it has scrolled out of the history.
+    registry.scroll_up(2).unwrap();
+    assert_eq!(registry.finish(run(registry.work())).len(), 1);
+    registry.scroll_up(10).unwrap();
+    registry.evict_history(5);
+    assert!(registry.holds_nothing());
+    assert_eq!(registry.held_bytes(), 0);
+}
+
+#[cfg(feature = "iterm2")]
+#[test]
+fn a_damaged_image_goes_when_it_would_be_cut() {
+    let mut registry = deferred();
+    let png = bmux_raster::encode_png(8, 64, 3, &[7].repeat(8 * 64 * 3)).unwrap();
+    place_png(&mut registry, &png[..png.len() - 20], 0);
+    finish_all(&mut registry);
+    assert_eq!(registry.images().len(), 1);
+    registry.scroll_up(1).unwrap();
+    assert_eq!(registry.finish(run(registry.work())).len(), 1);
+    assert!(registry.holds_nothing());
+}
+
+#[cfg(feature = "iterm2")]
+#[test]
+fn a_full_registry_gives_up_images_left_out_before_older_ones() {
+    let mut registry = ImageRegistry::new(2, 0)
+        .with_viewport_height(HEIGHT)
+        .with_deferred_work();
+    place(&mut registry, 1, 10, 6, 1);
+    place_png(&mut registry, &wide_png(), 0);
+    finish_all(&mut registry);
+    registry.scroll_up(1).unwrap();
+    assert_eq!(registry.finish(run(registry.work())).len(), 1);
+    assert_eq!(registry.history.len(), 2);
+    place(&mut registry, 2, 20, 8, 1);
+    finish_all(&mut registry);
+    let rows = registry.images().iter().map(|image| image.position.row);
+    assert_eq!(rows.collect::<Vec<_>>(), [5, 8]);
+    assert_eq!(registry.history.len(), 2);
+}
+
 /// Whatever happens and whenever the work is done, a deferred registry ends up showing what one
 /// that works at once shows, and so does a client following it.
 #[test]

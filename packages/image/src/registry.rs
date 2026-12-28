@@ -259,6 +259,9 @@ pub struct ImageRegistry {
     deferred: bool,
     /// Images shown until the one placed over them can be: the new id to the old one.
     replaced: std::collections::BTreeMap<u64, u64>,
+    /// Images that cannot be shown as they lie, for a limit or for want of memory: kept off the
+    /// screen until all of their rows are on it. The first to go when the registry is full.
+    left_out: std::collections::BTreeSet<u64>,
 
     // Kitty-specific state
     #[cfg(feature = "kitty")]
@@ -525,6 +528,7 @@ impl ImageRegistry {
             max_change_log: 1000,
             deferred: false,
             replaced: std::collections::BTreeMap::new(),
+            left_out: std::collections::BTreeSet::new(),
             #[cfg(feature = "kitty")]
             kitty_transmitted: std::collections::BTreeMap::new(),
             #[cfg(feature = "kitty")]
@@ -807,7 +811,10 @@ impl ImageRegistry {
             || (self.max_bytes > 0 && self.history_bytes() > self.max_bytes)
             || allowance.is_some_and(|allowance| self.retained_bytes() > allowance)
         {
-            let Some((id, _)) = self.history.pop_first() else {
+            // Images nobody sees first, then the oldest.
+            let left_out = self.left_out.pop_first();
+            let removed = left_out.and_then(|id| Some((id, self.history.remove(&id)?)));
+            let Some((id, _)) = removed.or_else(|| self.history.pop_first()) else {
                 break;
             };
             self.images.retain(|image| image.id != id);
@@ -830,10 +837,9 @@ impl ImageRegistry {
             .iter()
             .filter(|(new, _)| {
                 let waits = |image: &PaneImage| image.id == **new && self.waits(image);
-                self.history
-                    .get(new)
-                    .is_none_or(|(image, _)| image.payload.raw.is_some())
-                    && !self.images.iter().any(waits)
+                self.history.get(new).is_none_or(|(image, _)| {
+                    image.payload.raw.is_some() || self.left_out.contains(new)
+                }) && !self.images.iter().any(waits)
             })
             .map(|(&new, &old)| (new, old))
             .collect::<Vec<_>>();
@@ -885,6 +891,7 @@ impl ImageRegistry {
     fn settle(&mut self) {
         self.drop_replaced();
         self.stack.retain(|id, _| self.history.contains_key(id));
+        self.left_out.retain(|id| self.history.contains_key(id));
         #[cfg(feature = "kitty")]
         self.kitty_created.retain(|id, _| {
             self.kitty_transmitted.contains_key(id)
@@ -957,7 +964,13 @@ impl ImageRegistry {
                 *row = row.saturating_sub(i64::from(lines));
             }
         }
-        let projected = match self.project_live(self.viewport_height, self.deferred) {
+        let height = self.viewport_height;
+        self.left_out.retain(|id| {
+            self.history.get(id).is_some_and(|(image, row)| {
+                ShownRows::of(image, *row, height).is_none_or(|shown| shown.clipped)
+            })
+        });
+        let projected = match self.project_live(height, self.deferred) {
             Ok(projected) => projected,
             Err(error) => {
                 for (id, (_, row)) in &mut self.history {
@@ -1295,6 +1308,9 @@ impl ImageRegistry {
             .values()
             .filter_map(|(image, row)| {
                 let shown = ShownRows::of(image, *row, height)?;
+                if later && self.left_out.contains(&image.id) {
+                    return None;
+                }
                 let payload = if !shown.clipped {
                     self.live_payload(&image.payload)
                 } else if later {
@@ -1327,6 +1343,7 @@ impl ImageRegistry {
     /// why they cannot. They are kept: a cut that is too large, or lacks memory, says nothing
     /// about the image, which may be shown again at another height.
     fn project_resized(&mut self, height: u16) -> (Vec<PaneImage>, Vec<std::io::Error>) {
+        self.left_out.clear();
         if let Ok(projected) = self.project_live(height, false) {
             return (projected, Vec::new());
         }
@@ -1346,6 +1363,7 @@ impl ImageRegistry {
             errors.push(error);
             Vec::new()
         });
+        self.left_out = left_out.iter().map(|(id, _)| *id).collect();
         self.history.extend(left_out);
         (projected, errors)
     }
@@ -1387,7 +1405,9 @@ impl ImageRegistry {
         self.history
             .iter()
             .filter(|(id, (image, _))| {
-                !replaced.contains(id) && (waiting.contains_key(id) || image.payload.raw.is_none())
+                !replaced.contains(id)
+                    && !self.left_out.contains(id)
+                    && (waiting.contains_key(id) || image.payload.raw.is_none())
             })
             .map(|(id, (image, row))| ImageWork {
                 image: image.clone(),
@@ -1400,7 +1420,8 @@ impl ImageRegistry {
 
     /// Take what running [`Self::work`] made. The registry may have changed meanwhile: an image
     /// that is gone stays gone, and one that moved is work again. Returns why images could not be
-    /// shown; those are removed.
+    /// shown. Damaged ones are removed; one that is too large to be cut, or for which there was no
+    /// memory, is kept off the screen until all of it is on it.
     pub fn finish(&mut self, finished: Vec<FinishedImage>) -> Vec<std::io::Error> {
         let mut errors = Vec::new();
         for FinishedImage { work, result } in finished {
@@ -1417,9 +1438,15 @@ impl ImageRegistry {
                     continue;
                 }
                 Ok(made) => made,
-                Err(error) => {
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                     errors.push(error);
                     self.remove_image(id);
+                    continue;
+                }
+                Err(_) if *row != work.row || self.viewport_height != work.height => continue,
+                Err(error) => {
+                    errors.push(error);
+                    self.leave_out(id);
                     continue;
                 }
             };
@@ -1648,6 +1675,21 @@ impl ImageRegistry {
     }
 
     /// Remove an image, and the one it was to replace.
+    /// Take an image off the screen that cannot be shown there, but keep it.
+    fn leave_out(&mut self, id: u64) {
+        self.left_out.insert(id);
+        let before = self.images.len();
+        self.images.retain(|image| image.id != id);
+        if self.images.len() != before {
+            self.sequence += 1;
+            self.change_log.push(ChangeLogEntry::Removed {
+                sequence: self.sequence,
+                image_id: id,
+            });
+            self.compact_change_log();
+        }
+    }
+
     fn remove_image(&mut self, id: u64) {
         if let Some(old) = self.replaced.remove(&id) {
             self.remove_image(old);

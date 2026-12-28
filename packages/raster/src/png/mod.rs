@@ -196,6 +196,34 @@ fn read_frame(
     Ok(samples)
 }
 
+/// Whether a PNG that failed to decode within these limits is damaged: no other limits, and no
+/// free memory, would have made it an image. A PNG that is too large is not damaged.
+#[must_use]
+pub fn is_damaged_png(bytes: &[u8], max_width: u32, max_height: u32, max_alloc: u64) -> bool {
+    let options = Options {
+        max_width,
+        max_height,
+        budget: max_alloc,
+        text: true,
+        icc_profile: true,
+    };
+    let decoder = match Decoder::new(bytes, &options) {
+        Ok(decoder) => decoder,
+        Err(error) => return matches!(error, decode::Error::Format(_)),
+    };
+    let mut samples = Vec::new();
+    let fits = decoder.output_len().is_some_and(|len| {
+        len as u64 <= max_alloc && samples.try_reserve_exact(len).is_ok() && {
+            samples.resize(len, 0);
+            true
+        }
+    });
+    fits && matches!(
+        decoder.decode_into(&mut samples, || false),
+        Err(decode::Error::Format(_))
+    )
+}
+
 /// Decode the PNG, verifying the exact canvas dimensions without expanding the native
 /// samples to an unnecessary RGBA buffer.
 ///

@@ -351,6 +351,8 @@ fn proportional_pixels(pixels: u32, visible_cells: u16, destination_cells: u16) 
         .min(pixels)
 }
 
+/// The pixels of an image's payload. The error's kind is [`std::io::ErrorKind::InvalidData`] only
+/// when the payload is damaged, not when a limit or free memory was too small for it.
 pub(crate) fn decoded(image: &crate::model::PaneImage) -> std::io::Result<PixelBuffer> {
     if image.payload.pixels.is_some() {
         return pixels(&image.payload);
@@ -371,21 +373,33 @@ pub(crate) fn decoded(image: &crate::model::PaneImage) -> std::io::Result<PixelB
                 "sixel dimensions exceed decode budget",
             ));
         }
-        return crate::codec::sixel::decode(raw)
-            .ok_or_else(|| std::io::Error::other("invalid sixel image"));
+        return crate::codec::sixel::decode(raw).ok_or_else(|| damaged("invalid sixel image"));
     }
     #[cfg(feature = "iterm2")]
     if image.protocol == crate::model::ImageProtocol::ITerm2 {
         let (_, png) = crate::codec::iterm2::parse_body(raw)
-            .ok_or_else(|| std::io::Error::other("invalid iTerm2 payload"))?;
+            .ok_or_else(|| damaged("invalid iTerm2 payload"))?;
         return decode_png(&png);
     }
     decode_png(raw)
 }
 
+fn damaged(message: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message.into())
+}
+
 fn decode_png(data: &[u8]) -> std::io::Result<PixelBuffer> {
-    let decoded =
-        bmux_raster::decode(data, 4096, 4096, 64 * 1024 * 1024).map_err(std::io::Error::other)?;
+    const SIDE: u32 = 4096;
+    const BYTES: u64 = 64 * 1024 * 1024;
+    let decoded = bmux_raster::decode(data, SIDE, SIDE, BYTES).map_err(|error| {
+        if data.starts_with(b"\x89PNG\r\n\x1a\n")
+            && bmux_raster::is_damaged_png(data, SIDE, SIDE, BYTES)
+        {
+            damaged(error)
+        } else {
+            std::io::Error::other(error)
+        }
+    })?;
     Ok(PixelBuffer {
         width: decoded.width,
         height: decoded.height,

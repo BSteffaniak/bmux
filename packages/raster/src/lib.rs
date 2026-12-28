@@ -70,7 +70,7 @@ pub fn decode_cancellable(
     }
 }
 
-pub use png::png_dimensions;
+pub use png::{is_damaged_png, png_dimensions};
 
 /// Decode and normalize a source image to PNG, preserving native PNG sample precision.
 /// # Errors
