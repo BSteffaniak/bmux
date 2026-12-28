@@ -148,7 +148,23 @@ What else differs from Node:
 
 **`child_process`**
 
-- `fork` and `'ipc'` throw, and so do more than three streams and sockets as `stdio`.
+- More than three streams and sockets as `stdio` throw.
+- `fork` and `spawn` with `'ipc'` work on Unix, also with Node as the other end; on Windows
+  they throw. Messages are JSON: `serialization: 'advanced'` throws, and so does sending a socket
+  or server. One that Node sends does not arrive, which Node warns of; the messages after it do.
+  There is no `cluster`.
+- `fork` passes on the options before the script (`process.execArgv`), such as `--permission` and
+  `--max-heap`, but only if `execPath` is `process.execPath`.
+- The channel is always a descriptor of its own, whatever the place of `'ipc'` in `stdio`:
+  `NODE_CHANNEL_FD` has its number. If that is wrong in a program that is started (0 to 2, not
+  open, no socket, not inherited), it says so on standard error and has no `process.send`.
+- Of messages that nobody listens for, 16 MB are kept; then the other end has to wait. What was
+  sent and has no room yet is memory of the script.
+- What is no JSON, or a message of more than 512 MB, closes the channel, and the `ChildProcess`
+  or `process` gets it as the event `error`. In Node that is an uncaught exception, and the
+  channel is open but dead.
+- A `ChildProcess` with a channel always gets the event `close`. In Node it does not when its
+  `disconnect` was called.
 - `bmux js` does not stand in for `node`: without Node, starting it is an `ENOENT`, whose
   message says so.
 - `process.execPath` runs scripts. For `bmux js` it is a link called `bmuxjs` in bmux's data

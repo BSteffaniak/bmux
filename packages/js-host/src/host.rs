@@ -22,6 +22,7 @@ use crate::context::Context;
 use crate::held::Held;
 use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
 use crate::machine::Machine;
+use crate::machine::channel::Channel;
 use crate::machine::signals::Signals;
 use crate::modules::{self, ModuleFiles, Modules};
 use crate::process;
@@ -100,6 +101,8 @@ pub struct HostOptions {
     pub argv: Vec<String>,
     /// How it runs scripts, if not by that path.
     pub runner: Option<Runner>,
+    /// `process.execArgv`: the options before the script, which `fork` passes on.
+    pub exec_argv: Vec<String>,
     /// `process.env`.
     pub env: Vec<(String, String)>,
     /// `process.cwd()`: what the paths of `-e` code are relative to. Absolute.
@@ -140,6 +143,10 @@ pub struct State {
     pub machine: Rc<Machine>,
     /// This program, as scripts start it.
     pub program: Program,
+    /// The channel to the program that started this one, until a script asks for `process`.
+    pub channel: RefCell<Option<Channel>>,
+    /// The code from the command line.
+    pub evaluated_code: RefCell<Option<String>>,
     /// The working directory at the start.
     pub directory: PathBuf,
     /// What `process.chdir` made of it.
@@ -378,6 +385,8 @@ impl Host {
                 options.argv.first().cloned().unwrap_or_default(),
                 options.runner.clone(),
             ),
+            channel: RefCell::default(),
+            evaluated_code: RefCell::default(),
             directory: options.directory.clone(),
             current: RefCell::new(options.directory.clone()),
             console: RefCell::default(),
@@ -449,6 +458,12 @@ impl Host {
     #[must_use]
     pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
         self.rt.interrupt_handle()
+    }
+
+    /// Gives the script the channel to the program that started this one: `process.send` and the
+    /// like.
+    pub fn connect(&mut self, channel: Channel) {
+        self.state.channel.replace(Some(channel));
     }
 
     /// The signals that the script listens for, for a program with a prompt. That has to see to
@@ -538,6 +553,7 @@ impl Host {
     ///
     /// * The run ends early (see [`Stop`]).
     pub fn run_code(&mut self, code: &str) -> Result<(), Stop> {
+        self.state.evaluated_code.replace(Some(code.to_string()));
         let (script, module) = self.code_names();
         match self.start_code(code, &script, &module) {
             Ok(()) | Err(Stop::Handled) => self.run_event_loop(),
@@ -564,6 +580,7 @@ impl Host {
     ///
     /// * The run ends early (see [`Stop`]).
     pub fn print_code(&mut self, code: &str) -> Result<(), Stop> {
+        self.state.evaluated_code.replace(Some(code.to_string()));
         match self.print_value(code) {
             Ok(()) | Err(Stop::Handled) => self.run_event_loop(),
             Err(stop) => Err(stop),

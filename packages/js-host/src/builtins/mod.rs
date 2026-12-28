@@ -93,6 +93,7 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/http-server.js"),
     ),
     ("internal/inspect", include_str!("internal/inspect.js")),
+    ("internal/channel", include_str!("internal/channel.js")),
     ("internal/look-up", include_str!("internal/look-up.js")),
     ("internal/messages", include_str!("internal/messages.js")),
     (

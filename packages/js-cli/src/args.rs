@@ -78,6 +78,23 @@ impl Cli {
         Self::try_parse_from(arguments)
     }
 
+    /// The options before the script in the `arguments` this was parsed from.
+    pub fn options(&self, arguments: &[OsString]) -> Vec<OsString> {
+        let end = arguments.len() - self.script.len();
+        let mut options = arguments.get(1..end).unwrap_or_default();
+        if let [first, rest @ ..] = options
+            && first == "run"
+        {
+            options = rest;
+        }
+        if let [rest @ .., last] = options
+            && last == "--"
+        {
+            options = rest;
+        }
+        options.to_vec()
+    }
+
     /// What the script may reach: what the `settings` say, and what options add to that.
     pub fn access(&self, settings: &Settings, around: &Around) -> Result<Access, String> {
         let flags = [
@@ -224,6 +241,33 @@ mod tests {
         for bad in ["0", "-1", "nan", "inf"] {
             assert!(parse(&[&format!("--time-limit={bad}"), "a.js"]).is_err());
         }
+    }
+
+    #[test]
+    fn options_come_before_the_script() {
+        let options = |arguments: &[&str]| {
+            let arguments: Vec<_> = arguments.iter().map(OsString::from).collect();
+            let cli = Cli::parse(arguments.clone()).unwrap();
+            cli.options(&arguments)
+        };
+        assert_eq!(options(&["bmux js"]), [""; 0]);
+        assert_eq!(options(&["bmux js", "a.js", "--max-heap", "1"]), [""; 0]);
+        let given = [
+            "bmux js",
+            "run",
+            "--max-heap",
+            "64",
+            "--",
+            "a.js",
+            "--",
+            "-x",
+        ];
+        assert_eq!(options(&given), ["--max-heap", "64"]);
+        assert_eq!(options(&["bmux js", "-e", "1", "x"]), ["-e", "1"]);
+        assert_eq!(
+            options(&["bmux js", "--permission", "run"]),
+            ["--permission"]
+        );
     }
 
     #[test]

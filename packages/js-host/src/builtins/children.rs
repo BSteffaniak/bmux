@@ -11,12 +11,13 @@ use bmux_js::{JsResult, Runtime, Value};
 use super::files::{Define, bits, done, flag, given, nothing, number_of, stop_if_asked};
 use super::{copied, text};
 use crate::host::State;
+use crate::machine::channel::Channel;
 use crate::machine::children::{Bounds, Broken, Child, End, KILL, Leads, Pipe, Plan, Started};
 use crate::machine::files::error_number;
 use crate::machine::tasks::Reply;
 
 /// How many arguments [`plan`] reads.
-const PLAN: usize = 9;
+const PLAN: usize = 10;
 
 /// Texts that each end with a zero character, which no argument or variable has.
 fn list(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Vec<String>> {
@@ -24,7 +25,7 @@ fn list(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Vec<String>> {
     Ok(all.split_terminator('\0').map(str::to_string).collect())
 }
 
-/// `(file, name, args, variables, directory, bits, user, group, streams)`: a user or group of -1
+/// `(file, name, args, variables, directory, bits, user, group, streams, channel)`: a user or group of -1
 /// is none, and the streams are three numbers, -1 for a pipe and -2 for nothing.
 fn plan(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Plan> {
     let directory = text(rt, args, 4)?;
@@ -55,6 +56,7 @@ fn plan(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Plan> {
         user: owner(rt, args, 6)?,
         group: owner(rt, args, 7)?,
         streams: leads,
+        has_channel: flag(args, 9),
     })
 }
 
@@ -74,6 +76,14 @@ fn end(rt: &mut Runtime, end: End) -> Value {
         .map_or(Value::Null, |code| Value::Number(code as f64));
     let signal = end.signal.map_or(Value::Null, Value::from);
     Value::Object(rt.new_array(vec![code, signal]))
+}
+
+/// `[what reads, what writes]`, which are pipes.
+fn both(rt: &mut Runtime, state: &State, channel: Channel) -> Value {
+    let roots = rt.root_table();
+    let ends = Pipe::both(channel).map(|end| roots.root(state.held.add(rt, Rc::new(end))));
+    let ends = ends.iter().map(bmux_js::host::Rooted::value).collect();
+    Value::Object(rt.new_array(ends))
 }
 
 /// What starts something with the pipe that is the first argument. A closed one only gives an
@@ -161,42 +171,53 @@ fn bound(args: &[Value], at: usize) -> Option<u64> {
     }
 }
 
+/// `(ended, ...plan)`: `[child, pid, number of the work, input, output, errors, channel]`.
+/// The channel is that of [`both`], or `null`.
+/// `ended(undefined, [code, signal])`.
+fn spawn(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
+    let ended = rt.root_table().root(given(args, 0));
+    let plan = plan(rt, state, args.get(1..).unwrap_or_default())?;
+    let started = state.machine.spawn(&plan);
+    done(rt, state, started, |rt, state, started| {
+        let Started {
+            child,
+            pipes,
+            end: ending,
+            channel,
+        } = started;
+        let begin = |reply: Reply<End>| ending.tell(move |end| reply.send(end));
+        let work = state
+            .works
+            .expect(rt, ended, Ok(begin), |rt, state, ended| {
+                done(rt, state, ended, |rt, _, ended| Ok(end(rt, ended)))
+            });
+        let id = child.id;
+        let roots = rt.root_table();
+        let child = state.held.add(rt, Rc::new(child));
+        let mut all = vec![
+            roots.root(child),
+            roots.root(id.into()),
+            roots.root(number_of(work)),
+        ];
+        for pipe in pipes {
+            let pipe = pipe.map_or(Value::Null, |pipe| state.held.add(rt, Rc::new(pipe)));
+            all.push(roots.root(pipe));
+        }
+        let channel = channel.map_or(Value::Null, |channel| both(rt, state, channel));
+        all.push(roots.root(channel));
+        let all = all.iter().map(bmux_js::host::Rooted::value).collect();
+        Ok(Value::Object(rt.new_array(all)))
+    })
+}
+
 /// The object with the functions.
 pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
     Define::object(rt, state, |define| {
-        // `(ended, ...plan)`: `[child, pid, number of the work, input, output, errors]`.
-        // `ended(undefined, [code, signal])`.
-        define.now("spawn", |rt, state, args| {
-            let ended = rt.root_table().root(given(args, 0));
-            let plan = plan(rt, state, args.get(1..).unwrap_or_default())?;
-            let started = state.machine.spawn(&plan);
-            done(rt, state, started, |rt, state, started| {
-                let Started {
-                    child,
-                    pipes,
-                    end: ending,
-                } = started;
-                let begin = |reply: Reply<End>| ending.tell(move |end| reply.send(end));
-                let work = state
-                    .works
-                    .expect(rt, ended, Ok(begin), |rt, state, ended| {
-                        done(rt, state, ended, |rt, _, ended| Ok(end(rt, ended)))
-                    });
-                let id = child.id;
-                let roots = rt.root_table();
-                let child = state.held.add(rt, Rc::new(child));
-                let mut all = vec![
-                    roots.root(child),
-                    roots.root(id.into()),
-                    roots.root(number_of(work)),
-                ];
-                for pipe in pipes {
-                    let pipe = pipe.map_or(Value::Null, |pipe| state.held.add(rt, Rc::new(pipe)));
-                    all.push(roots.root(pipe));
-                }
-                let all = all.iter().map(bmux_js::host::Rooted::value).collect();
-                Ok(Value::Object(rt.new_array(all)))
-            })
+        define.now("spawn", spawn);
+        // The channel to what started this program: that of [`both`], or `null`.
+        define.now("parent", |rt, state, _| {
+            let channel = state.channel.take();
+            Ok(channel.map_or(Value::Null, |channel| both(rt, state, channel)))
         });
         // `(...plan, input, time, bytes, signal)`
         define.now("finish", |rt, state, args| {

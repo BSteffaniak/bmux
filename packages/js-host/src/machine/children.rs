@@ -10,6 +10,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read as _, Write as _};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
@@ -19,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use switchy_process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 
+use super::channel::Channel;
 use super::disk::Handle;
 use super::tasks::Reply;
 
@@ -45,6 +48,7 @@ pub enum Leads {
 pub const KILL: i32 = 9;
 
 /// A program to start.
+#[allow(clippy::struct_excessive_bools)] // Independent of each other.
 #[derive(Debug)]
 pub struct Plan {
     pub file: String,
@@ -71,6 +75,8 @@ pub struct Plan {
     #[cfg_attr(not(unix), expect(dead_code, reason = "only Unix has these"))]
     pub group: Option<u32>,
     pub streams: [Leads; 3],
+    /// With a channel to the script.
+    pub has_channel: bool,
 }
 
 /// How a program ended.
@@ -92,6 +98,7 @@ pub struct Started {
     pub child: Child,
     pub pipes: [Option<Pipe>; 3],
     pub end: Ending,
+    pub channel: Option<Channel>,
 }
 
 type Tell = Box<dyn FnOnce(io::Result<End>) + Send>;
@@ -220,24 +227,33 @@ enum Side {
     In(Arc<ChildStdin>),
     Out(ChildStdout),
     Err(ChildStderr),
+    /// A channel, which goes both ways.
+    #[cfg(unix)]
+    Channel(Arc<UnixStream>),
 }
 
 impl Side {
     /// Reads once, nothing at the end. An error when nobody wants it any longer.
     fn read(&mut self, quit: &AtomicBool) -> io::Result<Vec<u8>> {
         loop {
-            self.wait(quit)?;
+            self.wait(quit, false)?;
             // Only now: many programs may be quiet for long.
             let mut piece = vec![0; PIECE];
             let read = match self {
                 Self::In(_) => return Err(io::ErrorKind::Unsupported.into()),
                 Self::Out(pipe) => pipe.read(&mut piece),
                 Self::Err(pipe) => pipe.read(&mut piece),
+                #[cfg(unix)]
+                Self::Channel(socket) => (&**socket).read(&mut piece),
             };
             match read {
                 Err(error) if is_passing(&error) => {}
                 // What Windows says when all that wrote are gone.
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(Vec::new()),
+                // Of a channel, when the other end was closed before it read all.
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
+                    return Ok(Vec::new());
+                }
                 read => {
                     piece.truncate(read?);
                     piece.shrink_to_fit();
@@ -250,11 +266,14 @@ impl Side {
     /// Writes all of it.
     fn write(&mut self, mut bytes: &[u8], quit: &AtomicBool) -> io::Result<()> {
         while !bytes.is_empty() {
-            self.wait(quit)?;
-            let Self::In(pipe) = self else {
-                return Err(io::ErrorKind::Unsupported.into());
+            self.wait(quit, true)?;
+            let written = match self {
+                Self::In(pipe) => (&**pipe).write(bytes),
+                #[cfg(unix)]
+                Self::Channel(socket) => (&**socket).write(bytes),
+                _ => return Err(io::ErrorKind::Unsupported.into()),
             };
-            match (&**pipe).write(bytes) {
+            match written {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(count) => bytes = bytes.get(count..).unwrap_or_default(),
                 Err(error) if is_passing(&error) => {}
@@ -266,7 +285,7 @@ impl Side {
 
     /// Waits until there is something to do, as long as somebody wants it.
     #[cfg(unix)]
-    fn wait(&self, quit: &AtomicBool) -> io::Result<()> {
+    fn wait(&self, quit: &AtomicBool, writes: bool) -> io::Result<()> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let moment = Timespec {
             tv_sec: 1,
@@ -277,6 +296,8 @@ impl Side {
                 Self::In(pipe) => PollFd::new(pipe, PollFlags::OUT),
                 Self::Out(pipe) => PollFd::new(pipe, PollFlags::IN),
                 Self::Err(pipe) => PollFd::new(pipe, PollFlags::IN),
+                Self::Channel(socket) if writes => PollFd::new(&**socket, PollFlags::OUT),
+                Self::Channel(socket) => PollFd::new(&**socket, PollFlags::IN),
             };
             let ready = poll(&mut [file], Some(&moment));
             if quit.load(Ordering::Relaxed) {
@@ -292,7 +313,7 @@ impl Side {
     /// There, reading and writing wait themselves.
     #[cfg(not(unix))]
     #[allow(clippy::unused_self)] // As on Unix.
-    fn wait(&self, quit: &AtomicBool) -> io::Result<()> {
+    fn wait(&self, quit: &AtomicBool, _writes: bool) -> io::Result<()> {
         if quit.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
@@ -322,12 +343,20 @@ enum Use {
     Closed,
 }
 
-/// A pipe to a program. It is closed when this is gone.
+/// What is written to without its thread.
+enum Direct {
+    In(Arc<ChildStdin>),
+    #[cfg(unix)]
+    Channel(Arc<UnixStream>),
+}
+
+/// A pipe to a program, or one way of a channel. It is closed when this is gone, and a channel
+/// both ways.
 pub struct Pipe {
     state: RefCell<Use>,
     quit: Arc<AtomicBool>,
     /// To write without waiting, where that is possible.
-    direct: Option<Arc<ChildStdin>>,
+    direct: Option<Direct>,
     /// How many pieces the thread has yet to write.
     unwritten: Arc<AtomicUsize>,
 }
@@ -335,7 +364,9 @@ pub struct Pipe {
 impl Pipe {
     fn new(side: Side) -> Self {
         let direct = match &side {
-            Side::In(pipe) if gives_up(pipe) => Some(Arc::clone(pipe)),
+            Side::In(pipe) if gives_up(pipe) => Some(Direct::In(Arc::clone(pipe))),
+            #[cfg(unix)]
+            Side::Channel(socket) => Some(Direct::Channel(Arc::clone(socket))),
             _ => None,
         };
         Self {
@@ -344,6 +375,19 @@ impl Pipe {
             direct,
             unwritten: Arc::default(),
         }
+    }
+
+    /// What reads from a channel, and what writes to it.
+    #[cfg(unix)]
+    pub fn both(channel: Channel) -> [Self; 2] {
+        let socket = Arc::new(channel.socket);
+        [Arc::clone(&socket), socket].map(|socket| Self::new(Side::Channel(socket)))
+    }
+
+    #[cfg(not(unix))]
+    #[allow(clippy::missing_const_for_fn, clippy::needless_pass_by_value)] // As on Unix.
+    pub fn both(channel: Channel) -> [Self; 2] {
+        match channel.nothing {}
     }
 
     /// Reads the next piece, which is empty at the end.
@@ -360,13 +404,17 @@ impl Pipe {
     /// Writes what there is room for now and returns how much that was: nothing while something
     /// else has yet to be written before it. [`Pipe::write`] tells of errors.
     pub fn write_now(&self, bytes: &[u8]) -> usize {
-        match &self.direct {
-            // What the thread wrote before is in the pipe then.
-            Some(pipe) if self.unwritten.load(Ordering::Acquire) == 0 => {
-                (&**pipe).write(bytes).unwrap_or(0)
-            }
-            _ => 0,
+        // What the thread wrote before is in the pipe then.
+        if self.unwritten.load(Ordering::Acquire) > 0 {
+            return 0;
         }
+        let written = match &self.direct {
+            Some(Direct::In(pipe)) => (&**pipe).write(bytes),
+            #[cfg(unix)]
+            Some(Direct::Channel(socket)) => (&**socket).write(bytes),
+            None => Ok(0),
+        };
+        written.unwrap_or(0)
     }
 
     fn side(self) -> Option<Side> {
@@ -398,6 +446,11 @@ impl Pipe {
 impl Drop for Pipe {
     fn drop(&mut self) {
         self.quit.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        if let Some(Direct::Channel(socket)) = &self.direct {
+            // Now, though a thread may still have it. Wakes that thread.
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -420,6 +473,9 @@ fn serve(mut side: Side, jobs: &Receiver<Job>, quit: &AtomicBool, unwritten: &At
         }
     }
 }
+
+/// Starts of programs come one after another: see [`super::channel::open`].
+static STARTS: Mutex<()> = Mutex::new(());
 
 /// Starts a program. `file` gives a file for each of its streams that leads to one.
 pub(super) fn start(plan: &Plan, file: impl Fn(i32) -> io::Result<Handle>) -> io::Result<Started> {
@@ -452,7 +508,12 @@ pub(super) fn start(plan: &Plan, file: impl Fn(i32) -> io::Result<Handle>) -> io
             tell(end);
         }
     })?;
-    let mut child = command.spawn()?;
+    let alone = locked(&STARTS);
+    let (channel, theirs) = open_channel(&mut command, plan)?.unzip();
+    let started = command.spawn();
+    drop(theirs);
+    drop(alone);
+    let mut child = started?;
     let input = child.stdin.take();
     if let Some(input) = &input {
         make_ready(input);
@@ -469,7 +530,25 @@ pub(super) fn start(plan: &Plan, file: impl Fn(i32) -> io::Result<Handle>) -> io
         child: Child { id: life.id, life },
         pipes: pipes.map(|side| side.map(Pipe::new)),
         end: Ending(tells),
+        channel,
     })
+}
+
+#[cfg(unix)]
+fn open_channel(command: &mut Command, plan: &Plan) -> io::Result<Option<(Channel, UnixStream)>> {
+    let open = || super::channel::open(command);
+    plan.has_channel.then(open).transpose()
+}
+
+#[cfg(not(unix))]
+fn open_channel(
+    _command: &mut Command,
+    plan: &Plan,
+) -> io::Result<Option<(Channel, std::fs::File)>> {
+    if plan.has_channel {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(None)
 }
 
 /// Has writing give up rather than wait, so that a pipe nobody reads can be closed. The program

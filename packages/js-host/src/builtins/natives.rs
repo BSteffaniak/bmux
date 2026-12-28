@@ -65,6 +65,15 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let file = text(rt, args, 0)?;
         Ok(optional(rt, own.program.command_of(&file)))
     });
+    // Whether this program was started with a channel.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "isForked", 0, move |_, _, _| {
+        Ok(Value::Bool(own.channel.borrow().is_some()))
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "evaluatedCode", 0, move |rt, _, _| {
+        Ok(optional(rt, own.evaluated_code.borrow().as_deref()))
+    });
     define_machine(rt, state, natives);
     define_process(rt, state, natives);
     define_signals(rt, state, natives);

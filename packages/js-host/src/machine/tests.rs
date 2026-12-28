@@ -263,6 +263,7 @@ fn a_plan() -> super::children::Plan {
         user: None,
         group: None,
         streams: [super::children::Leads::Nowhere; 3],
+        has_channel: false,
     }
 }
 
@@ -414,6 +415,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
     assert_eq!(
         found.into_iter().collect::<Vec<_>>(),
         [
+            "channel.rs",
             "children.rs",
             "disk.rs",
             "network.rs",

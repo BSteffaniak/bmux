@@ -1,0 +1,261 @@
+### messages in both directions
+const all = [1, "text \u{1F600}\n\u2028\ud800", null, true, [1, [2]], { a: { b: "c" }, d: undefined, e: new Date(0), f: NaN }, "", 0, "x".repeat(200000)];
+if (process.send) {
+  process.on("message", (m) => { process.send(m); });
+} else {
+  const c = fork(__filename);
+  c.on("message", (m) => { log(typeof m === "string" && m.length > 100 ? m.length : m); if (m?.length === 200000) c.disconnect(); }).on("disconnect", () => log("disconnect", c.connected, c.channel)).on("exit", (...a) => log("exit", ...a));
+  log(c.connected, typeof c.channel, c.channel.constructor.name, c.send.length, c.stdio, c.spawnargs.length);
+  for (const one of all) c.send(one);
+}
+---
+true object Control 4 [ null, null, null, null ] 2
+1
+text 😀
+ �
+null
+true
+[ 1, [ 2 ] ]
+{ a: { b: 'c' }, e: '1970-01-01T00:00:00.000Z', f: null }
+
+0
+200000
+disconnect false null
+exit 0 null
+### messages wait for a listener
+if (process.send) {
+  setTimeout(() => {
+    process.on("message", (m) => { log(m); if (m === 3) process.exit(); });
+    log("listens");
+  }, 100);
+  setTimeout(() => {}, 5000);
+} else {
+  const c = fork(__filename);
+  for (const i of [1, 2, 3]) c.send(i);
+}
+---
+listens
+1
+2
+3
+### listeners keep a program, nothing else does
+if (process.send) {
+  const what = process.argv[2];
+  log(what, process.connected, typeof process.channel);
+  if (what === "once") process.once("message", (m) => log("once", m));
+  if (what === "removed") { const f = () => {}; process.on("message", f); process.removeListener("message", f); }
+  if (what === "ref") { process.channel.ref(); setTimeout(() => { log("unref"); process.channel.unref(); }, 50); }
+  if (what === "unref") { process.channel.unref(); process.on("message", () => log("never")); }
+  if (what === "disconnect") process.on("disconnect", () => log("disconnected", process.connected, process.channel));
+} else {
+  const next = ([what, ...rest]) => {
+    if (!what) return;
+    const c = fork(__filename, [what]).on("exit", (...a) => { log("exit", ...a); next(rest); });
+    if (what === "once") { c.send(1); c.send(2); }
+    if (what === "disconnect") setTimeout(() => c.disconnect(), 50);
+  };
+  next(["none", "once", "removed", "ref", "unref", "disconnect"]);
+}
+---
+none true object
+exit 0 null
+once true object
+once 1
+exit 0 null
+removed true object
+exit 0 null
+ref true object
+unref
+exit 0 null
+unref true object
+exit 0 null
+disconnect true object
+disconnected false null
+exit 0 null
+### the parent goes on for the channel
+if (process.send) {
+  setTimeout(() => process.send("late"), 100);
+} else {
+  const c = fork(__filename);
+  c.unref();
+  c.on("message", (m) => { log(m); c.channel.unref(); });
+}
+---
+late
+### what is sent before the end arrives
+if (process.send) {
+  for (let i = 0; i < 5; i++) process.send(i);
+  if (process.argv[2] === "exit") process.exit(3);
+  if (process.argv[2] === "disconnect") process.disconnect();
+  if (process.argv[2] === "large") process.send("x".repeat(3e6));
+} else {
+  const next = ([what, ...rest]) => {
+    if (!what) return;
+    fork(__filename, [what]).on("message", (m) => log(m.length ?? m)).on("close", (...a) => { log("close", ...a); next(rest); });
+  };
+  next(["exit", "disconnect", "large"]);
+}
+---
+0
+1
+2
+3
+4
+close 3 null
+0
+1
+2
+3
+4
+close 0 null
+0
+1
+2
+3
+4
+3000000
+close 0 null
+### callbacks
+if (process.send) {
+  process.on("message", () => {});
+  for (let i = 0; i < 2; i++) process.send(i, (e) => log("sent", i, e));
+  process.nextTick(() => log("tick"));
+  setImmediate(() => {
+    log("immediate");
+    process.disconnect();
+    log(process.send(1, (e) => log(e.name, e.code, e.message)));
+    process.once("error", (e) => log("event", e.code));
+    log(process.send(1));
+    process.nextTick(() => {
+      process.once("error", (e) => log("event", e.name, e.code, e.message));
+      process.disconnect();
+    });
+  });
+} else fork(__filename).on("exit", (...a) => log("exit", ...a));
+---
+sent 0 null
+sent 1 null
+tick
+immediate
+false
+false
+Error ERR_IPC_CHANNEL_CLOSED Channel closed
+event ERR_IPC_CHANNEL_CLOSED
+event Error ERR_IPC_DISCONNECTED IPC channel is already disconnected
+exit 0 null
+### a message has a turn
+if (process.send) {
+  process.on("uncaughtException", (e) => log("uncaught", e.message));
+  process.on("message", (m) => {
+    Promise.resolve().then(() => log("micro", m));
+    log(m);
+    if (m === 2) throw new Error("in a listener");
+    if (m === 3) setTimeout(() => process.disconnect());
+  });
+} else {
+  const c = fork(__filename);
+  for (const i of [1, 2, 3]) c.send(i);
+}
+---
+1
+2
+uncaught in a listener
+3
+micro 1
+micro 2
+micro 3
+### arguments
+if (process.send) process.disconnect();
+else {
+  const attempt = (f, ...a) => { try { const d = f(...a); log("ok"); if (d.pid) d.kill(); } catch (e) { log(e.name, e.code, e.message.split("\n")[0]); } };
+  for (const a of [[], [5], ["a", 5], ["a", [], 5], ["a", [], { stdio: ["pipe"] }], ["a", [], { stdio: "x" }], ["a", [], { serialization: "x" }], ["a", ["b\0"]], ["a", [], { execPath: 5 }], ["a", [], { stdio: ["ipc", "ipc"] }]]) attempt(fork, ...a);
+  const c = fork(__filename);
+  for (const a of [[], [undefined], [Symbol("x")], [() => {}], [1n], [1, 5], [1, {}], [1, undefined, 5]]) attempt(c.send.bind(c), ...a);
+  attempt(cp.spawnSync, "true", { stdio: [0, 1, 2, "ipc"] });
+}
+---
+TypeError ERR_INVALID_ARG_TYPE The "modulePath" argument must be of type string or an instance of Buffer or URL. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "modulePath" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "args" argument must be an instance of Array. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+Error ERR_CHILD_PROCESS_IPC_REQUIRED Forked processes must have an IPC channel, missing value 'ipc' in options.stdio
+TypeError ERR_INVALID_ARG_VALUE The argument 'stdio' is invalid. Received 'x'
+TypeError ERR_INVALID_ARG_VALUE The property 'options.serialization' must be one of: undefined, 'json', 'advanced'. Received 'x'
+TypeError ERR_INVALID_ARG_VALUE The argument 'args[1]' must be a string without null bytes. Received 'b\x00'
+TypeError ERR_INVALID_ARG_TYPE The "file" argument must be of type string. Received type number (5)
+Error ERR_IPC_ONE_PIPE Child process can have only one IPC pipe
+TypeError ERR_MISSING_ARGS The "message" argument must be specified
+TypeError ERR_MISSING_ARGS The "message" argument must be specified
+TypeError ERR_INVALID_ARG_TYPE The "message" argument must be one of type string, object, number, or boolean. Received type symbol (Symbol(x))
+TypeError ERR_INVALID_ARG_TYPE The "message" argument must be one of type string, object, number, or boolean. Received function 
+TypeError ERR_INVALID_ARG_TYPE The "message" argument must be one of type string, object, number, or boolean. Received type bigint (1n)
+TypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent
+TypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+Error ERR_IPC_SYNC_FORK IPC cannot be used with synchronous forks
+### a program that does not start
+const c = fork(__filename, { execPath: "/nonexistent/x" });
+for (const e of ["disconnect", "exit", "close", "error", "spawn"]) c.on(e, (...a) => log(e, ...a.map((x) => x?.message ?? x), c.connected));
+log(c.connected, typeof c.send, c.pid);
+---
+true function undefined
+error spawn /nonexistent/x ENOENT true
+close -2 null false
+disconnect false
+### streams and variables
+if (process.send) {
+  console.log("out");
+  console.error("err");
+  process.send([process.argv.slice(2), process.execArgv, Object.keys(process.env).filter((k) => /CHANNEL/.test(k)), process.cwd() === require("os").tmpdir(), process.env.X]);
+} else {
+  const next = ([options, ...rest]) => {
+    if (!options) return;
+    const c = fork(__filename, ["a", "b"], options);
+    const text = ["", ""];
+    log(c.stdio.map((s) => s && s.constructor.name));
+    [c.stdout, c.stderr].forEach((s, i) => s?.on("data", (d) => { text[i] += d; }));
+    c.on("message", (m) => log(m)).on("close", (code) => { log(code, text); next(rest); });
+  };
+  next([{ silent: true, env: { ...process.env, X: "y" } }, { stdio: "ignore", cwd: require("os").tmpdir() }, { stdio: ["ignore", "pipe", "pipe", "ignore", "ipc"], execArgv: [] }]);
+}
+---
+[ 'Socket', 'Socket', 'Socket', null ]
+[ [ 'a', 'b' ], [], [], false, 'y' ]
+0 [ 'out\n', 'err\n' ]
+[ null, null, null, null ]
+[ [ 'a', 'b' ], [], [], true, null ]
+0 [ '', '' ]
+[ null, 'Socket', 'Socket', null, null ]
+[ [ 'a', 'b' ], [], [], false, null ]
+0 [ 'out\n', 'err\n' ]
+### spawn with a channel
+if (process.send) process.on("message", (m) => { process.send(m + 1); process.disconnect(); });
+else {
+  const c = cp.spawn(process.execPath, [__filename], { stdio: ["inherit", "inherit", "inherit", "ipc"] });
+  log(c.connected, c.stdio.length);
+  c.on("message", log).on("close", (...a) => log("close", ...a));
+  c.send(1);
+  const d = cp.spawn("true");
+  log(d.connected, d.send, d.disconnect, d.channel);
+}
+---
+true 4
+false undefined undefined undefined
+2 undefined
+close 0 null
+### a program that was killed
+if (process.send) { process.send("up"); process.on("message", () => {}); }
+else {
+  const c = fork(__filename);
+  const heard = [];
+  c.on("message", () => { c.kill("SIGKILL"); }).on("disconnect", () => heard.push("disconnect")).on("exit", (...a) => { heard.push(["exit", ...a, c.killed].join()); }).on("close", () => log(heard.sort()));
+  const d = fork(__filename, { timeout: 1000, killSignal: "SIGTERM" });
+  d.on("exit", (...a) => log("time", ...a));
+}
+---
+[ 'disconnect', 'exit,,SIGKILL,true' ]
+time null SIGTERM
+### a module's own fork
+import("node:child_process").then(({ fork, default: all }) => log(fork === all.fork, fork.length, fork.name));
+---
+true 1 fork

@@ -23,7 +23,8 @@ use std::sync::atomic::AtomicBool;
 
 use args::{Cli, Program};
 use bmux_js_host::{
-    Access, Host, HostOptions, Limits, NativeSystem, Runner, Stop, on_script_thread, usual_path,
+    Access, Channel, Host, HostOptions, Limits, NativeSystem, Runner, Stop, on_script_thread,
+    usual_path,
 };
 use settings::Around;
 
@@ -62,13 +63,15 @@ pub fn run_with(
         arguments.remove(1);
         return install::run(arguments, settings, &directory(), watch);
     }
-    let cli = match Cli::parse(arguments) {
+    let cli = match Cli::parse(arguments.iter().cloned()) {
         Ok(cli) => cli,
         Err(error) => {
             let _ = error.print();
             return error.exit_code();
         }
     };
+    let options = cli.options(&arguments);
+    let options = options.into_iter().map(lossy).collect();
     let around = Around {
         home: std::env::home_dir().filter(|home| home.is_absolute()),
         directory: directory(),
@@ -90,20 +93,42 @@ pub fn run_with(
         program => program,
     };
     let data = settings.data.as_deref();
-    on_script_thread(|| run(&program, limits, access, data, watch))
+    let start = Start {
+        program: &program,
+        options,
+        limits,
+        access,
+    };
+    on_script_thread(|| run(start, data, watch))
 }
 
 fn directory() -> PathBuf {
     std::env::current_dir().map_or_else(|_| PathBuf::from("/"), usual_path)
 }
 
-fn run(
-    program: &Program,
+/// What to run, and how.
+struct Start<'a> {
+    program: &'a Program,
+    /// The options that said so.
+    options: Vec<String>,
     limits: Limits,
     access: Access,
-    data: Option<&Path>,
-    watch: impl FnOnce(Arc<AtomicBool>, Signals),
-) -> u8 {
+}
+
+fn run(start: Start<'_>, data: Option<&Path>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
+    let Start {
+        program,
+        options,
+        limits,
+        access,
+    } = start;
+    let mut env = std::env::vars_os()
+        .map(|(name, value)| (lossy(name), lossy(value)))
+        .collect();
+    let channel = Channel::inherited(&mut env).unwrap_or_else(|why| {
+        eprintln!("bmux js: {why}");
+        None
+    });
     let system = Rc::new(NativeSystem::new());
     let options = HostOptions {
         argv: script_arguments(program),
@@ -113,15 +138,17 @@ fn run(
                 second_name::find(&data).map(|path| lossy(usual_path(path).into_os_string()))
             })
         }),
-        env: std::env::vars_os()
-            .map(|(name, value)| (lossy(name), lossy(value)))
-            .collect(),
+        exec_argv: options,
+        env,
         directory: directory(),
         limits,
         access,
         gc_interval: gc_interval(),
     };
     let mut host = Host::new(system, &options);
+    if let Some(channel) = channel {
+        host.connect(channel);
+    }
     let result = match program {
         Program::File { path, .. } => host.run_file(Path::new(path)),
         Program::Code {

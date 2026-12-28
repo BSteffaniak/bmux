@@ -92,8 +92,7 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => require("tls").createServer().getTicketKeys());
         attempt(() => dns.reverse("127.0.0.1", () => {}));
         attempt(() => new dns.Resolver().resolve4("localhost", () => {}));
-        attempt(() => require("child_process").fork("file"));
-        attempt(() => require("child_process").spawn("true", { stdio: ["ipc"] }));
+        attempt(() => require("child_process").fork("file", { serialization: "advanced" }));
         attempt(() => new (class extends require("worker_threads").Worker {})("file"));
         attempt(() => new (require("vm").Script)("1"));
         attempt(() => require("vm").runInNewContext("1"));
@@ -114,8 +113,11 @@ fn what_cannot_act_yet_says_so() {
         "tls.Server.getTicketKeys",
         "dns.reverse",
         "dns.Resolver.resolve4",
-        "child_process.fork",
-        "child_process.spawn with 'ipc'",
+        if cfg!(windows) {
+            "child_process.fork on Windows"
+        } else {
+            "child_process.fork with the serialization 'advanced'"
+        },
         "worker_threads.Worker",
         "vm.Script",
         "vm.runInNewContext",

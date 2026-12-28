@@ -256,6 +256,12 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Ro
         set(rt, env, name, value);
     }
     set(rt, process, "env", Value::Object(env));
+    if !options.exec_argv.is_empty() {
+        let argv = options.exec_argv.iter().map(|a| rt.string_value(a));
+        let argv = argv.collect();
+        let argv = Value::Object(rt.new_array(argv));
+        set(rt, process, "execArgv", argv);
+    }
     set(rt, process, "exitCode", Value::Undefined);
     for (name, value) in [("platform", PLATFORM), ("arch", ARCH)] {
         let value = rt.string_value(value);

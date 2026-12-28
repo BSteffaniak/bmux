@@ -4,6 +4,7 @@
 //! the functions of `std` that would go around it). Every method either needs a permission, which
 //! it checks, or says why it needs none.
 
+pub mod channel;
 pub mod children;
 mod disk;
 pub mod exchange;

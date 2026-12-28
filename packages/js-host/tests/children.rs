@@ -312,16 +312,12 @@ fn what_is_missing_says_so() {
         LONG,
         &directory.0,
         "const say = (act) => { try { act(); log('taken'); } catch (error) { log(error.code, error.message); } };
-        say(() => cp.fork('x.js'));
-        say(() => cp.spawn('true', { stdio: ['pipe', 'pipe', 'pipe', 'ipc'] }));
         say(() => cp.spawn('true', { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] }));
         process.env.PATH = '/there/is/no/such';
         log(cp.spawnSync('node').error.message);
         cp.exec('node', (error) => log(error.code));",
     );
-    let expected = "ERR_METHOD_NOT_IMPLEMENTED Node's child_process.fork() is not available in bmux js
-ERR_METHOD_NOT_IMPLEMENTED Node's child_process.spawn() with 'ipc' is not available in bmux js
-ERR_METHOD_NOT_IMPLEMENTED Node's child_process.spawn() with more than three streams is not available in bmux js
+    let expected = "ERR_METHOD_NOT_IMPLEMENTED Node's child_process.spawn() with more than three streams is not available in bmux js
 spawnSync node ENOENT: Node is not in PATH, and bmux js does not stand in for it
 127
 ";

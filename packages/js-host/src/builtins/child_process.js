@@ -12,6 +12,7 @@
   const { isArray } = Array;
   const { defineProperty } = Object;
   const isWindows = process.platform === "win32";
+  const { connect } = require("internal/channel");
   const host = natives.children();
   const { later } = host;
 
@@ -22,6 +23,8 @@
   const MAX_BUFFER = 1024 * 1024;
   // What the host takes for a stream that leads to the script, or nowhere.
   const HERE = -1, NOWHERE = -2;
+  // What it does not take: it makes the channel by itself.
+  const CHANNEL = "ipc";
   const numberOf = (code) => [...errors.keys()].find((number) => errors.get(number)[0] === code);
   const codeOf = (number) => errors.get(number)?.[0];
   const nameOf = (signal) => Object.keys(signals).find((name) => signals[name] === signal) ?? null;
@@ -136,6 +139,7 @@
     } else if (!isArray(stdio)) throw invalidValue("stdio", stdio);
     stdio = stdio.slice();
     while (stdio.length < 3) stdio.push(undefined);
+    let hasChannel = false;
     return stdio.map((one, i) => {
       one ??= i < 3 ? "pipe" : "ignore";
       let to;
@@ -143,7 +147,10 @@
       else if (one === "ignore") to = NOWHERE;
       else if (one === "ipc") {
         if (sync) throw fail(Error, "ERR_IPC_SYNC_FORK", "IPC cannot be used with synchronous forks");
-        throw unavailable("child_process.spawn", " with 'ipc'");
+        if (hasChannel) throw fail(Error, "ERR_IPC_ONE_PIPE", "Child process can have only one IPC pipe");
+        if (isWindows) throw unavailable("child_process.fork", " on Windows");
+        hasChannel = true;
+        return CHANNEL;
       } else if (one === "inherit") to = i;
       else if (typeof one === "number") to = one;
       else if (typeof one?.fd === "number" && one.fd >= 0) to = one.fd;
@@ -168,7 +175,7 @@
     const command = natives.commandOf(file);
     if (command) rest.unshift(command);
     const how = (detached ? 1 : 0) | (windowsHide ? 2 : 0) | (windowsVerbatimArguments ? 4 : 0);
-    return [file, `${name}`, joined(rest), joined(isArray(envPairs) ? envPairs : pairsOf(process.env)), cwd ?? "", how, uid ?? undefined, gid ?? undefined, joined(streams.slice(0, 3))];
+    return [file, `${name}`, joined(rest), joined(isArray(envPairs) ? envPairs : pairsOf(process.env)), cwd ?? "", how, uid ?? undefined, gid ?? undefined, joined(streams.slice(0, 3).map((to) => (to === CHANNEL ? NOWHERE : to))), streams.includes(CHANNEL)];
   }
 
   // The restriction of the run does not know what was to be started.
@@ -318,7 +325,7 @@
     if (child._closesGot === child._closesNeeded) child.emit("close", child.exitCode, child.signalCode);
   }
 
-  function ended(child, code, signal) {
+  function ended(child, code, signal, channel) {
     if (signal) child.signalCode = signal;
     else child.exitCode = code;
     child.stdin?.destroy();
@@ -330,6 +337,7 @@
     nextTick(() => {
       for (const stream of child.stdio ?? []) if (stream?.readable) stream.resume();
     });
+    channel?.close();
     closed(child);
   }
 
@@ -338,20 +346,27 @@
       if (options === null || typeof options !== "object") throw invalidType("options", "object", options);
       wantOneOf(options.serialization, "options.serialization", [undefined, "json", "advanced"]);
       const streams = streamsOf(options.stdio || "pipe", false);
+      const hasChannel = streams.includes(CHANNEL);
+      if (hasChannel && options.serialization === "advanced") throw unavailable("child_process.fork", " with the serialization 'advanced'");
       wantString(options.file, "options.file");
       const { args } = options;
       if (args != null && !isArray(args)) throw invalidType("options.args", "Array", args);
       this.spawnfile = options.file;
       this.spawnargs = args ?? [];
+      let channel = null;
       const started = asked("spawn", options.file, (error, end) => {
         // That nobody knows how it ended has no other name.
         const [code, signal] = error || typeof end === "number" ? [null, null] : end;
-        ended(this, code, signal === null ? null : nameOf(signal));
+        const tell = () => ended(this, code, signal === null ? null : nameOf(signal));
+        // First, what it said before.
+        if (channel) channel.finish(tell);
+        else tell();
       }, ...planOf({ ...options, args: this.spawnargs }, streams));
       const failed = typeof started === "number" ? started : 0;
       if (failed && !LATE.includes(codeOf(failed))) throw systemError(failed, "spawn");
-      const [native, pid, work, ...pipes] = failed ? [null] : started;
-      if (failed) nextTick(() => ended(this, failed, null));
+      const [native, pid, work, in_, out, err, ends] = failed ? [null] : started;
+      const pipes = [in_, out, err];
+      if (failed) nextTick(() => ended(this, failed, null, channel));
       else {
         this._handle = { native, work };
         running.add(this);
@@ -369,6 +384,13 @@
         return pipe;
       });
       [this.stdin, this.stdout, this.stderr] = this.stdio;
+      if (hasChannel) {
+        if (failed) channel = connect(this, [], true);
+        else {
+          this._closesNeeded++;
+          channel = connect(this, ends, true, () => closed(this));
+        }
+      }
       return failed;
     },
     kill(signal) {
@@ -580,10 +602,35 @@
     return outputOf(spawnSync(command, options), options, command);
   }
 
-  // Not there yet.
-  function fork(modulePath) {
-    pathOf(modulePath, "modulePath");
-    throw unavailable("child_process.fork");
+  // ---------- fork ----------
+  // The options of this program for one that it starts. Code from the command line is none.
+  function ownOptions() {
+    const { execArgv, _eval: code } = process;
+    if (code == null || !isArray(execArgv)) return execArgv;
+    const at = execArgv.findLastIndex((one) => `${one}`.endsWith(code));
+    if (at < 0) return execArgv;
+    // It is with the option (`--eval=1`) or after it.
+    return execArgv.toSpliced(...(at > 0 && execArgv[at] === code ? [at - 1, 2] : [at, 1]));
+  }
+  function fork(modulePath, args = [], options) {
+    modulePath = pathOf(modulePath, "modulePath");
+    if (args != null && typeof args === "object" && !isArray(args)) [args, options] = [undefined, args];
+    if (args != null && !isArray(args)) throw invalidType("args", "Array", args);
+    if (options != null && (typeof options !== "object" || isArray(options))) throw invalidType("options", "object", options);
+    options = { __proto__: null, ...options, shell: false };
+    options.execPath ||= process.execPath;
+    // Another program has other options.
+    const execArgv = options.execArgv || (options.execPath === process.execPath ? ownOptions() : []);
+    if (!isArray(execArgv)) throw invalidType("options.execArgv", "Array", execArgv);
+    const { stdio, silent } = options;
+    if (!isArray(stdio)) {
+      const one = typeof stdio === "string" ? stdio : silent ? "pipe" : "inherit";
+      if (!["pipe", "overlapped", "ignore", "inherit"].includes(one)) throw invalidValue("stdio", one);
+      options.stdio = [...(one === "inherit" ? [0, 1, 2] : [one, one, one]), "ipc"];
+    } else if (!stdio.includes("ipc")) {
+      throw fail(Error, "ERR_CHILD_PROCESS_IPC_REQUIRED", "Forked processes must have an IPC channel, missing value 'ipc' in options.stdio");
+    }
+    return spawn(options.execPath, [...execArgv, modulePath, ...(args ?? [])], options);
   }
 
   return { ChildProcess, exec, execFile, execFileSync, execSync, fork, spawn, spawnSync };

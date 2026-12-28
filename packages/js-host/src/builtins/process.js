@@ -38,6 +38,8 @@
   };
   addLater("execPath", natives.execPath);
   add("execArgv", []);
+  const code = natives.evaluatedCode();
+  if (code != null) add("_eval", code);
   addLater("argv0", natives.execPath);
   add("ppid", natives.id("getppid"));
   add("debugPort", 9229);
@@ -216,6 +218,8 @@
     caught.delete(number);
     natives.unlisten(number, known.id);
   });
+
+  if (natives.isForked()) require("internal/channel").join(process);
 
   // --- Warnings --------------------------------------------------------------------------------
 

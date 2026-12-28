@@ -190,6 +190,7 @@ pub fn run_by(
         let options = HostOptions {
             argv,
             runner: by.map(|(command, find)| Runner::new(command, find)),
+            exec_argv: Vec::new(),
             env: vec![
                 ("PATH".to_string(), "/bin".to_string()),
                 (
