@@ -464,6 +464,131 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn event_handlers_of_nodes_and_the_window_take_their_place() {
+                let document = load(r#"<body><p id="p"></p><script>
+                    const ran = [];
+                    const say = (what) => () => { ran.push(what); };
+                    const tell = (target, type) => {
+                        ran.length = 0;
+                        target.dispatchEvent(new Event(type));
+                        return ran.join('');
+                    };
+                    window.order = (target, type) => {
+                        const on = 'on' + type, told = [target[on]];
+                        target.addEventListener(type, say('1'));
+                        const first = target[on] = say('a');
+                        target.addEventListener(type, say('2'));
+                        told.push(tell(target, type), target[on] === first);
+                        target[on] = say('b');
+                        told.push(tell(target, type));
+                        target[on] = null;
+                        told.push(tell(target, type), target[on]);
+                        target[on] = say('c');
+                        told.push(tell(target, type));
+                        // A new place also if nothing happens between the two.
+                        target.addEventListener(type, say('3'));
+                        target[on] = null; target[on] = say('d');
+                        told.push(tell(target, type));
+                        target[on] = 5;
+                        told.push(tell(target, type), target[on]);
+                        return told.join();
+                    };
+                </script></body>"#);
+                for (target, types) in [
+                    ("document.getElementById('p')", "click load change keydown"),
+                    ("document.createElement('p')", "click load"),
+                    ("document", "click scroll keydown"),
+                    ("document.body", "click"),
+                    ("window", "click load resize scroll message hashchange popstate unhandledrejection focus"),
+                ] {
+                    for kind in types.split(' ') {
+                        let told = eval(&document, &format!("order({target}, '{kind}')"));
+                        assert_eq!(told, ",1a2,true,1b2,12,,12c,123d,123,", "{target} {kind}");
+                    }
+                }
+            }
+
+            #[test]
+            fn handler_attributes_take_their_place_among_the_listeners() {
+                let document = load(r#"<body>
+                <script>window.ran = []; window.say = (what) => () => { ran.push(what); };</script>
+                <b id="parsed" onclick="ran.push('attribute')"></b><b id="plain"></b><script>
+                    window.run = (id, script) => {
+                        ran.length = 0;
+                        const node = document.getElementById(id).cloneNode(true);
+                        script(node);
+                        node.dispatchEvent(new Event('click'));
+                        return ran.join();
+                    };
+                </script></body>"#);
+                for (id, script, expected) in [
+                    // One that was parsed is older than all listeners.
+                    ("parsed", "(n) => { n.addEventListener('click', say('1')); }", "attribute,1"),
+                    ("parsed", "(n) => { n.addEventListener('click', say('1')); n.onclick = say('property'); }", "property,1"),
+                    ("parsed", "(n) => { n.onclick = null; n.addEventListener('click', say('1')); n.onclick = say('property'); }", "1,property"),
+                    ("parsed", "(n) => { n.onclick = null; }", ""),
+                    ("parsed", "(n) => { n.addEventListener('click', say('1')); n.removeAttribute('onclick'); }", "1"),
+                    // One that is set later comes after those there are, and keeps its place.
+                    ("plain", "(n) => { n.addEventListener('click', say('1')); n.setAttribute('onclick', \"ran.push('set')\"); n.addEventListener('click', say('2')); }", "1,set,2"),
+                    ("plain", "(n) => { n.setAttribute('onClick', \"ran.push('a')\"); n.addEventListener('click', say('1')); n.setAttribute('onclick', \"ran.push('b')\"); }", "b,1"),
+                    ("plain", "(n) => { n.setAttribute('onclick', \"ran.push('a')\"); n.addEventListener('click', say('1')); n.removeAttribute('onclick'); n.setAttribute('onclick', \"ran.push('b')\"); }", "1,b"),
+                    // The attribute and the property set the same handler: the last one counts.
+                    ("plain", "(n) => { n.onclick = say('property'); n.setAttribute('onclick', \"ran.push('attribute')\"); }", "attribute"),
+                    ("plain", "(n) => { n.onclick = say('property'); n.removeAttribute('onclick'); }", "property"),
+                    ("parsed", "(n) => { n.onclick = say('property'); n.removeAttribute('onclick'); }", ""),
+                    // While the event runs.
+                    ("parsed", "(n) => { n.addEventListener('click', () => { n.onclick = null; }, true); }", ""),
+                    ("plain", "(n) => { n.addEventListener('click', () => { n.onclick = null; n.onclick = say('new'); }); n.onclick = say('old'); }", ""),
+                    ("plain", "(n) => { n.addEventListener('click', () => { n.onclick = say('new'); }); n.onclick = say('old'); }", "new"),
+                ] {
+                    assert_eq!(eval(&document, &format!("run('{id}', {script})")), expected, "{script}");
+                }
+            }
+
+            #[test]
+            fn the_body_has_handlers_of_the_window() {
+                let document = load(r#"<head><script>
+                    window.log = [];
+                    addEventListener('load', () => log.push('head'));
+                </script></head>
+                <body onload="log.push('body:' + (this === window) + ':' + event.type)" onhashchange="log.push('hash')"
+                    onerror="log.push([event, typeof source, typeof lineno, error && error.message].join('/')); return true" onclick="log.push('click')"><script>
+                    addEventListener('load', () => log.push('late'));
+                    window.tell = (target, type) => { log.length = 0; target.dispatchEvent(new Event(type)); return log.join(); };
+                </script></body>"#);
+                assert_eq!(eval(&document, "log.join()"), "head,body:true:load,late");
+                assert_eq!(eval(&document, "tell(window, 'hashchange')"), "hash");
+                // They are not the body's own; `onclick` is.
+                assert_eq!(eval(&document, "tell(document.body, 'load') + tell(document.body, 'hashchange')"), "");
+                assert_eq!(eval(&document, "tell(document.body, 'click')"), "click");
+                assert_eq!(eval(&document, "tell(window, 'click')"), "");
+                assert_eq!(eval(&document, "document.body.onload === window.onload && typeof onload"), "function");
+                assert_eq!(eval(&document, "document.body.onload = () => log.push('new'); tell(window, 'load')"), "head,new,late");
+                assert_eq!(eval(&document, "document.body.setAttribute('onload', \"log.push('set')\"); tell(window, 'load')"), "head,set,late");
+                assert_eq!(eval(&document, "document.body.removeAttribute('onload'); tell(window, 'load') + window.onload"), "head,latenull");
+                assert_eq!(
+                    eval(&document, "log.length = 0; window.dispatchEvent(new ErrorEvent('error', { message: 'm', error: new Error('e'), cancelable: true })) + log.join()"),
+                    "falsem/string/number/e"
+                );
+            }
+
+            #[test]
+            fn functions_and_variables_of_scripts_are_handlers_of_the_window() {
+                let document = load(r#"<body><script>
+                    window.log = [];
+                    addEventListener('load', () => log.push('1'));
+                    var onload = () => log.push('variable');
+                    addEventListener('load', () => log.push('2'));
+                </script><script>
+                    function onresize() { log.push('declared'); }
+                    addEventListener('resize', () => log.push('3'));
+                </script></body>"#);
+                assert_eq!(eval(&document, "log.join()"), "1,variable,2");
+                assert_eq!(eval(&document, "log.length = 0; dispatchEvent(new Event('resize')); log.join()"), "declared,3");
+                assert_eq!(eval(&document, "['onload' in window, 'onclick' in window, 'onfocusin' in window, 'ontouchstart' in window].join()"), "true,true,false,false");
+            }
+
+            #[test]
             fn intervals_keep_their_place_among_other_timers() {
                 let document = load(r#"<body><script>
                     window.log = [];

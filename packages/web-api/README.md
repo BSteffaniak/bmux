@@ -131,9 +131,10 @@ window listeners are registered with the host (`listen` / `unlisten`, the
 prelude keeping the callbacks on the wrappers) and `dispatchEvent` and host
 events run the host's dispatch one listener at a time (`dispatch_begin`,
 `dispatch_next`, `dispatch_finish`), so the host decides the event path,
-retargeting, phases and passive defaults. Event handler attributes and
-properties register as listeners the first time an event of their type reaches
-their node. Other hosts keep the prelude's own listener lists.
+retargeting, phases and passive defaults. An event handler
+property registers as a listener when it is set, one of an attribute at the
+latest before the next listener for its type, so handlers keep the place the
+HTML standard gives them. Other hosts keep the prelude's own listener lists.
 
 ## Native bindings
 

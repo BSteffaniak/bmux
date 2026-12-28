@@ -603,6 +603,14 @@ impl Runtime {
         Some(PropDesc::from_slot(&p.slot, p.attrs))
     }
 
+    /// The value of the plain own data property `key` of `g`, else `undefined`. Runs no script and
+    /// creates nothing.
+    #[must_use]
+    pub fn own_value(&self, g: Gc, key: PropertyKey) -> Value {
+        let own = self.heap.obj(g).get_own(&self.shapes, key);
+        own.map_or(Value::Undefined, |p| p.slot.value())
+    }
+
     fn proxy_get_own_property(
         &mut self,
         t: Gc,

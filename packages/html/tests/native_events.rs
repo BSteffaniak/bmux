@@ -100,11 +100,10 @@ fn propagation_handlers_once_and_passive_defaults() {
     let at = cell_of(&document, "handled");
     document.dispatch(InputEvent::Click { point: at }).unwrap();
     let log_text = log(&document);
-    // The attribute handler registered when the first click reached it (after the
-    // listener added by the script) and ran at target.
+    // The handler of the attribute is older than the listener a script added.
     let listener = log_text.find("listener").expect(&log_text);
     let attribute = log_text.find("attribute:2").expect(&log_text);
-    assert!(listener < attribute, "{log_text}");
+    assert!(attribute < listener, "{log_text}");
     // `once` listeners run once; window wheel listeners are passive by default, so
     // preventDefault does nothing.
     assert_eq!(document.evaluate("report()").unwrap(), "1,true");

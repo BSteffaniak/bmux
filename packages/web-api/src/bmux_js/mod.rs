@@ -803,6 +803,17 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         Ok(self.wrap(self.lift(r)?))
     }
 
+    fn own_value(&self, object: &BmuxJsValue, key: &str) -> JsResult<BmuxJsValue> {
+        let Value::Object(g) = self.object(object)? else {
+            return Ok(self.undefined());
+        };
+        let value = self.with(|rt| {
+            let k = rt.key(key);
+            rt.own_value(g, k)
+        });
+        Ok(self.wrap(value))
+    }
+
     fn set(&self, object: &BmuxJsValue, key: &str, value: BmuxJsValue) -> JsResult<()> {
         let o = self.object(object)?;
         let Value::Object(g) = o else {

@@ -11,9 +11,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bmux_html_models::{
-    DispatchFlags, DomEvent, EventDetail, EventTargetId, Modifiers, NodeId, PointerButton,
+    DispatchFlags, DomEvent, EventDetail, EventTargetId, ListenOptions, Modifiers, NodeId,
+    PointerButton,
 };
 
 use crate::natives::{Js, ToJs, number, wrapper_key};
@@ -28,10 +30,10 @@ pub struct Bindings {
     slow: Cell<bool>,
     /// Nodes whose wrappers have listeners (the prelude's `listened`, a superset).
     listened: RefCell<BTreeSet<NodeId>>,
-    /// The event types each node was given a handler property for (a superset).
-    handlers: RefCell<BTreeMap<NodeId, BTreeSet<String>>>,
-    /// The event types each node's handler is registered with the document for.
-    registered: RefCell<BTreeMap<NodeId, BTreeSet<String>>>,
+    /// The event handlers (`onclick`) of nodes and the window by event type: whether the
+    /// handler is registered with the document, as a listener with callback 0, or was set to
+    /// `null`. (One only given by an attribute is not here until something depends on its place.)
+    handlers: RefCell<BTreeMap<EventTargetId, BTreeMap<String, bool>>>,
     /// Node listeners by callback handle (their functions are in their wrapper's hidden
     /// array, so they live and die with it, as script-kept listeners do).
     listeners: RefCell<BTreeMap<u64, Listener>>,
@@ -43,8 +45,6 @@ pub struct Bindings {
     functions_key: Hidden,
     /// The symbol keying a wrapper's node id (the prelude's `ID`).
     id_key: Hidden,
-    /// The event types the window's handler is registered with the document for.
-    window_registered: RefCell<BTreeSet<String>>,
     /// The wrapper classes (`html` / `svg`: tag to class, and the node kinds' classes).
     classes: Hidden,
     /// Each reflected attribute accessor's attribute and whether it is a presence attribute
@@ -53,7 +53,7 @@ pub struct Bindings {
     /// The script getter and setter each `accessors` call delegates to.
     accessor_pairs: RefCell<Vec<(Hidden, Hidden)>>,
     /// Each delegating accessor's pair and the name it passes (its datum indexes this).
-    accessor_kinds: RefCell<Vec<(usize, String)>>,
+    accessor_kinds: RefCell<Arc<Vec<(usize, String)>>>,
 }
 
 /// The bindings' state behind a bound function's [`BoundState`].
@@ -113,7 +113,7 @@ pub struct BindingsImage<V> {
     classes: Option<V>,
     reflected: Vec<(String, bool)>,
     accessor_pairs: Vec<(Option<V>, Option<V>)>,
-    accessor_kinds: Vec<(usize, String)>,
+    accessor_kinds: Arc<Vec<(usize, String)>>,
 }
 
 impl Bindings {
@@ -126,13 +126,11 @@ impl Bindings {
             slow,
             listened,
             handlers,
-            registered,
             listeners,
             by_node,
             next_listener,
             functions_key,
             id_key,
-            window_registered,
             classes,
             reflected,
             accessor_pairs,
@@ -140,10 +138,8 @@ impl Bindings {
         } = self;
         let documents = !listened.borrow().is_empty()
             || !handlers.borrow().is_empty()
-            || !registered.borrow().is_empty()
             || !listeners.borrow().is_empty()
-            || !by_node.borrow().is_empty()
-            || !window_registered.borrow().is_empty();
+            || !by_node.borrow().is_empty();
         if documents {
             return None;
         }
@@ -161,7 +157,7 @@ impl Bindings {
             classes: classes.export(&value).ok()?,
             reflected: reflected.borrow().clone(),
             accessor_pairs: pairs,
-            accessor_kinds: accessor_kinds.borrow().clone(),
+            accessor_kinds: Arc::clone(&accessor_kinds.borrow()),
         })
     }
 
@@ -198,7 +194,8 @@ impl Bindings {
                 })
                 .collect(),
         );
-        self.accessor_kinds.replace(image.accessor_kinds.clone());
+        self.accessor_kinds
+            .replace(Arc::clone(&image.accessor_kinds));
     }
 }
 
@@ -218,10 +215,7 @@ impl Bindings {
 
     /// Forgets the subtree at `root`, about to be released.
     pub fn forget_tree(&self, host: &dyn crate::host::WebHost, root: NodeId) {
-        if self.listened.borrow().is_empty()
-            && self.handlers.borrow().is_empty()
-            && self.registered.borrow().is_empty()
-        {
+        if self.listened.borrow().is_empty() && self.handlers.borrow().is_empty() {
             return;
         }
         let mut stack = vec![root];
@@ -235,22 +229,103 @@ impl Bindings {
     fn forget(&self, node: NodeId) {
         self.drop_listeners(node);
         self.listened.borrow_mut().remove(&node);
-        self.handlers.borrow_mut().remove(&node);
-        self.registered.borrow_mut().remove(&node);
+        self.handlers
+            .borrow_mut()
+            .remove(&EventTargetId::Node(node));
+    }
+
+    /// Whether the event handler of `target` for `kind` is registered (`None`: not known).
+    fn handler(&self, target: EventTargetId, kind: &str) -> Option<bool> {
+        self.handlers.borrow().get(&target)?.get(kind).copied()
     }
 }
 
-/// Records `node`'s `type` in `table`.
-fn mark(table: &RefCell<BTreeMap<NodeId, BTreeSet<String>>>, node: NodeId, kind: String) {
-    table.borrow_mut().entry(node).or_default().insert(kind);
+/// Registers the event handler of `target` for `kind` as its last listener, unless it is one
+/// (`Some(true)`), or removes it: it was set to `null` (`Some(false)`) or its attribute is
+/// gone (`None`).
+pub fn set_handler(s: &State, target: EventTargetId, kind: &str, on: Option<bool>) {
+    let was = {
+        let mut handlers = s.bindings.handlers.borrow_mut();
+        match on {
+            Some(on) => handlers
+                .entry(target)
+                .or_default()
+                .insert(kind.to_owned(), on),
+            None => handlers
+                .get_mut(&target)
+                .and_then(|kinds| kinds.remove(kind)),
+        }
+    };
+    let (was, on) = (was == Some(true), on == Some(true));
+    if on && !was {
+        s.host.listen(target, kind, 0, ListenOptions::default());
+    } else if was && !on {
+        s.host.unlisten(target, kind, 0, false);
+    }
 }
 
-/// Whether `table` records `node`'s `type`.
-fn marked(table: &RefCell<BTreeMap<NodeId, BTreeSet<String>>>, node: NodeId, kind: &str) -> bool {
-    table
-        .borrow()
-        .get(&node)
-        .is_some_and(|kinds| kinds.contains(kind))
+/// Before a listener for `kind` is added to `node`: a handler its attribute gave it is older.
+pub fn place_attribute_handler(s: &State, node: NodeId, kind: &str) {
+    let target = EventTargetId::Node(node);
+    if s.bindings.handler(target, kind).is_none()
+        && s.host.attribute(node, &format!("on{kind}")).is_some()
+    {
+        set_handler(s, target, kind, Some(true));
+    }
+}
+
+/// Before a listener for `kind` is added to the window: a handler it has from elsewhere
+/// ([`window_handler`]) is older.
+pub fn place_window_handler<'js, R: JsRuntime<'js>>(rt: &R, s: &State, kind: &str) -> JsResult<()> {
+    if s.bindings.handler(EventTargetId::Window, kind).is_none()
+        && window_handler(rt, s, &format!("on{kind}"))?
+    {
+        engine_call(rt, "registerHandler", vec![rt.global(), rt.string(kind)?])?;
+    }
+    Ok(())
+}
+
+/// Whether the window may have a handler `name` (`onload`) that no property set: a function a
+/// script declared by that name, or one of an attribute of the body. (Asked at every event that
+/// reaches the window, so it calls no script.)
+fn window_handler<'js, R: JsRuntime<'js>>(rt: &R, s: &State, name: &str) -> JsResult<bool> {
+    let declared = rt.own_value(&rt.global(), name)?;
+    Ok(rt.kind(&declared) == ValueKind::Function || body_with(s, name).is_some())
+}
+
+/// The body, if it has attribute `name`.
+pub fn body_with(s: &State, name: &str) -> Option<NodeId> {
+    let child = |parent: NodeId, tag: &str| {
+        let mut children = s.host.children(parent).into_iter();
+        children.find(|&n| s.host.tag_name(n).as_deref() == Some(tag))
+    };
+    child(s.host.document(), "html")
+        .and_then(|html| child(html, "body"))
+        .filter(|&body| s.host.attribute(body, name).is_some())
+}
+
+/// Whether attribute `name` gives an event handler.
+const fn is_handler_attribute(name: &str) -> bool {
+    matches!(name.as_bytes(), [b'o' | b'O', b'n' | b'N', _, ..])
+}
+
+/// Attribute `name` of `node` was set, or removed: an event handler attribute (`onclick`)
+/// sets the handler. (The prelude's `handlerAttribute` knows the wrapper.)
+pub fn attribute_changed<'js, R: JsRuntime<'js>>(
+    rt: &R,
+    node: NodeId,
+    name: &str,
+    set: bool,
+) -> JsResult<()> {
+    if !is_handler_attribute(name) {
+        return Ok(());
+    }
+    let args = vec![
+        rt.number(number(node)),
+        rt.string(&name[2..].to_ascii_lowercase())?,
+        rt.boolean(set),
+    ];
+    engine_call(rt, "handlerAttribute", args).map(|_| ())
 }
 
 /// The node id argument `index` names.
@@ -558,8 +633,8 @@ fn target_value<'js, R: JsRuntime<'js>>(
 
 /// The targets on a dispatch `path` whose event handler for `kind` may still need registering
 /// (`idl`: the platform defines that handler property, so only wrappers given one can hold
-/// it): the window, nodes given a handler property, nodes with the handler attribute, and
-/// (for other types) wrappers with a function under the handler's name.
+/// it): the window with a function under the handler's name, nodes with the handler attribute,
+/// and (for other types) wrappers with such a function.
 fn handler_candidates<'js, R: JsRuntime<'js>>(
     rt: &R,
     s: &State,
@@ -570,20 +645,16 @@ fn handler_candidates<'js, R: JsRuntime<'js>>(
     let name = format!("on{kind}");
     let mut out = Vec::new();
     for &id in path {
+        if s.bindings.handler(id, kind).is_some() {
+            continue;
+        }
         let EventTargetId::Node(node) = id else {
-            // The window's handlers are its own `on<type>` properties.
-            if !s.bindings.window_registered.borrow().contains(kind)
-                && rt.kind(&rt.get(&rt.global(), &name)?) == ValueKind::Function
-            {
+            if window_handler(rt, s, &name)? {
                 out.push(id);
             }
             continue;
         };
-        if marked(&s.bindings.registered, node, kind) {
-            continue;
-        }
-        let candidate = marked(&s.bindings.handlers, node, kind)
-            || s.host.attribute(node, &name).is_some()
+        let candidate = s.host.attribute(node, &name).is_some()
             || (!idl
                 && match rt.wrapper(wrapper_key(s, node)) {
                     Some(wrapper) => rt.kind(&rt.get(&wrapper, &name)?) == ValueKind::Function,
@@ -685,7 +756,8 @@ fn set_attribute<'js, R: JsRuntime<'js>>(
     }
     s.host
         .set_attribute(node, name, value)
-        .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))
+        .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))?;
+    attribute_changed(rt, node, name, true)
 }
 
 /// The children `removed` left their parent: release the ones nothing wraps (no wrapper's
@@ -1117,7 +1189,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
             let name = format!("{prefix}{kind}");
             let datum = {
                 let mut kinds = s.bindings.accessor_kinds.borrow_mut();
-                kinds.push((pair, kind));
+                Arc::make_mut(&mut kinds).push((pair, kind));
                 u32::try_from(kinds.len() - 1).unwrap_or(u32::MAX)
             };
             rt.define_bound_accessor(
@@ -1175,26 +1247,6 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
 
     // ---- events ----
-    // A node was given a handler property for an event type / its handler was registered.
-    binding!("handler", |s, rt, call| {
-        if let Some(node) = node_arg(rt, call)? {
-            mark(&s.bindings.handlers, node, text_arg(rt, call, 1, false)?);
-        }
-        JsResult::Ok(())
-    });
-    // (`-2`: the window.)
-    binding!("registered", |s, rt, call| {
-        let kind = text_arg(rt, call, 1, false)?;
-        if let Some(node) = node_arg(rt, call)? {
-            mark(&s.bindings.registered, node, kind);
-        } else if call.arg(0).is_some_and(|v| {
-            rt.to_number(v)
-                .is_ok_and(|n| (n + 2.0).abs() < f64::EPSILON)
-        }) {
-            s.bindings.window_registered.borrow_mut().insert(kind);
-        }
-        JsResult::Ok(())
-    });
     // A dispatch through the document of `ev` at `target` (the prelude's `fireHosted`; `idl`:
     // the platform defines the handler property of its type): the document builds the path,
     // handlers register on first use, then the document hands out the listeners.
@@ -1368,11 +1420,12 @@ pub fn install<'js, R: JsRuntime<'js>>(
         rt.set(&list, Index::new(slot).as_str(), function)?;
         let id = s.bindings.next_listener.get().max(FIRST_LISTENER);
         s.bindings.next_listener.set(id + 1);
+        place_attribute_handler(s, node, &kind);
         s.host.listen(
             EventTargetId::Node(node),
             &kind,
             id,
-            bmux_html_models::ListenOptions { capture, once, passive },
+            ListenOptions { capture, once, passive },
         );
         s.bindings.listeners.borrow_mut().insert(
             id,
@@ -1690,7 +1743,12 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     bound!("removeAttribute", slow: true, |s, rt, call, node| {
         let name = text_arg(rt, call, 0, false)?;
+        // (Without the attribute, a handler is what a property set.)
+        let had = is_handler_attribute(&name) && s.host.attribute(node, &name).is_some();
         s.host.remove_attribute(node, &name);
+        if had {
+            attribute_changed(rt, node, &name, false)?;
+        }
         JsResult::Ok(())
     });
     bound!("className.get", slow: false, |s, rt, call, node| {

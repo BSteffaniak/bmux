@@ -76,7 +76,6 @@
   const LSID = Symbol("listenerIds");
   // A node wrapper's listener functions when the bindings keep its listeners.
   const FNS = Symbol("listenerFunctions");
-  const HREG = Symbol("hostedHandlers");
   let nextListener = 1;
   const HS = Symbol("handlers");
   // The event handlers of an object outside the document: type -> { value, listener }.
@@ -576,23 +575,28 @@
 
   const inlineHandlers = new Map(); // source -> compiled function
   function attributeHandler(node, type) {
-    if (node[ID] === undefined || H.kind(node[ID]) !== 1) return null;
-    const source = H.getAttr(node[ID], "on" + type);
+    // The window's are on the body.
+    const isWindow = node === G;
+    const id = !isWindow ? node[ID] : WINDOW_EVENTS.has(type) ? H.bodyWith("on" + type) : -1;
+    if (id === undefined || id < 0 || H.kind(id) !== 1) return null;
+    const source = H.getAttr(id, "on" + type);
     if (source === undefined || source === null) return null;
     // CSP `script-src-attr`: a refused handler is never compiled.
-    if (!H.allowsInlineHandler(node[ID], source)) return null;
-    let fn = inlineHandlers.get(source);
+    if (!H.allowsInlineHandler(id, source)) return null;
+    const isError = isWindow && type === "error";
+    const key = isError ? "error:" + source : source;
+    let fn = inlineHandlers.get(key);
     if (!fn) {
       try {
         // Not a string compilation CSP's 'unsafe-eval' governs: `script-src-attr` did.
         internalCompile = true;
-        try { fn = new NativeFunction("event", source); } finally { internalCompile = false; }
+        try { fn = isError ? new NativeFunction("event", "source", "lineno", "colno", "error", source) : new NativeFunction("event", source); } finally { internalCompile = false; }
       } catch (e) {
         reportError(e);
         return null;
       }
       if (inlineHandlers.size > 512) inlineHandlers.clear();
-      inlineHandlers.set(source, fn);
+      inlineHandlers.set(key, fn);
     }
     return fn;
   }
@@ -649,9 +653,9 @@
   }
 
   function handlerOf(node, type) {
-    return node[HS] && node[HS].has(type)
-      ? node[HS].get(type)
-      : Object.prototype.hasOwnProperty.call(node, "on" + type) ? node["on" + type] : attributeHandler(node, type);
+    if (node[HS] && node[HS].has(type)) return node[HS].get(type);
+    if (Object.prototype.hasOwnProperty.call(node, "on" + type)) return node["on" + type];
+    return WINDOW_EVENTS.has(type) && node instanceof HTMLBodyElement ? null : attributeHandler(node, type);
   }
 
   function runHandler(node, ev) {
@@ -693,22 +697,19 @@
   const hostedId = (target) => (target === G ? -2 : target[ID]);
   const unhosted = (id) => (id === -2 ? G : wrap(id));
 
-  // An event handler registers with the document as a listener the first time an event of
-  // its type reaches its node.
+  // An event handler is a listener of the document from when it is set (`H.handler`). One that
+  // an attribute or a function declared as `onload` gave registers before the next listener for
+  // its type is added, or here: the first time such an event reaches its node.
   function registerHandler(node, type) {
-    if (!node || (node[HREG] && node[HREG].has(type))) return;
-    if (typeof handlerOf(node, type) !== "function") return;
-    if (!node[HREG]) Object.defineProperty(node, HREG, { value: new Set(), configurable: true });
-    node[HREG].add(type);
-    H.listen(hostedId(node), type, 0, false, false, undefined);
-    if (B) B.registered(hostedId(node), type);
+    if (node && typeof handlerOf(node, type) === "function") H.handler(hostedId(node), type, true);
   }
 
   // The event types whose handler properties the platform defines on nodes.
   const HANDLER_TYPES = new Set();
+  // Those of the window that the body's properties and attributes set.
+  const WINDOW_EVENTS = new Set();
   // A dispatch through the document: it builds the path and hands out listeners one at a
-  // time; event handler attributes and properties register as listeners the first time
-  // an event of their type reaches their node.
+  // time.
   function fireHosted(target, ev) {
     if (B) return B.fireHosted(target, ev, HANDLER_TYPES.has(ev.type));
     return fireHostedScript(target, ev);
@@ -1399,34 +1400,52 @@
     "pointerout", "pointerover", "pointerup", "reset", "resize", "scroll", "securitypolicyviolation",
     "select", "submit", "toggle", "transitionend", "wheel",
   ];
-  // An event handler property (`onclick`, ...) of a node.
+  // An event handler property (`onclick`, ...) of a node or the window.
   function handlerGet(type) {
     if (this[HS] && this[HS].has(type)) return this[HS].get(type);
     return attributeHandler(this, type);
   }
   function handlerSet(type, fn) {
+    const isSet = typeof fn === "function" || (typeof fn === "object" && fn !== null);
+    if (!isSet && !this[HS] && handlerGet.call(this, type) === null) return;
     if (!this[HS]) Object.defineProperty(this, HS, { value: new Map(), configurable: true });
-    this[HS].set(type, typeof fn === "function" ? fn : null);
-    if (typeof fn === "function") {
-      if (B) B.handler(this[ID], type);
-      listen(this);
-    } else if (!hasHandlers(this)) {
-      pinned.delete(this);
-    }
+    this[HS].set(type, isSet ? fn : null);
+    if (HOSTED) H.handler(hostedId(this), type, isSet);
+    if (this === G) return;
+    if (isSet) listen(this);
+    else if (!hasHandlers(this)) pinned.delete(this);
   }
-  HANDLER_EVENTS.forEach(HANDLER_TYPES.add, HANDLER_TYPES);
-  // The bindings define them natively (one getter and setter per type, calling these).
-  if (B) B.accessors(Node.prototype, HANDLER_EVENTS, "on", handlerGet, handlerSet);
-  else {
-    for (const type of HANDLER_EVENTS) {
-      Object.defineProperty(Node.prototype, "on" + type, {
+  // The attribute `on<type>` of node `id` was set or removed: that sets its handler, too.
+  function handlerAttribute(id, type, isSet) {
+    const ofWindow = WINDOW_EVENTS.has(type) && H.tag(id) === "body";
+    const node = ofWindow ? G : cached(id);
+    if (node && node[HS] && node[HS].delete(type) && node !== G && !hasHandlers(node)) pinned.delete(node);
+    H.handler(ofWindow ? -2 : id, type, isSet ? true : null);
+  }
+  // `target.on<type>` for each of `types`. The bindings define them natively (one getter and
+  // setter per type, calling these).
+  function defineHandlerAccessors(target, types, get, set) {
+    if (B) { B.accessors(target, types, "on", get, set); return; }
+    for (const type of types) {
+      Object.defineProperty(target, "on" + type, {
         configurable: true,
         enumerable: false,
-        get() { return handlerGet.call(this, type); },
-        set(fn) { handlerSet.call(this, type, fn); },
+        get() { return get.call(this, type); },
+        set(fn) { set.call(this, type, fn); },
       });
     }
   }
+  HANDLER_EVENTS.forEach(HANDLER_TYPES.add, HANDLER_TYPES);
+  defineHandlerAccessors(Node.prototype, HANDLER_EVENTS, handlerGet, handlerSet);
+  // The window has them, too, and those for its own events. The body shares some with it.
+  const WINDOW_ONLY_EVENTS = [
+    "afterprint", "beforeprint", "beforeunload", "hashchange", "languagechange", "message", "messageerror",
+    "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload",
+  ];
+  const BODY_EVENTS = ["blur", "error", "focus", "load", "resize", "scroll"].concat(WINDOW_ONLY_EVENTS);
+  BODY_EVENTS.forEach(WINDOW_EVENTS.add, WINDOW_EVENTS);
+  const windowGet = (type) => handlerGet.call(G, type), windowSet = (type, fn) => handlerSet.call(G, type, fn);
+  defineHandlerAccessors(G, HANDLER_EVENTS.filter((type) => type !== "focusin" && type !== "focusout").concat(WINDOW_ONLY_EVENTS), windowGet, windowSet);
 
   class Element extends Node {
     get tagName() {
@@ -2027,6 +2046,7 @@
   reflect(HTMLLinkElement, ["rel", "href", "type", "media", "as"]);
   htmlClass("link", HTMLLinkElement);
   class HTMLBodyElement extends HTMLElement {}
+  defineHandlerAccessors(HTMLBodyElement.prototype, BODY_EVENTS, windowGet, windowSet);
   htmlClass("body", HTMLBodyElement);
   class HTMLHtmlElement extends HTMLElement {}
   htmlClass("html", HTMLHtmlElement);
@@ -5058,6 +5078,7 @@
     wrapScript,
     registerHandler,
     // The bindings' listener hooks (bindings.rs).
+    handlerAttribute,
     listenNode: listen,
     listenersGone(node) { if (!hasHandlers(node)) pinned.delete(node); },
     removeOnAbort(signal, node, id) { signal.addEventListener("abort", () => B.removeListener(node, id)); },

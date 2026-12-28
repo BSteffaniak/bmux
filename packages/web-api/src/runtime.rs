@@ -325,6 +325,15 @@ pub trait JsRuntime<'js>: Sized + 'js {
     ///
     /// * `object` is not an object, or a getter throws.
     fn get(&self, object: &Self::Value, key: &str) -> JsResult<Self::Value>;
+    /// The value of `object`'s own data property `key`, else `undefined`. An engine that cannot
+    /// tell gives `object[key]`.
+    ///
+    /// # Errors
+    ///
+    /// * `object` is not an object, or a getter throws.
+    fn own_value(&self, object: &Self::Value, key: &str) -> JsResult<Self::Value> {
+        self.get(object, key)
+    }
     /// `object[key] = value`.
     ///
     /// # Errors

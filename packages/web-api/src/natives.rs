@@ -864,7 +864,13 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         };
         s.host
             .set_attribute(n, &name, &a.string(2)?)
-            .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))
+            .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))?;
+        crate::bindings::attribute_changed(rt, n, &name, true)
+    });
+    // The body when it has attribute `name`, or -1.
+    native!("bodyWith", |s, rt, a| {
+        let name = a.string(0)?;
+        JsResult::Ok(crate::bindings::body_with(s, &name).map_or(-1.0, number))
     });
     // The nodes among `ids` that carry attribute `name`.
     native!("withAttr", |s, rt, a| {
@@ -878,7 +884,9 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     });
     native!("removeAttr", |s, rt, a| {
         if let Some(n) = a.node(0)? {
-            s.host.remove_attribute(n, &a.string(1)?);
+            let name = a.string(1)?;
+            s.host.remove_attribute(n, &name);
+            crate::bindings::attribute_changed(rt, n, &name, false)?;
         }
         JsResult::Ok(())
     });
@@ -949,10 +957,26 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             once: a.boolean(4),
             passive: a.opt_string(5)?.map(|value| value == "true"),
         };
+        let kind = a.string(1)?;
+        match target {
+            EventTargetId::Node(node) => {
+                crate::bindings::place_attribute_handler(s, node, &kind);
+            }
+            EventTargetId::Window => crate::bindings::place_window_handler(rt, s, &kind)?,
+        }
         JsResult::Ok(
             s.host
-                .listen(target, &a.string(1)?, callback(a.number(2)?), options),
+                .listen(target, &kind, callback(a.number(2)?), options),
         )
+    });
+    // The event handler of a target for a type was set (`true`), set to `null` (`false`), or
+    // its attribute is gone (`null`).
+    native!("handler", |s, rt, a| {
+        if let Some(target) = event_target(a.number(0)?) {
+            let on = a.opt_string(2)?.map(|on| on == "true");
+            crate::bindings::set_handler(s, target, &a.string(1)?, on);
+        }
+        JsResult::Ok(())
     });
     native!("unlisten", |s, rt, a| {
         if let Some(target) = event_target(a.number(0)?) {
