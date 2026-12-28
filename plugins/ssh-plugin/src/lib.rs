@@ -10,6 +10,10 @@ pub mod declaration {
         source: "bpdl/ssh-plugin.bpdl",
         manifest: true,
         imports: {
+            connections: {
+                schema: ::bmux_connections_plugin_api::export_schema,
+                crate_path: ::bmux_connections_plugin_api,
+            },
             machines: {
                 schema: ::bmux_machines_plugin_api::export_schema,
                 crate_path: ::bmux_machines_plugin_api,
@@ -20,6 +24,8 @@ pub mod declaration {
 
 mod ssh;
 
+use bmux_connections_plugin_api::extension_points::host_source_v1 as host_source;
+use bmux_connections_plugin_api::host_types::{HostProgram, KnownHost};
 use bmux_machines_plugin_api::extension_points::provider_v1 as provider;
 use bmux_machines_plugin_api::machine_types::{CreateRequest, Machine, MachineError, Reach};
 use bmux_plugin_sdk::author::{self, Call, Declarations, Plugin};
@@ -34,7 +40,9 @@ pub struct SshPlugin {
 
 impl Plugin for SshPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.extend::<provider::Point>().host_io(HostIo::Process);
+        d.extend::<provider::Point>()
+            .extend::<host_source::Point>()
+            .host_io(HostIo::Process);
     }
 }
 
@@ -116,6 +124,28 @@ impl provider::Behavior for SshPlugin {
         terminal: bool,
     ) -> impl Future<Output = author::Result<Result<Reach, MachineError>>> + Send {
         ready(Ok(self.ssh.reach(&id, terminal)))
+    }
+}
+
+/// Commands run on the user's computers as on paired hosts.
+impl host_source::Behavior for SshPlugin {
+    fn list_hosts(
+        &self,
+        _cx: &Call,
+    ) -> impl Future<Output = author::Result<Result<Vec<KnownHost>, String>>> + Send {
+        let known = |name| KnownHost { name, online: None };
+        ready(Ok(self
+            .ssh
+            .hosts()
+            .map(|names| names.into_iter().map(known).collect())))
+    }
+
+    fn reach(
+        &self,
+        _cx: &Call,
+        name: String,
+    ) -> impl Future<Output = author::Result<Result<Option<HostProgram>, String>>> + Send {
+        ready(Ok(self.ssh.reach_host(&name)))
     }
 }
 

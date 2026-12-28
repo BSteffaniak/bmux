@@ -12,6 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_codec                = { workspace = true }
+bmux_connections_plugin_api = { workspace = true }
 bmux_ipc                  = { workspace = true }
 bmux_machines_plugin_api  = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
@@ -35,6 +36,7 @@ dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
     "bmux_codec/fail-on-warnings",
+    "bmux_connections_plugin_api/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_machines_plugin_api/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
