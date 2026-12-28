@@ -297,9 +297,11 @@ border, the sleeping panes and the server's memory were measured once. Raw resul
 | Ten panes running `sleep`: server CPU                 | 15.7 %         | 1.6 %          |
 | Animated border: window CPU, server CPU               | 72 %, 9.6 %    | 29 %, 0.5 %    |
 | Server RSS, no panes                                  | 115 MiB        | 150 MiB        |
-| Server RSS after 50 closed sessions of 4 panes        | 158 MiB        | 294 MiB        |
+| Server RSS 5 s after closing 50 sessions of 4 panes   | 158 MiB        | 294 MiB        |
 
-The server's memory went up; the cause was not known when this was recorded. Beside a new
+The server's memory went up, but does not leak: in a later run its private memory was 285 MiB
+after 50 closed sessions, 334 after 150 and 340 after 300, then fell to 181 within a minute
+of rest, as threads ended. Beside a new
 4096x4096 picture every second (60 keys, one run each) the median fell from 2.65 to 2.17 ms,
 but the p99 rose from 3.8 to 12.9 ms, which was a single key.
 
