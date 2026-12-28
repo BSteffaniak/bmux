@@ -63,6 +63,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::time::Duration;
+use switchy_async::io::DuplexStream;
 use switchy_connect::admission::Credential;
 use switchy_connect::forward::{
     DatagramSocket, Destination, ForwardConfig, ForwardLimits, ForwardRoute, Requester, ServeError,
@@ -77,6 +78,9 @@ pub use switchy_connect::forward::{
 
 /// How long the host waits to connect to a resolved target.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a [`Target::Served`] stream holds in each direction.
+const SERVED_BUFFER: usize = 64 * 1024;
 
 /// bmux's names on `switchy_connect`'s forwarding: `bmux/forward/1`
 /// connections, kind 1 (`forward`) on links, version 1, and UTF-8 targets
@@ -96,11 +100,44 @@ pub enum Target {
     Tcp(SocketAddr),
     /// A UDP service: the stream carries datagrams to and from it.
     Udp(SocketAddr),
+    /// This process itself, on a stream in memory.
+    Served(Serve),
     /// The target, its destination changed by the wrap once reached: a
     /// share's streams ended when it is withdrawn, say
     /// ([`Destination::stream_until`]).
     Wrapped(Box<Self>, Wrap),
 }
+
+/// What answers a [`Target::Served`], called once per stream: the stream ends
+/// when the future does.
+#[derive(Clone)]
+pub struct Serve(Arc<dyn Fn(DuplexStream) -> Serving + Send + Sync>);
+
+type Serving = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+impl Serve {
+    /// Answer streams with `serve`.
+    pub fn new<F: Future<Output = ()> + Send + 'static>(
+        serve: impl Fn(DuplexStream) -> F + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(move |stream| Box::pin(serve(stream))))
+    }
+}
+
+impl std::fmt::Debug for Serve {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Serve")
+    }
+}
+
+/// Two are equal when they are the same one.
+impl PartialEq for Serve {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Serve {}
 
 /// A change to the destination a [`Target::Wrapped`] reaches, applied once
 /// per stream.
@@ -256,6 +293,11 @@ impl switchy_connect::forward::Resolver for Targets {
 async fn reach(target: Target) -> std::result::Result<Destination, Refusal> {
     match target {
         Target::Wrapped(target, wrap) => Ok(wrap.apply(Box::pin(reach(*target)).await?)),
+        Target::Served(serve) => {
+            let (near, far) = switchy_async::io::duplex(SERVED_BUFFER);
+            drop(rt::spawn_named("remote-forward-served", (serve.0)(far)));
+            Ok(Destination::stream(near))
+        }
         Target::Tcp(address) => {
             match rt::time::timeout(CONNECT_TIMEOUT, rt::net::TcpStream::connect(address)).await {
                 Ok(Ok(service)) => Ok(Destination::stream(service)),

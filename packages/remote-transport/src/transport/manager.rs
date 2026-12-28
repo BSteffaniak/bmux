@@ -130,8 +130,12 @@ pub struct ConnectionManager {
     device_endpoint: switchy_async::sync::OnceCell<quic::Endpoint>,
     /// Hosts found not to speak `bmux/session/2`.
     legacy_hosts: LegacyHosts,
+    /// Never locked over a dial, so that a look at them does not wait for one.
     connections:
         switchy_async::sync::Mutex<BTreeMap<(quic::PublicKey, Protocol), quic::Connection>>,
+    /// Held while [`Self::connections`] gets another, so that one dial serves
+    /// everyone who wants that host.
+    dialing: switchy_async::sync::Mutex<()>,
     /// Links to hosts, over one endpoint per home (the first is
     /// [`Self::endpoint`]).
     dialer: switchy_async::sync::OnceCell<super::links::Dialer>,
@@ -198,6 +202,7 @@ impl ConnectionManager {
             device_endpoint: switchy_async::sync::OnceCell::new(),
             legacy_hosts: LegacyHosts::default(),
             connections: switchy_async::sync::Mutex::default(),
+            dialing: switchy_async::sync::Mutex::default(),
             dialer: switchy_async::sync::OnceCell::new(),
         })
     }
@@ -532,20 +537,26 @@ impl ConnectionManager {
         timeout: Duration,
     ) -> Result<quic::Connection> {
         let key = (route.host_key, protocol);
-        let mut connections = self.connections.lock().await;
-        if let Some(existing) = connections.get(&key) {
-            if existing.close_reason().is_none() {
-                return Ok(existing.clone());
+        let dialing = self.dialing.lock().await;
+        {
+            let mut connections = self.connections.lock().await;
+            if let Some(existing) = connections.get(&key) {
+                if existing.close_reason().is_none() {
+                    return Ok(existing.clone());
+                }
+                // Dead: never hand it out again, even if the redial below fails.
+                connections.remove(&key);
             }
-            // Dead: never hand it out again, even if the redial below fails.
-            connections.remove(&key);
         }
         let connection = match protocol {
             Protocol::Session => self.dial_session(route, timeout).await?,
             Protocol::Forward => self.dial_forward(route, timeout).await?,
         };
-        connections.insert(key, connection.clone());
-        drop(connections);
+        self.connections
+            .lock()
+            .await
+            .insert(key, connection.clone());
+        drop(dialing);
         Ok(connection)
     }
 
@@ -755,6 +766,8 @@ impl ConnectionManager {
         if let Some(dialer) = self.dialer.get() {
             dialer.forget_host(host);
         }
+        // A dial under way was let in under the pairing before, too.
+        let _dialing = self.dialing.lock().await;
         self.connections
             .lock()
             .await
@@ -779,6 +792,7 @@ impl ConnectionManager {
     }
 
     async fn close(&self) {
+        let _dialing = self.dialing.lock().await;
         let connections = std::mem::take(&mut *self.connections.lock().await);
         for (_, connection) in connections {
             connection.close(super::close::DONE, b"released");
@@ -791,6 +805,22 @@ impl ConnectionManager {
                 endpoint.close().await;
             }
         }
+    }
+
+    /// Whether there is a live connection or link to `route`'s host now, which
+    /// asks nobody.
+    pub async fn connected(&self, route: &HostRoute) -> bool {
+        self.dialer
+            .get()
+            .is_some_and(|dialer| dialer.existing(route).is_some_and(|link| !link.is_closed()))
+            || self
+                .connections
+                .lock()
+                .await
+                .iter()
+                .any(|((host, _), connection)| {
+                    *host == route.host_key && connection.close_reason().is_none()
+                })
     }
 
     /// Number of live cached connections and links.
@@ -923,6 +953,39 @@ mod tests {
             assert_ne!(endpoint.id(), secret.public());
             let device = manager.device_endpoint().await.unwrap();
             assert_eq!(device.id(), secret.public());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_look_at_the_connections_waits_for_no_dial() {
+        crate::host_scope(async move {
+            // It takes what is sent to it, and never answers.
+            let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let route = HostRoute {
+                host_key: quic::SecretKey::generate().public(),
+                addrs: vec![silent.local_addr().unwrap()],
+                relay: None,
+            };
+            let transport = ClientTransport {
+                relay: RelayPolicy::Disabled,
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                link_tuning: crate::transport::links::RoutePolicyOverrides::default(),
+                links: false,
+            };
+            let manager =
+                ConnectionManager::separate_process(&quic::SecretKey::generate(), &transport);
+            let dial = {
+                let (manager, route) = (Arc::clone(&manager), route.clone());
+                rt::spawn(async move { manager.connection(&route, Duration::from_mins(1)).await })
+            };
+            while manager.dialing.try_lock().is_ok() {
+                rt::time::sleep(Duration::from_millis(1)).await;
+            }
+            let look = rt::time::timeout(Duration::from_secs(10), manager.connected(&route));
+            assert!(!look.await.expect("it waits for the dial"));
+            assert!(manager.dialing.try_lock().is_err(), "the dial goes on");
+            dial.abort();
         })
         .await;
     }
