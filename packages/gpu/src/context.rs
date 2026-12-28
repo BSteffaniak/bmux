@@ -24,6 +24,11 @@ const MAX_TEXTURE_SIDE: u32 = 16_384;
 const MAX_BUFFER: u64 = 1 << 30;
 /// Immediate data asked for with [`Features::IMMEDIATES`]: what every Vulkan driver has.
 const IMMEDIATE_BYTES: u32 = 128;
+/// The blocks of GPU memory the device takes, in bytes: the first one, and the largest it goes on
+/// to as more is needed. Blocks for transfers have half the size, and a resource larger than a
+/// block gets memory of its own. wgpu's default (128 to 256 MiB) holds about 200 MiB before
+/// anything is drawn; its smallest (8 to 64 MiB) delays a key now and then in bterm.
+const MEMORY_BLOCKS: std::ops::Range<u64> = 32 << 20..64 << 20;
 
 /// Identifies a context within the process. Resources of one context work only with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -494,6 +499,9 @@ fn request_device(
             label: options.label,
             required_features: features,
             required_limits: limits(adapter, immediates, base),
+            memory_hints: wgpu::MemoryHints::Manual {
+                suballocated_device_memory_block_size: MEMORY_BLOCKS,
+            },
             ..Default::default()
         }))
     };
