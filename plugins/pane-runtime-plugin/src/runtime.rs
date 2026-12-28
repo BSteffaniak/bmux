@@ -5963,6 +5963,8 @@ impl PaneRuntimeHandle {
         };
         #[cfg(feature = "image-registry")]
         let mut images_changed = false;
+        #[cfg(feature = "image-registry")]
+        let mut main_images_moved = false;
         // Whether the terminal, not open yet, takes this size from the input task's queue.
         let mut queue_terminal_resize = false;
         let grid = self.terminal_grid.lock();
@@ -6010,53 +6012,24 @@ impl PaneRuntimeHandle {
                 && cols > 0
                 && images.has_main_images()
             {
-                // Stage geometry before committing image projection and grids.
-                let mut budget = RESPONSE_OUTPUT_BUDGET;
-                let Some(mut resized) = grid.grid().try_clone_charged(&mut budget) else {
-                    return Err(execution::failed("image reflow exceeds response budget"));
-                };
-                let Ok(shift) = resized.resize_with_main_row_shift(cols, rows) else {
+                let Some(positions) = grid.grid().resized_positions(cols, rows) else {
                     return Err(execution::failed("image reflow geometry rejected"));
                 };
                 if let Err(error) = images.remap_positions(rows, |row, column| {
-                    if let Some(shift) = shift {
-                        return row
-                            .checked_sub(shift)
-                            .map(|row| (row, column))
-                            .ok_or_else(|| std::io::Error::other("image resize anchor overflow"));
-                    }
-                    let mut map = |column| {
-                        grid.grid().retained_position_after_resize(
-                            row,
-                            usize::from(column),
-                            cols,
-                            rows,
-                            &mut budget,
-                        )
-                    };
                     // An image over the second half of a wide character keeps its row. One whose
                     // row cannot be found stays where it is: no image keeps a pane from
                     // taking its size.
-                    let mapped = match map(column) {
-                        Err(bmux_terminal_grid::HistorySliceError::Unavailable) => map(0),
-                        mapped => mapped,
-                    };
-                    let (row, column) = match mapped {
-                        Err(bmux_terminal_grid::HistorySliceError::Unavailable) => {
-                            return Ok((row, column));
-                        }
-                        mapped => mapped.map_err(|error| {
-                            std::io::Error::other(format!("image reflow anchor: {error:?}"))
-                        })?,
-                    };
+                    let (row, column) = positions
+                        .get(row, usize::from(column))
+                        .or_else(|| positions.get(row, 0))
+                        .unwrap_or_else(|| (row, usize::from(column)));
                     Ok((row, u16::try_from(column).map_err(std::io::Error::other)?))
                 }) {
                     warn!(%error, "image resize failed; retaining previous geometry");
                     return Err(execution::failed(error));
                 }
-                images
-                    .evict_main_history(resized.main_row_count().saturating_sub(resized.height()));
                 images_changed = true;
+                main_images_moved = true;
             }
             #[cfg(feature = "image-registry")]
             if rows > 0 && cols > 0 && rows != previous_rows && !images_changed {
@@ -6112,6 +6085,12 @@ impl PaneRuntimeHandle {
                 queue_terminal_resize = !opened;
             } else if !self.commit_captured_resize(&mut capture, &mut grid, rows, cols) {
                 return Err(execution::failed("terminal geometry could not commit"));
+            }
+            #[cfg(feature = "image-registry")]
+            if main_images_moved {
+                // Rewrapped, the history may have given up its oldest lines.
+                let grid = grid.grid();
+                images.evict_main_history(grid.main_row_count().saturating_sub(grid.height()));
             }
         } else {
             return Err(execution::failed("grid lock poisoned"));

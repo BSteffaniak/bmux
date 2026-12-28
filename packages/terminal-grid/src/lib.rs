@@ -60,9 +60,10 @@ pub use model::{
     CursorAppearance, FrameApplied, FrameApplyError, FrameSummary, GridLimits, GridMode,
     GridRowWindow, HistoryLineAssembly, HistorySlice, HistorySliceEnd, HistorySliceError,
     MouseProtocolEncoding, MouseProtocolMode, PhysicalRow, ProjectedRows, ProtocolState,
-    RegionHistoryScroll, ReplicaCursor, ScreenRowSource, ScreenRows, ScreenSelectionRow,
-    SearchChunk, SearchMatch, SearchNumbering, SearchPlace, SearchStep, SearchText, SelectionCell,
-    TerminalGrid, TerminalGridError, ViewportScroll, physical_row_is_blank, screen_row_places,
+    RegionHistoryScroll, ReplicaCursor, ResizedPositions, ScreenRowSource, ScreenRows,
+    ScreenSelectionRow, SearchChunk, SearchMatch, SearchNumbering, SearchPlace, SearchStep,
+    SearchText, SelectionCell, TerminalGrid, TerminalGridError, ViewportScroll,
+    physical_row_is_blank, screen_row_places,
 };
 pub use parser::{
     ChunkMark, HeaderValues, IgnoreSequences, MAX_OBSERVED_DCS_BYTES, MAX_OBSERVED_OSC_BYTES,

@@ -1,7 +1,9 @@
 use crate::reflow::{NarrowWide, project_logical_line, projected_logical_line_row_count};
 mod content;
 mod frame;
+mod resized;
 mod saved_cursor;
+pub use resized::ResizedPositions;
 pub(crate) use saved_cursor::{SavedCursor, SavedCursors};
 mod search;
 pub use search::{
@@ -3730,47 +3732,14 @@ impl TerminalGrid {
                 *work = work
                     .checked_sub(charge)
                     .ok_or(HistorySliceError::BudgetExhausted)?;
-                let local_row = row - old_start;
-                let logical = crate::reflow::logical_column_for_row_retained(
-                    &line.cells(),
+                let (local, column) = line.position_at_width(
+                    row - old_start,
+                    column,
                     self.width,
-                    local_row,
-                    false,
-                )
-                .and_then(|start| start.checked_add(column))
-                .ok_or(HistorySliceError::Unavailable)?;
-                if allow_blank && logical >= logical_width(&line.cells()) {
-                    return new_start
-                        .checked_add(logical / width)
-                        .map(|row| (row, logical % width))
-                        .ok_or(HistorySliceError::BudgetExhausted);
-                }
-                let old_row = crate::reflow::row_for_logical_column_retained(
-                    &line.cells(),
-                    self.width,
-                    logical,
-                    false,
-                )
-                .ok_or(HistorySliceError::Unavailable)?;
-                if old_row != local_row {
-                    return Err(HistorySliceError::Unavailable);
-                }
-                let new_row = crate::reflow::row_for_logical_column_retained(
-                    &line.cells(),
                     width,
-                    logical,
-                    false,
-                )
-                .filter(|row| *row < new_count)
-                .ok_or(HistorySliceError::Unavailable)?;
-                let start = crate::reflow::logical_column_for_row_retained(
-                    &line.cells(),
-                    width,
-                    new_row,
-                    false,
-                )
-                .ok_or(HistorySliceError::Unavailable)?;
-                return Ok((new_start + new_row, logical - start));
+                    allow_blank,
+                )?;
+                return Ok((new_start + local, column));
             }
             old_start = old_start
                 .checked_add(old_count)
@@ -4529,243 +4498,6 @@ impl TerminalGrid {
         self.alt_rows[start..end].to_vec()
     }
 
-    /// Map a live main-screen cell through the logical lines used by resize.
-    /// The returned row is signed relative to the new viewport; negative rows
-    /// have moved into history. This does not mutate the source grid.
-    ///
-    /// # Errors
-    /// Rejects invalid dimensions, unavailable/trimmed cells, wide-cell
-    /// interiors, and captures exceeding the caller's allocation budget.
-    pub fn live_position_after_resize(
-        &self,
-        row: usize,
-        column: usize,
-        width: u16,
-        height: u16,
-        budget: &mut usize,
-    ) -> Result<(i64, usize), HistorySliceError> {
-        self.position_after_resize(row, column, (width, height), false, budget)
-    }
-
-    /// As [`Self::live_position_after_resize`]; with `below`, rows under the cursor and all text
-    /// (also under the screen) have positions too.
-    fn position_after_resize(
-        &self,
-        row: usize,
-        column: usize,
-        (width, height): (u16, u16),
-        below: bool,
-        budget: &mut usize,
-    ) -> Result<(i64, usize), HistorySliceError> {
-        if width == 0 || height == 0 || column >= self.width {
-            return Err(HistorySliceError::Unavailable);
-        }
-        if self
-            .main_rows
-            .get(row)
-            .and_then(|row| row.cells().get(column))
-            .is_some_and(Cell::is_wide_continuation)
-        {
-            return Err(HistorySliceError::Unavailable);
-        }
-        self.charge_resize_working_copy(budget)?;
-        let mut capture = self
-            .try_clone_charged(budget)
-            .ok_or(HistorySliceError::BudgetExhausted)?;
-        let main_cursor = self.main_cursor();
-        let mut source = std::mem::take(&mut capture.main_rows)
-            .into_iter()
-            .collect::<Vec<_>>();
-        Self::trim_resize_rows(&mut source, main_cursor);
-        if row >= source.len() {
-            if !below {
-                return Err(HistorySliceError::Unavailable);
-            }
-            // Below the cursor and all text, where resizing drops the blank rows: it stays as
-            // far below what is left.
-            let width = usize::from(width);
-            let total: usize = capture
-                .live_logical_lines(&source)
-                .iter()
-                .map(|line| projected_row_count(&line.cells(), width))
-                .sum();
-            let absolute = i64::try_from(total + row - source.len() + column / width)
-                .map_err(|_| HistorySliceError::BudgetExhausted)?;
-            let top = i64::try_from(total.saturating_sub(usize::from(height)))
-                .map_err(|_| HistorySliceError::BudgetExhausted)?;
-            return Ok((absolute - top, column % width));
-        }
-        let anchor = capture
-            .live_cursor_anchor(
-                &source,
-                Cursor {
-                    row,
-                    col: column,
-                    visible: true,
-                },
-            )
-            .ok_or(HistorySliceError::Unavailable)?;
-        let lines = capture.live_logical_lines(&source);
-        let width = usize::from(width);
-        let total: usize = lines
-            .iter()
-            .map(|line| projected_row_count(&line.cells(), width))
-            .sum();
-        let prefix: usize = lines
-            .iter()
-            .take(anchor.logical_line)
-            .map(|line| projected_row_count(&line.cells(), width))
-            .sum();
-        let line_cells = lines
-            .get(anchor.logical_line)
-            .ok_or(HistorySliceError::Unavailable)?
-            .cells();
-        let cells = &*line_cells;
-        if anchor.logical_col >= logical_width(cells) {
-            // Use cursor-style virtual columns, but do not clamp the row:
-            // placements moved into history must not reappear at the top.
-            let absolute = prefix
-                .checked_add(anchor.logical_col / width)
-                .and_then(|row| i64::try_from(row).ok())
-                .ok_or(HistorySliceError::BudgetExhausted)?;
-            let top = i64::try_from(total.saturating_sub(usize::from(height)))
-                .map_err(|_| HistorySliceError::BudgetExhausted)?;
-            return Ok((absolute - top, anchor.logical_col % width));
-        }
-        let mapped =
-            crate::reflow::row_for_logical_column_retained(cells, width, anchor.logical_col, false)
-                .filter(|row| *row < projected_row_count(cells, width))
-                .ok_or(HistorySliceError::Unavailable)?;
-        let start = crate::reflow::logical_column_for_row_retained(cells, width, mapped, false)
-            .ok_or(HistorySliceError::Unavailable)?;
-        let absolute =
-            i64::try_from(prefix + mapped).map_err(|_| HistorySliceError::BudgetExhausted)?;
-        let top = i64::try_from(total.saturating_sub(usize::from(height)))
-            .map_err(|_| HistorySliceError::BudgetExhausted)?;
-        Ok((absolute - top, anchor.logical_col - start))
-    }
-
-    /// Map a retained main-screen position through resize. Negative input rows
-    /// address history relative to the old viewport. Output is relative to the
-    /// new viewport, before retention eviction.
-    ///
-    /// # Errors
-    /// Rejects unavailable anchors, invalid dimensions and exhausted budgets.
-    pub fn retained_position_after_resize(
-        &self,
-        row: i64,
-        column: usize,
-        width: u16,
-        height: u16,
-        budget: &mut usize,
-    ) -> Result<(i64, usize), HistorySliceError> {
-        if row >= 0 {
-            return self.position_after_resize(
-                usize::try_from(row).map_err(|_| HistorySliceError::Unavailable)?,
-                column,
-                (width, height),
-                true,
-                budget,
-            );
-        }
-        if width == 0 || height == 0 || column >= self.width {
-            return Err(HistorySliceError::Unavailable);
-        }
-        let pending = projected_pending_row_count(&self.pending_history_cells, self.width);
-        let history = self.history_projected_row_count();
-        let absolute = i64::try_from(history + pending)
-            .ok()
-            .and_then(|base| base.checked_add(row))
-            .and_then(|row| usize::try_from(row).ok())
-            .ok_or(HistorySliceError::Unavailable)?;
-        self.charge_resize_working_copy(budget)?;
-        let mut capture = self
-            .try_clone_charged(budget)
-            .ok_or(HistorySliceError::BudgetExhausted)?;
-        let cursor = self.main_cursor();
-        let mut source = std::mem::take(&mut capture.main_rows)
-            .into_iter()
-            .collect::<Vec<_>>();
-        Self::trim_resize_rows(&mut source, cursor);
-        let lines = capture.live_logical_lines(&source);
-        let width = usize::from(width);
-        let top = lines
-            .iter()
-            .map(|line| projected_row_count(&line.cells(), width))
-            .sum::<usize>()
-            .saturating_sub(usize::from(height));
-        let (mapped, col) = if absolute < history {
-            let (mapped, col) = self.map_history_position(absolute, column, width, budget, true)?;
-            let history_rows: usize = self
-                .main_history
-                .iter()
-                .map(|line| projected_row_count(&line.cells(), width))
-                .sum();
-            (
-                i64::try_from(mapped).map_err(|_| HistorySliceError::BudgetExhausted)?
-                    - i64::try_from(history_rows)
-                        .map_err(|_| HistorySliceError::BudgetExhausted)?,
-                col,
-            )
-        } else {
-            let logical = crate::reflow::logical_column_for_row_retained(
-                &self.pending_history_cells,
-                self.width,
-                absolute - history,
-                false,
-            )
-            .and_then(|start| start.checked_add(column))
-            .ok_or(HistorySliceError::Unavailable)?;
-            let source_row = crate::reflow::row_for_logical_column_retained(
-                &self.pending_history_cells,
-                self.width,
-                logical,
-                false,
-            )
-            .ok_or(HistorySliceError::Unavailable)?;
-            if source_row != absolute - history {
-                return Err(HistorySliceError::Unavailable);
-            }
-            let line_cells = lines[0].cells();
-            let cells = &*line_cells;
-            let mapped =
-                crate::reflow::row_for_logical_column_retained(cells, width, logical, false)
-                    .filter(|row| *row < projected_row_count(cells, width))
-                    .ok_or(HistorySliceError::Unavailable)?;
-            let start = crate::reflow::logical_column_for_row_retained(cells, width, mapped, false)
-                .ok_or(HistorySliceError::Unavailable)?;
-            (
-                i64::try_from(mapped).map_err(|_| HistorySliceError::BudgetExhausted)?,
-                logical - start,
-            )
-        };
-        Ok((
-            mapped - i64::try_from(top).map_err(|_| HistorySliceError::BudgetExhausted)?,
-            col,
-        ))
-    }
-
-    fn charge_resize_working_copy(&self, budget: &mut usize) -> Result<(), HistorySliceError> {
-        let text_bytes = self
-            .main_rows
-            .iter()
-            .flat_map(PhysicalRow::cells)
-            .try_fold(0usize, |bytes, cell| bytes.checked_add(cell.text().len()))
-            .ok_or(HistorySliceError::BudgetExhausted)?;
-        let working = self
-            .main_rows
-            .len()
-            .checked_mul(self.width)
-            .and_then(|cells| cells.checked_mul(std::mem::size_of::<Cell>() + 1))
-            .and_then(|bytes| bytes.checked_add(text_bytes))
-            .and_then(|bytes| bytes.checked_add(history_cells_bytes(&self.pending_history_cells)))
-            .ok_or(HistorySliceError::BudgetExhausted)?;
-        *budget = budget
-            .checked_sub(working)
-            .ok_or(HistorySliceError::BudgetExhausted)?;
-        Ok(())
-    }
-
     fn trim_resize_rows(source_rows: &mut Vec<PhysicalRow>, main_cursor: Cursor) {
         while source_rows.len() > 1
             && source_rows
@@ -4883,11 +4615,20 @@ impl TerminalGrid {
     }
 
     fn live_logical_lines(&mut self, source_rows: &[PhysicalRow]) -> Vec<LogicalLine> {
-        let mut lines = Vec::new();
-        let mut logical = std::mem::take(&mut self.pending_history_cells);
+        let pending = std::mem::take(&mut self.pending_history_cells);
         self.log_pending_change();
+        Self::logical_lines(pending, source_rows, self.width)
+    }
+
+    /// The lines of `source_rows`, the first of which goes on from the cells of `logical`.
+    fn logical_lines(
+        mut logical: Vec<Cell>,
+        source_rows: &[PhysicalRow],
+        width: usize,
+    ) -> Vec<LogicalLine> {
+        let mut lines = Vec::new();
         for row in source_rows {
-            logical.extend(row_logical_cells(row, self.width));
+            logical.extend(row_logical_cells(row, width));
             if !row.wrapped() {
                 lines.push(LogicalLine::new(trim_trailing_blank_cells(std::mem::take(
                     &mut logical,
@@ -6605,21 +6346,12 @@ mod tests {
     fn live_resize_anchor_uses_trimmed_lines_and_signed_history_rows() {
         let mut grid = TerminalGrid::new(8, 3, GridLimits::default()).unwrap();
         grid.process(b"abcdefghijkl");
-        assert_eq!(
-            grid.live_position_after_resize(1, 2, 4, 2, &mut 100_000)
-                .unwrap(),
-            (1, 2)
-        );
-        assert_eq!(
-            grid.live_position_after_resize(0, 0, 4, 2, &mut 100_000)
-                .unwrap(),
-            (-1, 0)
-        );
-        assert!(
-            grid.live_position_after_resize(2, 0, 4, 2, &mut 100_000)
-                .is_err()
-        );
-        assert!(grid.live_position_after_resize(0, 0, 4, 2, &mut 0).is_err());
+        let positions = grid.resized_positions(4, 2).unwrap();
+        assert_eq!(positions.get(1, 2), Some((1, 2)));
+        assert_eq!(positions.get(0, 0), Some((-1, 0)));
+        assert_eq!(positions.get(0, 8), None);
+        assert!(grid.resized_positions(0, 2).is_none());
+        assert!(grid.resized_positions(4, 0).is_none());
         grid.resize(4, 2).unwrap();
         assert_eq!(grid.display_rows(0, 2)[1].cells()[2].text(), "k");
     }
@@ -6630,50 +6362,24 @@ mod tests {
     fn resize_anchors_below_all_text_keep_their_distance() {
         let mut grid = TerminalGrid::new(8, 6, GridLimits::default()).unwrap();
         grid.process(b"text\x1b[H");
-        let at = |row, width, height| {
-            grid.retained_position_after_resize(row, 0, width, height, &mut 100_000)
-        };
-        assert_eq!(at(3, 20, 6), Ok((3, 0)));
-        assert_eq!(at(3, 8, 2), Ok((3, 0)));
-        assert_eq!(at(9, 8, 6), Ok((9, 0)));
+        let at = |row, width, height| grid.resized_positions(width, height).unwrap().get(row, 0);
+        assert_eq!(at(3, 20, 6), Some((3, 0)));
+        assert_eq!(at(3, 8, 2), Some((3, 0)));
+        assert_eq!(at(9, 8, 6), Some((9, 0)));
         // The text above takes two rows now.
-        assert_eq!(at(3, 2, 6), Ok((4, 0)));
+        assert_eq!(at(3, 2, 6), Some((4, 0)));
     }
 
     #[test]
     fn retained_resize_anchor_maps_history_and_pending_prefix() {
         let mut grid = TerminalGrid::new(4, 2, GridLimits::default()).unwrap();
         grid.process(b"old\r\nabcdefghijkl");
-        assert_eq!(
-            grid.retained_position_after_resize(-1, 0, 8, 2, &mut 100_000)
-                .unwrap(),
-            (0, 0)
-        );
-        assert_eq!(
-            grid.retained_position_after_resize(-2, 0, 8, 2, &mut 100_000)
-                .unwrap(),
-            (-1, 0)
-        );
+        let positions = grid.resized_positions(8, 2).unwrap();
+        assert_eq!(positions.get(-1, 0), Some((0, 0)));
+        assert_eq!(positions.get(-2, 0), Some((-1, 0)));
+        assert_eq!(positions.get(-3, 0), None);
         grid.resize(8, 2).unwrap();
         assert_eq!(row_text(&grid.display_rows(0, 2)[0]), "abcdefgh");
-    }
-
-    #[test]
-    fn resize_working_budget_includes_grapheme_text() {
-        let mut grid = TerminalGrid::new(4, 2, GridLimits::default()).unwrap();
-        grid.process("a\u{301}\u{302}\u{303}".as_bytes());
-        let metadata = 8 * (std::mem::size_of::<Cell>() + 1);
-        let mut insufficient = metadata;
-        assert!(grid.charge_resize_working_copy(&mut insufficient).is_err());
-        let text_bytes: usize = grid
-            .main_rows
-            .iter()
-            .flat_map(PhysicalRow::cells)
-            .map(|cell| cell.text().len())
-            .sum();
-        let mut budget = metadata + text_bytes;
-        grid.charge_resize_working_copy(&mut budget).unwrap();
-        assert_eq!(budget, 0);
     }
 
     #[test]
@@ -6700,9 +6406,8 @@ mod tests {
         let mut grid = TerminalGrid::new(8, 3, GridLimits::default()).unwrap();
         grid.process(b"a\r\nbbbbbbbb\r\ncccccccc");
         assert_eq!(
-            grid.live_position_after_resize(0, 2, 4, 2, &mut 100_000)
-                .unwrap(),
-            (-3, 2),
+            grid.resized_positions(4, 2).unwrap().get(0, 2),
+            Some((-3, 2)),
         );
         grid.resize(4, 2).unwrap();
         // Resize accepts cell placements in padding; text lookup stays strict.
@@ -6711,10 +6416,51 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            grid.retained_position_after_resize(-3, 2, 8, 2, &mut 100_000)
-                .unwrap(),
-            (-2, 2)
+            grid.resized_positions(8, 2).unwrap().get(-3, 2),
+            Some((-2, 2))
         );
+    }
+
+    /// Each character is found again where its position went, for wrapped, wide and blank text
+    /// in the history, in the part of a line above the screen, and on it.
+    #[test]
+    fn resized_positions_follow_every_character() {
+        let texts: [&[u8]; 4] = [
+            b"one\r\n\r\nabcdefghijklmnopqrstuvwxyz\r\nlast words",
+            "a\u{754c}b\u{754c}\u{754c}cdefg\u{754c}hijk\r\n12345678\u{754c}90\r\nxyz".as_bytes(),
+            b"short\r\nabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\r\nab\x1b[H",
+        ];
+        let sizes = [(7, 3), (4, 2), (11, 5), (30, 4), (7, 6), (7, 1)];
+        for text in texts {
+            for (width, height) in sizes {
+                for (new_width, new_height) in sizes {
+                    let mut grid = TerminalGrid::new(width, height, GridLimits::default()).unwrap();
+                    grid.process(text);
+                    let mut resized = grid.clone();
+                    resized.resize(new_width, new_height).unwrap();
+                    let positions = grid.resized_positions(new_width, new_height).unwrap();
+                    let old_top = grid.main_row_count() - usize::from(height);
+                    let new_top = resized.main_row_count() - usize::from(new_height);
+                    let new_rows = resized.all_main_rows_slow();
+                    for (row, old) in grid.all_main_rows_slow().iter().enumerate() {
+                        for (column, cell) in old.cells().iter().enumerate() {
+                            if cell.is_wide_continuation() || cell.is_discardable_blank() {
+                                continue;
+                            }
+                            let at = i64::try_from(row).unwrap() - i64::try_from(old_top).unwrap();
+                            let (to, to_column) = positions.get(at, column).unwrap();
+                            let to = usize::try_from(to + i64::try_from(new_top).unwrap()).unwrap();
+                            assert_eq!(
+                                new_rows[to].cells()[to_column].text(),
+                                cell.text(),
+                                "{width}x{height} to {new_width}x{new_height}: {at}, {column}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
