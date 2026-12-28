@@ -119,7 +119,7 @@ impl RoleGrants for PermissionsGrants {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "simulator")))]
 pub mod memory {
     use super::{Role, RoleGrants};
     use bmux_error::{Result, bail};

@@ -239,7 +239,8 @@ mod tests {
             let threads = system
                 .processes()
                 .values()
-                .filter(|process| process.parent() == Some(own))
+                // Other tests of this program may have child processes just now.
+                .filter(|process| process.parent() == Some(own) && process.thread_kind().is_some())
                 .count();
             drop(end);
             assert!(system.process(own).is_some());

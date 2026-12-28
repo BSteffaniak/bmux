@@ -68,7 +68,7 @@ impl ImageContents {
         self.capabilities = CapabilitiesPort::for_activation(capabilities);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "image-compression"))]
     pub(crate) fn set_capabilities(
         &mut self,
         lookup: bmux_plugin::connection_capabilities::CapabilitiesLookup,

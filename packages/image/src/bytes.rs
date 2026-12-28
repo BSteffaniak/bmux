@@ -31,7 +31,7 @@ impl ImageBytes {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    #[cfg(all(test, feature = "kitty"))]
+    #[cfg(all(test, feature = "kitty", feature = "sixel"))]
     pub(crate) fn capacity(&self) -> usize {
         self.0.bytes.capacity()
     }

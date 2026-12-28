@@ -230,7 +230,7 @@ mod tests {
                 role: bmux_plugin_sdk::definition::ComponentRole::Backend,
             },
             bind: Arc::new(|_, _| Err(PluginCommandError::unavailable("unused"))),
-            active: std::sync::atomic::AtomicBool::new(false),
+            active: switchy_thread::sync::atomic::AtomicBool::new(false),
             activation: Mutex::new(None),
         };
         assert!(scoped.ready().unwrap_err().message.contains("not ready"));

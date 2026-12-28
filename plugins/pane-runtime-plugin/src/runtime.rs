@@ -25279,7 +25279,7 @@ exit 7"#
 
     /// A client gets exactly what its panes show, in bounded parts, compressed when its
     /// connection agreed to that, and nothing it was not told of.
-    #[cfg(feature = "image-registry")]
+    #[cfg(feature = "image-compression")]
     #[switchy_async::test]
     async fn image_contents_are_fetched_in_parts_by_the_clients_told_of_them() {
         use bmux_attach_image_protocol::CompressionId;

@@ -392,6 +392,7 @@ fn playbook_real_attach_command_palette_dispatches_its_selection() {
     assert!(pass, "a palette selection should dispatch: {json:#}");
 }
 
+#[cfg(feature = "bundled-plugin-feedback")]
 #[test]
 #[serial]
 fn playbook_real_attach_feedback_without_bcode_is_reported() {
@@ -1194,6 +1195,10 @@ fn parse_and_validate_fixtures() {
 #[test]
 fn attach_sim_fixtures_run_without_sandbox() {
     for name in ATTACH_SIM_FIXTURES {
+        // How far the help scrolls depends on the plugins, whose keys it lists.
+        if name.contains("help_overlay") && !cfg!(feature = "default") {
+            continue;
+        }
         let (json, pass) = run_playbook_fixture(name);
         assert!(pass, "attach-sim fixture {name} failed: {}", json["error"]);
     }
@@ -1562,6 +1567,7 @@ fn playbook_level_timeout_skips_remaining() {
 // ---------------------------------------------------------------------------
 
 /// Run `bmux ARGS...` in `sandbox`; it must succeed. Returns its stdout and stderr.
+#[cfg(feature = "bundled-plugin-recording")]
 fn run_bmux(sandbox: &BmuxCommandSandbox, args: &[&str]) -> (String, String) {
     let output = sandbox
         .command()
@@ -1581,6 +1587,7 @@ fn run_bmux(sandbox: &BmuxCommandSandbox, args: &[&str]) -> (String, String) {
 /// Record the playbook `name`, convert the recording, and run the result, with
 /// `sh` as the shell and a snapshot `end` added. Returns the report of the
 /// recorded run, the converted playbook, and the report of its run.
+#[cfg(feature = "bundled-plugin-recording")]
 fn record_convert_and_run(name: &str) -> (serde_json::Value, String, serde_json::Value) {
     let (recorded, dsl, warnings, report) = record_convert_and_run_with_warnings(name);
     assert!(!warnings.contains("warning:"), "{warnings}\n{dsl}");
@@ -1588,6 +1595,7 @@ fn record_convert_and_run(name: &str) -> (serde_json::Value, String, serde_json:
 }
 
 /// As [`record_convert_and_run`], with what the conversion warned of.
+#[cfg(feature = "bundled-plugin-recording")]
 fn record_convert_and_run_with_warnings(
     name: &str,
 ) -> (serde_json::Value, String, String, serde_json::Value) {
@@ -1675,6 +1683,7 @@ fn playbook_from_recording_keys_survive_the_parser() {
 }
 
 /// Names and dates that differ in each run, a password, and a shell that ends.
+#[cfg(feature = "bundled-plugin-recording")]
 #[test]
 #[serial]
 fn playbook_from_recording_what_differs_and_ends() {
@@ -1687,6 +1696,7 @@ fn playbook_from_recording_what_differs_and_ends() {
 }
 
 /// A recording started in a session that already has two panes, with the focus on the first.
+#[cfg(feature = "bundled-plugin-recording")]
 #[switchy_async::test]
 #[serial]
 async fn playbook_from_recording_started_inside_a_session() {
@@ -1821,6 +1831,7 @@ async fn playbook_from_recording_started_inside_a_session() {
 }
 
 /// Index, focus and text of each pane in the snapshot `end`.
+#[cfg(feature = "bundled-plugin-recording")]
 fn end_screens(report: &serde_json::Value) -> Vec<(u64, bool, String)> {
     let snapshot = report["snapshots"]
         .as_array()
@@ -1840,6 +1851,7 @@ fn end_screens(report: &serde_json::Value) -> Vec<(u64, bool, String)> {
         .collect()
 }
 
+#[cfg(feature = "bundled-plugin-recording")]
 #[test]
 fn playbook_from_recording_cli() {
     let (_, dsl, _) = record_convert_and_run("echo_hello.dsl");
@@ -1853,6 +1865,7 @@ fn playbook_from_recording_cli() {
     }
 }
 
+#[cfg(feature = "bundled-plugin-recording")]
 #[test]
 fn playbook_from_recording_two_panes() {
     let (recorded, dsl, report) = record_convert_and_run("record_two_panes.dsl");

@@ -15,7 +15,8 @@ mod activation_parity_tests;
 mod activation_ports;
 #[path = "scoped/callbacks.rs"]
 pub mod callbacks;
-#[cfg(all(test, unix))]
+// Its libraries wake real threads, which no simulated runtime has.
+#[cfg(all(test, unix, not(feature = "simulator")))]
 #[path = "scoped/host_wake_tests.rs"]
 mod host_wake_tests;
 pub use callbacks::{

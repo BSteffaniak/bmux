@@ -284,6 +284,7 @@ enum Chosen {
 
 impl Chosen {
     /// Whether a window's own GPU may draw.
+    #[cfg_attr(not(feature = "gpu"), allow(clippy::unused_self))] // Only a GPU may.
     const fn may_share(self) -> bool {
         #[cfg(feature = "gpu")]
         return matches!(self, Self::Gpu);
@@ -307,7 +308,7 @@ impl Chosen {
     }
 
     #[cfg(not(feature = "gpu"))]
-    fn of(backend: &Backend, settings: &Settings, display: Option<bool>) -> Self {
+    const fn of(backend: &Backend, settings: &Settings, display: Option<bool>) -> Self {
         let _ = (backend, settings);
         if display.is_none() {
             Self::Reference
@@ -829,25 +830,27 @@ impl Sharing {
 struct Sharing;
 
 #[cfg(not(feature = "gpu"))]
+// Its methods are used like those of the one that draws, so they look the same.
+#[allow(
+    clippy::needless_pass_by_ref_mut,
+    clippy::unnecessary_wraps,
+    clippy::unused_self
+)]
 impl Sharing {
     const fn new(_: GpuContextToken, _: &Backend, _: &Settings) -> Self {
         Self
     }
 
-    #[allow(clippy::unused_self)] // As the other one.
     const fn draw(&mut self, _: &[Arc<SceneList>], _: [u16; 2]) -> Option<Vec<Layer>> {
         None
     }
 
-    #[allow(clippy::unused_self)] // As the other one.
     const fn settle(&mut self, _: Duration) -> bool {
         true
     }
 
-    #[allow(clippy::unused_self)] // As the other one.
     const fn truncate(&mut self, _: usize) {}
 
-    #[allow(clippy::unused_self)] // As the other one.
     const fn why_not(&self) -> Option<&str> {
         Some("this program links no GPU renderer for 3D scenes")
     }

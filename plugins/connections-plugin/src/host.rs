@@ -984,6 +984,7 @@ fn lock<T>(mutex: &Mutex<T>) -> switchy_thread::sync::MutexGuard<'_, T> {
         .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
 }
 
-#[cfg(test)]
+// Over real sockets, on Tokio, which simulated streams do not work with.
+#[cfg(all(test, not(feature = "simulator")))]
 #[path = "host_tests.rs"]
 mod tests;
