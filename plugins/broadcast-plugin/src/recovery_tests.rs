@@ -42,9 +42,10 @@ impl BlockingWebSocket {
     /// The next message, or `None` once the connection fails or closes.
     fn read(&mut self) -> Option<switchy_http::ws::Message> {
         loop {
-            if let Some((message, used)) = self.decoder.decode(&self.buffer).ok()? {
-                self.buffer.drain(..used);
-                return Some(message);
+            let (message, used) = self.decoder.decode(&self.buffer).ok()?;
+            self.buffer.drain(..used);
+            if message.is_some() {
+                return message;
             }
             let mut chunk = [0; 16384];
             let read = self.stream.read(&mut chunk).ok()?;

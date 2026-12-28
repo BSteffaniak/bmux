@@ -208,9 +208,12 @@ fn publisher(
     let mut buffer = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         let message = loop {
-            if let Ok(Some((message, used))) = decoder.decode(&buffer) {
-                buffer.drain(..used);
-                break Some(message);
+            let Ok((message, used)) = decoder.decode(&buffer) else {
+                break None;
+            };
+            buffer.drain(..used);
+            if message.is_some() {
+                break message;
             }
             let mut chunk = [0; 16384];
             match stream.read(&mut chunk) {
