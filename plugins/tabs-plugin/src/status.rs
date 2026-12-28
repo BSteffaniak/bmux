@@ -1,10 +1,11 @@
 //! What each tab is doing, published on the `tabs-status` state channel.
 //!
 //! Pane signals (title, OSC 7 directory, bell, notifications, OSC 133 exit
-//! status, output) arrive as pane-runtime events and are kept per pane. Once a
-//! second the board turns them, each tab's panes and running commands, and the
-//! git status of the focused pane's directory into one snapshot, published
-//! only when it changed.
+//! status, output) arrive as pane-runtime events and are kept per pane. Whenever
+//! something it shows may have changed, or changes by itself with time
+//! ([`StatusBoard::next_look`]), the board turns them, each tab's panes and
+//! running commands, and the git status of the focused pane's directory into
+//! one snapshot, published only when it changed.
 //!
 //! A pane's directory comes from two sources. The pane runtime's listing
 //! carries the directory the shell reported through bmux's shell integration
@@ -33,6 +34,9 @@ use switchy_uuid::Uuid;
 
 /// How long a git status stays fresh.
 const GIT_TTL: Duration = Duration::from_secs(4);
+/// The least time [`StatusBoard::next_look`] waits: what is due already was
+/// just looked at.
+const MIN_WAIT: Duration = Duration::from_millis(50);
 /// How long `git status` or `hostname` may take before it is abandoned.
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -222,6 +226,8 @@ pub struct StatusBoard {
     saved_at_ms: Option<u64>,
     /// When each recorded tab was first found missing from the tab list.
     missing_since: BTreeMap<Uuid, u64>,
+    /// When a tab built last changes state by itself.
+    ages_at_ms: Option<u64>,
 }
 
 /// How long a tab may be missing from the tab list before what it recorded is
@@ -230,6 +236,8 @@ const FORGET_MISSING_TAB_MS: u64 = 60_000;
 /// How often the attention book is written at most: a pane ringing its bell
 /// over and over changes it every refresh.
 pub const SAVE_INTERVAL_MS: u64 = 5_000;
+/// When to try again what failed: reading or writing the saved book.
+pub const RETRY: Duration = Duration::from_secs(1);
 
 impl StatusBoard {
     /// Record what is new in a tab, mark it seen when looked at, and decide
@@ -243,6 +251,16 @@ impl StatusBoard {
         looked_at: bool,
         now_ms: u64,
     ) -> (bmux_tabs_plugin_api::tabs_status::TabState, Option<u64>) {
+        // Each pane's agent counts, not only the one the tab shows: its finish
+        // is to be marked in the tab it is in.
+        self.ages_at_ms = tab
+            .panes
+            .iter()
+            .filter_map(|pane| self.agents.get(&pane.id))
+            .filter_map(|agent| agent_signal(agent).finishes_at_ms(now_ms))
+            .chain(self.ages_at_ms)
+            .chain(observation.ages_at_ms(now_ms))
+            .min();
         let id = tab.tab_id;
         let known = tab
             .panes
@@ -584,6 +602,7 @@ impl StatusBoard {
         self.placed.retain(|pane, _| live.contains(pane));
         self.forget_missing_tabs(tabs, now_ms);
         self.settle(tabs);
+        self.ages_at_ms = None;
         tabs.iter()
             .map(|tab| {
                 let focused = tab.focused();
@@ -743,6 +762,41 @@ impl StatusBoard {
             Some(remote @ Location::Remote { .. }) => (Some(remote.display()), None),
             None => (trusted.clone(), trusted),
         }
+    }
+
+    /// How long after `now_ms` the board must be built again although nothing
+    /// signals a change: when a tab's state changes with time, a changed
+    /// attention book may be written, a missing tab is forgotten or, while
+    /// somebody is `attended` to see it, the git status of a directory `tabs`
+    /// shows is no longer fresh. `None` when only a signal can change it.
+    #[must_use]
+    pub fn next_look(&self, tabs: &[TabPanes], attended: bool, now_ms: u64) -> Option<Duration> {
+        let retry = self.attention_unloaded().then_some(RETRY);
+        let save = (self.attention_changed && self.attention_writable).then(|| {
+            self.saved_at_ms.map_or(RETRY, |at| {
+                Duration::from_millis((at + SAVE_INTERVAL_MS).saturating_sub(now_ms)).max(MIN_WAIT)
+            })
+        });
+        let forget = self.missing_since.values().min();
+        let aging = [
+            self.ages_at_ms,
+            forget.map(|since| since + FORGET_MISSING_TAB_MS),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(|at| Duration::from_millis(at.saturating_sub(now_ms)).max(MIN_WAIT));
+        let git = tabs
+            .iter()
+            .filter(|_| attended)
+            .filter_map(|tab| self.directories(tab.focused()).1)
+            .map(|directory| {
+                self.git.get(&directory).map_or(MIN_WAIT, |(at, _)| {
+                    GIT_TTL.saturating_sub(at.elapsed()).max(MIN_WAIT)
+                })
+            })
+            .min();
+        [retry, save, aging, git].into_iter().flatten().min()
     }
 
     /// The directories [`Self::build`] shows the git status of whose status is not known or
@@ -1019,6 +1073,110 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// The board is looked at again by itself only when time alone changes
+    /// what it shows, exactly then.
+    #[test]
+    fn only_what_time_changes_is_looked_at_again_unasked() {
+        let mut board = StatusBoard::default();
+        board.load_attention(Loaded::Nothing);
+        let bytes = board.attention_to_save(0, false).unwrap();
+        board.attention_written(bytes, true);
+        let tabs = [tab(1, &[(11, true, None)])];
+        board.apply_signals(
+            &[RetainedSignals {
+                pane_id: Uuid::from_u128(11),
+                ..RetainedSignals::default()
+            }],
+            0,
+        );
+        board.build_with(&tabs, &BTreeSet::new(), 10_000, &mut |_| None);
+        assert_eq!(board.next_look(&tabs, false, 10_000), None, "nobody looks");
+        // Attached clients see the directory's git status no older than its TTL.
+        let git = board.next_look(&tabs, true, 10_000).unwrap();
+        assert!(git <= GIT_TTL && git > GIT_TTL / 2, "{git:?}");
+
+        // Output of a running command counts as work until it is old.
+        let running = [tab(1, &[(12, true, Some("make"))])];
+        for screen_revision in [1, 2] {
+            board.apply_signals(
+                &[RetainedSignals {
+                    pane_id: Uuid::from_u128(12),
+                    screen_revision,
+                    ..RetainedSignals::default()
+                }],
+                20_000,
+            );
+        }
+        let state = |board: &mut StatusBoard, now_ms| {
+            board.build_with(&running, &BTreeSet::new(), now_ms, &mut |_| None)[0].state
+        };
+        assert_eq!(state(&mut board, 20_100), TabState::Working);
+        let ages = board.next_look(&running, false, 20_100).unwrap();
+        assert_eq!(ages, Duration::from_millis(2_900));
+        assert_eq!(state(&mut board, 22_999), TabState::Working);
+        assert_eq!(state(&mut board, 20_100 + 2_900), TabState::Idle);
+        assert_eq!(board.next_look(&running, false, 23_000), None);
+
+        // A changed attention book is written once its interval allows.
+        board.attention_changed = true;
+        board.saved_at_ms = Some(23_000);
+        assert_eq!(
+            board.next_look(&running, false, 24_000),
+            Some(Duration::from_millis(SAVE_INTERVAL_MS - 1_000))
+        );
+        // A book not read yet is asked for again.
+        assert_eq!(StatusBoard::default().next_look(&[], false, 0), Some(RETRY));
+    }
+
+    /// An agent that stopped working has finished once it stays idle, without
+    /// another signal.
+    #[test]
+    fn a_finish_settles_at_its_time() {
+        let idle = Observation {
+            agent: Some(AgentSignal {
+                activity: AgentActivity::Idle,
+                changed_at_ms: 5_000,
+                finished_at_ms: Some(5_000),
+            }),
+            ..Observation::default()
+        };
+        assert_eq!(idle.ages_at_ms(5_100), Some(6_500));
+        assert_eq!(idle.ages_at_ms(6_500), None);
+    }
+
+    /// Also of an agent whose tab shows another one: it goes along when its
+    /// pane moves.
+    #[test]
+    fn a_finish_the_tab_does_not_show_settles_at_its_time_too() {
+        let agent = |pane, state, finished_at_ms| PaneAgent {
+            session_id: Uuid::from_u128(9),
+            pane_id: Uuid::from_u128(pane),
+            agent: "claude".into(),
+            state,
+            source: bmux_agents_plugin_api::agent_states::AgentSource::Report,
+            rule: None,
+            message: None,
+            changed_at_ms: 5_000,
+            finished_at_ms,
+            background_shell_count: None,
+            background_shell_since_ms: None,
+        };
+        let tabs = [tab(1, &[(21, true, None), (22, false, None)])];
+        let mut board = StatusBoard::default();
+        board.load_attention(Loaded::Nothing);
+        board.set_agents(&AgentSnapshot {
+            panes: vec![
+                agent(21, AgentState::Blocked, None),
+                agent(22, AgentState::Idle, Some(5_000)),
+            ],
+            revision: 1,
+        });
+        states(&mut board, &tabs, 5_100);
+        assert_eq!(board.ages_at_ms, Some(6_500));
+        states(&mut board, &tabs, 6_500);
+        assert_eq!(board.ages_at_ms, None);
     }
 
     /// Each tab's bells are its panes' retained counts summed, published

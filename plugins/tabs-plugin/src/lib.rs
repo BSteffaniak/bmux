@@ -1136,6 +1136,7 @@ impl Plugin for TabsPlugin {
             settings,
             runtime_state: self.runtime_state.clone(),
             attachments: self.attachments.clone(),
+            status_changed: Arc::default(),
         };
         let board = StatusBoardHandle::default();
         *self
@@ -1690,6 +1691,7 @@ async fn apply_catalog_batch(shared: &TabsSharedState, steps: &[CatalogStep]) {
     // Tab create/rename/close, selection and workspace changes can change
     // attachments' projections; schedule once per coalesced batch.
     shared.attachments.schedule();
+    shared.status_changed.notify_one();
 }
 
 /// Subscribe to a catalog channel once it is registered; pending forever
@@ -3189,9 +3191,115 @@ async fn list_tabs_with_states(
         .collect())
 }
 
-/// Follow pane signals and publish each tab's status once a second when it
-/// changed (`tabs-status`). Without an in-process bus there is nothing to
-/// follow or publish to, and the observer is not started.
+/// How soon after a signal, at most, the statuses show what it changed.
+const STATUS_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What other plugins retain that the statuses show or depend on. Each may
+/// be registered late, or again; without its plugin it never is.
+struct StatusStates {
+    /// Which agent runs in each pane.
+    agents: Option<
+        switchy_async::sync::watch::Receiver<
+            Arc<bmux_agents_plugin_api::agent_states::AgentSnapshot>,
+        >,
+    >,
+    /// Each tab's apps, from the ports plugin. It publishes serialized state
+    /// (it may be a dynamic library), so this reads the JSON form.
+    apps: Option<switchy_async::sync::watch::Receiver<Arc<bmux_plugin::JsonPluginEvent>>>,
+    /// Which clients are attached, and whether anyone looks at them.
+    watching: Option<
+        switchy_async::sync::watch::Receiver<
+            Arc<bmux_clients_plugin_api::clients_watching_v1::Watching>,
+        >,
+    >,
+    /// Whether any client is attached; one may be while nobody tells.
+    attended: bool,
+}
+
+impl StatusStates {
+    const fn new() -> Self {
+        Self {
+            agents: None,
+            apps: None,
+            watching: None,
+            attended: true,
+        }
+    }
+
+    /// Resolves once one of them changed, taken into `board`. Returns whether
+    /// to show it at once: agents and apps change at their own pace.
+    async fn changed(&mut self, bus: &bmux_plugin::EventBus, board: &StatusBoardHandle) -> bool {
+        let agents_kind = bmux_agents_plugin_api::agent_states::STATE_KIND;
+        let apps_kind = bmux_ports_plugin_api::ports_apps::STATE_KIND;
+        let watching_kind = bmux_clients_plugin_api::clients_watching_v1::STATE_KIND;
+        let now = switchy_async::select! {
+            ready = bus.subscribe_state_when_registered(&agents_kind), if self.agents.is_none() => {
+                self.agents = ready.ok().map(|(_, receiver)| receiver);
+                false
+            }
+            ready = bus.subscribe_state_json_when_registered(&apps_kind), if self.apps.is_none() => {
+                self.apps = ready.ok().map(|(_, receiver)| receiver);
+                false
+            }
+            ready = bus.subscribe_state_when_registered(&watching_kind), if self.watching.is_none() => {
+                self.watching = ready.ok().map(|(_, receiver)| receiver);
+                false
+            }
+            open = agents_changed(&mut self.agents) => {
+                if !open {
+                    self.agents = None;
+                }
+                open
+            }
+            open = agents_changed(&mut self.apps) => {
+                if !open {
+                    self.apps = None;
+                }
+                open
+            }
+            open = agents_changed(&mut self.watching) => {
+                if !open {
+                    self.watching = None;
+                }
+                false
+            }
+        };
+        if let Ok(mut board) = board.lock() {
+            if let Some(agents) = &self.agents {
+                board.set_agents(&agents.borrow());
+            }
+            if let Some(apps) = &self.apps {
+                board.set_apps(&apps_snapshot(&apps.borrow()));
+            }
+        }
+        self.attended = self.watching.as_ref().is_none_or(is_attended);
+        now
+    }
+}
+
+/// Whether any client is attached, looked at or not.
+fn is_attended(
+    watching: &switchy_async::sync::watch::Receiver<
+        Arc<bmux_clients_plugin_api::clients_watching_v1::Watching>,
+    >,
+) -> bool {
+    let watching = watching.borrow();
+    !watching.watched.is_empty() || !watching.unwatched.is_empty()
+}
+
+/// Resolves at `due`; never without one.
+async fn until(due: Option<rt::time::Instant>) {
+    match due {
+        Some(due) => rt::time::sleep_until(due).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Follow what the tabs' statuses are made of and publish them when they
+/// changed (`tabs-status`): at once or within [`STATUS_PAUSE`] of a signal,
+/// and when they change with time ([`status::StatusBoard::next_look`]).
+/// Without an in-process bus there is nothing to follow or publish to, and
+/// the observer is not started.
 fn spawn_status_observer(
     tasks: &bmux_plugin_sdk::HostAsyncHandle,
     shared: TabsSharedState,
@@ -3211,22 +3319,13 @@ fn spawn_status_observer(
             }
             let terminal_kind = pane_runtime_terminal_events::EVENT_KIND;
             let pane_kind = pane_runtime_events::EVENT_KIND;
-            let agents_kind = bmux_agents_plugin_api::agent_states::STATE_KIND;
-            let apps_kind = bmux_ports_plugin_api::ports_apps::STATE_KIND;
             let mut terminal = None;
             let mut panes = None;
-            // Without the agents plugin this never registers, and tabs carry
-            // no agent.
-            let mut agents = None;
-            // Likewise the ports plugin and each tab's apps. It publishes
-            // serialized state (it may be a dynamic library), so this reads
-            // the JSON form.
-            let mut apps = None;
-            // Late ticks are skipped (each tick resets its interval), not
-            // caught up in a burst.
-            let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
+            let mut states = StatusStates::new();
             // How soon a change a pane signalled is shown, at most.
-            let mut refresh = rt::time::interval(std::time::Duration::from_millis(250));
+            let mut refresh = rt::time::interval(STATUS_PAUSE);
+            // When the statuses change by themselves next.
+            let mut due = Some(rt::time::Instant::now());
             let mut dirty = false;
             loop {
                 switchy_async::select! {
@@ -3234,48 +3333,20 @@ fn spawn_status_observer(
                     () = cancellation.cancelled() => return Ok(()),
                     ready = bus.subscribe_when_registered::<TerminalEvent>(&terminal_kind), if terminal.is_none() => {
                         terminal = ready.ok();
+                        // What was sent before is retained: read it.
+                        dirty = true;
                     }
                     ready = bus.subscribe_when_registered::<PaneEvent>(&pane_kind), if panes.is_none() => {
                         panes = ready.ok();
+                        // What was sent before is retained: read it.
+                        dirty = true;
                     }
-                    ready = bus.subscribe_state_when_registered::<bmux_agents_plugin_api::agent_states::AgentSnapshot>(&agents_kind), if agents.is_none() => {
-                        if let Ok((current, receiver)) = ready {
-                            if let Ok(mut board) = board.lock() {
-                                board.set_agents(&current);
-                            }
-                            agents = Some(receiver);
+                    now = states.changed(&bus, &board) => {
+                        if now {
+                            due = publish_tab_status(&shared, &board, states.attended).await;
+                        } else {
+                            dirty = true;
                         }
-                    }
-                    ready = bus.subscribe_state_json_when_registered(&apps_kind), if apps.is_none() => {
-                        if let Ok((current, receiver)) = ready {
-                            if let Ok(mut board) = board.lock() {
-                                board.set_apps(&apps_snapshot(&current));
-                            }
-                            apps = Some(receiver);
-                        }
-                    }
-                    changed = agents_changed(&mut apps) => {
-                        let Some(receiver) = apps.as_ref().filter(|_| changed) else {
-                            apps = None;
-                            continue;
-                        };
-                        let snapshot = apps_snapshot(&receiver.borrow().clone());
-                        if let Ok(mut board) = board.lock() {
-                            board.set_apps(&snapshot);
-                        }
-                        publish_tab_status(&shared, &board).await;
-                    }
-                    changed = agents_changed(&mut agents) => {
-                        let Some(receiver) = agents.as_ref().filter(|_| changed) else {
-                            agents = None;
-                            continue;
-                        };
-                        let snapshot = receiver.borrow().clone();
-                        if let Ok(mut board) = board.lock() {
-                            board.set_agents(&snapshot);
-                        }
-                        // Agent states change at their own pace: show them now.
-                        publish_tab_status(&shared, &board).await;
                     }
                     // Events only say a pane may have changed: the status
                     // reads each pane's retained signals, so missing some
@@ -3298,14 +3369,14 @@ fn spawn_status_observer(
                         }
                         dirty = true;
                     },
+                    () = shared.status_changed.notified() => dirty = true,
                     _ = refresh.tick(), if dirty => {
                         refresh.reset();
                         dirty = false;
-                        publish_tab_status(&shared, &board).await;
+                        due = publish_tab_status(&shared, &board, states.attended).await;
                     }
-                    _ = tick.tick() => {
-                        tick.reset();
-                        publish_tab_status(&shared, &board).await;
+                    () = until(due), if !dirty => {
+                        due = publish_tab_status(&shared, &board, states.attended).await;
                     }
                 }
             }
@@ -3337,10 +3408,10 @@ async fn agents_changed<T: Send + Sync>(
     }
 }
 
-/// Keep every attachment's binding and projection current: on demand (tab,
-/// selection, workspace, view and attach events) and once a second, which
-/// also retires detached or disconnected attachments and picks up selection
-/// changes that announce no event.
+/// Keep every attachment's binding and projection current: when a tab,
+/// selection, workspace, view or follow changes or a client attaches or
+/// detaches, and, in case one of them was not announced, every
+/// [`ATTACHMENTS_CHECK`].
 fn spawn_attachment_refresher(
     tasks: &bmux_plugin_sdk::HostAsyncHandle,
     shared: TabsSharedState,
@@ -3349,19 +3420,133 @@ fn spawn_attachment_refresher(
         .spawn_background(
             "tabs-personal-attachments",
             move |mut cancellation| async move {
+                let bus = tab_events(&shared.runtime_state);
+                let mut selections = SelectionChanges::default();
                 // Late ticks are skipped (each tick resets the interval).
-                let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
+                let mut check = rt::time::interval(ATTACHMENTS_CHECK);
                 loop {
                     switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
-                        _ = tick.tick() => tick.reset(),
+                        _ = check.tick() => {}
                         () = shared.attachments.woken() => {}
+                        () = selections.changed(bus.as_deref()) => {
+                            shared.status_changed.notify_one();
+                        }
                     }
+                    check.reset();
                     refresh_attachments(&shared).await;
                 }
             },
         )
         .map_err(author::Error::failed)
+}
+
+/// How often attachments are looked at although nothing announced a change.
+const ATTACHMENTS_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What announces, besides the tab and workspace catalogs, that a client's
+/// selected tab, follow or attachment changed.
+#[derive(Default)]
+struct SelectionChanges {
+    bindings: Option<
+        switchy_async::sync::broadcast::Receiver<
+            Arc<bmux_contexts_plugin_api::contexts_bindings_events_v1::BindingsEvent>,
+        >,
+    >,
+    cleared: Option<
+        switchy_async::sync::broadcast::Receiver<
+            Arc<bmux_contexts_plugin_api::contexts_selection_events::ClientSelectionEvent>,
+        >,
+    >,
+    clients: Option<
+        switchy_async::sync::broadcast::Receiver<
+            Arc<bmux_clients_plugin_api::clients_events::ClientEvent>,
+        >,
+    >,
+    watching: Option<
+        switchy_async::sync::watch::Receiver<
+            Arc<bmux_clients_plugin_api::clients_watching_v1::Watching>,
+        >,
+    >,
+    /// The bus closed: nothing more is announced.
+    closed: bool,
+}
+
+impl SelectionChanges {
+    /// Resolves once any of them may have changed since the last time, a
+    /// channel's (re)registration included; pending without a bus.
+    async fn changed(&mut self, bus: Option<&bmux_plugin::EventBus>) {
+        use bmux_clients_plugin_api::{clients_events, clients_watching_v1};
+        use bmux_contexts_plugin_api::{contexts_bindings_events_v1, contexts_selection_events};
+        let Some(bus) = bus.filter(|_| !self.closed) else {
+            return std::future::pending().await;
+        };
+        let (bindings, cleared, clients, watching) = (
+            contexts_bindings_events_v1::EVENT_KIND,
+            contexts_selection_events::EVENT_KIND,
+            clients_events::EVENT_KIND,
+            clients_watching_v1::STATE_KIND,
+        );
+        switchy_async::select! {
+            ready = bus.subscribe_when_registered(&bindings), if self.bindings.is_none() => {
+                self.bindings = self.subscribed(ready);
+            }
+            ready = bus.subscribe_when_registered(&cleared), if self.cleared.is_none() => {
+                self.cleared = self.subscribed(ready);
+            }
+            ready = bus.subscribe_when_registered(&clients), if self.clients.is_none() => {
+                self.clients = self.subscribed(ready);
+            }
+            ready = bus.subscribe_state_when_registered(&watching), if self.watching.is_none() => {
+                self.watching = self.subscribed(ready).map(|(_, receiver)| receiver);
+            }
+            () = announced(&mut self.bindings) => {}
+            () = announced(&mut self.cleared) => {}
+            () = announced(&mut self.clients) => {}
+            changed = agents_changed(&mut self.watching) => {
+                if !changed {
+                    self.watching = None;
+                }
+            }
+        }
+        // One tab switch announces itself several times.
+        drain(&mut self.bindings);
+        drain(&mut self.cleared);
+        drain(&mut self.clients);
+    }
+
+    /// A subscription made once its channel was registered.
+    fn subscribed<T>(&mut self, ready: Result<T, bmux_plugin::EventBusError>) -> Option<T> {
+        ready
+            .inspect_err(|error| {
+                switchy_log::debug!(%error, "changes of the clients' tabs are not followed");
+                self.closed = true;
+            })
+            .ok()
+    }
+}
+
+/// Resolves when `channel` announced something, lagged or closed (it is
+/// forgotten then); pending while not subscribed.
+async fn announced<E: Send + Sync>(
+    channel: &mut Option<switchy_async::sync::broadcast::Receiver<Arc<E>>>,
+) {
+    if matches!(
+        receive_catalog_event(channel).await,
+        Err(switchy_async::sync::broadcast::error::RecvError::Closed)
+    ) {
+        *channel = None;
+    }
+}
+
+fn drain<E>(channel: &mut Option<switchy_async::sync::broadcast::Receiver<Arc<E>>>) {
+    use switchy_async::sync::broadcast::error::TryRecvError;
+    if let Some(channel) = channel {
+        while !matches!(
+            channel.try_recv(),
+            Err(TryRecvError::Empty | TryRecvError::Closed)
+        ) {}
+    }
 }
 
 async fn refresh_attachments(shared: &TabsSharedState) {
@@ -3525,7 +3710,14 @@ async fn attention_to_load(
         })
 }
 
-async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle) {
+/// Publish the statuses when they changed. Returns when they may change next
+/// although nothing signals it; somebody is `attended` to see git statuses.
+async fn publish_tab_status(
+    shared: &TabsSharedState,
+    board: &StatusBoardHandle,
+    attended: bool,
+) -> Option<rt::time::Instant> {
+    let retry = || Some(rt::time::Instant::now() + status::RETRY);
     let caller = &shared.caller;
     // Everything the board needs from other plugins is read before it is
     // locked.
@@ -3534,7 +3726,7 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
         Err(error) => {
             // Taking a failed listing for no tabs would forget them all.
             switchy_log::debug!(%error, "tabs status skipped: tabs not listed");
-            return;
+            return retry();
         }
     };
     let signals = pane_signals(caller).await;
@@ -3546,7 +3738,7 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
     let now_ms = status::now_ms();
     let stale = {
         let Ok(mut locked) = board.lock() else {
-            return;
+            return retry();
         };
         if let Some(loaded) = loaded {
             locked.load_attention(loaded);
@@ -3555,7 +3747,11 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
         if let Some(signals) = &signals {
             locked.apply_signals(signals, now_ms);
         }
-        locked.stale_git(&tabs)
+        if attended {
+            locked.stale_git(&tabs)
+        } else {
+            Vec::new()
+        }
     };
     // The board is not locked while git runs in the focused panes' directories.
     let mut probed = Vec::with_capacity(stale.len());
@@ -3565,7 +3761,7 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
     }
     let (statuses, bells, notifications, changed) = {
         let Ok(mut locked) = board.lock() else {
-            return;
+            return retry();
         };
         for (directory, status) in probed {
             locked.record_git(directory, status);
@@ -3600,8 +3796,21 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
         );
     }
     save_attention_if_due(caller, board, now_ms, false).await;
+    let next = {
+        let Ok(locked) = board.lock() else {
+            return retry();
+        };
+        let wait = locked.next_look(&tabs, attended, status::now_ms());
+        // Its listing was not complete: nothing says when it will be.
+        let wait = if signals.is_none() {
+            wait.into_iter().chain([status::RETRY]).min()
+        } else {
+            wait
+        };
+        wait.map(|wait| rt::time::Instant::now() + wait)
+    };
     if !changed {
-        return;
+        return next;
     }
     let snapshot = bmux_tabs_plugin_api::tabs_status::TabStatusSnapshot {
         tabs: statuses,
@@ -3611,6 +3820,7 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
     if let Some(events) = tab_events(&shared.runtime_state) {
         let _ = events.publish_state(&bmux_tabs_plugin_api::tabs_status::STATE_KIND, snapshot);
     }
+    next
 }
 
 /// Monotonic counter for the tabs-list state channel.
@@ -4916,6 +5126,9 @@ struct TabsSharedState {
     caller: bmux_plugin_sdk::PluginHostServices,
     runtime_state: TabRuntimeStateHandle,
     attachments: AttachmentsHandle,
+    /// Something the tab statuses show may have changed that the status
+    /// observer does not follow itself: the tabs, or who looks at which.
+    status_changed: Arc<switchy_async::sync::Notify>,
 }
 
 /// Read the zoomed pane for `session` from the pane-runtime plugin's

@@ -1,7 +1,7 @@
 //! What deserves the user's look in each tab, whether anyone has looked, and
 //! the one state every view shows for the tab.
 //!
-//! The status board observes each tab's signals once per refresh. Three
+//! The status board observes each tab's signals whenever one may have changed. Three
 //! things that happen in a tab are recorded as numbered events, once each:
 //!
 //! * **finished**: its agent went from working to idle and stayed idle for
@@ -236,6 +236,15 @@ impl AgentSignal {
                 && now_ms.saturating_sub(*finished) >= FINISH_SETTLE_MS
         })
     }
+
+    /// When, after `now_ms`, it will have [finished](Self::finish) if it stays
+    /// idle.
+    pub fn finishes_at_ms(&self, now_ms: u64) -> Option<u64> {
+        self.finished_at_ms
+            .filter(|_| self.activity == AgentActivity::Idle)
+            .map(|finished| finished + FINISH_SETTLE_MS)
+            .filter(|at| *at > now_ms)
+    }
 }
 
 /// What the board knows about a tab on one refresh.
@@ -261,6 +270,23 @@ impl Observation {
                 .filter(|exit| exit.status != 0)
                 .map(|exit| exit.at_ms),
         ]
+    }
+
+    /// When, after `now_ms`, what the tab shows changes although nothing it
+    /// observes does: its idle agent has finished, or its output is no longer
+    /// recent.
+    #[must_use]
+    pub fn ages_at_ms(&self, now_ms: u64) -> Option<u64> {
+        let finishes = self.agent.and_then(|agent| agent.finishes_at_ms(now_ms));
+        let quiet = self
+            .output_at_ms
+            .filter(|_| self.agent.is_none() && self.running)
+            .map(|output| output + WORKING_WINDOW_MS);
+        [finishes, quiet]
+            .into_iter()
+            .flatten()
+            .filter(|at| *at > now_ms)
+            .min()
     }
 }
 
