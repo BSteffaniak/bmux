@@ -916,7 +916,7 @@ dependencies = [
 [[package]]
 name = "switchy_unicode_normalization"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#ae29d9b1eebf659f571b86344bb345e4944a292f"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#41819ef8bdaf85b16ba25b3ac28873d28ba7228e"
 
 [[package]]
 name = "switchy_uuid"

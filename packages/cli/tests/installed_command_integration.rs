@@ -261,7 +261,11 @@ fn starts_itself(home: &Home) {
     let expected = "bmuxjs true\n[\"bench\",\"-v\",\"--config\",\"none.toml\"]\ntrue\n1\n";
     home.expect(&["js", "again.js"], "", expected, 0);
     home.expect(
-        &["js", "-p", "String(require('child_process').execFileSync(process.execPath, ['bench'])).trim()"],
+        &[
+            "js",
+            "-p",
+            "String(require('child_process').execFileSync(process.execPath, ['bench'])).trim()",
+        ],
         "",
         "a script\n",
         0,
