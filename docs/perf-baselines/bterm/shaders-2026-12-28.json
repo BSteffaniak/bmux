@@ -1,0 +1,257 @@
+{
+ "schema_version": 1,
+ "recorded": "2026-12-28",
+ "before_commit": "f4b8ccf67",
+ "after_commit": "242939fda (follow-ups on d410747cf)",
+ "machine": {
+  "cpu": "AMD Ryzen 9 7945HX (16 cores, 32 threads)",
+  "os": "NixOS, Linux 6.12",
+  "gpu_used": "AMD Radeon 610M (RADV, Mesa 25.2.6)",
+  "note": "load average 7.4 falling to 1.2; another bmux server used about 55 % of a core throughout"
+ },
+ "build": "release (opt-level 3, codegen-units 1, no LTO)",
+ "method": "scripts/perf-bterm-keys.py in a private compositor, 1920x1080, 100 keys a round, four rounds with the order turned each time; scripts/perf-bterm-idle.py once, 15 s. Present is when bterm hands the frame over: the GPU's own time comes after it.",
+ "keys": {
+  "before": {
+   "key_to_frame_us": [
+    {
+     "p50_ms": 1.066,
+     "p95_ms": 1.281,
+     "p99_ms": 2.201
+    },
+    {
+     "p50_ms": 0.997,
+     "p95_ms": 1.199,
+     "p99_ms": 2.175
+    },
+    {
+     "p50_ms": 1.058,
+     "p95_ms": 1.4,
+     "p99_ms": 1.507
+    },
+    {
+     "p50_ms": 0.984,
+     "p95_ms": 1.194,
+     "p99_ms": 1.247
+    }
+   ],
+   "key_to_present_us": [
+    {
+     "p50_ms": 1.552,
+     "p95_ms": 1.99,
+     "p99_ms": 3.633
+    },
+    {
+     "p50_ms": 1.555,
+     "p95_ms": 1.8,
+     "p99_ms": 2.888
+    },
+    {
+     "p50_ms": 1.635,
+     "p95_ms": 1.996,
+     "p99_ms": 2.11
+    },
+    {
+     "p50_ms": 1.513,
+     "p95_ms": 1.789,
+     "p99_ms": 2.192
+    }
+   ]
+  },
+  "after, no shader": {
+   "key_to_frame_us": [
+    {
+     "p50_ms": 0.978,
+     "p95_ms": 1.211,
+     "p99_ms": 1.53
+    },
+    {
+     "p50_ms": 0.972,
+     "p95_ms": 1.272,
+     "p99_ms": 1.584
+    },
+    {
+     "p50_ms": 0.825,
+     "p95_ms": 1.121,
+     "p99_ms": 1.285
+    },
+    {
+     "p50_ms": 0.964,
+     "p95_ms": 1.211,
+     "p99_ms": 1.668
+    }
+   ],
+   "key_to_present_us": [
+    {
+     "p50_ms": 1.462,
+     "p95_ms": 1.825,
+     "p99_ms": 2.574
+    },
+    {
+     "p50_ms": 1.506,
+     "p95_ms": 1.967,
+     "p99_ms": 3.93
+    },
+    {
+     "p50_ms": 1.267,
+     "p95_ms": 1.729,
+     "p99_ms": 2.113
+    },
+    {
+     "p50_ms": 1.502,
+     "p95_ms": 1.868,
+     "p99_ms": 2.197
+    }
+   ]
+  },
+  "after, crt subtle": {
+   "key_to_frame_us": [
+    {
+     "p50_ms": 1.044,
+     "p95_ms": 1.527,
+     "p99_ms": 5.99
+    },
+    {
+     "p50_ms": 1.012,
+     "p95_ms": 1.212,
+     "p99_ms": 1.637
+    },
+    {
+     "p50_ms": 1.057,
+     "p95_ms": 1.392,
+     "p99_ms": 1.775
+    },
+    {
+     "p50_ms": 1.028,
+     "p95_ms": 1.173,
+     "p99_ms": 1.489
+    }
+   ],
+   "key_to_present_us": [
+    {
+     "p50_ms": 1.609,
+     "p95_ms": 2.252,
+     "p99_ms": 7.566
+    },
+    {
+     "p50_ms": 1.627,
+     "p95_ms": 2.002,
+     "p99_ms": 2.377
+    },
+    {
+     "p50_ms": 1.656,
+     "p95_ms": 2.169,
+     "p99_ms": 2.534
+    },
+    {
+     "p50_ms": 1.643,
+     "p95_ms": 1.907,
+     "p99_ms": 2.079
+    }
+   ]
+  },
+  "after, crt amber": {
+   "key_to_frame_us": [
+    {
+     "p50_ms": 1.06,
+     "p95_ms": 1.192,
+     "p99_ms": 1.703
+    },
+    {
+     "p50_ms": 0.933,
+     "p95_ms": 1.318,
+     "p99_ms": 1.676
+    },
+    {
+     "p50_ms": 0.892,
+     "p95_ms": 1.149,
+     "p99_ms": 1.247
+    },
+    {
+     "p50_ms": 0.909,
+     "p95_ms": 1.209,
+     "p99_ms": 1.597
+    }
+   ],
+   "key_to_present_us": [
+    {
+     "p50_ms": 1.805,
+     "p95_ms": 2.015,
+     "p99_ms": 2.5
+    },
+    {
+     "p50_ms": 1.482,
+     "p95_ms": 2.143,
+     "p99_ms": 2.776
+    },
+    {
+     "p50_ms": 1.459,
+     "p95_ms": 1.845,
+     "p99_ms": 2.016
+    },
+    {
+     "p50_ms": 1.433,
+     "p95_ms": 2.008,
+     "p99_ms": 4.828
+    }
+   ]
+  }
+ },
+ "idle_window": {
+  "before": {
+   "cpu_percent": 0.0,
+   "wakeups_per_s": 2.0,
+   "rss_mib": 161
+  },
+  "after, no shader": {
+   "cpu_percent": 0.0,
+   "wakeups_per_s": 2.0,
+   "rss_mib": 167
+  },
+  "after, crt subtle": {
+   "cpu_percent": 0.0,
+   "wakeups_per_s": 2.53,
+   "rss_mib": 177
+  },
+  "after, crt amber": {
+   "cpu_percent": 1.933,
+   "wakeups_per_s": 400.66,
+   "rss_mib": 176
+  }
+ },
+ "gpu_ms_a_frame": {
+  "note": "measured apart, on the same GPU while the machine was in use. 1080p is from before the tube left out unused work, 2160p after it; looks not in the 2160p list changed by less than 9 %",
+  "1080p": {
+   "crt": {
+    "subtle": 4.14,
+    "amber": 5.46,
+    "green": 5.54,
+    "white": 4.98,
+    "apple2": 8.83,
+    "vt220": 5.26,
+    "ibm3278": 5.87,
+    "futuristic": 4.97,
+    "off-axis": 7.43
+   },
+   "scanlines": 1.01,
+   "bloom": 1.72,
+   "vignette": 0.34,
+   "chromatic": 0.52,
+   "film-grain": 0.42,
+   "pixelate": 2.39,
+   "cursor-trail": 0.38,
+   "focus-dim": 0.92,
+   "bell-flash": 0.31,
+   "color-vision": 1.09
+  },
+  "2160p": {
+   "crt": {
+    "subtle": 12.5,
+    "vt220": 23.5,
+    "ibm3278": 25.8,
+    "apple2": 36.4,
+    "off-axis": 22.7
+   }
+  }
+ }
+}
