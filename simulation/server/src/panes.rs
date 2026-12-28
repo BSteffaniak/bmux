@@ -284,6 +284,25 @@ pub fn lost(
     }
 }
 
+/// Whether `answer` is that the system could not start a process, which a run whose terminals
+/// have faults (`SIMULATOR_PTY_FAULTS`) makes happen. Only the simulated kernel says this, so
+/// nothing else is excused.
+pub fn no_process(answer: &impl std::fmt::Debug) -> bool {
+    format!("{answer:?}").contains("simulated fault: cannot start another process")
+}
+
+/// Whether `answer` is that a line may not have arrived, as the pane took no input for two
+/// seconds. A shell here always reads, but where terminals have faults (`SIMULATOR_PTY_FAULTS`)
+/// a write that is interrupted or cut short takes the server more turns, on a machine where one
+/// may last long.
+fn not_confirmed(answer: &impl std::fmt::Debug) -> bool {
+    let answer = format!("{answer:?}");
+    // simulation-safe: a setting of the run, which its machine has no variable for
+    std::env::var_os("SIMULATOR_PTY_FAULTS").is_some()
+        && (answer.contains("the pane stopped reading its input; delivery unconfirmed")
+            || answer.contains("the pane is not reading its input; input not delivered"))
+}
+
 /// The pane the clients share, opened by the first that needs it: again when its server died
 /// before it was saved.
 async fn shared_pane(machine: &Machine, current: &mut Connected) -> Result<Pane, Lost> {
@@ -294,14 +313,18 @@ async fn shared_pane(machine: &Machine, current: &mut Connected) -> Result<Pane,
         *shared = Some((current.downs, pane));
         return Ok(pane);
     }
-    let opened =
-        match pane_runtime_commands::client::new_session_with_runtime(&mut current.client, None)
-            .await
-        {
-            Ok(Ok(opened)) => opened,
+    let opened = loop {
+        let answer =
+            pane_runtime_commands::client::new_session_with_runtime(&mut current.client, None)
+                .await;
+        match answer {
+            Ok(Ok(opened)) => break opened,
+            // Its shell could not start, so there is no session: somebody asks again.
+            Ok(Err(error)) if no_process(&error) => {}
             Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "opening a session", error)),
             Err(error) => return Err(lost(machine, Invariant::Echoed, current, "opening a session", error)),
-        };
+        }
+    };
     let session = opened.session_id;
     let listed =
         match pane_runtime_state::client::list_panes(&mut current.client, Some(session)).await {
@@ -341,12 +364,47 @@ async fn type_line(machine: &Machine, client: &mut Attached, line: &str) -> Resu
             Err(error) => return Err(lost(machine, Invariant::Echoed, current, "attaching", error)),
         }
     }
-    let data = format!("{line}\n").into_bytes();
-    match attach_runtime_commands::client::attach_input(&mut current.client, session, data).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "typing", error)),
-        Err(error) => return Err(lost(machine, Invariant::Echoed, current, "typing", error)),
+    let mut data = format!("{line}\n").into_bytes();
+    let deadline = switchy_time::Instant::now() + SETTLE;
+    // Held by the client that restarts the pane, so that none restarts what another just did.
+    let mut repairing = None;
+    loop {
+        let answer = attach_runtime_commands::client::attach_input(
+            &mut current.client,
+            session,
+            data.clone(),
+        )
+        .await;
+        match answer {
+            Ok(Ok(_)) => break,
+            Ok(Err(error)) if no_process(&error) && repairing.is_none() => {
+                repairing = Some(machine.panes.shared.lock().await);
+            }
+            // The pane came back without its shell, and says why: somebody restarts it.
+            Ok(Err(error)) if no_process(&error) => {
+                let answer = pane_runtime_commands::client::restart_pane(
+                    &mut current.client,
+                    session,
+                    Some(pane),
+                )
+                .await;
+                match answer {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "restarting a pane", error)),
+                    Err(error) => return Err(lost(machine, Invariant::Echoed, current, "restarting a pane", error)),
+                }
+            }
+            Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "typing", error)),
+            // Whoever typed it types it again, on a line of its own: a part of it may be there.
+            // A pane that takes nothing for long is a finding, with faults too.
+            Err(error) if not_confirmed(&error) && !deadline.remaining().is_zero() => {
+                data = format!("\n{line}\n").into_bytes();
+                switchy_async::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => return Err(lost(machine, Invariant::Echoed, current, "typing", error)),
+        }
     }
+    drop(repairing);
     let expected = format!("got:{line}");
     let deadline = switchy_time::Instant::now() + SETTLE;
     loop {

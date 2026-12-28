@@ -16,7 +16,7 @@ use crate::{
     Connected, Invariant, Machine, connect, draw,
     host::SETTLE,
     one_in,
-    panes::{Lost, lost},
+    panes::{Lost, lost, no_process},
 };
 
 /// `git status` in a repository with one change; one in ten never answers.
@@ -245,6 +245,27 @@ fn done<T, R: std::fmt::Debug, E: std::fmt::Debug>(
     }
 }
 
+/// Whether a tab that could not be made is not there: invariant 11.
+async fn not_listed(machine: &Machine, current: &mut Connected, name: &str) -> Result<(), Lost> {
+    match tabs_state::client::list_tabs(&mut current.client, None).await {
+        Ok(entries) if entries.iter().any(|entry| entry.name == name) => Err(lost(
+            machine,
+            Invariant::Arranged,
+            current,
+            "refusing a tab",
+            entries,
+        )),
+        Ok(_) => Ok(()),
+        Err(error) => Err(lost(
+            machine,
+            Invariant::Arranged,
+            current,
+            "listing tabs",
+            error,
+        )),
+    }
+}
+
 /// Make, name or move a tab, and see the server list what it answered: invariant 11.
 async fn change(machine: &Machine, current: &mut Connected, number: u64) -> Result<(), Lost> {
     let known = machine.tabs.state().known();
@@ -255,8 +276,17 @@ async fn change(machine: &Machine, current: &mut Connected, number: u64) -> Resu
     let name = format!("tab-{number}");
     let made = expected.len() < 2 || one_in(3);
     if made {
-        let answer = tabs_commands::client::new_tab(&mut current.client, Some(name.clone())).await;
-        let ack = done(machine, current, "a new tab", answer)?;
+        let ack = loop {
+            let answer =
+                tabs_commands::client::new_tab(&mut current.client, Some(name.clone())).await;
+            match answer {
+                // Its shell could not start: it is not there, and somebody asks again.
+                Ok(Err(refused)) if no_process(&refused) => {
+                    not_listed(machine, current, &name).await?;
+                }
+                answer => break done(machine, current, "a new tab", answer)?,
+            }
+        };
         let Some(id) = ack.id.as_deref().and_then(|id| Uuid::parse_str(id).ok()) else {
             return Err(lost(
                 machine,
