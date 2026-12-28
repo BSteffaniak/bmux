@@ -254,6 +254,58 @@ impl LiveSource for Counted {
     }
 }
 
+/// Reads while an editor has just emptied the file and not written it yet, when told to.
+struct MidWrite(Layered<Settings>, PathBuf, Arc<AtomicUsize>);
+impl LiveSource for MidWrite {
+    type Value = Settings;
+    fn read(&mut self) -> Reading {
+        if self.2.swap(0, Ordering::Relaxed) == 0 {
+            return self.0.read();
+        }
+        let text = fs::read(&self.1).unwrap();
+        fs::write(&self.1, "").unwrap();
+        let reading = self.0.read();
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&self.1, text).unwrap();
+        reading
+    }
+    fn decode(
+        &self,
+        document: &bmux_config_composition::Document,
+    ) -> Result<Settings, Box<Problem>> {
+        self.0.decode(document)
+    }
+    fn rules(&self) -> Arc<ReloadRules> {
+        self.0.rules()
+    }
+}
+
+#[test]
+fn a_file_emptied_to_be_written_anew_is_not_taken_for_an_empty_one() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let mid_write = Arc::new(AtomicUsize::new(0));
+    let mut bench = Bench::new(MidWrite(
+        source(&dir),
+        dir.file("global.toml"),
+        mid_write.clone(),
+    ));
+    let live = bench.reloader.live();
+    dir.write("global.toml", "size = 22\n");
+    bench.pass(250);
+    mid_write.store(1, Ordering::Relaxed);
+    bench.pass(100);
+    assert_eq!((live.number(), live.current().size), (1, 1));
+    bench.settle();
+    assert_eq!((live.number(), live.current().size), (2, 22));
+    // Nor by the reading that confirms the last one.
+    mid_write.store(1, Ordering::Relaxed);
+    bench.pass(5000);
+    assert_eq!(mid_write.load(Ordering::Relaxed), 0);
+    bench.settle();
+    assert_eq!((live.number(), live.current().size), (2, 22));
+}
+
 #[test]
 fn a_burst_of_writes_is_read_once_and_an_endless_one_now_and_then() {
     let dir = Dir::new();

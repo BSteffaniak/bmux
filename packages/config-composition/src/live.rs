@@ -475,15 +475,19 @@ impl<S: LiveSource> Reloader<S> {
                 return self.timing.quiet;
             }
         } else if matches!(self.confirm, Confirm::At(at) if now >= at) {
-            self.read(false, true);
+            // Unsettled, it is a change that the next look finds.
+            if !self.read(false, false) {
+                return self.timing.quiet;
+            }
             self.confirm = Confirm::Done;
         } else if !Arc::ptr_eq(&self.rules, &self.source.rules()) {
             self.read(false, true);
         }
         self.timing.interval
     }
-    /// Read the sources and publish what came of it. False when they are invalid but changed
-    /// meanwhile, and so were read in the middle of a write; with `settle` that counts too.
+    /// Read the sources and publish what came of it. False when they changed since the last look,
+    /// and so may have been read in the middle of a write: a file just emptied to be written anew
+    /// is valid too. With `settle` that counts all the same.
     fn read(&mut self, edited: bool, settle: bool) -> bool {
         // Before the reading, so a write during it is seen by the next look.
         let good = self.good.look_again();
@@ -506,6 +510,9 @@ impl<S: LiveSource> Reloader<S> {
             };
             Ok(Some((document.value, snapshot)))
         });
+        if next.is_ok() && !settle && self.seen.look_again() != self.seen {
+            return false;
+        }
         let problem = self.live.problem();
         match next {
             Ok(next) => {
