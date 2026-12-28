@@ -452,8 +452,8 @@ fn ingest_bench_loop() {
 }
 
 /// Memory the pane reader keeps stops growing: replayed until its scrollback is full and then ten
-/// times over (text, and text with Kitty images), its live bytes in the second half of those
-/// rounds stay within 256 KiB of where the half started. Run in release:
+/// times over (text, text scrolled by command, and text with Kitty images), its live bytes in the
+/// second half of those rounds stay within 256 KiB of where the half started. Run in release:
 ///
 /// ```text
 /// cargo test --release -p bmux_pane_runtime_plugin --features image-registry --lib \
@@ -465,10 +465,13 @@ fn ingest_soak() {
     const ROUNDS: usize = 10;
     const SLACK: usize = 256 * 1024;
     let size = size();
-    let plain = corpus::plain_stream(size, 300);
-    let images = kitty_images(size, 300);
+    let sources = [
+        ("plain-stream", corpus::plain_stream(size, 300)),
+        ("su-scroll", corpus::su_scroll(size, 300)),
+        ("kitty-images", kitty_images(size, 300)),
+    ];
     let mut failures = Vec::new();
-    for (name, frames) in [("plain-stream", plain), ("kitty-images", images)] {
+    for (name, frames) in sources {
         let mut reader = Pane::new(size);
         let round = |reader: &mut Pane| {
             for chunk in frames.iter().flat_map(|frame| frame.chunks(READ)) {
