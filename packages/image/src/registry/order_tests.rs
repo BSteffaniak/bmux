@@ -92,11 +92,7 @@ fn check(registry: &ImageRegistry, client: &mut Client, expected: &[u8]) {
     );
     assert_eq!(shades(&registry.projected().unwrap()), expected);
     let capture = registry.capture_history(&mut { usize::MAX }).unwrap();
-    assert_eq!(
-        shades(&capture.project_viewport(0, 20).unwrap()),
-        expected,
-        "frozen"
-    );
+    assert_eq!(shades(&capture.project_viewport(0, 20)), expected, "frozen");
     let same = |row, col| Ok((row, col));
     let mapped = capture.project_mapped(80, 20, &mut { usize::MAX }, same);
     assert_eq!(shades(&mapped.unwrap()), expected, "frozen, mapped");
@@ -112,7 +108,7 @@ fn check(registry: &ImageRegistry, client: &mut Client, expected: &[u8]) {
         .iter()
         .all(|image| image.protocol == ImageProtocol::KittyGraphics)
     {
-        let cut = ImageRegistry::cut_to_window(cut, 80, 20).unwrap();
+        let cut = ImageRegistry::cut_to_window(cut, 80, 20);
         assert_eq!(shades(&cut), expected, "frozen, cut");
     }
 }

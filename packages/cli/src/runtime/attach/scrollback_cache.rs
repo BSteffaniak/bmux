@@ -48,18 +48,17 @@ pub fn project_images(
             .iter()
             .map(bmux_image::PaneImage::from)
             .collect::<Vec<_>>();
-        bmux_image::ImageRegistry::project_row_slice(
+        let sliced = bmux_image::ImageRegistry::project_row_slice(
             &images,
             u16::try_from(start).ok()?,
             u16::try_from(rows).ok()?,
-        )
-        .ok()
-        .map(|images| {
-            images
+        );
+        Some(
+            sliced
                 .iter()
                 .map(bmux_attach_image_protocol::AttachPaneImage::from)
-                .collect()
-        })
+                .collect(),
+        )
     }
     #[cfg(not(any(
         feature = "image-sixel",

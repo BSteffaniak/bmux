@@ -465,7 +465,7 @@ mod pipeline {
         let capture = registry.capture_history(&mut budget).unwrap();
         assert!(budget < 1024 * 1024);
         registry.reset();
-        assert_eq!(capture.project_viewport(2, 10).unwrap().len(), 1);
+        assert_eq!(capture.project_viewport(2, 10).len(), 1);
         assert!(registry.project_viewport(2, 10).unwrap().is_empty());
     }
 

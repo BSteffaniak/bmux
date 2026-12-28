@@ -298,6 +298,11 @@ impl ImageHistorySnapshot {
     /// Mapping returns a viewport-relative row and column; source geometry stays
     /// unchanged. The caller supplies the same captured text mapping for every
     /// placement and charges its work independently of this allocation budget.
+    ///
+    /// Images that cannot be cut to the window are left out.
+    ///
+    /// # Errors
+    /// When `map` fails or the budget is too small.
     pub fn project_mapped(
         &self,
         width: u16,
@@ -315,26 +320,13 @@ impl ImageHistorySnapshot {
             image.position.col = column;
         }
         // Exclude horizontally invisible placements before vertical cropping,
-        // which may decode payloads and must not fail for an invisible image.
+        // which may decode payloads.
         projected
             .registry
             .history
             .retain(|_, (image, _)| image.position.col < width);
-        let mut images = projected.registry.project_viewport(0, height)?;
-        for image in &mut images {
-            let columns = image.cell_size.cols.min(width - image.position.col);
-            if columns < image.cell_size.cols {
-                image.payload.pixels = Some(crate::compositor::clipping::decoded(image)?);
-                image.payload.raw = None;
-                image.pixel_size = crate::compositor::clipping::crop_to_visible(
-                    &mut image.payload,
-                    bmux_tui::geometry::Rect::new(0, 0, image.cell_size.cols, image.cell_size.rows),
-                    bmux_tui::geometry::Rect::new(0, 0, columns, image.cell_size.rows),
-                );
-                image.cell_size.cols = columns;
-                image.payload.raw = Some(encode_projected_payload(image)?.into());
-            }
-        }
+        let mut images = projected.registry.project_showable(0, height);
+        images.retain_mut(|image| cut_to_width(image, width).is_ok());
         Ok(images)
     }
 
@@ -416,9 +408,11 @@ impl ImageHistorySnapshot {
         images.filter_map(|(image, _)| image.payload.raw.as_ref())
     }
 
-    /// Project this capture without observing subsequent output or deletion.
-    pub fn project_viewport(&self, offset: usize, height: u16) -> std::io::Result<Vec<PaneImage>> {
-        self.registry.project_viewport(offset, height)
+    /// Project this capture without observing subsequent output or deletion. Images that cannot
+    /// be cut to the viewport are left out.
+    #[must_use]
+    pub fn project_viewport(&self, offset: usize, height: u16) -> Vec<PaneImage> {
+        self.registry.project_showable(offset, height)
     }
 }
 
@@ -1208,35 +1202,27 @@ impl ImageRegistry {
     }
 
     /// Cut what [`ImageHistorySnapshot::placed_in_window`] gave to that window, in the order given.
-    ///
-    /// # Errors
-    /// When an image that has to be cut cannot be decoded or encoded again.
-    pub fn cut_to_window(
-        images: Vec<(PaneImage, u16)>,
-        width: u16,
-        height: u16,
-    ) -> std::io::Result<Vec<PaneImage>> {
+    /// Images that cannot be cut are left out.
+    #[must_use]
+    pub fn cut_to_window(images: Vec<(PaneImage, u16)>, width: u16, height: u16) -> Vec<PaneImage> {
         let mut registry = Self::default();
         registry.stack_as_given(images.iter().map(|(image, _)| image.id));
         for (image, hidden) in images {
             let row = i64::from(image.position.row) - i64::from(hidden);
             registry.history.insert(image.id, (image, row));
         }
-        ImageHistorySnapshot { registry }.project_mapped(
-            width,
-            height,
-            &mut { usize::MAX },
-            |row, col| Ok((row, col)),
-        )
+        ImageHistorySnapshot { registry }
+            .project_mapped(width, height, &mut { usize::MAX }, |row, col| {
+                Ok((row, col))
+            })
+            .unwrap_or_default() // Neither the mapping nor the budget can fail.
     }
 
     /// Crop an immutable image region to a local row slice. Always crop from
     /// the retained source, never from a previously projected viewport.
-    pub fn project_row_slice(
-        images: &[PaneImage],
-        start: u16,
-        height: u16,
-    ) -> std::io::Result<Vec<PaneImage>> {
+    /// Images that cannot be cropped are left out.
+    #[must_use]
+    pub fn project_row_slice(images: &[PaneImage], start: u16, height: u16) -> Vec<PaneImage> {
         let mut registry = Self::default();
         registry.stack_as_given(images.iter().map(|image| image.id));
         for image in images {
@@ -1248,15 +1234,27 @@ impl ImageRegistry {
                 ),
             );
         }
-        registry.project_viewport(0, height)
+        registry.project_showable(0, height)
     }
 
     /// Build a cropped viewport without modifying original pixels or placement size.
     /// Decode failures are explicit rather than presenting a healthy empty image.
     pub fn project_viewport(&self, offset: usize, height: u16) -> std::io::Result<Vec<PaneImage>> {
-        if height == 0 {
-            return Ok(Vec::new());
-        }
+        self.project_each(offset, height).collect()
+    }
+
+    /// As [`Self::project_viewport`], without the images that cannot be cut.
+    fn project_showable(&self, offset: usize, height: u16) -> Vec<PaneImage> {
+        self.project_each(offset, height)
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    fn project_each(
+        &self,
+        offset: usize,
+        height: u16,
+    ) -> impl Iterator<Item = std::io::Result<PaneImage>> {
         let offset = i64::try_from(offset).unwrap_or(i64::MAX);
         let replaced = self
             .replaced
@@ -1264,9 +1262,10 @@ impl ImageRegistry {
             .collect::<std::collections::BTreeSet<_>>();
         self.stacked()
             .into_iter()
-            .filter(|(image, _)| !replaced.contains(&image.id))
-            .filter_map(|(image, row)| project_image(image, row.saturating_add(offset), height))
-            .collect()
+            .filter(move |(image, _)| height > 0 && !replaced.contains(&image.id))
+            .filter_map(move |(image, row)| {
+                project_image(image, row.saturating_add(offset), height)
+            })
     }
 
     /// The images on screen, made again from what programs sent (to check what clients show).
@@ -2348,6 +2347,24 @@ fn payload_bytes(payload: &ImagePayload) -> usize {
 }
 
 /// Preserve the existing protocol payload representation for a cropped view.
+/// Cut an image at the right edge of a window of `width` columns.
+fn cut_to_width(image: &mut PaneImage, width: u16) -> std::io::Result<()> {
+    let columns = image.cell_size.cols.min(width - image.position.col);
+    if columns == image.cell_size.cols {
+        return Ok(());
+    }
+    image.payload.pixels = Some(crate::compositor::clipping::decoded(image)?);
+    image.payload.raw = None;
+    image.pixel_size = crate::compositor::clipping::crop_to_visible(
+        &mut image.payload,
+        bmux_tui::geometry::Rect::new(0, 0, image.cell_size.cols, image.cell_size.rows),
+        bmux_tui::geometry::Rect::new(0, 0, columns, image.cell_size.rows),
+    );
+    image.cell_size.cols = columns;
+    image.payload.raw = Some(encode_projected_payload(image)?.into());
+    Ok(())
+}
+
 fn encode_projected_payload(image: &PaneImage) -> std::io::Result<Vec<u8>> {
     let pixels = image
         .payload
@@ -2534,16 +2551,12 @@ mod tests {
             (2, vec![0, 255, 0, 255, 0, 0, 255, 255]),
             (1, vec![255, 0, 0, 255, 0, 255, 0, 255]),
         ] {
-            let projected = ImageRegistry::project_row_slice(&source, start, 2).unwrap();
+            let projected = ImageRegistry::project_row_slice(&source, start, 2);
             assert_eq!(projected[0].position.row, 0);
             assert_eq!(projected[0].cell_size.rows, 2);
             assert_eq!(projected[0].payload.pixels.as_ref().unwrap().data, expected);
         }
-        assert!(
-            ImageRegistry::project_row_slice(&source, 5, 2)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(ImageRegistry::project_row_slice(&source, 5, 2).is_empty());
         assert_eq!(source[0].payload.pixels.as_ref().unwrap().height, 4);
     }
 
@@ -2587,12 +2600,11 @@ mod tests {
             .project_mapped(5, 1, &mut 100_000, |row, col| Ok((row, col)))
             .unwrap();
         assert!(projected.is_empty());
-        // The same payload must still fail if it is visible and needs cropping.
-        assert!(
-            snapshot
-                .project_mapped(20, 1, &mut 100_000, |row, col| Ok((row, col)))
-                .is_err()
-        );
+        // The same payload is left out if it is visible and needs cropping.
+        let projected = snapshot
+            .project_mapped(20, 1, &mut 100_000, |row, col| Ok((row, col)))
+            .unwrap();
+        assert!(projected.is_empty());
     }
 
     /// Placed whole and cut where it is shown, an image is what it is when cut where it is kept.
@@ -2627,7 +2639,7 @@ mod tests {
                     assert_eq!(i64::from(*hidden), top.max(0));
                     assert_eq!(image.cell_size.rows, 4, "the image is whole");
                 }
-                let cut = ImageRegistry::cut_to_window(placed, width, height).unwrap();
+                let cut = ImageRegistry::cut_to_window(placed, width, height);
                 assert_eq!(cut.len(), expected.len());
                 for (cut, expected) in cut.iter().zip(&expected) {
                     assert_eq!(cut.position, expected.position);

@@ -189,7 +189,7 @@ fn a_capture_made_before_the_work_is_done_has_the_newest_image() {
     finish_all(&mut registry);
     place(&mut registry, 1, 20, 0, 2);
     let capture = registry.capture_history(&mut (1 << 20)).unwrap();
-    let images = capture.project_viewport(0, HEIGHT).unwrap();
+    let images = capture.project_viewport(0, HEIGHT);
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].payload.pixels.as_ref().unwrap().data[0], 20);
     assert!(images[0].payload.raw.is_some());
@@ -250,6 +250,43 @@ fn an_image_too_large_to_be_cut_is_kept_and_shown_again_once_whole() {
     registry.evict_history(5);
     assert!(registry.holds_nothing());
     assert_eq!(registry.held_bytes(), 0);
+}
+
+/// Looking back at the history: one image that cannot be cut does not hide the others.
+#[cfg(feature = "iterm2")]
+#[test]
+fn a_view_of_the_history_leaves_out_only_the_image_that_cannot_be_cut() {
+    let mut registry = deferred();
+    place_png(&mut registry, &wide_png(), 2);
+    place(&mut registry, 1, 10, 5, 3);
+    place(&mut registry, 2, 20, 9, 1);
+    finish_all(&mut registry);
+    let capture = registry.capture_history(&mut { usize::MAX }).unwrap();
+    let shades = |images: &[PaneImage]| {
+        images
+            .iter()
+            .map(|image| crate::compositor::clipping::decoded(image).unwrap().data[0])
+            .collect::<Vec<_>>()
+    };
+    // Four rows down, the wide image has two of its rows, the next all.
+    let from_row = |top: i64| move |row, col| Ok((row - top, col));
+    let window = |width, top| {
+        let budget = &mut { usize::MAX };
+        capture
+            .project_mapped(width, HEIGHT, budget, from_row(top))
+            .unwrap()
+    };
+    assert_eq!(window(80, 2).len(), 3);
+    assert_eq!(shades(&window(80, 4)), [10, 20]);
+    // Cut at the right.
+    assert_eq!(window(4, 2).len(), 3);
+    assert_eq!(window(3, 2).len(), 2);
+    // Its last two rows are below the view, then none.
+    assert_eq!(capture.project_viewport(0, 4), []);
+    assert_eq!(capture.project_viewport(0, 6).len(), 2);
+    let placed = capture.placed_in_window(80, HEIGHT, from_row(4)).unwrap();
+    let cut = ImageRegistry::cut_to_window(placed, 80, HEIGHT);
+    assert_eq!(shades(&cut), [10, 20]);
 }
 
 #[cfg(feature = "iterm2")]

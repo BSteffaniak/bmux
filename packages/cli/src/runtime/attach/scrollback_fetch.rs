@@ -527,15 +527,12 @@ async fn at_hand(
                 .iter()
                 .map(|(image, hidden)| (bmux_image::PaneImage::from(image), *hidden))
                 .collect();
-            bmux_image::ImageRegistry::cut_to_window(images, width, rows).map(|images| {
-                let images = images.iter();
-                images
-                    .map(bmux_attach_image_protocol::AttachPaneImage::from)
-                    .collect::<Vec<_>>()
-            })
+            bmux_image::ImageRegistry::cut_to_window(images, width, rows)
+                .iter()
+                .map(bmux_attach_image_protocol::AttachPaneImage::from)
+                .collect::<Vec<_>>()
         })
         .await
-        .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
         whole.extend(cut);
         super::image_fetch::sort_as(&mut whole, &stack);

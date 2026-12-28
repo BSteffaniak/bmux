@@ -15511,7 +15511,6 @@ fn encode_captured_image_window(
         .as_ref()
         .ok_or(SessionRuntimeError::NotFound)?
         .project_viewport(request.scrollback_offset as usize, request.rows)
-        .map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?
         .iter()
         .map(bmux_attach_image_protocol::AttachPaneImage::from)
         .collect::<Vec<_>>();
