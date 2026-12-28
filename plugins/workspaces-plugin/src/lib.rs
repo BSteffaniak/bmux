@@ -3165,6 +3165,32 @@ mod tests {
         assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 1);
     }
 
+    /// A server that starts without its workspaces has just written the default one when the saved
+    /// ones are restored into it: they join it, and the next start finds them all.
+    #[switchy_async::test]
+    async fn workspaces_restored_beside_a_new_default_one_are_there_at_the_next_start() {
+        let host = Arc::new(MockHost::new(Uuid::from_u128(1), Vec::new()));
+        let transport = Transport(Arc::clone(&host));
+        let mut state = WorkspaceState {
+            records: super::load_or_create_catalog(&transport).await.unwrap(),
+            ..WorkspaceState::default()
+        };
+        let work = WorkspaceRecord {
+            id: Uuid::from_u128(7),
+            name: "work".into(),
+        };
+        state.records = state.with_saved(vec![work.clone(), super::default_workspace()]);
+        assert_eq!(state.records, [super::default_workspace(), work]);
+
+        super::save_catalog(&transport, &state.records)
+            .await
+            .unwrap();
+        let writes = host.storage_set_calls.load(Ordering::Relaxed);
+        let next = super::load_or_create_catalog(&transport).await.unwrap();
+        assert_eq!(next, state.records);
+        assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), writes);
+    }
+
     #[switchy_async::test]
     async fn background_history_writer_coalesces_rapid_workspace_switches() {
         let client = Uuid::from_u128(1);
