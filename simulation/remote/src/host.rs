@@ -123,6 +123,8 @@ impl Host {
         } = self;
         program.end();
         program.enter(|| drop((plugins, server)));
+        // With its power, or by the service manager that sees it die.
+        switchy_pty::simulator::kill_all();
         let policy = if power {
             CrashPolicy::power_loss()
         } else {
