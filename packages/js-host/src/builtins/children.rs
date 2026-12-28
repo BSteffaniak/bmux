@@ -113,6 +113,7 @@ fn finish(
     bounds: &Bounds,
 ) -> JsResult<Value> {
     let id = started.child.id;
+    state.machine.signals().set_in_program(true);
     let result = started.finish(input, bounds, |child, held| {
         let asked = rt.want_room(held).and_then(|()| stop_if_asked(rt, state));
         asked.map_err(|why| {
@@ -124,6 +125,7 @@ fn finish(
             Stop::Script(why)
         })
     });
+    state.machine.signals().set_in_program(false);
     let whole = match result {
         Ok(whole) => whole,
         Err(Stop::Script(why)) => return Err(why),

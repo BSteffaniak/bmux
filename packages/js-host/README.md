@@ -256,8 +256,21 @@ What else differs from Node:
 - It gets most of its properties when a script first asks for one that is not
   there yet, so `Object.keys(process)` is short before that.
 - Its events are `exit`, `beforeExit`, `uncaughtException`,
-  `uncaughtExceptionMonitor`, `unhandledRejection` and `warning`. Listeners for
-  signals are kept but never called: a signal ends the program.
+  `uncaughtExceptionMonitor`, `unhandledRejection`, `warning` and signals.
+- Ctrl-C while the script computes calls its listeners later, as in Node. If they
+  still wait 2 seconds after the first, the next one ends the program; with Node,
+  only `SIGKILL` does. A script that waits for a program in `execSync` and
+  the like is not ended.
+- A signal that comes just before the program has nothing left to do can still call its
+  listeners; Node ends then. The end of the last program that the script waits for
+  can end it before its listeners for `SIGCHLD` are called.
+- Signals of one kind that come within less than a few milliseconds can count as one.
+- Listeners for `SIGSEGV`, `SIGFPE` and `SIGILL` are kept but never called.
+- Signals that are ignored when the program starts, such as `SIGHUP` with `nohup`
+  or `SIGINT` with `&` in a shell script, stay ignored until the script listens for
+  them, in the programs that it starts too. Node takes them again.
+- At the prompt, Ctrl-C clears what is typed or stops what runs, and calls no
+  listener.
 - After `uncaughtException`, the ticks and microtasks that are left run before
   the next timer (in Node, some come after it).
 - `binding`, which Node calls outdated, gives `constants` and `tty_wrap` only.

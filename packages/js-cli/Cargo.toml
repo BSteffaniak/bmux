@@ -46,7 +46,7 @@ switchy_async = { workspace = true, optional = true, features = [
 bmux_test_tmp = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix = { workspace = true, features = ["pty", "termios"] }
+rustix = { workspace = true, features = ["process", "pty", "termios"] }
 
 [features]
 default = ["interrupt"]

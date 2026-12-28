@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::disk::{self, Handle, On, Turn};
 use super::tasks::Task;
@@ -39,7 +39,18 @@ pub struct OpenFiles {
     /// The program ends: nobody waits for something to read any longer.
     ending: Arc<AtomicBool>,
     /// The terminals that give each key at once.
-    raw: RefCell<Raw>,
+    raw: Arc<Mutex<Raw>>,
+}
+
+impl OpenFiles {
+    /// The terminals that give each key at once.
+    pub(super) fn terminals(&self) -> Arc<Mutex<Raw>> {
+        Arc::clone(&self.raw)
+    }
+
+    fn raw(&self) -> MutexGuard<'_, Raw> {
+        self.raw.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// An open file. It is closed when nothing uses it any longer.
@@ -488,12 +499,12 @@ impl Machine {
     /// open.
     pub fn set_raw(&self, number: i32, is_raw: bool) -> io::Result<()> {
         let open = self.opened(number)?;
-        self.open.raw.borrow_mut().set(number, &open, is_raw)
+        self.open.raw().set(number, &open, is_raw)
     }
 
     /// Makes the terminals what they were before. Needs nothing.
     pub fn restore_terminals(&self) {
-        drop(self.open.raw.take());
+        drop(std::mem::take(&mut *self.open.raw()));
     }
 
     /// Lets the tasks end that wait for something to read. Needs nothing.

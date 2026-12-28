@@ -69,8 +69,14 @@ fn read_and_run(host: &mut Host, mut history: History) -> Result<(), End> {
     Ok(())
 }
 
-/// Gives the terminal back as an open prompt found it, for a process a signal ends.
-pub fn restore_terminal() {
+/// Ends the process by a signal, with the terminal as an open prompt found it.
+pub fn end_prompt(signal: i32) {
+    restore_terminal();
+    // The script's thread waits for keys, which nothing else can end.
+    std::process::exit(128 + signal);
+}
+
+fn restore_terminal() {
     let _ = bmux_terminal::terminal::disable_raw_mode();
     // Bracketed paste off, the cursor shown. Not through `stdout`, which the prompt's thread may
     // have locked.

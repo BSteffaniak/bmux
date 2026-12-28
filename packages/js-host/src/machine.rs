@@ -12,6 +12,7 @@ pub mod network;
 pub mod os;
 pub mod replies;
 pub mod serve;
+pub mod signals;
 pub mod sockets;
 pub mod tasks;
 mod terminal;
@@ -36,6 +37,7 @@ use exchange::Rules;
 use files::OpenFiles;
 use network::{Network, Times};
 use serve::{Secure, Server};
+use signals::Signals;
 use sockets::{Found, Listener, Listening, Sockets};
 use tasks::{Signal, Task};
 use watch::Watcher;
@@ -102,6 +104,7 @@ pub struct Machine {
     links: [Vec<PathBuf>; 2],
     open: OpenFiles,
     watcher: Watcher,
+    signals: Signals,
     /// Once something was asked for.
     network: OnceCell<Rc<Network>>,
     sockets: OnceCell<Sockets>,
@@ -150,11 +153,13 @@ impl Machine {
                 })
             }
         };
+        let open = OpenFiles::default();
         Self {
             system,
             permissions,
             links,
-            open: OpenFiles::default(),
+            signals: Signals::new(open.terminals()),
+            open,
             watcher: Watcher::default(),
             network: OnceCell::new(),
             sockets: OnceCell::new(),
@@ -179,6 +184,11 @@ impl Machine {
     /// Time since the start. Needs nothing.
     pub fn elapsed(&self) -> Duration {
         self.system.elapsed()
+    }
+
+    /// The signals that the script listens for. Needs nothing: they come to this process.
+    pub const fn signals(&self) -> &Signals {
+        &self.signals
     }
 
     /// Waits. Needs nothing.
@@ -294,10 +304,16 @@ impl Machine {
     /// system's number. Needs [`Need::ChildProcess`], except for this process, which may end
     /// itself anyway.
     pub fn kill(&self, pid: i32, signal: i32) -> Result<Result<(), i32>, Denied> {
-        if u32::try_from(pid) != Ok(std::process::id()) {
+        let is_own = u32::try_from(pid) == Ok(std::process::id());
+        if !is_own {
             self.need(Need::ChildProcess)?;
         }
-        Ok(os::kill(pid, signal))
+        let sent = os::kill(pid, signal);
+        // 0 is the group that this process is in.
+        if sent.is_ok() && (is_own || pid == 0) {
+            self.signals.sent_to_itself(signal);
+        }
+        Ok(sent)
     }
 
     /// Starts a program, which nothing restricts. Needs [`Need::ChildProcess`].

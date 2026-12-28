@@ -67,6 +67,7 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     });
     define_machine(rt, state, natives);
     define_process(rt, state, natives);
+    define_signals(rt, state, natives);
     define_modules(rt, state, natives);
 }
 
@@ -248,6 +249,41 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
                 Err(bmux_js::value::Throw::Value(error))
             }
         }
+    });
+}
+
+/// The signals that `process` listens for.
+fn define_signals(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
+    // `(signal, tell)`: a number for `unlisten`, or that of the error, which is below 0. `tell()`
+    // is called for each such signal. The program does not go on for it.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "listen", 2, move |rt, _, args| {
+        let signal = integer(rt, args, 0)?.unwrap_or(0);
+        let tell = args.get(1).cloned().unwrap_or_default();
+        let tell = rt.root_table().root(tell);
+        let (id, sender) = own.works.signal();
+        if let Err(error) = own.machine.signals().listen(signal, sender) {
+            return Ok(Value::Number(f64::from(machine::files::error_number(
+                &error,
+            ))));
+        }
+        let signals = own.machine.signals().clone();
+        own.works.last(rt, id, tell, move |_| {
+            signals.told(signal);
+            Ok(Value::Undefined)
+        });
+        own.works.keep_lasting(id, false);
+        Ok(number(id))
+    });
+    // `(signal, number)`
+    let own = Rc::clone(state);
+    rt.define_function(natives, "unlisten", 2, move |rt, _, args| {
+        let signal = integer(rt, args, 0)?.unwrap_or(0);
+        own.machine.signals().forget(signal);
+        if let Some(id) = integer(rt, args, 1)? {
+            own.works.end_lasting(u64::from(id.cast_unsigned()));
+        }
+        Ok(Value::Undefined)
     });
 }
 

@@ -78,9 +78,11 @@ impl Host {
     pub fn run_input(&mut self, source: &str) -> Result<(), Stop> {
         self.interrupt_handle().store(false, Ordering::Relaxed);
         self.deadline = self.limits.run_time.map(|t| Instant::now() + t);
+        self.state.machine.signals().set_in_input(true);
         let result = self.input_value(source);
         let result = result.and_then(|value| self.show(&value));
         let ended = self.survive(result);
+        self.state.machine.signals().set_in_input(false);
         self.deadline = None;
         ended
     }
@@ -91,8 +93,13 @@ impl Host {
     ///
     /// * As for [`Self::run_input`].
     pub fn run_due(&mut self) -> Result<(), Stop> {
+        // One that came while nothing ran.
+        self.interrupt_handle().store(false, Ordering::Relaxed);
+        self.state.machine.signals().set_in_input(true);
         let result = self.run_round();
-        self.survive(result)
+        let ended = self.survive(result);
+        self.state.machine.signals().set_in_input(false);
+        ended
     }
 
     /// Until [`Self::run_due`] has something to do; `None` when no timer is set.

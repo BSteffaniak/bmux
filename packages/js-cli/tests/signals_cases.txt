@@ -1,0 +1,248 @@
+### listeners get the name and the number
+const all = ["SIGINT", "SIGTERM", "SIGHUP", "SIGUSR2", "SIGQUIT", "SIGWINCH", "SIGCONT"];
+const next = () => {
+  const name = all.shift();
+  if (!name) return log("end");
+  process.once(name, (...given) => { log(...given, process.listenerCount(name)); next(); });
+  log(name, process.kill(process.pid, name));
+};
+next();
+const keep = setInterval(() => { if (all.length === 0) clearInterval(keep); }, 10);
+---
+SIGINT true
+SIGINT 2 0
+SIGTERM true
+SIGTERM 15 0
+SIGHUP true
+SIGHUP 1 0
+SIGUSR2 true
+SIGUSR2 12 0
+SIGQUIT true
+SIGQUIT 3 0
+SIGWINCH true
+SIGWINCH 28 0
+SIGCONT true
+SIGCONT 18 0
+end
+exit 0
+### they do not keep the program going
+process.on("SIGINT", log);
+process.on("exit", (code) => log("exit", code));
+log(process.listenerCount("SIGINT"));
+---
+1
+exit 0
+exit 0
+### without listeners it ends by the signal
+process.on("exit", () => log("not told"));
+setTimeout(() => {}, 20000);
+process.kill(process.pid, "SIGTERM");
+log("not reached");
+---
+signal SIGTERM
+### cleaning up, then ending by the same signal
+process.once("SIGINT", () => {
+  log("cleanup");
+  process.kill(process.pid, "SIGINT");
+  log("not reached");
+});
+setTimeout(() => {}, 20000);
+process.kill(process.pid, "SIGINT");
+log("sent");
+---
+sent
+cleanup
+signal SIGINT
+### who loses all listeners ends again
+const one = () => log("one");
+process.on("SIGTERM", one).on("SIGTERM", one);
+process.off("SIGTERM", one);
+process.on("SIGHUP", one);
+process.removeAllListeners("SIGHUP");
+setTimeout(() => {}, 20000);
+process.once("SIGTERM", () => {
+  process.removeAllListeners("SIGTERM");
+  log("left", process.listenerCount("SIGTERM"));
+  process.kill(process.pid, "SIGTERM");
+  log("not reached");
+});
+process.kill(process.pid, "SIGTERM");
+---
+one
+left 0
+signal SIGTERM
+### signals that end nothing by themselves
+const none = () => {};
+for (const name of ["SIGCHLD", "SIGWINCH", "SIGCONT", "SIGURG"]) {
+  process.on(name, none).off(name, none);
+  process.kill(process.pid, name);
+}
+setTimeout(() => log("still there"), 50);
+---
+still there
+exit 0
+### signals nobody can listen for
+for (const name of ["SIGKILL", "SIGSTOP"]) {
+  try { process.on(name, log); } catch (e) { log(e.message, e.code, e.errno, e.syscall, process.listenerCount(name)); }
+}
+process.on("SIGNONE", log).on("SIG", log).on("sigint", log);
+try { process.kill(process.pid, "SIGNONE"); } catch (e) { log(e.message, e.code); }
+---
+uv_signal_start EINVAL EINVAL -22 uv_signal_start 0
+uv_signal_start EINVAL EINVAL -22 uv_signal_start 0
+Unknown signal: SIGNONE ERR_UNKNOWN_SIGNAL
+exit 0
+### two names of one signal
+// Which of them comes first is not certain.
+const heard = [];
+process.on("SIGABRT", (...all) => heard.push(["a", ...all])).on("SIGIOT", (...all) => heard.push(["b", ...all]));
+const wait = (count, then) => { const timer = setInterval(() => { if (heard.length >= count) { clearInterval(timer); then(); } }, 20); };
+process.kill(process.pid, "SIGABRT");
+wait(2, () => {
+  log(heard.sort().splice(0));
+  process.removeAllListeners("SIGABRT");
+  process.kill(process.pid, "SIGIOT");
+  wait(1, () => log(heard, "end"));
+});
+---
+[ [ 'a', 'SIGABRT', 6 ], [ 'b', 'SIGIOT', 6 ] ]
+[ [ 'b', 'SIGIOT', 6 ] ] end
+exit 0
+### the order of listeners, and what they throw
+process.on("uncaughtException", (error, origin) => { log(error.message, origin); process.off("SIGUSR2", bad); process.kill(process.pid, "SIGUSR2"); });
+const bad = () => { log("second"); throw new Error("thrown"); };
+process.on("SIGUSR2", bad).on("SIGUSR2", () => { log("third"); process.exit(4); }).prependListener("SIGUSR2", () => log("first"));
+process.kill(process.pid, "SIGUSR2");
+setTimeout(() => {}, 20000);
+---
+first
+second
+thrown uncaughtException
+first
+third
+exit 4
+### they come between turns
+const keep = setInterval(() => {}, 1000);
+process.on("SIGINT", () => { log("listener"); clearInterval(keep); });
+process.nextTick(() => log("tick"));
+Promise.resolve().then(() => log("microtask"));
+process.kill(process.pid, "SIGINT");
+log("sync");
+---
+sync
+tick
+microtask
+listener
+exit 0
+### two at almost the same time while the script computes
+const mark = process.env.BMUX_TEST_DIRECTORY + "/both-came";
+fs.rmSync(mark, { force: true });
+let count = 0;
+const keep = setInterval(() => {}, 1000);
+process.on("SIGINT", () => { log("listener", ++count); if (count === 2) clearInterval(keep); });
+cp.spawn("sh", ["-c", `kill -INT $PPID; sleep 0.1; kill -INT $PPID; echo > '${mark}'`], { detached: true, stdio: "ignore" });
+while (!fs.existsSync(mark));
+log("computed", count);
+---
+computed 0
+listener 1
+listener 2
+exit 0
+### while a program is waited for
+let count = 0;
+process.on("SIGINT", (...all) => { log("listener", ...all); if (++count === 3) clearInterval(keep); });
+const r = cp.spawnSync("sh", ["-c", "kill -INT $PPID; sleep 0.05; kill -INT $PPID; sleep 0.05; echo done"], { encoding: "utf8" });
+log(r.stdout, r.status, r.signal);
+// One that listens itself.
+log(cp.execSync("trap 'echo child; exit 0' INT; kill -INT $$ $PPID; sleep 1; echo no", { encoding: "utf8" }));
+// The listeners are called once it waits for something.
+const keep = setInterval(() => {}, 1000);
+---
+done
+ 0 null
+child
+
+listener SIGINT 2
+listener SIGINT 2
+listener SIGINT 2
+exit 0
+### programs get none of the listeners
+process.on("SIGINT", log).on("SIGTERM", log);
+for (const name of ["INT", "TERM"]) log(cp.spawnSync("sh", ["-c", `kill -${name} $$; echo no`], { encoding: "utf8" }).signal);
+---
+SIGINT
+SIGTERM
+exit 0
+### ending a program that was started
+const c = cp.spawn("sleep", ["20"]);
+process.on("SIGTERM", () => { log("stopping", c.kill("SIGTERM")); });
+c.on("exit", (code, signal) => { log(code, signal); process.exit(7); });
+c.on("spawn", () => process.kill(process.pid, "SIGTERM"));
+---
+stopping true
+null SIGTERM
+exit 7
+### the end of a program with children
+process.on("SIGCHLD", (name) => { log(name); process.exit(); });
+cp.spawn("true");
+setTimeout(() => {}, 20000);
+---
+SIGCHLD
+exit 0
+### waiting for one with promises
+const { once, on } = require("events");
+(async () => {
+  setTimeout(() => process.kill(process.pid, "SIGHUP"), 10);
+  log(await once(process, "SIGHUP"), process.listenerCount("SIGHUP"));
+  setTimeout(() => process.kill(process.pid, "SIGUSR2"), 10);
+  for await (const given of on(process, "SIGUSR2")) { log(given); break; }
+  log(process.listenerCount("SIGUSR2"));
+  process.kill(process.pid, "SIGUSR2");
+  log("not reached");
+})();
+setTimeout(() => {}, 20000);
+---
+[ 'SIGHUP', 1 ] 0
+[ 'SIGUSR2', 12 ]
+0
+signal SIGUSR2
+### a signal to the own group
+if (process.argv[2]) {
+  process.kill(0, "SIGTERM");
+  log("not reached");
+} else cp.spawn(process.execPath, [__filename, "inner"], { detached: true, stdio: ["ignore", "inherit", "inherit"] }).on("exit", log);
+---
+null SIGTERM
+exit 0
+### a loop of a shell stops when a program ends by Ctrl-C
+const how = process.argv[2];
+if (how) {
+  setTimeout(() => {}, 20000);
+  process.once("SIGINT", () => {
+    log("cleanup");
+    if (how === "signal") process.kill(process.pid, "SIGINT");
+    else process.exit(how === "code" ? 130 : 0);
+  });
+  // As a terminal does: to all in it.
+  process.kill(0, "SIGINT");
+} else (async () => {
+  for (const how of ["signal", "code", "zero"]) {
+    const loop = 'for i in 1 2; do "$0" "$1" "$2"; echo "next $?"; done';
+    const c = cp.spawn("bash", ["-c", loop, process.execPath, __filename, how], { detached: true, stdio: ["ignore", "inherit", "inherit"] });
+    log(how, await new Promise((done) => c.on("exit", (...all) => done(all))));
+  }
+})();
+---
+cleanup
+signal [ null, 'SIGINT' ]
+cleanup
+next 130
+cleanup
+next 130
+code [ 0, null ]
+cleanup
+next 0
+cleanup
+next 0
+zero [ 0, null ]
+exit 0

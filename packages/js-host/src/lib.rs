@@ -35,5 +35,6 @@ mod works;
 pub use access::{Access, Permissions, Place, Ports};
 pub use bmux_js_resolve::FileKind;
 pub use host::{Host, HostOptions, Limits, SCRIPT_STACK_BYTES, Stop, on_script_thread};
+pub use machine::signals::Signals;
 pub use program::Runner;
 pub use system::{NativeSystem, Stream, System, usual_path};

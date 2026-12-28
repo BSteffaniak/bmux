@@ -188,6 +188,35 @@
   add("setSourceMapsEnabled", function setSourceMapsEnabled() {});
   add("_tickCallback", function _tickCallback() {});
 
+  // --- Signals ----------------------------------------------------------------------------------
+
+  // Listeners for a signal make it come here instead of ending the program: `{ id, names }` by
+  // number, since some have two names.
+  const caught = new Map();
+  const signalOf = (name) => (typeof name === "string" && name.startsWith("SIG") ? system().signals[name] : undefined);
+  process.on("newListener", (name) => {
+    const number = signalOf(name);
+    if (number === undefined) return;
+    const known = caught.get(number);
+    if (known) {
+      known.names.add(name);
+      return;
+    }
+    const names = new Set([name]);
+    const id = natives.listen(number, () => { for (const one of [...names]) process.emit(one, one, number); });
+    if (id < 0) throw failed(id, "uv_signal_start");
+    caught.set(number, { id, names });
+  });
+  process.on("removeListener", (name) => {
+    const number = signalOf(name);
+    const known = caught.get(number);
+    if (!known || process.listenerCount(name) > 0) return;
+    known.names.delete(name);
+    if (known.names.size > 0) return;
+    caught.delete(number);
+    natives.unlisten(number, known.id);
+  });
+
   // --- Warnings --------------------------------------------------------------------------------
 
   add("emitWarning", function emitWarning(warning, type, code, ctor) {

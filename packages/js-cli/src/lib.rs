@@ -30,8 +30,11 @@ use settings::Around;
 /// Exit code for wrong arguments.
 const USAGE: u8 = 2;
 
-pub use bmux_js_host::Ports;
-pub use prompt::restore_terminal;
+/// The number of `SIGINT`.
+pub const INTERRUPT: i32 = 2;
+
+pub use bmux_js_host::{Ports, Signals};
+pub use prompt::end_prompt;
 pub use settings::{InstallSettings, Settings, wrong as wrong_settings};
 
 /// Runs with a full argument list, the program's name first; returns the exit code. Everything
@@ -44,13 +47,15 @@ pub fn run_from(arguments: impl IntoIterator<Item = OsString>) -> u8 {
 
 /// [`run_from`] for a process that listens for Ctrl-C itself.
 ///
-/// `watch` is called when a prompt opens or an install starts, and has to set the flag each time
-/// Ctrl-C is pressed from then on. `settings` are the person's.
+/// `watch` is called when a prompt opens or an install starts. From then on it has to set the flag
+/// each time Ctrl-C is pressed, and to end the process at `SIGTERM` and `SIGHUP` with
+/// [`end_prompt`]; but not when [`Signals::takes`] says that the signal is seen to
+/// ([`INTERRUPT`] is Ctrl-C's). `settings` are the person's.
 #[must_use]
 pub fn run_with(
     arguments: impl IntoIterator<Item = OsString>,
     settings: &Settings,
-    watch: impl FnOnce(Arc<AtomicBool>) + Send,
+    watch: impl FnOnce(Arc<AtomicBool>, Signals) + Send,
 ) -> u8 {
     let mut arguments: Vec<OsString> = arguments.into_iter().collect();
     if arguments.get(1).is_some_and(|word| word == "install") {
@@ -97,7 +102,7 @@ fn run(
     limits: Limits,
     access: Access,
     data: Option<&Path>,
-    watch: impl FnOnce(Arc<AtomicBool>),
+    watch: impl FnOnce(Arc<AtomicBool>, Signals),
 ) -> u8 {
     let system = Rc::new(NativeSystem::new());
     let options = HostOptions {
@@ -131,7 +136,7 @@ fn run(
             }
         }
         Program::Inputs => {
-            watch(host.interrupt_handle());
+            watch(host.interrupt_handle(), host.signals(end_prompt));
             prompt::run(&mut host, &options.env)
         }
     };

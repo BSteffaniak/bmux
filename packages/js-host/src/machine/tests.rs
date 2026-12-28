@@ -354,6 +354,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "read_open_later",
             "restore_terminals",
             "set_raw",
+            "signals",
             "sleep",
             "stat_open",
             "sync_open",
@@ -392,6 +393,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
                     "switchy_async",
                     "switchy_http",
                     "switchy_process",
+                    "signal_hook",
                     "socket2",
                     "rustls_platform_verifier",
                 ];
@@ -417,6 +419,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "network.rs",
             "os.rs",
             "serve.rs",
+            "signals.rs",
             "sockets.rs",
             "terminal.rs",
             "trust.rs",

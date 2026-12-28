@@ -22,6 +22,7 @@ use crate::context::Context;
 use crate::held::Held;
 use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
 use crate::machine::Machine;
+use crate::machine::signals::Signals;
 use crate::modules::{self, ModuleFiles, Modules};
 use crate::process;
 use crate::program::{Program, Runner};
@@ -448,6 +449,17 @@ impl Host {
     #[must_use]
     pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
         self.rt.interrupt_handle()
+    }
+
+    /// The signals that the script listens for, for a program with a prompt. That has to see to
+    /// SIGINT, SIGTERM and SIGHUP until the script has listened for them ([`Signals::takes`]).
+    /// After that, SIGINT sets [`Self::interrupt_handle`] and `end`, which should end the
+    /// program, is called with the others whenever the script does not listen.
+    #[must_use]
+    pub fn signals(&self, end: fn(i32)) -> Signals {
+        let signals = self.state.machine.signals();
+        signals.set_prompt(self.interrupt_handle(), end);
+        signals.clone()
     }
 
     /// Runs a file to the end of its event loop: an ES module or a `CommonJS` module by its
@@ -1060,7 +1072,11 @@ impl Host {
     pub(crate) fn next_round(&self) -> Option<Duration> {
         let due = self.state.timers.borrow().next_any();
         let time = due.map(|due| due.saturating_sub(self.state.machine.elapsed()));
-        let work = self.state.works.is_heard().then_some(WORK_INTERVAL);
+        let works = &self.state.works;
+        let work = match works.count_done() {
+            0 => works.is_heard().then_some(WORK_INTERVAL),
+            _ => Some(Duration::ZERO),
+        };
         time.into_iter().chain(work).min()
     }
 
@@ -1123,6 +1139,7 @@ impl Host {
             Err(Stop::Time(_) | Stop::Memory(_) | Stop::Interrupted)
         );
         let code = self.last_words(result);
+        self.state.machine.signals().forget_all();
         self.state.machine.restore_terminals();
         self.state.works.end(&self.rt, &self.state, !ended);
         code

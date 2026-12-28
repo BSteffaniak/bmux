@@ -126,6 +126,9 @@ impl Editor {
                 Action::Redraw
             }
             KeyCode::Char('d') if ctrl && self.text().is_empty() => Action::Leave,
+            // What Enter is that was pressed while something ran: the terminal was in its usual
+            // mode, which makes a line feed of it.
+            KeyCode::Char('j') if ctrl => Action::Enter,
             KeyCode::Char('l') if ctrl => Action::ClearScreen,
             KeyCode::Char('p') if ctrl => self.go(-1),
             KeyCode::Char('n') if ctrl => self.go(1),
@@ -291,6 +294,15 @@ mod tests {
         assert_eq!(editor.text(), "new");
         rows(&editor, 20, 5);
         assert_eq!(press(&mut editor, KeyCode::Down, false), Action::None);
+    }
+
+    #[test]
+    fn enter_counts_that_was_pressed_before_the_prompt() {
+        let mut editor = Editor::new(&[]);
+        type_text(&mut editor, "ab");
+        assert_eq!(press(&mut editor, KeyCode::Enter, false), Action::Enter);
+        assert_eq!(press(&mut editor, KeyCode::Char('j'), true), Action::Enter);
+        assert_eq!(editor.text(), "ab");
     }
 
     #[test]

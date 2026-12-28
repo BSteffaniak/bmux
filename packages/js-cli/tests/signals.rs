@@ -1,0 +1,313 @@
+//! Signals to a script.
+//!
+//! `signals_cases.txt` holds scripts, and what Node 24 prints for them and how it ends.
+#![cfg(unix)]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // The files and processes of tests.
+
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::os::unix::process::ExitStatusExt as _;
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::time::Duration;
+
+use bmux_test_tmp::FixtureDir;
+use rustix::process::{Pid, Signal, kill_process};
+
+/// Before each case.
+const TOOLS: &str = "const cp = require('child_process'), fs = require('fs'), log = console.log;\n";
+const NAMES: [(i32, &str); 6] = [
+    (1, "SIGHUP"),
+    (2, "SIGINT"),
+    (6, "SIGABRT"),
+    (9, "SIGKILL"),
+    (15, "SIGTERM"),
+    (if cfg!(target_os = "macos") { 31 } else { 12 }, "SIGUSR2"),
+];
+
+/// A directory that is gone after the test.
+struct Directory(FixtureDir);
+
+impl Directory {
+    fn new(name: &str) -> Self {
+        let name = format!("bmux-js-{name}-{}", std::process::id());
+        Self(FixtureDir::create(&name).unwrap())
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = self.0.remove();
+    }
+}
+
+fn program() -> Command {
+    let mut program = Command::new(env!("CARGO_BIN_EXE_bmux-js"));
+    program.env("NO_COLOR", "1");
+    program
+}
+
+/// How it ended, in the words of the cases.
+fn ended(status: ExitStatus) -> String {
+    let Some(number) = status.signal() else {
+        return format!("exit {}\n", status.code().unwrap());
+    };
+    let name = NAMES.iter().find(|(known, _)| *known == number);
+    name.map_or_else(
+        || format!("signal {number}\n"),
+        |(_, name)| format!("signal {name}\n"),
+    )
+}
+
+/// Fails where SIGINT is ignored from the start, as for what a shell starts with `&`: a shell of
+/// the cases then ignores it too. (`cargo nextest` is not affected.)
+#[test]
+fn listeners_are_called_as_by_node() {
+    let directory = Directory::new("signals");
+    let mut failed = Vec::new();
+    for case in include_str!("signals_cases.txt").split("### ").skip(1) {
+        let (name, rest) = case.split_once('\n').unwrap();
+        let (code, expected) = rest.split_once("---\n").unwrap();
+        let file = directory.0.path().join("case.js");
+        std::fs::write(&file, format!("{TOOLS}{code}")).unwrap();
+        let output = program()
+            .args(["--time-limit", "120"])
+            .arg(&file)
+            .env("BMUX_TEST_DIRECTORY", directory.0.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let found = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));
+        let found = found.concat() + &ended(output.status);
+        if found != expected {
+            failed.push(format!("{name}\nexpected:\n{expected}found:\n{found}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A script that said `ready`.
+struct Running {
+    child: Child,
+    output: BufReader<ChildStdout>,
+}
+
+impl Running {
+    fn new(code: &str) -> Self {
+        let mut child = program()
+            .args(["--time-limit", "120", "-e", code])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let mut running = Self { child, output };
+        assert_eq!(running.line(), "ready\n");
+        running
+    }
+
+    fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        line
+    }
+
+    fn send(&self, signal: Signal) {
+        send(&self.child, signal);
+    }
+
+    /// The rest of what it prints, and how it ended.
+    fn end(mut self) -> (String, String) {
+        let mut rest = String::new();
+        self.output.read_to_string(&mut rest).unwrap();
+        (rest, ended(self.child.wait().unwrap()))
+    }
+}
+
+fn send(child: &Child, signal: Signal) {
+    kill_process(Pid::from_child(child), signal).unwrap();
+}
+
+/// Unlike Node, which only `SIGKILL` ends then.
+#[test]
+fn a_script_that_never_comes_to_an_interrupt_ends_with_a_later_one() {
+    let endless =
+        "process.on('SIGINT', () => console.log('no')).on('SIGTERM', () => console.log('no'));
+        console.log('ready'); for (;;);";
+    let running = Running::new(endless);
+    for signal in [Signal::TERM, Signal::INT, Signal::INT, Signal::TERM] {
+        running.send(signal);
+    }
+    std::thread::sleep(Duration::from_millis(2100));
+    running.send(Signal::TERM);
+    std::thread::sleep(Duration::from_millis(100));
+    running.send(Signal::INT);
+    assert_eq!(
+        running.end(),
+        (String::new(), "signal SIGINT\n".to_string())
+    );
+}
+
+/// The program that is waited for may use Ctrl-C itself.
+#[test]
+fn a_script_that_waits_for_a_program_is_not_ended() {
+    let mut running = Running::new(
+        "process.on('SIGINT', () => console.log('listener'));
+        console.log('ready'); require('child_process').execSync('sleep 3'); console.log('waited');
+        setTimeout(() => {}, 100)",
+    );
+    running.send(Signal::INT);
+    std::thread::sleep(Duration::from_millis(2200));
+    running.send(Signal::INT);
+    assert_eq!(running.line(), "waited\n");
+    let (rest, end) = running.end();
+    assert_eq!(rest, "listener\nlistener\n");
+    assert_eq!(end, "exit 0\n");
+}
+
+#[cfg(target_os = "linux")]
+mod terminal {
+    use std::fs::File;
+    use std::io::Write as _;
+    use std::os::fd::OwnedFd;
+    use std::sync::mpsc;
+
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
+
+    use super::*;
+
+    /// Ends the program if the test does not get on, which then fails instead of waiting. It must not
+    /// be waited for while this is there: its number is its own until then.
+    struct Watch(#[allow(dead_code)] mpsc::Sender<()>); // It tells by its end.
+
+    impl Watch {
+        fn new(child: &Child) -> Self {
+            let id = Pid::from_child(child);
+            let (tell, end) = mpsc::channel();
+            std::thread::spawn(move || {
+                if end.recv_timeout(Duration::from_secs(60)) == Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    let _ = kill_process(id, Signal::KILL);
+                }
+            });
+            Self(tell)
+        }
+    }
+
+    /// The end that a person has, and that of programs.
+    fn pair() -> (OwnedFd, File) {
+        // Programs do not get the first, so they see its end if a test fails.
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+        let screen = openpt(flags).unwrap();
+        grantpt(&screen).unwrap();
+        unlockpt(&screen).unwrap();
+        let path = ptsname(&screen, Vec::new()).unwrap();
+        let mut other = File::options();
+        let other = other.read(true).write(true).open(path.to_str().unwrap());
+        (screen, other.unwrap())
+    }
+
+    fn run(other: &File, home: &Directory, arguments: &[&str]) -> Child {
+        let stream = || Stdio::from(other.try_clone().unwrap());
+        program()
+            .args(["--time-limit", "30"])
+            .args(arguments)
+            .env("HOME", home.0.path())
+            .env("TERM", "xterm-256color")
+            .stdin(stream())
+            .stdout(stream())
+            .stderr(stream())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn it_is_as_before_after_a_signal_ends_the_script() {
+        let (screen, other) = pair();
+        let shows = || {
+            let modes = tcgetattr(&other).unwrap().local_modes;
+            modes.contains(LocalModes::ECHO | LocalModes::ICANON)
+        };
+        let code = "process.once('SIGWINCH', () => console.log('size')).once('SIGTERM', () => console.log('heard'));
+            process.stdin.setRawMode(true); setTimeout(() => {}, 100000); console.log('ready')";
+        let home = Directory::new("raw");
+        let mut child = run(&other, &home, &["-e", code]);
+        let mut lines = BufReader::new(File::from(screen));
+        let mut line = || {
+            let mut line = String::new();
+            lines.read_line(&mut line).unwrap();
+            line.trim_end().to_string()
+        };
+        assert_eq!(line(), "ready");
+        // The terminal stays as it is for who listens, and after one that ends nobody.
+        send(&child, Signal::WINCH);
+        assert_eq!(line(), "size");
+        send(&child, Signal::WINCH);
+        send(&child, Signal::TERM);
+        assert_eq!(line(), "heard");
+        assert!(!shows());
+        send(&child, Signal::TERM);
+        assert_eq!(ended(child.wait().unwrap()), "signal SIGTERM\n");
+        assert!(shows());
+    }
+
+    #[test]
+    fn a_prompt_calls_listeners_and_still_stops_what_runs() {
+        let (screen, other) = pair();
+        let size = Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        tcsetwinsize(&other, size).unwrap();
+        let home = Directory::new("prompt");
+        let mut child = run(&other, &home, &[]);
+        let watch = Watch::new(&child);
+        drop(other);
+        let mut keys = File::from(screen.try_clone().unwrap());
+        let mut screen = File::from(screen);
+        let mut shown = String::new();
+        let mut until = |text: &str| {
+            let mut bytes = [0; 4096];
+            let end = loop {
+                if let Some(at) = shown.find(text) {
+                    break at + text.len();
+                }
+                let count = screen.read(&mut bytes);
+                let count = count.unwrap_or_else(|error| panic!("{text}: {error}: {shown:?}"));
+                shown += &String::from_utf8_lossy(&bytes[..count]);
+            };
+            shown.drain(..end);
+        };
+        until("leaves");
+        // What a signal does to who does not listen would stop a listener that takes its time.
+        let listen = "for (const s of ['SIGTERM', 'SIGINT']) process.on(s, (n, i) => { \
+            const end = Date.now() + 50; while (Date.now() < end); console.log('heard', n, i + 1); }); 40 + 2\r";
+        keys.write_all(listen.as_bytes()).unwrap();
+        until("42\r\n");
+        // Before the prompt is there again, SIGINT would stop the input.
+        until("\x1b[?2004h");
+        // They come from others, not by keys.
+        send(&child, Signal::TERM);
+        until("heard SIGTERM 16");
+        until("\x1b[?2004h");
+        send(&child, Signal::INT);
+        until("heard SIGINT 3");
+        keys.write_all(b"console.log('st' + 'art'); for (;;);\r")
+            .unwrap();
+        until("start\r\n");
+        send(&child, Signal::INT);
+        until("Interrupted");
+        // What was started before runs on at the prompt.
+        keys.write_all(b"require('fs').readFile('/dev/null', () => console.log('do' + 'ne'))\r")
+            .unwrap();
+        until("done\r\n");
+        keys.write_all(b"process.removeAllListeners('SIGTERM'); 50 + 1\r")
+            .unwrap();
+        until("51\r\n");
+        send(&child, Signal::TERM);
+        // It ends by that alone, or by the time limit with another code.
+        drop(watch);
+        assert_eq!(ended(child.wait().unwrap()), "exit 143\n");
+    }
+}

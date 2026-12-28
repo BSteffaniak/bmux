@@ -13,6 +13,7 @@ use bmux_js_install::{
     Approval, Around, Environment, Error, Http, KEPT, Omit, Options, Repaired, Report, install,
 };
 
+use crate::Signals;
 use crate::settings::{Settings, wrong};
 
 /// Exit code of what a person broke off.
@@ -54,7 +55,7 @@ pub fn run(
     arguments: Vec<OsString>,
     settings: &Settings,
     directory: &Path,
-    watch: impl FnOnce(Arc<AtomicBool>),
+    watch: impl FnOnce(Arc<AtomicBool>, Signals),
 ) -> u8 {
     let cli = match Cli::try_parse_from(arguments) {
         Ok(cli) => cli,
@@ -91,7 +92,8 @@ pub fn run(
         always_allow_scripts,
     };
     let interrupted = Arc::new(AtomicBool::new(false));
-    watch(Arc::clone(&interrupted));
+    // No script listens.
+    watch(Arc::clone(&interrupted), Signals::default());
     let is_terminal = std::io::stderr().is_terminal();
     let progress = |done: usize, all: usize| {
         if is_terminal && all > 0 {

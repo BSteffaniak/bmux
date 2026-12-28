@@ -16,9 +16,9 @@ mod settings;
 
 use std::ffi::OsString;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bmux_js_cli::{INTERRUPT, Signals};
 use bmux_plugin_sdk::author::{self, Call, Declarations, Plugin};
 use bmux_plugin_sdk::rt::io::HostIo;
 use bmux_plugin_sdk::rt::signal::{Signal, SignalKind};
@@ -53,15 +53,15 @@ impl declaration::Commands for JsPlugin {
             .collect();
         let (opened, prompt) = oneshot::channel();
         let run = author::blocking("js", move || {
-            // Until a prompt opens, signals do what they do to any program.
-            bmux_js_cli::run_with(arguments, &settings, move |interrupted| {
-                let _ = opened.send(interrupted);
+            // Until a prompt opens, signals do what they do to any program, or come to the script.
+            bmux_js_cli::run_with(arguments, &settings, move |interrupted, signals| {
+                let _ = opened.send((interrupted, signals));
             })
         });
         let signals = async {
-            if let Ok(interrupted) = prompt.await {
+            if let Ok((interrupted, signals)) = prompt.await {
                 // Without listeners Ctrl-C ends the process, as elsewhere.
-                let _ = pass_on_signals(&interrupted).await;
+                let _ = pass_on_signals(&interrupted, &signals).await;
             }
             std::future::pending().await
         };
@@ -73,22 +73,28 @@ impl declaration::Commands for JsPlugin {
 }
 
 /// Sets `interrupted` at each Ctrl-C, and gives the terminal back before a signal ends the
-/// process.
-async fn pass_on_signals(interrupted: &Arc<AtomicBool>) -> io::Result<()> {
+/// process, unless the script takes the signal.
+async fn pass_on_signals(interrupted: &AtomicBool, signals: &Signals) -> io::Result<()> {
     let mut interrupt = Signal::new(SignalKind::Interrupt)?;
     let mut terminate = Signal::new(SignalKind::Terminate)?;
     let mut hangup = Signal::new(SignalKind::Hangup)?;
     let number = loop {
-        switchy_async::select! {
-            Some(()) = interrupt.recv() => interrupted.store(true, Ordering::Relaxed),
-            Some(()) = terminate.recv() => break 15,
-            Some(()) = hangup.recv() => break 1,
+        let number = switchy_async::select! {
+            Some(()) = interrupt.recv() => INTERRUPT,
+            Some(()) = terminate.recv() => 15,
+            Some(()) = hangup.recv() => 1,
             else => return Ok(()),
+        };
+        if signals.takes(number) {
+            continue;
         }
+        if number != INTERRUPT {
+            break number;
+        }
+        interrupted.store(true, Ordering::Relaxed);
     };
-    bmux_js_cli::restore_terminal();
-    // The script's thread waits for keys, which nothing else can end.
-    std::process::exit(128 + number)
+    bmux_js_cli::end_prompt(number);
+    Ok(())
 }
 
 bmux_plugin_sdk::plugin!(JsPlugin);
