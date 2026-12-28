@@ -3,6 +3,7 @@
   "use strict";
   const { lacking, lazily } = require("internal/stand-ins");
   const { promisedNames, wantOneOf } = require("internal/errors");
+  const { hints } = require("internal/system");
 
   let order = "verbatim";
   const codes = { NODATA: "ENODATA", FORMERR: "EFORMERR", SERVFAIL: "ESERVFAIL", NOTFOUND: "ENOTFOUND", NOTIMP: "ENOTIMP", REFUSED: "EREFUSED", BADQUERY: "EBADQUERY", BADNAME: "EBADNAME", BADFAMILY: "EBADFAMILY", BADRESP: "EBADRESP", CONNREFUSED: "ECONNREFUSED", TIMEOUT: "ETIMEOUT", EOF: "EOF", FILE: "EFILE", NOMEM: "ENOMEM", DESTRUCTION: "EDESTRUCTION", BADSTR: "EBADSTR", BADFLAGS: "EBADFLAGS", NONAME: "ENONAME", BADHINTS: "EBADHINTS", NOTINITIALIZED: "ENOTINITIALIZED", LOADIPHLPAPI: "ELOADIPHLPAPI", ADDRGETNETWORKPARAMS: "EADDRGETNETWORKPARAMS", CANCELLED: "ECANCELLED" };
@@ -20,7 +21,7 @@
       wantOneOf(value, "dnsOrder", ["verbatim", "ipv4first", "ipv6first"]);
       order = value;
     },
-    ADDRCONFIG: 32, ALL: 16, V4MAPPED: 8,
+    ...hints,
     ...codes,
   }, { promises: () => require("dns/promises") });
 })

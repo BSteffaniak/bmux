@@ -3,7 +3,7 @@
 // licensed, © Matteo Collina and Undici contributors), since packages look at that.
 (function (natives, require, process) {
   "use strict";
-  const { errno } = require("internal/system");
+  const { errors } = require("internal/system");
   const { defineProperty } = Object;
   const toBase64 = Function.prototype.call.bind(Uint8Array.prototype.toBase64);
   const { fromBase64 } = Uint8Array;
@@ -55,10 +55,10 @@
         return Object.assign(new Error(`getaddrinfo ${code} ${hostname}`), { code, syscall: "getaddrinfo", hostname });
       }
       case "connect": case "read": {
-        const code = ERRORS[text] ?? Object.keys(errno).find((name) => errno[name] === number);
+        const code = ERRORS[text] ?? errors.get(number)?.[0];
         if (code === undefined) return new Error(text);
         const error = new Error(`${kind} ${code}${kind === "connect" ? ` ${port === "" ? `${place}:${protocol === "https:" ? 443 : 80}` : place}` : ""}`);
-        if (number !== undefined) error.errno = -number;
+        if (number !== undefined) error.errno = number;
         return Object.assign(error, { code, syscall: kind });
       }
       case "timeout": {

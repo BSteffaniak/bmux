@@ -1,7 +1,8 @@
 // `dns.lookup`: the addresses that the system knows for a name.
 (function (natives, require, process) {
   "use strict";
-  const { invalidType, wantBoolean, wantFunction, wantInteger, wantOneOf } = require("internal/errors");
+  const { invalidType, invalidValue, wantBoolean, wantFunction, wantNumber, wantOneOf } = require("internal/errors");
+  const { hints: { ADDRCONFIG, ALL, V4MAPPED } } = require("internal/system");
   const { isIP } = require("net");
   let host;
 
@@ -29,7 +30,10 @@
     }
     else if (options != null) {
       if (typeof options !== "object") throw invalidType("options", ["integer", "object"], options);
-      if (options.hints != null) wantInteger(options.hints, "options.hints", 0, 56);
+      if (options.hints != null) {
+        wantNumber(options.hints, "options.hints");
+        if ((options.hints & ~(ADDRCONFIG | ALL | V4MAPPED)) !== 0) throw invalidValue("hints", options.hints >>> 0);
+      }
       if (options.family === "IPv4" || options.family === "IPv6") family = Number(options.family[3]);
       else if (options.family != null) {
         wantOneOf(options.family, "options.family", [0, 4, 6]);

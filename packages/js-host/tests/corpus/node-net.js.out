@@ -80,13 +80,13 @@ gone close false
 callback Error EPIPE: This socket has been ended by the other party
 after end Error EPIPE: This socket has been ended by the other party
 -- names
-look up some.name.invalid { family: undefined, hints: 32, all: true }
+look up some.name.invalid { family: undefined, hints: 'ADDRCONFIG', all: true }
 lookup [ null, '127.0.0.1', 4, 'some.name.invalid' ]
 named
 look up some.name.invalid { family: 4, hints: 0 }
 lookup [ null, '127.0.0.1', 4, 'some.name.invalid' ]
 named
-look up some.name.invalid { family: undefined, hints: 32 }
+look up some.name.invalid { family: undefined, hints: 'ADDRCONFIG' }
 lookup [ null, '127.0.0.1', 4, 'some.name.invalid' ]
 named
 bad answer Error undefined: no

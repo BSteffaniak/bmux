@@ -13,6 +13,8 @@ use switchy_async::net_runtime::time::timeout;
 use switchy_http::native::{Client, Error, PoolConfig, Response};
 use switchy_http_wire::{Error as Wire, Limits};
 
+use super::disk;
+use super::sockets::{is_of_name, why_no_address};
 use super::tasks::Reply;
 use super::trust::{self, Load};
 use super::worker::Worker;
@@ -70,7 +72,7 @@ pub struct Trouble {
     /// What `causeOf` in `web-fetch.js` knows.
     pub kind: &'static str,
     pub text: String,
-    /// The system's number of the error, or that of the decoder.
+    /// Node's number of the error, or that of the decoder.
     pub number: Option<i32>,
 }
 
@@ -101,7 +103,7 @@ const fn name_of(kind: io::ErrorKind) -> Option<&'static str> {
 fn of_system(kind: &'static str, error: &io::Error) -> Trouble {
     let text = name_of(error.kind()).map_or_else(|| error.to_string(), str::to_string);
     Trouble {
-        number: error.raw_os_error(),
+        number: error.raw_os_error().map(|_| disk::error_number(error)),
         ..Trouble::new(kind, text)
     }
 }
@@ -110,8 +112,10 @@ fn of_system(kind: &'static str, error: &io::Error) -> Trouble {
 fn trouble(error: &Error, step: &'static str) -> Trouble {
     match error {
         Error::Timeout => Trouble::new("timeout", step),
-        Error::Connect(error) if error.raw_os_error().is_some() => of_system("connect", error),
-        Error::Connect(error) => Trouble::new("lookup", error.to_string()),
+        Error::Connect(error) if error.raw_os_error().is_some() && !is_of_name(error) => {
+            of_system("connect", error)
+        }
+        Error::Connect(error) => Trouble::new("lookup", why_no_address(error)),
         Error::Io(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
             Trouble::new("closed", "")
         }
@@ -499,7 +503,7 @@ fn decoders(head: &Head) -> Vec<Decoder> {
 mod tests {
     use super::super::tasks::Pool;
     use super::super::trust::tests::{root, servers};
-    use super::{Ask, Exchange, Head, Network, Times, Trouble, Worker};
+    use super::{Ask, Error, Exchange, Head, Network, Times, Trouble, Worker, trouble};
     use rustls::pki_types::CertificateDer;
     use rustls_platform_verifier::Verifier;
     use std::io::{Read as _, Write as _};
@@ -623,6 +627,29 @@ mod tests {
         assert!(network.held() > 0);
         drop(exchange);
         assert_eq!(network.held(), 0);
+    }
+
+    #[test]
+    fn errors_of_the_system_have_the_numbers_of_node() {
+        let told = |number| {
+            let error = std::io::Error::from_raw_os_error(number);
+            trouble(&Error::Connect(error), "connecting")
+        };
+        // `EMFILE`; `WSAEMFILE` and `WSAECONNREFUSED`, which Node calls so on all versions.
+        #[cfg(unix)]
+        assert_eq!(told(24).number, Some(-24));
+        #[cfg(windows)]
+        for (number, expected) in [(10_024, -4066), (10_061, -4078)] {
+            assert_eq!(told(number).number, Some(expected));
+        }
+        assert_eq!(told(24).kind, "connect");
+        // Windows also has numbers for names without an address.
+        #[cfg(windows)]
+        for (number, is_temporary) in [(11_001, false), (11_002, true), (11_004, false)] {
+            let trouble = told(number);
+            assert_eq!((trouble.kind, trouble.number), ("lookup", None));
+            assert_eq!(trouble.text == "temporary", is_temporary);
+        }
     }
 
     #[test]

@@ -55,6 +55,21 @@ pub fn addresses(host: &str) -> io::Result<Vec<IpAddr>> {
     Ok(all)
 }
 
+/// Whether `error` is of a name that has no address. (Windows has numbers for them.)
+pub fn is_of_name(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(11_001..=11_004))
+}
+
+/// Why a name has no address, for `look-up.js`: it looks for "temporary", which the system may
+/// say in another language.
+pub fn why_no_address(error: &io::Error) -> String {
+    // (`WSATRY_AGAIN`)
+    if is_of_name(error) && error.raw_os_error() == Some(11_002) {
+        return "temporary".to_string();
+    }
+    error.to_string()
+}
+
 /// How much of `bytes` to hand to the system at once. Windows takes any number of bytes as long as
 /// it has few: all would count as sent, and none as held, before the other side reads.
 pub const fn portion(bytes: &[u8]) -> &[u8] {
@@ -62,6 +77,29 @@ pub const fn portion(bytes: &[u8]) -> &[u8] {
         Some((first, _)) if cfg!(windows) => first,
         _ => bytes,
     }
+}
+
+/// Connects to `address`.
+#[cfg(not(windows))]
+async fn connect(address: SocketAddr) -> io::Result<TcpStream> {
+    TcpStream::connect(address).await
+}
+
+/// Connects to `address`. Where nobody listens on this machine, that is told at once, as in Node:
+/// Windows otherwise tries again for two seconds.
+#[cfg(windows)]
+async fn connect(address: SocketAddr) -> io::Result<TcpStream> {
+    if !address.ip().is_loopback() {
+        return TcpStream::connect(address).await;
+    }
+    let connecting = switchy_async::net_runtime::task::spawn_blocking(move || {
+        let kind = Domain::for_address(address);
+        let socket = socket2::Socket::new(kind, Type::STREAM, Some(Protocol::TCP))?;
+        super::os::connect_in_one_attempt(&socket);
+        socket.connect(&address.into())?;
+        Ok::<_, io::Error>(socket.into())
+    });
+    TcpStream::from_std(connecting.await.map_err(io::Error::other)??)
 }
 
 /// What sockets are made with.
@@ -302,7 +340,7 @@ impl Socket {
     pub fn connect(&self, address: SocketAddr, reply: Reply<()>) {
         let place = Arc::clone(&self.stream);
         self.work(Side::Read, async move {
-            reply.send(TcpStream::connect(address).await.map(|stream| {
+            reply.send(connect(address).await.map(|stream| {
                 *lock(&place) = Some(stream);
             }));
         });

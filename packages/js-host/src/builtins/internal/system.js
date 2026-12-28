@@ -95,6 +95,8 @@
   return {
     errors,
     files,
+    // How names are looked up (`AI_ADDRCONFIG`, ...).
+    hints: freeze(system === 0 ? { ADDRCONFIG: 32, ALL: 16, V4MAPPED: 8 } : { ADDRCONFIG: 1024, ALL: 256, V4MAPPED: 2048 }),
     os: freeze({ __proto__: null, UV_UDP_REUSEADDR: 4, dlopen: freeze(dlopen), errno: freeze(errno), signals: freeze(signals), priority: freeze(priority) }),
   };
 })

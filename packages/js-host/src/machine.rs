@@ -443,7 +443,7 @@ impl Machine {
             self.need(Need::Network)?;
         }
         Ok(Task::on_open(move || {
-            Ok(sockets::addresses(&host).map_err(|error| error.to_string()))
+            Ok(sockets::addresses(&host).map_err(|error| sockets::why_no_address(&error)))
         }))
     }
 

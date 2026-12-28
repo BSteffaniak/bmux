@@ -13,8 +13,8 @@
   const host = natives.sockets();
   const { later } = host;
 
-  const ADDRCONFIG = 32, UNKNOWN = -4094;
-  const { errors } = require("internal/system");
+  const UNKNOWN = -4094;
+  const { errors, hints: { ADDRCONFIG } } = require("internal/system");
   // What is kept here of each socket.
   const kNormalized = Symbol("normalizedArgs");
   const kSent = Symbol("bytes sent"), kReceived = Symbol("bytes received"), kReset = Symbol("reset"), kPeer = Symbol("addresses"), kIdle = Symbol("timeout"), kOptions = Symbol("options");

@@ -200,7 +200,9 @@ async function writesAfterEnd() {
 async function names() {
   const [server, port] = await listening((socket) => socket.end("named"));
   const lookup = (host, options, callback) => {
-    print("look up", host, options);
+    // (Its number differs between systems, and on Windows Node does not ask for it.)
+    const isUsual = options.family === undefined && options.hints === (process.platform === "win32" ? 0 : require("dns").ADDRCONFIG);
+    print("look up", host, { ...options, hints: isUsual ? "ADDRCONFIG" : options.hints });
     setTimeout(() => (options.all ? callback(null, [{ address: "127.0.0.1", family: 4 }]) : callback(null, "127.0.0.1", 4)), 1);
   };
   for (const more of [{}, { family: 4 }, { autoSelectFamily: false }]) {

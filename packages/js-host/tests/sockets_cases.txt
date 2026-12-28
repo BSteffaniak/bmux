@@ -70,7 +70,7 @@ const server = net.createServer((socket) => socket.end("hello")).listen(0, async
   const found = await promisify(dns.lookup)("localhost", { family: 4 });
   log(found.address, found.family, await dns.promises.lookup("::1"), await dns.promises.lookup("127.0.0.1", { all: true }));
   server.close();
-  for (const args of [[5, () => {}], ["a"], ["a", { family: 5 }, () => {}], ["a", "b", () => {}], ["a", { all: 1 }, () => {}], ["a", { order: "x" }, () => {}]]) {
+  for (const args of [[5, () => {}], ["a"], ["a", { family: 5 }, () => {}], ["a", "b", () => {}], ["a", { all: 1 }, () => {}], ["a", { order: "x" }, () => {}], ["a", { hints: 1 }, () => {}], ["a", { hints: "1" }, () => {}]]) {
     try { dns.lookup(...args); } catch (error) { log(error.code, error.message); }
   }
 });
@@ -83,6 +83,8 @@ ERR_INVALID_ARG_VALUE The property 'options.family' must be one of: 0, 4, 6. Rec
 ERR_INVALID_ARG_TYPE The "options" argument must be of type object or integer. Received type string ('b')
 ERR_INVALID_ARG_TYPE The "options.all" property must be of type boolean. Received type number (1)
 ERR_INVALID_ARG_VALUE The property 'options.order' must be one of: 'verbatim', 'ipv4first', 'ipv6first'. Received 'x'
+ERR_INVALID_ARG_VALUE The argument 'hints' is invalid. Received 1
+ERR_INVALID_ARG_TYPE The "options.hints" property must be of type number. Received type string ('1')
 ### what is read is what was sent, however the pieces fall
 const crypto = require("crypto"), hash = () => crypto.createHash("sha256");
 const sent = hash(), got = hash();
