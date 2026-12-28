@@ -305,6 +305,9 @@ pub(crate) enum OpenRequest {
     /// ([`hand_off_local`]). It reaches no OS resource, so it needs no
     /// declared capability (newer hosts; older ones cannot parse it).
     Pipe,
+    /// As [`Self::Spawn`], the child leading a process group of its own. Not a
+    /// field alone: a host that does not know it must refuse, not ignore it.
+    SpawnGroup(SpawnRequest),
 }
 impl OpenRequest {
     /// The declared host IO the request needs, if any.
@@ -317,7 +320,7 @@ impl OpenRequest {
             Self::NamedPipeConnect { .. } => HostIo::NamedPipeConnect,
             Self::NamedPipeBind { .. } => HostIo::NamedPipeListen,
             Self::UdpBind { .. } | Self::UdpConnect { .. } => HostIo::Udp,
-            Self::Spawn(_) => HostIo::Process,
+            Self::Spawn(_) | Self::SpawnGroup(_) => HostIo::Process,
             Self::QuicBind(_)
             | Self::QuicAccept { .. }
             | Self::QuicIncomingAccept { .. }
@@ -562,6 +565,9 @@ pub(crate) struct SpawnRequest {
     pub(crate) stdout: Option<StdioMode>,
     pub(crate) stderr: Option<StdioMode>,
     pub(crate) kill_on_drop: bool,
+    /// Which request it is says so ([`OpenRequest::SpawnGroup`]).
+    #[serde(skip)]
+    pub(crate) process_group: bool,
 }
 
 /// What the host reports about an opened object.

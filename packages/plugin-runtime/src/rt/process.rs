@@ -25,6 +25,8 @@ use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use switchy_async::os::process as system;
 #[cfg(feature = "simulator")]
 use switchy_async::process as system;
+/// A signal for [`Child::signal_group`].
+pub use switchy_pty::Signal;
 pub use system::{ExitStatus, Output};
 
 /// How one standard stream of a child is connected.
@@ -148,6 +150,16 @@ impl Command {
         self
     }
 
+    /// Start the child as the leader of a process group of its own, so that
+    /// [`Child::signal_group`] reaches everything it started that did not leave
+    /// the group. With [`Self::kill_on_drop`], dropping the [`Child`] kills the
+    /// whole group. A host from before this refuses the spawn. Where the system
+    /// has no process groups (Windows), the child is started as any other.
+    pub const fn process_group(&mut self, own: bool) -> &mut Self {
+        self.request.process_group = own;
+        self
+    }
+
     /// Spawn the child. Unset stdio is inherited.
     ///
     /// # Errors
@@ -187,7 +199,11 @@ impl Command {
                 spawn_local(request)
             }
             Route::Remote { table, matched, .. } => {
-                let object = route.open_now(&OpenRequest::Spawn(request.clone()))?;
+                let object = route.open_now(&if request.process_group {
+                    OpenRequest::SpawnGroup(request.clone())
+                } else {
+                    OpenRequest::Spawn(request.clone())
+                })?;
                 let info = object.info()?;
                 let pipe = |id: Option<u64>| id.map(|id| RemoteObject::adopt(table, matched, id));
                 Ok(Child {
@@ -195,6 +211,7 @@ impl Command {
                     stdout: pipe(info.stdout).map(|pipe| ChildStdout(Pipe::Remote(pipe))),
                     stderr: pipe(info.stderr).map(|pipe| ChildStderr(Pipe::Remote(pipe))),
                     pid: info.pid,
+                    group: request.process_group,
                     inner: ChildInner::Remote(object),
                 })
             }
@@ -228,6 +245,10 @@ fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
         command.stderr(stream(mode)?);
     }
     command.kill_on_drop(request.kill_on_drop);
+    #[cfg(any(unix, feature = "simulator"))]
+    if request.process_group && switchy_pty::behavior().process_groups {
+        command.process_group(0);
+    }
     let mut child = command.spawn()?;
     Ok(Child {
         stdin: child.stdin.take().map(|pipe| ChildStdin(Pipe::Stdin(pipe))),
@@ -240,8 +261,62 @@ fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
             .take()
             .map(|pipe| ChildStderr(Pipe::Stderr(pipe))),
         pid: child.id(),
-        inner: ChildInner::Local(Box::new(child)),
+        group: request.process_group,
+        inner: ChildInner::Local(Box::new(Spawned::new(child, request))),
     })
+}
+
+/// A child of this process, by its id until it has been waited for.
+pub(crate) trait Leader {
+    fn pid(&self) -> Option<u32>;
+}
+impl Leader for switchy_async::os::process::Child {
+    fn pid(&self) -> Option<u32> {
+        self.id()
+    }
+}
+#[cfg(all(not(bmux_plugin_dylib), feature = "simulator"))]
+impl Leader for system::Child {
+    fn pid(&self) -> Option<u32> {
+        self.id()
+    }
+}
+
+/// A child and, if it is to die with its handle, the group it leads.
+pub(crate) struct Spawned<C: Leader> {
+    child: C,
+    kill_group: bool,
+}
+impl<C: Leader> Spawned<C> {
+    pub(crate) const fn new(child: C, request: &SpawnRequest) -> Self {
+        Self {
+            child,
+            kill_group: request.process_group && request.kill_on_drop,
+        }
+    }
+}
+impl<C: Leader> std::ops::Deref for Spawned<C> {
+    type Target = C;
+    fn deref(&self) -> &C {
+        &self.child
+    }
+}
+impl<C: Leader> std::ops::DerefMut for Spawned<C> {
+    fn deref_mut(&mut self) -> &mut C {
+        &mut self.child
+    }
+}
+impl<C: Leader> Drop for Spawned<C> {
+    /// Before the child is dropped: until it is waited for, no other group can
+    /// have its number.
+    fn drop(&mut self) {
+        if self.kill_group
+            && let Some(pid) = self.child.pid()
+        {
+            // The child itself is killed by its own handle in any case.
+            let _ = switchy_pty::signal_group(pid, Signal::Kill);
+        }
+    }
 }
 
 /// The standard stream `mode` connects.
@@ -275,7 +350,7 @@ fn reported(status: std::process::ExitStatus) -> ExitStatus {
 enum ChildInner {
     // A Windows process child dwarfs a remote object handle.
     #[cfg(not(bmux_plugin_dylib))]
-    Local(Box<system::Child>),
+    Local(Box<Spawned<system::Child>>),
     Remote(RemoteObject),
 }
 
@@ -286,6 +361,8 @@ pub struct Child {
     pub stdout: Option<ChildStdout>,
     pub stderr: Option<ChildStderr>,
     pid: Option<u32>,
+    /// Started with [`Command::process_group`].
+    group: bool,
     inner: ChildInner,
 }
 impl fmt::Debug for Child {
@@ -316,6 +393,38 @@ impl Child {
         }
     }
 
+    /// Send `signal` to every process of the child's group
+    /// ([`Command::process_group`]). A child that ended keeps its group's
+    /// number until it is waited for, so a group whose leader is gone is still
+    /// reached until then; afterwards this does nothing.
+    ///
+    /// Where the system has no process groups (Windows), [`Signal::Kill`],
+    /// [`Signal::Terminate`], [`Signal::Interrupt`] and [`Signal::Hangup`] end
+    /// the child itself.
+    ///
+    /// # Errors
+    /// The child leads no group, or signalling failed.
+    pub fn signal_group(&mut self, signal: Signal) -> io::Result<()> {
+        if !self.group {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the child was not started in a process group of its own",
+            ));
+        }
+        let Some(pid) = self.pid else {
+            return Ok(());
+        };
+        if switchy_pty::behavior().process_groups {
+            return switchy_pty::signal_group(pid, signal);
+        }
+        match signal {
+            Signal::Kill | Signal::Terminate | Signal::Interrupt | Signal::Hangup => {
+                self.start_kill()
+            }
+            Signal::Quit | Signal::WindowChange => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     /// Kill the child and wait for it.
     ///
     /// # Errors
@@ -339,6 +448,27 @@ impl Child {
                 .map(reported),
         }?;
         self.pid = None;
+        Ok(status)
+    }
+
+    /// Wait for the child to exit, then kill what is left of the group it led
+    /// ([`Command::process_group`]).
+    ///
+    /// A number whose group still has processes is given to no other; that of
+    /// an empty group could be only since the child was waited for, just now.
+    ///
+    /// # Errors
+    /// The wait failed.
+    pub async fn wait_ending_group(&mut self) -> io::Result<ExitStatus> {
+        let leader = self.pid.filter(|_| self.group);
+        let status = self.wait().await?;
+        if let Some(leader) = leader
+            && switchy_pty::behavior().process_groups
+        {
+            // Refused if only zombies are left of it (macOS), or another user's
+            // processes. How the child ended is known all the same.
+            let _ = switchy_pty::signal_group(leader, Signal::Kill);
+        }
         Ok(status)
     }
 

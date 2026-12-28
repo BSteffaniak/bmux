@@ -31,6 +31,7 @@ switchy_async = { workspace = true, features = [
 switchy_env = { workspace = true, features = ["std"] }
 switchy_error_derive = { workspace = true }
 switchy_log = { workspace = true }
+switchy_pty = { workspace = true, features = ["native"] }
 switchy_simulation = { workspace = true, optional = true }
 switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
@@ -58,6 +59,7 @@ simulator = [
     "dep:switchy_simulation",
     "switchy_async/thread-simulator",
     "switchy_p2p?/simulator",
+    "switchy_pty/simulator",
     "switchy_thread/simulator",
     "switchy_udp/simulator",
     "switchy_uuid/simulator",
