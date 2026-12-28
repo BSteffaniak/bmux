@@ -598,6 +598,7 @@ fn whoever_changed_a_file_need_not_wait_for_the_next_look() {
         quiet: hour,
         gather: hour,
         confirm: hour,
+        untold: hour,
     };
     let reloader = Reloader::open(source(&dir), rarely).unwrap();
     let live = reloader.live();
@@ -610,6 +611,274 @@ fn whoever_changed_a_file_need_not_wait_for_the_next_look() {
     assert_eq!(next("size = 2\n"), (2, false));
     assert_eq!(next("size =\n"), (2, true));
     assert_eq!(next("size = 3\n"), (3, false));
+}
+
+/// Rarely looks by the clock, so that what is seen soon was told.
+#[cfg(target_os = "linux")]
+fn rests() -> Timing {
+    Timing {
+        untold: Duration::from_secs(3600),
+        ..Timing::default()
+    }
+}
+#[cfg(target_os = "linux")]
+fn told<S: LiveSource + Send + 'static>(reloader: Reloader<S>) -> bmux_config_composition::Watcher
+where
+    S::Value: Send + Sync + 'static,
+{
+    reloader
+        .watch_told(|wake| {
+            let mut watcher = bmux_path_watch::PathWatcher::new(move || wake.wake())?;
+            Ok(Box::new(move |paths| watcher.follow(paths.aspects())))
+        })
+        .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_the_system_tells_of_is_taken_without_a_look_by_the_clock() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let reloader = Reloader::open(source(&dir), rests()).unwrap();
+    let live = reloader.live();
+    let mut subscription = live.subscribe();
+    let watcher = told(reloader);
+    // Past the confirming reading there is no look but for what is told.
+    std::thread::sleep(Duration::from_millis(2300));
+    let mut next = |change: &dyn Fn()| {
+        change();
+        let update = subscription
+            .changed_within(Duration::from_secs(20))
+            .unwrap();
+        (update.snapshot.size, update.problem.is_some())
+    };
+    assert_eq!(next(&|| dir.write("global.toml", "size = 2\n")), (2, false));
+    assert_eq!(next(&|| dir.write("local.toml", "size = 3\n")), (3, false));
+    assert_eq!(next(&|| dir.write("local.toml", "size =\n")), (3, true));
+    let replace = || {
+        dir.write("new", "size = 4\n");
+        fs::rename(dir.file("new"), dir.file("local.toml")).unwrap();
+    };
+    assert_eq!(next(&replace), (4, false));
+    let remove = || fs::remove_file(dir.file("local.toml")).unwrap();
+    assert_eq!(next(&remove), (2, false));
+    drop(watcher);
+}
+
+/// As a version control system does it that goes to another state.
+#[cfg(target_os = "linux")]
+#[test]
+fn files_that_change_together_are_told_once() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    dir.write("local.toml", "name = 'one'\n");
+    let reloader = Reloader::open(source(&dir), rests()).unwrap();
+    let live = reloader.live();
+    let mut subscription = live.subscribe();
+    let watcher = told(reloader);
+    std::thread::sleep(Duration::from_millis(2300));
+    for (name, text) in [
+        ("global.toml", "size = 2\n"),
+        ("local.toml", "name = 'two'\n"),
+    ] {
+        fs::remove_file(dir.file(name)).unwrap();
+        fs::write(dir.file(name), text).unwrap();
+    }
+    let update = subscription
+        .changed_within(Duration::from_secs(20))
+        .unwrap();
+    let settings = (update.snapshot.size, update.snapshot.name.as_str());
+    assert_eq!(settings, (2, "two"));
+    // Not even the confirming reading finds another.
+    let another = subscription.changed_within(Duration::from_millis(2500));
+    assert!(another.is_none());
+    drop(watcher);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_is_told_to_be_empty_only_once_it_stays_so() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let reloader = Reloader::open(source(&dir), rests()).unwrap();
+    let live = reloader.live();
+    let mut subscription = live.subscribe();
+    let watcher = told(reloader);
+    // Whoever writes it takes a while between emptying and filling it.
+    dir.write("global.toml", "");
+    std::thread::sleep(Duration::from_millis(200));
+    dir.write("global.toml", "size = 2\n");
+    let update = subscription
+        .changed_within(Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(update.snapshot.size, 2);
+    dir.write("global.toml", "");
+    let update = subscription
+        .changed_within(Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(update.snapshot.size, 0);
+    drop(watcher);
+}
+
+/// A follower that hears of everything if `complete`, counting how often it is asked.
+fn follower(complete: bool, asked: &Arc<AtomicUsize>) -> bmux_config_composition::Follow {
+    let asked = asked.clone();
+    Box::new(move |_| {
+        asked.fetch_add(1, Ordering::Relaxed);
+        complete
+    })
+}
+
+#[test]
+fn without_word_of_every_change_the_clock_goes_on() {
+    let hour = Duration::from_secs(3600);
+    for heard in [Some(false), None] {
+        let dir = Dir::new();
+        dir.write("global.toml", "size = 1\n");
+        let timing = Timing {
+            untold: hour,
+            ..Timing::default()
+        };
+        let reloader = Reloader::open(source(&dir), timing).unwrap();
+        let mut subscription = reloader.live().subscribe();
+        let asked = Arc::default();
+        let watcher = reloader
+            .watch_told(|_| match heard {
+                Some(complete) => Ok(follower(complete, &asked)),
+                None => Err(std::io::ErrorKind::Unsupported.into()),
+            })
+            .unwrap();
+        dir.write("global.toml", "size = 2\n");
+        let update = subscription
+            .changed_within(Duration::from_secs(20))
+            .unwrap();
+        assert_eq!(update.snapshot.size, 2, "{heard:?}");
+        drop(watcher);
+        assert!(asked.load(Ordering::Relaxed) <= 1);
+    }
+}
+
+/// What the kernel lets one person watch, which editors use up, too. A user namespace has limits
+/// of its own, so nobody else runs into these.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_is_taken_where_no_more_can_be_watched() {
+    for (limit, most) in [("max_inotify_instances", 0), ("max_inotify_watches", 2)] {
+        let limited = |program: &[&str]| {
+            std::process::Command::new("unshare")
+                .args(["--user", "--map-root-user", "sh", "-c"])
+                .arg(format!(
+                    "echo {most} > /proc/sys/user/{limit} && exec \"$@\""
+                ))
+                .arg("sh")
+                .args(program)
+                .output()
+        };
+        if !limited(&["true"]).is_ok_and(|done| done.status.success()) {
+            eprintln!("not tested: this machine lets nobody have a namespace");
+            return;
+        }
+        let this = std::env::current_exe().unwrap();
+        let test = ["--exact", "--ignored", "limited_to_few_watches"];
+        let done = limited(&[&[this.to_str().unwrap()][..], &test].concat()).unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(
+            done.status.success() && said.contains("1 passed"),
+            "{limit}: {said}{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run by a_change_is_taken_where_no_more_can_be_watched, where few can be watched"]
+fn limited_to_few_watches() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let reloader = Reloader::open(source(&dir), rests()).unwrap();
+    let mut subscription = reloader.live().subscribe();
+    let hears = match bmux_path_watch::PathWatcher::new(|| {}) {
+        Ok(mut watcher) => watcher.follow([(dir.file("global.toml").as_path(), true)]),
+        Err(_) => false,
+    };
+    assert!(!hears, "more can be watched");
+    let watcher = told(reloader);
+    for size in 2..5 {
+        dir.write("global.toml", &format!("size = {size}\n"));
+        let update = subscription
+            .changed_within(Duration::from_secs(20))
+            .unwrap();
+        assert_eq!(update.snapshot.size, size);
+    }
+    drop(watcher);
+}
+
+/// Settings whose rules somebody else changes.
+struct Ruled {
+    source: Layered<Settings>,
+    rules: Arc<std::sync::Mutex<(Arc<ReloadRules>, Option<bmux_config_composition::Wake>)>>,
+}
+impl LiveSource for Ruled {
+    type Value = Settings;
+    fn read(&mut self) -> Reading {
+        self.source.read()
+    }
+    fn decode(
+        &self,
+        document: &bmux_config_composition::Document,
+    ) -> Result<Settings, Box<Problem>> {
+        self.source.decode(document)
+    }
+    fn rules(&self) -> Arc<ReloadRules> {
+        self.rules.lock().unwrap().0.clone()
+    }
+    fn tell_of_rules(&mut self, wake: bmux_config_composition::Wake) -> bool {
+        self.rules.lock().unwrap().1 = Some(wake);
+        true
+    }
+}
+
+#[test]
+fn other_rules_are_taken_when_the_source_tells_of_them() {
+    let dir = Dir::new();
+    dir.write("global.toml", "port = 1\n");
+    let rules = Arc::new(std::sync::Mutex::new((Arc::new(rules()), None)));
+    let ruled = Ruled {
+        source: source(&dir),
+        rules: rules.clone(),
+    };
+    let timing = Timing {
+        untold: Duration::from_secs(3600),
+        confirm: Duration::from_millis(50),
+        ..Timing::default()
+    };
+    let reloader = Reloader::open(ruled, timing).unwrap();
+    let live = reloader.live();
+    let mut subscription = live.subscribe();
+    dir.write("global.toml", "port = 2\n");
+    let asked = Arc::default();
+    let watcher = reloader.watch_told(|_| Ok(follower(true, &asked))).unwrap();
+    let update = subscription
+        .changed_within(Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(update.snapshot.port, 1);
+    assert_eq!(update.snapshot.awaiting_restart().len(), 1);
+    // Past the confirming reading.
+    std::thread::sleep(Duration::from_millis(300));
+    let wake = {
+        let mut shared = rules.lock().unwrap();
+        shared.0 = Arc::new(ReloadRules::new().with(&[], Reload::Live));
+        shared.1.clone().unwrap()
+    };
+    wake.wake();
+    let update = subscription
+        .changed_within(Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(update.snapshot.port, 2);
+    drop(watcher);
+    // It may be called for longer than there is somebody to look.
+    wake.wake();
 }
 
 /// The smallest executor: no async runtime is needed to wait.

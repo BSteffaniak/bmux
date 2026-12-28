@@ -268,7 +268,31 @@ pub trait LiveSource {
     /// Which settings are live. Asked again at every look, so the answer may change while the
     /// program runs; give the same `Arc` when it did not.
     fn rules(&self) -> Arc<ReloadRules>;
+    /// Call `wake` whenever [`Self::rules`] has another answer. False if the source cannot; then
+    /// it is asked by the clock, also where the system tells of changed files.
+    fn tell_of_rules(&mut self, wake: Wake) -> bool {
+        let _ = wake;
+        false
+    }
 }
+/// Makes a [`Reloader`] on its own thread look at once. Clones wake the same one, and after its
+/// end nothing.
+#[derive(Clone)]
+pub struct Wake(Arc<dyn Fn() + Send + Sync>);
+impl Wake {
+    /// Something may have changed.
+    pub fn wake(&self) {
+        (self.0)();
+    }
+}
+impl std::fmt::Debug for Wake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Wake")
+    }
+}
+/// Has the system tell of changes at the paths of a [`WatchSet`], and no longer at those of the
+/// last call. It returns whether every change will be told.
+pub type Follow = Box<dyn FnMut(&WatchSet) -> bool + Send>;
 type Check<T> = Box<dyn Fn(&T) -> Result<(), Box<Problem>> + Send>;
 /// The layers of a [`Loader`], captured with the same explicit context each time.
 pub struct Layered<T, C = TomlCodec> {
@@ -359,6 +383,10 @@ impl<T: serde::de::DeserializeOwned, C: Codec> LiveSource for Layered<T, C> {
     fn rules(&self) -> Arc<ReloadRules> {
         self.rules.clone()
     }
+    fn tell_of_rules(&mut self, _: Wake) -> bool {
+        // They stay the same.
+        true
+    }
 }
 /// How a [`Reloader`] paces itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,6 +401,9 @@ pub struct Timing {
     /// When to read once more after a reading. It catches a write so close to the reading that
     /// the filesystem gave both the same time.
     pub confirm: Duration,
+    /// Time between two looks while the system tells of every change: some file systems and
+    /// programs change files in ways that it does not see.
+    pub untold: Duration,
 }
 impl Default for Timing {
     fn default() -> Self {
@@ -381,6 +412,7 @@ impl Default for Timing {
             quiet: Duration::from_millis(100),
             gather: Duration::from_secs(2),
             confirm: Duration::from_secs(2),
+            untold: Duration::from_secs(30),
         }
     }
 }
@@ -400,9 +432,25 @@ pub struct Reloader<S: LiveSource> {
     good: WatchSet,
     /// The watched paths as last seen.
     seen: WatchSet,
-    /// When the changes that are being gathered began, and when the last of them was seen.
-    gathering: Option<(Instant, Instant)>,
+    gathering: Option<Gathering>,
     confirm: Confirm,
+    /// Whether changes are told, and so seen at once.
+    told: bool,
+}
+/// Changes that are not read yet.
+struct Gathering {
+    began: Instant,
+    /// Until when the paths must stay the same.
+    until: Instant,
+    /// The last one emptied a file, so the next is waited for.
+    emptied: bool,
+}
+/// What comes after a look.
+enum Next {
+    /// Another look so much later.
+    After(Duration),
+    /// Nothing, until something changes.
+    Rest,
 }
 /// Whether the last reading is still to be confirmed.
 enum Confirm {
@@ -435,6 +483,7 @@ impl<S: LiveSource> Reloader<S> {
             seen: reading.watch,
             gathering: None,
             confirm: Confirm::FromNextPoll,
+            told: false,
         })
     }
     /// The handle that this publishes to.
@@ -452,38 +501,62 @@ impl<S: LiveSource> Reloader<S> {
     /// Look at the watched paths at the time `now`, read them when a change has settled, and
     /// tell when to call again.
     pub fn poll(&mut self, now: Instant) -> Duration {
+        match self.look(now) {
+            Next::After(wait) => wait.min(self.timing.interval),
+            Next::Rest => self.timing.interval,
+        }
+    }
+    fn look(&mut self, now: Instant) -> Next {
         if matches!(self.confirm, Confirm::FromNextPoll) {
             self.confirm = Confirm::At(now + self.timing.confirm);
         }
         let look = self.seen.look_again();
         if look != self.seen {
+            // One that is seen by the clock is seen some time after it happened. One that is told
+            // is seen at once, so whoever writes a file anew has only just emptied it.
+            let emptied = self.told && look.has_emptied_since(&self.seen);
             self.seen = look;
-            let began = self.gathering.map_or(now, |(began, _)| began);
-            self.gathering = Some((began, now));
+            self.gather(now, emptied);
         }
-        if let Some((began, last)) = self.gathering {
+        if let Some(Gathering { began, until, .. }) = self.gathering {
             let latest = began + self.timing.gather;
-            let ready = (last + self.timing.quiet).min(latest);
+            let ready = until.min(latest);
             if now < ready {
-                return (ready - now).min(self.timing.interval);
+                return Next::After(ready - now);
             }
             if self.read(true, now >= latest) {
                 self.gathering = None;
                 self.confirm = Confirm::At(now + self.timing.confirm);
             } else {
-                self.gathering = Some((began, now));
-                return self.timing.quiet;
+                self.gather(now, false);
+                return Next::After(self.timing.quiet);
             }
         } else if matches!(self.confirm, Confirm::At(at) if now >= at) {
             // Unsettled, it is a change that the next look finds.
             if !self.read(false, false) {
-                return self.timing.quiet;
+                return Next::After(self.timing.quiet);
             }
             self.confirm = Confirm::Done;
         } else if !Arc::ptr_eq(&self.rules, &self.source.rules()) {
             self.read(false, true);
         }
-        self.timing.interval
+        match self.confirm {
+            Confirm::At(at) => Next::After(at.saturating_duration_since(now)),
+            Confirm::FromNextPoll | Confirm::Done => Next::Rest,
+        }
+    }
+    /// Wait for the end of the changes that were seen `now`.
+    fn gather(&mut self, now: Instant, emptied: bool) {
+        let quiet = if emptied {
+            self.timing.interval + self.timing.quiet
+        } else {
+            self.timing.quiet
+        };
+        self.gathering = Some(Gathering {
+            began: self.gathering.as_ref().map_or(now, |changes| changes.began),
+            until: now + quiet,
+            emptied,
+        });
     }
     /// Read the sources and publish what came of it. False when they changed since the last look,
     /// and so may have been read in the middle of a write: a file just emptied to be written anew
@@ -540,12 +613,54 @@ impl<S: LiveSource> Reloader<S> {
         true
     }
     /// Keep polling on a thread of its own until the returned guard is dropped.
-    pub fn watch(mut self) -> std::io::Result<Watcher>
+    pub fn watch(self) -> std::io::Result<Watcher>
+    where
+        S: Send + 'static,
+        S::Value: Send + Sync + 'static,
+    {
+        self.keep_looking(None::<fn(Wake) -> std::io::Result<Follow>>)
+    }
+    /// [`Self::watch`], but rest until the system tells of a change. `tell` gets what it has to
+    /// call then, and makes what follows the watched paths. While that does not hear of every
+    /// change, or if it cannot be made at all, this looks by the clock as [`Self::watch`] does.
+    pub fn watch_told(
+        self,
+        tell: impl FnOnce(Wake) -> std::io::Result<Follow>,
+    ) -> std::io::Result<Watcher>
+    where
+        S: Send + 'static,
+        S::Value: Send + Sync + 'static,
+    {
+        self.keep_looking(Some(tell))
+    }
+    fn keep_looking(
+        mut self,
+        tell: Option<impl FnOnce(Wake) -> std::io::Result<Follow>>,
+    ) -> std::io::Result<Watcher>
     where
         S: Send + 'static,
         S::Value: Send + Sync + 'static,
     {
         let shared = Arc::new((Mutex::new(Asked::default()), Condvar::new()));
+        let follow = tell.and_then(|tell| {
+            // Not kept alive by those who may call it.
+            let asked = Arc::downgrade(&shared);
+            let wake = Wake(Arc::new(move || {
+                if let Some(shared) = asked.upgrade() {
+                    let (asked, wake) = &*shared;
+                    asked.lock().unwrap_or_else(PoisonError::into_inner).told = true;
+                    wake.notify_all();
+                }
+            }));
+            // Without it there is still the clock.
+            let follow = tell(wake.clone()).ok()?;
+            self.source.tell_of_rules(wake).then_some(follow)
+        });
+        let mut following = Following {
+            follow,
+            paths: WatchSet::default(),
+            again: None,
+        };
         let asked = shared.clone();
         switchy_thread::thread::Builder::new()
             .name("config-watch".into())
@@ -554,23 +669,62 @@ impl<S: LiveSource> Reloader<S> {
                 let mut guard = asked.lock().unwrap_or_else(PoisonError::into_inner);
                 while !guard.stop {
                     let (reads, done) = (guard.reads, guard.done);
+                    let told = std::mem::take(&mut guard.told);
                     drop(guard);
-                    if reads != done {
-                        self.read(true, true);
-                    }
-                    let wait = self.poll(switchy_time::instant_now());
+                    let wait = self.turn(&mut following, told, reads != done);
+                    // Somebody may write all the time, so the next look at what is gathered comes
+                    // by the clock.
+                    let listens =
+                        self.told && self.gathering.as_ref().is_none_or(|now| now.emptied);
                     guard = asked.lock().unwrap_or_else(PoisonError::into_inner);
                     guard.done = reads;
                     wake.notify_all();
                     (guard, _) = wake
                         .wait_timeout_while(guard, wait, |asked| {
-                            !asked.stop && asked.reads == asked.done
+                            !asked.stop && asked.reads == asked.done && !(listens && asked.told)
                         })
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             })?;
         Ok(Watcher { shared })
     }
+    /// Look once, first reading if asked to, and tell how long to wait. Whatever changes the
+    /// paths after they are followed is told, so the look comes after that.
+    fn turn(&mut self, following: &mut Following, mut told: bool, reads: bool) -> Duration {
+        if reads {
+            self.read(true, true);
+        }
+        loop {
+            let now = switchy_time::instant_now();
+            if let Some(follow) = &mut following.follow
+                && (told
+                    || following.again.is_none_or(|again| now >= again)
+                    || !following.paths.has_paths_of(&self.seen))
+            {
+                self.told = follow(&self.seen);
+                following.paths = self.seen.clone();
+                following.again = Some(now + self.timing.untold);
+                told = false;
+            }
+            let next = self.look(now);
+            if following.follow.is_some() && !following.paths.has_paths_of(&self.seen) {
+                continue;
+            }
+            return match next {
+                Next::After(wait) if self.told => wait.min(self.timing.untold),
+                Next::After(wait) => wait.min(self.timing.interval),
+                Next::Rest if self.told => self.timing.untold,
+                Next::Rest => self.timing.interval,
+            };
+        }
+    }
+}
+/// What the system is to tell of.
+struct Following {
+    follow: Option<Follow>,
+    paths: WatchSet,
+    /// When to follow the same paths once more, in case that hears of more by then.
+    again: Option<Instant>,
 }
 /// Keeps a [`Reloader`] polling. Dropping it ends that; the [`Live`] then stays as it is.
 pub struct Watcher {
@@ -579,6 +733,8 @@ pub struct Watcher {
 #[derive(Default)]
 struct Asked {
     stop: bool,
+    /// Something may have changed since the last look began.
+    told: bool,
     /// How many readings were asked for, and how many of these are done.
     reads: u64,
     done: u64,

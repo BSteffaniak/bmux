@@ -52,6 +52,12 @@ pub enum Stamp {
     /// A directory's entry names.
     Directory(Vec<std::ffi::OsString>),
 }
+impl Stamp {
+    /// Whether it is of a file that holds nothing.
+    pub fn is_empty_file(&self) -> bool {
+        matches!(self, Self::File(bytes) if bytes.is_empty())
+    }
+}
 /// The stamp of what is at `path` now; canonical paths only.
 pub fn stamp(path: &Path) -> io::Result<Stamp> {
     if metadata(path)?.is_dir() {

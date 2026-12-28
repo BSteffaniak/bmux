@@ -15,6 +15,7 @@ use bmux_config_composition::{Problem, Snapshot, Subscription, Update, Watcher};
 use bmux_error::{Context, Result};
 use switchy_async::task::JoinHandle;
 
+use super::super::config_watch;
 use super::super::slot::{ActiveConfig, active_config};
 
 /// A configuration as an attachment holds it: reading it never touches the disk.
@@ -167,8 +168,7 @@ impl AttachConfig {
                 ttl: NOTICE_TTL,
             }
         });
-        let watcher = files
-            .watch()
+        let watcher = config_watch::watch(files)
             .inspect_err(|error| switchy_log::warn!(%error, "attach cannot follow its config"))
             .ok()
             .map(|watcher| (Arc::new(watcher), main));

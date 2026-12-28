@@ -992,8 +992,7 @@ async fn run_server_start_inner(
     let plugin_bridge = plugin_event_bridge_loop(live_plugins.clone(), plugin_bridge_shutdown_rx);
     switchy_async::pin!(plugin_bridge);
     // Changes since the configuration was read are found, too.
-    let config_watch = config_files
-        .watch()
+    let config_watch = super::config_watch::watch(config_files)
         .inspect_err(|error| warn!("configuration changes need a restart: {error}"))
         .ok();
     let mut plugin_changes = Box::pin(plugin_host.serve(&mut plugin_changes_shutdown_rx));

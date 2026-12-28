@@ -111,6 +111,12 @@ pub struct Stamp {
     #[cfg(unix)]
     changed: (i64, i64),
 }
+impl Stamp {
+    /// Whether it is of a file that holds nothing.
+    pub fn is_empty_file(&self) -> bool {
+        !self.identity.directory && self.len == 0
+    }
+}
 /// The stamp of what is at `path` now; canonical paths only.
 pub fn stamp(path: &Path) -> std::io::Result<Stamp> {
     #[cfg(unix)]

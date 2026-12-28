@@ -16,7 +16,7 @@ use crate::{
 use bmux_config_composition::{
     Captured, ConfigValue, Document, DuplicatePolicy, ErrorKind, Layer, LiveSource, LoadContext,
     Loader, PathSegment, Problem, Reading, Reload, ReloadRules, Reloader, SourceId, Timing,
-    TomlCodec, keys,
+    TomlCodec, Wake, keys,
 };
 use bmux_config_doc::{ReloadClass, ReloadSchema};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,23 +32,39 @@ type Result<T> = std::result::Result<T, Box<Problem>>;
 /// Which settings a running process takes: the classes the generated reference shows, and among
 /// the plugins' settings those that nothing running holds on to.
 #[derive(Clone, Debug)]
-pub struct LiveSettings(Arc<RwLock<Arc<ReloadRules>>>);
+pub struct LiveSettings(Arc<RwLock<Rules>>);
+
+#[derive(Debug)]
+struct Rules {
+    current: Arc<ReloadRules>,
+    /// What to call when there are others.
+    wake: Option<Wake>,
+}
 
 impl Default for LiveSettings {
     fn default() -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(reload_rules(None)))))
+        Self(Arc::new(RwLock::new(Rules {
+            current: Arc::new(reload_rules(None)),
+            wake: None,
+        })))
     }
 }
 
 impl LiveSettings {
     /// The running plugins `ids` do not take changed settings, so theirs wait for a restart.
     /// Every other plugin's are live: it says it takes them, or gets them when it starts. Until
-    /// the first call all wait. What waited and is live now is taken at the next look.
+    /// the first call all wait. What waited and is live now is taken soon after.
     pub fn hold_plugins<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
         let rules = reload_rules(Some(&mut ids.into_iter()));
-        let mut current = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        if **current != rules {
-            *current = Arc::new(rules);
+        let mut shared = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        if *shared.current == rules {
+            return;
+        }
+        shared.current = Arc::new(rules);
+        let wake = shared.wake.clone();
+        drop(shared);
+        if let Some(wake) = wake {
+            wake.wake();
         }
     }
 
@@ -56,6 +72,7 @@ impl LiveSettings {
         self.0
             .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .current
             .clone()
     }
 }
@@ -317,6 +334,15 @@ impl LiveSource for BmuxConfigSource {
 
     fn rules(&self) -> Arc<ReloadRules> {
         self.settings.rules()
+    }
+
+    fn tell_of_rules(&mut self, wake: Wake) -> bool {
+        self.settings
+            .0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wake = Some(wake);
+        true
     }
 }
 

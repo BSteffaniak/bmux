@@ -105,6 +105,11 @@ What a program can rely on:
   is taken back.
 * **Changes are found by looking** at the metadata of the watched paths every
   `Timing::interval`. That works on every filesystem and needs no privileges.
+* **The system can tell instead.** `Reloader::watch_told` rests until something
+  that hears of changes wakes it, such as `bmux_path_watch`, and otherwise looks
+  only every 30 seconds. Looking still decides what changed. While that says it
+  does not hear of every change (network file systems, unreadable directories),
+  the looks go on as above.
 
 A program with sources of its own implements `LiveSource` instead of using
 `Layered`: `read` returns the composed document and the `WatchSet` of what it

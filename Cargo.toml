@@ -89,6 +89,7 @@ members = [
     "plugins/playbook-plugin",
     "plugins/playbook-plugin-api",
     "packages/keybind",
+    "packages/path-watch",
     "packages/performance-state",
     "packages/presentation-scene",
     "packages/presentation-state",
@@ -442,6 +443,7 @@ bmux_mobile_ffi = { version = "0.0.1-alpha.5", default-features = false, path = 
 bmux_named_pipe = { version = "0.0.1-alpha.5", default-features = false, path = "packages/named-pipe" }
 bmux_paint = { version = "0.0.1-alpha.5", default-features = false, path = "packages/paint" }
 bmux_pane_runtime_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/pane-runtime-state" }
+bmux_path_watch = { version = "0.0.1-alpha.5", default-features = false, path = "packages/path-watch" }
 bmux_perf_telemetry = { version = "0.0.1-alpha.5", default-features = false, path = "packages/perf-telemetry" }
 bmux_performance_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/performance-state" }
 bmux_playbook = { version = "0.0.1-alpha.5", default-features = false, path = "packages/playbook" }

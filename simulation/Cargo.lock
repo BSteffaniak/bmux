@@ -501,6 +501,7 @@ dependencies = [
  "bmux_pane_runtime_plugin",
  "bmux_pane_runtime_plugin_api",
  "bmux_pane_runtime_plugin_client",
+ "bmux_path_watch",
  "bmux_performance_plugin_api",
  "bmux_performance_state",
  "bmux_permissions_plugin",
@@ -1187,6 +1188,13 @@ dependencies = [
  "serde",
  "switchy_error_derive",
  "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_path_watch"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]
@@ -1984,6 +1992,7 @@ dependencies = [
  "serde_json",
  "switchy_async",
  "switchy_digest",
+ "switchy_env",
  "switchy_fs",
  "switchy_log",
  "switchy_process",

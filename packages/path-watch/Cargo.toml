@@ -1,0 +1,26 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Hears from the operating system that something may have changed at some paths, for bmux"
+edition     = { workspace = true }
+keywords    = ["bmux", "file", "watch", "inotify"]
+license     = { workspace = true }
+name        = "bmux_path_watch"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { workspace = true, features = ["event", "fs"] }
+
+[dev-dependencies]
+bmux_test_tmp = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+# A run's files change only by what the run does, and are looked at by its clock.
+[package.metadata.switchy.simulation]
+reason = "Hears of the system's files; in a run they are looked at by the clock."
+runs   = false

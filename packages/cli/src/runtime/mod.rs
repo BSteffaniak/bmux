@@ -39,6 +39,7 @@ mod cli_styled_output_tests;
 ))]
 mod cli_tree_tests;
 mod config_cli;
+mod config_watch;
 mod device_seal_broker;
 mod diagnostics_layer;
 mod dispatch;
