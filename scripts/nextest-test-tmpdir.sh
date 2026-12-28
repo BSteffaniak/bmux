@@ -1,5 +1,6 @@
 #!/bin/sh
-# nextest setup script: give every test a canonical, private TMPDIR.
+# nextest setup script: give every test a canonical, private TMPDIR, and software
+# rendering.
 #
 # Platform temporary directories differ in ways tests should not depend on:
 # macOS uses /var/folders/... and /tmp, both behind symlinks (to /private/...),
@@ -34,3 +35,24 @@ printf 'TMPDIR=%s\n' "$dir" >>"$NEXTEST_ENV"
 # a build is hashed once per run rather than by every process; never in the user's
 # own cache.
 printf 'BMUX_EXECUTABLE_DIGEST_CACHE=%s\n' "$dir/executable-digests" >>"$NEXTEST_ENV"
+
+# Tests draw with Mesa's software Vulkan (lavapipe) where it is installed, so that a run
+# neither loads the other GPU drivers nor waits for a GPU. VK_DRIVER_FILES (or its older
+# name) chooses other drivers, BMUX_GPU_TESTS=hardware all of the machine's.
+if [ "${BMUX_GPU_TESTS:-}" != hardware ]; then
+    drivers="${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}"
+    if [ -z "$drivers" ]; then
+        for share in /run/opengl-driver/share /usr/local/share /usr/share; do
+            for file in "$share/vulkan/icd.d/lvp_icd.$(uname -m).json" "$share/vulkan/icd.d/lvp_icd.json"; do
+                if [ -z "$drivers" ] && [ -f "$file" ]; then
+                    drivers="$file"
+                    printf 'VK_DRIVER_FILES=%s\nVK_ICD_FILENAMES=%s\n' "$file" "$file" >>"$NEXTEST_ENV"
+                fi
+            done
+        done
+    fi
+    # OpenGL has drivers of its own, which listing every adapter would load.
+    if [ -n "$drivers" ] && [ -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}${__EGL_VENDOR_LIBRARY_DIRS:-}" ]; then
+        printf '__EGL_VENDOR_LIBRARY_FILENAMES=/dev/null\n' >>"$NEXTEST_ENV"
+    fi
+fi

@@ -34,4 +34,6 @@ five seconds, and then ends without unloading libraries: NVIDIA's can otherwise 
 for ever, in the start and in the exit for each other.
 
 The tests run on whatever adapters exist and require a software one (lavapipe,
-WARP). `BMUX_GPU_TESTS=off` skips them on a machine without.
+WARP). `BMUX_GPU_TESTS=off` skips them on a machine without. Under `cargo nextest`
+on Unix only lavapipe is loaded where it is installed; `BMUX_GPU_TESTS=hardware`
+loads every driver, and `VK_DRIVER_FILES` those it names.

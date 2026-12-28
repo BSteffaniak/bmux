@@ -75,5 +75,7 @@ cells and averaged pixels are `CellEncoder`'s and `CpuBackend`'s, bit for bit.
 
 They need a software Vulkan driver (lavapipe) and fail without one.
 `BMUX_GPU_TESTS=off` skips them, `BMUX_RASTER3D_GPU=radeon` runs them on another
-adapter, and `BMUX_RASTER3D_DUMP=DIR` keeps pictures of what differs. The
-benchmark is `tests/racer.rs`.
+adapter, and `BMUX_RASTER3D_DUMP=DIR` keeps pictures of what differs. Under
+`cargo nextest` another adapter also needs its driver, which
+`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json` loads alone and
+`BMUX_GPU_TESTS=hardware` among all others. The benchmark is `tests/racer.rs`.

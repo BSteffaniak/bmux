@@ -95,6 +95,13 @@ mounts, so the directory has to be on the mount of the tests' state. Without nex
 the cache lives in the user's cache directory, found from the account database,
 so processes with an isolated `HOME` share it too.
 
+It also lets tests load no GPU driver but Mesa's software Vulkan (lavapipe), where
+that is installed: `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` name it, and
+`__EGL_VENDOR_LIBRARY_FILENAMES=/dev/null` keeps OpenGL's drivers away. A run then
+behaves the same whatever GPU the machine has, and never waits for one. To test on
+real hardware, set `VK_DRIVER_FILES` to its driver, or `BMUX_GPU_TESTS=hardware` to
+load every driver. `cargo test` runs no setup script and loads them all.
+
 ## CI and native platforms
 
 The reusable `rust-version.yml` workflow evaluates the exact Rust version from
