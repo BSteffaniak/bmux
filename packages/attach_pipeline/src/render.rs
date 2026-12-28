@@ -2272,6 +2272,12 @@ impl GridRowRenderContext<'_> {
         self.colors.map_or(style, |colors| colors.resolve(style))
     }
 
+    /// Whether a selection or a search match may cover a column of this row: when not, no
+    /// column needs [`Self::mark`].
+    const fn may_be_marked(&self) -> bool {
+        !self.search_marks.is_empty() || row_selected(self.selection, self.selection_line)
+    }
+
     /// How column `col` is marked: a selection covers what a search found.
     fn mark(&self, col: u16) -> CellMark {
         let col = usize::from(col);
@@ -2363,6 +2369,8 @@ fn paint_pane_row(
     width: u16,
 ) {
     let row = context.row;
+    // Asked once: most rows have no mark, and every cell would ask again.
+    let marked = context.may_be_marked();
     let links = register_row_links(canvas, context);
     let style_of = |cell: Option<&bmux_terminal_grid::Cell>, mark: CellMark| {
         pane_cell_style(context, &links, cell, mark)
@@ -2421,27 +2429,7 @@ fn paint_pane_row(
         while col < end {
             // Most of a row: printable one-byte cells sharing a style, painted as one run.
             let mut run = [0_u8; 128];
-            let mut len = 0;
-            let mut key = None;
-            while col + len < end && usize::from(len) < run.len() {
-                let column = col + len;
-                let Some(cell) = row.cells().get(usize::from(column)) else {
-                    break;
-                };
-                let &[byte @ 0x20..=0x7e] = cell.text().as_bytes() else {
-                    break;
-                };
-                if cell.width() != 1 || cell.is_wide_continuation() {
-                    break;
-                }
-                let mark = context.mark(column);
-                if key.is_some_and(|key| key != (cell.style(), mark)) {
-                    break;
-                }
-                key = Some((cell.style(), mark));
-                run[usize::from(len)] = byte;
-                len += 1;
-            }
+            let (len, key) = ascii_cells(context, marked, col..end, &mut run);
             if let Some(key) = key {
                 let style = match memo {
                     Some((memo_key, style)) if memo_key == key => style,
@@ -2464,6 +2452,43 @@ fn paint_pane_row(
     if !context.text_spans.is_empty() {
         paint_text_spans(canvas, context, x, y, width, &style_of);
     }
+}
+
+/// Copy to `run` the printable one-byte cells from the start of `columns` that share a grid style
+/// and a mark, and return how many they are, with what they share. No cell of a row that is not
+/// `marked` has a mark.
+fn ascii_cells(
+    context: &GridRowRenderContext<'_>,
+    marked: bool,
+    columns: std::ops::Range<u16>,
+    run: &mut [u8; 128],
+) -> (u16, Option<(bmux_terminal_grid::StyleId, CellMark)>) {
+    let mut len = 0;
+    let mut key = None;
+    while columns.start + len < columns.end && usize::from(len) < run.len() {
+        let column = columns.start + len;
+        let Some(cell) = context.row.cells().get(usize::from(column)) else {
+            break;
+        };
+        let &[byte @ 0x20..=0x7e] = cell.text().as_bytes() else {
+            break;
+        };
+        if cell.width() != 1 || cell.is_wide_continuation() {
+            break;
+        }
+        let mark = if marked {
+            context.mark(column)
+        } else {
+            CellMark::None
+        };
+        if key.is_some_and(|key| key != (cell.style(), mark)) {
+            break;
+        }
+        key = Some((cell.style(), mark));
+        run[usize::from(len)] = byte;
+        len += 1;
+    }
+    (len, key)
 }
 
 /// Paint the stretches pane text rules transform over the row just painted: in the same frame,
