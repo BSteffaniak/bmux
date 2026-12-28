@@ -113,6 +113,7 @@ mod tests {
                     allow_fs_write = ['/c']\nallow_net = true\nallow_child_process = true\n\
                     allow_listen = [80, 8443]\ninstall_allow_sha1 = true\ninstall_allow_scripts = ['a@1.0.0']";
         let all = Settings {
+            data: None,
             restricted: true,
             allow_fs_read: vec!["~/a".to_string(), "/b".to_string()],
             allow_fs_write: vec!["/c".to_string()],

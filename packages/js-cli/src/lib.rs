@@ -11,6 +11,7 @@ mod install;
 #[cfg(feature = "interrupt")]
 mod interrupt;
 mod prompt;
+mod second_name;
 mod settings;
 
 use std::ffi::OsString;
@@ -22,7 +23,7 @@ use std::sync::atomic::AtomicBool;
 
 use args::{Cli, Program};
 use bmux_js_host::{
-    Access, Host, HostOptions, Limits, NativeSystem, Stop, on_script_thread, usual_path,
+    Access, Host, HostOptions, Limits, NativeSystem, Runner, Stop, on_script_thread, usual_path,
 };
 use settings::Around;
 
@@ -83,7 +84,8 @@ pub fn run_with(
         },
         program => program,
     };
-    on_script_thread(|| run(&program, limits, access, watch))
+    let data = settings.data.as_deref();
+    on_script_thread(|| run(&program, limits, access, data, watch))
 }
 
 fn directory() -> PathBuf {
@@ -94,11 +96,18 @@ fn run(
     program: &Program,
     limits: Limits,
     access: Access,
+    data: Option<&Path>,
     watch: impl FnOnce(Arc<AtomicBool>),
 ) -> u8 {
     let system = Rc::new(NativeSystem::new());
     let options = HostOptions {
         argv: script_arguments(program),
+        runner: data.map(|data| {
+            let data = data.to_path_buf();
+            Runner::new("js", move || {
+                second_name::find(&data).map(|path| lossy(usual_path(path).into_os_string()))
+            })
+        }),
         env: std::env::vars_os()
             .map(|(name, value)| (lossy(name), lossy(value)))
             .collect(),

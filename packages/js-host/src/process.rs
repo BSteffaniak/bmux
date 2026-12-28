@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use bmux_js::host::Rooted;
+use bmux_js::host::{HostProperty, Rooted};
 use bmux_js::value::{Termination, Throw};
 use bmux_js::{Gc, JsResult, Runtime, Value};
 
@@ -190,6 +190,48 @@ pub fn complete_outputs(rt: &mut Runtime, state: &Rc<State>, later: &Rooted) {
     }
 }
 
+/// `process.argv`, whose first text is looked for when a script reads it or puts something in its
+/// place. From then on it is a plain property.
+fn define_later_argv(rt: &mut Runtime, state: &Rc<State>, process: &Rooted, argv: &[String]) {
+    let put = |rt: &mut Runtime, process: &Rooted, value: Value| {
+        let property = HostProperty {
+            value: Some(value),
+            writable: true,
+            enumerable: true,
+            configurable: true,
+            ..HostProperty::default()
+        };
+        rt.define_host_property(&process.value(), "argv", property)
+    };
+    let own = Rc::clone(state);
+    let object = process.clone();
+    let rest: Vec<_> = argv.iter().skip(1).cloned().collect();
+    let get = rt.create_function("argv", 0, move |rt, _, _| {
+        let argv = std::iter::once(own.program.path()).chain(rest.iter().map(String::as_str));
+        let argv = argv.map(|text| rt.string_value(text)).collect();
+        let argv = Value::Object(rt.new_array(argv));
+        let argv = rt.root_table().root(argv);
+        put(rt, &object, argv.value())?;
+        Ok(argv.value())
+    });
+    let get = rt.root_table().root(get);
+    let object = process.clone();
+    let set = rt.create_function("argv", 1, move |rt, _, args| {
+        put(rt, &object, args.first().cloned().unwrap_or_default())?;
+        Ok(Value::Undefined)
+    });
+    let set = rt.root_table().root(set);
+    let property = HostProperty {
+        get: Some(get.value()),
+        set: Some(set.value()),
+        enumerable: true,
+        configurable: true,
+        ..HostProperty::default()
+    };
+    let defined = rt.define_host_property(&process.value(), "argv", property);
+    debug_assert!(defined.is_ok(), "a new property of a plain object");
+}
+
 /// Defines the global `process`; returns the object.
 ///
 /// (Raw cells are fine while this runs: only running script collects.)
@@ -201,9 +243,13 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Ro
         // A plain new property of a plain object: it cannot fail.
         let _ = rt.create_data_property(object, key, value);
     };
-    let argv = options.argv.iter().map(|a| rt.string_value(a)).collect();
-    let argv = Value::Object(rt.new_array(argv));
-    set(rt, process, "argv", argv);
+    if state.program.is_found_later() {
+        define_later_argv(rt, state, &rooted, &options.argv);
+    } else {
+        let argv = options.argv.iter().map(|a| rt.string_value(a)).collect();
+        let argv = Value::Object(rt.new_array(argv));
+        set(rt, process, "argv", argv);
+    }
     let env = rt.new_object();
     for (name, value) in &options.env {
         let value = rt.string_value(value);

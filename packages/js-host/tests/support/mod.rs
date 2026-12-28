@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bmux_js_host::{
-    Access, FileKind, Host, HostOptions, Limits, NativeSystem, Stop, Stream, System,
+    Access, FileKind, Host, HostOptions, Limits, NativeSystem, Runner, Stop, Stream, System,
     on_script_thread,
 };
 
@@ -167,6 +167,21 @@ pub fn run_in(
     argv: Vec<String>,
     program: impl FnOnce(&mut Host) -> Result<(), Stop> + Send,
 ) -> Run {
+    run_by(directory, limits, access, argv, None, program)
+}
+
+/// What a program finds that runs scripts by another name, and the argument it needs else.
+pub type By = (&'static str, fn() -> Option<String>);
+
+/// [`run_in`] in such a program.
+pub fn run_by(
+    directory: &Path,
+    limits: Limits,
+    access: Access,
+    argv: Vec<String>,
+    by: Option<By>,
+    program: impl FnOnce(&mut Host) -> Result<(), Stop> + Send,
+) -> Run {
     on_script_thread(move || {
         let system = Rc::new(TestSystem {
             is_without_random: argv.iter().any(|argument| argument == WITHOUT_RANDOM),
@@ -174,6 +189,7 @@ pub fn run_in(
         });
         let options = HostOptions {
             argv,
+            runner: by.map(|(command, find)| Runner::new(command, find)),
             env: vec![
                 ("PATH".to_string(), "/bin".to_string()),
                 (

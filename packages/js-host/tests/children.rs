@@ -11,7 +11,7 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use bmux_js_host::{Access, Limits, Permissions};
-use support::{ROOT, Run, check, run_in, run_with};
+use support::{ROOT, Run, check, run_by, run_in, run_with};
 
 fn limits(time: Duration) -> Limits {
     Limits {
@@ -262,6 +262,47 @@ ERR_ACCESS_DENIED
     assert_eq!(allowed.out, expected);
     let warning = "SecurityWarning: Programs that a restricted run may start";
     assert_eq!(allowed.err.matches(warning).count(), 1, "{}", allowed.err);
+}
+
+/// A program that runs scripts by another name than its own, or as a command.
+#[test]
+fn scripts_start_the_program_again() {
+    let run = |find: fn() -> Option<String>, program: &str| {
+        let argv = vec!["/bin/sh".to_string(), "a.js".to_string()];
+        let by = Some(("-c", find));
+        let program = format!("const log = console.log;{program}");
+        let run = run_by(
+            Path::new(ROOT),
+            limits(LONG),
+            Access::Open,
+            argv,
+            by,
+            |host| host.run_code(&program),
+        );
+        assert_eq!(run.err, "");
+        run.out
+    };
+    let names = "log(process.argv, process.execPath, process.argv0, Object.keys(process)[0]);
+        process.argv.push(1);
+        log(process.argv.length);
+        process.argv = [2];
+        process.execPath += 3;
+        log(process.argv, process.execPath);";
+    assert_eq!(
+        run(|| Some("/data/again".to_string()), names),
+        "[ '/data/again', 'a.js' ] /data/again /data/again argv\n3\n[ 2 ] /data/again3\n"
+    );
+    assert_eq!(
+        run(|| None, names),
+        "[ '/bin/sh', 'a.js' ] /bin/sh /bin/sh argv\n3\n[ 2 ] /bin/sh3\n"
+    );
+    // Put in place before it was read.
+    assert_eq!(
+        run(|| unreachable!(), "process.argv = 1; log(process.argv);"),
+        "1\n"
+    );
+    let start = "log(require('child_process').execFileSync('/bin/sh', ['echo $0; exit 0', 'x'], { encoding: 'utf8' }));";
+    assert_eq!(run(|| None, start), "x\n\n");
 }
 
 #[test]

@@ -30,9 +30,15 @@
   });
   add("config", Object.freeze({ target_defaults: Object.freeze({}), variables: Object.freeze({}) }));
   add("title", "bmux js");
-  add("execPath", process.argv[0]);
+  // Its path is looked for when somebody reads it.
+  const addLater = (name, read) => {
+    if (hasOwn(process, name)) return;
+    const put = (value) => { defineProperty(process, name, { value, writable: true, enumerable: true, configurable: true }); };
+    defineProperty(process, name, { get() { put(read()); return process[name]; }, set: put, enumerable: true, configurable: true });
+  };
+  addLater("execPath", natives.execPath);
   add("execArgv", []);
-  add("argv0", process.argv[0]);
+  addLater("argv0", natives.execPath);
   add("ppid", natives.id("getppid"));
   add("debugPort", 9229);
   add("moduleLoadList", []);

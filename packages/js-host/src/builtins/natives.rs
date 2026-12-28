@@ -55,6 +55,16 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         // A plain new property of a plain object: it cannot fail.
         let _ = rt.create_data_property(natives, key, value);
     }
+    let own = Rc::clone(state);
+    rt.define_function(natives, "execPath", 0, move |rt, _, _| {
+        Ok(rt.string_value(own.program.path()))
+    });
+    // `(file)`: the argument that has to come first for it to run a script, if one has to.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "commandOf", 1, move |rt, _, args| {
+        let file = text(rt, args, 0)?;
+        Ok(optional(rt, own.program.command_of(&file)))
+    });
     define_machine(rt, state, natives);
     define_process(rt, state, natives);
     define_modules(rt, state, natives);

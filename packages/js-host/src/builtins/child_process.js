@@ -165,6 +165,8 @@
       if (/\.(?:bat|cmd)[ .]*$/i.test(file)) throw systemError(numberOf("EINVAL"), "spawn");
     }
     const [name = file, ...rest] = args;
+    const command = natives.commandOf(file);
+    if (command) rest.unshift(command);
     const how = (detached ? 1 : 0) | (windowsHide ? 2 : 0) | (windowsVerbatimArguments ? 4 : 0);
     return [file, `${name}`, joined(rest), joined(isArray(envPairs) ? envPairs : pairsOf(process.env)), cwd ?? "", how, uid ?? undefined, gid ?? undefined, joined(streams.slice(0, 3))];
   }

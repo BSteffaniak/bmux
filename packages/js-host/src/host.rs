@@ -24,6 +24,7 @@ use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
 use crate::machine::Machine;
 use crate::modules::{self, ModuleFiles, Modules};
 use crate::process;
+use crate::program::{Program, Runner};
 use crate::prompt::PromptState;
 use crate::schedule::Shapes;
 use crate::system::{Stream, System};
@@ -94,8 +95,10 @@ impl Default for Limits {
 /// What a script is told about its process, and its limits.
 #[derive(Debug, Clone, Default)]
 pub struct HostOptions {
-    /// `process.argv`.
+    /// `process.argv`: this program first.
     pub argv: Vec<String>,
+    /// How it runs scripts, if not by that path.
+    pub runner: Option<Runner>,
     /// `process.env`.
     pub env: Vec<(String, String)>,
     /// `process.cwd()`: what the paths of `-e` code are relative to. Absolute.
@@ -134,6 +137,8 @@ pub enum Stop {
 pub struct State {
     /// The way to the operating system.
     pub machine: Rc<Machine>,
+    /// This program, as scripts start it.
+    pub program: Program,
     /// The working directory at the start.
     pub directory: PathBuf,
     /// What `process.chdir` made of it.
@@ -368,6 +373,10 @@ impl Host {
             builtins: RefCell::default(),
             resolver: Resolver::new(ModuleFiles::new(Rc::clone(&machine))),
             machine,
+            program: Program::new(
+                options.argv.first().cloned().unwrap_or_default(),
+                options.runner.clone(),
+            ),
             directory: options.directory.clone(),
             current: RefCell::new(options.directory.clone()),
             console: RefCell::default(),

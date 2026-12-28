@@ -15,6 +15,10 @@ describes its options, prompt, limits and exit codes. It runs in the process of
 `bmux js`, on your terminal and in your directory, and never contacts or starts
 a bmux server.
 
+Scripts that start other scripts do that with `process.execPath`, a link to bmux
+called `bmuxjs` in `js/names` of bmux's data directory. By that name, bmux does
+nothing but run scripts. Links of versions that are gone are removed.
+
 Scripts may reach whatever you may, unless `[plugins.settings."bmux.js"]` in
 `bmux.toml` restricts them, as
 [described there](../../packages/js-cli/README.md#access). Those settings are

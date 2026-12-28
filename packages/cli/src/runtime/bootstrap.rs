@@ -1688,7 +1688,7 @@ pub(super) fn init_logging(
     let mode = log_mode_for_scope(&config, scope);
     let stderr_level = stderr_log_level(
         file_only,
-        verbose || log_level_requested(switchy_env::args_os(), configured),
+        verbose || log_level_requested(super::script_name::arguments(), configured),
         event_level,
     );
     if mode == DiagnosticLogMode::Segmented {

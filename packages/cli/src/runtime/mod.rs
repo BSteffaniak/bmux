@@ -66,6 +66,7 @@ mod prompt;
 mod recording_bridge;
 mod render_cli;
 mod sandbox_cli;
+pub mod script_name;
 mod server_autostart;
 mod server_commands;
 mod server_runtime;

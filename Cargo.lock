@@ -6599,6 +6599,7 @@ dependencies = [
  "bmux_js_install",
  "bmux_keyboard",
  "bmux_terminal",
+ "bmux_test_tmp",
  "bmux_text_edit",
  "bmux_tui",
  "bmux_tui_components",

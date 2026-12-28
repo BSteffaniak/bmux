@@ -68,6 +68,15 @@ pub async fn run_cli() -> bmux_error::Result<u8> {
     )
 )]
 fn run_pre_runtime_mode() -> bmux_error::Result<Option<u8>> {
+    // The first argument is a script then, whatever its name is.
+    #[cfg(any(
+        feature = "bench",
+        feature = "playbook-host",
+        all(unix, feature = "bundled-plugin-application-resurrection")
+    ))]
+    if runtime::script_name::is_used() {
+        return Ok(None);
+    }
     #[cfg(feature = "bench")]
     if let Some(arguments) = benchmark_arguments(switchy_env::args_os()) {
         return bmux_bench_cli::run_from(arguments)

@@ -151,8 +151,10 @@ What else differs from Node:
 - `fork` and `'ipc'` throw, and so do more than three streams and sockets as `stdio`.
 - `bmux js` does not stand in for `node`: without Node, starting it is an `ENOENT`, whose
   message says so.
-- `process.execPath` is `bmux` when `bmux js` runs, and `bmux script.js` runs no script. Start
-  `bmux` with `js` as the first argument instead. (`bmux-js` runs scripts itself.)
+- `process.execPath` runs scripts. For `bmux js` it is a link called `bmuxjs` in bmux's data
+  directory, made when a script first asks. If it cannot be made, or others can write to that
+  directory (a group with the user's own number does not count), it is `bmux` itself: `spawn`
+  and `execFile` still start scripts with it, command lines of a shell need `js` after it.
 - `detached` gives a program a group of its own, so that Ctrl-C does not reach it and
   `process.kill(-pid)` ends all of it. Node also gives it a session. Without one it keeps the
   terminal, so closing the terminal can end it.

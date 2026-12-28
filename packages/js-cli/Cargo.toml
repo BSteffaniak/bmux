@@ -33,11 +33,17 @@ switchy_async = { workspace = true, optional = true, features = [
     "signal",
 ] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [target.'cfg(windows)'.dependencies]
 switchy_async = { workspace = true, optional = true, features = [
     "signal",
     "tokio",
 ] }
+
+[dev-dependencies]
+bmux_test_tmp = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["pty", "termios"] }

@@ -165,6 +165,7 @@ async fn an_installed_command_runs_like_a_program_without_a_server() {
     runs_like_a_program(&home);
     ends_like_a_program(&home);
     keeps_to_the_settings(&home);
+    starts_itself(&home);
 
     let contacted = listener.accept();
     assert!(
@@ -240,6 +241,31 @@ fn runs_like_a_program(home: &Home) {
     assert!(help.contains("--turn-limit"), "{help}");
     let wrong = home.run(&["js", "--nonsense"], "");
     assert_eq!(wrong.status.code(), Some(2), "{wrong:?}");
+}
+
+/// Scripts start others with `process.execPath`, which is bmux by another name.
+fn starts_itself(home: &Home) {
+    let work = home.root.path().join("work");
+    std::fs::write(
+        work.join("again.js"),
+        "const { execFileSync, execSync } = require('child_process'), { execPath } = process;
+         console.log(require('path').basename(execPath), execPath === process.argv[0]);
+         const start = (...all) => execFileSync(execPath, all, { encoding: 'utf8' }).trim();
+         console.log(start('args.js', 'bench', '-v', '--config', 'none.toml'));
+         console.log(start('-p', 'process.execPath') === execPath);
+         console.log(execSync(`\"${execPath}\" -p 'process.argv.length'`, { encoding: 'utf8' }).trim());",
+    )
+    .expect("write script");
+    // A script with the name of a mode of bmux.
+    std::fs::write(work.join("bench"), "console.log('a script')").expect("write script");
+    let expected = "bmuxjs true\n[\"bench\",\"-v\",\"--config\",\"none.toml\"]\ntrue\n1\n";
+    home.expect(&["js", "again.js"], "", expected, 0);
+    home.expect(
+        &["js", "-p", "String(require('child_process').execFileSync(process.execPath, ['bench'])).trim()"],
+        "",
+        "a script\n",
+        0,
+    );
 }
 
 /// The settings of `bmux.toml` hold without a server, and options only add to them.

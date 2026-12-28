@@ -44,7 +44,9 @@ impl declaration::Commands for JsPlugin {
                 "`bmux js` needs a terminal of its own: run it in a shell",
             ));
         }
-        let settings = settings::read(context.settings.as_ref()).map_err(author::Error::failed)?;
+        let mut settings =
+            settings::read(context.settings.as_ref()).map_err(author::Error::failed)?;
+        settings.data = Some(context.connection.data_dir.into());
         let arguments: Vec<OsString> = std::iter::once("bmux js".to_string())
             .chain(context.arguments)
             .map(OsString::from)

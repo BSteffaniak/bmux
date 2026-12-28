@@ -21,6 +21,9 @@ pub struct Settings {
     /// `allow_child_process`: whether they may run programs and act on other processes.
     pub allow_child_process: bool,
     pub install: InstallSettings,
+    /// The data directory of `bmux`, if that runs the command: a link in it is what scripts start
+    /// to run others. No setting.
+    pub data: Option<PathBuf>,
 }
 
 /// What they say of `bmux js install`.

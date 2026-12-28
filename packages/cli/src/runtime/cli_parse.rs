@@ -51,7 +51,7 @@ pub(super) fn parse_runtime_cli(
 ) -> Result<ParsedRuntimeCli> {
     super::startup_future_marker("parse.enter", 0);
     let total_started = Instant::now();
-    let argv = switchy_env::args_os().collect::<Vec<_>>();
+    let argv = super::script_name::arguments();
     if let Some(version) = version_request(&argv) {
         return Ok(version);
     }

@@ -665,7 +665,7 @@ fn scan_plugins(
                         && workspace_bundled_root
                             .as_ref()
                             .is_some_and(|root| report.search_root == *root)
-                        && let Ok(executable) = switchy_env::current_exe()
+                        && let Ok(executable) = super::script_name::executable()
                         && let Some(executable_dir) = executable.parent()
                         && let Some(entry) = manifest.entry.as_ref()
                     {
@@ -1046,7 +1046,7 @@ pub(super) fn command_accepts_repeat(plugin_id: &str, command_name: &str) -> boo
 }
 
 pub(super) fn bundled_plugin_root() -> Option<PathBuf> {
-    let executable = switchy_env::current_exe().ok()?;
+    let executable = super::script_name::executable().ok()?;
     let parent = executable.parent()?;
     Some(parent.join("plugins"))
 }
