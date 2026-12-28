@@ -7284,6 +7284,7 @@ dependencies = [
  "bmux_socket_path",
  "bmux_test_support",
  "iroh-base",
+ "libc",
  "log 0.4.35",
  "serde",
  "serde_json",

@@ -186,6 +186,17 @@ impl Signal {
     }
 }
 
+/// Whether this process was started with `kind` ignored, as `nohup` does with
+/// `SIGHUP`, and a script with the `SIGINT` of what it starts with `&`: whoever
+/// did that does not mean the signal for this process. Only an answer before
+/// anything here listens for it.
+///
+/// # Errors
+/// The system does not say.
+pub fn ignored(kind: SignalKind) -> io::Result<bool> {
+    super::inherited_signals::ignored(kind)
+}
+
 /// Wait for the next interrupt (`SIGINT`; Ctrl-C on Windows). Needs
 /// [`super::io::HostIo::Signal`].
 ///

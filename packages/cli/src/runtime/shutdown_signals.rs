@@ -47,12 +47,13 @@ fn listen() -> std::io::Result<Vec<(Asks, Signal)>> {
     }
     #[cfg(unix)]
     {
+        use bmux_plugin_runtime::rt::signal::{SignalKind as Kind, ignored};
         use switchy_async::signal::unix::{SignalKind, signal};
         let mut signals = vec![polled!(Terminate, signal(SignalKind::terminate()))];
-        if !ignored(SignalKind::interrupt().as_raw_value())? {
+        if !ignored(Kind::Interrupt)? {
             signals.push(polled!(Interrupt, signal(SignalKind::interrupt())));
         }
-        if !ignored(SignalKind::hangup().as_raw_value())? {
+        if !ignored(Kind::Hangup)? {
             signals.push(polled!(Hangup, signal(SignalKind::hangup())));
         }
         Ok(signals)
@@ -68,27 +69,6 @@ fn listen() -> std::io::Result<Vec<(Asks, Signal)>> {
             polled!(Terminate, windows::ctrl_shutdown()),
         ])
     }
-}
-
-/// Whether this process was started with `signal` ignored, as a script's
-/// `bmux server start &` is with `SIGINT`: a Ctrl-C meant for the script is not
-/// meant for the server.
-#[cfg(all(unix, not(feature = "simulator")))]
-fn ignored(signal: i32) -> std::io::Result<bool> {
-    let mut action = std::mem::MaybeUninit::<libc::sigaction>::uninit();
-    // SAFETY: without a new action this only writes the current one to `action`.
-    if unsafe { libc::sigaction(signal, std::ptr::null(), action.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: the successful call initialized it.
-    Ok(unsafe { action.assume_init() }.sa_sigaction == libc::SIG_IGN)
-}
-
-/// No simulated process is started that way.
-#[cfg(all(unix, feature = "simulator"))]
-#[expect(clippy::unnecessary_wraps, reason = "as the operating system's")]
-const fn ignored(_signal: i32) -> std::io::Result<bool> {
-    Ok(false)
 }
 
 /// Beyond the bounds a shutdown keeps itself.
