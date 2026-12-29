@@ -60,6 +60,11 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     rt.define_function(natives, "execPath", 0, move |rt, _, _| {
         Ok(rt.string_value(own.program.path()))
     });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "isOwn", 1, move |rt, _, args| {
+        let file = text(rt, args, 0)?;
+        Ok(Value::Bool(own.program.is_own(&file)))
+    });
     // `(file)`: the argument that has to come first for it to run a script, if one has to.
     let own = Rc::clone(state);
     rt.define_function(natives, "commandOf", 1, move |rt, _, args| {

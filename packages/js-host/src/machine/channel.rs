@@ -1,10 +1,15 @@
 //! The channel between a script and a program it starts to talk to (`fork`), at either end: a pair
 //! of sockets, one of which the program inherits. As for Node, `NODE_CHANNEL_FD` is its number.
+//!
+//! On Windows it is two pipes, and a variable of our own has their handles: Node's channels there
+//! are something else.
 
 #![allow(clippy::disallowed_types)] // Only the machine starts programs, after it asked for the permission.
 
 /// Has the number of the socket.
 const NUMBER: &str = "NODE_CHANNEL_FD";
+/// Has the handles of the pipes: that to read from and that to write to.
+const HANDLES: &str = "BMUX_JS_CHANNEL";
 /// Has the name of how messages are written.
 const MODE: &str = "NODE_CHANNEL_SERIALIZATION_MODE";
 
@@ -39,8 +44,12 @@ pub struct Channel {
     pub(crate) messages: Messages,
     #[cfg(unix)]
     pub(super) socket: std::os::unix::net::UnixStream,
-    /// There is none yet.
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub(super) reader: std::io::PipeReader,
+    #[cfg(windows)]
+    pub(super) writer: std::io::PipeWriter,
+    /// There is none.
+    #[cfg(not(any(unix, windows)))]
     pub(super) nothing: std::convert::Infallible,
 }
 
@@ -57,8 +66,10 @@ impl Channel {
             let at = env.iter().position(|(one, _)| one == name)?;
             Some(env.remove(at).1)
         };
-        let (number, mode) = (take(NUMBER), take(MODE));
-        let Some(number) = number.filter(|number| !number.is_empty()) else {
+        let (number, handles, mode) = (take(NUMBER), take(HANDLES), take(MODE));
+        let handles = handles.filter(|_| cfg!(windows)).map(|own| (HANDLES, own));
+        let known = handles.or_else(|| Some((NUMBER, number?)));
+        let Some((name, number)) = known.filter(|(_, number)| !number.is_empty()) else {
             return Ok(None);
         };
         let wrong = |why: &str| {
@@ -72,12 +83,12 @@ impl Channel {
         };
         Self::of(&number, messages)
             .map(Some)
-            .or_else(|why| wrong(&format!("{NUMBER} is '{number}', which {why}")))
+            .or_else(|why| wrong(&format!("{name} is '{number}', which {why}")))
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn of(_number: &str, _messages: Messages) -> Result<Self, String> {
-        Err("is not available in bmux js on Windows".to_string())
+        Err("is not available in bmux js here".to_string())
     }
 }
 
@@ -146,6 +157,151 @@ mod unix {
 
 #[cfg(unix)]
 pub(super) use unix::open;
+
+#[cfg(windows)]
+#[allow(unsafe_code)] // The functions of the system that know what is inherited.
+mod windows {
+    use std::io::{self, PipeReader, PipeWriter};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle as _, OwnedHandle};
+
+    use switchy_process::Command;
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+
+    use super::{Channel, HANDLES, MODE, Messages};
+
+    impl Channel {
+        pub(super) fn of(handles: &str, messages: Messages) -> Result<Self, String> {
+            let (reader, writer) = handles
+                .split_once(',')
+                .ok_or("is not available in bmux js on Windows")?;
+            Ok(Self {
+                messages,
+                reader: inherited(reader)?.into(),
+                writer: inherited(writer)?.into(),
+            })
+        }
+    }
+
+    /// The pipe that this process inherited as `handle`, which only one can ask for.
+    fn inherited(handle: &str) -> Result<OwnedHandle, String> {
+        let number: usize = handle.parse().map_err(|_| "cannot be")?;
+        let handle: HANDLE = std::ptr::with_exposed_provenance_mut(number);
+        let streams = [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ];
+        if handle.is_null() || streams.contains(&handle) {
+            return Err("cannot be".to_string());
+        }
+        // SAFETY: This only asks about the handle, and says so if there is none.
+        let kind = unsafe { GetFileType(handle) };
+        let mut flags = 0;
+        // SAFETY: As above.
+        let is_known = unsafe { GetHandleInformation(handle, &raw mut flags) } != 0;
+        if kind != FILE_TYPE_PIPE || !is_known {
+            return Err("is no channel".to_string());
+        }
+        // What this process opened is not for programs it starts, and what it inherited was.
+        if flags & HANDLE_FLAG_INHERIT == 0 {
+            return Err("belongs to something else".to_string());
+        }
+        // SAFETY: It is open, and nobody else in this process knows of it: it is none of the
+        // standard streams, and was not taken here before, since it is still to be inherited.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        make_inherited(&handle, false).map_err(|error| error.to_string())?;
+        Ok(handle)
+    }
+
+    /// Sets whether programs that start inherit `one`.
+    fn make_inherited(one: &impl AsRawHandle, is_inherited: bool) -> io::Result<()> {
+        let flags = if is_inherited { HANDLE_FLAG_INHERIT } else { 0 };
+        // SAFETY: `one` is open.
+        match unsafe { SetHandleInformation(one.as_raw_handle(), HANDLE_FLAG_INHERIT, flags) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Makes a channel that `command` inherits: this end, and the other, which has to be closed
+    /// here once it was started. As on Unix, every program that starts until then inherits it.
+    pub(in crate::machine) fn open(
+        command: &mut Command,
+        messages: Messages,
+    ) -> io::Result<(Channel, (PipeReader, PipeWriter))> {
+        let (reader, their_writer) = io::pipe()?;
+        let (their_reader, writer) = io::pipe()?;
+        make_inherited(&their_reader, true)?;
+        make_inherited(&their_writer, true)?;
+        let [from, to] = [their_reader.as_raw_handle(), their_writer.as_raw_handle()]
+            .map(<*mut _>::expose_provenance);
+        command
+            .env(HANDLES, format!("{from},{to}"))
+            .env(MODE, messages.name());
+        let channel = Channel {
+            messages,
+            reader,
+            writer,
+        };
+        Ok((channel, (their_reader, their_writer)))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::{Read as _, Write as _};
+        use std::os::windows::io::IntoRawHandle as _;
+
+        use super::*;
+
+        fn env(handles: &str) -> Vec<(String, String)> {
+            vec![(HANDLES.to_string(), handles.to_string())]
+        }
+
+        #[test]
+        fn what_was_inherited_is_taken_once() {
+            let (their_reader, mut writer) = io::pipe().unwrap();
+            let (mut reader, their_writer) = io::pipe().unwrap();
+            let theirs = [OwnedHandle::from(their_reader), their_writer.into()];
+            let [from, to] = theirs.map(|handle| {
+                make_inherited(&handle, true).unwrap();
+                handle.into_raw_handle().expose_provenance()
+            });
+            let handles = format!("{from},{to}");
+            let channel = Channel::inherited(&mut env(&handles)).unwrap().unwrap();
+            writer.write_all(b"in").unwrap();
+            (&channel.writer).write_all(b"out").unwrap();
+            let (mut inside, mut outside) = ([0; 2], [0; 3]);
+            (&channel.reader).read_exact(&mut inside).unwrap();
+            reader.read_exact(&mut outside).unwrap();
+            assert_eq!((inside, outside), (*b"in", *b"out"));
+            let error = Channel::inherited(&mut env(&handles)).unwrap_err();
+            assert!(error.ends_with("belongs to something else"), "{error}");
+        }
+
+        #[test]
+        fn wrong_handles_lead_nowhere() {
+            let (own, _writer) = io::pipe().unwrap();
+            let own = own.as_raw_handle().expose_provenance();
+            for (handles, why) in [
+                ("3".to_string(), "is not available in bmux js on Windows"),
+                ("a,b".to_string(), "cannot be"),
+                ("0,0".to_string(), "cannot be"),
+                ("1234564,1234568".to_string(), "is no channel"),
+                (format!("{own},{own}"), "belongs to something else"),
+            ] {
+                let error = Channel::inherited(&mut env(&handles)).unwrap_err();
+                assert!(error.ends_with(why), "{handles}: {error}");
+            }
+            assert!(Channel::inherited(&mut env("")).unwrap().is_none());
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(super) use windows::open;
 
 #[cfg(all(test, unix))]
 mod tests {

@@ -230,6 +230,11 @@ enum Side {
     /// A channel, which goes both ways.
     #[cfg(unix)]
     Channel(Arc<UnixStream>),
+    /// The two pipes that are one.
+    #[cfg(windows)]
+    Reader(io::PipeReader),
+    #[cfg(windows)]
+    Writer(io::PipeWriter),
 }
 
 impl Side {
@@ -245,6 +250,10 @@ impl Side {
                 Self::Err(pipe) => pipe.read(&mut piece),
                 #[cfg(unix)]
                 Self::Channel(socket) => (&**socket).read(&mut piece),
+                #[cfg(windows)]
+                Self::Reader(pipe) => pipe.read(&mut piece),
+                #[cfg(windows)]
+                Self::Writer(_) => return Err(io::ErrorKind::Unsupported.into()),
             };
             match read {
                 Err(error) if is_passing(&error) => {}
@@ -271,6 +280,8 @@ impl Side {
                 Self::In(pipe) => (&**pipe).write(bytes),
                 #[cfg(unix)]
                 Self::Channel(socket) => (&**socket).write(bytes),
+                #[cfg(windows)]
+                Self::Writer(pipe) => pipe.write(bytes),
                 _ => return Err(io::ErrorKind::Unsupported.into()),
             };
             match written {
@@ -385,7 +396,12 @@ impl Pipe {
         [Arc::clone(&socket), socket].map(|socket| Self::new(Side::Channel(socket)))
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub fn both(channel: Channel) -> [Self; 2] {
+        [Side::Reader(channel.reader), Side::Writer(channel.writer)].map(Self::new)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     #[allow(clippy::missing_const_for_fn, clippy::needless_pass_by_value)] // As on Unix.
     pub fn both(channel: Channel) -> [Self; 2] {
         match channel.nothing {}
@@ -548,13 +564,17 @@ pub(super) fn start(plan: &Plan, file: impl Fn(i32) -> io::Result<Handle>) -> io
     })
 }
 
-#[cfg(unix)]
-fn open_channel(command: &mut Command, plan: &Plan) -> io::Result<Option<(Channel, UnixStream)>> {
+/// The channel, and the end of the program, which has to be closed once it was started.
+#[cfg(any(unix, windows))]
+fn open_channel(
+    command: &mut Command,
+    plan: &Plan,
+) -> io::Result<Option<(Channel, impl Sized + use<>)>> {
     let open = |messages| super::channel::open(command, messages);
     plan.channel.map(open).transpose()
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn open_channel(
     _command: &mut Command,
     plan: &Plan,
