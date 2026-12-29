@@ -1,6 +1,8 @@
 //! Watching a process of the operating system, by more than its id.
 
-use bmux_error::{Context, Result};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use bmux_error::Context;
+use bmux_error::Result;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
