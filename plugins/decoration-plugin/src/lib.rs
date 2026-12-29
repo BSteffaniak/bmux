@@ -4078,6 +4078,16 @@ fn apply_focus_state_map(
             state.sync_focused_mirror(pane_id, true);
         }
     }
+    // Every pane that ever had focus gets here, and closing one is not always told: keep only what
+    // says more than a missing entry, or is about a pane that is shown or styled.
+    let shown: BTreeSet<Uuid> = state.geometry.values().map(|it| it.pane_id).collect();
+    state.activity.retain(|pane_id, act| {
+        act.focused
+            || act.zoomed
+            || act.status != PaneLifecycle::Running
+            || shown.contains(pane_id)
+            || state.panes.contains_key(pane_id)
+    });
     let activity_focused_after = state.activity.values().filter(|a| a.focused).count();
     let activity_total = state.activity.len();
     switchy_log::trace!(
@@ -5577,6 +5587,38 @@ mod tests {
     fn style_for_focus_flags_bold_when_focused() {
         assert!(style_for_focus(true).bold);
         assert!(!style_for_focus(false).bold);
+    }
+
+    /// Nobody tells of every pane that closes: hundreds of panes that had the focus and are gone
+    /// must not stay here.
+    #[test]
+    fn panes_that_are_gone_leave_no_activity_behind() {
+        use bmux_pane_runtime_plugin_api::pane_runtime_focus::{
+            FocusSnapshot, SessionFocusStateMap,
+        };
+
+        let mut state = State::default();
+        let kept = Uuid::from_u128(u128::MAX);
+        let mut focus = |panes: &[Uuid]| {
+            let entries = panes.iter().map(|pane| {
+                let focused = FocusSnapshot {
+                    focused_pane_id: *pane,
+                    zoomed_pane_id: None,
+                };
+                (*pane, focused)
+            });
+            let snapshot = SessionFocusStateMap {
+                entries: entries.collect(),
+                revision: 1,
+            };
+            apply_focus_state_map(&mut state, &snapshot);
+            state.activity.keys().copied().collect::<Vec<_>>()
+        };
+        for session in 0..300 {
+            let panes = focus(&[kept, Uuid::from_u128(session)]);
+            assert_eq!(panes.len(), 2);
+        }
+        assert_eq!(focus(&[kept]), [kept]);
     }
 
     // ─── PR 2: geometry + activity wiring ─────────────────────────
