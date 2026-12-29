@@ -39,7 +39,7 @@ pub use switchy_pty::PtySize;
 #[cfg(any(unix, windows))]
 pub use switchy_pty::{
     Behavior, ChildExit, PtyChild, PtyChildKiller, PtyInput, PtyMaster, PtyPair, PtyReader,
-    PtySlave, SpawnCommand, behavior,
+    PtySlave, Signal, SpawnCommand, behavior,
 };
 
 /// Events queued between the reader threads and the consumer before readers wait.
@@ -339,6 +339,23 @@ impl PtyControl {
         self.platform.kill()
     }
 
+    /// Signal the process's own group, and the group its terminal is given to now: a shell's
+    /// foreground job has one of its own. What a console cannot be sent ends everything instead,
+    /// as [`Self::kill`] does ([`PtyCapabilities::signals`]).
+    ///
+    /// # Errors
+    /// * [`io::Error`] when neither can be signalled.
+    pub fn signal(&self, signal: Signal) -> io::Result<()> {
+        self.platform.signal_all(signal)
+    }
+
+    /// Whether any process has the terminal open: the process, or what it left running there.
+    /// Never tells on a console, which says so of itself until the process exited.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        self.platform.is_held()
+    }
+
     /// See [`PtyProcess::stop_output`].
     pub fn stop_output(&self) {
         self.platform.stop_output();
@@ -507,6 +524,24 @@ impl PtyWriter {
             .send(bytes)
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
     }
+
+    /// [`Self::write`] for a caller that must not wait: `false`, with nothing queued, while the
+    /// queue is full.
+    ///
+    /// # Errors
+    /// * As [`Self::write`].
+    pub fn try_write(&self, bytes: &[u8]) -> io::Result<bool> {
+        if bytes.is_empty() {
+            return Ok(true);
+        }
+        match self.sender.try_send(bytes.to_vec()) {
+            Ok(()) => Ok(true),
+            Err(mpsc::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                Err(io::Error::from(io::ErrorKind::BrokenPipe))
+            }
+        }
+    }
 }
 
 /// Shared by the threads of one process: the event queue, whether the exit was reported (after
@@ -646,7 +681,7 @@ mod platform {
     pub struct Control {
         /// The terminal's near side, non-blocking; `None` once closed (a console after the
         /// process exits) or for a process on pipes.
-        master: Arc<Mutex<Option<Arc<PtyMaster>>>>,
+        master: Arc<Master>,
         pid: u32,
         capabilities: PtyCapabilities,
         ending: Ending,
@@ -668,15 +703,11 @@ mod platform {
             self.capabilities
         }
 
-        /// Use the terminal's near side, if it is open, under its lock. Never a clone held past
+        /// Use the terminal's near side, if it is open, under its lock ([`with_open`]). Never a clone held past
         /// it: the exit's thread must drop the last one, since closing a console waits until its
         /// output is read, and the caller here may be what reads it.
         fn with_master<R>(&self, f: impl FnOnce(&PtyMaster) -> R) -> Option<R> {
-            self.master
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_deref()
-                .map(f)
+            with_open(&self.master, f)
         }
 
         pub fn resize(&self, size: PtySize) -> io::Result<()> {
@@ -713,9 +744,12 @@ mod platform {
                 .with_master(PtyMaster::clone_writer)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))??;
             let (sender, queued) = mpsc::sync_channel::<Vec<u8>>(QUEUE);
+            let (master, exited) = (Arc::clone(&self.master), Arc::clone(&self.exited));
+            // Linux takes what is written to a terminal nobody has open, until it is full.
+            let unread = move || exited.load(Ordering::Acquire) && !is_held(&master);
             spawn_named("bmux-pty-writer", move || {
                 for bytes in queued {
-                    if write_all(&mut input, &bytes).is_err() {
+                    if write_all(&mut input, &bytes, &unread).is_err() {
                         break;
                     }
                 }
@@ -726,14 +760,34 @@ mod platform {
             Ok(created)
         }
 
+        /// Whether anything still has the terminal's far side open.
+        pub fn is_held(&self) -> bool {
+            is_held(&self.master)
+        }
+
+        /// Signal the group the process leads, and the terminal's foreground group.
+        pub fn signal_all(&self, signal: Signal) -> io::Result<()> {
+            if let Ending::Job(job) = &self.ending {
+                return job.terminate();
+            }
+            let foreground = self
+                .with_master(PtyMaster::foreground_process_group)
+                .flatten()
+                .and_then(|group| u32::try_from(group).ok())
+                .filter(|group| *group != self.pid);
+            let led = self.signal(signal);
+            match foreground {
+                Some(group) => switchy_pty::signal_group(group, signal).or(led),
+                None => led,
+            }
+        }
+
         /// Signal the process group the process leads (it started its own session).
         fn signal(&self, signal: Signal) -> io::Result<()> {
             // The process is not reaped while this handle exists (see `_reap_guard`), so its
             // id, which names the group, cannot belong to another process yet. After the exit
             // with nothing holding the terminal there is nothing left to signal.
-            if self.exited.load(Ordering::Acquire)
-                && !self.with_master(PtyMaster::has_peer).unwrap_or(false)
-            {
+            if self.exited.load(Ordering::Acquire) && !self.is_held() {
                 return Ok(());
             }
             switchy_pty::signal_group(self.pid, signal)
@@ -746,10 +800,34 @@ mod platform {
         }
     }
 
-    /// Write all of `bytes` to the non-blocking terminal, waiting while it is full.
-    fn write_all(input: &mut PtyInput, mut bytes: &[u8]) -> io::Result<()> {
+    /// A terminal's near side, until it is closed.
+    type Master = Mutex<Option<Arc<PtyMaster>>>;
+
+    fn with_open<R>(master: &Master, f: impl FnOnce(&PtyMaster) -> R) -> Option<R> {
+        master
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            .map(f)
+    }
+
+    /// Whether anything has the terminal's far side open.
+    fn is_held(master: &Master) -> bool {
+        with_open(master, PtyMaster::has_peer).unwrap_or(false)
+    }
+
+    /// Write all of `bytes` to the non-blocking terminal, waiting while it is full, unless they
+    /// stay `unread` for good.
+    fn write_all(
+        input: &mut PtyInput,
+        mut bytes: &[u8],
+        unread: &impl Fn() -> bool,
+    ) -> io::Result<()> {
         use std::io::Write as _;
         while !bytes.is_empty() {
+            if unread() {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
             match input.write(bytes) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
                 Ok(written) => bytes = &bytes[written..],
