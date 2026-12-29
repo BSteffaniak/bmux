@@ -18,7 +18,7 @@ const MOST_PROTOTYPES: usize = 10_000;
 pub(super) const LONGEST: usize = 2048;
 
 /// `text`, cut where it is too long for a message.
-pub(super) fn shortened(text: impl AsRef<str> + Into<String>) -> String {
+pub fn shortened(text: impl AsRef<str> + Into<String>) -> String {
     let whole = text.as_ref();
     if whole.len() <= LONGEST {
         return text.into();
@@ -268,6 +268,21 @@ impl Runtime {
         }
         let own = self.quiet_text(g, symbols::TO_STRING_TAG.into());
         format!("[object {}]", own.as_deref().unwrap_or(tag))
+    }
+
+    /// The name of the class of `g`, as its prototypes tell it.
+    pub(crate) fn class_name(&mut self, g: Gc) -> String {
+        let g = self.behind(g);
+        let above = self.heap.obj(g).proto;
+        let class = above.and_then(|above| self.quiet_value(above, names::CONSTRUCTOR.into()));
+        match class {
+            Some(Value::Object(class)) if self.heap.obj(class).is_callable() => {
+                self.quiet_text(class, names::NAME.into())
+            }
+            _ => above.and_then(|above| self.quiet_text(above, symbols::TO_STRING_TAG.into())),
+        }
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Object".to_string())
     }
 
     /// `Error.prototype.toString` of `g`.

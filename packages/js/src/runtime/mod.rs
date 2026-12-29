@@ -14,7 +14,7 @@ mod module;
 mod offers;
 pub(crate) mod ops;
 pub(crate) mod realm;
-mod refusals;
+pub(crate) mod refusals;
 
 pub(crate) use call::Callback;
 pub(crate) use call::native_data;
@@ -2029,9 +2029,14 @@ impl Runtime {
 
     /// Creates an error object of the given intrinsic constructor kind.
     pub(crate) fn make_error(&mut self, proto: Gc, msg: &str) -> Value {
+        let msg = JsStr::from_text(msg, &mut self.heap);
+        self.make_error_of(proto, msg)
+    }
+
+    fn make_error_of(&mut self, proto: Gc, msg: JsStr) -> Value {
         let stack = Some(Box::new(self.capture_stack(None)));
         let o = self.new_object_with(Some(proto), ObjectKind::Error(stack));
-        let m = Value::String(JsStr::from_text(msg, &mut self.heap));
+        let m = Value::String(msg);
         self.define_value(
             o,
             crate::atoms::names::MESSAGE.into(),
@@ -2063,6 +2068,13 @@ impl Runtime {
     pub(crate) fn syntax_error<T>(&mut self, msg: &str) -> JsResult<T> {
         let p = self.intrinsics.syntax_error_prototype;
         Err(Throw::Value(self.make_error(p, msg)))
+    }
+
+    /// A `SyntaxError` completion whose message shows text that may be no valid UTF-16.
+    pub(crate) fn syntax_error_of_units<T>(&mut self, msg: &[u16]) -> JsResult<T> {
+        let p = self.intrinsics.syntax_error_prototype;
+        let msg = self.heap.alloc_str(msg);
+        Err(Throw::Value(self.make_error_of(p, msg)))
     }
 
     /// The error scripts see for source that did not compile: a `SyntaxError`, or the

@@ -1,0 +1,449 @@
+"undefined" => "SyntaxError: \"undefined\" is not valid JSON"
+"[object Object]" => "SyntaxError: \"[object Object]\" is not valid JSON"
+"" => "SyntaxError: Unexpected end of JSON input"
+"()=>1" => "SyntaxError: Unexpected token '(', \"()=>1\" is not valid JSON"
+"undefined" => "SyntaxError: \"undefined\" is not valid JSON"
+"[object Object]" => "SyntaxError: \"[object Object]\" is not valid JSON"
+"[object Array]" => "SyntaxError: Unexpected token 'o', \"[object Array]\" is not valid JSON"
+"[object Foo]" => "SyntaxError: Unexpected token 'o', \"[object Foo]\" is not valid JSON"
+"[object" => "SyntaxError: Unexpected token 'o', \"[object\" is not valid JSON"
+"NaN" => "SyntaxError: \"NaN\" is not valid JSON"
+"Infinity" => "SyntaxError: \"Infinity\" is not valid JSON"
+"-Infinity" => "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)"
+"-" => "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)"
+"-a" => "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)"
+"-\"" => "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)"
+"- 1" => "SyntaxError: No number after minus sign in JSON at position 1 (line 1 column 2)"
+"01" => "SyntaxError: Unexpected number in JSON at position 1 (line 1 column 2)"
+"-01" => "SyntaxError: Unexpected number in JSON at position 2 (line 1 column 3)"
+"00" => "SyntaxError: Unexpected number in JSON at position 1 (line 1 column 2)"
+"1." => "SyntaxError: Unterminated fractional number in JSON at position 2 (line 1 column 3)"
+"1.a" => "SyntaxError: Unterminated fractional number in JSON at position 2 (line 1 column 3)"
+"1.," => "SyntaxError: Unterminated fractional number in JSON at position 2 (line 1 column 3)"
+"1e" => "SyntaxError: Exponent part is missing a number in JSON at position 2 (line 1 column 3)"
+"1e+" => "SyntaxError: Exponent part is missing a number in JSON at position 3 (line 1 column 4)"
+"1ea" => "SyntaxError: Exponent part is missing a number in JSON at position 2 (line 1 column 3)"
+"1e-\"" => "SyntaxError: Exponent part is missing a number in JSON at position 3 (line 1 column 4)"
+"1 2" => "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)"
+"1 \"a\"" => "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)"
+"1 a" => "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)"
+"1," => "SyntaxError: Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)"
+"\"a\" \"b\"" => "SyntaxError: Unexpected non-whitespace character after JSON at position 4 (line 1 column 5)"
+"\"a\"1" => "SyntaxError: Unexpected non-whitespace character after JSON at position 3 (line 1 column 4)"
+"\"a" => "SyntaxError: Unterminated string in JSON at position 2 (line 1 column 3)"
+"\"a\n\"" => "SyntaxError: Bad control character in string literal in JSON at position 2 (line 1 column 3)"
+"\"\t\"" => "SyntaxError: Bad control character in string literal in JSON at position 1 (line 1 column 2)"
+"\"\\" => "SyntaxError: Unexpected end of JSON input"
+"\"\\x\"" => "SyntaxError: Bad escaped character in JSON at position 2 (line 1 column 3)"
+"\"\\u\"" => "SyntaxError: Bad Unicode escape in JSON at position 3 (line 1 column 4)"
+"\"\\u12\"" => "SyntaxError: Bad Unicode escape in JSON at position 5 (line 1 column 6)"
+"\"\\u12" => "SyntaxError: Bad Unicode escape in JSON at position 5 (line 1 column 6)"
+"\"\\u12g4\"" => "SyntaxError: Bad Unicode escape in JSON at position 5 (line 1 column 6)"
+"\"\\ud800" => "SyntaxError: Unterminated string in JSON at position 7 (line 1 column 8)"
+"\"a\\" => "SyntaxError: Unexpected end of JSON input"
+"\\" => "SyntaxError: Unexpected token '\\', \"\\\" is not valid JSON"
+"\"\u0000\"" => "SyntaxError: Bad control character in string literal in JSON at position 1 (line 1 column 2)"
+"\u0000" => "SyntaxError: Unexpected token '\u0000', \"\u0000\" is not valid JSON"
+"é" => "SyntaxError: Unexpected token 'é', \"é\" is not valid JSON"
+"😀" => "SyntaxError: Unexpected token '\ud83d', \"😀\" is not valid JSON"
+"[😀]" => "SyntaxError: Unexpected token '\ud83d', \"[😀]\" is not valid JSON"
+"\"😀\n\"" => "SyntaxError: Bad control character in string literal in JSON at position 3 (line 1 column 4)"
+"{" => "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+"{ " => "SyntaxError: Expected property name or '}' in JSON at position 2 (line 1 column 3)"
+"{\"" => "SyntaxError: Unterminated string in JSON at position 2 (line 1 column 3)"
+"{\"a" => "SyntaxError: Unterminated string in JSON at position 3 (line 1 column 4)"
+"{\"a\"" => "SyntaxError: Expected ':' after property name in JSON at position 4 (line 1 column 5)"
+"{\"a\" " => "SyntaxError: Expected ':' after property name in JSON at position 5 (line 1 column 6)"
+"{\"a\"x" => "SyntaxError: Expected ':' after property name in JSON at position 4 (line 1 column 5)"
+"{\"a\"1" => "SyntaxError: Expected ':' after property name in JSON at position 4 (line 1 column 5)"
+"{\"a\"\"b\"" => "SyntaxError: Expected ':' after property name in JSON at position 4 (line 1 column 5)"
+"{\"a\":" => "SyntaxError: Unexpected end of JSON input"
+"{\"a\": " => "SyntaxError: Unexpected end of JSON input"
+"{\"a\":}" => "SyntaxError: Unexpected token '}', \"{\"a\":}\" is not valid JSON"
+"{\"a\":," => "SyntaxError: Unexpected token ',', \"{\"a\":,\" is not valid JSON"
+"{\"a\":x" => "SyntaxError: Unexpected token 'x', \"{\"a\":x\" is not valid JSON"
+"{\"a\":1 " => "SyntaxError: Expected ',' or '}' after property value in JSON at position 7 (line 1 column 8)"
+"{\"a\":1x" => "SyntaxError: Expected ',' or '}' after property value in JSON at position 6 (line 1 column 7)"
+"{\"a\":1\"b\"" => "SyntaxError: Expected ',' or '}' after property value in JSON at position 6 (line 1 column 7)"
+"{\"a\":1 2" => "SyntaxError: Expected ',' or '}' after property value in JSON at position 7 (line 1 column 8)"
+"{\"a\":1," => "SyntaxError: Expected double-quoted property name in JSON at position 7 (line 1 column 8)"
+"{\"a\":1, " => "SyntaxError: Expected double-quoted property name in JSON at position 8 (line 1 column 9)"
+"{\"a\":1,}" => "SyntaxError: Expected double-quoted property name in JSON at position 7 (line 1 column 8)"
+"{\"a\":1,b" => "SyntaxError: Expected double-quoted property name in JSON at position 7 (line 1 column 8)"
+"{\"a\":1,1" => "SyntaxError: Expected double-quoted property name in JSON at position 7 (line 1 column 8)"
+"{\"a\":1,]" => "SyntaxError: Expected double-quoted property name in JSON at position 7 (line 1 column 8)"
+"{1:2}" => "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+"{," => "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+"{]" => "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+"{\"a\":1]" => "SyntaxError: Expected ',' or '}' after property value in JSON at position 6 (line 1 column 7)"
+"{\"a\":1}}" => "SyntaxError: Unexpected non-whitespace character after JSON at position 7 (line 1 column 8)"
+"{\"a\":1}x" => "SyntaxError: Unexpected non-whitespace character after JSON at position 7 (line 1 column 8)"
+"{\"a\":1} 2" => "SyntaxError: Unexpected non-whitespace character after JSON at position 8 (line 1 column 9)"
+"{\"a\":1} \"x\"" => "SyntaxError: Unexpected non-whitespace character after JSON at position 8 (line 1 column 9)"
+"[" => "SyntaxError: Unexpected end of JSON input"
+"[ " => "SyntaxError: Unexpected end of JSON input"
+"[1" => "SyntaxError: Expected ',' or ']' after array element in JSON at position 2 (line 1 column 3)"
+"[1 " => "SyntaxError: Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)"
+"[1 2" => "SyntaxError: Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)"
+"[1 \"a\"" => "SyntaxError: Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)"
+"[1 a" => "SyntaxError: Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)"
+"[1}" => "SyntaxError: Expected ',' or ']' after array element in JSON at position 2 (line 1 column 3)"
+"[1," => "SyntaxError: Unexpected end of JSON input"
+"[1, " => "SyntaxError: Unexpected end of JSON input"
+"[1,]" => "SyntaxError: Unexpected token ']', \"[1,]\" is not valid JSON"
+"[," => "SyntaxError: Unexpected token ',', \"[,\" is not valid JSON"
+"[}" => "SyntaxError: Unexpected token '}', \"[}\" is not valid JSON"
+"[1]]" => "SyntaxError: Unexpected non-whitespace character after JSON at position 3 (line 1 column 4)"
+"t" => "SyntaxError: Unexpected end of JSON input"
+"tr" => "SyntaxError: Unexpected end of JSON input"
+"tru" => "SyntaxError: Unexpected end of JSON input"
+"trux" => "SyntaxError: Unexpected token 'x', \"trux\" is not valid JSON"
+"tru " => "SyntaxError: Unexpected token ' ', \"tru \" is not valid JSON"
+"true1" => "SyntaxError: Unexpected non-whitespace character after JSON at position 4 (line 1 column 5)"
+"truefalse" => "SyntaxError: Unexpected non-whitespace character after JSON at position 4 (line 1 column 5)"
+"f" => "SyntaxError: Unexpected end of JSON input"
+"falsy" => "SyntaxError: Unexpected token 'y', \"falsy\" is not valid JSON"
+"n" => "SyntaxError: Unexpected end of JSON input"
+"nul" => "SyntaxError: Unexpected end of JSON input"
+"nulL" => "SyntaxError: Unexpected token 'L', \"nulL\" is not valid JSON"
+"nu\"" => "SyntaxError: Unexpected string in JSON at position 2 (line 1 column 3)"
+"tr1" => "SyntaxError: Unexpected number in JSON at position 2 (line 1 column 3)"
+"[tr" => "SyntaxError: Unexpected end of JSON input"
+"[tr]" => "SyntaxError: Unexpected token ']', \"[tr]\" is not valid JSON"
+"{\"a\":tr}" => "SyntaxError: Unexpected token '}', \"{\"a\":tr}\" is not valid JSON"
+"'a'" => "SyntaxError: Unexpected token ''', \"'a'\" is not valid JSON"
+"{'a':1}" => "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+"﻿{}" => "SyntaxError: Unexpected token '﻿', \"﻿{}\" is not valid JSON"
+" 1" => "SyntaxError: Unexpected token ' ', \" 1\" is not valid JSON"
+" " => "SyntaxError: Unexpected token ' ', \" \" is not valid JSON"
+"// c\n1" => "SyntaxError: Unexpected token '/', \"// c\n1\" is not valid JSON"
+"/* */" => "SyntaxError: Unexpected token '/', \"/* */\" is not valid JSON"
+"[1,2,3,4,5,6,7,8,9,10,11,12,x,13,14,15,16,17,18]" => "SyntaxError: Unexpected token 'x', ...\",10,11,12,x,13,14,15\"... is not valid JSON"
+"{\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":1\n,\n\r\n  \"b\":?" => "SyntaxError: Unexpected token '?', ...\",\n\r\n  \"b\":?\" is not valid JSON"
+"{\n\n\n\"a\":1\r\n\r\"b\"}" => "SyntaxError: Expected ',' or '}' after property value in JSON at position 12 (line 6 column 1)"
+"{\r\"a\":1\r\"b\"}" => "SyntaxError: Expected ',' or '}' after property value in JSON at position 8 (line 3 column 1)"
+"{ " => "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+"<!DOCTYPE html><html><head></head></html>" => "SyntaxError: Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON"
+"{\"a\":<!DOCTYPE html><html><head></head></html>}" => "SyntaxError: Unexpected token '<', \"{\"a\":<!DOCTYPE \"... is not valid JSON"
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" => "SyntaxError: Unexpected token 'x', \"xxxxxxxxxx\"... is not valid JSON"
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" => "SyntaxError: Unexpected token 'x', \"xxxxxxxxxx\"... is not valid JSON"
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" => "SyntaxError: Unexpected token 'x', \"xxxxxxxxxx\"... is not valid JSON"
+"" => "SyntaxError: Unexpected end of JSON input"
+"  " => "SyntaxError: Unexpected end of JSON input"
+"\n" => "SyntaxError: Unexpected end of JSON input"
+" x" => "SyntaxError: Unexpected token 'x', \" x\" is not valid JSON"
+"\nx" => "SyntaxError: Unexpected token 'x', \"\nx\" is not valid JSON"
+"\n  1 1" => "SyntaxError: Unexpected non-whitespace character after JSON at position 5 (line 2 column 5)"
+"\"a\\" => "SyntaxError: Unexpected end of JSON input"
+"{\"a\n\":1}" => "SyntaxError: Bad control character in string literal in JSON at position 3 (line 1 column 4)"
+"{\"a\\q\":1}" => "SyntaxError: Bad escaped character in JSON at position 4 (line 1 column 5)"
+"{\"\\u00\"" => "SyntaxError: Bad Unicode escape in JSON at position 6 (line 1 column 7)"
+"[1.]" => "SyntaxError: Unterminated fractional number in JSON at position 3 (line 1 column 4)"
+"[1." => "SyntaxError: Unterminated fractional number in JSON at position 3 (line 1 column 4)"
+"[1e" => "SyntaxError: Exponent part is missing a number in JSON at position 3 (line 1 column 4)"
+"[-" => "SyntaxError: No number after minus sign in JSON at position 2 (line 1 column 3)"
+"[-]" => "SyntaxError: No number after minus sign in JSON at position 2 (line 1 column 3)"
+"[-," => "SyntaxError: No number after minus sign in JSON at position 2 (line 1 column 3)"
+"[1.5.5]" => "SyntaxError: Expected ',' or ']' after array element in JSON at position 4 (line 1 column 5)"
+"+1" => "SyntaxError: Unexpected token '+', \"+1\" is not valid JSON"
+".5" => "SyntaxError: Unexpected token '.', \".5\" is not valid JSON"
+"0x10" => "SyntaxError: Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)"
+"1_000" => "SyntaxError: Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)"
+"[0123]" => "SyntaxError: Unexpected number in JSON at position 2 (line 1 column 3)"
+"[0 1]" => "SyntaxError: Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)"
+"{\"a\":01}" => "SyntaxError: Unexpected number in JSON at position 6 (line 1 column 7)"
+"null null" => "SyntaxError: Unexpected non-whitespace character after JSON at position 5 (line 1 column 6)"
+"null," => "SyntaxError: Unexpected non-whitespace character after JSON at position 4 (line 1 column 5)"
+"nulla" => "SyntaxError: Unexpected non-whitespace character after JSON at position 4 (line 1 column 5)"
+"\"a\"a" => "SyntaxError: Unexpected non-whitespace character after JSON at position 3 (line 1 column 4)"
+"\"\\中\"" => "SyntaxError: Unexpected token '中', \"\"\\中\"\" is not valid JSON"
+"\"\\é\"" => "SyntaxError: Bad escaped character in JSON at position 2 (line 1 column 3)"
+"[]1" => "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)"
+"[] a" => "SyntaxError: Unexpected non-whitespace character after JSON at position 3 (line 1 column 4)"
+"{}[" => "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)"
+"{}\"" => "SyntaxError: Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)"
+"{} ," => "SyntaxError: Unexpected non-whitespace character after JSON at position 3 (line 1 column 4)"
+"tr-" => "SyntaxError: Unexpected number in JSON at position 2 (line 1 column 3)"
+"0-" => "SyntaxError: Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)"
+"[t\"a\"" => "SyntaxError: Unexpected string in JSON at position 2 (line 1 column 3)"
+"\" \" x" => "SyntaxError: Unexpected non-whitespace character after JSON at position 4 (line 1 column 5)"
+"\" \n\" " => "SyntaxError: Bad control character in string literal in JSON at position 2 (line 1 column 3)"
+" x" => "SyntaxError: Unexpected token ' ', \" x\" is not valid JSON"
+"{\"a\":1} " => "SyntaxError: Unexpected non-whitespace character after JSON at position 7 (line 1 column 8)"
+" undefined" => "SyntaxError: Unexpected token 'u', \" undefined\" is not valid JSON"
+"undefined " => "SyntaxError: Unexpected token 'u', \"undefined \" is not valid JSON"
+"NaN1" => "SyntaxError: Unexpected token 'N', \"NaN1\" is not valid JSON"
+"nudefined" => "SyntaxError: Unexpected token 'd', \"nudefined\" is not valid JSON"
+"NaN," => "SyntaxError: Unexpected token 'N', \"NaN,\" is not valid JSON"
+"Infinit" => "SyntaxError: Unexpected token 'I', \"Infinit\" is not valid JSON"
+"xx\ud800" => "SyntaxError: Unexpected token 'x', \"xx\ud800\" is not valid JSON"
+"\ud800xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" => "SyntaxError: Unexpected token '\ud800', \"\ud800xxxxxxxxx\"... is not valid JSON"
+"[\r\n\r\n\n\rx 1,2" => "SyntaxError: Unexpected token 'x', \"[\r\n\r\n\n\rx 1,2\" is not valid JSON"
+"[1\r\n\r\n\n\rx 1,2" => "SyntaxError: Expected ',' or ']' after array element in JSON at position 8 (line 5 column 1)"
+0 0 SyntaxError: Unexpected token '?', "[?" is not valid JSON
+0 5 SyntaxError: Unexpected token '?', "[?bbbbb" is not valid JSON
+0 7 SyntaxError: Unexpected token '?', "[?bbbbbbb" is not valid JSON
+0 8 SyntaxError: Unexpected token '?', "[?bbbbbbbb" is not valid JSON
+0 9 SyntaxError: Unexpected token '?', "[?bbbbbbbbb" is not valid JSON
+0 10 SyntaxError: Unexpected token '?', "[?bbbbbbbbbb" is not valid JSON
+0 11 SyntaxError: Unexpected token '?', "[?bbbbbbbbbbb" is not valid JSON
+0 12 SyntaxError: Unexpected token '?', "[?bbbbbbbbbbbb" is not valid JSON
+0 20 SyntaxError: Unexpected token '?', "[?bbbbbbbbb"... is not valid JSON
+5 0 SyntaxError: Unexpected token '?', "[     ?" is not valid JSON
+5 5 SyntaxError: Unexpected token '?', "[     ?bbbbb" is not valid JSON
+5 7 SyntaxError: Unexpected token '?', "[     ?bbbbbbb" is not valid JSON
+5 8 SyntaxError: Unexpected token '?', "[     ?bbbbbbbb" is not valid JSON
+5 9 SyntaxError: Unexpected token '?', "[     ?bbbbbbbbb" is not valid JSON
+5 10 SyntaxError: Unexpected token '?', "[     ?bbbbbbbbbb" is not valid JSON
+5 11 SyntaxError: Unexpected token '?', "[     ?bbbbbbbbbbb" is not valid JSON
+5 12 SyntaxError: Unexpected token '?', "[     ?bbbbbbbbbbbb" is not valid JSON
+5 20 SyntaxError: Unexpected token '?', "[     ?bbbbbbbbb"... is not valid JSON
+8 0 SyntaxError: Unexpected token '?', "[        ?" is not valid JSON
+8 5 SyntaxError: Unexpected token '?', "[        ?bbbbb" is not valid JSON
+8 7 SyntaxError: Unexpected token '?', "[        ?bbbbbbb" is not valid JSON
+8 8 SyntaxError: Unexpected token '?', "[        ?bbbbbbbb" is not valid JSON
+8 9 SyntaxError: Unexpected token '?', "[        ?bbbbbbbbb" is not valid JSON
+8 10 SyntaxError: Unexpected token '?', "[        ?bbbbbbbbbb" is not valid JSON
+8 11 SyntaxError: Unexpected token '?', "[        ?bbbbbbbbb"... is not valid JSON
+8 12 SyntaxError: Unexpected token '?', "[        ?bbbbbbbbb"... is not valid JSON
+8 20 SyntaxError: Unexpected token '?', "[        ?bbbbbbbbb"... is not valid JSON
+9 0 SyntaxError: Unexpected token '?', "[         ?" is not valid JSON
+9 5 SyntaxError: Unexpected token '?', "[         ?bbbbb" is not valid JSON
+9 7 SyntaxError: Unexpected token '?', "[         ?bbbbbbb" is not valid JSON
+9 8 SyntaxError: Unexpected token '?', "[         ?bbbbbbbb" is not valid JSON
+9 9 SyntaxError: Unexpected token '?', "[         ?bbbbbbbbb" is not valid JSON
+9 10 SyntaxError: Unexpected token '?', ..."[         ?bbbbbbbbb"... is not valid JSON
+9 11 SyntaxError: Unexpected token '?', ..."[         ?bbbbbbbbb"... is not valid JSON
+9 12 SyntaxError: Unexpected token '?', ..."[         ?bbbbbbbbb"... is not valid JSON
+9 20 SyntaxError: Unexpected token '?', ..."[         ?bbbbbbbbb"... is not valid JSON
+10 0 SyntaxError: Unexpected token '?', "[          ?" is not valid JSON
+10 5 SyntaxError: Unexpected token '?', "[          ?bbbbb" is not valid JSON
+10 7 SyntaxError: Unexpected token '?', "[          ?bbbbbbb" is not valid JSON
+10 8 SyntaxError: Unexpected token '?', "[          ?bbbbbbbb" is not valid JSON
+10 9 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb" is not valid JSON
+10 10 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+10 11 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+10 12 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+10 20 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+11 0 SyntaxError: Unexpected token '?', "[           ?" is not valid JSON
+11 5 SyntaxError: Unexpected token '?', "[           ?bbbbb" is not valid JSON
+11 7 SyntaxError: Unexpected token '?', "[           ?bbbbbbb" is not valid JSON
+11 8 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbb" is not valid JSON
+11 9 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb" is not valid JSON
+11 10 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+11 11 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+11 12 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+11 20 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+12 0 SyntaxError: Unexpected token '?', "[            ?" is not valid JSON
+12 5 SyntaxError: Unexpected token '?', "[            ?bbbbb" is not valid JSON
+12 7 SyntaxError: Unexpected token '?', ..."          ?bbbbbbb" is not valid JSON
+12 8 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbb" is not valid JSON
+12 9 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb" is not valid JSON
+12 10 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+12 11 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+12 12 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+12 20 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+20 0 SyntaxError: Unexpected token '?', ..."          ?" is not valid JSON
+20 5 SyntaxError: Unexpected token '?', ..."          ?bbbbb" is not valid JSON
+20 7 SyntaxError: Unexpected token '?', ..."          ?bbbbbbb" is not valid JSON
+20 8 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbb" is not valid JSON
+20 9 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb" is not valid JSON
+20 10 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+20 11 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+20 12 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+20 20 SyntaxError: Unexpected token '?', ..."          ?bbbbbbbbb"... is not valid JSON
+len 1 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'last' closes the circle
+outer len 1 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'last' closes the circle
+len 2 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+outer len 2 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+len 3 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+outer len 3 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+len 4 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     property 'k3' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+outer len 4 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     property 'k3' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+len 5 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     ...
+    |     property 'k4' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+outer len 5 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     ...
+    |     property 'k4' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+len 6 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     ...
+    |     property 'k5' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+outer len 6 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     ...
+    |     property 'k5' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+len 7 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     ...
+    |     property 'k6' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+outer len 7 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     ...
+    |     property 'k6' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+len 8 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     ...
+    |     property 'k7' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+outer len 8 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'k1' -> object with constructor 'Object'
+    |     property 'k2' -> object with constructor 'Object'
+    |     ...
+    |     property 'k7' -> object with constructor 'Object'
+    --- property 'last' closes the circle
+null proto => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+anon class => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+named by var => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'X'
+    --- property 'a' closes the circle
+map => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Map'
+    --- property 'a' closes the circle
+error => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Error'
+    --- property 'a' closes the circle
+own constructor fn => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+proto w constructor => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'F'
+    --- property 'a' closes the circle
+Object.create => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+subclass => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'B'
+    --- property 'a' closes the circle
+tag => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'A'
+    --- property 'a' closes the circle
+proxy => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+toJSON => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+arrays => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Array'
+    |     index 3 -> object with constructor 'Array'
+    |     index 0 -> object with constructor 'Array'
+    --- index 0 closes the circle
+quote key => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'it's' closes the circle
+empty key => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- <anonymous> closes the circle
+index key => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property '5' closes the circle
+nl key => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a
+b' closes the circle
+surrogate key => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property '�' closes the circle
+replacer2 => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+proto array => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Array'
+    --- property 'a' closes the circle
+constructor no fn => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+allow => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+gap => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'a' closes the circle
+ta => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Uint8Array'
+    --- property 'x' closes the circle
+date => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Date'
+    --- property 'x' closes the circle
+gen => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Generator'
+    --- property 'x' closes the circle
+promise => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Promise'
+    --- property 'x' closes the circle
+non ascii => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Långt'
+    --- property 'x' closes the circle
+wide => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor '中'
+    --- property 'x' closes the circle
+proto is instance => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Q'
+    --- property 'x' closes the circle
+truly anon => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'x' closes the circle
+mixed long => TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    |     property 'a' -> object with constructor 'Array'
+    |     index 0 -> object with constructor 'Object'
+    |     ...
+    |     index 5 -> object with constructor 'Object'
+    --- property 'z' closes the circle

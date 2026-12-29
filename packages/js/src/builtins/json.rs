@@ -6,6 +6,7 @@ use crate::atoms::{names, symbols};
 use crate::heap::Heap;
 use crate::object::{ObjectKind, Slot};
 use crate::runtime::Runtime;
+use crate::runtime::refusals::shortened;
 use crate::shape::{CONFIGURABLE, ENUMERABLE, ROOT, ShapeId, WEC, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Val, Value};
@@ -70,6 +71,105 @@ impl Unit for u16 {
     fn same(units: &[Self], text: &[u16]) -> bool {
         units == text
     }
+}
+
+/// Why text is not JSON. What it says of it is made from the text and the place where the parser
+/// stopped, once it is known to be told ([`explain`]).
+#[derive(Clone, Copy)]
+enum Fail {
+    /// Something else than a value starts here, or goes on here.
+    Token,
+    NameOrBrace,
+    Name,
+    Colon,
+    CommaOrBrace,
+    CommaOrBracket,
+    UnfinishedString,
+    ControlCharacter,
+    Escape,
+    UnicodeEscape,
+    NoDigits,
+    NoFraction,
+    NoExponent,
+    Trailing,
+    Depth,
+    /// It is not the text (see [`Parser::stopped`]).
+    Stopped,
+}
+
+/// The most code units before and after the place of a failure in its message.
+const AROUND: usize = 10;
+
+/// What to say of a parse of `s` that failed at `at`, in the words of Node and Chromium.
+#[cold]
+fn explain<U: Unit>(s: &[U], at: usize, fail: Fail) -> Vec<u16> {
+    let what = match fail {
+        Fail::Token => match s.get(at).map(|c| c.get()) {
+            None => return units_of("Unexpected end of JSON input"),
+            Some(0x22) => "Unexpected string in JSON",
+            Some(0x2D | 0x30..=0x39) => "Unexpected number in JSON",
+            Some(c) => return unexpected(s, at, c),
+        },
+        Fail::NameOrBrace => "Expected property name or '}' in JSON",
+        Fail::Name => "Expected double-quoted property name in JSON",
+        Fail::Colon => "Expected ':' after property name in JSON",
+        Fail::CommaOrBrace => "Expected ',' or '}' after property value in JSON",
+        Fail::CommaOrBracket => "Expected ',' or ']' after array element in JSON",
+        Fail::UnfinishedString => "Unterminated string in JSON",
+        Fail::ControlCharacter => "Bad control character in string literal in JSON",
+        Fail::Escape => "Bad escaped character in JSON",
+        Fail::UnicodeEscape => "Bad Unicode escape in JSON",
+        Fail::NoDigits => "No number after minus sign in JSON",
+        Fail::NoFraction => "Unterminated fractional number in JSON",
+        Fail::NoExponent => "Exponent part is missing a number in JSON",
+        Fail::Trailing => "Unexpected non-whitespace character after JSON",
+        Fail::Depth | Fail::Stopped => return units_of("JSON.parse: nesting too deep"),
+    };
+    // A line ends at a line feed, a carriage return or both.
+    let (mut line, mut start) = (1, 0);
+    for (i, c) in s[..at].iter().enumerate() {
+        let c = c.get();
+        if c == 0x0A || (c == 0x0D && s.get(i + 1).is_none_or(|next| next.get() != 0x0A)) {
+            line += 1;
+            start = i + 1;
+        }
+    }
+    let column = at - start + 1;
+    units_of(&format!(
+        "{what} at position {at} (line {line} column {column})"
+    ))
+}
+
+/// The message for the character `c` at `at` that no value starts or goes on with: it shows the
+/// text, or what is around the place when there is more.
+fn unexpected<U: Unit>(s: &[U], at: usize, c: u16) -> Vec<u16> {
+    let mut out = Vec::new();
+    let no_json = ["undefined", "NaN", "Infinity", "[object Object]"];
+    if !no_json.iter().any(|text| U::same(s, &units_of(text))) {
+        push_ascii(&mut out, "Unexpected token '");
+        out.push(c);
+        push_ascii(&mut out, "', ");
+    }
+    let (from, to) = if s.len() <= 2 * AROUND {
+        (0, s.len())
+    } else {
+        (at.saturating_sub(AROUND), s.len().min(at + AROUND))
+    };
+    if s.len() > 2 * AROUND && at >= AROUND {
+        push_ascii(&mut out, "...");
+    }
+    push_ascii(&mut out, "\"");
+    U::widen_into(&s[from..to], &mut out);
+    push_ascii(&mut out, "\"");
+    if to < s.len() {
+        push_ascii(&mut out, "...");
+    }
+    push_ascii(&mut out, " is not valid JSON");
+    out
+}
+
+fn units_of(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
 }
 
 /// Where a scanned string's text is: a run of the source with no escapes, or the parser's
@@ -147,8 +247,24 @@ impl<U: Unit> Parser<'_, U> {
         ok
     }
 
+    /// Goes to where a word that starts like `true`, `false` or `null` is none of them.
+    #[cold]
+    fn pass_start_of_word(&mut self) {
+        for word in ["true", "false", "null"] {
+            let same = self.s[self.i..]
+                .iter()
+                .zip(word.bytes())
+                .take_while(|(a, b)| a.get() == u16::from(*b))
+                .count();
+            if same > 0 {
+                self.i += same;
+                return;
+            }
+        }
+    }
+
     /// Scans a string after its opening quote.
-    fn string(&mut self) -> Result<Piece, String> {
+    fn string(&mut self) -> Result<Piece, Fail> {
         let start = self.i;
         while let Some(&c) = self.s.get(self.i) {
             let c = c.get();
@@ -165,14 +281,14 @@ impl<U: Unit> Parser<'_, U> {
         U::widen_into(&self.s[start..self.i], &mut self.scratch);
         loop {
             let Some(c) = self.peek() else {
-                return Err("unterminated string".into());
+                return Err(Fail::UnfinishedString);
             };
             self.i += 1;
             match c {
                 0x22 => return Ok(Piece::Scratch),
                 0x5C => {
                     let Some(e) = self.peek() else {
-                        return Err("bad escape".into());
+                        return Err(Fail::Token);
                     };
                     self.i += 1;
                     let ch = match u8::try_from(e).unwrap_or(0) {
@@ -191,17 +307,25 @@ impl<U: Unit> Parser<'_, U> {
                                     .peek()
                                     .and_then(|c| char::from_u32(u32::from(c)))
                                     .and_then(|c| c.to_digit(16))
-                                    .ok_or("bad unicode escape")?;
+                                    .ok_or(Fail::UnicodeEscape)?;
                                 self.i += 1;
                                 v = v * 16 + u16::try_from(d).unwrap_or(0);
                             }
                             v
                         }
-                        _ => return Err("bad escape".into()),
+                        _ => {
+                            self.i -= 1;
+                            // So it is told there, too.
+                            let is_wide = e > 0xFF;
+                            return Err(if is_wide { Fail::Token } else { Fail::Escape });
+                        }
                     };
                     self.scratch.push(ch);
                 }
-                c if c < 0x20 => return Err("control character in string".into()),
+                c if c < 0x20 => {
+                    self.i -= 1;
+                    return Err(Fail::ControlCharacter);
+                }
                 c => self.scratch.push(c),
             }
         }
@@ -265,18 +389,23 @@ impl<U: Unit> Parser<'_, U> {
         ResolvedKey { key, next }
     }
 
-    fn number(&mut self) -> Result<f64, String> {
+    fn number(&mut self) -> Result<f64, Fail> {
         let start = self.i;
         let neg = self.eat(b'-');
         let digits = self.i;
         match self.peek() {
-            Some(0x30) => self.i += 1,
+            Some(0x30) => {
+                self.i += 1;
+                if self.peek().is_some_and(|c| (0x30..=0x39).contains(&c)) {
+                    return Err(Fail::Token);
+                }
+            }
             Some(c) if (0x31..=0x39).contains(&c) => {
                 while self.peek().is_some_and(|c| (0x30..=0x39).contains(&c)) {
                     self.i += 1;
                 }
             }
-            _ => return Err("bad number".into()),
+            _ => return Err(Fail::NoDigits),
         }
         let int_end = self.i;
         if self.eat(b'.') {
@@ -285,7 +414,7 @@ impl<U: Unit> Parser<'_, U> {
                 self.i += 1;
             }
             if self.i == d {
-                return Err("bad number".into());
+                return Err(Fail::NoFraction);
             }
         }
         if self.peek() == Some(0x65) || self.peek() == Some(0x45) {
@@ -298,7 +427,7 @@ impl<U: Unit> Parser<'_, U> {
                 self.i += 1;
             }
             if self.i == d {
-                return Err("bad number".into());
+                return Err(Fail::NoExponent);
             }
         }
         // Integers of up to 15 digits are exact in a double.
@@ -322,7 +451,7 @@ impl<U: Unit> Parser<'_, U> {
         ))
     }
 
-    fn object(&mut self, rt: &mut Runtime, depth: u32) -> Result<Value, String> {
+    fn object(&mut self, rt: &mut Runtime, depth: u32) -> Result<Value, Fail> {
         let o = rt.new_object();
         self.ws();
         if self.eat(b'}') {
@@ -336,12 +465,17 @@ impl<U: Unit> Parser<'_, U> {
         loop {
             self.ws();
             if !self.eat(b'"') {
-                return Err("expected property name".into());
+                let is_first = matches!(shape, Some(ROOT));
+                return Err(if is_first {
+                    Fail::NameOrBrace
+                } else {
+                    Fail::Name
+                });
             }
             let k = self.string()?;
             self.ws();
             if !self.eat(b':') {
-                return Err("expected ':'".into());
+                return Err(Fail::Colon);
             }
             let r = self.key(rt, k, shape);
             let v = self.value(rt, depth + 1)?;
@@ -365,22 +499,22 @@ impl<U: Unit> Parser<'_, U> {
                 }
                 return Ok(Value::Object(o));
             }
-            return Err("expected ',' or '}'".into());
+            return Err(Fail::CommaOrBrace);
         }
     }
 
-    fn value(&mut self, rt: &mut Runtime, depth: u32) -> Result<Value, String> {
+    fn value(&mut self, rt: &mut Runtime, depth: u32) -> Result<Value, Fail> {
         if depth > 5000 {
-            return Err("nesting too deep".into());
+            return Err(Fail::Depth);
         }
         let built = rt.heap.allocated_since_gc().saturating_sub(self.before) + self.lists;
         if let Err(limit) = rt.native_tick_building(built) {
             self.stopped = Some(limit);
-            return Err(String::new());
+            return Err(Fail::Stopped);
         }
         self.ws();
         let Some(c) = self.peek() else {
-            return Err("unexpected end of JSON input".into());
+            return Err(Fail::Token);
         };
         match u8::try_from(c).unwrap_or(0) {
             b'{' => {
@@ -412,7 +546,7 @@ impl<U: Unit> Parser<'_, U> {
                         self.lists -= counted;
                         return Ok(Value::Object(rt.new_array(items)));
                     }
-                    return Err("expected ',' or ']'".into());
+                    return Err(Fail::CommaOrBracket);
                 }
             }
             b'"' => {
@@ -424,24 +558,31 @@ impl<U: Unit> Parser<'_, U> {
             b'f' if self.lit("false") => Ok(Value::Bool(false)),
             b'n' if self.lit("null") => Ok(Value::Null),
             b'-' | b'0'..=b'9' => Ok(Value::Number(self.number()?)),
-            _ => Err("unexpected token in JSON".into()),
+            _ => {
+                self.pass_start_of_word();
+                Err(Fail::Token)
+            }
         }
     }
 
-    /// Parses the whole text.
-    fn document(&mut self, rt: &mut Runtime) -> JsResult<Result<Value, String>> {
+    /// Parses the whole text: a value, or what is wrong with the text.
+    fn document(&mut self, rt: &mut Runtime) -> JsResult<Result<Value, Vec<u16>>> {
         self.before = rt.heap.allocated_since_gc();
         let v = self.value(rt, 0);
         if let Some(limit) = self.stopped.take() {
             return Err(limit);
         }
-        self.ws();
-        if v.is_ok() && self.i != self.s.len() {
-            return Ok(Err(
-                "unexpected non-whitespace character after JSON data".into()
-            ));
-        }
-        Ok(v)
+        let fail = match v {
+            Ok(v) => {
+                self.ws();
+                if self.i == self.s.len() {
+                    return Ok(Ok(v));
+                }
+                Fail::Trailing
+            }
+            Err(fail) => fail,
+        };
+        Ok(Err(explain(self.s, self.i, fail)))
     }
 }
 
@@ -474,7 +615,7 @@ fn parse(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> JsRe
     };
     let v = match parsed {
         Ok(v) => v,
-        Err(m) => return rt.syntax_error(&format!("JSON.parse: {m}")),
+        Err(message) => return rt.syntax_error_of_units(&message),
     };
     let reviver = arg(args, 1);
     if rt.is_callable(&reviver) {
@@ -578,6 +719,8 @@ struct Stringifier {
     gap: Vec<u16>,
     indent: Vec<u16>,
     stack: Vec<Gc>,
+    /// The key under which each object of `stack` was found.
+    path: Vec<PropertyKey>,
     /// The length of the text when it last checked the heap bound.
     checked: usize,
     /// Prototypes known (in the recorded prototype epoch) to have no `toJSON` anywhere on
@@ -764,9 +907,9 @@ impl Stringifier {
             Value::BigInt(_) => return rt.type_error("Do not know how to serialize a BigInt"),
             Value::Object(g) if !rt.is_callable(&v) => {
                 if is_array_value(rt, &v)? {
-                    self.array(rt, *g, out)?;
+                    self.array(rt, *g, key, out)?;
                 } else {
-                    self.object(rt, *g, out)?;
+                    self.object(rt, *g, key, out)?;
                 }
             }
             _ => return Ok(false),
@@ -774,15 +917,49 @@ impl Stringifier {
         Ok(true)
     }
 
-    fn enter(&mut self, rt: &mut Runtime, g: Gc) -> JsResult<()> {
-        if self.stack.contains(&g) {
-            return rt.type_error("Converting circular structure to JSON");
+    fn enter(&mut self, rt: &mut Runtime, g: Gc, key: PropertyKey) -> JsResult<()> {
+        if let Some(start) = self.stack.iter().position(|&above| above == g) {
+            return self.refuse_circle(rt, start, key);
         }
         if self.stack.len() > 5000 {
             return rt.range_error("Maximum call stack size exceeded");
         }
         self.stack.push(g);
+        self.path.push(key);
         Ok(())
+    }
+
+    /// The error of an object that is in itself: at `start` in the stack, and again under `key`
+    /// of the last one there. It shows the way round, in the words of Node and Chromium.
+    #[cold]
+    fn refuse_circle<T>(&self, rt: &mut Runtime, start: usize, key: PropertyKey) -> JsResult<T> {
+        /// The most objects shown after the first; the ones left out are before the last.
+        const SHOWN: usize = 3;
+        let circle = &self.stack[start..];
+        let name = rt.class_name(circle[0]);
+        let mut message = format!(
+            "Converting circular structure to JSON\n    --> starting at object with constructor '{name}'"
+        );
+        for at in 1..circle.len() {
+            if circle.len() - 1 > SHOWN && at >= SHOWN && at + 1 < circle.len() {
+                if at == SHOWN {
+                    message.push_str("\n    |     ...");
+                }
+                continue;
+            }
+            let step = step_text(rt, circle[at - 1], self.path[start + at]);
+            let name = rt.class_name(circle[at]);
+            message.push_str("\n    |     ");
+            message.push_str(&step);
+            message.push_str(" -> object with constructor '");
+            message.push_str(&name);
+            message.push('\'');
+        }
+        let step = step_text(rt, circle[circle.len() - 1], key);
+        message.push_str("\n    --- ");
+        message.push_str(&step);
+        message.push_str(" closes the circle");
+        rt.type_error(&message)
     }
 
     /// Starts an item of an object or array on its own line when pretty-printing.
@@ -796,8 +973,14 @@ impl Stringifier {
         }
     }
 
-    fn object(&mut self, rt: &mut Runtime, g: Gc, out: &mut Vec<u16>) -> JsResult<()> {
-        self.enter(rt, g)?;
+    fn object(
+        &mut self,
+        rt: &mut Runtime,
+        g: Gc,
+        key: PropertyKey,
+        out: &mut Vec<u16>,
+    ) -> JsResult<()> {
+        self.enter(rt, g, key)?;
         let stepback = self.indent.len();
         self.indent.extend_from_slice(&self.gap.clone());
         // Plain objects take their keys (and slots) from their shape; the slots are read
@@ -865,12 +1048,19 @@ impl Stringifier {
         }
         out.push(u16::from(b'}'));
         self.stack.pop();
+        self.path.pop();
         self.indent.truncate(stepback);
         Ok(())
     }
 
-    fn array(&mut self, rt: &mut Runtime, g: Gc, out: &mut Vec<u16>) -> JsResult<()> {
-        self.enter(rt, g)?;
+    fn array(
+        &mut self,
+        rt: &mut Runtime,
+        g: Gc,
+        key: PropertyKey,
+        out: &mut Vec<u16>,
+    ) -> JsResult<()> {
+        self.enter(rt, g, key)?;
         let stepback = self.indent.len();
         self.indent.extend_from_slice(&self.gap.clone());
         let len = rt.length_of_array_like(g)?;
@@ -903,8 +1093,19 @@ impl Stringifier {
         }
         out.push(u16::from(b']'));
         self.stack.pop();
+        self.path.pop();
         self.indent.truncate(stepback);
         Ok(())
+    }
+}
+
+/// The way from `holder` to what it has under `key`, for a message.
+fn step_text(rt: &Runtime, holder: Gc, key: PropertyKey) -> String {
+    let is_array = matches!(rt.heap.obj(holder).kind, ObjectKind::Array { .. });
+    match key {
+        PropertyKey::Index(i) if is_array => format!("index {i}"),
+        PropertyKey::Atom(names::EMPTY) => "<anonymous>".to_string(),
+        _ => format!("property '{}'", shortened(rt.key_name(key))),
     }
 }
 
@@ -918,6 +1119,7 @@ fn stringify(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) -> 
         gap: Vec::new(),
         indent: Vec::new(),
         stack: Vec::new(),
+        path: Vec::new(),
         checked: 0,
         no_to_json: Vec::new(),
     };
