@@ -16,7 +16,8 @@ use bmux_plugin_sdk::{PluginHostServices, TypedDispatchClient, TypedDispatchClie
 
 use crate::convert::{describe, other};
 use crate::declaration::provides::{
-    marketplace_commands, marketplace_files, marketplace_plans, marketplace_state,
+    marketplace_commands, marketplace_files, marketplace_plans, marketplace_resources,
+    marketplace_state,
 };
 use crate::installer::Installer;
 
@@ -37,11 +38,19 @@ pub struct Planned {
     plan: Plan,
     /// The plugins no key vouches for.
     unsigned: Vec<String>,
+    /// The plugins that bring files besides the parts that run.
+    with_files: Vec<String>,
 }
 
 impl Planned {
     pub fn is_signed(&self, step: &PlannedPlugin) -> bool {
         !self.unsigned.contains(&step.id)
+    }
+
+    /// Whether `step` brings files, for whatever reads them where they are:
+    /// shaders, say, for the window that shows them.
+    pub fn has_files(&self, step: &PlannedPlugin) -> bool {
+        self.with_files.contains(&step.id)
     }
 }
 
@@ -102,6 +111,7 @@ pub enum Place {
         commands: Box<marketplace_commands::v1::Client<Route>>,
         files: Box<marketplace_files::v1::Client<Route>>,
         plans: Box<marketplace_plans::v1::Client<Route>>,
+        resources: Box<marketplace_resources::v1::Client<Route>>,
     },
     /// This machine, with no server to tell.
     Here(Arc<Installer>),
@@ -131,7 +141,8 @@ impl Place {
             state: Box::new(marketplace_state::v1::Client::remote(route.clone())),
             commands: Box::new(marketplace_commands::v1::Client::remote(route.clone())),
             files: Box::new(marketplace_files::v1::Client::remote(route.clone())),
-            plans: Box::new(marketplace_plans::v1::Client::remote(route)),
+            plans: Box::new(marketplace_plans::v1::Client::remote(route.clone())),
+            resources: Box::new(marketplace_resources::v1::Client::remote(route)),
         }
     }
 
@@ -198,7 +209,8 @@ impl Place {
         ask!(self, commands.refresh(), refresh())
     }
 
-    /// `plan`, made at this place, with which of its plugins are signed.
+    /// `plan`, made at this place, with which of its plugins are signed and
+    /// which bring files.
     pub async fn planned(&self, plan: Plan) -> Result<Planned> {
         let unsigned = match self {
             Self::Server { plans, .. } => plans
@@ -207,7 +219,39 @@ impl Place {
                 .unwrap_or_else(|error| Err(unreachable(&error))),
             Self::Here(installer) => installer.unsigned(&plan.token),
         }?;
-        Ok(Planned { plan, unsigned })
+        let with_files = match self {
+            // An older server knows of no files, and so plans none.
+            Self::Server { resources, .. } => resources
+                .planned(plan.token.clone())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default(),
+            Self::Here(installer) => installer.with_files(&plan.token)?,
+        };
+        Ok(Planned {
+            plan,
+            unsigned,
+            with_files,
+        })
+    }
+
+    /// The versions of the plugins installed here once `steps` are carried out.
+    pub async fn versions_after(
+        &self,
+        steps: &[PlannedPlugin],
+    ) -> Result<BTreeMap<String, String>> {
+        let installed = self.installed().await?;
+        let mut versions = installed
+            .into_iter()
+            .filter_map(|plugin| Some((plugin.id, plugin.version?)))
+            .collect::<BTreeMap<_, _>>();
+        versions.extend(
+            steps
+                .iter()
+                .map(|step| (step.id.clone(), step.version.clone())),
+        );
+        Ok(versions)
     }
 
     pub async fn plan_install(&self, plugins: Vec<PluginRequest>) -> Result<Planned> {

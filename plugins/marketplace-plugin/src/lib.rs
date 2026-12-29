@@ -13,7 +13,8 @@
 //! search`, `install` and the rest ([`cli`]) are one interface to it, and
 //! work on the files directly when no server runs ([`place`]).
 //!
-//! Plugins are native code with the user's full access, so only a person may
+//! Plugins are native code with the user's full access (but for packages that
+//! bring only files, such as shaders, which run no program code), so only a person may
 //! change which are installed: the service refuses other plugins' calls, and
 //! the commands refuse to run on another plugin's behalf. In an attached
 //! client the frontend shows the same on a screen of its own ([`ui`]).
@@ -51,9 +52,11 @@ use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationC
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::{HostAsyncHandle, NativeCommandContext};
 use declaration::provides::{
-    marketplace_commands, marketplace_files, marketplace_plans, marketplace_state,
+    marketplace_commands, marketplace_files, marketplace_plans, marketplace_resources,
+    marketplace_state,
 };
 use installer::{Installer, Places, Settings};
+pub use publish::set_resource_check;
 
 const PLUGIN_ID: &str = "bmux.marketplace";
 
@@ -133,6 +136,7 @@ impl Plugin for MarketplacePlugin {
             .provide::<dyn marketplace_commands::v1::MarketplaceCommands>()
             .provide::<dyn marketplace_files::v1::MarketplaceFiles>()
             .provide::<dyn marketplace_plans::v1::MarketplacePlans>()
+            .provide::<dyn marketplace_resources::v1::MarketplaceResources>()
             .commands::<dyn declaration::Commands>()
             // Each attachment keeps an instance for its screen.
             .extend::<presentation_v1::Point>();

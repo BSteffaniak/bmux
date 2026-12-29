@@ -17,9 +17,10 @@ use bmux_marketplace_plugin_api::marketplace_types::{
     InstalledPlugin, JobState, Machine, MarketplaceError, Plan, PluginRequest, PluginResult,
     Repository, RepositoryOffer, ResultKind, Shortcut,
 };
+use bmux_plugin::SelectedComponents;
 use bmux_plugin_repository::{
-    Config, InstallPlan, Parts, PlanRequest, PluginFiles, PluginRepositories, PublicKey,
-    RepositoryLocation,
+    Config, InstallPlan, Parts, PlanRequest, PlannedPlugin, PluginFiles, PluginRepositories,
+    PublicKey, RepositoryLocation,
 };
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
@@ -329,7 +330,7 @@ impl Installer {
         Ok(self.keep_plan(plan))
     }
 
-    /// Plan installing just the clients' part of `plugins` here, for a server
+    /// Plan installing just the clients' part of `plugins` here, and their files, for a server
     /// on another machine that has the plugins in `there`. From `files`, when
     /// they are plain ones.
     pub async fn plan_client_parts(
@@ -354,7 +355,8 @@ impl Installer {
         Ok(self.keep_plan(plan))
     }
 
-    /// Whether just the clients' part of `id` is installed here.
+    /// Whether just the clients' part of `id` is installed here, which files alone are too
+    /// when they came for a server on another machine.
     pub async fn is_client_part(&self, id: &str) -> Result<bool> {
         let installed = self.repositories.installed().await.map_err(lib)?;
         Ok(installed
@@ -362,6 +364,15 @@ impl Installer {
             .and_then(|plugin| plugin.as_ref().ok())
             .and_then(|plugin| plugin.selection.as_ref()?.current.as_ref())
             .is_some_and(|current| current.only == Some(ComponentRole::Frontend)))
+    }
+
+    /// Whether the installed version of `id` is files alone.
+    pub async fn has_only_files(&self, id: &str) -> Result<bool> {
+        let installed = self.repositories.installed().await.map_err(lib)?;
+        Ok(installed
+            .get(id)
+            .and_then(|plugin| plugin.as_ref().ok())
+            .is_some_and(|plugin| plugin.active.is_empty() && plugin.resources.is_some()))
     }
 
     /// Plan updating the plugins `named`, or all that came from a repository.
@@ -393,6 +404,17 @@ impl Installer {
 
     /// The plugins of the plan `token` names that no key vouches for.
     pub fn unsigned(&self, token: &str) -> Result<Vec<String>> {
+        self.steps(token, |step| !step.is_signed())
+    }
+
+    /// The plugins of the plan `token` names that bring files besides the parts
+    /// that run.
+    pub fn with_files(&self, token: &str) -> Result<Vec<String>> {
+        self.steps(token, |step| step.resources.is_some())
+    }
+
+    /// The `wanted` plugins of the plan `token` names.
+    fn steps(&self, token: &str, wanted: impl Fn(&PlannedPlugin) -> bool) -> Result<Vec<String>> {
         self.plans
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -401,7 +423,7 @@ impl Installer {
             .map(|(_, plan)| {
                 plan.steps
                     .iter()
-                    .filter(|step| !step.is_signed())
+                    .filter(|step| wanted(step))
                     .map(|step| step.plugin_id.clone())
                     .collect()
             })
@@ -467,12 +489,12 @@ impl Installer {
         let mut results = Vec::with_capacity(staged.plugins.len());
         for plugin in &staged.plugins {
             job.working(format!("Starting {}", plugin.plugin_id));
-            let for_server = plugin
-                .artifacts
-                .iter()
-                .any(|artifact| artifact.component == ComponentRole::Backend);
             let kind = self
-                .start(&plugin.plugin_id, plugin.replaces.is_some(), for_server)
+                .start(
+                    &plugin.plugin_id,
+                    plugin.replaces.is_some(),
+                    &plugin.version.components,
+                )
                 .await;
             results.push(PluginResult {
                 id: plugin.plugin_id.clone(),
@@ -496,7 +518,16 @@ impl Installer {
 
     /// Have the server use the selected version of `id`, or take the change
     /// back.
-    async fn start(&self, id: &str, had_version: bool, for_server: bool) -> ResultKind {
+    async fn start(
+        &self,
+        id: &str,
+        had_version: bool,
+        components: &SelectedComponents,
+    ) -> ResultKind {
+        if components.iter().next().is_none() {
+            return self.start_files(id).await;
+        }
+        let for_server = components.backend.is_some();
         let error = match self.host.sync(id).await {
             None => return ResultKind::Installed,
             Some(Ok(Change::Started | Change::Replaced)) => return ResultKind::Running,
@@ -541,6 +572,22 @@ impl Installer {
         }
     }
 
+    /// Files alone are in use once selected. The server hears of it because a
+    /// version before may have run there.
+    async fn start_files(&self, id: &str) -> ResultKind {
+        match self.host.sync(id).await {
+            Some(Ok(Change::NeedsRestart { reason })) => {
+                return ResultKind::NeedsRestart { reason };
+            }
+            Some(Err(error) | Ok(Change::Failed { error } | Change::RolledBack { error })) => {
+                // Not the files' doing, and nothing they need.
+                switchy_log::warn!(%id, %error, "the server did not take note of new files");
+            }
+            _ => {}
+        }
+        ResultKind::Running
+    }
+
     /// Refuse to remove a plugin others need.
     pub async fn check_removal(&self, id: &str, even_if_needed: bool) -> Result<()> {
         if even_if_needed {
@@ -583,14 +630,15 @@ impl Installer {
             Err(error) => Err(error),
             Ok(selection) => {
                 let current = selection.current;
-                let for_server = current
+                let components = current
                     .as_ref()
-                    .is_some_and(|current| current.components.backend.is_some());
+                    .map(|current| current.components.clone())
+                    .unwrap_or_default();
                 Ok(vec![PluginResult {
                     id: id.to_owned(),
                     version: current.map(|current| current.version),
                     // The version it came from is the one to return to.
-                    kind: self.start(id, true, for_server).await,
+                    kind: self.start(id, true, &components).await,
                     shortcuts: Vec::new(),
                 }])
             }

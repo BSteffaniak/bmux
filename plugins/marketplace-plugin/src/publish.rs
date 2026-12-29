@@ -5,10 +5,12 @@
 //! never printed.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use bmux_plugin_repository::{
-    self as library, Keep, PublicKey, PublishOptions, PublishSource, SecretKey,
+    self as library, CheckFiles, Keep, PublicKey, PublishOptions, PublishSource, ResourceCheck,
+    SecretKey,
 };
 use bmux_plugin_sdk::author;
 
@@ -19,6 +21,16 @@ const KEY_VARIABLE: &str = "BMUX_PLUGIN_SIGNING_KEY";
 /// How long an index is accepted by default.
 const DAYS: u64 = 90;
 const DAY: u64 = 24 * 60 * 60;
+
+/// Knows what kinds of files there are, which this plugin does not.
+static RESOURCE_CHECK: OnceLock<ResourceCheck> = OnceLock::new();
+
+/// Have `check` look at every folder of files before it is published. The program
+/// this plugin is part of says so when it starts; without, no such folder is
+/// published.
+pub fn set_resource_check(check: CheckFiles) {
+    let _ = RESOURCE_CHECK.set(ResourceCheck(check));
+}
 
 fn failed(error: impl std::fmt::Display) -> author::Error {
     author::Error::failed(error.to_string())
@@ -71,6 +83,14 @@ fn publishing(arguments: &[String]) -> author::Result<PublishOptions> {
         .map_or(Ok(DAYS), str::parse::<u64>)
         .map_err(|_| failed("--days is not a number of days"))?;
     let kept = options(arguments, "--keep");
+    let resources: Vec<_> = options(arguments, "--resources")
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    let check = RESOURCE_CHECK.get().copied();
+    if !resources.is_empty() && check.is_none() {
+        return Err(failed("this bmux cannot check --resources"));
+    }
     Ok(PublishOptions {
         output: PathBuf::from(first(arguments, "FOLDER")?),
         sources: options(arguments, "--source")
@@ -82,6 +102,8 @@ fn publishing(arguments: &[String]) -> author::Result<PublishOptions> {
             .unwrap_or_default()
             .to_owned(),
         publisher: needed("--publisher")?.to_owned(),
+        resources,
+        check,
         revision: None,
         lifetime: Duration::from_secs(days.saturating_mul(DAY)),
         successor: option(arguments, "--successor")
@@ -115,11 +137,14 @@ pub async fn publish(arguments: &[String]) -> author::Result<i32> {
         report.files.len(),
         report.signed_by.join(" and ")
     );
+    for note in &report.notes {
+        println!("note: {note}");
+    }
     for file in &report.unchecked {
         println!("not in the folder, so it must still be on the server: {file}");
     }
     let index = report.index.display();
-    println!("Upload the libraries first and {index} last.");
+    println!("Upload the other files first and {index} last.");
     Ok(0)
 }
 
@@ -149,5 +174,12 @@ mod tests {
         assert_eq!(options.keep, Keep::Builds(vec!["1+y".into(), "1+z".into()]));
         assert_eq!(options.lifetime, Duration::from_secs(7 * DAY));
         assert!(publishing(&arguments("out --source a --name N")).is_err());
+
+        let given = arguments("out --resources pack --name N --publisher P");
+        assert!(publishing(&given).is_err(), "nothing checks them");
+        set_resource_check(|_| Ok(Vec::new()));
+        let options = publishing(&given).unwrap();
+        assert_eq!(options.resources, [Path::new("pack")]);
+        assert!(options.check.is_some());
     }
 }

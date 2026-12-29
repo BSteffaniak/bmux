@@ -22,6 +22,10 @@ fn catalog() -> Catalog {
             catalog.add_plugins_in(&root);
         }
     }
+    catalog.add_installed(
+        paths.installed_plugins_dir(),
+        crate::shader_packs::installed,
+    );
     catalog
 }
 

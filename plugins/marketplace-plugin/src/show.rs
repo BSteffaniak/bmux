@@ -9,9 +9,15 @@ use bmux_marketplace_plugin_api::marketplace_types::{
 
 use crate::place::Planned;
 
-/// What installing any plugin means. Never softened for a signed one.
+/// What installing any plugin with a part that runs means. Never softened for a signed one.
 pub const NATIVE_CODE: &str =
     "Plugins are native code: they can do anything you can on the machine they run on.";
+/// What installing a package of files alone means.
+pub const ONLY_FILES: &str = "This brings only files and runs no program code on the machine. \
+     Shaders among them still run on its graphics processor.";
+/// The same where other plugins are installed along with it.
+const SOME_ONLY_FILES: &str = "What runs no program code brings only files. Shaders among them \
+     still run on the graphics processor.";
 /// What a signature does and does not say.
 pub const SIGNATURE: &str = "A signature shows who published a plugin, not that it is harmless.";
 
@@ -58,11 +64,40 @@ pub fn parts(parts: &[Part]) -> &'static str {
     match (parts.contains(&Part::Server), parts.contains(&Part::Client)) {
         (true, true) => "in the server and in attached clients",
         (false, true) => "in attached clients",
-        _ => "in the server",
+        (true, false) => "in the server",
+        // Reads as "runs no program code".
+        (false, false) => "no program code",
     }
 }
 
-fn step(step: &PlannedPlugin, signed: bool, lines: &mut Vec<String>) {
+/// What it means to install what has `parts`.
+pub const fn meaning(parts: &[Part]) -> &'static str {
+    if parts.is_empty() {
+        ONLY_FILES
+    } else {
+        NATIVE_CODE
+    }
+}
+
+/// What it means to carry out `plans`.
+pub fn meanings<'a>(plans: impl Iterator<Item = &'a Planned>) -> Vec<&'static str> {
+    let steps = plans.flat_map(|plan| &plan.steps).collect::<Vec<_>>();
+    let only_files = steps.iter().filter(|step| step.parts.is_empty()).count();
+    match (steps.len(), only_files) {
+        (0, _) => Vec::new(),
+        (_, 0) => vec![NATIVE_CODE],
+        (all, files) if all == files => vec![ONLY_FILES],
+        _ => vec![NATIVE_CODE, SOME_ONLY_FILES],
+    }
+}
+
+/// What to say of the files `step` of `plan` brings beside the parts that run.
+pub fn files(plan: &Planned, step: &PlannedPlugin) -> Option<&'static str> {
+    (plan.has_files(step) && !step.parts.is_empty())
+        .then_some("brings files too, such as shaders or pictures")
+}
+
+fn step(plan: &Planned, step: &PlannedPlugin, lines: &mut Vec<String>) {
     let change = step.replaces.as_ref().map_or_else(
         || format!("{} {}", step.id, step.version),
         |old| format!("{} {old} -> {}", step.id, step.version),
@@ -79,10 +114,13 @@ fn step(step: &PlannedPlugin, signed: bool, lines: &mut Vec<String>) {
         "    from {} ({}){origin}",
         step.repository_name, step.location
     ));
-    if !signed {
+    if !plan.is_signed(step) {
         lines.push(format!("    {UNSIGNED}"));
     }
     lines.push(format!("    runs {}", parts(&step.parts)));
+    if let Some(files) = files(plan, step) {
+        lines.push(format!("    {files}"));
+    }
     if let Some(newer) = &step.held_back {
         lines.push(format!(
             "    {newer} exists, but other plugins need this version"
@@ -113,7 +151,7 @@ pub fn plans(server: (&Planned, &Machine), client: Option<(&Planned, &Machine)>)
             let part = if both { part } else { "" };
             lines.push(format!("On {}{part}:", machine.name));
             for planned in &plan.steps {
-                step(planned, plan.is_signed(planned), &mut lines);
+                step(plan, planned, &mut lines);
             }
             lines.push(format!("  {} to download.", size(plan.download_bytes)));
         }
@@ -125,7 +163,8 @@ pub fn plans(server: (&Planned, &Machine), client: Option<(&Planned, &Machine)>)
         }
     }
     if plans.iter().any(|((plan, _), _)| !plan.steps.is_empty()) {
-        lines.push(NATIVE_CODE.to_owned());
+        let meanings = meanings(plans.iter().map(|((plan, _), _)| *plan));
+        lines.extend(meanings.into_iter().map(str::to_owned));
         if any_signed(plans.iter().map(|((plan, _), _)| *plan)) {
             lines.push(SIGNATURE.to_owned());
         }
@@ -417,6 +456,19 @@ mod tests {
         assert_eq!(requests[0].id, "wanted");
         assert_eq!(requests[0].repository.as_deref(), Some("official"));
         assert!(!requests[0].change_origin);
+    }
+
+    #[test]
+    fn what_runs_no_code_is_not_called_native_code() {
+        assert_eq!(parts(&[]), "no program code");
+        assert_eq!(meaning(&[]), ONLY_FILES);
+        assert_eq!(meaning(&[Part::Client]), NATIVE_CODE);
+        let pack = Listing {
+            parts: Vec::new(),
+            ..featured("pack")
+        };
+        let told = details(&pack).join("\n");
+        assert!(told.contains("runs        no program code"), "{told}");
     }
 
     #[test]

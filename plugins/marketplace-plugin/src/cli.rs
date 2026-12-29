@@ -3,12 +3,14 @@
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::sync::Arc;
 
-use bmux_marketplace_plugin_api::marketplace_types::{PluginRequest, PluginResult};
+use bmux_marketplace_plugin_api::marketplace_types::{
+    Machine, MarketplaceError, PlannedPlugin, PluginRequest, PluginResult,
+};
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource};
 
 use crate::installer::{Installer, NoServer, Places, Settings};
-use crate::place::{Place, Planned, Progress, Route, failure, find_repository};
+use crate::place::{Place, Planned, Progress, Route, failure, find_repository, plain_files};
 use crate::show;
 
 type Outcome = author::Result<i32>;
@@ -41,7 +43,7 @@ pub fn options<'a>(arguments: &'a [String], long: &str) -> Vec<&'a str> {
 }
 
 /// Options that take a value.
-const WITH_VALUE: [&str; 11] = [
+const WITH_VALUE: [&str; 12] = [
     "--build",
     "--days",
     "--description",
@@ -50,6 +52,7 @@ const WITH_VALUE: [&str; 11] = [
     "--key",
     "--name",
     "--publisher",
+    "--resources",
     "--source",
     "--successor",
     "--featured",
@@ -83,18 +86,94 @@ async fn place(cx: &Call, context: &NativeCommandContext) -> author::Result<Plac
     if server.machine().await.is_ok() {
         return Ok(server);
     }
+    eprintln!("No bmux server runs; working on the plugins of this machine.");
+    Ok(Place::Here(installer_here(context)?))
+}
+
+/// This machine's own plugins.
+fn installer_here(context: &NativeCommandContext) -> author::Result<Arc<Installer>> {
     let places = Places {
         data_dir: context.connection.data_dir.clone().into(),
         state_dir: context.connection.state_dir.clone().into(),
     };
     let settings = Settings::parse(context.settings.as_ref()).map_err(author::Error::failed)?;
-    eprintln!("No bmux server runs; working on the plugins of this machine.");
-    Ok(Place::Here(Arc::new(Installer::new(
+    Ok(Arc::new(Installer::new(
         &places,
         settings,
         &context.registered_plugins,
         Arc::new(NoServer),
-    ))))
+    )))
+}
+
+/// This machine beside that of `server`, when they are two.
+struct Here {
+    installer: Arc<Installer>,
+    machine: Machine,
+}
+
+impl Here {
+    async fn beside(
+        server: &Place,
+        context: &NativeCommandContext,
+    ) -> author::Result<Option<Self>> {
+        if matches!(server, Place::Here(_)) {
+            return Ok(None);
+        }
+        let there = server.machine().await.map_err(|error| failure(&error))?;
+        let installer = installer_here(context)?;
+        let machine = installer.machine().await.map_err(|error| failure(&error))?;
+        Ok((there.id != machine.id).then_some(Self { installer, machine }))
+    }
+
+    /// Plan installing here what `plan` brings to `server` in files, for windows of this machine
+    /// to use. Only from repositories trusted here; else says what to do.
+    async fn plan(
+        &self,
+        server: &Place,
+        plan: &Planned,
+    ) -> Result<Option<Planned>, MarketplaceError> {
+        let steps = plan
+            .steps
+            .iter()
+            .filter(|step| plan.has_files(step) && plain_files(step).is_none())
+            .collect::<Vec<_>>();
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        let known = self.installer.refresh().await?;
+        let (trusted, others): (Vec<&PlannedPlugin>, Vec<_>) = steps
+            .into_iter()
+            .partition(|step| known.iter().any(|known| known.id == step.repository));
+        for step in others {
+            eprintln!(
+                "The files of {} go to the server only: {} does not know its repository. Add it \
+                 from bmux's plugin screen, which installs them here too.",
+                step.id, self.machine.name
+            );
+        }
+        if trusted.is_empty() {
+            return Ok(None);
+        }
+        let requests = trusted
+            .into_iter()
+            .map(|step| PluginRequest {
+                id: step.id.clone(),
+                repository: Some(step.repository.clone()),
+                version: Some(step.version.clone()),
+                change_origin: false,
+            })
+            .collect();
+        let there = server.versions_after(&plan.steps).await?;
+        let ours = self
+            .installer
+            .plan_client_parts(None, requests, there)
+            .await?;
+        self.place().planned(ours).await.map(Some)
+    }
+
+    fn place(&self) -> Place {
+        Place::Here(Arc::clone(&self.installer))
+    }
 }
 
 /// Refuse what did not come from a person's own command line: another plugin
@@ -233,13 +312,15 @@ pub async fn info(cx: &Call, context: &NativeCommandContext) -> Outcome {
         eprintln!("No repository offers '{id}'.");
         return Ok(1);
     }
+    let any_code = offers.iter().find(|plugin| !plugin.parts.is_empty());
+    let meaning = show::meaning(any_code.map_or(&[], |plugin| &plugin.parts));
     for plugin in offers {
         println!("{} ({})", plugin.name, plugin.plugin_id);
         for line in show::details(plugin) {
             println!("  {line}");
         }
     }
-    println!("{}", show::NATIVE_CODE);
+    println!("{meaning}");
     println!("{}", show::SIGNATURE);
     Ok(0)
 }
@@ -278,10 +359,22 @@ fn files(text: &str) -> Option<String> {
     Some(absolute.unwrap_or_else(|| text.to_owned()))
 }
 
-/// Show `plan`, have it confirmed and carry it out.
-async fn carry_out(place: &Place, plan: &Planned, arguments: &[String]) -> Outcome {
+/// Show `plan`, have it confirmed and carry it out, with the files it brings on this
+/// machine too when `place` is on another.
+async fn carry_out(place: &Place, plan: &Planned, context: &NativeCommandContext) -> Outcome {
+    let arguments = &context.arguments;
     let machine = place.machine().await.map_err(|error| failure(&error))?;
-    for line in show::plans((plan, &machine), None) {
+    let here = Here::beside(place, context).await?;
+    let ours = match &here {
+        Some(here) if plan.conflicts.is_empty() => here
+            .plan(place, plan)
+            .await
+            .map_err(|error| failure(&error))?
+            .map(|ours| (ours, here)),
+        _ => None,
+    };
+    let shown = ours.as_ref().map(|(ours, here)| (ours, &here.machine));
+    for line in show::plans((plan, &machine), shown) {
         println!("{line}");
     }
     if !plan.conflicts.is_empty() {
@@ -298,7 +391,18 @@ async fn carry_out(place: &Place, plan: &Planned, arguments: &[String]) -> Outco
         .carry_out(&plan.token, progress())
         .await
         .map_err(|error| failure(&error))?;
-    Ok(report(place, &results).await)
+    let code = report(place, &results).await;
+    let Some((ours, here)) =
+        ours.filter(|(ours, _)| code == 0 && ours.conflicts.is_empty() && !ours.steps.is_empty())
+    else {
+        return Ok(code);
+    };
+    let results = here
+        .place()
+        .carry_out(&ours.token, progress())
+        .await
+        .map_err(|error| failure(&error))?;
+    Ok(report(&here.place(), &results).await)
 }
 
 pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
@@ -320,7 +424,7 @@ pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
             .plan_install_files(&location, change_origin)
             .await
             .map_err(|error| failure(&error))?;
-        code = code.max(carry_out(&place, &plan, &context.arguments).await?);
+        code = code.max(carry_out(&place, &plan, context).await?);
     }
     if named.is_empty() && !all_featured {
         return Ok(code);
@@ -360,7 +464,7 @@ pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
         .plan_install(plugins)
         .await
         .map_err(|error| failure(&error))?;
-    Ok(code.max(carry_out(&place, &plan, &context.arguments).await?))
+    Ok(code.max(carry_out(&place, &plan, context).await?))
 }
 
 pub async fn update(cx: &Call, context: &NativeCommandContext) -> Outcome {
@@ -379,7 +483,7 @@ pub async fn update(cx: &Call, context: &NativeCommandContext) -> Outcome {
         println!("Everything is up to date.");
         return Ok(0);
     }
-    carry_out(&place, &plan, &context.arguments).await
+    carry_out(&place, &plan, context).await
 }
 
 pub async fn remove(cx: &Call, context: &NativeCommandContext) -> Outcome {
@@ -397,7 +501,16 @@ pub async fn remove(cx: &Call, context: &NativeCommandContext) -> Outcome {
         .remove(id, force, progress())
         .await
         .map_err(|error| failure(&error))?;
-    Ok(report(&place, &results).await)
+    let code = report(&place, &results).await;
+    let Some(here) = with_files_here(&place, context, id).await? else {
+        return Ok(code);
+    };
+    here.place()
+        .remove(id, true, progress())
+        .await
+        .map_err(|error| failure(&error))?;
+    println!("{id} is removed from {} too.", here.machine.name);
+    Ok(code)
 }
 
 pub async fn rollback(cx: &Call, context: &NativeCommandContext) -> Outcome {
@@ -408,7 +521,34 @@ pub async fn rollback(cx: &Call, context: &NativeCommandContext) -> Outcome {
         .roll_back(id, progress())
         .await
         .map_err(|error| failure(&error))?;
-    Ok(report(&place, &results).await)
+    let code = report(&place, &results).await;
+    let Some(here) = with_files_here(&place, context, id).await? else {
+        return Ok(code);
+    };
+    here.place()
+        .roll_back(id, progress())
+        .await
+        .map_err(|error| failure(&error))?;
+    println!("{id} went back on {} too.", here.machine.name);
+    Ok(code)
+}
+
+/// This machine, when it has files of `id` for the server at `place` on another.
+async fn with_files_here(
+    place: &Place,
+    context: &NativeCommandContext,
+    id: &str,
+) -> author::Result<Option<Here>> {
+    let Some(here) = Here::beside(place, context).await? else {
+        return Ok(None);
+    };
+    let has = async {
+        Ok(here.installer.is_client_part(id).await? && here.installer.has_only_files(id).await?)
+    };
+    let has: bool = has
+        .await
+        .map_err(|error: MarketplaceError| failure(&error))?;
+    Ok(has.then_some(here))
 }
 
 pub async fn installed(cx: &Call, context: &NativeCommandContext) -> Outcome {

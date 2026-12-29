@@ -18,6 +18,7 @@ pub use runtime::bundled_cli_command_for_docs;
 pub mod application_execution;
 pub mod attach;
 pub mod input;
+pub mod shader_packs;
 
 /// Playbook system for headless scripted bmux execution.
 #[cfg(feature = "playbook-host")]

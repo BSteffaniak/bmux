@@ -17,7 +17,8 @@ use bmux_plugin_sdk::{HostServiceOwnedRequest, PluginHostServices, ServiceKind};
 
 use crate::MarketplacePlugin;
 use crate::declaration::provides::{
-    marketplace_commands, marketplace_files, marketplace_plans, marketplace_state,
+    marketplace_commands, marketplace_files, marketplace_plans, marketplace_resources,
+    marketplace_state,
 };
 use crate::installer::{Host, HostFuture, Installer, Job};
 
@@ -212,6 +213,14 @@ impl marketplace_files::v1::MarketplaceFiles for MarketplacePlugin {
 impl marketplace_plans::v1::MarketplacePlans for MarketplacePlugin {
     async fn unsigned(&self, cx: &Call, token: String) -> Answer<Vec<String>> {
         Ok(installer!(self, cx).unsigned(&token))
+    }
+}
+
+// As above.
+#[allow(clippy::unused_async_trait_impl)]
+impl marketplace_resources::v1::MarketplaceResources for MarketplacePlugin {
+    async fn planned(&self, cx: &Call, token: String) -> Answer<Vec<String>> {
+        Ok(installer!(self, cx).with_files(&token))
     }
 }
 

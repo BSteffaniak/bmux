@@ -1,7 +1,8 @@
 // Typed contract of the marketplace plugin: signed plugin repositories, and
 // installing plugins from them on the machine this service runs on.
 //
-// Plugins are native code with the user's full access. What changes anything
+// Plugins are native code with the user's full access, except packages that
+// bring nothing but files, which run no program code. What changes anything
 // here is only ever done for a person: the service refuses other plugins, and
 // a person sees a plan before it is carried out.
 
@@ -100,6 +101,7 @@ interface marketplace-types {
         dependencies: list<dependency>,
         /// It can be updated and removed without restarting bmux.
         live-reload: bool,
+        /// None for a package that brings only files and runs no program code.
         parts: list<part>,
         download-bytes: u64?,
         /// Why it cannot be installed here.
@@ -305,12 +307,24 @@ interface marketplace-plans {
         -> result<list<string>, marketplace-types.marketplace-error>;
 }
 
+/// Files that plugins bring besides the parts that run, such as shaders.
+@capability(MARKETPLACE_READ)
+@interface-version(1)
+@access(manage)
+interface marketplace-resources {
+    /// Which plugins of the plan `token` names bring such files. One without
+    /// `parts` brings nothing else and runs no program code.
+    query planned(token: string)
+        -> result<list<string>, marketplace-types.marketplace-error>;
+}
+
 /// What `bmux.marketplace` provides to and requires from the host.
 world marketplace {
     provide marketplace-state;
     provide marketplace-commands;
     provide marketplace-files;
     provide marketplace-plans;
+    provide marketplace-resources;
     // Keys and the pointer on the screen in each attached client.
     provide capability bmux.marketplace.screen;
     require capability bmux.plugins.read;
@@ -428,6 +442,8 @@ cli-command repository-publish "Write a signed repository of packaged plugins, t
         summary "The repository; an index already there is updated";
     option source: string multiple value-name "[TARGET=]FOLDER"
         summary "Plugins that package-plugin.py installed there, built for TARGET (repeatable)";
+    option resources: string multiple value-name "FOLDER"
+        summary "Files to publish as they are, with a plugin.toml that says whose they are: a folder `shaders`, say (repeatable)";
     option name: string required value-name "NAME";
     option description: string value-name "TEXT";
     option publisher: string required value-name "NAME" summary "Who publishes the plugins";

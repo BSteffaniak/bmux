@@ -7,7 +7,7 @@
 //!
 //! It works on the plugins of the server the client is attached to. When that
 //! server is on another machine, the clients' part of a plugin has to be on
-//! this one: the person confirms both together, and this machine takes its
+//! this one, and so do files such as shaders, which the window draws with: the person confirms both together, and this machine takes its
 //! part from its own repositories, by its own trust, whatever the server says.
 
 mod look;
@@ -452,8 +452,7 @@ impl Flows {
         let here = self.other_machine(server).await?;
         let ours = match &here {
             Some(_) if plan.conflicts.is_empty() => {
-                self.client_parts(server, &plan.steps, change_origin)
-                    .await?
+                self.client_parts(server, &plan, change_origin).await?
             }
             _ => Ours::default(),
         };
@@ -554,21 +553,22 @@ impl Flows {
         }
     }
 
-    /// What the clients' part of `steps` takes on this machine. Nothing is
+    /// What the clients' part of `plan`, and its files, take on this machine. Nothing is
     /// planned from a source the person does not trust.
     async fn client_parts(
         &self,
         server: &Place,
-        steps: &[PlannedPlugin],
+        plan: &Planned,
         change_origin: bool,
     ) -> Step<Ours> {
         let mut ours = Ours::default();
         // By where it comes from: repositories together, and each place of
         // plain files.
         let mut wanted = BTreeMap::<_, (Option<PluginFiles>, Vec<&PlannedPlugin>)>::new();
-        for step in steps
+        for step in plan
+            .steps
             .iter()
-            .filter(|step| step.parts.contains(&Part::Client))
+            .filter(|step| step.parts.contains(&Part::Client) || plan.has_files(step))
         {
             let files = plain_files(step);
             let place = files.as_ref().map(|_| step.location.as_str());
@@ -578,17 +578,7 @@ impl Flows {
         if wanted.is_empty() {
             return Ok(ours);
         }
-        let mut there = server
-            .installed()
-            .await?
-            .into_iter()
-            .filter_map(|plugin| Some((plugin.id, plugin.version?)))
-            .collect::<BTreeMap<_, _>>();
-        there.extend(
-            steps
-                .iter()
-                .map(|step| (step.id.clone(), step.version.clone())),
-        );
+        let there = server.versions_after(&plan.steps).await?;
         let place = Place::Here(Arc::clone(&self.client));
         for (files, steps) in wanted.into_values() {
             let names = steps
@@ -663,7 +653,7 @@ impl Flows {
         };
         let also = here
             .as_ref()
-            .map_or_default(|here| format!(", and its clients' part from {}", here.name));
+            .map_or_default(|here| format!(", and what is for clients from {}", here.name));
         let question = Dialog::new(
             format!("Remove {}?", self.name(id)),
             vec![Line::Text(format!(
@@ -700,7 +690,7 @@ impl Flows {
         if let Some(here) = here {
             let place = Place::Here(Arc::clone(&self.client));
             lines.push(match place.remove(id, true, |_| {}).await {
-                Ok(_) => Line::Good(format!("Its clients' part is removed from {}.", here.name)),
+                Ok(_) => Line::Good(format!("It is removed from {} too.", here.name)),
                 Err(error) => Line::Bad(format!("On {}: {}", here.name, describe(&error))),
             });
         }
@@ -725,7 +715,20 @@ impl Flows {
             .await?;
         let troubled = server.troubled(&results).await;
         let mut lines = self.outcomes(&results, &troubled);
-        if self.other_machine(&server).await?.is_some() && self.client.is_client_part(id).await? {
+        let here = match self.other_machine(&server).await? {
+            Some(here) if self.client.is_client_part(id).await? => Some(here),
+            _ => None,
+        };
+        if let Some(here) = &here
+            && self.client.has_only_files(id).await?
+        {
+            // This client does not have to match the server for them.
+            let place = Place::Here(Arc::clone(&self.client));
+            lines.push(match place.roll_back(id, |_| {}).await {
+                Ok(_) => Line::Good(format!("{} went back too.", here.name)),
+                Err(error) => Line::Bad(format!("On {}: {}", here.name, describe(&error))),
+            });
+        } else if here.is_some() {
             lines.push(Line::Warn(
                 "The clients' part on this machine is another version now; this client keeps \
                  showing what it had until they match."
@@ -899,7 +902,7 @@ fn plans(server: (&Planned, &Machine), client: Option<(&Ours, &Machine)>) -> Vec
             }));
             for step in &plan.steps {
                 lines.push(Line::Gap);
-                planned(step, plan.is_signed(step), &mut lines);
+                planned(plan, step, &mut lines);
             }
             lines.push(Line::Gap);
             let size = show::size(plan.download_bytes);
@@ -920,7 +923,13 @@ fn plans(server: (&Planned, &Machine), client: Option<(&Ours, &Machine)>) -> Vec
     }
     if plans.iter().any(|((plan, _), _)| !plan.steps.is_empty()) {
         lines.push(Line::Gap);
-        lines.push(Line::Warn(show::NATIVE_CODE.to_owned()));
+        for meaning in show::meanings(plans.iter().map(|((plan, _), _)| *plan)) {
+            lines.push(if meaning == show::NATIVE_CODE {
+                Line::Warn(meaning.to_owned())
+            } else {
+                Line::Muted(meaning.to_owned())
+            });
+        }
         if show::any_signed(plans.iter().map(|((plan, _), _)| *plan)) {
             lines.push(Line::Muted(show::SIGNATURE.to_owned()));
         }
@@ -928,7 +937,7 @@ fn plans(server: (&Planned, &Machine), client: Option<(&Ours, &Machine)>) -> Vec
     lines
 }
 
-fn planned(step: &PlannedPlugin, signed: bool, lines: &mut Vec<Line>) {
+fn planned(plan: &Planned, step: &PlannedPlugin, lines: &mut Vec<Line>) {
     let version = step.replaces.as_ref().map_or_else(
         || step.version.clone(),
         |old| format!("{old} → {}", step.version),
@@ -955,7 +964,10 @@ fn planned(step: &PlannedPlugin, signed: bool, lines: &mut Vec<Line>) {
     if step.third_party {
         lines.push(Line::About(format!("runs {parts}")));
     }
-    if !signed {
+    if let Some(files) = show::files(plan, step) {
+        lines.push(Line::About(files.to_owned()));
+    }
+    if !plan.is_signed(step) {
         lines.push(Line::About(show::UNSIGNED.to_owned()));
     }
     if let Some(newer) = &step.held_back {
@@ -1021,6 +1033,8 @@ fn client_result(result: &PluginResult, here: &Machine) -> Line {
             "The clients' part of {} is on {}.",
             result.id, here.name
         )),
+        // Files alone.
+        ResultKind::Running => Line::Good(format!("{} is on {}.", result.id, here.name)),
         _ => Line::Bad(format!(
             "On {}: {}",
             here.name,

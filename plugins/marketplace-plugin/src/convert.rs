@@ -212,7 +212,7 @@ pub fn installed(
     };
     match plugin {
         Ok(plugin) => {
-            listed.version = plugin.active.first().map(|part| part.version.clone());
+            listed.version = plugin.active_version().map(str::to_owned);
             listed.parts = plugin
                 .active
                 .iter()

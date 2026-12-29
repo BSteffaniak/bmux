@@ -15974,10 +15974,11 @@ Arguments:
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --source <[TARGET=]FOLDER>    Plugins that package-plugin.py installed there, built for TARGET (repeatable)
-      --name <NAME>                 
+      --resources <FOLDER>          Files to publish as they are, with a plugin.toml that says whose they are: a folder `shaders`, say (repeatable)
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --description <TEXT>          
+      --name <NAME>                 
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --description <TEXT>          
       --publisher <NAME>            Who publishes the plugins
       --key <FILE>                  The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY
       --successor <PUBLIC-KEY>      Announce the key that signs next
@@ -16000,10 +16001,11 @@ Arguments:
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --source <[TARGET=]FOLDER>    Plugins that package-plugin.py installed there, built for TARGET (repeatable)
-      --name <NAME>                 
+      --resources <FOLDER>          Files to publish as they are, with a plugin.toml that says whose they are: a folder `shaders`, say (repeatable)
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --description <TEXT>          
+      --name <NAME>                 
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --description <TEXT>          
       --publisher <NAME>            Who publishes the plugins
       --key <FILE>                  The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY
       --successor <PUBLIC-KEY>      Announce the key that signs next
@@ -16026,10 +16028,11 @@ Arguments:
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --source <[TARGET=]FOLDER>    Plugins that package-plugin.py installed there, built for TARGET (repeatable)
-      --name <NAME>                 
+      --resources <FOLDER>          Files to publish as they are, with a plugin.toml that says whose they are: a folder `shaders`, say (repeatable)
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --description <TEXT>          
+      --name <NAME>                 
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --description <TEXT>          
       --publisher <NAME>            Who publishes the plugins
       --key <FILE>                  The signing key (repeatable while changing keys); or BMUX_PLUGIN_SIGNING_KEY
       --successor <PUBLIC-KEY>      Announce the key that signs next

@@ -928,7 +928,7 @@ fn about_plugin(screen: &Screen, plugin: &Listing, prose: &mut Prose<'_>) {
     }
     if !plugin.bundled {
         prose.gap();
-        prose.text(show::NATIVE_CODE, look.faint);
+        prose.text(show::meaning(&plugin.parts), look.faint);
     }
 }
 

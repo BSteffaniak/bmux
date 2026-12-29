@@ -303,6 +303,13 @@ macro_rules! declare_bundled_plugins {
     };
 }
 
+/// The marketplace, which publishes files without knowing what they are: this program does.
+#[cfg(feature = "bundled-plugin-marketplace")]
+fn marketplace_definition() -> bmux_plugin_sdk::definition::PluginDefinition {
+    bmux_marketplace_plugin::set_resource_check(crate::shader_packs::check);
+    bmux_marketplace_plugin::plugin_definition()
+}
+
 #[cfg_attr(
     not(feature = "bundled-plugins"),
     allow(dead_code, reason = "used once per compiled-in bundled plugin")
@@ -451,7 +458,7 @@ declare_bundled_plugins! {
 
     feature = "bundled-plugin-marketplace",
     id = "bmux.marketplace",
-    definition = bmux_marketplace_plugin::plugin_definition();
+    definition = marketplace_definition();
 
     feature = "bundled-plugin-prompted-actions",
     id = "bmux.prompted_actions",

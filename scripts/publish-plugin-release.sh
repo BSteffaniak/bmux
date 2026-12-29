@@ -2,12 +2,16 @@
 # Publish the official plugin repository: the assets of one GitHub release,
 # which bmux knows as github:OWNER/REPO.
 #
-#   publish-plugin-release.sh BMUX [PACKAGED]
+#   publish-plugin-release.sh BMUX [PACKAGED [RESOURCES]]
 #
 # BMUX is the published bmux executable the plugins are for. PACKAGED holds one
 # directory per target triple, each the install root that
-# package-marketplace-plugins.py filled there. Without it the index is only
-# signed again, which has to happen before it expires.
+# package-marketplace-plugins.py filled there. Without it (or empty) the index
+# stays as it is and is only signed again, which has to happen before it expires.
+# RESOURCES holds one directory per package of files without code, such as
+# shaders, each with its plugin.toml. Those are for every bmux build, so they can
+# also be published with an empty PACKAGED, between releases. Earlier versions of
+# them stay on offer.
 #
 # Needs gh (GH_TOKEN), jq and a git checkout with tags. GITHUB_REPOSITORY names
 # the repository and BMUX_PLUGIN_SIGNING_KEY holds the signing key, which only
@@ -16,6 +20,7 @@ set -euo pipefail
 
 bmux="$1"
 packaged="${2:-}"
+resources="${3:-}"
 repo="$GITHUB_REPOSITORY"
 release=plugins
 # Plugins stay on offer for this many bmux releases before the current one.
@@ -48,7 +53,8 @@ if grep -qx index.json <<<"$assets"; then
 fi
 
 files_of_index() {
-  jq -r '.payload | fromjson | .plugins[].artifacts[].file' "$1" | sort -u
+  jq -r '.payload | fromjson | .plugins + (.resource_releases // []) | .[]
+    | (.artifacts[], (.resources // empty)) | .file' "$1" | sort -u
 }
 
 arguments=()
@@ -73,9 +79,21 @@ if [ -n "$packaged" ]; then
     arguments+=(--keep "$version+$commit")
   done < <(gh release list --repo "$repo" --exclude-drafts --limit 50 --json tagName \
     --jq '.[].tagName | select(startswith("v"))' | head -n "$((older_builds + 1))")
+  # Without any, everything published before would go off offer.
+  case " ${arguments[*]} " in
+  *" --keep "*) ;;
+  *) echo "cannot tell which bmux releases there are" >&2; exit 1 ;;
+  esac
 else
   [ -f "$site/index.json" ] || { echo "there is no index to sign again" >&2; exit 1; }
   arguments+=(--keep all)
+fi
+
+if [ -n "$resources" ]; then
+  for package in "$resources"/*/; do
+    [ -f "$package/plugin.toml" ] || { echo "$package has no plugin.toml" >&2; exit 1; }
+    arguments+=(--resources "${package%/}")
+  done
 fi
 
 for plugin in "${featured[@]}"; do
