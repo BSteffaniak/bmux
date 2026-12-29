@@ -1058,8 +1058,9 @@ fn local_date() -> [f32; 4] {
 
 #[cfg(windows)]
 fn local_date() -> [f32; 4] {
-    // SAFETY: the call takes nothing and returns a plain value.
-    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime() };
+    let mut now = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: the call only writes the time into `now`.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut now) };
     let part = f32::from;
     [
         part(now.wYear),
