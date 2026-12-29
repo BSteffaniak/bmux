@@ -1,5 +1,6 @@
 //! Commands on a terminal of their own, with real programs on real ones.
 use super::super::client::Screen;
+use super::super::wire::MAX_DATA;
 use super::super::{OUTPUT_WINDOW, Size, Terminal};
 use super::*;
 
@@ -156,6 +157,33 @@ fn the_terminal_follows_every_size() {
 }
 
 #[test]
+fn a_size_for_a_command_that_just_ended_does_not_cost_its_end() {
+    block_on(async {
+        let world = World::new();
+        let (read, mut write) = switchy_async::io::split(world.stream());
+        let mut read = FrameReader::new(read);
+        let ask = super::super::Ask::Terminal {
+            run: run("ended", &["sh", "-c", "exit 4"]),
+            terminal: like("dumb"),
+        };
+        let ask = Frame::json(Kind::Ask, &ask).unwrap();
+        write_frame(&mut write, &ask).await.unwrap();
+        assert_eq!(read.read().await.unwrap().kind, Kind::Answer);
+        // It ended, which nobody told here yet.
+        let outcome = world.ended("ended").await;
+        assert_eq!(outcome.ending, Some(Ending::Exited { code: 4 }));
+        let size = Frame::resize(SIZE);
+        write_frame(&mut write, &size).await.unwrap();
+        while read.read().await.unwrap().kind != Kind::End {}
+        // The host reads on, or what carries the stream drops the end with it.
+        for _ in 0..200 {
+            write_frame(&mut write, &size).await.unwrap();
+            rt::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+}
+
+#[test]
 fn a_flood_waits_for_the_screen_and_ctrl_c_does_not() {
     block_on(async {
         let world = World::new();
@@ -165,30 +193,39 @@ fn a_flood_waits_for_the_screen_and_ctrl_c_does_not() {
                 .unwrap()
                 .unwrap();
         let screen = input.screen().unwrap();
-        // Nothing is shown, so the host sends one window and no more.
+        // Nothing is shown, so the host sends one window and no more: that would
+        // be an error here. A piece that finds no room for all of it waits.
         let mut waiting = 0;
-        let quiet = Duration::from_millis(500);
-        while let Ok(event) = rt::time::timeout(quiet, output.next()).await {
-            match event.unwrap() {
+        while waiting <= OUTPUT_WINDOW - MAX_DATA {
+            match output.next().await.unwrap() {
                 Event::Output(bytes) => waiting += bytes.len(),
                 other => panic!("{other:?}"),
             }
         }
-        assert!(waiting <= OUTPUT_WINDOW, "{waiting}");
-        assert!(waiting > OUTPUT_WINDOW / 2, "{waiting}");
-        // The host is heard all the same.
+        // The host is heard all the same. It answers once no output is on its way.
         screen.ping().await.unwrap();
-        assert_eq!(output.next().await.unwrap(), Event::Alive);
+        loop {
+            match output.next().await.unwrap() {
+                Event::Output(bytes) => {
+                    waiting += bytes.len();
+                    screen.ping().await.unwrap();
+                }
+                Event::Alive => break,
+                other @ (Event::Error(_) | Event::Ended(_)) => panic!("{other:?}"),
+            }
+        }
+        assert!(waiting <= OUTPUT_WINDOW, "{waiting}");
         input.write(b"\x03").await.unwrap();
         screen.shown(waiting).await.unwrap();
         loop {
             match output.next().await.unwrap() {
                 Event::Output(bytes) => screen.shown(bytes.len()).await.unwrap(),
+                Event::Alive => {}
                 Event::Ended(ending) => {
                     assert_eq!(ending, Ending::Signalled { signal: 2 });
                     break;
                 }
-                other => panic!("{other:?}"),
+                other @ Event::Error(_) => panic!("{other:?}"),
             }
         }
     });
@@ -246,14 +283,14 @@ fn a_lost_connection_hangs_up_a_shell_and_its_job() {
     block_on(async {
         let world = World::new();
         let (window, pids) = busy_shell(&world, "lost").await;
-        let since = Instant::now();
         drop(window);
         let outcome = world.ended("lost").await;
         assert_eq!(outcome.stopped, Some(Stopped::ConnectionLost));
         for pid in &pids {
             gone(pid).await;
         }
-        assert!(since.elapsed() < GRACE, "it had to be killed");
+        // It heeded the hangup: what doesn't is killed.
+        assert_ne!(outcome.ending, Some(Ending::Signalled { signal: 9 }));
     });
 }
 

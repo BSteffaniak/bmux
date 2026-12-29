@@ -300,7 +300,10 @@ impl<S: Duplex> Output<S> {
                     Ok(Event::Output(frame.payload))
                 }
                 Kind::Pong => Ok(Event::Alive),
-                Kind::Error => Ok(Event::Error(frame.payload)),
+                Kind::Error => {
+                    self.take(frame.payload.len())?;
+                    Ok(Event::Error(frame.payload))
+                }
                 Kind::End => {
                     self.credit.close();
                     Ok(Event::Ended(frame.parse()?))

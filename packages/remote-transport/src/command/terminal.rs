@@ -148,9 +148,12 @@ impl Screen {
     /// Take a frame only a device with a terminal sends; false for any other.
     pub(super) fn take(&self, frame: &Frame) -> bool {
         match frame.kind {
-            Kind::Resize => frame
-                .resized()
-                .is_ok_and(|size| self.size.send(size).is_ok() || self.room.is_closed()),
+            // Also one for a command that just ended: the device can't know yet, and
+            // what follows still has to be read, or its end is lost.
+            Kind::Resize => frame.resized().is_ok_and(|size| {
+                self.size.send_replace(size);
+                true
+            }),
             Kind::Credit => frame.credited().is_ok_and(|credit| {
                 // More than was sent is not believed.
                 let owed = super::OUTPUT_WINDOW.saturating_sub(self.room.available_permits());
