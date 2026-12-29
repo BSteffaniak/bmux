@@ -1,7 +1,8 @@
 //! Runs the owned-consensus cluster simulation; see the library documentation.
 //!
 //! `cargo sim consensus-cluster` runs it, configured through simvar's `SIMULATOR_*`
-//! environment (`SIMULATOR_RUNS`, `SIMULATOR_SEED`, ...); `--nodes 5` runs five voters.
+//! environment (`SIMULATOR_RUNS`, `SIMULATOR_SEED`, ...); `--nodes 5` runs five voters, and
+//! `CONSENSUS_CLUSTER_NODES=5` does so with `SIMULATOR_VERIFY_DETERMINISM=process` too.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
@@ -11,7 +12,8 @@ use consensus_cluster::{ClusterBootstrap, Diagnostics};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let nodes = match args.as_slice() {
-        [] => 3,
+        // A replay in a process of its own gets the environment, but no arguments.
+        [] => std::env::var("CONSENSUS_CLUSTER_NODES").map_or(Ok(3), |count| count.parse())?,
         [flag, count] if flag == "--nodes" => count.parse()?,
         _ => return Err("usage: consensus-cluster [--nodes N]".into()),
     };

@@ -19,6 +19,8 @@ acknowledged before they started.
 cargo sim consensus-cluster
 SIMULATOR_RUNS=40 cargo sim consensus-cluster
 cargo sim consensus-cluster --nodes 5                      # five voters
+# five voters, each run replayed in a process of its own (which gets no arguments)
+CONSENSUS_CLUSTER_NODES=5 SIMULATOR_VERIFY_DETERMINISM=process cargo sim consensus-cluster
 SIMULATOR_SEED=42 SIMULATOR_RUNS=1 cargo sim consensus-cluster   # replay
 SIMULATOR_VERIFY_DETERMINISM=1 cargo sim consensus-cluster
 ```
