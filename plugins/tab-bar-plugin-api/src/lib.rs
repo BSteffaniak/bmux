@@ -11,6 +11,8 @@
 //!   (capability `bmux.tab_bar.status.read`).
 //! - [`notifications`] — raise/dismiss attach toasts
 //!   (capability `bmux.tab_bar.notify`).
+//! - [`questions`] — ask one client's person to choose, and hear the answer
+//!   as a [`question_answers`] event (capability `bmux.tab_bar.notify`).
 //! - [`status_items_list`] / [`notifications_list`] — retained state
 //!   channels the attach companion renders from.
 //! - [`presentation_actions`] — the tab bar's own server-side workflows.

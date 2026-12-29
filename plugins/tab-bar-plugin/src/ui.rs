@@ -17,8 +17,8 @@ use switchy_uuid::Uuid;
 use super::{
     BarStyles, CompanionState, Placement, command_invocation, companion_layout_request, external,
     hover_states, label_invocation, layout_request, menu, personal_drop_before, personal_tabs,
-    projection, rename_input, rename_tab_invocation, start_tab_editor, tabs_commands,
-    tabs_personal_actions, toasts, workspace_rename,
+    projection, question_card, rename_input, rename_tab_invocation, start_tab_editor,
+    tabs_commands, tabs_personal_actions, toasts, workspace_rename,
 };
 
 /// Everything that changes the tab bar from input.
@@ -50,6 +50,10 @@ pub enum Msg {
     /// The workspaces a selection can move to, answered by the server.
     Destinations(Vec<(Uuid, String)>),
     Visibility(VisibilityCommand),
+    /// The answer to a question; none dismisses it.
+    Answer(Uuid, Option<String>),
+    /// The `answer` command: the keyboard goes to the question.
+    FocusQuestion,
 }
 
 impl CompanionState {
@@ -270,6 +274,10 @@ impl CompanionState {
         shortcut: bool,
         fx: &mut Effects,
     ) {
+        if self.question.has_keyboard() && !shortcut {
+            question_card::key(self, key, modifiers, fx);
+            return;
+        }
         if (shortcut || key == "esc")
             && self.menu_tab_id.is_none()
             && self.editing_tab_id.is_none()
@@ -388,7 +396,8 @@ impl CompanionState {
         if menu_open {
             self.menu = menu::MenuInput::default();
         }
-        if !menu_open && !editing {
+        let answering = question_card::focus_lost(self);
+        if !menu_open && !editing && !answering {
             fx.unchanged();
         }
     }
@@ -435,7 +444,11 @@ impl PluginUi for CompanionState {
             parts.push(strip(self, &projected, &styles, width));
             parts.extend(menu::layers(self));
         }
-        parts.extend(toasts::layer(self, *cx, external::now_unix_ms()));
+        let question = question_card::layer(self);
+        // Toasts start below the question.
+        let above = question.as_ref().map_or(0, |(_, rows)| *rows);
+        parts.extend(question.map(|(card, _)| card));
+        parts.extend(toasts::layer(self, *cx, above, external::now_unix_ms()));
         Element::stack(parts)
     }
 
@@ -482,6 +495,8 @@ impl PluginUi for CompanionState {
                 self.menu.destinations = Some(destinations);
             }
             Msg::Visibility(command) => self.visibility(command, fx),
+            Msg::Answer(question, choice) => question_card::answer(self, question, choice, fx),
+            Msg::FocusQuestion => question_card::focus(self, fx),
         }
     }
 

@@ -10,11 +10,12 @@
 
 use bmux_plugin::{ServiceCaller, ServiceCallerDispatchClient, block_on_typed_dispatch};
 use bmux_plugin_sdk::EXIT_USAGE;
-use bmux_plugin_sdk::author::Call;
+use bmux_plugin_sdk::author::{Call, Subscription};
 use bmux_plugin_sdk::definition::PluginHostServices;
 use bmux_plugin_sdk::prelude::*;
 use bmux_tab_bar_plugin_api::{
-    notifications, status_items, status_items_list::Severity, status_items_state,
+    notifications, question_answers::QuestionAnswer, questions, questions_list::Choice,
+    status_items, status_items_list::Severity, status_items_state,
 };
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -36,6 +37,8 @@ struct Flags {
     priority: i32,
     ttl_ms: Option<u64>,
     body: Option<String>,
+    client: Option<switchy_uuid::Uuid>,
+    choices: Vec<Choice>,
 }
 
 fn parse_flags(arguments: &[String]) -> Result<Flags, String> {
@@ -45,6 +48,8 @@ fn parse_flags(arguments: &[String]) -> Result<Flags, String> {
         priority: 0,
         ttl_ms: None,
         body: None,
+        client: None,
+        choices: Vec::new(),
     };
     let mut iter = arguments.iter();
     while let Some(argument) = iter.next() {
@@ -70,6 +75,18 @@ fn parse_flags(arguments: &[String]) -> Result<Flags, String> {
                         .parse()
                         .map_err(|_| "--ttl-ms must be a positive integer".to_string())?,
                 );
+            }
+            "--client" | "-c" => {
+                let id = value("--client")?;
+                flags.client = Some(id.parse().map_err(|_| "--client must be a UUID")?);
+            }
+            // The label is its own id here.
+            "--choice" => {
+                let label = value("--choice")?;
+                flags.choices.push(Choice {
+                    id: label.clone(),
+                    label,
+                });
             }
             "--body" | "-b" => flags.body = Some(value("--body")?),
             _ => flags.positional.push(argument.clone()),
@@ -193,6 +210,69 @@ pub fn run_notify(context: &NativeCommandContext) -> i32 {
         Err(error) => {
             eprintln!("example.native: notifications service unavailable: {error}");
             EXIT_ERROR
+        }
+    }
+}
+
+/// `ask <title...> --client UUID --choice LABEL... [--body TEXT] [--severity LEVEL]`
+///
+/// Only that client shows the question. [`show_answers`] hears the answer.
+pub async fn ask(cx: &Call, context: &NativeCommandContext) -> i32 {
+    let flags = match parse_flags(&context.arguments) {
+        Ok(flags) => flags,
+        Err(error) => {
+            eprintln!("example.native ask: {error}");
+            return EXIT_USAGE;
+        }
+    };
+    // From a key binding, the client the key was pressed in.
+    let Some(client) = flags.client.or_else(|| cx.caller_client_id()) else {
+        eprintln!("example.native ask requires --client <uuid>");
+        return EXIT_USAGE;
+    };
+    let Some(host) = command_host(cx, context) else {
+        eprintln!("example.native: questions service unavailable: no host services");
+        return EXIT_ERROR;
+    };
+    let asked = questions::v1::Client::remote(host)
+        .ask(
+            client,
+            flags.positional.join(" "),
+            flags.body,
+            flags.severity,
+            flags.choices,
+        )
+        .await;
+    match asked {
+        Ok(Ok(id)) => {
+            println!("asked: {id}");
+            EXIT_OK
+        }
+        Ok(Err(error)) => {
+            eprintln!("example.native: tab bar rejected question: {error:?}");
+            EXIT_ERROR
+        }
+        Err(error) => {
+            eprintln!("example.native: questions service unavailable: {error}");
+            EXIT_ERROR
+        }
+    }
+}
+
+/// Shows each answer to a question of this plugin as its status item `answer`.
+pub async fn show_answers(host: PluginHostServices, mut answers: Subscription<QuestionAnswer>) {
+    let bar = status_items::v1::Client::remote(host);
+    while let Some(answer) = answers.next().await {
+        let Ok(answer) = answer else { continue };
+        if answer.owner != "example.native" {
+            continue;
+        }
+        let text = answer.choice.unwrap_or_else(|| "dismissed".to_owned());
+        let shown = bar
+            .set_status_item("answer".into(), text, Severity::Info, 0, None)
+            .await;
+        if !matches!(shown, Ok(Ok(()))) {
+            eprintln!("example.native: the answer is not shown: {shown:?}");
         }
     }
 }

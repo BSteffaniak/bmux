@@ -54,8 +54,14 @@ const fn toast_severity(severity: Severity) -> ToastSeverity {
     }
 }
 
-/// The toast stack, top right of the area layout leaves, if any toast is visible.
-pub fn layer(companion: &CompanionState, cx: ViewCx, now_ms: u64) -> Option<Element<Msg>> {
+/// The toast stack, top right of the area layout leaves and `above` rows down, if any toast is
+/// visible.
+pub fn layer(
+    companion: &CompanionState,
+    cx: ViewCx,
+    above: u16,
+    now_ms: u64,
+) -> Option<Element<Msg>> {
     let settings = &companion.settings.notifications;
     if !settings.enabled {
         return None;
@@ -107,6 +113,7 @@ pub fn layer(companion: &CompanionState, cx: ViewCx, now_ms: u64) -> Option<Elem
     let available_rows = local
         .viewport_rows
         .saturating_sub(bar_rows)
+        .saturating_sub(above)
         .saturating_sub(1);
     if available_rows == 0 || width == 0 {
         return None;
@@ -132,6 +139,7 @@ pub fn layer(companion: &CompanionState, cx: ViewCx, now_ms: u64) -> Option<Elem
         // splits, so it clears this bar and any sidebar.
         Layer::anchored("toasts", Anchor::TopRight)
             .margin(Insets {
+                top: above,
                 right: 1,
                 ..Insets::default()
             })

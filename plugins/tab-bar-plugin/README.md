@@ -128,6 +128,7 @@ not on this plugin.
 | `status-items`             | command | `bmux.tab_bar.status.write` | `set-status-item`, `clear-status-item`, `clear-status-items` |
 | `status-items-state`       | query   | `bmux.tab_bar.status.read`  | `list-status-items`                                          |
 | `notifications`            | command | `bmux.tab_bar.notify`       | `notify`, `dismiss`                                          |
+| `questions`                | command | `bmux.tab_bar.notify`       | `ask`, `withdraw`                                            |
 
 Declare the capabilities you use in your manifest:
 
@@ -185,6 +186,14 @@ Semantics:
   bar each attachment keeps shows the newest `notifications.max_visible` in the
   top-right corner (below the bar when it sits on top), using the
   `toast_stack` component. `dismiss` removes one of your toasts early.
+- `questions` asks one client's person to choose (one to four choices). Only
+  that client shows it, one question at a time, above the toasts. It takes no
+  keys: a choice is clicked, or `ctrl+alt+a` (`bmux tab-bar answer`) gives the
+  question the keyboard until one is chosen or Esc gives it back. The cross
+  dismisses it. The plugin that asked hears either as a `question-answers`
+  event on the server's event bus. At most 8 wait in one client, and a client
+  that leaves takes its questions along without an answer. With
+  `notifications.enabled = false` nothing is shown and nobody answers.
 - Rendering: normal-severity items use the module style. Other severities tint
   it (info cyan, success green, warning yellow, critical bold red). Items appear
   left of the built-in mode/role/follow/hint modules, use at most half the bar,
@@ -196,4 +205,4 @@ Delivery: the provider publishes retained `status-items-list` and
 them to attach clients (`publish ... forward` in the BPDL world), and the
 instance each attachment keeps for its bar follows them.
 `examples/native-plugin`
-(`status-set`, `status-clear`, `notify`) is a complete cross-dylib example.
+(`status-set`, `status-clear`, `notify`, `ask`) is a complete cross-dylib example.

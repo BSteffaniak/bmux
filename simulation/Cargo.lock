@@ -2099,6 +2099,7 @@ dependencies = [
  "bmux_unicode_segmentation",
  "bmux_workspaces_plugin_api",
  "serde",
+ "serde_json",
  "switchy_async",
  "switchy_log",
  "switchy_thread",

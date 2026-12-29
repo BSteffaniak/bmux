@@ -34,6 +34,7 @@ bmux_tui_components = { workspace = true, features = [
 bmux_unicode_segmentation = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
@@ -55,7 +56,6 @@ switchy_uuid = { workspace = true, features = ["native"] }
 bmux_plugin_runtime = { workspace = true }
 bmux_plugin_test    = { workspace = true }
 bmux_test_support   = { workspace = true }
-serde_json          = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

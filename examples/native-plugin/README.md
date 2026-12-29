@@ -60,9 +60,13 @@ Tab-bar contributions (through the typed `bmux.tab_bar` services in
 ```bash
 bmux plugin run example.native status-set build "build ok" --severity success --priority 10
 bmux plugin run example.native notify "Deploy finished" --body "all green" --severity info --ttl-ms 4000
+bmux plugin run example.native ask "Too slow?" --client UUID --choice "Lighter" --choice "Keep it"
 bmux plugin run example.native status-clear build   # or no id to clear all
 bmux plugin run example.native status-list          # owner/id: text for every plugin
 ```
+
+`ask` takes a client from `bmux list-clients`; only that client shows the
+question, and the answer appears as the status item `answer`.
 
 `status-list` shows the owner the host attributed each item to. This plugin's
 items are owned by `example.native` because the host derives the caller from

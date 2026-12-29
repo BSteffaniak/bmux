@@ -234,7 +234,7 @@ pub const fn notification_expired(notification: &Notification, now_ms: u64) -> b
 }
 
 /// Collapse control characters to spaces, trim, and bound grapheme count.
-fn sanitize(value: &str, maximum_graphemes: usize) -> String {
+pub fn sanitize(value: &str, maximum_graphemes: usize) -> String {
     let cleaned = value
         .chars()
         .map(|character| {
@@ -252,7 +252,7 @@ fn sanitize(value: &str, maximum_graphemes: usize) -> String {
         .to_string()
 }
 
-fn limit_u32(value: usize) -> u32 {
+pub fn limit_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
@@ -283,7 +283,7 @@ pub struct ExternalPresentation {
 /// context (dynamic plugins included, whose calls the host relays), never
 /// from the request payload. Host-originated calls arrive as `bmux.core`; a
 /// call with no or an empty caller id is treated the same way.
-fn caller_owner(cx: &Call) -> &str {
+pub fn caller_owner(cx: &Call) -> &str {
     let owner = cx.caller_plugin_id().map_or("", str::trim);
     if owner.is_empty() { HOST_OWNER } else { owner }
 }

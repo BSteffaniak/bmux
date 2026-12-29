@@ -14,6 +14,11 @@
 //   status item, consumed by the attach companion.
 // - `notifications` — plugin-raised toast notifications.
 // - `notifications-list` — reactive state channel carrying queued toasts.
+// - `questions` — a notice with choices, asked in one client.
+// - `questions-list` — state channel, kept for each client alone, carrying
+//   what it is being asked.
+// - `question-answers` — events telling the asking plugin what was chosen.
+// - `question-actions` — how the attach companion hands in an answer.
 plugin bmux.tab_bar version 1;
 import workspaces = bmux.workspaces;
 import attach_input = bmux.attach_input;
@@ -143,6 +148,82 @@ interface notifications {
     command dismiss(id: uuid) -> bool;
 }
 
+// What one client is being asked. Kept for each client alone.
+interface questions-list {
+    record choice {
+        // Caller-chosen id, unique within the question.
+        id: string,
+        label: string,
+    }
+
+    record question {
+        id: uuid,
+        // Host-assigned id of the plugin that asks.
+        owner: string,
+        title: string,
+        body: string?,
+        severity: status-items-list.severity,
+        choices: list<choice>,
+    }
+
+    record question-snapshot {
+        // Oldest first. A client shows one at a time.
+        questions: list<question>,
+    }
+
+    @state events question-snapshot;
+}
+
+@capability(NOTIFY)
+@access(input)
+interface questions {
+    variant question-error {
+        invalid-argument { reason: string },
+        limit-exceeded { limit: u32 },
+        // The client is not attached, or this bmux cannot reach one alone.
+        unreachable { reason: string },
+    }
+
+    // Ask the person at `target-client` to choose one of one to four `choices`.
+    // The question takes no keys away and stays until it is answered,
+    // dismissed or withdrawn, or the client leaves. Returns its id; the
+    // answer comes as a `question-answers` event.
+    command ask(
+        target-client: uuid,
+        title: string,
+        body: string?,
+        severity: status-items-list.severity,
+        choices: list<questions-list.choice>,
+    ) -> result<uuid, question-error>;
+
+    // Take back one of the caller's questions; returns whether it was open.
+    // No answer follows.
+    command withdraw(id: uuid) -> bool;
+}
+
+// Sent once for each question that was answered or dismissed.
+interface question-answers {
+    record question-answer {
+        question: uuid,
+        // The plugin that asked. Others ignore the event.
+        owner: string,
+        client: uuid,
+        // Id of the choice; none when the question was dismissed.
+        choice: string?,
+    }
+
+    events question-answer;
+}
+
+// For the tab bar's own attach companion.
+@capability(INPUT)
+@access(input)
+interface question-actions {
+    // Answer a question the calling client is being asked; no choice
+    // dismisses it. Returns whether it was still open.
+    command answer(question: uuid, choice: string?) -> bool;
+}
+
 /// What `bmux.tab_bar` provides to and requires from the host and other plugins.
 world tab-bar {
     provide presentation-actions;
@@ -152,6 +233,9 @@ world tab-bar {
     provide status-items-state;
     /// Plugin-raised attach toast notifications.
     provide notifications;
+    /// Notices with choices.
+    provide questions;
+    provide question-actions;
     require capability bmux.tabs.read;
     require capability bmux.tabs.write;
     require capability bmux.workspaces.read;
@@ -165,6 +249,9 @@ world tab-bar {
     // tab-bar companion renders them.
     publish "bmux.tab_bar/status-items-list" state forward;
     publish "bmux.tab_bar/notifications-list" state forward;
+    // Sent to the client that is asked, and only to it.
+    publish "bmux.tab_bar/questions-list" state;
+    publish "bmux.tab_bar/question-answers";
 }
 
 // ── Component and CLI surface (generated manifest settings) ──
@@ -197,7 +284,14 @@ cli-command hide "Hide the tab bar in this client" {
     hidden;
 }
 
+// Answered there too: the keyboard goes to the question this client shows.
+cli-command answer "Answer the question shown in this client" {
+    path tab-bar answer;
+    execution caller-process;
+}
+
 keybinding global "ctrl+alt+b" = toggle;
+keybinding global "ctrl+alt+a" = answer;
 
 // The tab bar each attachment shows is the presentation of the instance it
 // keeps of this plugin, in either packaging mode.

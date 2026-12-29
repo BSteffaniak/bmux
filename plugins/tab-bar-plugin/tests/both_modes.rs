@@ -32,7 +32,8 @@ use bmux_plugin_sdk::author;
 use bmux_plugin_test::{Mode, TEST_CALLER, TestHost, both_modes};
 use bmux_tab_bar_plugin_api::status_items_list::{self, Severity};
 use bmux_tab_bar_plugin_api::{
-    notifications, presentation_actions, status_items, status_items_state,
+    notifications, presentation_actions, question_actions, questions, questions_list, status_items,
+    status_items_state,
 };
 use switchy_uuid::Uuid;
 
@@ -93,6 +94,32 @@ async fn contract(mode: Mode) -> author::Result<()> {
     assert!(!toasts.dismiss(Uuid::from_u128(1)).await?);
     assert!(toasts.dismiss(id).await?);
 
+    // Nobody is attached who could be asked, and only who is asked answers.
+    let questions = host.remote::<questions::v1::Client>();
+    let choice = questions_list::Choice {
+        id: "yes".into(),
+        label: "Yes".into(),
+    };
+    let refused = questions
+        .ask(
+            Uuid::from_u128(1),
+            "Sure?".into(),
+            None,
+            Severity::Info,
+            vec![choice],
+        )
+        .await?;
+    assert!(
+        matches!(refused, Err(questions::QuestionError::Unreachable { .. })),
+        "{mode:?}: {refused:?}"
+    );
+    assert!(!questions.withdraw(Uuid::from_u128(1)).await?);
+    let answered = host
+        .remote::<question_actions::v1::Client>()
+        .answer(Uuid::from_u128(1), None)
+        .await;
+    assert!(!matches!(answered, Ok(true)), "{mode:?}: {answered:?}");
+
     // A group action validates its selection before any host call.
     let refused = host
         .remote::<presentation_actions::v2::Client>()
@@ -105,7 +132,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
         "{mode:?}: {refused:?}"
     );
 
-    for command in ["toggle", "show", "hide"] {
+    for command in ["toggle", "show", "hide", "answer"] {
         let refused = host.command("bmux.tab_bar", command, &[]).await;
         assert!(
             refused.as_ref().is_err_and(|error| error

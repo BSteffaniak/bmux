@@ -18,6 +18,8 @@ world native {
     require tabs.tabs-state;
     require tabs.tabs-commands;
     require tabbar.notifications;
+    require tabbar.questions;
+    require tabbar.question-answers;
     require tabbar.status-items-state;
     require tabbar.status-items;
 
@@ -144,4 +146,16 @@ cli-command notify "Raise an attach toast through the bmux.tab_bar service" {
         allow-hyphen-values
         value-name "TITLE"
         summary "Toast title plus optional --body/--severity/--ttl-ms flags";
+}
+
+// The answer shows up as this plugin's status item `answer`.
+cli-command ask "Ask someone attached to choose, through the bmux.tab_bar service" {
+    hidden;
+    positional 0 title: string
+        required
+        multiple
+        trailing-var-arg
+        allow-hyphen-values
+        value-name "TITLE"
+        summary "The question, --client UUID, one to four --choice LABEL, optional --body/--severity";
 }

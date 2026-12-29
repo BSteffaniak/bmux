@@ -42,6 +42,7 @@ use bmux_plugin_sdk::{
     EXIT_ERROR, EXIT_OK, EXIT_USAGE, NativeCommandContext, PluginCommandError, PluginEvent,
     ServiceKind,
 };
+use bmux_tab_bar_plugin_api::question_answers;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
@@ -101,6 +102,10 @@ impl declaration::Commands for ExamplePlugin {
     sync_command!(status_list, tab_bar::run_status_list);
     sync_command!(notify, tab_bar::run_notify);
 
+    async fn ask(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        Ok(tab_bar::ask(cx, &context).await)
+    }
+
     /// Status changes report a short status line with the command outcome.
     async fn status_set(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         Ok(tab_bar::status_set(cx, &context).await)
@@ -139,6 +144,7 @@ impl ExamplePlugin {
 impl Plugin for ExamplePlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.commands::<dyn declaration::Commands>()
+            .subscribe::<question_answers::v1::Client>()
             .on_event(Self::observe);
     }
 
@@ -160,6 +166,14 @@ impl Plugin for ExamplePlugin {
             tab_bar::start_background_status(&native, services)
         })
         .await?;
+        // The host may have no event bus; then nothing answers.
+        if let Ok(answers) = cx
+            .events::<question_answers::v1::Client>()?
+            .subscribe_question_answer()
+            .await
+        {
+            cx.spawn("answers", tab_bar::show_answers(cx.host()?, answers))?;
+        }
         *self
             .background
             .lock()

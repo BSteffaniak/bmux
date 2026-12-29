@@ -33,6 +33,8 @@ mod live_indicator;
 mod menu;
 mod personal_tabs;
 mod projection;
+mod question_card;
+mod questions;
 mod rename_input;
 mod settings;
 mod toasts;
@@ -42,6 +44,7 @@ mod workspace_rename;
 use bmux_attach_view_protocol::AttachLocalPresentationSnapshot;
 use bmux_plugin::RenderNamedColor;
 use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
+use bmux_plugin::wire_events::WireEventPort;
 #[cfg(test)]
 use bmux_plugin::{AttachInputEvent, ExtensionRect, RenderOp};
 use bmux_plugin::{AttachInputResult, AttachInputServiceInvocation, RenderStyle};
@@ -55,7 +58,7 @@ use bmux_presentation_state::visibility::{
 use bmux_presentation_state::{
     PresentationEntityRef, PresentationFact, PresentationFactRegistry, PresentationFactRole,
 };
-use bmux_tab_bar_plugin_api::{notifications_list, status_items_list};
+use bmux_tab_bar_plugin_api::{notifications_list, questions_list, status_items_list};
 use bmux_tabs_plugin_api::{
     personal_view, tabs_commands, tabs_list, tabs_personal_actions, tabs_personal_labels,
 };
@@ -297,6 +300,8 @@ struct CompanionState {
     status_items: Vec<status_items_list::StatusItem>,
     /// Plugin-raised toasts retained by the provider, oldest first.
     notifications: Vec<notifications_list::Notification>,
+    /// What this attachment is asked.
+    question: question_card::Card,
     /// Whether this runtime shows the bar. Toasts stay visible either way.
     visibility: PresentationVisibility,
 }
@@ -345,6 +350,7 @@ impl CompanionState {
             editing_workspace_id: None,
             status_items: Vec::new(),
             notifications: Vec::new(),
+            question: question_card::Card::default(),
             visibility,
         }
     }
@@ -479,6 +485,7 @@ const fn snapshot_has_no_viewport(local: &AttachLocalPresentationSnapshot) -> bo
 #[derive(Default)]
 pub struct TabBarPlugin {
     external: std::sync::Arc<external::ExternalPresentation>,
+    questions: questions::Questions,
     /// The bar of the attachment that keeps this activation.
     presentation: KeptSlot<TabBarPresentation>,
 }
@@ -505,6 +512,8 @@ impl Plugin for TabBarPlugin {
             .provide::<dyn contract::status_items::v1::StatusItems>()
             .provide::<dyn contract::status_items_state::v1::StatusItemsState>()
             .provide::<dyn contract::notifications::v1::Notifications>()
+            .provide::<dyn contract::questions::v1::Questions>()
+            .provide::<dyn contract::question_actions::v1::QuestionActions>()
             .commands::<dyn declaration::Commands>()
             // Each attachment keeps an instance that shows its tab bar.
             .extend::<presentation_v1::Point>()
@@ -531,9 +540,13 @@ impl Plugin for TabBarPlugin {
         }
         // Retained channels for plugin-contributed status items and toasts;
         // the server forwards them to attach clients (see `publish` in the BPDL world).
-        self.external.activate(bmux_plugin::activation_event_bus(
-            &cx.native_with_capabilities(),
-        ));
+        let context = cx.native_with_capabilities();
+        let events = bmux_plugin::activation_event_bus(&context);
+        self.external.activate(events.clone());
+        self.questions.activate(
+            WireEventPort::for_activation(&context.capabilities).map(WireEventPort::into_sink),
+            events,
+        );
         Ok(())
     }
 
@@ -541,6 +554,7 @@ impl Plugin for TabBarPlugin {
     async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
         self.presentation.clear();
         self.external.activate(None);
+        self.questions.deactivate();
         Ok(())
     }
 }
@@ -567,6 +581,11 @@ impl declaration::Commands for TabBarPlugin {
 
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn show(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
+        Err(presentation_only_command())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn answer(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
         Err(presentation_only_command())
     }
 
@@ -685,6 +704,45 @@ impl contract::notifications::v1::Notifications for TabBarPlugin {
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn dismiss(&self, cx: &Call, id: Uuid) -> author::Result<bool> {
         self.external.dismiss(id, cx)
+    }
+}
+
+impl contract::questions::v1::Questions for TabBarPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn ask(
+        &self,
+        cx: &Call,
+        target_client: Uuid,
+        title: String,
+        body: Option<String>,
+        severity: status_items_list::Severity,
+        choices: Vec<questions_list::Choice>,
+    ) -> author::Result<Result<Uuid, contract::questions::QuestionError>> {
+        let request = contract::questions::client::AskRequest {
+            target_client,
+            title,
+            body,
+            severity,
+            choices,
+        };
+        Ok(self.questions.ask(cx, request))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn withdraw(&self, cx: &Call, id: Uuid) -> author::Result<bool> {
+        Ok(self.questions.withdraw(cx, id))
+    }
+}
+
+impl contract::question_actions::v1::QuestionActions for TabBarPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn answer(
+        &self,
+        cx: &Call,
+        question: Uuid,
+        choice: Option<String>,
+    ) -> author::Result<bool> {
+        self.questions.answer(cx, question, choice)
     }
 }
 
@@ -841,6 +899,7 @@ fn register_presentation_input(
     ui: &UiHandle,
 ) {
     register_visibility_commands(registry, ui);
+    register_answer_command(registry, ui);
     registry.register_shortcut(input_endpoint(), {
         let ui = ui.clone();
         std::sync::Arc::new(move |event| Some(ui.event(event)).filter(|result| result.consumed))
@@ -903,6 +962,20 @@ fn register_visibility_commands(
             }),
         );
     }
+}
+
+/// Answer `answer` in this runtime: the question is shown here.
+fn register_answer_command(registry: &bmux_plugin::AttachPresentationInputRegistry, ui: &UiHandle) {
+    let ui = ui.clone();
+    registry.register_command(
+        OWNER,
+        "answer",
+        std::sync::Arc::new(move |_| {
+            let mut result = ui.input(ui::Msg::FocusQuestion);
+            result.consumed = true;
+            result
+        }),
+    );
 }
 
 /// The tab bar's mounted UI.
@@ -1190,6 +1263,9 @@ struct ExternalFeeds {
     notifications: switchy_async::sync::watch::Receiver<
         std::sync::Arc<notifications_list::NotificationSnapshot>,
     >,
+    /// Delivered only to this attachment by the server's instance.
+    questions:
+        switchy_async::sync::watch::Receiver<std::sync::Arc<questions_list::QuestionSnapshot>>,
     /// Delivered only to this attachment by the tabs plugin; the runtime's
     /// generic forwarded-event path decodes it into this channel.
     personal:
@@ -1218,6 +1294,13 @@ impl ExternalFeeds {
                 revision: 0,
             },
         )?;
+        let mut questions = follow_state(
+            source,
+            questions_list::STATE_KIND.as_str(),
+            questions_list::QuestionSnapshot {
+                questions: Vec::new(),
+            },
+        )?;
         let mut personal = follow_state(
             source,
             personal_view::STATE_KIND.as_str(),
@@ -1225,10 +1308,12 @@ impl ExternalFeeds {
         )?;
         companion.replace_status_items(&status_items.borrow_and_update());
         companion.replace_notifications(&notifications.borrow_and_update());
+        companion.question.replace(&questions.borrow_and_update());
         companion.replace_personal(personal.borrow_and_update().as_ref().clone());
         Ok(Self {
             status_items,
             notifications,
+            questions,
             personal,
         })
     }
@@ -1249,6 +1334,9 @@ impl ExternalFeeds {
             }),
             result = self.notifications.changed() => result.ok().map(|()| {
                 PresentationUpdate::Notifications(self.notifications.borrow_and_update().as_ref().clone())
+            }),
+            result = self.questions.changed() => result.ok().map(|()| {
+                PresentationUpdate::Questions(self.questions.borrow_and_update().as_ref().clone())
             }),
             result = self.personal.changed() => result.ok().map(|()| {
                 PresentationUpdate::Personal(Box::new(self.personal.borrow_and_update().as_ref().clone()))
@@ -1277,6 +1365,7 @@ enum PresentationUpdate {
     ToastExpiry,
     StatusItems(status_items_list::StatusItemSnapshot),
     Notifications(notifications_list::NotificationSnapshot),
+    Questions(questions_list::QuestionSnapshot),
     Indicator(Option<live_indicator::LiveIndicator>),
     Workspaces(Vec<workspaces_state::WorkspaceSummary>),
     Tabs(tabs_list::TabListSnapshot),
@@ -1295,6 +1384,7 @@ fn apply_presentation_update(ui: &UiHandle, update: PresentationUpdate) {
         PresentationUpdate::Notifications(snapshot) => {
             companion.replace_notifications(&snapshot);
         }
+        PresentationUpdate::Questions(snapshot) => companion.question.replace(&snapshot),
         PresentationUpdate::Indicator(indicator) => companion.live_indicator = indicator,
         PresentationUpdate::Workspaces(workspaces) => companion.workspace_choices = workspaces,
         PresentationUpdate::Tabs(snapshot) => companion.replace_tabs(snapshot),
@@ -2752,6 +2842,142 @@ mod tests {
         })
         .await
         .expect("condition not reached in time");
+    }
+
+    fn asked(id: u128, title: &str) -> questions_list::Question {
+        let choice = |id: &str, label: &str| questions_list::Choice {
+            id: id.into(),
+            label: label.into(),
+        };
+        questions_list::Question {
+            id: Uuid::from_u128(id),
+            owner: "example.native".into(),
+            title: title.into(),
+            body: Some("It takes longer than the display shows a frame.".into()),
+            severity: status_items_list::Severity::Warning,
+            choices: vec![choice("less", "Make it lighter"), choice("keep", "Keep it")],
+        }
+    }
+
+    fn answered(result: &AttachInputResult) -> contract::question_actions::client::AnswerRequest {
+        use contract::question_actions::client::AnswerEndpoint;
+        let invocation = result
+            .service_invocation
+            .as_ref()
+            .expect("an answer is sent");
+        assert_eq!(
+            invocation.endpoint.operation,
+            AnswerEndpoint::OPERATION.as_str()
+        );
+        let payload = bmux_plugin_sdk::service_contract::decode_for(
+            AnswerEndpoint::INTERFACE_ID.as_str(),
+            AnswerEndpoint::SERVICE_CONTRACT,
+            &invocation.payload,
+        )
+        .unwrap();
+        bmux_plugin_sdk::decode_service_message(payload).unwrap()
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_shows_one_at_a_time_and_is_answered_by_mouse_or_key() {
+        let resources = populated_resources(1);
+        let presentation = install_on(None, &resources).await.unwrap();
+        let ui = presentation.handle();
+        ui.update(|companion| {
+            companion
+                .question
+                .replace(&questions_list::QuestionSnapshot {
+                    questions: vec![asked(1, "Too slow?"), asked(2, "And now?")],
+                });
+        });
+        let shown = || owner_text_runs(&resources, "question").concat();
+        assert!(shown().contains("Too slow?"), "{}", shown());
+        assert!(shown().contains("Make it lighter") && shown().contains("Keep it"));
+        assert!(!shown().contains("And now?"));
+
+        // It takes no keys until it is given the keyboard.
+        let key = |name: &str| {
+            ui.input(ui::Msg::Key {
+                key: name.into(),
+                modifiers: bmux_plugin::AttachInputModifiers::default(),
+                shortcut: false,
+            })
+        };
+        assert!(key("enter").service_invocation.is_none());
+        // Clicking a choice answers, and the next question shows at once.
+        let clicked = ui.input(ui::Msg::Answer(Uuid::from_u128(1), Some("keep".into())));
+        let answer = answered(&clicked);
+        assert_eq!(answer.question.as_u128(), 1);
+        assert_eq!(answer.choice.as_deref(), Some("keep"));
+        assert!(shown().contains("And now?"), "{}", shown());
+
+        let holds_keyboard = || {
+            let snapshot = resources.surfaces.owner_snapshot(OWNER);
+            snapshot.is_some_and(|owner| {
+                owner.surfaces.iter().any(|surface| {
+                    surface.modal
+                        && surface
+                            .interactive_regions
+                            .iter()
+                            .any(|region| region.focusable)
+                })
+            })
+        };
+        assert!(!holds_keyboard(), "a question does not take the keyboard");
+        let _ = ui.input(ui::Msg::FocusQuestion);
+        assert!(holds_keyboard());
+        assert!(key("x").service_invocation.is_none());
+        assert!(key("esc").service_invocation.is_none());
+        assert!(!holds_keyboard());
+        assert!(
+            shown().contains("And now?"),
+            "esc gives the keyboard back only"
+        );
+        let _ = ui.input(ui::Msg::FocusQuestion);
+        let _ = key("down");
+        assert_eq!(answered(&key("enter")).choice.as_deref(), Some("keep"));
+        assert_eq!(shown(), "");
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn toasts_start_below_a_question() {
+        let resources = populated_resources(1);
+        let presentation = install_on(None, &resources).await.unwrap();
+        presentation.handle().update(|companion| {
+            companion
+                .question
+                .replace(&questions_list::QuestionSnapshot {
+                    questions: vec![asked(1, "Too slow?")],
+                });
+            companion.replace_notifications(&notifications_list::NotificationSnapshot {
+                notifications: vec![notifications_list::Notification {
+                    id: Uuid::from_u128(9),
+                    owner: "example.native".into(),
+                    title: "Saved".into(),
+                    body: None,
+                    severity: status_items_list::Severity::Info,
+                    created_at_ms: external::now_unix_ms(),
+                    ttl_ms: 60_000,
+                }],
+                revision: 1,
+            });
+        });
+        let (card, rows) = presentation
+            .read(|companion| {
+                question_card::layer(companion).map(|(_, rows)| (companion.visible(), rows))
+            })
+            .expect("a card");
+        assert!(card && rows >= 5);
+        let snapshot = resources.surfaces.owner_snapshot(OWNER).unwrap();
+        let toasts = snapshot
+            .surfaces
+            .iter()
+            .find(|surface| surface.id.local_id == "toasts")
+            .expect("toasts");
+        assert!(
+            format!("{toasts:?}").contains(&format!("top: {rows}")),
+            "{toasts:?}"
+        );
     }
 
     #[switchy_async::test]
