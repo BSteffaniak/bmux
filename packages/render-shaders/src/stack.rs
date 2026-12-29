@@ -87,7 +87,8 @@ const fn yes() -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StackEntry {
-    /// A built-in shader, one from a shader directory, or a path.
+    /// A built-in shader, one from a shader directory or a plugin (`PLUGIN-ID/NAME` where its
+    /// name alone means another one), or a path.
     pub shader: String,
     #[serde(default)]
     pub target: TargetSelector,

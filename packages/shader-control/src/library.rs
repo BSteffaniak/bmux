@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use bmux_render_shaders::{Catalog, Located, ShaderError, ShaderPackage, builtin};
+use bmux_render_shaders::{Catalog, Located, ShaderError, ShaderPackage};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 /// Editors write a file in several steps; it is read once this long nothing changed.
@@ -64,7 +64,8 @@ impl std::fmt::Debug for Library {
 }
 
 impl Library {
-    /// Starts the thread. It calls `changed` whenever [`Self::get`] would say something new.
+    /// Starts the thread. It calls `changed` whenever [`Self::get`] would say something new, and
+    /// when plugins that ship shaders were installed, changed or removed.
     ///
     /// # Errors
     ///
@@ -78,6 +79,7 @@ impl Library {
             changed: Box::new(changed),
             watcher: watcher(sender.clone()),
             watched: BTreeMap::new(),
+            installed: Vec::new(),
         };
         let thread = std::thread::Builder::new()
             .name("shader-library".into())
@@ -161,11 +163,14 @@ struct Worker {
     watcher: Option<RecommendedWatcher>,
     /// Directories being watched, and whether with all below them.
     watched: BTreeMap<PathBuf, bool>,
+    /// What [`Catalog::installed`] said last.
+    installed: Vec<(String, PathBuf)>,
 }
 
 impl Worker {
     fn run(mut self, receiver: &Receiver<Message>) {
         self.watch();
+        self.installed = self.catalog.installed();
         let mut stale: Option<(Instant, Vec<PathBuf>)> = None;
         loop {
             let message = match &stale {
@@ -184,7 +189,10 @@ impl Worker {
                 Ok(Message::Catalog(catalog)) => {
                     self.catalog = catalog;
                     self.watch();
-                    self.reload(&[]);
+                    self.installed = self.catalog.installed();
+                    if self.reload(&[]) {
+                        (self.changed)();
+                    }
                 }
                 Ok(Message::Changed(paths)) => {
                     let (_, all) = stale.get_or_insert_with(|| (Instant::now(), Vec::new()));
@@ -192,8 +200,9 @@ impl Worker {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if let Some((_, paths)) = stale.take() {
+                        // Before looking, so nothing changes unseen in between.
                         self.watch();
-                        self.reload(&paths);
+                        self.refresh(&paths);
                     }
                 }
                 Ok(Message::End) | Err(RecvTimeoutError::Disconnected) => return,
@@ -244,8 +253,24 @@ impl Worker {
         new
     }
 
-    /// Reads again what `paths` may belong to; everything if there are none.
-    fn reload(&self, paths: &[PathBuf]) {
+    /// Reads again what a change of `paths` may have changed.
+    fn refresh(&mut self, paths: &[PathBuf]) {
+        let installed = self.catalog.installed();
+        if installed == self.installed {
+            if self.reload(paths) {
+                (self.changed)();
+            }
+            return;
+        }
+        // Other shaders have other names, and may hide some.
+        self.installed = installed;
+        self.reload(&[]);
+        (self.changed)();
+    }
+
+    /// Reads again what `paths` may belong to; everything if there are none. Returns whether
+    /// that said anything new.
+    fn reload(&self, paths: &[PathBuf]) -> bool {
         let names: Vec<String> = lock(&self.shelf)
             .iter()
             .filter(|(name, known)| {
@@ -264,9 +289,7 @@ impl Worker {
         for name in names {
             any |= self.load(&name);
         }
-        if any {
-            (self.changed)();
-        }
+        any
     }
 
     /// Watches the directories of the catalog and of the shaders named by path.
@@ -281,6 +304,21 @@ impl Worker {
             } else if let Some(parent) = directory.parent().filter(|parent| parent.is_dir()) {
                 // To see it being made.
                 wanted.entry(parent.to_owned()).or_insert(false);
+            }
+        }
+        for root in self.catalog.install_roots() {
+            let above = || root.parent().filter(|parent| parent.is_dir());
+            if root.is_dir() {
+                wanted.entry(root.to_owned()).or_insert(false);
+            } else if let Some(parent) = above() {
+                wanted.entry(parent.to_owned()).or_insert(false);
+            }
+            for plugin in std::fs::read_dir(root).into_iter().flatten().flatten() {
+                // Hidden ones are the installer's own.
+                let hidden = plugin.file_name().to_string_lossy().starts_with('.');
+                if !hidden && plugin.path().is_dir() {
+                    wanted.entry(plugin.path()).or_insert(false);
+                }
             }
         }
         for known in lock(&self.shelf).values() {
@@ -328,14 +366,14 @@ fn related(path: &Path, own: &Path) -> bool {
 
 /// Whether `path` is where a shader called `name` could be.
 fn names(path: &Path, name: &str) -> bool {
-    builtin::names().any(|one| one == name) && {
-        path.components()
-            .any(|part| Path::new(part.as_os_str()).file_stem() == Path::new(name).file_stem())
-    }
+    path.components()
+        .any(|part| Path::new(part.as_os_str()).file_stem() == Path::new(name).file_stem())
 }
 
 #[cfg(test)]
 mod tests {
+    use bmux_render_shaders::Source;
+
     use super::*;
 
     fn soon(what: &str, mut done: impl FnMut() -> bool) {
@@ -386,6 +424,85 @@ mod tests {
         soon("repaired", || library.get("mine").error.is_none());
         assert_ne!(library.get("mine").package.unwrap().hash, first.hash);
         assert!(changed.try_iter().count() >= 4);
+    }
+
+    #[test]
+    fn installing_changing_and_removing_a_plugin_is_noticed() {
+        /// As an installation: `ROOT/<id>/active` names the active version.
+        fn read(root: &Path) -> Vec<(String, PathBuf)> {
+            let plugin = root.join("example.pack");
+            let version = std::fs::read_to_string(plugin.join("active"));
+            version.map_or_default(|version| vec![("example.pack".into(), plugin.join(version))])
+        }
+        let home = bmux_test_tmp::FixtureDir::create("shader-library-installed").unwrap();
+        let root = home.path().join("installed");
+        let plugin = root.join("example.pack");
+        let mut catalog = Catalog::default();
+        catalog.add_installed(root, read);
+        let (sender, changed) = channel();
+        let library = Library::new(catalog, move || {
+            let _ = sender.send(());
+        })
+        .unwrap();
+        soon("missing", || library.get("mine").error.is_some());
+
+        for (version, value) in [("1", "0.5"), ("2", "0.25")] {
+            std::fs::create_dir_all(plugin.join(version)).unwrap();
+            std::fs::write(plugin.join(version).join("mine.glsl"), colour(value)).unwrap();
+        }
+        let activate = |version: &str| {
+            std::fs::write(plugin.join("new"), version).unwrap();
+            std::fs::rename(plugin.join("new"), plugin.join("active")).unwrap();
+        };
+        let hash = || Some(library.get("mine").package?.hash);
+        activate("1");
+        soon("installed", || library.get("mine").error.is_none());
+        let first = hash();
+        activate("2");
+        soon("updated", || hash() != first);
+        activate("1");
+        soon("rolled back", || hash() == first);
+
+        // The listing changed, though the plugin has none now.
+        while changed.recv_timeout(Duration::from_millis(500)).is_ok() {}
+        std::fs::create_dir(plugin.join("3")).unwrap();
+        activate("3");
+        changed.recv_timeout(Duration::from_secs(30)).unwrap();
+        soon("gone", || library.get("mine").error.is_some());
+        std::fs::remove_dir_all(&plugin).unwrap();
+        while changed.recv_timeout(Duration::from_millis(500)).is_ok() {}
+        activate_again(&plugin);
+        soon("back", || library.get("mine").error.is_none());
+    }
+
+    fn activate_again(plugin: &Path) {
+        std::fs::create_dir_all(plugin.join("1")).unwrap();
+        std::fs::write(plugin.join("1/mine.glsl"), colour("0.5")).unwrap();
+        std::fs::write(plugin.join("active"), "1").unwrap();
+    }
+
+    #[test]
+    fn a_users_file_hides_a_plugins_shader() {
+        let root = bmux_test_tmp::FixtureDir::create("shader-library-pack").unwrap();
+        let (user, pack) = (root.path().join("user"), root.path().join("pack"));
+        for (directory, value) in [(&user, "0.5"), (&pack, "0.25")] {
+            std::fs::create_dir(directory).unwrap();
+            std::fs::write(directory.join("other.glsl"), colour(value)).unwrap();
+        }
+        std::fs::write(pack.join("mine.glsl"), colour("0.25")).unwrap();
+        let mut catalog = Catalog::new(Some(user.clone()), None);
+        catalog.add_plugin("example.pack", pack);
+        let library = Library::new(catalog, || {}).unwrap();
+        let source = |name: &str| Some(library.get(name).located?.source);
+        let plugin = Some(Source::Plugin("example.pack".to_owned()));
+        soon("the pack's", || source("mine") == plugin);
+        soon("its full name", || source("example.pack/mine") == plugin);
+        let file = user.join("mine.glsl");
+        std::fs::write(&file, colour("0.5")).unwrap();
+        soon("hidden", || source("mine") == Some(Source::User));
+        assert_eq!(source("example.pack/mine"), plugin);
+        std::fs::remove_file(&file).unwrap();
+        soon("back", || source("mine") == plugin);
     }
 
     #[test]

@@ -21,7 +21,7 @@ mod warp;
 mod wgsl;
 
 pub use animation::{Animation, AnimationMode, AnimationOverride, MAX_FLICKER_HZ, PowerState};
-pub use catalog::{Catalog, Located, Source};
+pub use catalog::{Catalog, Located, ReadInstalled, Source};
 pub use compile::{
     BINDING_FIRST_INPUT, BINDING_FRAME, BINDING_PARAMETERS, BINDING_THEME, CompiledPass,
     GLSL_CHANNELS, VERTEX_ENTRY, VERTEX_WGSL,
