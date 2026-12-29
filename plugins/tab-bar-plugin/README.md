@@ -70,6 +70,7 @@ false`
 for one row. Labels do not split across rows; oversized labels clip, and
 overflow
 navigation remains available at the row ceiling. Status modules appear once.
+The hint shows only where it adds no row, as a new row resizes every pane.
 Explicit legacy `height` preserves fixed-height single-row behavior and cannot
 be combined with the new row settings. See `docs/tab-presentations.md`.
 

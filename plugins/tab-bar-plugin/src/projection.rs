@@ -364,7 +364,8 @@ pub struct ProjectionInteraction<'a> {
     pub(super) status_items: &'a [status_items_list::StatusItem],
 }
 
-#[allow(clippy::too_many_lines)] // Projection is one ordered width-budgeting pass; splitting obscures shared constraints.
+/// Lay out the bar. The hint comes and goes, as with scroll mode, and each row the bar gains
+/// resizes every pane: it shows only where it needs no more rows.
 pub fn project_bar(
     settings: &Settings,
     tabs: &[tabs_list::TabListEntry],
@@ -372,8 +373,30 @@ pub fn project_bar(
     hovered_tab_id: Option<Uuid>,
     interaction: &ProjectionInteraction<'_>,
 ) -> ProjectedBar {
+    let project =
+        |hint: bool| project_with(settings, tabs, local, hovered_tab_id, interaction, hint);
+    let hinted = hint_visible(settings, local);
+    let bar = project(hinted);
+    if hinted && bar.height > 1 {
+        let bare = project(false);
+        if bare.height < bar.height {
+            return bare;
+        }
+    }
+    bar
+}
+
+#[allow(clippy::too_many_lines)] // Projection is one ordered width-budgeting pass; splitting obscures shared constraints.
+fn project_with(
+    settings: &Settings,
+    tabs: &[tabs_list::TabListEntry],
+    local: &AttachLocalPresentationSnapshot,
+    hovered_tab_id: Option<Uuid>,
+    interaction: &ProjectionInteraction<'_>,
+    hint: bool,
+) -> ProjectedBar {
     let style = RenderStyle::from_settings(settings);
-    let mut right = right_segments(settings, local, &style);
+    let mut right = right_segments(settings, local, &style, hint);
     if let Some(label) = interaction.live_indicator {
         if !right.is_empty() {
             right.insert(
@@ -859,10 +882,20 @@ fn left_tail(
     values_to_segments(values, SegmentKind::Module, &style.module_separator)
 }
 
+fn hint_visible(settings: &Settings, local: &AttachLocalPresentationSnapshot) -> bool {
+    let wanted = match settings.hint_policy {
+        HintPolicy::Always => true,
+        HintPolicy::ScrollOnly => local.mode_label == "SCROLL",
+        HintPolicy::Never => false,
+    };
+    settings.show_hint && wanted && !local.hint.is_empty()
+}
+
 fn right_segments(
     settings: &Settings,
     local: &AttachLocalPresentationSnapshot,
     style: &RenderStyle,
+    hint: bool,
 ) -> Vec<ProjectedSegment> {
     let mut values = Vec::new();
     if settings.show_mode {
@@ -879,12 +912,7 @@ fn right_segments(
     {
         values.push((style.badge(follow), SegmentKind::Module));
     }
-    let hint_visible = match settings.hint_policy {
-        HintPolicy::Always => true,
-        HintPolicy::ScrollOnly => local.mode_label == "SCROLL",
-        HintPolicy::Never => false,
-    };
-    if settings.show_hint && hint_visible && !local.hint.is_empty() {
+    if hint {
         values.push((style.badge(&local.hint), SegmentKind::Module));
     }
     let mut result = Vec::new();
@@ -1766,6 +1794,35 @@ mod tests {
         local.viewport_cols = 45;
         local.viewport_rows = 2;
         assert_eq!(project(&local).height, 1);
+    }
+
+    #[test]
+    fn a_hint_never_adds_a_row() {
+        let settings = Settings::default();
+        let tabs: Vec<_> = (1..=4).map(|id| tab(id, "work", id == 1)).collect();
+        let project = |width: u16, scrolling: bool| {
+            let mut local = local(width);
+            local.viewport_rows = 24;
+            if scrolling {
+                local.mode_label = "SCROLL".to_string();
+                local.hint = "Ctrl-A ? help | Ctrl-A d detach".to_string();
+            }
+            project_bar(
+                &settings,
+                &tabs,
+                &local,
+                None,
+                &ProjectionInteraction::default(),
+            )
+        };
+        let mut hinted = Vec::new();
+        for width in 20..200 {
+            let (typing, scrolling) = (project(width, false), project(width, true));
+            assert_eq!(typing.height, scrolling.height, "{width} columns");
+            hinted.push(scrolling.plain_text().contains("detach"));
+        }
+        // It gives way where it has no room, and shows where it has.
+        assert!(hinted.contains(&false) && hinted.last() == Some(&true));
     }
 
     #[test]
