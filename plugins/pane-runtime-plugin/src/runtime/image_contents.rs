@@ -6,9 +6,9 @@ use super::{
     SessionRuntimeManager, anchored_pin, anchored_top, position_in_window,
 };
 use crate::handlers::attach_state::AnchoredHistoryImagesArgs;
+use bmux_attach_image_protocol::CompressionId;
 use bmux_image::content_cache::{ContentCache, ContentEncoding, ContentId};
 use bmux_image::{ImageBytes, ImageProtocol as Protocol, PaneImage as RegistryImage};
-use bmux_attach_image_protocol::CompressionId;
 use bmux_ipc::compression_policy::negotiated_payload_codec;
 use bmux_pane_runtime_plugin_api::attach_captured_images_v1::{CapturedImage, CapturedImages};
 use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
@@ -21,12 +21,17 @@ use bmux_plugin_sdk::definition::ActivationCapabilities;
 use bmux_session_models::{ClientId, SessionId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 use switchy_thread::sync::atomic::Ordering;
 use switchy_thread::sync::{Mutex, MutexGuard};
 use switchy_uuid::Uuid;
 
 /// Bytes the cache holds, raw and compressed together.
 const CACHE_BYTES: usize = 32 << 20;
+
+/// How long the cache keeps what no pane and no capture has any more: a program that redraws its
+/// picture, or a client that attaches again, then finds it as it was sent before.
+const CACHE_GRACE: Duration = Duration::from_secs(30);
 
 /// The most bytes one part carries. A reply of a plugin in a library of its own is JSON, up to
 /// 4 characters a byte, and holds 1 MiB at most.
@@ -43,6 +48,8 @@ pub(crate) struct ImageContents {
 struct Shared {
     epoch: Uuid,
     cache: ContentCache,
+    /// [`CACHE_GRACE`], but in tests.
+    grace: Duration,
     /// The contents each client was last told of. It may ask for these, and for those of the
     /// captures it holds.
     announced: Mutex<BTreeMap<ClientId, Announced>>,
@@ -58,6 +65,7 @@ impl Default for Shared {
         Self {
             epoch: crate::ids::new_uuid(),
             cache: ContentCache::new(CACHE_BYTES),
+            grace: CACHE_GRACE,
             announced: Mutex::default(),
         }
     }
@@ -78,7 +86,10 @@ impl ImageContents {
 
     /// The codec for contents both this end and `client` have.
     fn payload_codec(&self, client: ClientId) -> CompressionId {
-        let held = self.capabilities.as_ref().and_then(|port| port.capabilities(client.0));
+        let held = self
+            .capabilities
+            .as_ref()
+            .and_then(|port| port.capabilities(client.0));
         held.map_or(CompressionId::None, |held| negotiated_payload_codec(&held))
     }
 
@@ -87,6 +98,46 @@ impl ImageContents {
             .announced
             .lock()
             .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
+    }
+
+    /// The id of `raw`, whose bytes the cache keeps from now on: until [`CACHE_GRACE`] after the
+    /// last pane or capture with them. Then one task wakes to drop them; none waits meanwhile.
+    fn intern(&self, raw: &ImageBytes) -> ContentId {
+        let cache = &self.shared.cache;
+        if let Some(runtime) = bmux_plugin_sdk::rt::RuntimeContext::capture() {
+            let (shared, grace) = (Arc::downgrade(&self.shared), self.shared.grace);
+            cache.when_unused(move || {
+                let shared = shared.clone();
+                drop(super::spawn_on(&runtime, async move {
+                    let mut wait = Some(grace);
+                    while let Some(left) = wait {
+                        bmux_plugin_sdk::rt::time::sleep(left).await;
+                        let now = switchy_time::instant_now();
+                        wait = shared
+                            .upgrade()
+                            .and_then(|shared| shared.cache.drop_unused(now, grace));
+                    }
+                }));
+            });
+        }
+        cache.intern(raw)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_grace(grace: Duration) -> Self {
+        let shared = Arc::new(Shared {
+            grace,
+            ..Shared::default()
+        });
+        Self {
+            shared,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_bytes(&self) -> usize {
+        self.shared.cache.cost()
     }
 
     pub(crate) fn forget_client(&self, client: ClientId) {
@@ -157,7 +208,7 @@ pub(crate) fn deltas(
                 .iter()
                 .map(|image| {
                     let raw = image.payload.raw.clone().unwrap_or_default();
-                    let id = contents.shared.cache.intern(&raw);
+                    let id = contents.intern(&raw);
                     announced.insert(id);
                     placed(image, id, &raw)
                 })
@@ -210,12 +261,13 @@ pub(crate) fn captured(
     let failed = |reason: String| AttachStateError::Failed { reason };
     let pin = anchored_pin(host, request, client).map_err(|error| failed(error.to_string()))?;
     let mut budget = RESPONSE_OUTPUT_BUDGET;
-    let top = anchored_top(&pin, request, &mut budget).map_err(|error| failed(error.to_string()))?;
+    let top =
+        anchored_top(&pin, request, &mut budget).map_err(|error| failed(error.to_string()))?;
     let snapshot = pin
         .images
         .as_ref()
         .ok_or_else(|| failed(SessionRuntimeError::NotFound.to_string()))?;
-    let shared = &host.image_contents.shared;
+    let contents = &host.image_contents;
     let images = snapshot
         .placed_in_window(request.width, request.rows, |row, column| {
             position_in_window(&pin, (request.width, top), (row, column), &mut budget)
@@ -225,13 +277,13 @@ pub(crate) fn captured(
         .map(|(image, hidden_rows)| {
             let raw = image.payload.raw.clone().unwrap_or_default();
             CapturedImage {
-                image: placed(&image, shared.cache.intern(&raw), &raw),
+                image: placed(&image, contents.intern(&raw), &raw),
                 hidden_rows,
             }
         })
         .collect();
     Ok(CapturedImages {
-        epoch: shared.epoch,
+        epoch: contents.shared.epoch,
         images,
     })
 }
@@ -309,7 +361,10 @@ fn shown_content(
     .ok()??;
     panes.iter().find_map(|pane| {
         let registry = pane.image_registry.lock().ok()?;
-        let mut shown = registry.images().iter().filter_map(|it| it.payload.raw.as_ref());
+        let mut shown = registry
+            .images()
+            .iter()
+            .filter_map(|it| it.payload.raw.as_ref());
         shown.find(|raw| raw.content_id() == Some(id)).cloned()
     })
 }

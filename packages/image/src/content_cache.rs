@@ -4,13 +4,20 @@
 //! whoever holds a content under an id may keep using it. The cache keeps contents, raw and
 //! compressed, up to a limit in bytes; past it the piece used longest ago goes first. An id
 //! outlives what is kept of it: whoever still has the bytes hands them in again.
+//!
+//! A content that no image has any more stays for a grace period, since a program that redraws
+//! its picture hands in the same bytes, and goes at the first [`ContentCache::drop_unused`] after
+//! that. [`ContentCache::when_unused`] tells when there is something to drop.
 
-use crate::bytes::ImageBytes;
+use crate::bytes::{ImageBytes, KeptBytes};
 use bmux_attach_image_protocol::CompressionId;
 use bmux_ipc::compression::{CompressionCodec, CompressionHint, compress_if_worthwhile};
 use std::collections::BTreeMap;
 use std::hash::Hasher;
-use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::OnceLock;
+// simulation-safe: only names the type; every instant is read with `switchy_time`
+use std::time::{Duration, Instant};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 /// Names one content of one cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -56,13 +63,15 @@ type PieceKey = (ContentId, ContentEncoding);
 /// while they are made, so whoever wants the same ones meanwhile waits for them.
 type Slot = Arc<Mutex<Option<Option<EncodedContent>>>>;
 
-#[derive(Debug)]
 enum Piece {
-    Raw { bytes: ImageBytes, fingerprint: u64 },
+    Raw {
+        bytes: Arc<KeptBytes>,
+        length: usize,
+        fingerprint: u64,
+    },
     Compressed(Slot),
 }
 
-#[derive(Debug)]
 struct Kept {
     piece: Piece,
     /// Bytes counted against the limit.
@@ -71,7 +80,7 @@ struct Kept {
     used: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct State {
     kept: BTreeMap<PieceKey, Kept>,
     /// The same pieces, the one used longest ago first.
@@ -81,13 +90,53 @@ struct State {
     cost: usize,
     turn: u64,
     last_id: u64,
+    /// What the images that show a content share.
+    in_use: BTreeMap<ContentId, Weak<ContentUse>>,
+    /// Since when no image shows a content that is kept.
+    unused: BTreeMap<ContentId, Instant>,
+    /// Whether [`Shared::when_unused`] was called and `drop_unused` has not emptied `unused`
+    /// since.
+    told: bool,
+}
+
+struct Shared {
+    limit: usize,
+    state: Mutex<State>,
+    when_unused: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// Held by the images that show a content: when the last one goes, its cache knows.
+pub(crate) struct ContentUse {
+    id: ContentId,
+    cache: Weak<Shared>,
+}
+
+impl ContentUse {
+    pub(crate) const fn id(&self) -> ContentId {
+        self.id
+    }
+}
+
+impl Drop for ContentUse {
+    fn drop(&mut self) {
+        if let Some(cache) = self.cache.upgrade() {
+            cache.unused(self.id);
+        }
+    }
 }
 
 /// See the [module documentation](self).
-#[derive(Debug)]
 pub struct ContentCache {
-    limit: usize,
-    state: Mutex<State>,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for ContentCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContentCache")
+            .field("limit", &self.shared.limit)
+            .field("cost", &self.cost())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ContentCache {
@@ -95,8 +144,11 @@ impl ContentCache {
     #[must_use]
     pub fn new(limit: usize) -> Self {
         Self {
-            limit,
-            state: Mutex::default(),
+            shared: Arc::new(Shared {
+                limit,
+                state: Mutex::default(),
+                when_unused: OnceLock::new(),
+            }),
         }
     }
 
@@ -112,17 +164,44 @@ impl ContentCache {
         // Programs choose the images they show, so equal fingerprints prove nothing.
         let candidates = self.state().with_content(fingerprint, raw.len());
         let known = candidates.iter().find(|(_, bytes)| bytes == raw);
+        let id = known.map(|(id, _)| *id);
+        let content = self.state().used(id, &self.shared);
+        let id = content.id();
+        // Whoever numbered them meanwhile wins, and this content is unused at once.
+        let given = raw.set_content(content);
+        if given == id {
+            self.state()
+                .keep_raw(id, raw, fingerprint, self.shared.limit);
+        }
+        given
+    }
+
+    /// Call `then` when images stopped showing contents that are still kept, once until
+    /// [`Self::drop_unused`] has dropped them all. Only the first `then` is taken. It runs on
+    /// whatever thread the last image went on, which may hold locks: it should only have
+    /// `drop_unused` called later.
+    pub fn when_unused(&self, then: impl Fn() + Send + Sync + 'static) {
+        self.shared.when_unused.get_or_init(|| Box::new(then));
+    }
+
+    /// Drop the contents that no image had for `grace` by `now`. Returns how long after `now` to
+    /// call this again, or `None` when nothing is left to drop.
+    pub fn drop_unused(&self, now: Instant, grace: Duration) -> Option<Duration> {
         let mut state = self.state();
-        let id = known.map_or_else(
-            || {
-                state.last_id += 1;
-                ContentId(state.last_id)
-            },
-            |(id, _)| *id,
-        );
-        raw.set_content(id.0);
-        state.keep_raw(id, raw, fingerprint, self.limit);
-        id
+        let left = |since: &Instant| grace.saturating_sub(now.saturating_duration_since(*since));
+        let due = state
+            .unused
+            .iter()
+            .filter(|(_, since)| left(since).is_zero());
+        for id in due.map(|(id, _)| *id).collect::<Vec<_>>() {
+            for key in state.pieces(id).collect::<Vec<_>>() {
+                state.remove(key);
+            }
+            state.unused.remove(&id);
+        }
+        let next = state.unused.values().map(left).min();
+        state.told = next.is_some();
+        next
     }
 
     /// Content `id` as `encoding`, or `None` when its raw bytes are neither kept nor supplied.
@@ -142,7 +221,8 @@ impl ContentCache {
             }
             let raw = supply.take()?()?;
             let fingerprint = fingerprint(&raw);
-            self.state().keep_raw(id, &raw, fingerprint, self.limit);
+            self.state()
+                .keep_raw(id, &raw, fingerprint, self.shared.limit);
             Some(raw)
         };
         let uncompressed = |bytes| EncodedContent {
@@ -170,7 +250,7 @@ impl ContentCache {
             let cost = compressed.as_ref().map_or(0, |it| it.bytes.len());
             *made = Some(compressed.clone());
             drop(made);
-            self.state().charge(key, &slot, cost, self.limit);
+            self.state().charge(key, &slot, cost, self.shared.limit);
             return Some(compressed.unwrap_or_else(|| uncompressed(raw)));
         }
         let compressed = made.clone().flatten();
@@ -185,7 +265,35 @@ impl ContentCache {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
+        self.shared.state()
+    }
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The last image with content `id` went.
+    fn unused(&self, id: ContentId) {
+        let mut state = self.state();
+        let taken_again = state
+            .in_use
+            .get(&id)
+            .is_some_and(|it| it.strong_count() > 0);
+        if taken_again {
+            return;
+        }
+        state.in_use.remove(&id);
+        if state.pieces(id).next().is_none() {
+            return;
+        }
+        state.unused.insert(id, switchy_time::instant_now());
+        let tell = !std::mem::replace(&mut state.told, true);
+        drop(state);
+        if tell && let Some(then) = self.when_unused.get() {
+            then();
+        }
     }
 }
 
@@ -196,13 +304,37 @@ fn fingerprint(raw: &ImageBytes) -> u64 {
 }
 
 impl State {
+    /// The use of content `id`, or of a new one.
+    fn used(&mut self, id: Option<ContentId>, cache: &Arc<Shared>) -> Arc<ContentUse> {
+        let id = id.unwrap_or_else(|| {
+            self.last_id += 1;
+            ContentId(self.last_id)
+        });
+        self.unused.remove(&id);
+        if let Some(used) = self.in_use.get(&id).and_then(Weak::upgrade) {
+            return used;
+        }
+        let used = Arc::new(ContentUse {
+            id,
+            cache: Arc::downgrade(cache),
+        });
+        self.in_use.insert(id, Arc::downgrade(&used));
+        used
+    }
+
+    fn pieces(&self, id: ContentId) -> impl Iterator<Item = PieceKey> {
+        let first = (id, ContentEncoding::Raw);
+        let kept = self.kept.range(first..).map(|(key, _)| *key);
+        kept.take_while(move |key| key.0 == id)
+    }
+
     fn with_content(&self, fingerprint: u64, len: usize) -> Vec<(ContentId, ImageBytes)> {
         let ids = self.by_content.get(&(fingerprint, len));
         ids.into_iter()
             .flatten()
             .filter_map(
                 |id| match &self.kept.get(&(*id, ContentEncoding::Raw))?.piece {
-                    Piece::Raw { bytes, .. } => Some((*id, bytes.clone())),
+                    Piece::Raw { bytes, .. } => Some((*id, Arc::clone(bytes).into())),
                     Piece::Compressed(_) => None,
                 },
             )
@@ -213,7 +345,7 @@ impl State {
         let key = (id, ContentEncoding::Raw);
         self.touch(key);
         match &self.kept.get(&key)?.piece {
-            Piece::Raw { bytes, .. } => Some(bytes.clone()),
+            Piece::Raw { bytes, .. } => Some(Arc::clone(bytes).into()),
             Piece::Compressed(_) => None,
         }
     }
@@ -230,7 +362,8 @@ impl State {
             return;
         }
         let piece = Piece::Raw {
-            bytes: raw.clone(),
+            bytes: raw.kept(),
+            length: raw.len(),
             fingerprint,
         };
         self.by_content
@@ -323,8 +456,16 @@ impl State {
         };
         self.by_use.remove(&kept.used);
         self.cost -= kept.cost;
-        if let Piece::Raw { bytes, fingerprint } = kept.piece {
-            let content = (fingerprint, bytes.len());
+        if self.pieces(key.0).next().is_none() {
+            self.unused.remove(&key.0);
+        }
+        if let Piece::Raw {
+            length,
+            fingerprint,
+            ..
+        } = kept.piece
+        {
+            let content = (fingerprint, length);
             if let Some(ids) = self.by_content.get_mut(&content) {
                 ids.retain(|id| *id != key.0);
                 if ids.is_empty() {
@@ -338,6 +479,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use switchy_thread::sync::atomic::{AtomicUsize, Ordering};
 
     fn image(byte: u8, len: usize) -> ImageBytes {
         vec![byte; len].into()
@@ -410,6 +552,66 @@ mod tests {
         let served = cache.get(id, ContentEncoding::Raw, || Some(big.clone()));
         assert_eq!(served.unwrap().bytes, big);
         assert!(raw(&cache, small).is_some());
+    }
+
+    #[test]
+    fn a_content_goes_some_time_after_the_last_image_that_shows_it() {
+        const GRACE: Duration = Duration::from_secs(30);
+        let cache = ContentCache::new(1 << 20);
+        let told = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&told);
+        cache.when_unused(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        let later = |seconds| switchy_time::instant_now() + Duration::from_secs(seconds);
+        let (shown, redrawn) = (image(1, 1000), image(1, 1000));
+        let id = cache.intern(&shown);
+        assert_eq!(cache.intern(&redrawn), id);
+        drop(shown);
+        assert_eq!(told.load(Ordering::Relaxed), 0, "another image shows it");
+        assert_eq!(cache.drop_unused(later(60), GRACE), None);
+        assert_eq!(cache.cost(), 1000);
+
+        drop(redrawn);
+        assert_eq!(told.load(Ordering::Relaxed), 1);
+        assert!(cache.drop_unused(later(20), GRACE).is_some());
+        let redrawn = image(1, 1000);
+        assert_eq!(
+            cache.intern(&redrawn),
+            id,
+            "drawn again in time, it is the same content"
+        );
+        assert_eq!(cache.drop_unused(later(60), GRACE), None);
+        assert_eq!(cache.cost(), 1000);
+
+        drop(redrawn);
+        assert_eq!(told.load(Ordering::Relaxed), 2);
+        assert_eq!(cache.drop_unused(later(60), GRACE), None);
+        assert_eq!(cache.cost(), 0);
+    }
+
+    /// Hundreds of pictures, shown and gone, leave nothing behind, whatever limit they met.
+    #[test]
+    fn pictures_that_are_gone_leave_nothing_behind() {
+        for limit in [1 << 20, 5000] {
+            let cache = ContentCache::new(limit);
+            for shade in 0..=255 {
+                let shown = image(shade, 1000);
+                let id = cache.intern(&shown);
+                cache.get(id, ContentEncoding::Raw, gone);
+            }
+            let later = switchy_time::instant_now() + Duration::from_secs(60);
+            assert_eq!(cache.drop_unused(later, Duration::from_secs(30)), None);
+            let state = cache.state();
+            assert_eq!(
+                (state.kept.len(), state.by_use.len(), state.by_content.len()),
+                (0, 0, 0)
+            );
+            assert_eq!(
+                (state.in_use.len(), state.unused.len(), state.cost),
+                (0, 0, 0)
+            );
+        }
     }
 
     #[cfg(feature = "compression-zstd")]

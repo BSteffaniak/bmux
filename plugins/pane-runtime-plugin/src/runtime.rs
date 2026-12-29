@@ -25264,6 +25264,60 @@ exit 7"#
         assert!(observer_result.is_err());
     }
 
+    /// Images that no pane shows any more do not stay in the server's memory for the clients
+    /// they were sent to, whether the client is still attached or not.
+    #[cfg(feature = "image-registry")]
+    #[switchy_async::test]
+    async fn image_contents_go_after_the_last_pane_that_showed_them() {
+        use bmux_pane_runtime_plugin_api::attach_image_contents_v1::client;
+
+        let session = SessionId(crate::ids::new_uuid());
+        let caller = ClientId(Uuid::from_u128(1));
+        let first = runtime_with_panes(&[crate::ids::new_uuid()]);
+        let manager = Arc::new(Mutex::new(manager_with_runtime(session, first)));
+        let mut host = PaneRuntimeHost::detached();
+        host.image_contents = image_contents::ImageContents::with_grace(Duration::from_millis(20));
+        host.install_runtime(|handles| {
+            handles.padding = Some(PanePaddingRuntimeHandle(Arc::clone(&manager)));
+        });
+        let mut dispatch = HistoryDispatch(caller.0, host.clone());
+        for round in 0..100_u8 {
+            let pane = crate::ids::new_uuid();
+            let mut runtime = runtime_with_panes(&[pane]);
+            runtime.attached_clients.insert(caller);
+            runtime.panes[&pane].image_registry.lock().unwrap().handle_event(
+                bmux_image::ImageEvent::SixelImage {
+                    data: vec![round; 10_000],
+                    position: bmux_image::ImagePosition { row: 0, col: 0 },
+                    pixel_size: bmux_image::ImagePixelSize {
+                        width: 8,
+                        height: 16,
+                    },
+                    filtered_byte_offset: 0,
+                },
+                8,
+                16,
+            );
+            manager.lock().unwrap().runtimes.insert(session, runtime);
+            let told = client::image_deltas(&mut dispatch, session.0, vec![pane], vec![0])
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(told.deltas[0].added.len(), 1);
+            assert!(host.image_contents.kept_bytes() >= 10_000);
+            let closed = manager.lock().unwrap().runtimes.remove(&session);
+            drop(closed);
+        }
+        let emptied = async {
+            while host.image_contents.kept_bytes() > 0 {
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(20), emptied)
+            .await
+            .expect("nothing is kept for a pane that is gone");
+    }
+
     /// A client gets exactly what its panes show, in bounded parts, compressed when its
     /// connection agreed to that, and nothing it was not told of.
     #[cfg(feature = "image-compression")]
