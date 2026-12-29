@@ -1,7 +1,8 @@
 //! The device a renderer draws with, and what the device rejects.
 use crate::{SurfaceTarget, renderer::RenderError};
 use bmux_gpu::{
-    ContextOptions, CreateError, Created, GpuContext, SharedGpu, Unavailable, WindowTarget,
+    ContextOptions, CreateError, Created, GpuContext, SharedGpu, Unavailable, WindowSurface,
+    WindowTarget,
 };
 use bmux_render_policy::{
     AdapterRequest, Consumer, GpuClass, Settings, environment_layers, gpu_request,
@@ -28,7 +29,7 @@ pub(crate) fn environment_request() -> AdapterRequest {
 pub(crate) fn for_window(
     target: &SurfaceTarget,
     request: &AdapterRequest,
-) -> Result<(GpuContext, wgpu::Surface<'static>), RenderError> {
+) -> Result<(GpuContext, WindowSurface), RenderError> {
     let window = WindowTarget {
         surface: &|instance| instance.create_surface(std::sync::Arc::clone(target)),
         display: Some(&|| Box::new(Display(std::sync::Arc::clone(target)))),

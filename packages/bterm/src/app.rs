@@ -36,12 +36,14 @@ use self::input_backlog::INPUT_BACKLOG_RETRY;
 pub use self::launch::run;
 use self::output_pacer::{OutputPacer, Turn};
 use self::pointer::native_pointer_icon;
-use self::recovery::{NewSize, PRESENT_RETRIES, RetryBudget, after_resize, recovery_delay};
+use self::recovery::{
+    NewSize, PRESENT_RETRIES, Rebuild, RetryBudget, after_resize, next_rebuild, recovery_delay,
+};
 pub use self::startup::StartupPhase;
 use self::startup_screen::StartupScreen;
 use self::telemetry::IdleWindow;
 use crate::startup_timing;
-use crate::window::{NativeOutput, NativeOutputReceiver, PendingOutput, output_channel};
+use crate::window::{NativeOutput, NativeOutputReceiver, Output, PendingOutput, output_channel};
 use crate::window_shaders::{Shot, WindowShaders};
 use bmux_frontend_runtime::presentation::{PreparedDelivery, PresentationIdentity};
 use bmux_shader_control::ShaderConfiguration;
@@ -200,7 +202,7 @@ pub struct Application<W: AttachWorker> {
     /// When presentation keeps failing, the renderer is rebuilt rather than the window
     /// closed: the next attempt, while one is pending.
     recovery_due: Deadline,
-    /// Failed renderer rebuilds in a row, for backoff.
+    /// Renderer rebuilds since a frame was last shown, for backoff.
     recovery_attempts: u32,
     /// Whether the window title shows [`RECOVERING_TITLE`].
     recovering_title: bool,
@@ -476,7 +478,7 @@ impl<W: AttachWorker> Application<W> {
         self.active && !context.metrics().physical_size.is_empty()
     }
 
-    /// Rebuild the renderer if an earlier rebuild failed and its wait is over. A window that
+    /// Rebuild the renderer if an earlier rebuild did not help and its wait is over. A window that
     /// cannot be drawn on keeps the rebuild for the resize that changes that.
     fn rebuild_when_due(&mut self, context: &mut WindowContext<'_>) -> Result<()> {
         if self.drawable(context)
@@ -484,9 +486,28 @@ impl<W: AttachWorker> Application<W> {
                 .recovery_due
                 .reached(std::time::Instant::now(), |at| context.request_wake_at(at))
         {
-            self.recover_renderer(context, "an earlier rebuild failed")?;
+            self.recover_renderer(context, "an earlier rebuild did not help")?;
         }
         Ok(())
+    }
+
+    /// Presentation failed past its retries: rebuild the renderer, now or, where the last rebuild
+    /// led to no frame, after a while.
+    fn recover(&mut self, context: &mut WindowContext<'_>, reason: &str) -> Result<()> {
+        match next_rebuild(self.recovery_attempts, self.recovery_due.is_set()) {
+            Rebuild::Now => self.recover_renderer(context, reason),
+            Rebuild::After(delay) => {
+                eprintln!(
+                    "bterm: still failing after a rebuild ({reason}); trying again in {}ms",
+                    delay.as_millis()
+                );
+                let at = std::time::Instant::now() + delay;
+                self.recovery_due.set(at);
+                context.request_wake_at(at);
+                Ok(())
+            }
+            Rebuild::Waiting => Ok(()),
+        }
     }
 
     /// Presentation failed past its retries: rebuild the renderer (a lost device or surface
@@ -499,6 +520,7 @@ impl<W: AttachWorker> Application<W> {
             return Ok(());
         }
         self.recovery_due.clear();
+        self.recovery_attempts = self.recovery_attempts.saturating_add(1);
         eprintln!("bterm: native presentation failing ({reason}); rebuilding the renderer");
         context.set_title(RECOVERING_TITLE);
         self.recovering_title = true;
@@ -513,7 +535,6 @@ impl<W: AttachWorker> Application<W> {
         let renderer = match self.create_renderer(context) {
             Ok(renderer) => renderer,
             Err(error) => {
-                self.recovery_attempts = self.recovery_attempts.saturating_add(1);
                 // A lost GPU is given a while to come back, and says how long.
                 let delay = match error {
                     RenderError::Unavailable(_, Some(wait)) => wait,
@@ -584,6 +605,15 @@ impl<W: AttachWorker> Application<W> {
         Ok(())
     }
 
+    /// The window system gave nothing to draw on: nobody can see the window. It is drawn again
+    /// once it is seen, with a renderer that has nothing wrong with it.
+    fn not_seen(&mut self, context: &WindowContext<'_>, now: std::time::Instant) {
+        self.pacer.refused(now);
+        if let Some(due) = self.pacer.refresh_due() {
+            context.request_wake_at(due);
+        }
+    }
+
     /// Until the attachment's first frame, show what the window waits for. It is not a
     /// presentation: nothing in it takes input or settles a receipt.
     fn show_startup(&mut self, context: &WindowContext<'_>, event: &PlatformEvent) {
@@ -605,6 +635,10 @@ impl<W: AttachWorker> Application<W> {
         if let Some(frame) = screen.next(phase, self.viewport, now, redraw) {
             match renderer.present_shared(frame) {
                 Ok(_) => startup_timing::mark("startup_screen"),
+                Err(RenderError::Covered) => {
+                    self.not_seen(context, now);
+                    return;
+                }
                 // The attachment's frames meet the same failure and recover from it.
                 Err(error) => eprintln!("bterm: cannot show the startup screen: {error}"),
             }
@@ -995,7 +1029,7 @@ impl<W: AttachWorker> Application<W> {
         }
         self.show_startup(context, event);
         if let Some(reason) = recover {
-            self.recover_renderer(context, &reason)?;
+            self.recover(context, &reason)?;
         }
         // Once output stops, no frame comes to give back what it needed.
         if let Some(renderer) = &mut self.renderer
@@ -1024,10 +1058,14 @@ impl<W: AttachWorker> Application<W> {
         let exposed = matches!(event, PlatformEvent::RedrawRequested);
         let mut shown = Shown::default();
         let accepted = pending.present_with_telemetry(|delivery, telemetry| {
-            shown = self
-                .draw(context, delivery, telemetry, exposed, frame)
-                .map_err(|error| error.to_string())?;
-            Ok(())
+            match self.draw(context, delivery, telemetry, exposed, frame) {
+                Ok(drawn) => {
+                    shown = drawn;
+                    Ok(Output::Shown)
+                }
+                Err(PresentError::Render(RenderError::Covered)) => Ok(Output::Covered),
+                Err(error) => Err(error.to_string()),
+            }
         });
         // The receipt was settled before this optional diagnostic output.
         if let Some(output) = &self.output {
@@ -1037,6 +1075,10 @@ impl<W: AttachWorker> Application<W> {
                 || self.worker.input_queue_metrics(),
                 || context.nominal_refresh_millihertz(),
             );
+        }
+        if accepted == Ok(Output::Covered) {
+            self.not_seen(context, now);
+            return None;
         }
         let Err(error) = accepted else {
             let beat = self.pacer.interval(frame);
@@ -1208,15 +1250,16 @@ impl<W: AttachWorker> Application<W> {
         {
             shade(&mut self.shaders, renderer, retained, self.metrics, now);
             self.worker.seen_through(self.shaders.glass());
-            if let Err(error) = renderer.present_exposure(std::sync::Arc::clone(&retained.prepared))
-            {
-                // Not fatal: drop the retained frame and ask for a fresh one,
-                // whose failures go through the retry and recovery path.
-                eprintln!("bterm: exposure redraw failed: {error}");
-                self.retained_output = None;
-                self.worker.retry_presentation(self.viewport.generation)?;
-            } else {
-                self.idle.replays += 1;
+            match renderer.present_exposure(std::sync::Arc::clone(&retained.prepared)) {
+                Ok(_) => self.idle.replays += 1,
+                Err(RenderError::Covered) => self.not_seen(context, now),
+                Err(error) => {
+                    // Not fatal: drop the retained frame and ask for a fresh one,
+                    // whose failures go through the retry and recovery path.
+                    eprintln!("bterm: exposure redraw failed: {error}");
+                    self.retained_output = None;
+                    self.worker.retry_presentation(self.viewport.generation)?;
+                }
             }
         }
         Ok(())
@@ -1419,6 +1462,10 @@ impl<W: AttachWorker> Application<W> {
             let Err(error) = shown else {
                 return;
             };
+            if matches!(error, RenderError::Covered) {
+                self.not_seen(context, std::time::Instant::now());
+                return;
+            }
             // Nothing else may ever repaint: ask for a fresh frame, whose failures are retried.
             eprintln!("bterm: repaint failed: {error}");
             self.retained_output = None;

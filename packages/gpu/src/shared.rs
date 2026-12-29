@@ -1,6 +1,8 @@
 //! The process's one context: made on demand, given up when lost or wrong, tried again.
 
-use crate::{ContextId, ContextOptions, CreateError, Created, GpuContext, WindowTarget};
+use crate::{
+    ContextId, ContextOptions, CreateError, Created, GpuContext, WindowSurface, WindowTarget,
+};
 use bmux_render_policy::{AdapterRequest, Power, choose};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -453,7 +455,8 @@ fn on_window(
     let surface = window
         .map(|window| (window.surface)(context.instance()))
         .transpose()
-        .map_err(|error| Unavailable::GivenUp(error.to_string()))?;
+        .map_err(|error| Unavailable::GivenUp(error.to_string()))?
+        .map(WindowSurface::new);
     if let Some(surface) = &surface
         && !context.adapter().is_surface_supported(surface)
     {

@@ -302,7 +302,7 @@ type Source = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
 /// The window a renderer presents to.
 struct WindowSurface {
-    surface: wgpu::Surface<'static>,
+    surface: bmux_gpu::WindowSurface,
     target: SurfaceTarget,
 }
 
@@ -1066,6 +1066,11 @@ impl Gpu {
             cache,
             policy,
         )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn layers_in_window(&self) -> Option<usize> {
+        self.window.as_ref()?.surface.layers_in_window()
     }
 
     /// A renderer without a window, rendering into its retained composition only (read it
@@ -2604,11 +2609,13 @@ impl Gpu {
                         .context
                         .instance()
                         .create_surface(window.target.clone())
+                        .map(bmux_gpu::WindowSurface::new)
                         .map_err(|error| RenderError::Surface(error.to_string()))?;
                     window.surface.configure(&self.device, &self.config);
                 }
                 return Err(RenderError::Surface("surface lost; recreated".into()));
             }
+            Some(wgpu::CurrentSurfaceTexture::Occluded) => return Err(RenderError::Covered),
             Some(status) => {
                 return Err(RenderError::Surface(format!(
                     "surface acquisition: {status:?}"

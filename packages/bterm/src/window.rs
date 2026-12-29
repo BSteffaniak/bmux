@@ -63,6 +63,14 @@ struct Lifecycle {
 /// The frame waiting for the main thread, at most one.
 type Mailbox = Arc<Mutex<Option<PendingOutput>>>;
 
+/// What became of a frame that was to be shown, where nothing failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    Shown,
+    /// Not shown: nobody can see the window.
+    Covered,
+}
+
 /// One admitted frame and the receipt it owes. Use `present` to output it; dropping it
 /// unpresented settles the receipt as failed.
 pub struct PendingOutput {
@@ -86,7 +94,8 @@ impl PendingOutput {
         self,
         output: impl FnOnce(&PreparedDelivery) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.present_with_telemetry(|delivery, _| output(delivery))
+        self.present_with_telemetry(|delivery, _| output(delivery).map(|()| Output::Shown))
+            .map(drop)
     }
 
     /// Associate an optional renderer attempt with this exact transaction. Diagnostics
@@ -96,8 +105,8 @@ impl PendingOutput {
         output: impl FnOnce(
             &PreparedDelivery,
             &mut Option<bterm_native_renderer::FrameTelemetry>,
-        ) -> Result<(), String>,
-    ) -> Result<(), String> {
+        ) -> Result<Output, String>,
+    ) -> Result<Output, String> {
         let mut renderer = None;
         let queue_ns = elapsed_ns(self.queued_at);
         let output_start = self.telemetry.as_ref().map(|_| Instant::now());
@@ -109,6 +118,10 @@ impl PendingOutput {
             }
             Err(_) => Err("native presentation synchronization failed".into()),
         };
+        if result == Ok(Output::Covered) {
+            self.supersede();
+            return result;
+        }
         let result = result.map_err(|error| {
             format!(
                 "presentation {:?} rejected: {error}",
@@ -124,7 +137,7 @@ impl PendingOutput {
         };
         if let Some(receipt) = self.receipt.take() {
             match &result {
-                Ok(()) => receipt.presented(),
+                Ok(_) => receipt.presented(),
                 Err(error) => receipt.failed(error.clone()),
             }
         }
@@ -693,6 +706,26 @@ mod tests {
         assert!(samples[0].queue_ns >= 2_000_000);
         assert!(!samples[0].succeeded);
         assert_eq!(receiver.latest_telemetry(), Some((1, samples[0])));
+    }
+
+    /// As a frame discarded because nobody sees it: its producer goes on, and sends no other.
+    #[test]
+    fn a_covered_frame_is_superseded_rather_than_failed() {
+        let (mut output, mut receiver, _notification) = queued();
+        with_telemetry(&mut output, &mut receiver);
+        let outcomes = Outcomes::default();
+        output.present(delivery(), receipt(&outcomes, 1)).unwrap();
+        let pending = receiver.try_recv().unwrap();
+        assert_eq!(
+            pending.present_with_telemetry(|_, _| Ok(Output::Covered)),
+            Ok(Output::Covered)
+        );
+        assert_eq!(
+            outcomes.lock().unwrap()[..],
+            [(1, PresentationOutcome::Superseded)]
+        );
+        assert_eq!(receiver.superseded_count(), 1);
+        assert_eq!(receiver.telemetry_samples().len(), 0);
     }
 
     #[test]

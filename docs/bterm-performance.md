@@ -701,7 +701,7 @@ A successful renderer surface output is the drawable evidence. Focus or nonzero
 size alone is not used as proof of successful presentation.
 
 Before the first successful frame only, the exact renderer error
-`surface acquisition: Occluded` is logged and deferred through another wake.
+`window cannot be seen` is logged and deferred through another wake.
 There are at most 40 startup deferrals, including the initial one; exhaustion
 fails the run. Every rejected transaction passes through `present_prepared`'s
 failure path and does not advance iteration, warmup, timing samples, or

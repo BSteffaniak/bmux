@@ -229,7 +229,7 @@ struct Workload {
 }
 
 fn startup_occluded(error: &RenderError) -> bool {
-    matches!(error, RenderError::Surface(reason) if reason == "surface acquisition: Occluded")
+    matches!(error, RenderError::Covered)
 }
 
 fn application_error(error: impl std::fmt::Display) -> PlatformError {
@@ -584,9 +584,7 @@ mod tests {
 
     #[test]
     fn only_explicit_occlusion_is_a_startup_retry() {
-        assert!(startup_occluded(&RenderError::Surface(
-            "surface acquisition: Occluded".into()
-        )));
+        assert!(startup_occluded(&RenderError::Covered));
         for error in [
             RenderError::Surface("surface outdated; reconfigured".into()),
             RenderError::Surface("surface acquisition: Timeout".into()),

@@ -99,6 +99,10 @@ pub enum RenderError {
     Text(#[from] crate::text::TextError),
     #[error("window is minimized")]
     Suspended,
+    /// The window system gives nothing to draw on while nobody can see the window. Nothing is
+    /// wrong with the renderer: draw again once the window is seen.
+    #[error("window cannot be seen")]
+    Covered,
 }
 /// What an image that cannot be drawn (malformed, beyond the size limits, or with no room
 /// left in this frame's atlas) shows instead: a dim translucent box, so the frame still draws.
@@ -450,6 +454,13 @@ impl NativeRenderer {
     #[must_use]
     pub fn adapter_summary(&self) -> String {
         crate::device::summary(self.gpu.context())
+    }
+    /// How many surfaces' layers the window holds, for tests: one, this renderer's.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn layers_in_window(&self) -> Option<usize> {
+        self.gpu.layers_in_window()
     }
     /// Whether the processor does the GPU's work.
     #[must_use]

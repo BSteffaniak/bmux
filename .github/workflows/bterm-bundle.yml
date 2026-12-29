@@ -123,6 +123,10 @@ jobs:
         with:
           name: Bterm-${{ matrix.target }}
           path: dist/Bterm
+      - name: Renderer rebuilds leave nothing in a Mac window
+        if: runner.os == 'macOS'
+        timeout-minutes: 20
+        run: cargo run --locked --target '${{ matrix.target }}' -p bterm_native_renderer --example window_rebuilds
       - name: Window smoke test${{ runner.os == 'Windows' && ' (bterm does not run on Windows yet)' || '' }}
         shell: bash
         timeout-minutes: 8

@@ -1,5 +1,6 @@
 //! One device and queue on a chosen adapter.
 
+use crate::WindowSurface;
 use crate::adapters::{adapters_of, backend_groups, instance};
 use crate::exit::starting;
 use bmux_render_policy::{
@@ -136,7 +137,7 @@ pub struct Created {
     /// The context.
     pub context: GpuContext,
     /// The surface, on the context's instance.
-    pub surface: Option<wgpu::Surface<'static>>,
+    pub surface: Option<WindowSurface>,
 }
 
 impl fmt::Debug for Created {
@@ -194,7 +195,7 @@ struct Candidate {
 
 struct Group {
     instance: wgpu::Instance,
-    surface: Option<wgpu::Surface<'static>>,
+    surface: Option<WindowSurface>,
 }
 
 impl GpuContext {
@@ -226,7 +227,7 @@ impl GpuContext {
             let instance = instance(backends, display);
             let surface = window.map(|window| starting(|| (window.surface)(&instance)));
             let surface = match surface.transpose() {
-                Ok(surface) => surface,
+                Ok(surface) => surface.map(WindowSurface::new),
                 Err(error) => {
                     surface_error = Some(error.to_string());
                     continue;

@@ -37,8 +37,12 @@ pub(super) enum Turn {
 /// Decides from the clock, the window's visibility and the frames shown before.
 #[derive(Default)]
 pub(super) struct OutputPacer {
-    /// The window system said the window is covered.
+    /// The window system said the window is covered, and nothing since said that it is seen.
     covered: bool,
+    /// Whether that was its last word on it. If so, it will tell when that changes.
+    told_covered: bool,
+    /// When the window system last gave nothing to draw on, as nobody can see the window.
+    refused: Option<Instant>,
     /// Since when the compositor owes an answer to a frame shown (Wayland only).
     unanswered: Option<Instant>,
     /// The compositor has answered before: its answers are the display's beats.
@@ -68,6 +72,7 @@ impl OutputPacer {
     /// Whether nobody can see the window.
     pub(super) fn hidden(&self, now: Instant) -> bool {
         self.covered
+            || self.refused.is_some()
             || self
                 .silent_since()
                 .is_some_and(|since| now >= since + CALLBACK_LATE)
@@ -79,8 +84,12 @@ impl OutputPacer {
             .map(|since| self.seen.map_or(since, |seen| seen.max(since)))
     }
 
-    /// When a window hidden only by its compositor's silence shows output all the same.
+    /// When a window that the window system never called covered, and so may never call seen
+    /// again, shows output all the same.
     fn lost_at(&self) -> Option<Instant> {
+        if let Some(refused) = self.refused {
+            return (!self.told_covered).then_some(refused + CALLBACK_LOST);
+        }
         let since = self.silent_since().filter(|_| !self.covered)?;
         Some(self.shown.map_or(since, |shown| shown.max(since)) + CALLBACK_LOST)
     }
@@ -171,6 +180,7 @@ impl OutputPacer {
         self.all_due = Some(due);
         self.all_free = due.checked_sub(interval * (AT_ONCE - 2));
         self.shown = Some(now);
+        self.refused = None;
         self.interval = interval;
         self.outdated = false;
     }
@@ -178,6 +188,13 @@ impl OutputPacer {
     pub(super) fn discarded(&mut self, now: Instant) {
         self.discarded = Some(now);
         self.outdated = true;
+    }
+
+    /// The window system gave nothing to draw on at `now`: what was to be shown is not, and the
+    /// window counts as covered until something says that it is seen.
+    pub(super) fn refused(&mut self, now: Instant) {
+        self.refused = Some(now);
+        self.discarded(now);
     }
 
     /// Take note of what `event` says about the window's visibility, and since when its
@@ -195,7 +212,13 @@ impl OutputPacer {
             self.beat(now);
         }
         match event {
-            PlatformEvent::Occluded(covered) => self.covered = *covered,
+            PlatformEvent::Occluded(covered) => {
+                self.covered = *covered;
+                self.told_covered = *covered;
+                if !covered {
+                    self.refused = None;
+                }
+            }
             // Being covered is a hint that may never be withdrawn. A window that is resized,
             // focused or pointed at is seen, or about to be.
             PlatformEvent::Resumed
@@ -208,6 +231,7 @@ impl OutputPacer {
                 | InputEvent::Scroll { .. },
             ) => {
                 self.covered = false;
+                self.refused = None;
                 self.seen = Some(now);
             }
             _ => {}
@@ -220,8 +244,8 @@ impl OutputPacer {
         std::mem::replace(&mut self.outdated, false)
     }
 
-    /// When to ask for a fresh frame although the window seems hidden, as only its compositor's
-    /// silence says so: see [`CALLBACK_LOST`].
+    /// When to ask for a fresh frame although the window seems hidden, as the window system did
+    /// not say so: see [`CALLBACK_LOST`].
     pub(super) fn refresh_due(&self) -> Option<Instant> {
         self.lost_at().filter(|_| self.outdated)
     }
@@ -427,6 +451,58 @@ mod tests {
             assert!(pacer.note(&event, None, now), "{event:?}");
             assert!(!pacer.hidden(now));
         }
+    }
+
+    /// A night of a covered Mac window: focus and new sizes come though nobody sees it, output
+    /// goes on, and Metal gives nothing to draw on.
+    #[test]
+    fn a_window_refused_all_night_is_tried_once_for_each_sign_of_being_seen() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        pacer.note(&PlatformEvent::Occluded(true), None, start);
+        let (mut signs, mut tries) = (0, 0);
+        for tenth in 0..8 * 60 * 60 * 10_u64 {
+            let now = start + ms(tenth * 100);
+            if tenth % 600 == 599 {
+                signs += 1;
+                assert!(pacer.note(&PlatformEvent::Focused(true), None, now));
+            }
+            match pacer.turn(now, false) {
+                Turn::Show => {
+                    tries += 1;
+                    pacer.refused(now);
+                    assert!(pacer.hidden(now));
+                    assert_eq!(pacer.refresh_due(), None);
+                }
+                Turn::Discard => pacer.discarded(now),
+                Turn::Wait(_) => {}
+            }
+        }
+        assert_eq!((signs, tries), (480, 480));
+        let morning = start + Duration::from_secs(8 * 60 * 60);
+        assert!(pacer.note(&PlatformEvent::Occluded(false), None, morning));
+        assert!(pacer.take_outdated());
+        assert_eq!(pacer.turn(morning, false), Turn::Show);
+        pacer.shown(morning, FRAME, true);
+        assert!(!pacer.hidden(morning));
+    }
+
+    /// Without a word from the window system, none may come when the window is seen again.
+    #[test]
+    fn a_window_refused_without_being_called_covered_is_tried_every_second() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        assert_eq!(pacer.turn(start, false), Turn::Show);
+        pacer.refused(start);
+        assert!(pacer.hidden(start));
+        assert_eq!(pacer.refresh_due(), Some(start + CALLBACK_LOST));
+        assert_ne!(pacer.turn(start + ms(999), false), Turn::Show);
+        let again = start + CALLBACK_LOST;
+        assert_eq!(pacer.turn(again, false), Turn::Show);
+        pacer.refused(again);
+        assert_eq!(pacer.refresh_due(), Some(again + CALLBACK_LOST));
+        pacer.shown(again + CALLBACK_LOST, FRAME, true);
+        assert!(!pacer.hidden(again + CALLBACK_LOST));
     }
 
     /// Wayland names no covered window, but its compositor stops asking for frames.

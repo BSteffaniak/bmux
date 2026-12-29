@@ -21,6 +21,7 @@ mod exit {
 mod pipeline_cache;
 mod readback;
 mod shared;
+mod surface;
 #[cfg(test)]
 mod tests;
 
@@ -33,4 +34,5 @@ pub use context::{
 pub use pipeline_cache::PipelineCacheFile;
 pub use readback::{Readback, ReadbackError, ReadbackRing, Ticket};
 pub use shared::{Health, RetryPolicy, SelfCheck, SharedGpu, SharedTexture, Unavailable};
+pub use surface::WindowSurface;
 pub use wgpu;
