@@ -70,13 +70,13 @@
       "frames": 271,
       "phases": {
         "read": {
-          "allocations_per_frame": 16.14,
-          "max_allocations": 72,
-          "allocated_bytes_per_frame": 62490
+          "allocations_per_frame": 7.81,
+          "max_allocations": 44,
+          "allocated_bytes_per_frame": 13547
         }
       },
       "output_bytes_per_frame": 0,
-      "live_growth_bytes": 18516302
+      "live_growth_bytes": 1304084
     },
     {
       "name": "plain-stream/raw-reader",
