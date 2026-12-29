@@ -425,6 +425,12 @@ jobs:
         shell: bash
         run: cargo clippy --manifest-path simulation/Cargo.toml --all-targets -- -D warnings
 
+      # Also on Windows, in Plugin Both Modes. Without the default features: images do not
+      # compile with it yet.
+      - name: Lint what simulations run of bmux_cli
+        shell: bash
+        run: cargo clippy -p bmux_cli --lib --no-default-features --features simulator -- -D warnings
+
       # A frame for 64 workers and a 50 000-decision run draws within 8 ms (release only).
       - name: Simulation dashboard frame budget
         shell: bash
@@ -620,6 +626,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-14
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
+          components: clippy
           targets: wasm32-unknown-unknown
 
       # The test host packages plugins with scripts/package-plugin.py (Python 3.11+):
@@ -658,6 +665,12 @@ jobs:
       - name: Native loader fixtures
         shell: bash
         run: python -B packages/plugin/tests/native_loader_parity.py
+
+      # Not a plugin's matter: this Windows job has the dependencies' build programs already.
+      - name: Lint what simulations run of bmux_cli
+        if: ${{ runner.os == 'Windows' && !cancelled() }}
+        shell: bash
+        run: cargo clippy -p bmux_cli --lib --no-default-features --features simulator -- -D warnings
 
   # A plugin built with the oldest source that has today's plugin interface still works.
   plugin-compatibility:

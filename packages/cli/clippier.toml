@@ -6,18 +6,23 @@ chunked = 5
 # Nushell package, and its runners keep Homebrew off PATH.
 [[config]]
 os = "ubuntu"
+# The `simulator` build runs only inside simulations (`simulation/bmux`): the tests of a real
+# program do not compile with it.
+rust = { skip-features = ["simulator"] }
 
 [[config.dependencies]]
 command = "/home/linuxbrew/.linuxbrew/bin/brew install nushell && sudo ln -sf /home/linuxbrew/.linuxbrew/bin/nu /usr/local/bin/nu"
 
 [[config]]
 os = "macos"
+rust = { skip-features = ["simulator"] }
 
 [[config.dependencies]]
 command = "brew install fish nushell"
 
 [[config]]
 os = "windows"
+rust = { skip-features = ["simulator"] }
 
 # `bmux_local_terminal` is a `cfg(unix)` dependency; clippier's propagation check reads
 # only untargeted dependency tables, so it calls this valid propagation incorrect.
