@@ -102,12 +102,11 @@ jobs:
         run: cargo test --locked -p xtask bterm::tests
       - name: Build actual frontend and companion
         shell: bash
-        # One command, as `cargo xtask bterm build` does: in several, crates they share would be
-        # built again wherever the enabled features differ.
-        run: >-
-          cargo build --locked --target '${{ matrix.target }}'
-          -p bmux_cli --bin bmux -p bmux_gpu_probe --bin bmux-gpu-probe
-          -p xtask --bin xtask -p bterm --bin bterm
+        # Two commands, as `cargo xtask bterm build` does: in one, bterm would link everything
+        # that only bmux enables, the whole of Bcode among it.
+        run: |
+          cargo build --locked --target '${{ matrix.target }}' -p bmux_cli --bin bmux -p bmux_gpu_probe --bin bmux-gpu-probe -p xtask --bin xtask
+          cargo build --locked --target '${{ matrix.target }}' -p bterm --bin bterm
       - name: Stage and verify installed artifacts
         shell: bash
         run: |
