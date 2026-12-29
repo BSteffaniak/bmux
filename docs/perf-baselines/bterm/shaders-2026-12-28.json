@@ -253,5 +253,35 @@
     "off-axis": 22.7
    }
   }
+ },
+ "window_size_once_per_event": {
+  "recorded": "2026-12-29",
+  "before_commit": "242939fda",
+  "after_commit": "7b546281f",
+  "method": "crt amber, X11 (Xwayland), three alternating rounds of 8 to 11 s; the machine was in use (load 24 to 32). Before is a release build and after a debug build, so only the wakeups compare, not the CPU time.",
+  "bterm_wakeups_per_s": {
+   "before": [
+    359.63,
+    392.54,
+    384.63
+   ],
+   "after": [
+    181.18,
+    188.63,
+    185.18
+   ]
+  },
+  "main_thread_waits_per_s": {
+   "before": [
+    270.6,
+    297.5,
+    275.6
+   ],
+   "after": [
+    84.9,
+    90.5,
+    90.1
+   ]
+  }
  }
 }
