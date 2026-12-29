@@ -1839,6 +1839,7 @@ fn stderr_layer(
 
 /// Write out what `writers` have queued when a thread panics, so that the last
 /// lines before a crash reach the disk. Waits a moment at most.
+#[cfg(not(feature = "simulator"))]
 fn flush_on_panic(writers: Vec<BackgroundWriter>) {
     const WAIT: std::time::Duration = std::time::Duration::from_millis(500);
     if writers.is_empty() {
@@ -1853,6 +1854,11 @@ fn flush_on_panic(writers: Vec<BackgroundWriter>) {
         }
     }));
 }
+
+/// A simulation's processes share one hook, which is not theirs to change: it would write out the
+/// logs of every process there was, of other machines and runs too, for whichever panics.
+#[cfg(feature = "simulator")]
+fn flush_on_panic(_writers: Vec<BackgroundWriter>) {}
 
 const fn log_mode_for_scope(config: &BmuxConfig, scope: LogProcessScope) -> DiagnosticLogMode {
     match scope {

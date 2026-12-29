@@ -23,6 +23,9 @@ forbid = [
     "std::io::stdin",
     "std::io::stdout",
     "std::io::stderr",
+    # What a panic does is the simulator's: its processes, of every run, share one hook.
+    "std::panic::set_hook",
+    "std::panic::take_hook",
     # The directory the simulator was started in; `switchy_env::current_dir` is the program's.
     "std::env::current_dir",
     # Entry points of audited crates no seed controls (see each crate's audit below).
