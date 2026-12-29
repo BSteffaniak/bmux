@@ -32,6 +32,7 @@ pub(crate) mod reservations;
 mod resurrection_link;
 pub(crate) mod session_control;
 mod shell_callback;
+mod shell_files;
 #[cfg(feature = "simulator")]
 pub mod simulation;
 mod startup_capture;
@@ -5223,97 +5224,52 @@ fn configure_device_seal_broker_env(command: &mut SpawnCommand) -> Result<()> {
     Ok(())
 }
 
+/// Have the pane's shell, which `command` runs, load bmux's startup files after the user's.
+/// Whether it is one that does.
 fn configure_shell_integration_command(
     command: &mut SpawnCommand,
     shell: &str,
-    integration_root: Option<&std::path::Path>,
-    token: &str,
-) -> Result<()> {
-    let Some(integration_root) = integration_root else {
-        return Ok(());
-    };
-
+    files: &shell_files::ShellFiles,
+) -> bool {
     match shell_kind_for_path(shell) {
         ShellKind::Bash => {
-            let rcfile_path = integration_root.join("bash").join("bmux.bashrc");
-            write_shell_integration_file(
-                &rcfile_path,
-                &shell_integration_bash_rcfile().replace(
-                    BMUX_SHELL_METADATA_PREFIX,
-                    &format!("{BMUX_SHELL_METADATA_PREFIX}{token};"),
-                ),
-            )?;
             command.arg("--rcfile");
-            command.arg(&rcfile_path);
+            command.arg(files.bash_rcfile());
         }
         ShellKind::Zsh => {
-            let zdotdir = integration_root.join("zsh");
-            let zshenv_path = zdotdir.join(".zshenv");
-            let zshrc_path = zdotdir.join(".zshrc");
-            write_shell_integration_file(&zshenv_path, shell_integration_zsh_env())?;
-            write_shell_integration_file(
-                &zshrc_path,
-                &shell_integration_zsh_rc().replace(
-                    BMUX_SHELL_METADATA_PREFIX,
-                    &format!("{BMUX_SHELL_METADATA_PREFIX}{token};"),
-                ),
-            )?;
-            command.env("ZDOTDIR", zdotdir.as_os_str());
-            if let Ok(original_zdotdir) = switchy_env::var("ZDOTDIR")
-                && !original_zdotdir.trim().is_empty()
+            command.env("ZDOTDIR", files.zsh_directory());
+            // A server started in a pane has that pane's directory, and beside it the user's.
+            let mut own = switchy_env::var_os("ZDOTDIR").filter(|own| !own.is_empty());
+            if own
+                .as_ref()
+                .is_some_and(|own| shell_files::is_zsh_directory(own.as_ref()))
             {
-                command.env("BMUX_ORIG_ZDOTDIR", original_zdotdir);
+                own = switchy_env::var_os("BMUX_ORIG_ZDOTDIR").filter(|own| !own.is_empty());
             }
+            match own {
+                Some(own) => command.env("BMUX_ORIG_ZDOTDIR", own),
+                None => command.env_remove("BMUX_ORIG_ZDOTDIR"),
+            };
         }
         ShellKind::Fish => {
-            let xdg_config_home = integration_root.join("fish-xdg");
-            let fish_config_path = xdg_config_home.join("fish").join("config.fish");
-            write_shell_integration_file(
-                &fish_config_path,
-                &shell_integration_fish_config().replace(
-                    BMUX_SHELL_METADATA_PREFIX,
-                    &format!("{BMUX_SHELL_METADATA_PREFIX}{token};"),
-                ),
-            )?;
-            command.env("XDG_CONFIG_HOME", xdg_config_home.as_os_str());
-            if let Ok(original_xdg_config_home) = switchy_env::var("XDG_CONFIG_HOME")
-                && !original_xdg_config_home.trim().is_empty()
-            {
-                command.env("BMUX_ORIG_XDG_CONFIG_HOME", original_xdg_config_home);
-            }
+            // Run after the user's own configuration. Fish keeps its configuration directory:
+            // what it and other programs save there is the user's.
+            command.arg("--init-command");
+            command.arg(format!("source {}", fish_string(&files.fish_script())));
         }
         ShellKind::Nu => {
-            let config_path = integration_root.join("nu").join("config.nu");
-            write_shell_integration_file(
-                &config_path,
-                &shell_integration_nu_config().replace(
-                    BMUX_SHELL_METADATA_PREFIX,
-                    &format!("{BMUX_SHELL_METADATA_PREFIX}{token};"),
-                ),
-            )?;
             command.arg("--config");
-            command.arg(&config_path);
+            command.arg(files.nu_config());
         }
-        ShellKind::Other => {}
+        ShellKind::Other => return false,
     }
-
-    Ok(())
+    true
 }
 
-fn write_shell_integration_file(path: &std::path::Path, contents: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        switchy_fs::sync::create_dir_all(parent).with_context(|| {
-            format!("failed creating shell integration dir {}", parent.display())
-        })?;
-        crate::platform::files::restrict_directory(parent)?;
-    }
-    if let Ok(existing) = switchy_fs::sync::read_to_string(path)
-        && existing == contents
-    {
-        return Ok(());
-    }
-    switchy_fs::sync::write(path, contents)
-        .with_context(|| format!("failed writing shell integration file {}", path.display()))
+/// `path` as a Fish string literal.
+fn fish_string(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    format!("'{}'", path.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 #[allow(clippy::literal_string_with_formatting_args)]
@@ -5340,6 +5296,9 @@ export BMUX_ROOT_SHELL_PID=$$
 if [[ -z "${__BMUX_RESURRECTION_HOOK_INSTALLED:-}" ]]; then
   __BMUX_RESURRECTION_HOOK_INSTALLED=1
 
+  # Names this pane in what the hooks report.
+  __BMUX_MARKER="${BMUX_SHELL_MARKER:+${BMUX_SHELL_MARKER};}"
+
   __bmux_b64() {
     printf '%s' "$1" | base64 | tr -d '\r\n'
   }
@@ -5348,13 +5307,13 @@ if [[ -z "${__BMUX_RESURRECTION_HOOK_INSTALLED:-}" ]]; then
     local cmd_b64 cwd_b64
     cmd_b64="$(__bmux_b64 "$1")"
     cwd_b64="$(__bmux_b64 "$2")"
-    printf '\033]633;bmux;start;%s;%s\007' "$cmd_b64" "$cwd_b64"
+    printf '\033]633;bmux;%sstart;%s;%s\007' "$__BMUX_MARKER" "$cmd_b64" "$cwd_b64"
   }
 
   __bmux_emit_prompt() {
     local cwd_b64
     cwd_b64="$(__bmux_b64 "$1")"
-    printf '\033]633;bmux;prompt;%s\007' "$cwd_b64"
+    printf '\033]633;bmux;%sprompt;%s\007' "$__BMUX_MARKER" "$cwd_b64"
   }
 
   __BMUX_READY_FOR_CMD=0
@@ -5411,29 +5370,41 @@ fi
 
 #[allow(clippy::literal_string_with_formatting_args)]
 const fn shell_integration_zsh_env() -> &'static str {
-    r#"if [[ -n "${BMUX_ORIG_ZDOTDIR:-}" ]]; then
-  __bmux_orig_zdotdir="${BMUX_ORIG_ZDOTDIR}"
+    r#"# ZDOTDIR is bmux's directory only for Zsh to find these files, here and in
+# shells below this one. The user's own files see the user's.
+__bmux_zdotdir="$ZDOTDIR"
+if [[ -n "${BMUX_ORIG_ZDOTDIR:-}" ]]; then
+  ZDOTDIR="$BMUX_ORIG_ZDOTDIR"
 else
-  __bmux_orig_zdotdir="${HOME}"
+  unset ZDOTDIR
 fi
-
-if [[ -f "${__bmux_orig_zdotdir}/.zshenv" ]]; then
-  source "${__bmux_orig_zdotdir}/.zshenv"
+if [[ -f "${ZDOTDIR:-$HOME}/.zshenv" ]]; then
+  source "${ZDOTDIR:-$HOME}/.zshenv"
 fi
+# They may have chosen it just now.
+if [[ -n "${ZDOTDIR:-}" ]]; then
+  export BMUX_ORIG_ZDOTDIR="$ZDOTDIR"
+fi
+export ZDOTDIR="$__bmux_zdotdir"
 "#
 }
 
 #[allow(clippy::literal_string_with_formatting_args)]
 const fn shell_integration_zsh_rc() -> &'static str {
-    r#"if [[ -n "${BMUX_ORIG_ZDOTDIR:-}" ]]; then
-  __bmux_orig_zdotdir="${BMUX_ORIG_ZDOTDIR}"
+    r#"__bmux_zdotdir="$ZDOTDIR"
+if [[ -n "${BMUX_ORIG_ZDOTDIR:-}" ]]; then
+  ZDOTDIR="$BMUX_ORIG_ZDOTDIR"
 else
-  __bmux_orig_zdotdir="${HOME}"
+  unset ZDOTDIR
 fi
-
-if [[ -f "${__bmux_orig_zdotdir}/.zshrc" ]]; then
-  source "${__bmux_orig_zdotdir}/.zshrc"
+# The system's startup files may have put the history beside these files (macOS's do).
+if [[ "${HISTFILE:-}" == "${__bmux_zdotdir}/"* ]]; then
+  HISTFILE="${ZDOTDIR:-$HOME}/${HISTFILE#"${__bmux_zdotdir}/"}"
 fi
+if [[ -f "${ZDOTDIR:-$HOME}/.zshrc" ]]; then
+  source "${ZDOTDIR:-$HOME}/.zshrc"
+fi
+export ZDOTDIR="$__bmux_zdotdir"
 
 # Startup files may replace XDG_DATA_DIRS (NixOS's /etc/profile does when no
 # parent shell ran it). Nested Fish and Nushell find their hooks through it.
@@ -5453,6 +5424,9 @@ export BMUX_ROOT_SHELL_PID=$$
 if [[ -z "${__BMUX_RESURRECTION_HOOK_INSTALLED:-}" ]]; then
   __BMUX_RESURRECTION_HOOK_INSTALLED=1
 
+  # Names this pane in what the hooks report.
+  __BMUX_MARKER="${BMUX_SHELL_MARKER:+${BMUX_SHELL_MARKER};}"
+
   __bmux_b64() {
     printf '%s' "$1" | base64 | tr -d '\r\n'
   }
@@ -5461,13 +5435,13 @@ if [[ -z "${__BMUX_RESURRECTION_HOOK_INSTALLED:-}" ]]; then
     local cmd_b64 cwd_b64
     cmd_b64="$(__bmux_b64 "$1")"
     cwd_b64="$(__bmux_b64 "$2")"
-    printf '\033]633;bmux;start;%s;%s\007' "$cmd_b64" "$cwd_b64"
+    printf '\033]633;bmux;%sstart;%s;%s\007' "$__BMUX_MARKER" "$cmd_b64" "$cwd_b64"
   }
 
   __bmux_emit_prompt() {
     local cwd_b64
     cwd_b64="$(__bmux_b64 "$1")"
-    printf '\033]633;bmux;prompt;%s\007' "$cwd_b64"
+    printf '\033]633;bmux;%sprompt;%s\007' "$__BMUX_MARKER" "$cwd_b64"
   }
 
   function __bmux_preexec_hook() {
@@ -5495,26 +5469,8 @@ fi
 }
 
 #[allow(clippy::literal_string_with_formatting_args)]
-const fn shell_integration_fish_config() -> &'static str {
-    r#"set -l __bmux_orig_xdg "$BMUX_ORIG_XDG_CONFIG_HOME"
-if test -z "$__bmux_orig_xdg"
-  set __bmux_orig_xdg "$HOME/.config"
-end
-
-# The private XDG directory is only for loading this integration file. Restore
-# the user directory before their config or child applications observe it.
-if test -n "$BMUX_ORIG_XDG_CONFIG_HOME"
-  set -gx XDG_CONFIG_HOME "$BMUX_ORIG_XDG_CONFIG_HOME"
-else
-  set -e XDG_CONFIG_HOME
-end
-
-set -l __bmux_orig_fish_config "$__bmux_orig_xdg/fish/config.fish"
-if test -f "$__bmux_orig_fish_config"
-  source "$__bmux_orig_fish_config"
-end
-
-# Startup files may replace XDG_DATA_DIRS (NixOS's do when no parent shell ran
+const fn shell_integration_fish_script() -> &'static str {
+    r#"# Startup files may replace XDG_DATA_DIRS (NixOS's do when no parent shell ran
 # them). Nested Fish and Nushell find their hooks through it.
 if test -n "$BMUX_NESTED_SHARE"; and not contains -- "$BMUX_NESTED_SHARE" (string split : -- "$XDG_DATA_DIRS")
   if test -n "$XDG_DATA_DIRS"
@@ -5527,6 +5483,12 @@ end
 if not set -q __bmux_resurrection_hook_installed
   set -g __bmux_resurrection_hook_installed 1
 
+  # Names this pane in what the hooks report.
+  set -g __bmux_marker ""
+  if test -n "$BMUX_SHELL_MARKER"
+    set -g __bmux_marker "$BMUX_SHELL_MARKER;"
+  end
+
   function __bmux_b64 --argument-names value
     # Fish command substitutions preserve wrapped lines as separate list items.
     printf '%s' "$value" | base64 | string replace -ra '\n|\r' '' | string join ''
@@ -5535,12 +5497,12 @@ if not set -q __bmux_resurrection_hook_installed
   function __bmux_emit_start --argument-names cmd cwd
     set -l cmd_b64 (__bmux_b64 "$cmd")
     set -l cwd_b64 (__bmux_b64 "$cwd")
-    printf '\e]633;bmux;start;%s;%s\a' "$cmd_b64" "$cwd_b64"
+    printf '\e]633;bmux;%sstart;%s;%s\a' "$__bmux_marker" "$cmd_b64" "$cwd_b64"
   end
 
   function __bmux_emit_prompt --argument-names cwd
     set -l cwd_b64 (__bmux_b64 "$cwd")
-    printf '\e]633;bmux;prompt;%s\a' "$cwd_b64"
+    printf '\e]633;bmux;%sprompt;%s\a' "$__bmux_marker" "$cwd_b64"
   end
 
   function __bmux_preexec --on-event fish_preexec
@@ -5570,23 +5532,12 @@ fn pane_xdg_data_dirs(
     // Unset and empty both mean the default.
     match inherited.filter(|dirs| !dirs.is_empty()) {
         Some(inherited) => {
-            dirs.extend(std::env::split_paths(&inherited).filter(|dir| !is_bmux_nested_share(dir)));
+            dirs.extend(std::env::split_paths(&inherited).filter(|dir| !shell_files::is_nested_share(dir)));
         }
         // The XDG default, spelled out: the list separator differs per platform.
         None => dirs.extend(["/usr/local/share", "/usr/share"].map(std::path::PathBuf::from)),
     }
     dirs
-}
-
-/// Whether `dir` is a pane's nested-shell share
-/// (`…/shell-integration/<marker>/nested-share`).
-fn is_bmux_nested_share(dir: &std::path::Path) -> bool {
-    dir.file_name() == Some(std::ffi::OsStr::new("nested-share"))
-        && dir
-            .parent()
-            .and_then(std::path::Path::parent)
-            .and_then(std::path::Path::file_name)
-            == Some(std::ffi::OsStr::new("shell-integration"))
 }
 
 /// Where a pane's nested Nushell callbacks live below its share directory:
@@ -5728,6 +5679,9 @@ def __bmux_marker [kind: string, fields: list<string>] {
   let esc = (char -u "1b")
   let bel = (char bel)
   let encoded = ($fields | each {|field| $field | encode base64 } | str join ";")
+  # Names this pane.
+  let pane = ($env.BMUX_SHELL_MARKER? | default '')
+  let kind = (if ($pane | is-empty) { $kind } else { $"($pane);($kind)" })
   if (($encoded | str length) == 0) {
     $"($esc)]633;bmux;($kind)($bel)"
   } else {
@@ -9240,10 +9194,7 @@ impl SessionRuntimeManager {
             .or_else(|| pane_meta.resurrection.last_known_cwd.clone());
         let pane_exit_tx = self.pane_exit_tx.clone();
         let shell_marker_token = crate::ids::new_uuid().simple();
-        let shell_integration_root = self
-            .shell_integration_root
-            .as_ref()
-            .map(|root| root.join(&shell_marker_token));
+        let shell_integration_root = self.shell_integration_root.clone();
         let shell_callback = self
             .shell_integration_root
             .as_deref()
@@ -9442,6 +9393,14 @@ impl SessionRuntimeManager {
             }
             let mut replay_on_prompt = false;
 
+            // Here rather than once for the server: they may have been removed since.
+            let shell_files = shell_integration_root.as_deref().and_then(|root| {
+                shell_files::ShellFiles::install(root)
+                    .inspect_err(|error| {
+                        warn!(%pane_id, "shell integration unavailable: {error:#}");
+                    })
+                    .ok()
+            });
             let (mut command, failed_spawn_label) = if let Some(launch) = launch.as_ref() {
                 if let Err(error) = validate_explicit_launch(launch) {
                     fail_startup!(error.to_string());
@@ -9481,24 +9440,10 @@ impl SessionRuntimeManager {
                 {
                     command.cwd(cwd);
                 }
-                let integration_configured = configure_shell_integration_command(
-                    &mut command,
-                    &shell,
-                    shell_integration_root.as_deref(),
-                    &shell_marker_token,
-                )
-                .map_or_else(
-                    |error| {
-                        warn!("failed configuring shell integration for pane {pane_id}: {error:#}");
-                        false
-                    },
-                    |()| shell_integration_root.is_some(),
-                );
-                replay_on_prompt = integration_configured
-                    && matches!(
-                        shell_kind_for_path(&shell),
-                        ShellKind::Bash | ShellKind::Zsh | ShellKind::Fish | ShellKind::Nu
-                    );
+                // The hooks of these shells replay the command at the first prompt.
+                replay_on_prompt = shell_files.as_ref().is_some_and(|files| {
+                    configure_shell_integration_command(&mut command, &shell, files)
+                });
                 (command, format!("shell '{shell}'"))
             };
             clear_managed_launch_env(&mut command);
@@ -9508,33 +9453,7 @@ impl SessionRuntimeManager {
             command.env_remove("__BMUX_NESTED_PID");
             command.env_remove("BMUX_NESTED_SHARE");
             command.env("BMUX_SHELL_MARKER", &shell_marker_token);
-            if let Some(root) = &shell_integration_root {
-                let share = root.join("nested-share");
-                let config = share.join("nushell/vendor/autoload/bmux.nu");
-                // The hooks last: they load one of the callbacks.
-                let hooks = shell_integration_nested_nu(&share);
-                for (path, contents) in [
-                    (
-                        share.join(NESTED_NU_JOB_CALLBACK),
-                        shell_integration_nested_nu_job_callback(),
-                    ),
-                    (
-                        share.join(NESTED_NU_FOREGROUND_CALLBACK),
-                        shell_integration_nested_nu_foreground_callback(),
-                    ),
-                    (config, hooks.as_str()),
-                ] {
-                    if let Err(error) = write_shell_integration_file(&path, contents) {
-                        warn!(%error, "nested shell integration unavailable");
-                    }
-                }
-                let fish_config = share.join("fish/vendor_conf.d/bmux.fish");
-                if let Err(error) = write_shell_integration_file(
-                    &fish_config,
-                    "if status is-interactive; and set -q BMUX_SHELL_CALLBACK; and set -q APPLICATION_RESURRECTION_HOST; and test -x \"$BMUX_SHELL_CALLBACK\"\n  $BMUX_SHELL_CALLBACK __shell-integration fish | source\nend\n",
-                ) {
-                    warn!(%error, "nested Fish integration unavailable");
-                }
+            if shell_integration_root.is_some() {
                 match &shell_callback {
                     Some(Ok(executable)) => {
                         command.env("BMUX_SHELL_CALLBACK", executable);
@@ -9545,6 +9464,9 @@ impl SessionRuntimeManager {
                     }
                     None => unreachable!("shell integration requires a retained callback"),
                 }
+            }
+            if let Some(files) = &shell_files {
+                let share = files.nested_share();
                 // The integrations put it back if startup files replace the list.
                 command.env("BMUX_NESTED_SHARE", &share);
                 let dirs = pane_xdg_data_dirs(share, switchy_env::var_os("XDG_DATA_DIRS"));
@@ -29176,43 +29098,6 @@ exit 7"#
         assert_eq!(inspection.cwd.as_deref(), Some("/work/project"));
     }
 
-    // Runs fish and sh from PATH.
-    #[cfg(unix)]
-    #[test]
-    fn fish_integration_restores_config_home_for_config_and_children() {
-        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let fish_dir = directory.path().join("fish");
-        std::fs::create_dir(&fish_dir).unwrap();
-        std::fs::write(
-            fish_dir.join("config.fish"),
-            "test \"$XDG_CONFIG_HOME\" = \"$BMUX_ORIG_XDG_CONFIG_HOME\"; or exit 42\n",
-        )
-        .unwrap();
-        for original in [Some(directory.path()), None] {
-            let mut child = std::process::Command::new("fish");
-            child
-                .args(["--no-config", "-c"])
-                .arg(format!(
-                    "{}\nsh -c 'printf %s \"${{XDG_CONFIG_HOME-unset}}\"'",
-                    shell_integration_fish_config()
-                ))
-                .env("XDG_CONFIG_HOME", "/tmp/bmux-private-xdg")
-                .env_remove("BMUX_ORIG_XDG_CONFIG_HOME");
-            if let Some(path) = original {
-                child.env("BMUX_ORIG_XDG_CONFIG_HOME", path);
-            } else {
-                child.env("HOME", directory.path().join("no-user-config"));
-            }
-            let output = child.output().unwrap();
-            assert!(output.status.success(), "{:?}", output.stderr);
-            let expected = original.map_or_else(
-                || "unset".into(),
-                |path| path.to_string_lossy().into_owned(),
-            );
-            assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
-        }
-    }
-
     // Runs fish from PATH.
     #[cfg(unix)]
     #[test]
@@ -29229,17 +29114,13 @@ exit 7"#
             .into_owned();
         let command = format!("printf {}", "resurrection".repeat(12));
         let token = "long-fields-token";
-        let config = shell_integration_fish_config().replace(
-            BMUX_SHELL_METADATA_PREFIX,
-            &format!("{BMUX_SHELL_METADATA_PREFIX}{token};"),
-        );
+        let config = shell_integration_fish_script();
         let output = std::process::Command::new("fish")
             .args(["--no-config", "-c"])
             .arg(format!(
                 "{config}\nemit fish_prompt\nemit fish_preexec '{command}'\n"
             ))
-            .env("BMUX_ORIG_XDG_CONFIG_HOME", directory.path())
-            .env("XDG_CONFIG_HOME", directory.path())
+            .env("BMUX_SHELL_MARKER", token)
             .current_dir(directory.path())
             .output()
             .unwrap();
@@ -29528,6 +29409,8 @@ exit 7"#
             .arg(format!(
                 "PROMPT_COMMAND=:\n{script}\neval \"$PROMPT_COMMAND\"\nprintf actual\n"
             ))
+            .env_remove("BMUX_SHELL_MARKER")
+            .env_remove("BMUX_ROOT_SHELL_PID")
             .output()
             .unwrap();
         assert!(output.status.success());
