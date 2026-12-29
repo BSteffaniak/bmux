@@ -10,16 +10,26 @@
 //! client's attachment gave it focus before any key typed with it. That a client's terminal gained
 //! focus comes from the clients plugin, and a key typed right then can be ahead of it.
 //!
+//! The pane's program also hears here when the colors it is shown in change (mode 2031), and
+//! queries for them are answered with what was last said here. A pane is shown in the colors of
+//! the client that last used its session; without one it keeps what it has. Two clients with
+//! different colors may take turns, and someone may leaf through themes: a program is told once
+//! the colors stayed for [`COLORS_SETTLE`], and only if they are not those it knows.
+//!
 //! Large pastes reach a pane in several inputs. An event between two of them would be taken as
 //! pasted text, so it waits for the paste's end ([`PasteWatch`]).
 
 use super::{PaneRuntimeCommand, PaneRuntimeHost, SessionRuntimeManager};
 use bmux_attach_layout_protocol::AttachFocusTarget;
+use bmux_pane_runtime_state::SessionRuntimeError;
 use bmux_session_models::ClientId;
+use bmux_terminal_protocol::{ReportedColors, color_scheme_report};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
+use std::time::Duration;
 use switchy_async::sync::mpsc;
-use switchy_thread::sync::{Mutex, Weak};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, Weak};
 
 const FOCUS_IN: &[u8] = b"\x1b[I";
 const FOCUS_OUT: &[u8] = b"\x1b[O";
@@ -31,10 +41,31 @@ pub(super) struct FocusEvents {
     state: Mutex<FocusState>,
     /// The pane's input queue. Changes are queued with `state` locked, so they arrive in order.
     input: mpsc::UnboundedSender<PaneRuntimeCommand>,
+    /// Counts the changes of the state's colors, so that the reader need not lock to know.
+    colors_revision: AtomicU64,
+}
+
+/// How long colors stay before a program hears of them. Its queries are answered at once.
+const COLORS_SETTLE: Duration = Duration::from_millis(400);
+
+/// The colors of a pane, and what its program hears of them.
+#[derive(Default)]
+struct PaneColors {
+    /// What the pane is shown in; `None` until a client says.
+    shown: Option<Arc<ReportedColors>>,
+    /// The program set mode 2031, and whether its terminal is dark.
+    subscribed: Option<bool>,
+    /// Those the program knows of: when it subscribed, then what it was told.
+    known: Option<Arc<ReportedColors>>,
+    /// A change waits to settle.
+    settling: bool,
+    /// A change the program could not be told yet.
+    held: bool,
 }
 
 #[derive(Default)]
 struct FocusState {
+    colors: PaneColors,
     focused: bool,
     /// The program's mode 1004.
     wanted: bool,
@@ -61,7 +92,90 @@ impl FocusEvents {
         Self {
             state: Mutex::default(),
             input,
+            colors_revision: AtomicU64::new(0),
         }
+    }
+
+    /// The pane is shown in `colors`, or still is.
+    fn set_colors(&self, colors: &Arc<ReportedColors>) {
+        if let Ok(mut state) = self.state.lock()
+            && !state
+                .colors
+                .shown
+                .as_ref()
+                .is_some_and(|now| Arc::ptr_eq(now, colors) || now == colors)
+        {
+            state.colors.shown = Some(Arc::clone(colors));
+            self.colors_revision.fetch_add(1, Ordering::Release);
+            // One whose mode is not known yet has not asked either.
+            if state.colors.subscribed.is_some() && !state.colors.settling {
+                state.colors.settling = true;
+                let _ = self.input.send(PaneRuntimeCommand::ColorsChanged);
+            }
+        }
+    }
+
+    /// Wait until the pane's colors stay as they are, then queue telling its program.
+    pub(super) async fn settle_colors(pane: Weak<Self>) {
+        let revision = || Some(pane.upgrade()?.colors_revision.load(Ordering::Acquire));
+        let mut before = revision();
+        while before.is_some() {
+            bmux_plugin_sdk::rt::time::sleep(COLORS_SETTLE).await;
+            let now = revision();
+            if now == before {
+                break;
+            }
+            before = now;
+        }
+        if let Some(pane) = pane.upgrade() {
+            pane.colors_settled();
+        }
+    }
+
+    fn colors_settled(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.colors.settling = false;
+            let _ = self.input.send(PaneRuntimeCommand::Colors);
+        }
+    }
+
+    /// The colors the pane is shown in, when they changed since `seen`.
+    pub(super) fn colors_since(&self, seen: &mut u64) -> Option<ReportedColors> {
+        let revision = self.colors_revision.load(Ordering::Acquire);
+        if revision == *seen {
+            return None;
+        }
+        *seen = revision;
+        self.state.lock().ok()?.colors.shown.as_deref().cloned()
+    }
+
+    /// The program's mode 2031, as its output left it. Unlike with focus, one that sets it asks
+    /// for what there is itself (`CSI ? 996 n`).
+    pub(super) fn set_color_updates(&self, wanted: bool, dark: bool) {
+        if let Ok(mut state) = self.state.lock() {
+            let colors = &mut state.colors;
+            if wanted && colors.subscribed.is_none() {
+                colors.known.clone_from(&colors.shown);
+            }
+            colors.subscribed = wanted.then_some(dark);
+        }
+    }
+
+    /// What to write for a change of colors, held back as [`Self::event`] is.
+    pub(super) fn colors_event(&self, stalled: bool) -> Option<&'static [u8]> {
+        let mut state = self.state.lock().ok()?;
+        let waits = stalled || state.paste.open;
+        let colors = &mut state.colors;
+        let news = colors.subscribed.filter(|_| colors.known != colors.shown);
+        colors.held = news.is_some() && waits;
+        let dark = news.filter(|_| !waits)?;
+        colors.known.clone_from(&colors.shown);
+        let dark = colors
+            .shown
+            .as_ref()
+            .and_then(|colors| colors.is_dark())
+            .unwrap_or(dark);
+        Some(color_scheme_report(dark))
     }
 
     /// The pane gained or lost focus, or still has what it had.
@@ -102,6 +216,9 @@ impl FocusEvents {
         // The focus the pane has now: a change newer than the one held may be queued already.
         if state.held.take().is_some() {
             self.queue(state.focused);
+        }
+        if std::mem::take(&mut state.colors.held) {
+            let _ = self.input.send(PaneRuntimeCommand::Colors);
         }
     }
 
@@ -181,6 +298,22 @@ impl<W: Write> Write for PasteWatch<W> {
 }
 
 impl SessionRuntimeManager {
+    /// Tell every pane the colors it is shown in. Only changes reach their programs.
+    pub(super) fn update_pane_colors(&self) {
+        if self.client_colors.is_empty() {
+            return;
+        }
+        for runtime in self.runtimes.values() {
+            // Every client that uses the session owns it in turn, whatever sizes it.
+            let owner = runtime.viewport_sizing.owner();
+            if let Some(colors) = owner.and_then(|client| self.client_colors.get(&client)) {
+                for pane in runtime.panes.values() {
+                    pane.focus_events.set_colors(colors);
+                }
+            }
+        }
+    }
+
     /// Tell every pane whether it has focus. Only changes reach their programs.
     pub(super) fn update_pane_focus(&self) {
         let mut focused = BTreeSet::new();
@@ -242,6 +375,35 @@ pub(crate) fn set_client_focus(
     });
 }
 
+/// Take what an attached client draws panes in.
+pub(crate) fn set_client_colors(
+    host: &PaneRuntimeHost,
+    client: ClientId,
+    colors: &ReportedColors,
+    chosen: bool,
+) -> Result<(), SessionRuntimeError> {
+    super::with_viewport_manager(host, |manager| {
+        let attached: BTreeSet<_> = manager
+            .runtimes
+            .values()
+            .flat_map(|runtime| runtime.attached_clients.iter().copied())
+            .collect();
+        manager
+            .client_colors
+            .retain(|client, _| attached.contains(client));
+        if !attached.contains(&client) {
+            return Err(SessionRuntimeError::NotAttached);
+        }
+        let colors = if chosen {
+            colors.over(&manager.reported_colors)
+        } else {
+            manager.reported_colors.over(colors)
+        };
+        manager.client_colors.insert(client, Arc::new(colors));
+        Ok(())
+    })
+}
+
 /// Look again at who has focus, after a client may no longer type.
 pub(crate) fn client_restricted(host: &PaneRuntimeHost) {
     let _ = super::with_viewport_manager(host, |manager| {
@@ -253,7 +415,58 @@ pub(crate) fn client_restricted(host: &PaneRuntimeHost) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use switchy_thread::sync::Arc;
+
+    /// A program that subscribed hears of a change of its colors once, when it settled, and never
+    /// inside a paste; one that did not is only answered in them.
+    #[test]
+    fn a_change_of_colors_is_told_to_who_asked() {
+        let (input, mut queued) = mpsc::unbounded_channel();
+        let told = Arc::new(FocusEvents::new(input));
+        let mut writer = PasteWatch::new(io::sink(), Arc::downgrade(&told));
+        let mut heard = || {
+            let mut heard = Vec::new();
+            while let Ok(command) = queued.try_recv() {
+                match command {
+                    // As once the time to settle is over.
+                    PaneRuntimeCommand::ColorsChanged => told.colors_settled(),
+                    PaneRuntimeCommand::Colors => heard.extend(told.colors_event(false)),
+                    _ => panic!("only colors change"),
+                }
+            }
+            heard
+        };
+        let ground = |background| {
+            Arc::new(ReportedColors {
+                background: Some(background),
+                ..ReportedColors::default()
+            })
+        };
+        let mut seen = 0;
+        assert_eq!(told.colors_since(&mut seen), None);
+        told.set_colors(&ground([250; 3]));
+        assert!(heard().is_empty(), "it did not ask");
+        assert_eq!(
+            told.colors_since(&mut seen).unwrap().background,
+            Some([250; 3])
+        );
+        assert_eq!(told.colors_since(&mut seen), None);
+
+        told.set_modes(false, true);
+        told.set_color_updates(true, false);
+        told.set_colors(&ground([250; 3]));
+        assert!(heard().is_empty(), "nothing changed");
+        told.set_colors(&ground([10; 3]));
+        assert_eq!(heard(), [color_scheme_report(true)]);
+        told.set_colors(&ground([250; 3]));
+        told.set_colors(&ground([10; 3]));
+        assert!(heard().is_empty(), "another client was only here for a moment");
+
+        writer.write_all(PASTE_START).unwrap();
+        told.set_colors(&ground([240; 3]));
+        assert!(heard().is_empty(), "held");
+        writer.write_all(PASTE_END).unwrap();
+        assert_eq!(heard(), [color_scheme_report(false)]);
+    }
 
     /// Focus that comes back while a paste holds its loss is the last a program hears of, also
     /// when the paste ends before the pane's input task saw the change.

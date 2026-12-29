@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use crate::ansi::{AnsiFrameDiffStats, write_ansi_frame_with_color_depth};
 use crate::buffer::Buffer;
-use crate::capabilities::{AnsiOutput, TerminalColorDepth, TerminalOutputFeatures};
+use crate::capabilities::{AnsiOutput, DefaultColors, TerminalColorDepth, TerminalOutputFeatures};
 use crate::damage::Damage;
 use crate::event::{Event, FocusEvent};
 use crate::focus::{FocusId, FocusTrap};
@@ -183,8 +183,10 @@ fn encode_painted_over(
     encoded.extend_from_slice(b"\x1b[?25l");
     for scroll in scrolls {
         let full = scroll.region.x == area.x && scroll.region.width == area.width;
-        crate::ansi::write_scroll(encoded, scroll.region, scroll.rows, full)?;
+        crate::ansi::write_scroll(encoded, scroll.region, scroll.rows, full, depth)?;
     }
+    let unstyled = encoded.len();
+    crate::ansi::begin_styles(encoded, depth)?;
     let mut style = crate::style::Style::new();
     let mut changed_cells = 0_usize;
     for y in area.y..area.bottom() {
@@ -206,7 +208,10 @@ fn encode_painted_over(
             changed_cells += write_painted_run(encoded, buffer, y, start, end, &mut style, depth)?;
         }
     }
-    crate::ansi::write_ansi_style(encoded, crate::style::Style::new(), depth)?;
+    if changed_cells == 0 {
+        encoded.truncate(unstyled);
+    }
+    crate::ansi::end_styles(encoded, depth)?;
     crate::ansi::write_ansi_cursor(encoded, cursor)?;
     Ok(DrawStats {
         changed_cells,
@@ -327,6 +332,15 @@ impl Written<'_> {
     }
 }
 
+/// Colors in place of the terminal's own.
+#[derive(Clone, Default)]
+struct StandIn {
+    /// `None` while there are none.
+    colors: Option<std::sync::Arc<DefaultColors>>,
+    /// They changed since the last frame: the next one writes every cell again.
+    changed: bool,
+}
+
 /// `Terminal` owns the previous frame buffer so repeated draws can use
 /// damage-aware flushing.
 pub struct Terminal<W> {
@@ -343,6 +357,7 @@ pub struct Terminal<W> {
     pointer_position: Option<Point>,
     pointer_context: PointerContext,
     output: AnsiOutput<'static>,
+    stand_in: StandIn,
     scroll_acceleration: ScrollRegionAcceleration,
     committed_damage: Damage,
     applied_scrolls: Vec<AppliedScroll>,
@@ -380,6 +395,13 @@ fn write_cursor_style<W: Write>(
         crate::frame::CursorStyle::DEFAULT,
         cursor.style,
     ))
+}
+
+/// `cursor` in the color that stands in for the terminal's, unless it has one of its own.
+fn styled_cursor(mut cursor: Cursor, defaults: Option<&DefaultColors>) -> Cursor {
+    let default = defaults.and_then(|defaults| defaults.cursor);
+    cursor.style.color = cursor.style.color.or(default);
+    cursor
 }
 
 /// The bytes that change a terminal's cursor from `from` to `to`.
@@ -475,7 +497,9 @@ impl<W: Write> Terminal<W> {
                     hyperlinks: false,
                 },
                 links: None,
+                defaults: None,
             },
+            stand_in: StandIn::default(),
             scroll_acceleration: ScrollRegionAcceleration::Off,
             committed_damage: Damage::None,
             applied_scrolls: Vec::new(),
@@ -501,6 +525,7 @@ impl<W: Write> Terminal<W> {
             pointer_position: self.pointer_position,
             pointer_context: self.pointer_context.clone(),
             output: self.output,
+            stand_in: self.stand_in.clone(),
             scroll_acceleration: self.scroll_acceleration,
             committed_damage: self.committed_damage.clone(),
             applied_scrolls: self.applied_scrolls.clone(),
@@ -535,6 +560,7 @@ impl<W: Write> Terminal<W> {
             pointer_position: self.pointer_position,
             pointer_context: self.pointer_context.clone(),
             output: self.output,
+            stand_in: self.stand_in.clone(),
             scroll_acceleration: self.scroll_acceleration,
             committed_damage: self.committed_damage.clone(),
             applied_scrolls: self.applied_scrolls.clone(),
@@ -554,6 +580,7 @@ impl<W: Write> Terminal<W> {
         self.committed_damage = staged.committed_damage;
         self.applied_scrolls = staged.applied_scrolls;
         self.cursor_style = staged.cursor_style;
+        self.stand_in.changed = staged.stand_in.changed;
     }
 
     /// Write raw control bytes (for example terminal capability queries)
@@ -637,6 +664,23 @@ impl<W: Write> Terminal<W> {
     /// it. Changing features does not repaint what is shown.
     pub const fn set_output_features(&mut self, features: TerminalOutputFeatures) {
         self.output.features = features;
+    }
+
+    /// Show `colors` in place of the terminal's own default and ANSI colors, also in cells
+    /// already on the screen: when they changed, the next frame writes every cell again, those
+    /// it does not paint from the last frame.
+    pub fn set_default_colors(&mut self, colors: &DefaultColors) {
+        let colors = (!colors.is_empty()).then_some(colors);
+        if self.stand_in.colors.as_deref() != colors {
+            self.stand_in.colors = colors.cloned().map(std::sync::Arc::new);
+            self.stand_in.changed = true;
+        }
+    }
+
+    /// The colors shown in place of the terminal's own, `None` while there are none.
+    #[must_use]
+    pub const fn default_colors(&self) -> Option<&std::sync::Arc<DefaultColors>> {
+        self.stand_in.colors.as_ref()
     }
 
     /// Color depth frames are reduced to when encoded.
@@ -1090,7 +1134,7 @@ impl<W: Write> Terminal<W> {
         };
         let links = self.state.painted_over_links(&painted_links, &buffer);
         let extra_output = match outcome {
-            Ok(extra_output) => extra_output,
+            Ok(extra_output) => extra_output || self.stand_in.changed,
             Err(rejection) => {
                 // The lent cells were painted but will not be shown: drop them, so the next
                 // frame repaints in full.
@@ -1131,6 +1175,7 @@ impl<W: Write> Terminal<W> {
             return Ok(None);
         }
         if !self.encoding {
+            self.stand_in.changed = false;
             // Changes are tracked for whoever mirrors the frame; nothing is written.
             let changed_cells = changes.marked_cells();
             self.over_storage = Some(changes);
@@ -1166,12 +1211,16 @@ impl<W: Write> Terminal<W> {
             .pointer_output
             .begin_present(self.pointer_capability, shape)
             .map_err(TryDrawError::Io)?;
+        let default_colors = self.stand_in.colors.clone();
         let depth = AnsiOutput {
             links: Some(&links),
+            defaults: default_colors.as_deref(),
             ..self.output
         };
+        let styled_cursor = cursor.map(|cursor| styled_cursor(cursor, default_colors.as_deref()));
         let synchronized = self.synchronized_output;
         let shown_cursor_style = self.cursor_style;
+        let recolored = self.stand_in.changed;
         let writer = &mut self.writer;
         let encoded = &mut self.encoded;
         let no_delta = ImageSceneDelta::default();
@@ -1191,7 +1240,7 @@ impl<W: Write> Terminal<W> {
                         }
                         false
                     }
-                };
+                } || recolored;
                 encoded.clear();
                 let stats = PresentationPhase::AnsiEncode.measure(
                     || -> io::Result<DrawStats> {
@@ -1204,7 +1253,7 @@ impl<W: Write> Terminal<W> {
                     Result::is_ok,
                 )?;
                 writer.write_all(encoded)?;
-                write_cursor_style(writer, shown_cursor_style, cursor)?;
+                write_cursor_style(writer, shown_cursor_style, styled_cursor)?;
                 let written = if repaint {
                     Written::All
                 } else {
@@ -1226,7 +1275,8 @@ impl<W: Write> Terminal<W> {
         self.over_storage = Some(changes);
         match result {
             Ok(stats) => {
-                if let Some(cursor) = cursor {
+                self.stand_in.changed = false;
+                if let Some(cursor) = styled_cursor {
                     self.cursor_style = Some(cursor.style);
                 }
                 self.state
@@ -1308,6 +1358,7 @@ impl<W: Write> Terminal<W> {
     /// Encode and commit an owned prepared frame through this terminal's writer.
     /// # Errors
     /// Returns output or hook errors without committing failed output.
+    #[allow(clippy::too_many_lines)] // One ordered frame: decide, encode, write, commit.
     pub fn draw_prepared_with_output_hooks(
         &mut self,
         prepared: Option<PreparedPresentation>,
@@ -1347,8 +1398,13 @@ impl<W: Write> Terminal<W> {
         let writer = &mut self.writer;
         let encoded = &mut self.encoded;
         let scroll_model = &mut self.scroll_model;
-        let depth = self.output;
+        let default_colors = self.stand_in.colors.clone();
+        let depth = AnsiOutput {
+            defaults: default_colors.as_deref(),
+            ..self.output
+        };
         let synchronized = self.synchronized_output;
+        let recolored = self.stand_in.changed;
         let mut applied = Vec::new();
         let result = self
             .state
@@ -1376,7 +1432,7 @@ impl<W: Write> Terminal<W> {
                             || -> io::Result<DrawStats> {
                                 let (stats, scrolled) = encode_frame(
                                     encoded,
-                                    previous.filter(|_| !repaint),
+                                    previous.filter(|_| !repaint && !recolored),
                                     prepared,
                                     depth,
                                     &scrolls,
@@ -1388,7 +1444,13 @@ impl<W: Write> Terminal<W> {
                             Result::is_ok,
                         )?;
                         writer.write_all(encoded)?;
-                        write_cursor_style(writer, self.cursor_style, prepared.cursor())?;
+                        write_cursor_style(
+                            writer,
+                            self.cursor_style,
+                            prepared
+                                .cursor()
+                                .map(|cursor| styled_cursor(cursor, default_colors.as_deref())),
+                        )?;
                         overlay(writer, prepared.image_scene(), prepared.image_delta())?;
                         restore_prepared_cursor(writer, prepared)?;
                         if let Some(transaction) = &transaction {
@@ -1413,16 +1475,18 @@ impl<W: Write> Terminal<W> {
         if result.is_ok() {
             self.committed_damage = damage;
             self.applied_scrolls = applied;
+            self.stand_in.changed = false;
         }
         self.note_cursor_style(result.is_ok());
         result
     }
 
     /// Remember the cursor style the frame just written left the terminal drawing.
-    const fn note_cursor_style(&mut self, written: bool) {
+    fn note_cursor_style(&mut self, written: bool) {
         if !written {
             self.cursor_style = None;
         } else if let Some(cursor) = self.state.cursor() {
+            let cursor = styled_cursor(cursor, self.stand_in.colors.as_deref());
             self.cursor_style = Some(cursor.style);
         }
     }
@@ -1640,6 +1704,71 @@ mod tests {
         assert_eq!(
             super::cursor_style_sequence(CursorStyle::DEFAULT, CursorStyle::DEFAULT),
             b""
+        );
+    }
+
+    /// Colors in place of the terminal's own reach every cell that names none, the rows a scroll
+    /// exposes and the cursor, are written once per change, and leave the terminal in its own.
+    #[test]
+    fn default_colors_stand_in_for_the_terminals_own() {
+        use crate::capabilities::DefaultColors;
+        let area = Rect::new(0, 0, 4, 2);
+        let mut terminal = Terminal::new(Vec::new(), area);
+        let draw = |terminal: &mut Terminal<Vec<u8>>| {
+            terminal.writer_mut().clear();
+            terminal
+                .draw(|cx| {
+                    let yellow = Style::new().fg(crate::style::Color::Yellow);
+                    cx.write_line(LocalRect::new(0, 0, 1, 1), &crate::text::Line::from("a"));
+                    cx.write_line_with_fallback_style(
+                        LocalRect::new(1, 0, 1, 1),
+                        &crate::text::Line::from("b"),
+                        yellow,
+                    );
+                    cx.set_cursor(Point::new(1, 1), true);
+                })
+                .unwrap();
+            String::from_utf8(terminal.writer().clone()).unwrap()
+        };
+        let own = draw(&mut terminal);
+        assert!(!own.contains("48;2"), "{own:?}");
+
+        let mut colors = DefaultColors {
+            foreground: Some([1, 2, 3]),
+            background: Some([250, 251, 252]),
+            cursor: Some([9, 8, 7]),
+            ..DefaultColors::default()
+        };
+        colors.ansi[3] = Some([100, 80, 0]);
+        terminal.set_default_colors(&colors);
+        let themed = draw(&mut terminal);
+        assert!(themed.contains("48;2;250;251;252"), "{themed:?}");
+        assert!(themed.contains("38;2;1;2;3"), "{themed:?}");
+        assert!(themed.contains("38;2;100;80;0"), "{themed:?}");
+        assert!(themed.contains("\x1b]12;#090807\x1b\\"), "{themed:?}");
+        let last = themed.rfind('m').unwrap();
+        assert!(themed[..=last].ends_with("\x1b[0m"), "{themed:?}");
+
+        terminal.set_default_colors(&colors);
+        assert!(!draw(&mut terminal).contains("100;80;0"), "nothing changed");
+
+        let mut scroll = Vec::new();
+        let output = crate::capabilities::AnsiOutput {
+            defaults: Some(&colors),
+            ..crate::capabilities::TerminalColorDepth::TrueColor.into()
+        };
+        crate::ansi::write_scroll(&mut scroll, area, 1, true, output).unwrap();
+        let scroll = String::from_utf8(scroll).unwrap();
+        assert!(
+            scroll.find("48;2;250;251;252").unwrap() < scroll.find("\x1b[1S").unwrap(),
+            "{scroll:?}"
+        );
+
+        terminal.set_default_colors(&DefaultColors::default());
+        let back = draw(&mut terminal);
+        assert!(
+            back.contains("\x1b]112\x1b\\") && !back.contains("48;2"),
+            "{back:?}"
         );
     }
 

@@ -106,6 +106,9 @@ pub struct TerminalProtocolEngine {
 pub struct ReportedColors {
     pub foreground: Option<[u8; 3]>,
     pub background: Option<[u8; 3]>,
+    /// The cursor's (`OSC 12`); the foreground where unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<[u8; 3]>,
     /// The 16 ANSI colors, by index; absent entries report [`DEFAULT_ANSI`].
     pub palette: Vec<Option<[u8; 3]>>,
 }
@@ -135,6 +138,27 @@ pub fn default_palette_color(index: u8) -> [u8; 3] {
 }
 
 impl ReportedColors {
+    /// Whether they are those of a dark terminal; `None` without a background.
+    #[must_use]
+    pub fn is_dark(&self) -> Option<bool> {
+        self.background.map(is_dark)
+    }
+
+    /// These colors, with those of `under` where they name none.
+    #[must_use]
+    pub fn over(&self, under: &Self) -> Self {
+        let entries = self.palette.len().max(under.palette.len());
+        let entry = |colors: &Self, index| colors.palette.get(index).copied().flatten();
+        Self {
+            foreground: self.foreground.or(under.foreground),
+            background: self.background.or(under.background),
+            cursor: self.cursor.or(under.cursor),
+            palette: (0..entries)
+                .map(|index| entry(self, index).or_else(|| entry(under, index)))
+                .collect(),
+        }
+    }
+
     /// The colors in `foreground`, `background` and `palette` written as `#rrggbb` (or `#rgb`).
     ///
     /// # Errors
@@ -152,6 +176,7 @@ impl ReportedColors {
         Ok(Self {
             foreground: foreground.map(parse).transpose()?,
             background: background.map(parse).transpose()?,
+            cursor: None,
             palette: palette
                 .iter()
                 .map(|text| parse(text).map(Some))
@@ -197,6 +222,10 @@ pub fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
     Some([digit(0, width)?, digit(1, width)?, digit(2, width)?])
 }
 
+fn is_dark([r, g, b]: [u8; 3]) -> bool {
+    u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 < 128_000
+}
+
 /// An `OSC` color reply's color: `rgb:rrrr/gggg/bbbb`.
 fn osc_rgb([r, g, b]: [u8; 3]) -> String {
     format!("rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}")
@@ -213,6 +242,7 @@ impl TerminalProtocolEngine {
             colors: ReportedColors {
                 foreground: None,
                 background: None,
+                cursor: None,
                 palette: Vec::new(),
             },
         }
@@ -225,13 +255,29 @@ impl TerminalProtocolEngine {
         self
     }
 
+    /// Report `colors` from now on.
+    pub fn set_colors(&mut self, colors: ReportedColors) {
+        self.colors = colors;
+    }
+
+    /// Whether the terminal is a dark one: what programs that ask for the color scheme
+    /// (`CSI ? 996 n`) are told.
+    #[must_use]
+    pub fn is_dark(&self) -> bool {
+        is_dark(self.color(ColorSlot::Background))
+    }
+
     /// The color the terminal has for `slot`: the configured one, else the profile's.
     fn color(&self, slot: ColorSlot) -> [u8; 3] {
         match slot {
-            ColorSlot::Foreground | ColorSlot::Cursor => self
+            ColorSlot::Foreground => self
                 .colors
                 .foreground
                 .unwrap_or_else(|| foreground_color(self.profile)),
+            ColorSlot::Cursor => self
+                .colors
+                .cursor
+                .unwrap_or_else(|| self.color(ColorSlot::Foreground)),
             ColorSlot::Background => self
                 .colors
                 .background
@@ -468,6 +514,10 @@ impl TerminalProtocolEngine {
                 "csi_dec_dsr_cursor_position",
                 dec_dsr_cursor_response(terminal.cursor_position()),
             )),
+            (b"?", 'n', [996]) => Some((
+                "csi_color_scheme_report",
+                color_scheme_report(self.is_dark()).to_vec(),
+            )),
             (b"?$", 'p', _) if !is_default(values) => Some((
                 "csi_dec_mode_report",
                 mode_reports("?", values, |mode| self.dec_mode_status(mode, terminal)),
@@ -487,6 +537,17 @@ impl TerminalProtocolEngine {
             2004 if !self.bracketed_paste_supported => 0,
             _ => mode_status(terminal.dec_mode(mode)),
         }
+    }
+}
+
+/// The report of a dark or light color scheme: the answer to `CSI ? 996 n`, and what a program
+/// that set mode 2031 is sent when the terminal's colors change.
+#[must_use]
+pub const fn color_scheme_report(dark: bool) -> &'static [u8] {
+    if dark {
+        b"\x1b[?997;1n"
+    } else {
+        b"\x1b[?997;2n"
     }
 }
 

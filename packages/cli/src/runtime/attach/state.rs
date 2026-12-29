@@ -1243,6 +1243,10 @@ pub struct AttachViewState {
     pub(super) replay_log: super::replay_log::ReplayLog,
     /// Presents frames on the host through a `bmux_tui` terminal from what the renderer captures.
     pub(super) terminal_presenter: bmux_attach_pipeline::frame_presenter::FramePresenter,
+    /// The colors `terminal_presenter` shows in place of the terminal's own.
+    pub(super) terminal_colors: bmux_appearance::RuntimeTerminalColors,
+    /// The default colors the host terminal said it has when asked at the start.
+    pub(super) host_colors: bmux_tui::capabilities::TerminalColorReport,
     /// The frame being rendered is presented through `terminal_presenter`.
     pub(super) presenting: bool,
     /// Render extensions' retained intent, sampled before each frame.
@@ -2089,6 +2093,8 @@ impl AttachViewState {
             replay_log: super::replay_log::ReplayLog::from_env(),
             presenting: false,
             terminal_presenter: bmux_attach_pipeline::frame_presenter::FramePresenter::new(),
+            terminal_colors: bmux_appearance::RuntimeTerminalColors::default(),
+            host_colors: bmux_tui::capabilities::TerminalColorReport::default(),
             retained_extensions:
                 bmux_attach_pipeline::retained_extensions::RetainedExtensions::default(),
             prepared_extensions: None,

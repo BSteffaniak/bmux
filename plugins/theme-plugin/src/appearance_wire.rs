@@ -141,6 +141,8 @@ impl From<runtime::RuntimeAppearance> for wire::Appearance {
             status,
             content_effects,
             modes,
+            // Read with `theme-state-v2`.
+            terminal: _,
         } = value;
         Self {
             foreground,

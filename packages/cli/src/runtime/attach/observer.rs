@@ -875,6 +875,7 @@ fn deliver_prepared_inner(
             view.retained_compositor.surfaces().len()
         );
     }
+    prepared.set_default_colors(view.terminal_presenter.default_colors().cloned());
     let active = view
         .plugin_focus
         .focused()

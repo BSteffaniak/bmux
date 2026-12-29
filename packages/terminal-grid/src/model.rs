@@ -366,6 +366,10 @@ pub struct ProtocolState {
     /// Kept as `focus_events` is.
     #[serde(skip)]
     pub alternate_scroll_off: bool,
+    /// Whether the program asked to be told when the terminal's colors change (mode 2031).
+    /// Kept as `focus_events` is.
+    #[serde(skip)]
+    pub color_scheme_updates: bool,
     #[serde(default)]
     pub mouse_x10: bool,
     #[serde(default)]
@@ -2349,6 +2353,13 @@ impl TerminalGrid {
     pub(crate) fn set_focus_events(&mut self, enabled: bool) {
         if self.protocol.focus_events != enabled {
             self.protocol.focus_events = enabled;
+            self.bump_revision();
+        }
+    }
+
+    pub(crate) fn set_color_scheme_updates(&mut self, enabled: bool) {
+        if self.protocol.color_scheme_updates != enabled {
+            self.protocol.color_scheme_updates = enabled;
             self.bump_revision();
         }
     }

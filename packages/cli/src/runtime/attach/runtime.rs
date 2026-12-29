@@ -229,6 +229,11 @@ pub trait AttachTerminal: Write {
     fn detect_left_right_margins(&mut self) -> Option<bool> {
         None
     }
+
+    /// The default colors the host terminal says it has; none when it does not say.
+    fn detect_colors(&mut self) -> bmux_tui::capabilities::TerminalColorReport {
+        bmux_tui::capabilities::TerminalColorReport::default()
+    }
 }
 
 trait AttachHost {
@@ -374,6 +379,11 @@ trait AttachHost {
         None
     }
 
+    /// The default colors the host terminal says it has; none when it does not say.
+    fn detect_colors(&mut self) -> bmux_tui::capabilities::TerminalColorReport {
+        bmux_tui::capabilities::TerminalColorReport::default()
+    }
+
     /// Embedding notification after the authoritative attachment commits.
     fn attachment_committed(&mut self) {}
 }
@@ -474,6 +484,9 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     }
     fn detect_left_right_margins(&mut self) -> Option<bool> {
         self.0.detect_left_right_margins()
+    }
+    fn detect_colors(&mut self) -> bmux_tui::capabilities::TerminalColorReport {
+        self.0.detect_colors()
     }
 }
 
@@ -1864,6 +1877,7 @@ async fn native_committed_text(
 struct StartupTerminalProbe {
     da1_sixel: bool,
     left_right_margins: Option<bool>,
+    colors: bmux_tui::capabilities::TerminalColorReport,
 }
 
 pub struct RealAttachTerminal {
@@ -2574,15 +2588,50 @@ impl AttachTerminal for RealAttachTerminal {
     fn detect_left_right_margins(&mut self) -> Option<bool> {
         self.ensure_startup_probe().left_right_margins
     }
+
+    fn detect_colors(&mut self) -> bmux_tui::capabilities::TerminalColorReport {
+        self.ensure_startup_probe().colors
+    }
 }
 
-/// Combined startup query: `DECRQM` for `DECLRMM` (`CSI ? 69 $ p`) followed by
-/// `DA1` (`CSI c`) as a sentinel. Terminals process queries in FIFO order, so a
+/// Combined startup query: `DECRQM` for `DECLRMM` (`CSI ? 69 $ p`) and the default colors
+/// (`OSC 10` and `OSC 11`) followed by `DA1` (`CSI c`) as a sentinel. Terminals process queries in FIFO order, so a
 /// `DA1` reply tells us immediately whether a `DECRPM` reply was emitted without
 /// adding extra startup latency on terminals that ignore `DECRQM`.
+///
+/// An answer that comes after the probe's time is read as input. The Unix input parser drops
+/// replies to all of these; the Windows one would type the colors, so they are not asked there.
+#[cfg(any(not(windows), feature = "simulator"))]
+const STARTUP_CAPABILITY_QUERY: &[u8] = b"\x1b[?69$p\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
+#[cfg(all(windows, not(feature = "simulator")))]
 const STARTUP_CAPABILITY_QUERY: &[u8] = b"\x1b[?69$p\x1b[c";
 const STARTUP_PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 const STARTUP_PROBE_MAX_BYTES: usize = 1024;
+/// How much longer the probe waits for the rest of a reply that has begun, which would be
+/// typed text to whoever reads input next.
+#[cfg(any(unix, feature = "simulator"))]
+const STARTUP_PROBE_REST: Duration = Duration::from_millis(500);
+
+/// How long the probe still waits after `response`, asked at `started`.
+#[cfg(any(unix, feature = "simulator"))]
+fn startup_probe_left(started: Instant, response: &[u8]) -> Duration {
+    let begun =
+        response
+            .iter()
+            .rposition(|byte| *byte == 0x1b)
+            .is_some_and(|start| match &response[start + 1..] {
+                [] => true,
+                [b']', body @ ..] => !body.contains(&0x07),
+                [b'[', body @ ..] => !body.iter().any(|byte| (0x40..=0x7e).contains(byte)),
+                _ => false,
+            });
+    let wait = if begun {
+        STARTUP_PROBE_TIMEOUT + STARTUP_PROBE_REST
+    } else {
+        STARTUP_PROBE_TIMEOUT
+    };
+    (started + wait).saturating_duration_since(switchy_time::instant_now())
+}
 
 #[cfg(all(unix, not(feature = "simulator")))]
 fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
@@ -2594,13 +2643,16 @@ fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
         return StartupTerminalProbe::default();
     }
 
-    let deadline = switchy_time::instant_now() + STARTUP_PROBE_TIMEOUT;
+    let started = switchy_time::instant_now();
     let stdin_fd = switchy_process::stdin().as_raw_fd();
     let mut response = Vec::new();
 
-    while switchy_time::instant_now() < deadline && response.len() < STARTUP_PROBE_MAX_BYTES {
-        let remaining = deadline.saturating_duration_since(switchy_time::instant_now());
-        let millis = i32::try_from(remaining.as_millis().min(100)).unwrap_or(100);
+    while response.len() < STARTUP_PROBE_MAX_BYTES {
+        let left = startup_probe_left(started, &response);
+        if left.is_zero() {
+            break;
+        }
+        let millis = i32::try_from(left.as_millis()).unwrap_or(100);
 
         let mut pollfd = libc::pollfd {
             fd: stdin_fd,
@@ -2698,10 +2750,10 @@ fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
     let Ok(mut terminal) = Terminal::open() else {
         return StartupTerminalProbe::default();
     };
-    let deadline = switchy_time::instant_now() + STARTUP_PROBE_TIMEOUT;
+    let started = switchy_time::instant_now();
     let mut response = Vec::new();
     while response.len() < STARTUP_PROBE_MAX_BYTES && parse_da1_response(&response).is_none() {
-        let left = deadline.saturating_duration_since(switchy_time::instant_now());
+        let left = startup_probe_left(started, &response);
         let mut buffer = [0u8; 256];
         match terminal.wait(&mut buffer, Some(left)) {
             TerminalInput::Read(0) | TerminalInput::TimedOut => break,
@@ -2716,9 +2768,26 @@ fn parse_startup_terminal_probe(response: &[u8]) -> StartupTerminalProbe {
     let da1_sixel = parse_da1_response(response).is_some_and(|attrs| attrs.contains(&4));
     let left_right_margins =
         bmux_tui::capabilities::TerminalCapabilities::parse_left_right_margins_reply(response);
+    let mut colors = bmux_tui::capabilities::TerminalColorReport::default();
+    for (start, _) in response
+        .windows(2)
+        .enumerate()
+        .filter(|(_, bytes)| bytes == b"\x1b]")
+    {
+        // Up to its terminator: `BEL`, or the `ST` that begins with the next `ESC`.
+        let reply = &response[start..];
+        if let Some(end) = reply[2..]
+            .iter()
+            .position(|byte| matches!(byte, 0x07 | 0x1b))
+        {
+            let end = end + if reply[end + 2] == 0x07 { 3 } else { 4 };
+            let _ = colors.observe(&reply[..end.min(reply.len())]);
+        }
+    }
     StartupTerminalProbe {
         da1_sixel,
         left_right_margins,
+        colors,
     }
 }
 
@@ -3028,6 +3097,11 @@ struct ActiveAppearanceForScopeRequest {
     attributes: BTreeMap<String, String>,
 }
 
+#[derive(Debug, serde::Serialize)]
+struct ActiveLookForCwdRequest {
+    cwd: String,
+}
+
 /// Pull the theme plugin's retained runtime appearance on attach startup.
 ///
 /// Server-side state forwarders only propagate future state changes to
@@ -3036,7 +3110,50 @@ struct ActiveAppearanceForScopeRequest {
 async fn typed_active_runtime_appearance_attach(
     client: &mut StreamingBmuxClient,
 ) -> std::result::Result<RuntimeAppearance, ClientError> {
-    typed_runtime_appearance_service(client, "active-appearance", &()).await
+    typed_look(client, ("active-look", &()), ("active-appearance", &())).await
+}
+
+/// The appearance and the colors in place of the terminal's own, as the theme plugin answers
+/// them together.
+#[derive(serde::Deserialize)]
+struct Look {
+    appearance: RuntimeAppearance,
+    terminal: bmux_appearance::RuntimeTerminalColors,
+}
+
+/// Ask for a whole look; a server from before there was one has the appearance alone.
+async fn typed_look<Request, Before>(
+    client: &mut StreamingBmuxClient,
+    (operation, request): (&str, &Request),
+    (before, request_before): (&str, &Before),
+) -> std::result::Result<RuntimeAppearance, ClientError>
+where
+    Request: serde::Serialize + Sync,
+    Before: serde::Serialize + Sync,
+{
+    match typed_theme_service::<_, Look>(
+        client,
+        ("theme-state-v2", THEME_LOOK_CONTRACT),
+        operation,
+        request,
+    )
+    .await
+    {
+        Ok(look) => Ok(RuntimeAppearance {
+            terminal: look.terminal,
+            ..look.appearance
+        }),
+        Err(error) if error.is_service_absent() => {
+            typed_theme_service(
+                client,
+                ("theme-state", THEME_CONTRACT),
+                before,
+                request_before,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Read this attachment's appearance from the theme plugin and publish it on `events`. Reading
@@ -3094,39 +3211,40 @@ async fn typed_active_runtime_appearance_for_cwd_attach(
     client: &mut StreamingBmuxClient,
     cwd: &str,
 ) -> std::result::Result<RuntimeAppearance, ClientError> {
-    typed_active_runtime_appearance_for_scope_attach(
+    typed_look(
         client,
-        "pane",
-        BTreeMap::from([("cwd".to_string(), cwd.to_string())]),
+        (
+            "active-look-for-cwd",
+            &ActiveLookForCwdRequest {
+                cwd: cwd.to_string(),
+            },
+        ),
+        (
+            "active-appearance-for-scope",
+            &ActiveAppearanceForScopeRequest {
+                scope: "pane".to_string(),
+                attributes: BTreeMap::from([("cwd".to_string(), cwd.to_string())]),
+            },
+        ),
     )
     .await
 }
 
-async fn typed_active_runtime_appearance_for_scope_attach(
-    client: &mut StreamingBmuxClient,
-    scope: impl Into<String>,
-    attributes: BTreeMap<String, String>,
-) -> std::result::Result<RuntimeAppearance, ClientError> {
-    typed_runtime_appearance_service(
-        client,
-        "active-appearance-for-scope",
-        &ActiveAppearanceForScopeRequest {
-            scope: scope.into(),
-            attributes,
-        },
-    )
-    .await
-}
-
-/// The theme service's contract, in builds that include the theme plugin.
+/// The theme services' contracts, in builds that include the theme plugin.
 #[cfg(feature = "bundled-plugin-theme")]
 const THEME_CONTRACT: Option<&[u8]> = Some(bmux_theme_plugin::SERVICE_CONTRACT);
 #[cfg(not(feature = "bundled-plugin-theme"))]
 const THEME_CONTRACT: Option<&[u8]> = None;
+#[cfg(feature = "bundled-plugin-theme")]
+const THEME_LOOK_CONTRACT: Option<&[u8]> =
+    Some(bmux_theme_plugin::theme_state_v2::SERVICE_CONTRACT);
+#[cfg(not(feature = "bundled-plugin-theme"))]
+const THEME_LOOK_CONTRACT: Option<&[u8]> = None;
 
 /// `payload` with the theme service's `contract`. A build without the theme plugin has none,
 /// so it cannot ask: to it the plugin is absent, which leaves the baseline appearance.
 fn checked_theme_request(
+    interface: &str,
     contract: Option<&[u8]>,
     payload: &[u8],
 ) -> std::result::Result<Vec<u8>, ClientError> {
@@ -3134,12 +3252,13 @@ fn checked_theme_request(
         return Err(ClientError::ServerError {
             code: bmux_ipc::ErrorCode::NotFound,
             // Worded as a server without the plugin answers, so that both count as absent.
-            message: "no provider for service interface='theme-state': this build does not \
-                      include the theme plugin's contract"
-                .to_string(),
+            message: format!(
+                "no provider for service interface='{interface}': this build does not include \
+                 the theme plugin's contract"
+            ),
         });
     };
-    bmux_plugin_sdk::service_contract::encode("theme-state", contract, payload).map_err(|error| {
+    bmux_plugin_sdk::service_contract::encode(interface, contract, payload).map_err(|error| {
         ClientError::ServerError {
             code: bmux_ipc::ErrorCode::Internal,
             message: format!("checking theme request: {error}"),
@@ -3147,13 +3266,15 @@ fn checked_theme_request(
     })
 }
 
-async fn typed_runtime_appearance_service<Request>(
+async fn typed_theme_service<Request, Response>(
     client: &mut StreamingBmuxClient,
+    (interface, contract): (&str, Option<&[u8]>),
     operation: &str,
     request: &Request,
-) -> std::result::Result<RuntimeAppearance, ClientError>
+) -> std::result::Result<Response, ClientError>
 where
     Request: serde::Serialize + Sync,
+    Response: serde::de::DeserializeOwned,
 {
     let payload = bmux_plugin_sdk::encode_service_message(request).map_err(|error| {
         ClientError::ServerError {
@@ -3163,7 +3284,7 @@ where
     })?;
     let checked = bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(client);
     let payload = if checked {
-        checked_theme_request(THEME_CONTRACT, &payload)?
+        checked_theme_request(interface, contract, &payload)?
     } else {
         payload
     };
@@ -3171,7 +3292,7 @@ where
         .invoke_service_raw(
             "bmux.theme.read",
             InvokeServiceKind::Query,
-            "theme-state",
+            interface,
             operation,
             payload,
         )
@@ -3186,13 +3307,13 @@ where
     } else {
         &response_bytes
     };
-    decode_runtime_appearance_response(operation, response_bytes)
+    decode_theme_response(operation, response_bytes)
 }
 
-fn decode_runtime_appearance_response(
+fn decode_theme_response<Response: serde::de::DeserializeOwned>(
     operation: &str,
     response_bytes: &[u8],
-) -> std::result::Result<RuntimeAppearance, ClientError> {
+) -> std::result::Result<Response, ClientError> {
     bmux_plugin_sdk::decode_service_message(response_bytes).map_err(|error| {
         ClientError::ServerError {
             code: bmux_ipc::ErrorCode::Internal,
@@ -8740,6 +8861,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             "resolved host left/right margin capability"
         );
     }
+    view_state.host_colors = terminal.detect_colors();
 
     let mut pane_output_pending = false;
     #[cfg(any(
@@ -8833,6 +8955,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let mut catalog_refresh = super::background_call::BackgroundCall::new();
     let mut catalog_retry = super::background_call::Backoff::default();
     let mut owner_refresh = super::background_call::BackgroundCall::new();
+    let mut color_report = super::terminal_colors::ColorReport::default();
     let output_caught_up = terminal.output_caught_up();
     // A frame was due while the host was still taking the last one; render it when it catches up.
     let mut render_deferred = false;
@@ -8874,6 +8997,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
         }
         view_state.retire_input_kept_status();
+        color_report.update(&view_state, &runtime_appearance.terminal);
         publish_attached_session(terminal, &view_state, deferred_host_event.as_ref());
         #[cfg(test)]
         terminal.observe_scrollback(view_state.scrollback_active());
@@ -9636,6 +9760,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 view_state.output_push.retry.elapse(now);
                 only_draws = true;
             }
+            () = color_report.finished() => only_draws = true,
             owner = owner_refresh.finished() => {
                 if let Ok(owner) = owner {
                     super::viewport_owner::refreshed(&mut view_state, owner);
@@ -11366,6 +11491,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     catalog_refresh.cancel();
     catalog_retry.answered();
     owner_refresh.cancel();
+    color_report.reconnected();
     #[cfg(any(
         feature = "image-sixel",
         feature = "image-kitty",
@@ -12125,12 +12251,11 @@ async fn handle_attach_stream_server_event(
                         status_background = %appearance.status.background,
                         "attach received forwarded runtime appearance update",
                     );
+                    // The loop takes it from there and redraws: a frame before that would still
+                    // be in the old colors.
                     let _ = view_state
                         .presentation_events
                         .publish_state(&RUNTIME_APPEARANCE_STATE_KIND, appearance);
-                    view_state
-                        .dirty
-                        .mark_full_frame(AttachDirtySource::AppearanceChanged);
                 }
                 Err(error) => {
                     switchy_log::warn!(
@@ -17545,6 +17670,26 @@ struct PaintedFrame {
     pending_cursor_state: Option<bmux_attach_pipeline::AttachCursorState>,
 }
 
+/// `colors` as the terminal draws them; one that is no color stays the terminal's own.
+fn default_colors(
+    colors: &bmux_appearance::RuntimeTerminalColors,
+) -> bmux_tui::capabilities::DefaultColors {
+    let color = |text: &Option<String>| {
+        text.as_deref()
+            .and_then(bmux_terminal_protocol::parse_hex_color)
+    };
+    let mut ansi = [None; 16];
+    for (slot, text) in ansi.iter_mut().zip(&colors.palette) {
+        *slot = bmux_terminal_protocol::parse_hex_color(text);
+    }
+    bmux_tui::capabilities::DefaultColors {
+        foreground: color(&colors.foreground),
+        background: color(&colors.background),
+        cursor: color(&colors.cursor),
+        ansi,
+    }
+}
+
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn render_attach_frame_inner(
     terminal_writer: Option<&mut dyn Write>,
@@ -17724,6 +17869,10 @@ fn render_attach_frame_inner(
             .output_features
             .unwrap_or_else(host_output_features),
     );
+    if view_state.terminal_colors != runtime_appearance.terminal {
+        view_state.terminal_colors = runtime_appearance.terminal.clone();
+        presenter.set_default_colors(&default_colors(&view_state.terminal_colors));
+    }
     #[cfg(any(
         feature = "image-sixel",
         feature = "image-kitty",
@@ -33954,23 +34103,28 @@ mod tests {
     fn appearance_startup_accepts_only_typed_payloads() {
         let appearance = RuntimeAppearance::default();
         let bytes = bmux_plugin_sdk::encode_service_message(&appearance).unwrap();
-        let decoded = decode_runtime_appearance_response("active-appearance", &bytes).unwrap();
+        let decoded: RuntimeAppearance =
+            decode_theme_response("active-appearance", &bytes).unwrap();
         assert_eq!(
             serde_json::to_value(decoded).unwrap(),
             serde_json::to_value(&appearance).unwrap()
         );
         let positional = bmux_codec::to_positional_vec(&appearance).unwrap();
-        assert!(decode_runtime_appearance_response("active-appearance", &positional).is_err());
-        assert!(decode_runtime_appearance_response("active-appearance", b"invalid").is_err());
+        assert!(
+            decode_theme_response::<RuntimeAppearance>("active-appearance", &positional).is_err()
+        );
+        assert!(
+            decode_theme_response::<RuntimeAppearance>("active-appearance", b"invalid").is_err()
+        );
     }
 
     /// A frontend built without the theme plugin attaches with the baseline appearance
     /// instead of ending the attachment.
     #[test]
     fn a_build_without_the_theme_contract_treats_its_plugin_as_absent() {
-        let error = checked_theme_request(None, b"request").unwrap_err();
+        let error = checked_theme_request("theme-state", None, b"request").unwrap_err();
         assert!(error.is_service_absent(), "{error}");
-        let request = checked_theme_request(Some(&[7; 32]), b"request").unwrap();
+        let request = checked_theme_request("theme-state", Some(&[7; 32]), b"request").unwrap();
         assert_eq!(
             bmux_plugin_sdk::service_contract::decode_for("theme-state", &[7; 32], &request)
                 .unwrap(),
@@ -38533,6 +38687,7 @@ mod tests {
             StartupTerminalProbe {
                 da1_sixel: true,
                 left_right_margins: Some(true),
+                ..StartupTerminalProbe::default()
             }
         );
 
@@ -38543,6 +38698,7 @@ mod tests {
             StartupTerminalProbe {
                 da1_sixel: false,
                 left_right_margins: Some(true),
+                ..StartupTerminalProbe::default()
             }
         );
 
@@ -38552,6 +38708,7 @@ mod tests {
             StartupTerminalProbe {
                 da1_sixel: true,
                 left_right_margins: Some(false),
+                ..StartupTerminalProbe::default()
             }
         );
         assert_eq!(
@@ -38559,6 +38716,7 @@ mod tests {
             StartupTerminalProbe {
                 da1_sixel: false,
                 left_right_margins: Some(false),
+                ..StartupTerminalProbe::default()
             }
         );
 
@@ -38568,6 +38726,7 @@ mod tests {
             StartupTerminalProbe {
                 da1_sixel: true,
                 left_right_margins: None,
+                ..StartupTerminalProbe::default()
             }
         );
         assert_eq!(
@@ -38575,8 +38734,52 @@ mod tests {
             StartupTerminalProbe {
                 da1_sixel: true,
                 left_right_margins: None,
+                ..StartupTerminalProbe::default()
             }
         );
+    }
+
+    #[test]
+    fn the_startup_probe_waits_for_the_rest_of_a_reply_that_has_begun() {
+        let long_ago = switchy_time::instant_now()
+            .checked_sub(STARTUP_PROBE_TIMEOUT)
+            .unwrap();
+        for whole in [
+            &b""[..],
+            b"\x1b[?69;2$y",
+            b"\x1b]11;rgb:ffff/fafa/f0f0\x1b\\",
+            b"\x1b]11;rgb:ffff/fafa/f0f0\x07",
+        ] {
+            assert!(startup_probe_left(long_ago, whole).is_zero(), "{whole:?}");
+        }
+        for begun in [
+            &b"\x1b"[..],
+            b"\x1b[?69;2",
+            b"\x1b[?69;2$y\x1b]11;rgb:ff",
+            b"\x1b]11;rgb:ffff/fafa/f0f0\x1b",
+        ] {
+            assert!(!startup_probe_left(long_ago, begun).is_zero(), "{begun:?}");
+        }
+    }
+
+    #[test]
+    fn startup_terminal_probe_reads_the_terminals_colors() {
+        // One reply ends in `ST`, one in `BEL`; an unfinished one is no color.
+        let probe = parse_startup_terminal_probe(
+            b"\x1b[?69;2$y\x1b]10;rgb:2020/2020/2020\x1b\\\x1b]11;rgb:ffff/fafa/f0f0\x07\x1b[?62;4c",
+        );
+        assert!(probe.da1_sixel);
+        assert_eq!(probe.left_right_margins, Some(true));
+        assert_eq!(
+            probe.colors.foreground,
+            Some(bmux_color::Rgb::new(0x20, 0x20, 0x20))
+        );
+        assert_eq!(
+            probe.colors.background,
+            Some(bmux_color::Rgb::new(0xff, 0xfa, 0xf0))
+        );
+        let probe = parse_startup_terminal_probe(b"\x1b]11;rgb:ffff/fafa");
+        assert_eq!(probe.colors.background, None);
     }
 
     #[test]

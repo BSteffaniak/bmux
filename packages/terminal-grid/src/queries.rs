@@ -40,6 +40,7 @@ impl QueriedTerminal for TerminalGrid {
             1048 => self.saved_cursors.of(self.mode()).saved,
             2004 => protocol.bracketed_paste,
             2026 => self.synchronized_update(),
+            2031 => protocol.color_scheme_updates,
             8452 => self.sixel_modes().cursor_right,
             _ => return None,
         })
@@ -122,9 +123,9 @@ mod tests {
     use crate::model::{GridLimits, TerminalGrid};
     use bmux_terminal_protocol::QueriedTerminal;
 
-    const DEC_MODES: [u16; 21] = [
+    const DEC_MODES: [u16; 22] = [
         1, 6, 7, 9, 25, 47, 80, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1047, 1048, 1049,
-        2004, 2026, 8452,
+        2004, 2026, 2031, 8452,
     ];
 
     fn grid() -> TerminalGrid {

@@ -2100,6 +2100,9 @@ struct SessionRuntimeManager {
     /// Names clients gave themselves, shown to other clients as the owner of
     /// a session's size.
     client_labels: BTreeMap<ClientId, String>,
+    /// What programs in the panes each client shows are told of their colors (see
+    /// `focus_events`).
+    client_colors: BTreeMap<ClientId, Arc<bmux_terminal_protocol::ReportedColors>>,
     /// Clients whose terminal does not have focus (see `focus_events`).
     unfocused_clients: BTreeSet<ClientId>,
     pane_exit_tx: mpsc::UnboundedSender<PaneExitEvent>,
@@ -3020,6 +3023,10 @@ pub(crate) enum PaneRuntimeCommand {
     Reply(Vec<u8>),
     /// The pane gained or lost focus, for a program that wants to know (see `focus_events`).
     Focus(bool),
+    /// The colors the pane is shown in changed, for a program that wants to know: it is told
+    /// with [`Self::Colors`] once they settled.
+    ColorsChanged,
+    Colors,
     /// A producer fence must be ordered behind every already-admitted PTY write.
     InputFence(switchy_thread::sync::mpsc::SyncSender<()>),
     Input(Vec<u8>),
@@ -8657,6 +8664,7 @@ impl SessionRuntimeManager {
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            client_colors: BTreeMap::new(),
             unfocused_clients: BTreeSet::new(),
             pane_exit_tx,
             host,
@@ -10137,6 +10145,7 @@ impl SessionRuntimeManager {
                     let mut protocol_engine = TerminalProtocolEngine::new(protocol_profile)
                         .with_bracketed_paste_support(bracketed_paste_supported)
                         .with_colors(reported_colors);
+                    let mut colors_seen = 0;
                     let mut capture_handshake =
                         crate::capture_handshake::CaptureHandshake::with_marker(shell_marker_token.clone());
                     let mut reader_state = PaneReader::new(
@@ -10191,6 +10200,10 @@ impl SessionRuntimeManager {
                             Ok(bytes_read) => {
                                 if latency_trace {
                                     crate::latency_trace::pane("pane.pty_read", pane_id, bytes_read);
+                                }
+                                // What the chunk asks is answered in the colors of now.
+                                if let Some(colors) = focus_events_for_reader.colors_since(&mut colors_seen) {
+                                    protocol_engine.set_colors(colors);
                                 }
                                 // The raw bootstrap responder already answered this
                                 // execution's leading transport query. Keep it in
@@ -10312,6 +10325,10 @@ impl SessionRuntimeManager {
                                 }
                                 focus_events_for_reader
                                     .set_modes(modes.focus_events, modes.bracketed_paste);
+                                focus_events_for_reader.set_color_updates(
+                                    modes.color_scheme_updates,
+                                    protocol_engine.is_dark(),
+                                );
                                 let Ok(mut output) = reader_output.lock() else { break; };
                                 output.push_parsed(chunk, ChunkBoundary::of(&grid));
                                 #[cfg(feature = "simulator")]
@@ -10794,10 +10811,20 @@ impl SessionRuntimeManager {
                                     reply: true,
                                 }, &input_retired)).await
                             }
-                            Some(PaneRuntimeCommand::Focus(focused)) => {
-                                let event = focus_events_for_input
-                                    .upgrade()
-                                    .and_then(|focus| focus.event(focused, inputs.stalled()));
+                            Some(PaneRuntimeCommand::ColorsChanged) => {
+                                drop(bmux_plugin_sdk::rt::spawn(focus_events::FocusEvents::settle_colors(
+                                    focus_events_for_input.clone(),
+                                )));
+                                Ok(())
+                            }
+                            Some(command @ (PaneRuntimeCommand::Focus(_) | PaneRuntimeCommand::Colors)) => {
+                                let event = focus_events_for_input.upgrade().and_then(|told| {
+                                    if let PaneRuntimeCommand::Focus(focused) = command {
+                                        told.event(focused, inputs.stalled())
+                                    } else {
+                                        told.colors_event(inputs.stalled())
+                                    }
+                                });
                                 if let Some(event) = event {
                                     switchy_async::task::yield_after(inputs.offer(input_delivery::Input {
                                         bytes: event.to_vec(),
@@ -13086,6 +13113,7 @@ impl ServerSessionRuntimeAdapter {
         let hold_started = switchy_time::Instant::now();
         let result = f(&mut guard);
         guard.update_pane_focus();
+        guard.update_pane_colors();
         let revisions = std::mem::take(&mut guard.pending_layout_revisions);
         guard.record_layout_changes();
         let hold = hold_started.elapsed();
@@ -16473,6 +16501,7 @@ fn with_padding_manager<R>(
     let (result, revisions, host) = {
         let mut manager = manager.lock().map_err(|_| SessionRuntimeError::Closed)?;
         let result = operation(&mut manager);
+        manager.update_pane_colors();
         manager.record_layout_changes();
         (
             result,
@@ -22753,6 +22782,7 @@ exit 7"#
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            client_colors: BTreeMap::new(),
             unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
@@ -23193,6 +23223,7 @@ exit 7"#
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            client_colors: BTreeMap::new(),
             unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
@@ -23275,6 +23306,7 @@ exit 7"#
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            client_colors: BTreeMap::new(),
             unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
@@ -27989,6 +28021,7 @@ exit 7"#
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            client_colors: BTreeMap::new(),
             unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
@@ -28055,6 +28088,7 @@ exit 7"#
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            client_colors: BTreeMap::new(),
             unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
@@ -28113,6 +28147,7 @@ exit 7"#
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            client_colors: BTreeMap::new(),
             unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
@@ -28176,6 +28211,7 @@ exit 7"#
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            client_colors: BTreeMap::new(),
             unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
@@ -28224,6 +28260,7 @@ exit 7"#
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            client_colors: BTreeMap::new(),
             unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),

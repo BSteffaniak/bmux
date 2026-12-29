@@ -548,6 +548,13 @@ pane: palette entries (`OSC 4`) and the default foreground and background
 terminal reset. They recolor what is on the pane's screen, in Bterm and in
 terminals attached with `bmux attach` alike, and are what the pane then reports.
 
+Programs are told what is really shown. In order: the theme's colors if panes
+use them, `behavior.terminal_colors`, the colors of the terminal running `bmux
+attach` (asked with `OSC 10` and `OSC 11` when it starts, not on Windows), and last
+the profile's. So a program in a white terminal now hears white, not `#1a1a1a`. One
+that subscribed to changes (mode 2031) is told once the colors have settled, and
+only when they differ. A session open in two windows goes by the one used last.
+
 ## Bell and notifications
 
 ```toml

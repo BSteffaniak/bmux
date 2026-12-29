@@ -47,6 +47,7 @@ pub fn write_ansi_frame_with_color_depth<'links>(
     let area = buffer.area();
     let mut active_style = Style::new();
     write!(writer, "\x1b[?25l")?;
+    begin_styles(writer, depth)?;
     for y in area.y..area.bottom() {
         emit_row_span(
             writer,
@@ -58,7 +59,7 @@ pub fn write_ansi_frame_with_color_depth<'links>(
             depth,
         )?;
     }
-    write_ansi_style(writer, Style::new(), depth)?;
+    end_styles(writer, depth)?;
     write_ansi_cursor(writer, cursor)
 }
 
@@ -451,7 +452,7 @@ pub(crate) fn scroll_moves_diff(
         .map(|(scroll, _)| *scroll)
         .collect();
     for (region, rows) in &applied {
-        write_scroll(writer, *region, *rows, full_width(*region))?;
+        write_scroll(writer, *region, *rows, full_width(*region), depth)?;
     }
     // The diff reads the model only in its scope (and a wide grapheme's other half beside it),
     // so only those cells of the scrolled screen are built when the scope is known.
@@ -496,14 +497,17 @@ pub(crate) fn write_scroll(
     region: crate::geometry::Rect,
     rows: i64,
     full_width: bool,
+    depth: AnsiOutput<'_>,
 ) -> io::Result<()> {
     let command = if rows > 0 { 'S' } else { 'T' };
     // Reset attributes first so the cells the terminal exposes are erased with
     // the default background, which is what the screen model assumes.
+    writer.write_all(b"\x1b[?25l\x1b[0m")?;
+    begin_styles(writer, depth)?;
     if full_width {
         write!(
             writer,
-            "\x1b[?25l\x1b[0m\x1b[{};{}r\x1b[{}{command}\x1b[r",
+            "\x1b[{};{}r\x1b[{}{command}\x1b[r",
             u32::from(region.y) + 1,
             u32::from(region.bottom()),
             rows.unsigned_abs(),
@@ -511,7 +515,7 @@ pub(crate) fn write_scroll(
     } else {
         write!(
             writer,
-            "\x1b[?25l\x1b[0m\x1b[?69h\x1b[{};{}s\x1b[{};{}r\x1b[{}{command}\x1b[r\x1b[s\x1b[?69l",
+            "\x1b[?69h\x1b[{};{}s\x1b[{};{}r\x1b[{}{command}\x1b[r\x1b[s\x1b[?69l",
             u32::from(region.x) + 1,
             u32::from(region.right()),
             u32::from(region.y) + 1,
@@ -576,6 +580,7 @@ fn write_ansi_cells_diff(
     let mut changed_cells = 0usize;
     let spans = scope.map(|scope| row_spans(area, scope, 0));
     write!(writer, "\x1b[?25l")?;
+    begin_styles(writer, depth)?;
     for y in area.y..area.bottom() {
         let columns = spans.as_ref().map_or_else(
             || area.x..area.right(),
@@ -596,7 +601,7 @@ fn write_ansi_cells_diff(
             )?);
         }
     }
-    write_ansi_style(writer, Style::new(), depth)?;
+    end_styles(writer, depth)?;
     write_ansi_cursor(writer, cursor)?;
     Ok(AnsiFrameDiffStats {
         changed_cells,
@@ -1420,6 +1425,24 @@ fn write_modifier_difference(
     write_ansi_modifier(codes, added)
 }
 
+/// Have what follows start in the frame's default style: after a reset, the terminal's own colors
+/// are active, which is not what [`Style::new`] looks like when others stand in for them.
+pub(crate) fn begin_styles(writer: &mut impl Write, depth: AnsiOutput<'_>) -> io::Result<()> {
+    if depth.defaults.is_none() {
+        return Ok(());
+    }
+    write_quantized_style(writer, depth.reduce(Style::new()))
+}
+
+/// Leave the terminal in its own default style.
+pub(crate) fn end_styles(writer: &mut impl Write, depth: AnsiOutput<'_>) -> io::Result<()> {
+    let own = AnsiOutput {
+        defaults: None,
+        ..depth
+    };
+    write_ansi_style(writer, Style::new(), own)
+}
+
 pub(crate) fn write_ansi_style(
     writer: &mut impl Write,
     style: Style,
@@ -1837,6 +1860,7 @@ mod tests {
                         TerminalOutputFeatures::default()
                     },
                     links: Some(&links),
+                    defaults: None,
                 },
                 None,
             )
@@ -2127,6 +2151,7 @@ mod tests {
                     color_depth: TerminalColorDepth::TrueColor,
                     features,
                     links: None,
+                    defaults: None,
                 },
             )
             .unwrap();
@@ -2163,6 +2188,7 @@ mod tests {
                 color_depth: TerminalColorDepth::Ansi256,
                 features: TerminalOutputFeatures::ALL,
                 links: None,
+                defaults: None,
             },
         )
         .unwrap();
@@ -2200,6 +2226,7 @@ mod tests {
                     color_depth: TerminalColorDepth::TrueColor,
                     features,
                     links,
+                    defaults: None,
                 },
             )
             .unwrap();

@@ -49,6 +49,21 @@ impl Parser {
         for (index, byte) in bytes.iter().enumerate() {
             let more = more || index + 1 < bytes.len();
             self.buffer.push(*byte);
+            if self.buffer.starts_with(b"\x1b]") && (more || self.buffer.len() > 2) {
+                match color_reply(&self.buffer) {
+                    Some(true) => self.buffer.clear(),
+                    Some(false) => {}
+                    // They were keys, Alt+] first.
+                    None => {
+                        let typed = std::mem::replace(&mut self.buffer, Vec::with_capacity(256));
+                        if let Parsed::Event(event) = parse(&typed[..2], false, raw_mode) {
+                            self.events.push_back(event);
+                        }
+                        self.advance(&typed[2..], more, raw_mode);
+                    }
+                }
+                continue;
+            }
             match parse(&self.buffer, more, raw_mode) {
                 Parsed::Event(event) => {
                     self.events.push_back(event);
@@ -64,6 +79,33 @@ impl Parser {
     pub fn next(&mut self) -> Option<InternalEvent> {
         self.events.pop_front()
     }
+}
+
+/// Whether `buffer` is a terminal's late answer to a query of its default colors, `ESC ] 10` or
+/// `ESC ] 11` with `;rgb:`, digits and a terminator: `Some(true)` when it is complete, `Some(false)`
+/// when it can become one. Unlike other replies it is made of what can be typed, so it is
+/// matched to the letter.
+fn color_reply(buffer: &[u8]) -> Option<bool> {
+    let body = buffer.strip_prefix(b"\x1b]")?;
+    for (index, &byte) in body.iter().enumerate() {
+        let expected = match index {
+            0 => byte == b'1',
+            1 => matches!(byte, b'0' | b'1'),
+            2..7 => byte == b";rgb:"[index - 2],
+            // Three channels of at most four digits, and what ends them.
+            7..=22 => match byte {
+                0x07 => return Some(true),
+                b'\\' if body[index - 1] == 0x1b => return Some(true),
+                0x1b => body[index - 1] != 0x1b,
+                _ => body[index - 1] != 0x1b && (byte.is_ascii_hexdigit() || byte == b'/'),
+            },
+            _ => false,
+        };
+        if !expected {
+            return None;
+        }
+    }
+    Some(false)
 }
 
 const fn key(event: KeyEvent) -> Parsed {
@@ -747,6 +789,41 @@ mod tests {
         assert_eq!(
             one_key("\x1bé".as_bytes()),
             k(KeyCode::Char('é'), KeyModifiers::ALT)
+        );
+    }
+
+    #[test]
+    fn a_late_color_reply_is_not_typed() {
+        let replies = b"\x1b]10;rgb:2020/2020/2020\x1b\\\x1b]11;rgb:ffff/fafa/f0f0\x07a";
+        assert_eq!(keys(replies), [k(KeyCode::Char('a'), KeyModifiers::NONE)]);
+        // It may come in parts; one that ends at `ESC ]` is Alt+] though.
+        let mut parser = Parser::default();
+        parser.advance(&replies[..12], false, true);
+        parser.advance(&replies[12..28], false, true);
+        parser.advance(&replies[28..], false, true);
+        assert!(matches!(
+            parser.next(),
+            Some(InternalEvent::Event(Event::Key(key))) if key.code == KeyCode::Char('a')
+        ));
+        assert_eq!(parser.next(), None);
+    }
+
+    #[test]
+    fn what_only_begins_like_a_color_reply_is_typed() {
+        let alt = k(KeyCode::Char(']'), KeyModifiers::ALT);
+        let plain = |letter| k(KeyCode::Char(letter), KeyModifiers::NONE);
+        assert_eq!(keys(b"\x1b]"), [alt]);
+        assert_eq!(keys(b"\x1b]x"), [alt, plain('x')]);
+        assert_eq!(
+            keys(b"\x1b]11;ra"),
+            [
+                alt,
+                plain('1'),
+                plain('1'),
+                plain(';'),
+                plain('r'),
+                plain('a')
+            ]
         );
     }
 

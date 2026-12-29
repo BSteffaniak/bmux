@@ -18,6 +18,7 @@ use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
 };
 use bmux_pane_runtime_plugin_api::attach_client_restrictions_v1 as restrictions_api;
 use bmux_pane_runtime_plugin_api::attach_detach_clients_v1 as detach_api;
+use bmux_pane_runtime_plugin_api::attach_terminal_colors_v1 as colors_api;
 use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1 as owner_api;
 use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::{
     ClaimViewportRequest, CurrentViewportOwnerRequest, SetClientLabelRequest,
@@ -2523,6 +2524,35 @@ impl owner_api::v1::AttachViewportOwnerV1 for crate::PaneRuntimePlugin {
     async fn set_client_label(&self, cx: &Call, label: String) -> AttachOutcome<()> {
         self.attach_sync(cx, move |host, ctx| {
             set_client_label(host, &SetClientLabelRequest { label }, ctx)
+        })
+        .await
+    }
+}
+
+impl colors_api::v1::AttachTerminalColorsV1 for crate::PaneRuntimePlugin {
+    async fn report_colors(
+        &self,
+        cx: &Call,
+        colors: colors_api::TerminalColors,
+    ) -> AttachOutcome<()> {
+        self.attach_sync(cx, move |host, ctx| {
+            let mut reported = bmux_terminal_protocol::ReportedColors::parse(
+                colors.foreground.as_deref(),
+                colors.background.as_deref(),
+                &colors.palette,
+            )
+            .map_err(failed)?;
+            reported.cursor = colors
+                .cursor
+                .as_deref()
+                .and_then(bmux_terminal_protocol::parse_hex_color);
+            crate::runtime::focus_events::set_client_colors(
+                host,
+                caller_client_id(ctx)?,
+                &reported,
+                colors.chosen,
+            )
+            .map_err(|error| failed(format!("failed reporting colors: {error:?}")))
         })
         .await
     }

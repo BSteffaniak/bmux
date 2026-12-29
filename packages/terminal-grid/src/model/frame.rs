@@ -63,6 +63,9 @@ const FLAG_FOCUS_EVENTS: u8 = 16;
 /// The program turned off the wheel's cursor keys (mode 1007). A flag for the same reason.
 const FLAG_ALTERNATE_SCROLL_OFF: u8 = 32;
 
+/// The program asked for color scheme updates (mode 2031). A flag for the same reason.
+const FLAG_COLOR_SCHEME_UPDATES: u8 = 64;
+
 const LINE_COMPACT: u8 = 0;
 const LINE_CELLS: u8 = 1;
 
@@ -379,6 +382,13 @@ impl TerminalGrid {
         self.damage = damage;
     }
 
+    /// The modes a frame says as flags.
+    fn mode_flags(&self) -> u8 {
+        (u8::from(self.protocol.focus_events) * FLAG_FOCUS_EVENTS)
+            | (u8::from(self.protocol.alternate_scroll_off) * FLAG_ALTERNATE_SCROLL_OFF)
+            | (u8::from(self.protocol.color_scheme_updates) * FLAG_COLOR_SCHEME_UPDATES)
+    }
+
     /// Write into `out` (cleared first) the frame that brings a replica at `base` level with
     /// this grid, sealing the changes so far into an epoch, and say what it holds. At most
     /// `max_history_lines` history lines are sent; older ones the replica lacks are skipped, and
@@ -437,8 +447,7 @@ impl TerminalGrid {
                 | (u8::from(history_cleared) * FLAG_HISTORY_CLEARED)
                 | (u8::from(pending) * FLAG_PENDING_HISTORY)
                 | (u8::from(!links.is_empty()) * FLAG_LINKS)
-                | (u8::from(self.protocol.focus_events) * FLAG_FOCUS_EVENTS)
-                | (u8::from(self.protocol.alternate_scroll_off) * FLAG_ALTERNATE_SCROLL_OFF),
+                | self.mode_flags(),
         );
         for cursor in [base, next] {
             put_cursor(out, cursor);
@@ -733,6 +742,7 @@ impl TerminalGrid {
         self.apply_state(state)?;
         self.protocol.focus_events = flags & FLAG_FOCUS_EVENTS != 0;
         self.protocol.alternate_scroll_off = flags & FLAG_ALTERNATE_SCROLL_OFF != 0;
+        self.protocol.color_scheme_updates = flags & FLAG_COLOR_SCHEME_UPDATES != 0;
         self.protocol.keyboard_modes = if version >= FRAME_VERSION_KEYBOARD_MODES {
             input.blob()?
         } else {

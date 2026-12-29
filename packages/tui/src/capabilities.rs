@@ -411,8 +411,52 @@ impl Default for DisplayCapabilities {
     }
 }
 
+/// Colors a host shows in place of the terminal's own.
+///
+/// Cells without a color, or with one of the 16 ANSI colors, are written in them. Cells keep naming the default, so nothing that looks
+/// at them changes; `None` leaves the terminal's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DefaultColors {
+    /// Text without a color of its own.
+    pub foreground: Option<[u8; 3]>,
+    /// Cells without a background of their own.
+    pub background: Option<[u8; 3]>,
+    /// The cursor, unless a program set its color.
+    pub cursor: Option<[u8; 3]>,
+    /// The 16 ANSI colors.
+    pub ansi: [Option<[u8; 3]>; 16],
+}
+
+impl DefaultColors {
+    /// Whether every color is the terminal's own.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `style` with these colors in place of the default and ANSI ones it names.
+    #[must_use]
+    pub fn resolve(&self, mut style: crate::style::Style) -> crate::style::Style {
+        use crate::style::Color;
+        let resolve = |color: Option<Color>, default: Option<[u8; 3]>| {
+            let own = match color {
+                None | Some(Color::Default) => default,
+                Some(named) => named
+                    .ansi_index()
+                    .and_then(|index| self.ansi[usize::from(index)]),
+            };
+            own.map_or(color, |[r, g, b]| Some(Color::Rgb(r, g, b)))
+        };
+        style.fg = resolve(style.fg, self.foreground);
+        style.bg = resolve(style.bg, self.background);
+        // An underline without a color of its own is drawn in the text's.
+        style.underline_color = resolve(style.underline_color, None);
+        style
+    }
+}
+
 /// How an ANSI encoder writes styles: colors reduced to a depth, the features the host shows,
-/// and the hyperlinks the cells name.
+/// the hyperlinks the cells name, and the colors of cells that name none.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AnsiOutput<'links> {
     /// Colors are reduced to this depth.
@@ -422,6 +466,8 @@ pub struct AnsiOutput<'links> {
     /// The targets of the hyperlinks cells name; a cell naming one it lacks is written
     /// unlinked.
     pub links: Option<&'links crate::link::LinkTable>,
+    /// Colors in place of the terminal's own.
+    pub defaults: Option<&'links DefaultColors>,
 }
 
 impl From<TerminalColorDepth> for AnsiOutput<'_> {
@@ -431,6 +477,7 @@ impl From<TerminalColorDepth> for AnsiOutput<'_> {
             color_depth,
             features: TerminalOutputFeatures::default(),
             links: None,
+            defaults: None,
         }
     }
 }
@@ -439,6 +486,9 @@ impl<'links> AnsiOutput<'links> {
     /// `style` as this output writes it.
     #[must_use]
     pub fn reduce(self, style: crate::style::Style) -> crate::style::Style {
+        let style = self
+            .defaults
+            .map_or(style, |defaults| defaults.resolve(style));
         let mut style = style.quantized(self.color_depth);
         if !self.features.styled_underlines {
             style = style.plain_underline();

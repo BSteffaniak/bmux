@@ -424,6 +424,20 @@ impl FramePresenter {
         self.terminal.set_output_features(features);
     }
 
+    /// Show `colors` in place of the host's own default and ANSI colors, also in cells already on
+    /// the screen. Cells keep naming the default: only what is written changes.
+    pub fn set_default_colors(&mut self, colors: &bmux_tui::capabilities::DefaultColors) {
+        self.terminal.set_default_colors(colors);
+    }
+
+    /// The colors frames show in place of the host's own, `None` while there are none.
+    #[must_use]
+    pub const fn default_colors(
+        &self,
+    ) -> Option<&std::sync::Arc<bmux_tui::capabilities::DefaultColors>> {
+        self.terminal.default_colors()
+    }
+
     /// Select whether frames are wrapped in a synchronized update (DEC mode 2026).
     pub const fn set_synchronized_output(&mut self, enabled: bool) {
         self.terminal.set_synchronized_output(enabled);

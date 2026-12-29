@@ -20,6 +20,36 @@ pub struct RuntimeAppearance {
     pub status: RuntimeStatusAppearance,
     pub content_effects: BTreeMap<String, RuntimeContentEffect>,
     pub modes: BTreeMap<String, RuntimeAppearancePatch>,
+    /// The colors terminal content is drawn in where it names none. Empty (the default) keeps
+    /// the terminal's own.
+    #[serde(skip_serializing_if = "RuntimeTerminalColors::is_empty")]
+    pub terminal: RuntimeTerminalColors,
+}
+
+/// Colors in place of the outer terminal's own, as `#rrggbb`: a color left out stays the
+/// terminal's. Colors a program sets itself always win.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuntimeTerminalColors {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// What selected text stands on; left out, selected text is shown reversed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_background: Option<String>,
+    /// The ANSI colors in order, at most 16.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub palette: Vec<String>,
+}
+
+impl RuntimeTerminalColors {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl bmux_plugin_sdk::EventPayload for RuntimeAppearance {
@@ -144,6 +174,7 @@ impl Default for RuntimeAppearance {
             status: RuntimeStatusAppearance::default(),
             content_effects: BTreeMap::new(),
             modes: BTreeMap::new(),
+            terminal: RuntimeTerminalColors::default(),
         }
     }
 }

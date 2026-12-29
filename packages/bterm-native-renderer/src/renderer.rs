@@ -121,8 +121,11 @@ pub struct NativeRenderer {
     telemetry: Option<Box<Telemetry>>,
     /// A translucent color laid over everything drawn while set: the visual bell.
     flash: Option<[f32; 4]>,
-    /// The colors cells name by palette index or leave as the default.
+    /// The colors cells name by palette index or leave as the default: `own_palette` with the
+    /// frame's colors in place of it.
     palette: TerminalPalette,
+    /// The palette the window was given.
+    own_palette: TerminalPalette,
     /// The cursor where the program leaves its shape to the terminal.
     cursor_options: crate::palette::CursorOptions,
     /// Whether the window has focus: an unfocused window's cursor is hollow and steady.
@@ -203,6 +206,7 @@ impl NativeRenderer {
             telemetry: None,
             flash: None,
             palette: TerminalPalette::default(),
+            own_palette: TerminalPalette::default(),
             cursor_options: crate::palette::CursorOptions::default(),
             focused: true,
             blink_on: true,
@@ -518,6 +522,7 @@ impl NativeRenderer {
         let mut measurement = Measurement::new(enabled);
         self.gpu.begin_telemetry(enabled);
         let [hits, misses] = self.text.cache_lookups();
+        self.draw_in(self.own_palette.with_defaults(prepared.default_colors()));
         let arrivals = self.images.begin(&prepared);
         let images = &self.images;
         self.gpu
@@ -622,8 +627,14 @@ impl NativeRenderer {
         self.flash.is_some()
     }
 
-    /// Draw cells in `palette`. Repaints everything on the next present when it changes.
+    /// Draw cells in `palette`, where a frame brings no colors in place of it. Repaints
+    /// everything on the next present when it changes.
     pub fn set_palette(&mut self, palette: TerminalPalette) {
+        self.own_palette = palette;
+        self.draw_in(palette);
+    }
+
+    fn draw_in(&mut self, palette: TerminalPalette) {
         if palette != self.palette {
             self.palette = palette;
             self.damage.invalidate();

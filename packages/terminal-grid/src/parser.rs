@@ -927,6 +927,7 @@ impl Perform for ProtocolPerformer<'_> {
                 1015 => self.protocol.mouse_urxvt = enabled,
                 2004 => self.protocol.bracketed_paste = enabled,
                 2026 => self.set_synchronized_update(enabled),
+                2031 => self.protocol.color_scheme_updates = enabled,
                 _ => {}
             }
         }
@@ -1463,6 +1464,7 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
                         1015 => self.grid.set_mouse_urxvt_encoding(enabled),
                         2004 => self.grid.set_bracketed_paste(enabled),
                         2026 => self.grid.set_synchronized_update(enabled),
+                        2031 => self.grid.set_color_scheme_updates(enabled),
                         8452 => self.grid.sixel_modes_mut().cursor_right = enabled,
                         _ => {}
                     }

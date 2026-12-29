@@ -486,6 +486,16 @@ impl Color {
         }
     }
 
+    /// The index of the ANSI color this is, by name or number; `None` for any other color.
+    #[must_use]
+    pub fn ansi_index(self) -> Option<u8> {
+        match self {
+            Self::Default | Self::Rgb(..) => None,
+            Self::Indexed(index) => (index < 16).then_some(index),
+            named => (0..16).find(|index| Self::ansi_16(*index) == named),
+        }
+    }
+
     const fn ansi_16(index: u8) -> Self {
         Self::ANSI_16[(index & 0x0f) as usize]
     }

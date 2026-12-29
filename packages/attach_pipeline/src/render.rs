@@ -2199,11 +2199,21 @@ enum CellMark {
     Selected,
 }
 
-const fn marked_style(mut style: CellStyle, mark: CellMark) -> CellStyle {
+fn marked_style(mut style: CellStyle, mark: CellMark, appearance: &RuntimeAppearance) -> CellStyle {
     let background = match mark {
         CellMark::None => return style,
         CellMark::Selected => {
-            style.inverse = !style.inverse;
+            let ground = appearance.terminal.selection_background.as_deref();
+            if let Some(RgbColor { r, g, b }) = ground.and_then(parse_hex_color) {
+                // Text of reversed cells is in their background's color: it may not show here.
+                if style.inverse {
+                    style.fg = CellColor::Default;
+                }
+                style.bg = CellColor::Rgb(r, g, b);
+                style.inverse = false;
+            } else {
+                style.inverse = !style.inverse;
+            }
             return style;
         }
         CellMark::Match => 3,
@@ -2319,7 +2329,7 @@ fn pane_cell_style(
         (Some(style), None) => grid_cell_style(style),
         (style, Some(colors)) => grid_cell_style(colors.resolve(style.unwrap_or_default())),
     };
-    style = marked_style(style, mark);
+    style = marked_style(style, mark, context.runtime_appearance);
     let mut style = cell_style_to_tui(apply_content_effects(style, context.runtime_appearance));
     if let Some(link) = grid_style.and_then(|style| style.link) {
         style.link = links
@@ -2509,7 +2519,11 @@ fn paint_text_spans(
             let style = span.action.style.map_or_else(
                 || style_of(cell, mark),
                 |style| {
-                    let style = marked_style(render_style_to_cell_style(style), mark);
+                    let style = marked_style(
+                        render_style_to_cell_style(style),
+                        mark,
+                        context.runtime_appearance,
+                    );
                     cell_style_to_tui(apply_content_effects(style, context.runtime_appearance))
                 },
             );

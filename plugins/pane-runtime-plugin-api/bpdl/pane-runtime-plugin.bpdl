@@ -1368,6 +1368,29 @@ interface attach-viewport-owner-v1 {
         -> result<unit, attach-runtime-commands.attach-command-error>;
 }
 
+// The colors attached clients draw panes in where a program chose none, so
+// that programs that ask their terminal for its colors (OSC 4, 10, 11 and 12,
+// the color scheme) are told what is shown. A pane goes by the client that
+// last used its session.
+@capability(ATTACH_RUNTIME_WRITE)
+@access(input)
+interface attach-terminal-colors-v1 {
+    // As #rrggbb. What is left out is not known: the server's own setting.
+    record terminal-colors {
+        foreground: string?, background: string?, cursor: string?,
+        // The ANSI colors in order, at most 16.
+        palette: list<string>,
+        // They were chosen, and go before the server's setting. Otherwise
+        // they are what the outer terminal said of itself, and go after it.
+        chosen: bool,
+    }
+
+    // Report the caller's colors, while it stays attached. Programs that
+    // subscribed to changes (mode 2031) are told when theirs change.
+    @access(observe) command report-colors(colors: terminal-colors)
+        -> result<unit, attach-runtime-commands.attach-command-error>;
+}
+
 // Restrictions a client connection puts on itself for the rest of its life.
 // A restriction once set is never lifted, so any caller may restrict itself.
 // `deny_input` refuses every write from the connection (pane input, paste,
@@ -2483,6 +2506,7 @@ world pane-runtime {
     provide pane-runtime-moves-state-v1;
     provide attach-runtime-commands;
     provide attach-viewport-owner-v1;
+    provide attach-terminal-colors-v1;
     provide attach-client-restrictions-v1;
     provide attach-detach-clients-v1;
     provide attach-runtime-state;

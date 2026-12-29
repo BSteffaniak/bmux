@@ -55,6 +55,22 @@ impl Default for TerminalPalette {
 }
 
 impl TerminalPalette {
+    /// This palette with `colors` in place of its own where they name one. A cursor color of
+    /// its own stays.
+    #[must_use]
+    pub fn with_defaults(mut self, colors: Option<&bmux_tui::capabilities::DefaultColors>) -> Self {
+        let Some(colors) = colors else {
+            return self;
+        };
+        self.foreground = colors.foreground.unwrap_or(self.foreground);
+        self.background = colors.background.unwrap_or(self.background);
+        self.cursor = self.cursor.or(colors.cursor);
+        for (own, color) in self.ansi.iter_mut().zip(colors.ansi) {
+            *own = color.unwrap_or(*own);
+        }
+        self
+    }
+
     /// The RGB `color` is drawn in, `default` standing for [`Color::Default`].
     #[must_use]
     pub fn rgb(&self, color: Color, default: [u8; 3]) -> [u8; 3] {

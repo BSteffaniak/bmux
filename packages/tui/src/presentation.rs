@@ -198,6 +198,8 @@ pub struct PreparedPresentation {
     /// Projected pictures the presenter draws itself, over their fallback cells; `None` (one
     /// word, no allocation) for a frame with none, as every cell presenter's frame is.
     native_draws: Option<Box<NativeDraws>>,
+    /// Colors in place of the presenter's own (see [`Self::default_colors`]).
+    default_colors: Option<Arc<crate::capabilities::DefaultColors>>,
 }
 
 /// What the presenter of a prepared frame draws itself (see
@@ -209,6 +211,18 @@ struct NativeDraws {
 }
 
 impl PreparedPresentation {
+    /// What the presenter draws cells in that name no color or an ANSI one, in place of its own
+    /// colors; `None` leaves them.
+    #[must_use]
+    pub fn default_colors(&self) -> Option<&crate::capabilities::DefaultColors> {
+        self.default_colors.as_deref()
+    }
+
+    /// Have the presenter draw `colors` in place of its own.
+    pub fn set_default_colors(&mut self, colors: Option<Arc<crate::capabilities::DefaultColors>>) {
+        self.default_colors = colors;
+    }
+
     /// Projected pictures for the presenter to draw itself, in paint order, when it declared
     /// [`crate::native_picture::PictureCapabilities`] covering them (see
     /// [`PresentationState::set_picture_capabilities`]). The cells hold each one's resampled
@@ -1920,6 +1934,7 @@ impl PresentationState {
                     painted,
                     occluded_regions: occlusions.iter().map(|(_, area)| *area).collect(),
                     native_draws,
+                    default_colors: None,
                 })
             },
             |_| true,

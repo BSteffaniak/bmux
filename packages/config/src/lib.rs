@@ -2776,15 +2776,20 @@ impl Default for MouseBehaviorConfig {
 /// Bterm draws default-colored and palette-colored cells in, so a program that
 /// picks its colors from the background it detects picks them for what is
 /// drawn. Colors are `#rrggbb` (or `#rgb`).
+///
+/// A default color not set here is reported as the attached terminal's own,
+/// which `bmux attach` asks for when it starts, so that vim and others pick
+/// light or dark by what is really behind them (Windows terminals are not
+/// asked). Panes that use the theme's colors report the theme's instead.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
 #[config_doc(section = "behavior.terminal_colors", reload = "restart")]
 #[serde(default)]
 pub struct TerminalColorsConfig {
-    /// Default foreground color. Unset, the pane terminal profile's
-    /// (`#bfbfbf` for bmux).
+    /// Default foreground color. Unset, the attached terminal's, or the pane
+    /// terminal profile's (`#bfbfbf` for bmux) when that does not say.
     pub foreground: Option<String>,
-    /// Default background color. Unset, the pane terminal profile's
-    /// (`#1a1a1a` for bmux).
+    /// Default background color. Unset, the attached terminal's, or the pane
+    /// terminal profile's (`#1a1a1a` for bmux) when that does not say.
     pub background: Option<String>,
     /// The 16 ANSI colors, in order (black, red, green, yellow, blue, magenta,
     /// cyan, white, then their bright versions); fewer leaves the rest at

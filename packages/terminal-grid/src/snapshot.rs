@@ -250,6 +250,9 @@ pub struct GridSnapshot {
     /// Whether the program turned the wheel's cursor keys off, kept as `focus_events` is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alternate_scroll_off: bool,
+    /// Whether the program asked for color scheme updates, kept as `focus_events` is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub color_scheme_updates: bool,
     /// The cursor's shape and color. Absent while default and in
     /// snapshots taken before cursor styles, which restore the terminal's cursor.
     #[serde(default, skip_serializing_if = "crate::CursorAppearance::is_default")]
@@ -319,6 +322,7 @@ impl GridSnapshot {
             keyboard_modes: self.keyboard_modes,
             focus_events: self.focus_events,
             alternate_scroll_off: self.alternate_scroll_off,
+            color_scheme_updates: self.color_scheme_updates,
             ..self.protocol
         }
     }
@@ -477,6 +481,7 @@ impl GridSnapshot {
             keyboard_modes: grid.protocol_state().keyboard_modes,
             focus_events: grid.protocol_state().focus_events,
             alternate_scroll_off: grid.protocol_state().alternate_scroll_off,
+            color_scheme_updates: grid.protocol_state().color_scheme_updates,
             cursor_appearance: grid.cursor_appearance(),
             program_colors: grid.program_colors().cloned().unwrap_or_default(),
             synchronized_update: grid.synchronized_update(),

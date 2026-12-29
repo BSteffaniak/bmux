@@ -119,6 +119,7 @@ fn terminal(shown: &PreparedPresentation, features: TerminalOutputFeatures) -> S
             color_depth: TerminalColorDepth::TrueColor,
             features,
             links: Some(shown.links()),
+            defaults: None,
         },
     )
     .unwrap();
