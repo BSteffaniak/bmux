@@ -337,6 +337,16 @@ With Sixel and iTerm2 a picture cannot be changed below another: those over it a
 terminal again. Only the ones that overlap it are, so a video beside or below other images costs
 little more than its own pictures. A Kitty terminal keeps the images and is only told their order.
 
+An image that lies wholly under an opaque one is not sent to your terminal, and not decoded for
+it, until the other is deleted, moved or replaced by one it shows through. So a program that draws
+picture after picture in the same place costs you one picture, not all of them. An image with
+transparent pixels hides nothing, and a Sixel or iTerm2 image only another of its protocol with the
+same size and place. When a pane is over its limits, hidden images go first, then those scrolled
+off the screen, then the oldest.
+
+bterm draws what fits in 256 MB of image textures, and a little more from its atlas. When the
+images on screen need more than that, it leaves out the lowest.
+
 ## Images over a connection
 
 Your terminal and the bmux server exchange images apart from the text of your panes. The server
