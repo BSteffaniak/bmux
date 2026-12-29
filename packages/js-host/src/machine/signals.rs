@@ -164,6 +164,22 @@ impl Signals {
         Ok(())
     }
 
+    /// Has the signals that end programs come here though the script does not listen for them, as
+    /// a terminal has to be as before when they do.
+    pub(super) fn guard(&self) {
+        for number in system::GUARDED {
+            let mut heard = self.0.heard();
+            if heard.caught.contains(number) {
+                continue;
+            }
+            // Without it, the terminal is not restored.
+            if let Ok(catcher) = system::catch(heard.catcher.take(), *number, &self.0) {
+                heard.catcher = Some(catcher);
+                heard.caught.insert(*number);
+            }
+        }
+    }
+
     /// The script no longer listens: the signal does what it does to any program.
     pub fn forget(&self, number: i32) {
         self.0.heard().forget(number);
@@ -254,8 +270,8 @@ mod system {
     use std::sync::Arc;
 
     use signal_hook::consts::signal::{
-        SIGCHLD, SIGCONT, SIGFPE, SIGILL, SIGIO, SIGKILL, SIGSEGV, SIGSTOP, SIGTSTP, SIGTTIN,
-        SIGTTOU, SIGURG, SIGWINCH,
+        SIGCHLD, SIGCONT, SIGFPE, SIGHUP, SIGILL, SIGINT, SIGIO, SIGKILL, SIGQUIT, SIGSEGV,
+        SIGSTOP, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGWINCH,
     };
     use signal_hook::iterator::{Handle, Signals};
     use signal_hook::low_level::emulate_default_handler;
@@ -263,6 +279,9 @@ mod system {
     use super::Shared;
 
     pub type Catcher = Handle;
+
+    /// What people and other programs end one by.
+    pub const GUARDED: &[i32] = &[SIGHUP, SIGINT, SIGQUIT, SIGTERM];
 
     /// Whether a signal can come to a listener at all. An error is that of the system.
     pub fn may_catch(number: i32) -> io::Result<bool> {
@@ -326,6 +345,8 @@ mod system {
 
     /// Ctrl-Break.
     const BREAK: i32 = 21;
+    /// Ctrl-C is a key like others while a console gives each at once.
+    pub const GUARDED: &[i32] = &[BREAK];
     /// `STATUS_CONTROL_C_EXIT`
     const ENDED: i32 = 0xC000_013A_u32.cast_signed();
 

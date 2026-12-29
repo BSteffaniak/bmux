@@ -1,0 +1,1380 @@
+const readline = require("readline"), { PassThrough, Readable, Writable } = require("stream");
+const show = (...a) => console.log(...a);
+const wait = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+function screen(options = {}, columns = 20) {
+  const input = new PassThrough();
+  let shown = "";
+  const output = new Writable({ write(chunk, _, done) { shown += chunk; done(); } });
+  Object.assign(output, { isTTY: true, columns, rows: 10 });
+  input.setRawMode = (raw) => { show("raw", raw); };
+  const rl = readline.createInterface({ input, output, prompt: "> ", ...options });
+  rl.on("line", (line) => show("line", JSON.stringify(line)));
+  const state = (what) => { show(what, JSON.stringify(shown), JSON.stringify(rl.line), rl.cursor); shown = ""; };
+  const press = (...all) => { for (const text of all) { input.emit("data", Buffer.from(text)); state(JSON.stringify(text)); } };
+  const key = (name, more = {}) => { rl.write(null, { name, ...more }); state(`${more.ctrl ? "C-" : ""}${more.meta ? "M-" : ""}${more.shift ? "S-" : ""}${name}`); };
+  return { input, output, rl, state, press, key };
+}
+// Reads lines from a pipe.
+function pipe(options = {}, create = readline.createInterface) {
+  const input = new PassThrough();
+  let got = "";
+  const output = new Writable({ write(chunk, _, done) { got += chunk; done(); } });
+  return { input, rl: create({ input, output, ...options }), got: () => JSON.stringify(got) };
+}
+### editing
+{ const {rl,state,press,key}=screen(); rl.prompt(); state('prompt');
+press('hello','\x1b[D','\x1b[D','X','\x01','\x05','\x1b[1;5D','world foo','\x17','\x17','\x15','\x19','\x1by','\x1f','\x1e','\r');
+press('abc def ghi','\x1bb','\x1bd','\x1bf','\x01','\x0b','\x19','\x02','\x06','\x08','\x7f','\x1b[3~','\x04','\x1b\x7f','\x14');
+press('\x15','\x0b','second\r','third\r','\x1b[A','\x1b[A','\x1b[A','\x1b[A','\x1b[B','\x1b[B','\x1b[B','se','\x1b[A','\x1b[B','\x10','\x0e','\x0c');
+press('\x15','this is a rather long line for it','\x1b[D','Z','\x1b[H','\x1b[F','\x1b[A','日本語','\u0301','\x1b[D','\x7f','a\tb','\r','x\ny\r\nz','\x1b[1;3D','\x1b[1;5C','\x1b[3;5~','\x1b[27;5;8~','\x1b\r','\x1b[13;2u');
+press('\r','\x03');}
+---
+raw true
+prompt "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"hello" "hello" "hello" 5
+"\u001b[D" "\u001b[1D" "hello" 4
+"\u001b[D" "\u001b[1D" "hello" 3
+"X" "\u001b[1G\u001b[0J> helXlo\u001b[7G" "helXlo" 4
+"\u0001" "\u001b[4D" "helXlo" 0
+"\u0005" "\u001b[6C" "helXlo" 6
+"\u001b[1;5D" "\u001b[6D" "helXlo" 0
+"world foo" "world fo\u001b[1G\u001b[0J> world foohelXlo\u001b[12G" "world foohelXlo" 9
+"\u0017" "\u001b[1G\u001b[0J> world helXlo\u001b[9G" "world helXlo" 6
+"\u0017" "\u001b[1G\u001b[0J> helXlo\u001b[3G" "helXlo" 0
+"\u0015" "\u001b[1G\u001b[0J> helXlo\u001b[3G" "helXlo" 0
+"\u0019" "" "helXlo" 0
+"\u001by" "" "helXlo" 0
+"\u001f" "\u001b[1G\u001b[0J> helXlo\u001b[3G" "helXlo" 0
+"\u001e" "\u001b[1G\u001b[0J> helXlo\u001b[3G" "helXlo" 0
+line "helXlo"
+"\r" "\u001b[6C\r\n" "" 0
+"abc def ghi" "abc def ghi" "abc def ghi" 11
+"\u001bb" "\u001b[3D" "abc def ghi" 8
+"\u001bd" "\u001b[1G\u001b[0J> abc def \u001b[11G" "abc def " 8
+"\u001bf" "" "abc def " 8
+"\u0001" "\u001b[8D" "abc def " 0
+"\u000b" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u0019" "abc def " "abc def " 8
+"\u0002" "\u001b[1D" "abc def " 7
+"\u0006" "\u001b[1C" "abc def " 8
+"\b" "\u001b[1G\u001b[0J> abc def\u001b[10G" "abc def" 7
+"" "\u001b[1G\u001b[0J> abc de\u001b[9G" "abc de" 6
+"\u001b[3~" "" "abc de" 6
+"\u0004" "" "abc de" 6
+"\u001b" "\u001b[1G\u001b[0J> abc \u001b[7G" "abc " 4
+"\u0014" "" "abc " 4
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u000b" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+line "second"
+"second\r" "second\r\n" "" 0
+line "third"
+"third\r" "third\r\n" "" 0
+"\u001b[A" "\u001b[1G\u001b[0J> third\u001b[8G" "third" 5
+"\u001b[A" "\u001b[1G\u001b[0J> second\u001b[9G" "second" 6
+"\u001b[A" "\u001b[1G\u001b[0J> helXlo\u001b[9G" "helXlo" 6
+"\u001b[A" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u001b[B" "\u001b[1G\u001b[0J> helXlo\u001b[9G" "helXlo" 6
+"\u001b[B" "\u001b[1G\u001b[0J> second\u001b[9G" "second" 6
+"\u001b[B" "\u001b[1G\u001b[0J> third\u001b[8G" "third" 5
+"se" "se" "thirdse" 7
+"\u001b[A" "\u001b[1G\u001b[0J> thirdse\u001b[10G" "thirdse" 7
+"\u001b[B" "\u001b[1G\u001b[0J> thirdse\u001b[10G" "thirdse" 7
+"\u0010" "\u001b[1G\u001b[0J> third\u001b[8G" "third" 5
+"\u000e" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\f" "\u001b[1;1H\u001b[0J\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"this is a rather long line for it" "this is a rather long line for it" "this is a rather long line for it" 33
+"\u001b[D" "\u001b[1D" "this is a rather long line for it" 32
+"Z" "\u001b[1G\u001b[0J> this is a rather long line for iZt\u001b[16G" "this is a rather long line for iZt" 33
+"\u001b[H" "\u001b[1A\u001b[1G\u001b[0J> this is a rather long line for iZt\u001b[3G\u001b[1A" "this is a rather long line for iZt" 0
+"\u001b[F" "\u001b[1G\u001b[0J> this is a rather long line for iZt\u001b[17G" "this is a rather long line for iZt" 34
+"\u001b[A" "\u001b[1A\u001b[1G\u001b[0J> this is a rather long line for iZt\u001b[17G" "this is a rather long line for iZt" 34
+"日本語" "日本語" "this is a rather long line for iZt日本語" 37
+"́" "́" "this is a rather long line for iZt日本語́" 38
+"\u001b[D" "" "this is a rather long line for iZt日本語́" 37
+"" "\u001b[1A\u001b[1G\u001b[0J> this is a rather long line for iZt日本́ \u001b[1G" "this is a rather long line for iZt日本́" 36
+"a\tb" "a\t\u001b[2A\u001b[1G\u001b[0J> this is a rather long line for iZt日本a\tb́\u001b[10G" "this is a rather long line for iZt日本a\tb́" 39
+line "this is a rather long line for iZt日本a\tb́"
+"\r" "\r\n" "" 0
+line "x"
+line "y"
+"x\ny\r\nz" "x\r\ny\r\nz" "z" 1
+"\u001b[1;3D" "" "z" 1
+"\u001b[1;5C" "" "z" 1
+"\u001b[3;5~" "" "z" 1
+"\u001b[27;5;8~" "8~" "z8~" 3
+"\u001b\r" "" "z8~" 3
+"\u001b[13;2u" "" "z8~" 3
+line "z8~"
+"\r" "\r\n" "" 0
+raw false
+"\u0003" "" "" 0
+### events
+{ const {rl,state,press}=screen(); rl.on('SIGINT',()=>show('SIGINT')).on('SIGTSTP',()=>show('SIGTSTP')).on('close',()=>show('close')).on('pause',()=>show('pause')).on('resume',()=>show('resume')).on('history',h=>show('history',h)); rl.prompt(); press('\x03','\x1a','a\r','a\r','b\r',' \r','\r','\x04'); try{rl.prompt()}catch(e){show(e.code,e.message)} try{rl.question('q',()=>{})}catch(e){show(e.code,e.message)} for(const f of ['pause','resume','write','close'])try{rl[f]('x');show(f,'ok')}catch(e){show(f,e.code)}}
+---
+raw true
+SIGINT
+"\u0003" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+SIGTSTP
+"\u001a" "" "" 0
+history [ 'a' ]
+line "a"
+"a\r" "a\r\n" "" 0
+history [ 'a' ]
+line "a"
+"a\r" "a\r\n" "" 0
+history [ 'b', 'a' ]
+line "b"
+"b\r" "b\r\n" "" 0
+line " "
+" \r" " \r\n" "" 0
+line ""
+"\r" "\r\n" "" 0
+pause
+raw false
+close
+"\u0004" "" "" 0
+ERR_USE_AFTER_CLOSE readline was closed
+ERR_USE_AFTER_CLOSE readline was closed
+pause ERR_USE_AFTER_CLOSE
+resume ERR_USE_AFTER_CLOSE
+write ERR_USE_AFTER_CLOSE
+close ok
+### kills and changes back
+{ const {rl,state,press,key}=screen({},40); show('KILL'); press('one two three four','\x17','\x17','\x0b','\x19','\x1by','\x1by','\x1by','x','\x1by','\x1f','\x1f','\x1f','\x1f','\x1f','\x1f','\x1f','\x1f','\x1f','\x1e','\x1e');
+ key('left',{ctrl:true}); key('left',{meta:true}); key('right',{ctrl:true}); key('right',{meta:true}); key('backspace',{ctrl:true}); key('delete',{ctrl:true}); key('backspace',{ctrl:true,shift:true}); key('undo'); key('delete',{ctrl:true,shift:true}); key('home'); key('delete',{meta:true}); key('delete'); key('end'); key('tab'); key('return'); key('up');key('enter');key('foo'); rl.write('via write'); state('w'); rl.write('a\nb'); state('w2'); rl.write(undefined,{sequence:'S'}); state('seq'); key('x',{meta:true}); key('g',{ctrl:true}); key('escape'); key('f5'); key('b',{ctrl:true,shift:true});}
+---
+raw true
+KILL
+"one two three four" "one two three four" "one two three four" 18
+"\u0017" "\u001b[1G\u001b[0J> one two three \u001b[17G" "one two three " 14
+"\u0017" "\u001b[1G\u001b[0J> one two \u001b[11G" "one two " 8
+"\u000b" "\u001b[1G\u001b[0J> one two \u001b[11G" "one two " 8
+"\u0019" "" "one two " 8
+"\u001by" "" "one two " 8
+"\u001by" "" "one two " 8
+"\u001by" "" "one two " 8
+"x" "x" "one two x" 9
+"\u001by" "" "one two x" 9
+"\u001f" "\u001b[1G\u001b[0J> one two \u001b[11G" "one two " 8
+"\u001f" "\u001b[1G\u001b[0J> one two \u001b[11G" "one two " 8
+"\u001f" "\u001b[1G\u001b[0J> one two three \u001b[17G" "one two three " 14
+"\u001f" "\u001b[1G\u001b[0J> one two three four\u001b[21G" "one two three four" 18
+"\u001f" "\u001b[1G\u001b[0J> one two three fou\u001b[20G" "one two three fou" 17
+"\u001f" "\u001b[1G\u001b[0J> one two three fo\u001b[19G" "one two three fo" 16
+"\u001f" "\u001b[1G\u001b[0J> one two three f\u001b[18G" "one two three f" 15
+"\u001f" "\u001b[1G\u001b[0J> one two three \u001b[17G" "one two three " 14
+"\u001f" "\u001b[1G\u001b[0J> one two three\u001b[16G" "one two three" 13
+"\u001e" "\u001b[1G\u001b[0J> one two three \u001b[17G" "one two three " 14
+"\u001e" "\u001b[1G\u001b[0J> one two three f\u001b[18G" "one two three f" 15
+C-left "\u001b[1D" "one two three f" 14
+M-left "" "one two three f" 14
+C-right "\u001b[1C" "one two three f" 15
+M-right "" "one two three f" 15
+C-backspace "\u001b[1G\u001b[0J> one two three \u001b[17G" "one two three " 14
+C-delete "" "one two three " 14
+C-S-backspace "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+undo "" "" 0
+C-S-delete "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+home "" "" 0
+M-delete "" "" 0
+delete "" "" 0
+end "" "" 0
+tab "" "" 0
+line ""
+return "\r\n" "" 0
+up "" "" 0
+line ""
+enter "\r\n" "" 0
+foo "" "" 0
+w "via write" "via write" 9
+line "via writea"
+w2 "a\r\nb" "b" 1
+seq "" "b" 1
+M-x "" "b" 1
+C-g "" "b" 1
+escape "" "b" 1
+f5 "" "b" 1
+C-S-b "" "b" 1
+### words
+{ const {rl,state,press,key}=screen({},60); show('WORDS'); press('foo.bar(baz) = a_b-c  "d"'); for(let i=0;i<9;i++) press('\x1bb'); for(let i=0;i<9;i++) press('\x1bf'); for(let i=0;i<8;i++) press('\x17'); press('\x15','foo.bar(baz) = a_b-c','\x01'); for(let i=0;i<7;i++) press('\x1bd'); }
+---
+raw true
+WORDS
+"foo.bar(baz) = a_b-c  \"d\"" "foo.bar(baz) = a_b-c  \"d\"" "foo.bar(baz) = a_b-c  \"d\"" 25
+"\u001bb" "\u001b[1D" "foo.bar(baz) = a_b-c  \"d\"" 24
+"\u001bb" "\u001b[1D" "foo.bar(baz) = a_b-c  \"d\"" 23
+"\u001bb" "\u001b[1D" "foo.bar(baz) = a_b-c  \"d\"" 22
+"\u001bb" "\u001b[3D" "foo.bar(baz) = a_b-c  \"d\"" 19
+"\u001bb" "\u001b[1D" "foo.bar(baz) = a_b-c  \"d\"" 18
+"\u001bb" "\u001b[3D" "foo.bar(baz) = a_b-c  \"d\"" 15
+"\u001bb" "\u001b[2D" "foo.bar(baz) = a_b-c  \"d\"" 13
+"\u001bb" "\u001b[2D" "foo.bar(baz) = a_b-c  \"d\"" 11
+"\u001bb" "\u001b[3D" "foo.bar(baz) = a_b-c  \"d\"" 8
+"\u001bf" "\u001b[3C" "foo.bar(baz) = a_b-c  \"d\"" 11
+"\u001bf" "\u001b[2C" "foo.bar(baz) = a_b-c  \"d\"" 13
+"\u001bf" "\u001b[2C" "foo.bar(baz) = a_b-c  \"d\"" 15
+"\u001bf" "\u001b[3C" "foo.bar(baz) = a_b-c  \"d\"" 18
+"\u001bf" "\u001b[1C" "foo.bar(baz) = a_b-c  \"d\"" 19
+"\u001bf" "\u001b[3C" "foo.bar(baz) = a_b-c  \"d\"" 22
+"\u001bf" "\u001b[1C" "foo.bar(baz) = a_b-c  \"d\"" 23
+"\u001bf" "\u001b[1C" "foo.bar(baz) = a_b-c  \"d\"" 24
+"\u001bf" "\u001b[1C" "foo.bar(baz) = a_b-c  \"d\"" 25
+"\u0017" "\u001b[1G\u001b[0J> foo.bar(baz) = a_b-c  \"d\u001b[27G" "foo.bar(baz) = a_b-c  \"d" 24
+"\u0017" "\u001b[1G\u001b[0J> foo.bar(baz) = a_b-c  \"\u001b[26G" "foo.bar(baz) = a_b-c  \"" 23
+"\u0017" "\u001b[1G\u001b[0J> foo.bar(baz) = a_b-c  \u001b[25G" "foo.bar(baz) = a_b-c  " 22
+"\u0017" "\u001b[1G\u001b[0J> foo.bar(baz) = a_b-\u001b[22G" "foo.bar(baz) = a_b-" 19
+"\u0017" "\u001b[1G\u001b[0J> foo.bar(baz) = a_b\u001b[21G" "foo.bar(baz) = a_b" 18
+"\u0017" "\u001b[1G\u001b[0J> foo.bar(baz) = \u001b[18G" "foo.bar(baz) = " 15
+"\u0017" "\u001b[1G\u001b[0J> foo.bar(baz) \u001b[16G" "foo.bar(baz) " 13
+"\u0017" "\u001b[1G\u001b[0J> foo.bar(baz\u001b[14G" "foo.bar(baz" 11
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"foo.bar(baz) = a_b-c" "foo.bar(baz) = a_b-c" "foo.bar(baz) = a_b-c" 20
+"\u0001" "\u001b[20D" "foo.bar(baz) = a_b-c" 0
+"\u001bd" "\u001b[1G\u001b[0J> .bar(baz) = a_b-c\u001b[3G" ".bar(baz) = a_b-c" 0
+"\u001bd" "\u001b[1G\u001b[0J> bar(baz) = a_b-c\u001b[3G" "bar(baz) = a_b-c" 0
+"\u001bd" "\u001b[1G\u001b[0J> (baz) = a_b-c\u001b[3G" "(baz) = a_b-c" 0
+"\u001bd" "\u001b[1G\u001b[0J> baz) = a_b-c\u001b[3G" "baz) = a_b-c" 0
+"\u001bd" "\u001b[1G\u001b[0J> ) = a_b-c\u001b[3G" ") = a_b-c" 0
+"\u001bd" "\u001b[1G\u001b[0J> a_b-c\u001b[3G" "a_b-c" 0
+"\u001bd" "\u001b[1G\u001b[0J> -c\u001b[3G" "-c" 0
+### history
+{ const {rl,state,press,key}=screen({history:['a1','b1','a2'],historySize:3,removeHistoryDuplicates:true}); rl.on('history',h=>show('history',h)); show('HIST',rl.history,rl.historyIndex,rl.historySize); key('up');show(rl.historyIndex);key('up');key('up');key('up');show(rl.historyIndex); press('\r'); show(rl.history); press('a'); key('up');key('up');key('up'); show(rl.historyIndex);key('down');key('down');key('down');key('down'); press('\r','b1\r','c\r'); show(rl.history); press('dr');key('up');key('down'); press(' x\r','y\r'); show(rl.history); }
+{ const {rl,press,key}=screen({historySize:0}); show('H0'); press('a\r'); key('up'); show(rl.history,rl.historyIndex); }
+---
+raw true
+HIST [ 'a1', 'b1', 'a2' ] -1 3
+up "\u001b[1G\u001b[0J> a1\u001b[5G" "a1" 2
+0
+up "\u001b[1G\u001b[0J> b1\u001b[5G" "b1" 2
+up "\u001b[1G\u001b[0J> a2\u001b[5G" "a2" 2
+up "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+3
+line ""
+"\r" "\r\n" "" 0
+[ 'a1', 'b1', 'a2' ]
+"a" "a" "a" 1
+up "\u001b[1G\u001b[0J> a1\u001b[5G" "a1" 2
+up "\u001b[1G\u001b[0J> a2\u001b[5G" "a2" 2
+up "\u001b[1G\u001b[0J> a\u001b[4G" "a" 1
+3
+down "\u001b[1G\u001b[0J> a2\u001b[5G" "a2" 2
+down "\u001b[1G\u001b[0J> a1\u001b[5G" "a1" 2
+down "\u001b[1G\u001b[0J> a\u001b[4G" "a" 1
+down "" "a" 1
+history [ 'a', 'a1', 'b1' ]
+line "a"
+"\r" "\r\n" "" 0
+history [ 'b1', 'a', 'a1' ]
+line "b1"
+"b1\r" "b1\r\n" "" 0
+history [ 'c', 'b1', 'a' ]
+line "c"
+"c\r" "c\r\n" "" 0
+[ 'c', 'b1', 'a' ]
+"dr" "dr" "dr" 2
+up "\u001b[1G\u001b[0J> dr\u001b[5G" "dr" 2
+down "\u001b[1G\u001b[0J> dr\u001b[5G" "dr" 2
+history [ 'dr x', 'c', 'b1' ]
+line "dr x"
+" x\r" " x\r\n" "" 0
+history [ 'y', 'dr x', 'c' ]
+line "y"
+"y\r" "y\r\n" "" 0
+[ 'y', 'dr x', 'c' ]
+raw true
+H0
+line "a"
+"a\r" "a\r\n" "" 0
+up "" "" 0
+[] -1
+### questions
+{ const {rl,state,press,key}=screen(); show('Q'); rl.question('name? ',a=>{show('answer',a,rl.getPrompt())}); state('q'); rl.question('other? ',a=>show('other',a)); state('q2'); press('bob','\r'); show(rl.getPrompt()); rl.question({},()=>{}); state('obj'); press('\r'); rl.question('no cb'); state('nocb'); press('u\r'); rl.setPrompt('new> '); rl.prompt(true); state('p'); press('abc'); rl.prompt(true); state('p true'); rl.prompt(); state('p'); show(rl.getCursorPos(), rl.terminal, rl.columns); 
+ const c=new AbortController; rl.question('abort? ',{signal:c.signal},a=>show('never')); state('a'); press('ab'); c.abort(); state('aborted'); press('c\r'); rl.question('done? ',{signal:c.signal},()=>show('no')); state('already'); press('z\r'); try{rl.question('x',{signal:1},()=>{})}catch(e){show(e.code,e.message)}
+ rl.pause(); show(rl.paused); rl.pause(); rl.prompt(); show(rl.paused); rl.close(); rl.close(); show(rl.closed,rl.paused);}
+---
+raw true
+Q
+q "\u001b[1G\u001b[0Jname? \u001b[7G" "" 0
+q2 "\u001b[1G\u001b[0Jname? \u001b[7G" "" 0
+"bob" "bob" "bob" 3
+answer bob > 
+"\r" "\r\n" "" 0
+> 
+obj "\u001b[1G\u001b[0J[object Object]\u001b[16G" "" 0
+"\r" "\r\n" "" 0
+nocb "" "" 0
+line "u"
+"u\r" "u\r\n" "" 0
+p "\u001b[1G\u001b[0Jnew> \u001b[6G" "" 0
+"abc" "abc" "abc" 3
+p true "\u001b[1G\u001b[0Jnew> abc\u001b[9G" "abc" 3
+p "\u001b[1G\u001b[0Jnew> abc\u001b[6G" "abc" 0
+{ cols: 5, rows: 0 } true 20
+a "\u001b[1G\u001b[0Jabort? abc\u001b[8G" "abc" 0
+"ab" "a\u001b[1G\u001b[0Jabort? ababc\u001b[10G" "ababc" 2
+aborted "\u001b[3C\r\n" "" 0
+line "c"
+"c\r" "c\r\n" "" 0
+already "" "" 0
+line "z"
+"z\r" "z\r\n" "" 0
+ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+true
+false
+raw false
+true true
+### options
+for (const o of [{completer:1},{history:1},{historySize:-1},{historySize:'a'},{historySize:NaN},{tabSize:0},{tabSize:1.5},{tabSize:'1'},{crlfDelay:1},{crlfDelay:Infinity},{crlfDelay:'x'},{signal:1},{prompt:5},{terminal:0},{input:undefined},{removeHistoryDuplicates:1}]) try{ const rl=readline.createInterface({input:new PassThrough,...o}); show(o,'ok',rl.crlfDelay,rl.escapeCodeTimeout,rl.tabSize,rl.terminal,rl.historySize,rl.getPrompt(),rl.history,rl.cursor,rl.line,rl.columns);}catch(e){show(o,e.name,e.code,e.message)}
+try{readline.createInterface({})}catch(e){show(e.name,e.code,e.message)}
+{const rl=readline.Interface({input:new PassThrough}); show(rl instanceof readline.Interface, rl.constructor.name); const r2=readline.createInterface(new PassThrough,new PassThrough,(l,cb)=>{},true); show(r2.terminal,r2.completer.length)}
+---
+{ completer: 1 } TypeError ERR_INVALID_ARG_VALUE The argument 'completer' is invalid. Received 1
+{ history: 1 } TypeError ERR_INVALID_ARG_TYPE The "history" argument must be an instance of Array. Received type number (1)
+{ historySize: -1 } RangeError ERR_OUT_OF_RANGE The value of "size" is out of range. It must be >= 0. Received -1
+{ historySize: 'a' } TypeError ERR_INVALID_ARG_TYPE The "size" argument must be of type number. Received type string ('a')
+{ historySize: NaN } RangeError ERR_OUT_OF_RANGE The value of "size" is out of range. It must be >= 0. Received NaN
+{ tabSize: 0 } RangeError ERR_OUT_OF_RANGE The value of "tabSize" is out of range. It must be >= 1 && <= 4294967295. Received 0
+{ tabSize: 1.5 } RangeError ERR_OUT_OF_RANGE The value of "tabSize" is out of range. It must be an integer. Received 1.5
+{ tabSize: '1' } TypeError ERR_INVALID_ARG_TYPE The "tabSize" argument must be of type number. Received type string ('1')
+{ crlfDelay: 1 } ok 100 500 8 false 30 >  [] undefined  Infinity
+{ crlfDelay: Infinity } ok Infinity 500 8 false 30 >  [] undefined  Infinity
+{ crlfDelay: 'x' } ok NaN 500 8 false 30 >  [] undefined  Infinity
+{ signal: 1 } TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+{ prompt: 5 } ok 100 500 8 false 30 5 [] undefined  Infinity
+{ terminal: 0 } ok 100 500 8 false 30 >  [] undefined  Infinity
+{ input: undefined } TypeError undefined input.on is not a function
+{ removeHistoryDuplicates: 1 } ok 100 500 8 false 30 >  [] undefined  Infinity
+TypeError undefined input.on is not a function
+true Interface
+true 2
+### yanks
+{ const {rl,state,press,key}=screen({},60); show('YANK'); press('aa bb cc','\x17','\x17','\x17','\x19','\x1by','\x1by','\x1by','\x1by','\x19','\x1by','x','\x1by','\x1f','\x15','\x15','\x19','\x1by','\x1by','\x1by','\x1by'); press('\r'); for(let i=0;i<34;i++){rl.write('w'+i);rl.write(null,{name:'w',ctrl:true});} state('many'); press('\x19'); for(let i=0;i<33;i++)rl.write(null,{name:'y',meta:true}); state('popped'); press('\x1by','\x0b','\x19');}
+{ const {rl,state,press,key}=screen({},60); show('YP'); press('aa','\x15','bb','\x15','cc dd','\x15','\x19','\x1by','\x1by','\x1by','\x1by','\x19','\x1f','\x1by','-','\x1by','\x19','\x1bb','\x19','\x1by','\x06','\x1by','\x0b','\x19'); rl.close();}
+---
+raw true
+YANK
+"aa bb cc" "aa bb cc" "aa bb cc" 8
+"\u0017" "\u001b[1G\u001b[0J> aa bb \u001b[9G" "aa bb " 6
+"\u0017" "\u001b[1G\u001b[0J> aa \u001b[6G" "aa " 3
+"\u0017" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u0019" "" "" 0
+"\u001by" "" "" 0
+"\u001by" "" "" 0
+"\u001by" "" "" 0
+"\u001by" "" "" 0
+"\u0019" "" "" 0
+"\u001by" "" "" 0
+"x" "x" "x" 1
+"\u001by" "" "x" 1
+"\u001f" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u0019" "" "" 0
+"\u001by" "" "" 0
+"\u001by" "" "" 0
+"\u001by" "" "" 0
+"\u001by" "" "" 0
+line ""
+"\r" "\r\n" "" 0
+many "w0\u001b[1G\u001b[0J> \u001b[3Gw1\u001b[1G\u001b[0J> \u001b[3Gw2\u001b[1G\u001b[0J> \u001b[3Gw3\u001b[1G\u001b[0J> \u001b[3Gw4\u001b[1G\u001b[0J> \u001b[3Gw5\u001b[1G\u001b[0J> \u001b[3Gw6\u001b[1G\u001b[0J> \u001b[3Gw7\u001b[1G\u001b[0J> \u001b[3Gw8\u001b[1G\u001b[0J> \u001b[3Gw9\u001b[1G\u001b[0J> \u001b[3Gw10\u001b[1G\u001b[0J> \u001b[3Gw11\u001b[1G\u001b[0J> \u001b[3Gw12\u001b[1G\u001b[0J> \u001b[3Gw13\u001b[1G\u001b[0J> \u001b[3Gw14\u001b[1G\u001b[0J> \u001b[3Gw15\u001b[1G\u001b[0J> \u001b[3Gw16\u001b[1G\u001b[0J> \u001b[3Gw17\u001b[1G\u001b[0J> \u001b[3Gw18\u001b[1G\u001b[0J> \u001b[3Gw19\u001b[1G\u001b[0J> \u001b[3Gw20\u001b[1G\u001b[0J> \u001b[3Gw21\u001b[1G\u001b[0J> \u001b[3Gw22\u001b[1G\u001b[0J> \u001b[3Gw23\u001b[1G\u001b[0J> \u001b[3Gw24\u001b[1G\u001b[0J> \u001b[3Gw25\u001b[1G\u001b[0J> \u001b[3Gw26\u001b[1G\u001b[0J> \u001b[3Gw27\u001b[1G\u001b[0J> \u001b[3Gw28\u001b[1G\u001b[0J> \u001b[3Gw29\u001b[1G\u001b[0J> \u001b[3Gw30\u001b[1G\u001b[0J> \u001b[3Gw31\u001b[1G\u001b[0J> \u001b[3Gw32\u001b[1G\u001b[0J> \u001b[3Gw33\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u0019" "" "" 0
+popped "" "" 0
+"\u001by" "" "" 0
+"\u000b" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u0019" "" "" 0
+raw true
+YP
+"aa" "aa" "aa" 2
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"bb" "bb" "bb" 2
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"cc dd" "cc dd" "cc dd" 5
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u0019" "cc dd" "cc dd" 5
+"\u001by" "\u001b[1G\u001b[0J> bb\u001b[5G" "bb" 2
+"\u001by" "\u001b[1G\u001b[0J> aa\u001b[5G" "aa" 2
+"\u001by" "\u001b[1G\u001b[0J> cc dd\u001b[8G" "cc dd" 5
+"\u001by" "\u001b[1G\u001b[0J> bb\u001b[5G" "bb" 2
+"\u0019" "bb" "bbbb" 4
+"\u001f" "\u001b[1G\u001b[0J> bb\u001b[5G" "bb" 2
+"\u001by" "" "bb" 2
+"-" "-" "bb-" 3
+"\u001by" "" "bb-" 3
+"\u0019" "bb" "bb-bb" 5
+"\u001bb" "\u001b[2D" "bb-bb" 3
+"\u0019" "\u001b[1G\u001b[0J> bb-bbbb\u001b[8G" "bb-bbbb" 5
+"\u001by" "\u001b[1G\u001b[0J> bb-aabb\u001b[8G" "bb-aabb" 5
+"\u0006" "\u001b[1C" "bb-aabb" 6
+"\u001by" "" "bb-aabb" 6
+"\u000b" "\u001b[1G\u001b[0J> bb-aab\u001b[9G" "bb-aab" 6
+"\u0019" "b" "bb-aabb" 7
+raw false
+### entries of more than one line
+{ show('MULTI'); const {rl,state,press,key}=screen({history:['one\ntwo\nthree','x']},30); press('\x1b[A','\x1b[A','\x1b[A','\x1b[B','\x1b[B','\r'); show(rl.history); press('\x1b[A','\x01','\x05','Z','\x1b[H','\x1b[F','\x0b','\x15'); }
+{ const { rl, press } = screen({ history: ["aaaaaa\nb\n\ncccccc", "zz"] }, 30);
+  press("\x1b[A", "\x1b[A", "\x1b[A", "\x1b[A", "\x1b[A", "\x1b[A", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[D", "\x1b[A", "\x1b[1;2A", "\x1b[1;5A", "\x01", "\x1b[A", "\x1b[B", "q", "\x1b[A", "\x15");
+  show(rl.history); }
+---
+MULTI
+raw true
+"\u001b[A" "\u001b[1G\u001b[0J> one\n| two\n| three\u001b[8G" "one\ntwo\nthree" 13
+"\u001b[A" "\u001b[2A\u001b[1G\u001b[0J> one\n| two\n| three\u001b[6G\u001b[1A" "one\ntwo\nthree" 7
+"\u001b[A" "\u001b[1A\u001b[1G\u001b[0J> one\n| two\n| three\u001b[6G\u001b[2A" "one\ntwo\nthree" 3
+"\u001b[B" "\u001b[1G\u001b[0J> one\n| two\n| three\u001b[6G\u001b[1A" "one\ntwo\nthree" 7
+"\u001b[B" "\u001b[1A\u001b[1G\u001b[0J> one\n| two\n| three\u001b[8G" "one\ntwo\nthree" 13
+line "one\rtwo\rthree"
+"\r" "\r\n" "" 0
+[ 'three\rtwo\rone', 'one\ntwo\nthree', 'x' ]
+"\u001b[A" "\u001b[1G\u001b[0J> one\n| two\n| three\u001b[8G" "one\ntwo\nthree" 13
+"\u0001" "\u001b[2A\u001b[1G\u001b[0J> one\n| two\n| three\u001b[3G\u001b[2A" "one\ntwo\nthree" 0
+"\u0005" "\u001b[1G\u001b[0J> one\n| two\n| three\u001b[8G" "one\ntwo\nthree" 13
+"Z" "Z" "one\ntwo\nthreeZ" 14
+"\u001b[H" "\u001b[2A\u001b[1G\u001b[0J> one\n| two\n| threeZ\u001b[3G\u001b[2A" "one\ntwo\nthreeZ" 0
+"\u001b[F" "\u001b[1G\u001b[0J> one\n| two\n| threeZ\u001b[9G" "one\ntwo\nthreeZ" 14
+"\u000b" "\u001b[2A\u001b[1G\u001b[0J> one\n| two\n| threeZ\u001b[9G" "one\ntwo\nthreeZ" 14
+"\u0015" "\u001b[2A\u001b[1G\u001b[0J> \u001b[3G" "" 0
+raw true
+"\u001b[A" "\u001b[1G\u001b[0J> aaaaaa\n| b\n| \n| cccccc\u001b[9G" "aaaaaa\nb\n\ncccccc" 16
+"\u001b[A" "\u001b[3A\u001b[1G\u001b[0J> aaaaaa\n| b\n| \n| cccccc\u001b[3G\u001b[1A" "aaaaaa\nb\n\ncccccc" 9
+"\u001b[A" "\u001b[2A\u001b[1G\u001b[0J> aaaaaa\n| b\n| \n| cccccc\u001b[4G\u001b[2A" "aaaaaa\nb\n\ncccccc" 8
+"\u001b[A" "\u001b[1A\u001b[1G\u001b[0J> aaaaaa\n| b\n| \n| cccccc\u001b[9G\u001b[3A" "aaaaaa\nb\n\ncccccc" 6
+"\u001b[A" "\u001b[1G\u001b[0J> zz\u001b[5G" "zz" 2
+"\u001b[A" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u001b[B" "\u001b[1G\u001b[0J> zz\u001b[5G" "zz" 2
+"\u001b[B" "\u001b[1G\u001b[0J> aaaaaa\n| b\n| \n| cccccc\u001b[9G" "aaaaaa\nb\n\ncccccc" 16
+"\u001b[B" "\u001b[3A\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u001b[B" "" "" 0
+"\u001b[D" "" "" 0
+"\u001b[A" "\u001b[1G\u001b[0J> aaaaaa\n| b\n| \n| cccccc\u001b[9G" "aaaaaa\nb\n\ncccccc" 16
+"\u001b[1;2A" "\u001b[3A\u001b[1G\u001b[0J> aaaaaa\n| b\n| \n| cccccc\u001b[3G\u001b[1A" "aaaaaa\nb\n\ncccccc" 9
+"\u001b[1;5A" "" "aaaaaa\nb\n\ncccccc" 9
+"\u0001" "\u001b[2A\u001b[1G\u001b[0J> aaaaaa\n| b\n| \n| cccccc\u001b[3G\u001b[3A" "aaaaaa\nb\n\ncccccc" 0
+"\u001b[A" "\u001b[1G\u001b[0J> zz\u001b[5G" "zz" 2
+"\u001b[B" "\u001b[1G\u001b[0J> zz\u001b[5G" "zz" 2
+"q" "q" "zzq" 3
+"\u001b[A" "\u001b[1G\u001b[0J> zzq\u001b[6G" "zzq" 3
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+[ 'aaaaaa\nb\n\ncccccc', 'zz' ]
+### completion
+(async () => {
+{ show('TAB'); const {rl,state,press,key}=screen({completer:l=>{show('asked',l);const w='.help .halt .hello .exit été'.split(' ');const h=w.filter(c=>c.startsWith(l));return [h.length?h:w,l]}},40);
+   const go=async(...a)=>{for(const x of a){press(x);await new Promise(setImmediate);await new Promise(setImmediate);state('later')}};
+   await go('.','\t','h','\t','\t','e','\t','l','\t','p','\t','\t','\x15','q','\t','\t','\x15','.e\tx','\t','\x15','.xx','\x01','\x06','\x06','\t','\t'); key('tab',{shift:true}); await go('');
+   rl.close(); }
+{ const mk=async(completer)=>{const {rl,state,press}=screen({completer},40);rl.on('error',e=>show('E',e.message)); for(const x of['a','\t','\t']){try{press(x)}catch(e){show('throws',e.message)}await new Promise(r=>setTimeout(r,5));state('later')}rl.close();};
+  await mk((l,cb)=>setTimeout(cb,1,null,[['abc','abd'],l]));  await mk((l,cb)=>cb(null,[[],l])); await mk((l,cb)=>cb(null,[['abc','','abd'],l])); await mk((l)=>[['apple pie long entry number one','apple pie 2','apple','ap'],l]); await mk(l=>[['zzz'],'']); await mk(l=>[['ABC','ABD'],l]); await mk(()=>{throw new Error('thrown')});}
+})();
+---
+TAB
+raw true
+"." "." "." 1
+later "" "." 1
+asked .
+"\t" "" "." 1
+later "" "." 1
+"h" "h" ".h" 2
+later "" ".h" 2
+asked .h
+"\t" "" ".h" 2
+later "" ".h" 2
+asked .h
+"\t" "\r\n.help   .halt   .hello\r\n\r\n\u001b[1G\u001b[0J> .h\u001b[5G" ".h" 2
+later "" ".h" 2
+"e" "e" ".he" 3
+later "" ".he" 3
+asked .he
+"\t" "l" ".hel" 4
+later "" ".hel" 4
+"l" "l" ".hell" 5
+later "" ".hell" 5
+asked .hell
+"\t" "o" ".hello" 6
+later "" ".hello" 6
+"p" "p" ".hellop" 7
+later "" ".hellop" 7
+asked .hellop
+"\t" "" ".hellop" 7
+later "" ".hellop" 7
+asked .hellop
+"\t" "\r\n.help   .halt   .hello  .exit   été\r\n\r\n\u001b[1G\u001b[0J> .hellop\u001b[10G" ".hellop" 7
+later "" ".hellop" 7
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+later "" "" 0
+"q" "q" "q" 1
+later "" "q" 1
+asked q
+"\t" "" "q" 1
+later "" "q" 1
+asked q
+"\t" "\r\n.help   .halt   .hello  .exit   été\r\n\r\n\u001b[1G\u001b[0J> q\u001b[4G" "q" 1
+later "" "q" 1
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+later "" "" 0
+".e\tx" ".e\tx" ".e\tx" 4
+later "" ".e\tx" 4
+asked .e	x
+"\t" "" ".e\tx" 4
+later "" ".e\tx" 4
+"\u0015" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+later "" "" 0
+".xx" ".xx" ".xx" 3
+later "" ".xx" 3
+"\u0001" "\u001b[3D" ".xx" 0
+later "" ".xx" 0
+"\u0006" "\u001b[1C" ".xx" 1
+later "" ".xx" 1
+"\u0006" "\u001b[1C" ".xx" 2
+later "" ".xx" 2
+asked .x
+"\t" "" ".xx" 2
+later "" ".xx" 2
+asked .x
+"\t" "\r\n.help   .halt   .hello  .exit   été\r\n\r\n\u001b[1G\u001b[0J> .xx\u001b[5G" ".xx" 2
+later "" ".xx" 2
+asked .x
+S-tab "\r\n.help   .halt   .hello  .exit   été\r\n\r\n\u001b[1G\u001b[0J> .xx\u001b[5G" ".xx" 2
+"" "" ".xx" 2
+later "" ".xx" 2
+raw false
+raw true
+"a" "a" "a" 1
+later "" "a" 1
+"\t" "" "a" 1
+later "b" "ab" 2
+"\t" "" "ab" 2
+later "\r\nabc  abd\r\n\r\n\u001b[1G\u001b[0J> ab\u001b[5G" "ab" 2
+raw false
+raw true
+"a" "a" "a" 1
+later "" "a" 1
+"\t" "" "a" 1
+later "" "a" 1
+"\t" "" "a" 1
+later "" "a" 1
+raw false
+raw true
+"a" "a" "a" 1
+later "" "a" 1
+"\t" "b" "ab" 2
+later "" "ab" 2
+"\t" "\r\nabc\r\n\r\nabd\r\n\r\n\u001b[1G\u001b[0J> ab\u001b[5G" "ab" 2
+later "" "ab" 2
+raw false
+raw true
+"a" "a" "a" 1
+later "" "a" 1
+"\t" "p" "ap" 2
+later "" "ap" 2
+"\t" "\r\napple pie long entry number one\r\napple pie 2\r\napple\r\nap\r\n\r\n\u001b[1G\u001b[0J> ap\u001b[5G" "ap" 2
+later "" "ap" 2
+raw false
+raw true
+"a" "a" "a" 1
+later "" "a" 1
+"\t" "zzz" "azzz" 4
+later "" "azzz" 4
+"\t" "zzz" "azzzzzz" 7
+later "" "azzzzzz" 7
+raw false
+raw true
+"a" "a" "a" 1
+later "" "a" 1
+"\t" "\u001b[1G\u001b[0J> AB\u001b[5G" "AB" 2
+later "" "AB" 2
+"\t" "\r\nABC  ABD\r\n\r\n\u001b[1G\u001b[0J> AB\u001b[5G" "AB" 2
+later "" "AB" 2
+raw false
+raw true
+"a" "a" "a" 1
+later "" "a" 1
+throws thrown
+later "" "a" 1
+throws thrown
+later "" "a" 1
+raw false
+### keys
+(async () => {
+{ show('KEYS'); const s=new PassThrough; readline.emitKeypressEvents(s); readline.emitKeypressEvents(s); s.on('keypress',(c,k)=>show(JSON.stringify(c),JSON.stringify(k)));
+  const all=['a','A','1','é','😀',' ','\r','\n','\t','\b','\x7f','\x1b\x7f','\x1b\b','\x1b ','\x1ba','\x1bA','\x1b1','\x01','\x1a','\x1b\x01','\x00','\x1c','\x1d','\x1e','\x1f','\x1b\r','\x1b\n','\x1b\t','\x1b\x1b[A','.','~','\x1b.','\x1b[','\x1b[a','\x1b[b','\x1b[e','\x1bOa','\x1bOb','\x1bOe','\x1b[Z','\x1b[1','~','\x1b[200~ab\x1b[201~','\x1b[M !!','\x1b[<0;1;1M','\x1b[I','\x1b[O','\x1b[1;1R','\x1b[13u','\x1b[97;5u','\x1b[?1;2c','\x1b]0;x\x07','\x1b\x1b','ab\x1b[Ac','\x1bOP','\x1bO1P','\x1bO5A','\x1b[1P','\x1b[[A','\x1b[[5~','\x1b[5^','\x1b[2$','\x1b[2@'];
+  for(const a of all){show('>',JSON.stringify(a));s.emit('data',Buffer.from(a));}
+  for(const c of 'ABCDEFGHPQRS')for(const p of['\x1b[','\x1bO','\x1b[1;5','\x1b[1;2','\x1b[1;3','\x1b[1;8']){show('>',JSON.stringify(p+c));s.emit('data',Buffer.from(p+c));}
+  for(let n=1;n<36;n++)for(const p of ['~',';5~',';6~','^','$']){s.emit('data',Buffer.from('\x1b['+n+p));}
+  show('esc');s.emit('data','\x1b');await new Promise(r=>setTimeout(r,600));s.emit('data','\x1b[');await new Promise(r=>setTimeout(r,600));s.emit('data','\x1b');s.emit('data','[A');s.emit('data',Buffer.from([0xe2,0x82]));s.emit('data',Buffer.from([0xac]));s.emit('data','');
+  s.removeAllListeners('keypress');s.emit('data','x');show(s.listenerCount('data'));s.on('keypress',(c)=>show('again',c));show(s.listenerCount('data'));s.emit('data','y');}
+})();
+---
+KEYS
+> "a"
+"a" {"sequence":"a","name":"a","ctrl":false,"meta":false,"shift":false}
+> "A"
+"A" {"sequence":"A","name":"a","ctrl":false,"meta":false,"shift":true}
+> "1"
+"1" {"sequence":"1","name":"1","ctrl":false,"meta":false,"shift":false}
+> "é"
+"é" {"sequence":"é","ctrl":false,"meta":false,"shift":false}
+> "😀"
+"😀" {"sequence":"😀","ctrl":false,"meta":false,"shift":false}
+> " "
+" " {"sequence":" ","name":"space","ctrl":false,"meta":false,"shift":false}
+> "\r"
+"\r" {"sequence":"\r","name":"return","ctrl":false,"meta":false,"shift":false}
+> "\n"
+"\n" {"sequence":"\n","name":"enter","ctrl":false,"meta":false,"shift":false}
+> "\t"
+"\t" {"sequence":"\t","name":"tab","ctrl":false,"meta":false,"shift":false}
+> "\b"
+"\b" {"sequence":"\b","name":"backspace","ctrl":false,"meta":false,"shift":false}
+> ""
+"" {"sequence":"","name":"backspace","ctrl":false,"meta":false,"shift":false}
+> "\u001b"
+undefined {"sequence":"\u001b","name":"backspace","ctrl":false,"meta":true,"shift":false}
+> "\u001b\b"
+undefined {"sequence":"\u001b\b","name":"backspace","ctrl":false,"meta":true,"shift":false}
+> "\u001b "
+undefined {"sequence":"\u001b ","name":"space","ctrl":false,"meta":true,"shift":false}
+> "\u001ba"
+undefined {"sequence":"\u001ba","name":"a","ctrl":false,"meta":true,"shift":false}
+> "\u001bA"
+undefined {"sequence":"\u001bA","name":"a","ctrl":false,"meta":true,"shift":true}
+> "\u001b1"
+undefined {"sequence":"\u001b1","name":"1","ctrl":false,"meta":true,"shift":false}
+> "\u0001"
+"\u0001" {"sequence":"\u0001","name":"a","ctrl":true,"meta":false,"shift":false}
+> "\u001a"
+"\u001a" {"sequence":"\u001a","name":"z","ctrl":true,"meta":false,"shift":false}
+> "\u001b\u0001"
+undefined {"sequence":"\u001b\u0001","ctrl":false,"meta":true,"shift":false}
+> "\u0000"
+"\u0000" {"sequence":"\u0000","name":"`","ctrl":true,"meta":false,"shift":false}
+> "\u001c"
+"\u001c" {"sequence":"\u001c","ctrl":false,"meta":false,"shift":false}
+> "\u001d"
+"\u001d" {"sequence":"\u001d","ctrl":false,"meta":false,"shift":false}
+> "\u001e"
+"\u001e" {"sequence":"\u001e","ctrl":false,"meta":false,"shift":false}
+> "\u001f"
+"\u001f" {"sequence":"\u001f","ctrl":false,"meta":false,"shift":false}
+> "\u001b\r"
+undefined {"sequence":"\u001b\r","name":"return","ctrl":false,"meta":true,"shift":false}
+> "\u001b\n"
+undefined {"sequence":"\u001b\n","name":"enter","ctrl":false,"meta":true,"shift":false}
+> "\u001b\t"
+undefined {"sequence":"\u001b\t","name":"tab","ctrl":false,"meta":true,"shift":false}
+> "\u001b\u001b[A"
+undefined {"sequence":"\u001b\u001b[A","name":"up","ctrl":false,"meta":false,"shift":false,"code":"[A"}
+> "."
+"." {"sequence":".","ctrl":false,"meta":false,"shift":false}
+> "~"
+"~" {"sequence":"~","ctrl":false,"meta":false,"shift":false}
+> "\u001b."
+undefined {"sequence":"\u001b.","ctrl":false,"meta":true,"shift":false}
+> "\u001b["
+> "\u001b[a"
+undefined {"sequence":"\u001b[\u001b","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[\u001b"}
+"[" {"sequence":"[","ctrl":false,"meta":false,"shift":false}
+"a" {"sequence":"a","name":"a","ctrl":false,"meta":false,"shift":false}
+> "\u001b[b"
+undefined {"sequence":"\u001b[b","name":"down","ctrl":false,"meta":false,"shift":true,"code":"[b"}
+> "\u001b[e"
+undefined {"sequence":"\u001b[e","name":"clear","ctrl":false,"meta":false,"shift":true,"code":"[e"}
+> "\u001bOa"
+undefined {"sequence":"\u001bOa","name":"up","ctrl":true,"meta":false,"shift":false,"code":"Oa"}
+> "\u001bOb"
+undefined {"sequence":"\u001bOb","name":"down","ctrl":true,"meta":false,"shift":false,"code":"Ob"}
+> "\u001bOe"
+undefined {"sequence":"\u001bOe","name":"clear","ctrl":true,"meta":false,"shift":false,"code":"Oe"}
+> "\u001b[Z"
+undefined {"sequence":"\u001b[Z","name":"tab","ctrl":false,"meta":false,"shift":true,"code":"[Z"}
+> "\u001b[1"
+> "~"
+undefined {"sequence":"\u001b[1~","name":"home","ctrl":false,"meta":false,"shift":false,"code":"[1~"}
+> "\u001b[200~ab\u001b[201~"
+undefined {"sequence":"\u001b[200~","name":"paste-start","ctrl":false,"meta":false,"shift":false,"code":"[200~"}
+"a" {"sequence":"a","name":"a","ctrl":false,"meta":false,"shift":false}
+"b" {"sequence":"b","name":"b","ctrl":false,"meta":false,"shift":false}
+undefined {"sequence":"\u001b[201~","name":"paste-end","ctrl":false,"meta":false,"shift":false,"code":"[201~"}
+> "\u001b[M !!"
+undefined {"sequence":"\u001b[M","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[M"}
+" " {"sequence":" ","name":"space","ctrl":false,"meta":false,"shift":false}
+"!" {"sequence":"!","ctrl":false,"meta":false,"shift":false}
+"!" {"sequence":"!","ctrl":false,"meta":false,"shift":false}
+> "\u001b[<0;1;1M"
+undefined {"sequence":"\u001b[<","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[<"}
+"0" {"sequence":"0","name":"0","ctrl":false,"meta":false,"shift":false}
+";" {"sequence":";","ctrl":false,"meta":false,"shift":false}
+"1" {"sequence":"1","name":"1","ctrl":false,"meta":false,"shift":false}
+";" {"sequence":";","ctrl":false,"meta":false,"shift":false}
+"1" {"sequence":"1","name":"1","ctrl":false,"meta":false,"shift":false}
+"M" {"sequence":"M","name":"m","ctrl":false,"meta":false,"shift":true}
+> "\u001b[I"
+undefined {"sequence":"\u001b[I","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[I"}
+> "\u001b[O"
+undefined {"sequence":"\u001b[O","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[O"}
+> "\u001b[1;1R"
+undefined {"sequence":"\u001b[1;1R","name":"f3","ctrl":false,"meta":false,"shift":false,"code":"[R"}
+> "\u001b[13u"
+undefined {"sequence":"\u001b[13u","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[13u"}
+> "\u001b[97;5u"
+undefined {"sequence":"\u001b[97;5u","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[97;5u"}
+> "\u001b[?1;2c"
+undefined {"sequence":"\u001b[?","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[?"}
+"1" {"sequence":"1","name":"1","ctrl":false,"meta":false,"shift":false}
+";" {"sequence":";","ctrl":false,"meta":false,"shift":false}
+"2" {"sequence":"2","name":"2","ctrl":false,"meta":false,"shift":false}
+"c" {"sequence":"c","name":"c","ctrl":false,"meta":false,"shift":false}
+> "\u001b]0;x\u0007"
+undefined {"sequence":"\u001b]","ctrl":false,"meta":true,"shift":false}
+"0" {"sequence":"0","name":"0","ctrl":false,"meta":false,"shift":false}
+";" {"sequence":";","ctrl":false,"meta":false,"shift":false}
+"x" {"sequence":"x","name":"x","ctrl":false,"meta":false,"shift":false}
+"\u0007" {"sequence":"\u0007","name":"g","ctrl":true,"meta":false,"shift":false}
+> "\u001b\u001b"
+> "ab\u001b[Ac"
+undefined {"sequence":"\u001b\u001ba","name":"a","ctrl":false,"meta":true,"shift":false}
+"b" {"sequence":"b","name":"b","ctrl":false,"meta":false,"shift":false}
+undefined {"sequence":"\u001b[A","name":"up","ctrl":false,"meta":false,"shift":false,"code":"[A"}
+"c" {"sequence":"c","name":"c","ctrl":false,"meta":false,"shift":false}
+> "\u001bOP"
+undefined {"sequence":"\u001bOP","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"OP"}
+> "\u001bO1P"
+undefined {"sequence":"\u001bO1P","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"OP"}
+> "\u001bO5A"
+undefined {"sequence":"\u001bO5A","name":"up","ctrl":true,"meta":false,"shift":false,"code":"OA"}
+> "\u001b[1P"
+undefined {"sequence":"\u001b[1P","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"[P"}
+> "\u001b[[A"
+undefined {"sequence":"\u001b[[A","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"[[A"}
+> "\u001b[[5~"
+undefined {"sequence":"\u001b[[5~","name":"pageup","ctrl":false,"meta":false,"shift":false,"code":"[[5~"}
+> "\u001b[5^"
+undefined {"sequence":"\u001b[5^","name":"pageup","ctrl":true,"meta":false,"shift":false,"code":"[5^"}
+> "\u001b[2$"
+undefined {"sequence":"\u001b[2$","name":"insert","ctrl":false,"meta":false,"shift":true,"code":"[2$"}
+> "\u001b[2@"
+undefined {"sequence":"\u001b[2@","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[2@"}
+> "\u001b[A"
+undefined {"sequence":"\u001b[A","name":"up","ctrl":false,"meta":false,"shift":false,"code":"[A"}
+> "\u001bOA"
+undefined {"sequence":"\u001bOA","name":"up","ctrl":false,"meta":false,"shift":false,"code":"OA"}
+> "\u001b[1;5A"
+undefined {"sequence":"\u001b[1;5A","name":"up","ctrl":true,"meta":false,"shift":false,"code":"[A"}
+> "\u001b[1;2A"
+undefined {"sequence":"\u001b[1;2A","name":"up","ctrl":false,"meta":false,"shift":true,"code":"[A"}
+> "\u001b[1;3A"
+undefined {"sequence":"\u001b[1;3A","name":"up","ctrl":false,"meta":true,"shift":false,"code":"[A"}
+> "\u001b[1;8A"
+undefined {"sequence":"\u001b[1;8A","name":"up","ctrl":true,"meta":true,"shift":true,"code":"[A"}
+> "\u001b[B"
+undefined {"sequence":"\u001b[B","name":"down","ctrl":false,"meta":false,"shift":false,"code":"[B"}
+> "\u001bOB"
+undefined {"sequence":"\u001bOB","name":"down","ctrl":false,"meta":false,"shift":false,"code":"OB"}
+> "\u001b[1;5B"
+undefined {"sequence":"\u001b[1;5B","name":"down","ctrl":true,"meta":false,"shift":false,"code":"[B"}
+> "\u001b[1;2B"
+undefined {"sequence":"\u001b[1;2B","name":"down","ctrl":false,"meta":false,"shift":true,"code":"[B"}
+> "\u001b[1;3B"
+undefined {"sequence":"\u001b[1;3B","name":"down","ctrl":false,"meta":true,"shift":false,"code":"[B"}
+> "\u001b[1;8B"
+undefined {"sequence":"\u001b[1;8B","name":"down","ctrl":true,"meta":true,"shift":true,"code":"[B"}
+> "\u001b[C"
+undefined {"sequence":"\u001b[C","name":"right","ctrl":false,"meta":false,"shift":false,"code":"[C"}
+> "\u001bOC"
+undefined {"sequence":"\u001bOC","name":"right","ctrl":false,"meta":false,"shift":false,"code":"OC"}
+> "\u001b[1;5C"
+undefined {"sequence":"\u001b[1;5C","name":"right","ctrl":true,"meta":false,"shift":false,"code":"[C"}
+> "\u001b[1;2C"
+undefined {"sequence":"\u001b[1;2C","name":"right","ctrl":false,"meta":false,"shift":true,"code":"[C"}
+> "\u001b[1;3C"
+undefined {"sequence":"\u001b[1;3C","name":"right","ctrl":false,"meta":true,"shift":false,"code":"[C"}
+> "\u001b[1;8C"
+undefined {"sequence":"\u001b[1;8C","name":"right","ctrl":true,"meta":true,"shift":true,"code":"[C"}
+> "\u001b[D"
+undefined {"sequence":"\u001b[D","name":"left","ctrl":false,"meta":false,"shift":false,"code":"[D"}
+> "\u001bOD"
+undefined {"sequence":"\u001bOD","name":"left","ctrl":false,"meta":false,"shift":false,"code":"OD"}
+> "\u001b[1;5D"
+undefined {"sequence":"\u001b[1;5D","name":"left","ctrl":true,"meta":false,"shift":false,"code":"[D"}
+> "\u001b[1;2D"
+undefined {"sequence":"\u001b[1;2D","name":"left","ctrl":false,"meta":false,"shift":true,"code":"[D"}
+> "\u001b[1;3D"
+undefined {"sequence":"\u001b[1;3D","name":"left","ctrl":false,"meta":true,"shift":false,"code":"[D"}
+> "\u001b[1;8D"
+undefined {"sequence":"\u001b[1;8D","name":"left","ctrl":true,"meta":true,"shift":true,"code":"[D"}
+> "\u001b[E"
+undefined {"sequence":"\u001b[E","name":"clear","ctrl":false,"meta":false,"shift":false,"code":"[E"}
+> "\u001bOE"
+undefined {"sequence":"\u001bOE","name":"clear","ctrl":false,"meta":false,"shift":false,"code":"OE"}
+> "\u001b[1;5E"
+undefined {"sequence":"\u001b[1;5E","name":"clear","ctrl":true,"meta":false,"shift":false,"code":"[E"}
+> "\u001b[1;2E"
+undefined {"sequence":"\u001b[1;2E","name":"clear","ctrl":false,"meta":false,"shift":true,"code":"[E"}
+> "\u001b[1;3E"
+undefined {"sequence":"\u001b[1;3E","name":"clear","ctrl":false,"meta":true,"shift":false,"code":"[E"}
+> "\u001b[1;8E"
+undefined {"sequence":"\u001b[1;8E","name":"clear","ctrl":true,"meta":true,"shift":true,"code":"[E"}
+> "\u001b[F"
+undefined {"sequence":"\u001b[F","name":"end","ctrl":false,"meta":false,"shift":false,"code":"[F"}
+> "\u001bOF"
+undefined {"sequence":"\u001bOF","name":"end","ctrl":false,"meta":false,"shift":false,"code":"OF"}
+> "\u001b[1;5F"
+undefined {"sequence":"\u001b[1;5F","name":"end","ctrl":true,"meta":false,"shift":false,"code":"[F"}
+> "\u001b[1;2F"
+undefined {"sequence":"\u001b[1;2F","name":"end","ctrl":false,"meta":false,"shift":true,"code":"[F"}
+> "\u001b[1;3F"
+undefined {"sequence":"\u001b[1;3F","name":"end","ctrl":false,"meta":true,"shift":false,"code":"[F"}
+> "\u001b[1;8F"
+undefined {"sequence":"\u001b[1;8F","name":"end","ctrl":true,"meta":true,"shift":true,"code":"[F"}
+> "\u001b[G"
+undefined {"sequence":"\u001b[G","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[G"}
+> "\u001bOG"
+undefined {"sequence":"\u001bOG","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"OG"}
+> "\u001b[1;5G"
+undefined {"sequence":"\u001b[1;5G","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[G"}
+> "\u001b[1;2G"
+undefined {"sequence":"\u001b[1;2G","name":"undefined","ctrl":false,"meta":false,"shift":true,"code":"[G"}
+> "\u001b[1;3G"
+undefined {"sequence":"\u001b[1;3G","name":"undefined","ctrl":false,"meta":true,"shift":false,"code":"[G"}
+> "\u001b[1;8G"
+undefined {"sequence":"\u001b[1;8G","name":"undefined","ctrl":true,"meta":true,"shift":true,"code":"[G"}
+> "\u001b[H"
+undefined {"sequence":"\u001b[H","name":"home","ctrl":false,"meta":false,"shift":false,"code":"[H"}
+> "\u001bOH"
+undefined {"sequence":"\u001bOH","name":"home","ctrl":false,"meta":false,"shift":false,"code":"OH"}
+> "\u001b[1;5H"
+undefined {"sequence":"\u001b[1;5H","name":"home","ctrl":true,"meta":false,"shift":false,"code":"[H"}
+> "\u001b[1;2H"
+undefined {"sequence":"\u001b[1;2H","name":"home","ctrl":false,"meta":false,"shift":true,"code":"[H"}
+> "\u001b[1;3H"
+undefined {"sequence":"\u001b[1;3H","name":"home","ctrl":false,"meta":true,"shift":false,"code":"[H"}
+> "\u001b[1;8H"
+undefined {"sequence":"\u001b[1;8H","name":"home","ctrl":true,"meta":true,"shift":true,"code":"[H"}
+> "\u001b[P"
+undefined {"sequence":"\u001b[P","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"[P"}
+> "\u001bOP"
+undefined {"sequence":"\u001bOP","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"OP"}
+> "\u001b[1;5P"
+undefined {"sequence":"\u001b[1;5P","name":"f1","ctrl":true,"meta":false,"shift":false,"code":"[P"}
+> "\u001b[1;2P"
+undefined {"sequence":"\u001b[1;2P","name":"f1","ctrl":false,"meta":false,"shift":true,"code":"[P"}
+> "\u001b[1;3P"
+undefined {"sequence":"\u001b[1;3P","name":"f1","ctrl":false,"meta":true,"shift":false,"code":"[P"}
+> "\u001b[1;8P"
+undefined {"sequence":"\u001b[1;8P","name":"f1","ctrl":true,"meta":true,"shift":true,"code":"[P"}
+> "\u001b[Q"
+undefined {"sequence":"\u001b[Q","name":"f2","ctrl":false,"meta":false,"shift":false,"code":"[Q"}
+> "\u001bOQ"
+undefined {"sequence":"\u001bOQ","name":"f2","ctrl":false,"meta":false,"shift":false,"code":"OQ"}
+> "\u001b[1;5Q"
+undefined {"sequence":"\u001b[1;5Q","name":"f2","ctrl":true,"meta":false,"shift":false,"code":"[Q"}
+> "\u001b[1;2Q"
+undefined {"sequence":"\u001b[1;2Q","name":"f2","ctrl":false,"meta":false,"shift":true,"code":"[Q"}
+> "\u001b[1;3Q"
+undefined {"sequence":"\u001b[1;3Q","name":"f2","ctrl":false,"meta":true,"shift":false,"code":"[Q"}
+> "\u001b[1;8Q"
+undefined {"sequence":"\u001b[1;8Q","name":"f2","ctrl":true,"meta":true,"shift":true,"code":"[Q"}
+> "\u001b[R"
+undefined {"sequence":"\u001b[R","name":"f3","ctrl":false,"meta":false,"shift":false,"code":"[R"}
+> "\u001bOR"
+undefined {"sequence":"\u001bOR","name":"f3","ctrl":false,"meta":false,"shift":false,"code":"OR"}
+> "\u001b[1;5R"
+undefined {"sequence":"\u001b[1;5R","name":"f3","ctrl":true,"meta":false,"shift":false,"code":"[R"}
+> "\u001b[1;2R"
+undefined {"sequence":"\u001b[1;2R","name":"f3","ctrl":false,"meta":false,"shift":true,"code":"[R"}
+> "\u001b[1;3R"
+undefined {"sequence":"\u001b[1;3R","name":"f3","ctrl":false,"meta":true,"shift":false,"code":"[R"}
+> "\u001b[1;8R"
+undefined {"sequence":"\u001b[1;8R","name":"f3","ctrl":true,"meta":true,"shift":true,"code":"[R"}
+> "\u001b[S"
+undefined {"sequence":"\u001b[S","name":"f4","ctrl":false,"meta":false,"shift":false,"code":"[S"}
+> "\u001bOS"
+undefined {"sequence":"\u001bOS","name":"f4","ctrl":false,"meta":false,"shift":false,"code":"OS"}
+> "\u001b[1;5S"
+undefined {"sequence":"\u001b[1;5S","name":"f4","ctrl":true,"meta":false,"shift":false,"code":"[S"}
+> "\u001b[1;2S"
+undefined {"sequence":"\u001b[1;2S","name":"f4","ctrl":false,"meta":false,"shift":true,"code":"[S"}
+> "\u001b[1;3S"
+undefined {"sequence":"\u001b[1;3S","name":"f4","ctrl":false,"meta":true,"shift":false,"code":"[S"}
+> "\u001b[1;8S"
+undefined {"sequence":"\u001b[1;8S","name":"f4","ctrl":true,"meta":true,"shift":true,"code":"[S"}
+undefined {"sequence":"\u001b[1~","name":"home","ctrl":false,"meta":false,"shift":false,"code":"[1~"}
+undefined {"sequence":"\u001b[1;5~","name":"home","ctrl":true,"meta":false,"shift":false,"code":"[1~"}
+undefined {"sequence":"\u001b[1;6~","name":"home","ctrl":true,"meta":false,"shift":true,"code":"[1~"}
+undefined {"sequence":"\u001b[1^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[1^"}
+undefined {"sequence":"\u001b[1$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[1$"}
+undefined {"sequence":"\u001b[2~","name":"insert","ctrl":false,"meta":false,"shift":false,"code":"[2~"}
+undefined {"sequence":"\u001b[2;5~","name":"insert","ctrl":true,"meta":false,"shift":false,"code":"[2~"}
+undefined {"sequence":"\u001b[2;6~","name":"insert","ctrl":true,"meta":false,"shift":true,"code":"[2~"}
+undefined {"sequence":"\u001b[2^","name":"insert","ctrl":true,"meta":false,"shift":false,"code":"[2^"}
+undefined {"sequence":"\u001b[2$","name":"insert","ctrl":false,"meta":false,"shift":true,"code":"[2$"}
+undefined {"sequence":"\u001b[3~","name":"delete","ctrl":false,"meta":false,"shift":false,"code":"[3~"}
+undefined {"sequence":"\u001b[3;5~","name":"delete","ctrl":true,"meta":false,"shift":false,"code":"[3~"}
+undefined {"sequence":"\u001b[3;6~","name":"delete","ctrl":true,"meta":false,"shift":true,"code":"[3~"}
+undefined {"sequence":"\u001b[3^","name":"delete","ctrl":true,"meta":false,"shift":false,"code":"[3^"}
+undefined {"sequence":"\u001b[3$","name":"delete","ctrl":false,"meta":false,"shift":true,"code":"[3$"}
+undefined {"sequence":"\u001b[4~","name":"end","ctrl":false,"meta":false,"shift":false,"code":"[4~"}
+undefined {"sequence":"\u001b[4;5~","name":"end","ctrl":true,"meta":false,"shift":false,"code":"[4~"}
+undefined {"sequence":"\u001b[4;6~","name":"end","ctrl":true,"meta":false,"shift":true,"code":"[4~"}
+undefined {"sequence":"\u001b[4^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[4^"}
+undefined {"sequence":"\u001b[4$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[4$"}
+undefined {"sequence":"\u001b[5~","name":"pageup","ctrl":false,"meta":false,"shift":false,"code":"[5~"}
+undefined {"sequence":"\u001b[5;5~","name":"pageup","ctrl":true,"meta":false,"shift":false,"code":"[5~"}
+undefined {"sequence":"\u001b[5;6~","name":"pageup","ctrl":true,"meta":false,"shift":true,"code":"[5~"}
+undefined {"sequence":"\u001b[5^","name":"pageup","ctrl":true,"meta":false,"shift":false,"code":"[5^"}
+undefined {"sequence":"\u001b[5$","name":"pageup","ctrl":false,"meta":false,"shift":true,"code":"[5$"}
+undefined {"sequence":"\u001b[6~","name":"pagedown","ctrl":false,"meta":false,"shift":false,"code":"[6~"}
+undefined {"sequence":"\u001b[6;5~","name":"pagedown","ctrl":true,"meta":false,"shift":false,"code":"[6~"}
+undefined {"sequence":"\u001b[6;6~","name":"pagedown","ctrl":true,"meta":false,"shift":true,"code":"[6~"}
+undefined {"sequence":"\u001b[6^","name":"pagedown","ctrl":true,"meta":false,"shift":false,"code":"[6^"}
+undefined {"sequence":"\u001b[6$","name":"pagedown","ctrl":false,"meta":false,"shift":true,"code":"[6$"}
+undefined {"sequence":"\u001b[7~","name":"home","ctrl":false,"meta":false,"shift":false,"code":"[7~"}
+undefined {"sequence":"\u001b[7;5~","name":"home","ctrl":true,"meta":false,"shift":false,"code":"[7~"}
+undefined {"sequence":"\u001b[7;6~","name":"home","ctrl":true,"meta":false,"shift":true,"code":"[7~"}
+undefined {"sequence":"\u001b[7^","name":"home","ctrl":true,"meta":false,"shift":false,"code":"[7^"}
+undefined {"sequence":"\u001b[7$","name":"home","ctrl":false,"meta":false,"shift":true,"code":"[7$"}
+undefined {"sequence":"\u001b[8~","name":"end","ctrl":false,"meta":false,"shift":false,"code":"[8~"}
+undefined {"sequence":"\u001b[8;5~","name":"end","ctrl":true,"meta":false,"shift":false,"code":"[8~"}
+undefined {"sequence":"\u001b[8;6~","name":"end","ctrl":true,"meta":false,"shift":true,"code":"[8~"}
+undefined {"sequence":"\u001b[8^","name":"end","ctrl":true,"meta":false,"shift":false,"code":"[8^"}
+undefined {"sequence":"\u001b[8$","name":"end","ctrl":false,"meta":false,"shift":true,"code":"[8$"}
+undefined {"sequence":"\u001b[9~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[9~"}
+undefined {"sequence":"\u001b[9;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[9~"}
+undefined {"sequence":"\u001b[9;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[9~"}
+undefined {"sequence":"\u001b[9^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[9^"}
+undefined {"sequence":"\u001b[9$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[9$"}
+undefined {"sequence":"\u001b[10~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[10~"}
+undefined {"sequence":"\u001b[10;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[10~"}
+undefined {"sequence":"\u001b[10;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[10~"}
+undefined {"sequence":"\u001b[10^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[10^"}
+undefined {"sequence":"\u001b[10$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[10$"}
+undefined {"sequence":"\u001b[11~","name":"f1","ctrl":false,"meta":false,"shift":false,"code":"[11~"}
+undefined {"sequence":"\u001b[11;5~","name":"f1","ctrl":true,"meta":false,"shift":false,"code":"[11~"}
+undefined {"sequence":"\u001b[11;6~","name":"f1","ctrl":true,"meta":false,"shift":true,"code":"[11~"}
+undefined {"sequence":"\u001b[11^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[11^"}
+undefined {"sequence":"\u001b[11$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[11$"}
+undefined {"sequence":"\u001b[12~","name":"f2","ctrl":false,"meta":false,"shift":false,"code":"[12~"}
+undefined {"sequence":"\u001b[12;5~","name":"f2","ctrl":true,"meta":false,"shift":false,"code":"[12~"}
+undefined {"sequence":"\u001b[12;6~","name":"f2","ctrl":true,"meta":false,"shift":true,"code":"[12~"}
+undefined {"sequence":"\u001b[12^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[12^"}
+undefined {"sequence":"\u001b[12$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[12$"}
+undefined {"sequence":"\u001b[13~","name":"f3","ctrl":false,"meta":false,"shift":false,"code":"[13~"}
+undefined {"sequence":"\u001b[13;5~","name":"f3","ctrl":true,"meta":false,"shift":false,"code":"[13~"}
+undefined {"sequence":"\u001b[13;6~","name":"f3","ctrl":true,"meta":false,"shift":true,"code":"[13~"}
+undefined {"sequence":"\u001b[13^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[13^"}
+undefined {"sequence":"\u001b[13$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[13$"}
+undefined {"sequence":"\u001b[14~","name":"f4","ctrl":false,"meta":false,"shift":false,"code":"[14~"}
+undefined {"sequence":"\u001b[14;5~","name":"f4","ctrl":true,"meta":false,"shift":false,"code":"[14~"}
+undefined {"sequence":"\u001b[14;6~","name":"f4","ctrl":true,"meta":false,"shift":true,"code":"[14~"}
+undefined {"sequence":"\u001b[14^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[14^"}
+undefined {"sequence":"\u001b[14$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[14$"}
+undefined {"sequence":"\u001b[15~","name":"f5","ctrl":false,"meta":false,"shift":false,"code":"[15~"}
+undefined {"sequence":"\u001b[15;5~","name":"f5","ctrl":true,"meta":false,"shift":false,"code":"[15~"}
+undefined {"sequence":"\u001b[15;6~","name":"f5","ctrl":true,"meta":false,"shift":true,"code":"[15~"}
+undefined {"sequence":"\u001b[15^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[15^"}
+undefined {"sequence":"\u001b[15$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[15$"}
+undefined {"sequence":"\u001b[16~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[16~"}
+undefined {"sequence":"\u001b[16;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[16~"}
+undefined {"sequence":"\u001b[16;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[16~"}
+undefined {"sequence":"\u001b[16^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[16^"}
+undefined {"sequence":"\u001b[16$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[16$"}
+undefined {"sequence":"\u001b[17~","name":"f6","ctrl":false,"meta":false,"shift":false,"code":"[17~"}
+undefined {"sequence":"\u001b[17;5~","name":"f6","ctrl":true,"meta":false,"shift":false,"code":"[17~"}
+undefined {"sequence":"\u001b[17;6~","name":"f6","ctrl":true,"meta":false,"shift":true,"code":"[17~"}
+undefined {"sequence":"\u001b[17^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[17^"}
+undefined {"sequence":"\u001b[17$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[17$"}
+undefined {"sequence":"\u001b[18~","name":"f7","ctrl":false,"meta":false,"shift":false,"code":"[18~"}
+undefined {"sequence":"\u001b[18;5~","name":"f7","ctrl":true,"meta":false,"shift":false,"code":"[18~"}
+undefined {"sequence":"\u001b[18;6~","name":"f7","ctrl":true,"meta":false,"shift":true,"code":"[18~"}
+undefined {"sequence":"\u001b[18^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[18^"}
+undefined {"sequence":"\u001b[18$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[18$"}
+undefined {"sequence":"\u001b[19~","name":"f8","ctrl":false,"meta":false,"shift":false,"code":"[19~"}
+undefined {"sequence":"\u001b[19;5~","name":"f8","ctrl":true,"meta":false,"shift":false,"code":"[19~"}
+undefined {"sequence":"\u001b[19;6~","name":"f8","ctrl":true,"meta":false,"shift":true,"code":"[19~"}
+undefined {"sequence":"\u001b[19^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[19^"}
+undefined {"sequence":"\u001b[19$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[19$"}
+undefined {"sequence":"\u001b[20~","name":"f9","ctrl":false,"meta":false,"shift":false,"code":"[20~"}
+undefined {"sequence":"\u001b[20;5~","name":"f9","ctrl":true,"meta":false,"shift":false,"code":"[20~"}
+undefined {"sequence":"\u001b[20;6~","name":"f9","ctrl":true,"meta":false,"shift":true,"code":"[20~"}
+undefined {"sequence":"\u001b[20^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[20^"}
+undefined {"sequence":"\u001b[20$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[20$"}
+undefined {"sequence":"\u001b[21~","name":"f10","ctrl":false,"meta":false,"shift":false,"code":"[21~"}
+undefined {"sequence":"\u001b[21;5~","name":"f10","ctrl":true,"meta":false,"shift":false,"code":"[21~"}
+undefined {"sequence":"\u001b[21;6~","name":"f10","ctrl":true,"meta":false,"shift":true,"code":"[21~"}
+undefined {"sequence":"\u001b[21^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[21^"}
+undefined {"sequence":"\u001b[21$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[21$"}
+undefined {"sequence":"\u001b[22~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[22~"}
+undefined {"sequence":"\u001b[22;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[22~"}
+undefined {"sequence":"\u001b[22;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[22~"}
+undefined {"sequence":"\u001b[22^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[22^"}
+undefined {"sequence":"\u001b[22$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[22$"}
+undefined {"sequence":"\u001b[23~","name":"f11","ctrl":false,"meta":false,"shift":false,"code":"[23~"}
+undefined {"sequence":"\u001b[23;5~","name":"f11","ctrl":true,"meta":false,"shift":false,"code":"[23~"}
+undefined {"sequence":"\u001b[23;6~","name":"f11","ctrl":true,"meta":false,"shift":true,"code":"[23~"}
+undefined {"sequence":"\u001b[23^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[23^"}
+undefined {"sequence":"\u001b[23$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[23$"}
+undefined {"sequence":"\u001b[24~","name":"f12","ctrl":false,"meta":false,"shift":false,"code":"[24~"}
+undefined {"sequence":"\u001b[24;5~","name":"f12","ctrl":true,"meta":false,"shift":false,"code":"[24~"}
+undefined {"sequence":"\u001b[24;6~","name":"f12","ctrl":true,"meta":false,"shift":true,"code":"[24~"}
+undefined {"sequence":"\u001b[24^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[24^"}
+undefined {"sequence":"\u001b[24$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[24$"}
+undefined {"sequence":"\u001b[25~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[25~"}
+undefined {"sequence":"\u001b[25;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[25~"}
+undefined {"sequence":"\u001b[25;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[25~"}
+undefined {"sequence":"\u001b[25^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[25^"}
+undefined {"sequence":"\u001b[25$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[25$"}
+undefined {"sequence":"\u001b[26~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[26~"}
+undefined {"sequence":"\u001b[26;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[26~"}
+undefined {"sequence":"\u001b[26;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[26~"}
+undefined {"sequence":"\u001b[26^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[26^"}
+undefined {"sequence":"\u001b[26$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[26$"}
+undefined {"sequence":"\u001b[27~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[27~"}
+undefined {"sequence":"\u001b[27;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[27~"}
+undefined {"sequence":"\u001b[27;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[27~"}
+undefined {"sequence":"\u001b[27^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[27^"}
+undefined {"sequence":"\u001b[27$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[27$"}
+undefined {"sequence":"\u001b[28~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[28~"}
+undefined {"sequence":"\u001b[28;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[28~"}
+undefined {"sequence":"\u001b[28;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[28~"}
+undefined {"sequence":"\u001b[28^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[28^"}
+undefined {"sequence":"\u001b[28$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[28$"}
+undefined {"sequence":"\u001b[29~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[29~"}
+undefined {"sequence":"\u001b[29;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[29~"}
+undefined {"sequence":"\u001b[29;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[29~"}
+undefined {"sequence":"\u001b[29^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[29^"}
+undefined {"sequence":"\u001b[29$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[29$"}
+undefined {"sequence":"\u001b[30~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[30~"}
+undefined {"sequence":"\u001b[30;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[30~"}
+undefined {"sequence":"\u001b[30;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[30~"}
+undefined {"sequence":"\u001b[30^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[30^"}
+undefined {"sequence":"\u001b[30$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[30$"}
+undefined {"sequence":"\u001b[31~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[31~"}
+undefined {"sequence":"\u001b[31;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[31~"}
+undefined {"sequence":"\u001b[31;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[31~"}
+undefined {"sequence":"\u001b[31^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[31^"}
+undefined {"sequence":"\u001b[31$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[31$"}
+undefined {"sequence":"\u001b[32~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[32~"}
+undefined {"sequence":"\u001b[32;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[32~"}
+undefined {"sequence":"\u001b[32;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[32~"}
+undefined {"sequence":"\u001b[32^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[32^"}
+undefined {"sequence":"\u001b[32$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[32$"}
+undefined {"sequence":"\u001b[33~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[33~"}
+undefined {"sequence":"\u001b[33;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[33~"}
+undefined {"sequence":"\u001b[33;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[33~"}
+undefined {"sequence":"\u001b[33^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[33^"}
+undefined {"sequence":"\u001b[33$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[33$"}
+undefined {"sequence":"\u001b[34~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[34~"}
+undefined {"sequence":"\u001b[34;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[34~"}
+undefined {"sequence":"\u001b[34;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[34~"}
+undefined {"sequence":"\u001b[34^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[34^"}
+undefined {"sequence":"\u001b[34$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[34$"}
+undefined {"sequence":"\u001b[35~","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[35~"}
+undefined {"sequence":"\u001b[35;5~","name":"undefined","ctrl":true,"meta":false,"shift":false,"code":"[35~"}
+undefined {"sequence":"\u001b[35;6~","name":"undefined","ctrl":true,"meta":false,"shift":true,"code":"[35~"}
+undefined {"sequence":"\u001b[35^","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[35^"}
+undefined {"sequence":"\u001b[35$","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[35$"}
+esc
+undefined {"sequence":"\u001b","name":"escape","ctrl":false,"meta":true,"shift":false}
+undefined {"sequence":"\u001b[\u001b","name":"undefined","ctrl":false,"meta":false,"shift":false,"code":"[\u001b"}
+"[" {"sequence":"[","ctrl":false,"meta":false,"shift":false}
+"A" {"sequence":"A","name":"a","ctrl":false,"meta":false,"shift":true}
+"€" {"sequence":"€","ctrl":false,"meta":false,"shift":false}
+0
+1
+again y
+### wrapped lines
+{ const {rl,state,press,key,output}=screen({},10); show('WRAP'); rl.prompt(); state('p'); press(...'abcdefghijk'); show(rl.getCursorPos()); press('\x1b[D','\x1b[D','\x1b[D','\x1b[D','\x1b[C','\x7f','\x7f'); output.columns=5; output.emit('resize'); state('resize'); press('\x15',...'日本語x','\x1b[D','\x1b[D','\x7f'); show(rl.getCursorPos()); press('\x15','\t','a','\tb'); show(rl.getCursorPos()); rl.line='set'; rl.cursor=1; rl._refreshLine(); state('set'); press('\x15'); rl.setPrompt('\x1b[31mred\x1b[39m\n? '); show(JSON.stringify(rl.getPrompt())); rl.prompt(); state('nl'); press('ab','\x1b[D'); show(rl.getCursorPos()); press('\r'); rl.setPrompt(''); rl.prompt(); state('empty'); press('a','\x7f','😀','x','\x1b[D','\x1b[D','\x1b[C','\x7f','👨‍👩‍👧','\x7f','e\u0301','\x1b[D','\x1b[D'); rl.clearLine(); state('clear'); press('ab','c','\x1b[200~x\ty\x1b[201~','\r'); rl.input.emit('end'); state('end'); show(rl.closed); }
+---
+raw true
+WRAP
+p "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"a" "a" "a" 1
+"b" "b" "ab" 2
+"c" "c" "abc" 3
+"d" "d" "abcd" 4
+"e" "e" "abcde" 5
+"f" "f" "abcdef" 6
+"g" "g" "abcdefg" 7
+"h" "\u001b[1G\u001b[0J> abcdefgh \u001b[1G" "abcdefgh" 8
+"i" "i" "abcdefghi" 9
+"j" "j" "abcdefghij" 10
+"k" "k" "abcdefghijk" 11
+{ cols: 3, rows: 1 }
+"\u001b[D" "\u001b[1D" "abcdefghijk" 10
+"\u001b[D" "\u001b[1D" "abcdefghijk" 9
+"\u001b[D" "\u001b[1D" "abcdefghijk" 8
+"\u001b[D" "\u001b[1A\u001b[1G\u001b[0J> abcdefghijk\u001b[10G\u001b[1A" "abcdefghijk" 7
+"\u001b[C" "\u001b[1G\u001b[0J> abcdefghijk\u001b[1G" "abcdefghijk" 8
+"" "\u001b[1A\u001b[1G\u001b[0J> abcdefgijk\u001b[10G\u001b[1A" "abcdefgijk" 7
+"" "\u001b[1G\u001b[0J> abcdefijk\u001b[9G\u001b[1A" "abcdefijk" 6
+resize "\u001b[1G\u001b[0J> abcdefijk\u001b[4G\u001b[1A" "abcdefijk" 6
+"\u0015" "\u001b[1A\u001b[1G\u001b[0J> ijk \u001b[3G\u001b[1A" "ijk" 0
+"日" "\u001b[1G\u001b[0J> 日ijk\u001b[5G\u001b[1A" "日ijk" 1
+"本" "\u001b[1G\u001b[0J> 日本ijk \u001b[3G\u001b[1A" "日本ijk" 2
+"語" "\u001b[1A\u001b[1G\u001b[0J> 日本語ijk\u001b[5G\u001b[1A" "日本語ijk" 3
+"x" "\u001b[1A\u001b[1G\u001b[0J> 日本語xijk\u001b[1G" "日本語xijk" 4
+"\u001b[D" "\u001b[2A\u001b[1G\u001b[0J> 日本語xijk\u001b[5G\u001b[1A" "日本語xijk" 3
+"\u001b[D" "\u001b[2D" "日本語xijk" 2
+"" "\u001b[1A\u001b[1G\u001b[0J> 日語xijk\u001b[5G\u001b[2A" "日語xijk" 1
+{ cols: 4, rows: 0 }
+"\u0015" "\u001b[1G\u001b[0J> 語xijk\u001b[3G\u001b[1A" "語xijk" 0
+"\t" "\u001b[1G\u001b[0J> \t語xijk\u001b[4G\u001b[1A" "\t語xijk" 1
+"a" "\u001b[1A\u001b[1G\u001b[0J> \ta語xijk\u001b[5G\u001b[2A" "\ta語xijk" 2
+"\tb" "\t\u001b[1A\u001b[1G\u001b[0J> \ta\tb語xijk\u001b[3G\u001b[1A" "\ta\tb語xijk" 4
+{ cols: 2, rows: 3 }
+set "\u001b[3A\u001b[1G\u001b[0J> set \u001b[4G\u001b[1A" "set" 1
+"\u0015" "\u001b[1G\u001b[0J> et\u001b[3G" "et" 0
+"\u001b[31mred\u001b[39m\n? "
+nl "\u001b[1G\u001b[0J\u001b[31mred\u001b[39m\n? et\u001b[3G" "et" 0
+"ab" "a\u001b[1A\u001b[1G\u001b[0J\u001b[31mred\u001b[39m\n? abet\u001b[5G\u001b[1A" "abet" 2
+"\u001b[D" "\u001b[1D" "abet" 1
+{ cols: 3, rows: 1 }
+line "abet"
+"\r" "\u001b[1A\u001b[1G\u001b[0J\u001b[31mred\u001b[39m\n? abet\u001b[2G\r\n" "" 0
+empty "\u001b[1G\u001b[0J \u001b[1G" "" 0
+"a" "a" "a" 1
+"" "\u001b[1G\u001b[0J \u001b[1G" "" 0
+"😀" "😀" "😀" 2
+"x" "x" "😀x" 3
+"\u001b[D" "\u001b[1D" "😀x" 2
+"\u001b[D" "\u001b[2D" "😀x" 0
+"\u001b[C" "\u001b[2C" "😀x" 2
+"" "\u001b[1G\u001b[0Jx\u001b[1G" "x" 0
+"👨‍👩‍👧" "👨‍👩‍\u001b[1G\u001b[0J👨‍👩‍👧x\u001b[3G" "👨‍👩‍👧x" 8
+"" "\u001b[1A\u001b[1G\u001b[0J👨‍👩‍x \u001b[5G\u001b[1A" "👨‍👩‍x" 6
+"é" "e\u001b[1G\u001b[0J👨‍👩‍éx\u001b[1G" "👨‍👩‍éx" 8
+"\u001b[D" "" "👨‍👩‍éx" 7
+"\u001b[D" "\u001b[1A\u001b[1G\u001b[0J👨‍👩‍éx\u001b[5G\u001b[1A" "👨‍👩‍éx" 6
+clear "\u001b[1G\u001b[0J👨‍👩‍éx\u001b[2G\r\n" "" 0
+"ab" "ab" "ab" 2
+"c" "c" "abc" 3
+"\u001b[200~x\ty\u001b[201~" "x\ty" "abcx\ty" 6
+line "abcx\ty"
+"\r" "\r\n" "" 0
+raw false
+end "" "" 0
+true
+### pipes
+(async () => {
+for (const [opts,chunks] of [[{},['a\nb\r\nc\rd','e\r','\nf','\n\ng']],[{crlfDelay:Infinity},['a\r','wait','\nb\n','\u2028x\u2029y\v\f\x85z']],[{},[Buffer.from([0xe2,0x82]),Buffer.from([0xac,10]),Buffer.from([0xe2])]],[{},[]],[{},['\n']],[{},['a\r']],[{},['\r\n\r\n','x\r\r\ny']],[{},['a\r','long','\nb']]]) {
+ const input=new PassThrough; let got=''; const output=new Writable({write(c,_,d){got+=c;d()}}); const rl=readline.createInterface({input,output,prompt:'% ',...opts}); show('PIPE',opts,rl.terminal,rl.line,rl.cursor); rl.on('line',l=>show('line',JSON.stringify(l),JSON.stringify(rl.line))).on('close',()=>show('close')).on('pause',()=>show('pause')).on('resume',()=>show('resume')); rl.prompt();
+ for(const c of chunks){ if(c==='wait')await wait(); else if(c==='long')await wait(150); else input.write(c); await wait(1); } input.end(); await wait(); show('got',JSON.stringify(got),rl.closed);}
+{ show('PIPEQ'); const input=new PassThrough; let got=''; const output=new Writable({write(c,_,d){got+=c;d()}}); const rl=readline.createInterface({input,output}); rl.question('a? ',a=>{show('A',a);rl.question('b? ',b=>{show('B',b);rl.close();})}); rl.on('line',l=>show('line',l)).on('close',()=>show('close')); input.write('1\n2\n3\n4\n'); await wait(); show(JSON.stringify(got),input.isPaused()); const r2=readline.createInterface({input}); r2.on('line',l=>show('L2',l)); input.write('5\n6'); await wait(); r2.write('typed'); r2.write(' more\n'); try{r2.write(null,{name:'x'})}catch(e){show(e.code,e.message)} show(r2.line); try{r2.write(undefined)}catch(e){show(e.code,e.message)} r2.close(); await wait(); }
+})();
+---
+PIPE {} false  undefined
+line "a" ""
+line "b" ""
+line "c" ""
+line "de" ""
+line "f" ""
+line "" ""
+line "g" ""
+pause
+close
+got "% " true
+PIPE { crlfDelay: Infinity } false  undefined
+line "a" ""
+line "b" ""
+line "" ""
+line "x" ""
+line "y\u000b\fz" ""
+pause
+close
+got "% " true
+PIPE {} false  undefined
+line "€" ""
+pause
+close
+got "% " true
+PIPE {} false  undefined
+pause
+close
+got "% " true
+PIPE {} false  undefined
+line "" ""
+pause
+close
+got "% " true
+PIPE {} false  undefined
+line "a" ""
+pause
+close
+got "% " true
+PIPE {} false  undefined
+line "" ""
+line "" ""
+line "x" ""
+line "" ""
+line "y" ""
+pause
+close
+got "% " true
+PIPE {} false  undefined
+line "a" ""
+line "" ""
+line "b" ""
+pause
+close
+got "% " true
+PIPEQ
+A 1
+B 2
+close
+line 3
+line 4
+"a? b? " true
+L2 5
+L2 6typed more
+ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received null
+
+### iteration
+(async () => {
+{ show('ITER'); const rl=readline.createInterface({input:Readable.from(['a\nb\n','c'])}); for await(const l of rl) show('it',l); show('closed',rl.closed); 
+  const r2=readline.createInterface({input:Readable.from(['a\nb\n','c'])}); for await(const l of r2) {show('it',l);break;} show('closed',r2.closed); await wait();
+  const r3=readline.createInterface({input:Readable.from(['a\nb\n','c'])}); r3.on('close',()=>show('r3 close')); for await(const l of r3) {show('it',l); await wait(10);}
+  const i=new PassThrough; const r4=readline.createInterface({input:i}); const it=r4[Symbol.asyncIterator](); show(it===r4[Symbol.asyncIterator]()); i.destroy(new Error('broken')); i.on('error',e=>show('ie',e.message)); r4.on('error',e=>show('re',e.message)); try{show(await Promise.race([it.next(),wait(20)]))}catch(e){show('rej',e.message)} show(r4.closed);
+  const i5=new PassThrough; {using r5=readline.createInterface({input:i5}); r5.on('close',()=>show('disposed'))} }
+{ const input = Readable.from([Array.from({ length: 5000 }, (_, i) => i + "\n").join(""), "end"]); let sum = 0, last;
+  const rl = readline.createInterface({ input }); rl.on("pause", () => show("pause", rl.closed)).on("resume", () => show("resume"));
+  for await (const line of rl) { sum++; last = line; if (sum % 1000 === 0) await null; } show(sum, last); }
+})();
+---
+ITER
+it a
+it b
+it c
+closed true
+it a
+closed true
+r3 close
+it a
+it b
+it c
+true
+re broken
+ie broken
+rej broken
+undefined
+disposed
+pause undefined
+resume
+pause undefined
+5001 end
+### promises
+(async () => {
+{ show('PROM'); const p=require('readline/promises'); show(p===readline.promises); const mk=(o={})=>{const input=new PassThrough; let got=''; const output=new Writable({write(c,_,d){got+=c;d()}}); const rl=p.createInterface({input,output,...o}); return {input,rl,got:()=>JSON.stringify(got)}};
+  {const {input,rl,got}=mk(); const a=rl.question('x? '); input.write('yes\n'); show(await a,got()); const c=new AbortController; const b=rl.question('y? ',{signal:c.signal}); c.abort(); await b.catch(e=>show(e.name,e.code,e.message,e.cause?.name)); await rl.question('z',{signal:c.signal}).catch(e=>show(e.name,e.code,e.message)); await rl.question('z',{signal:1}).catch(e=>show(e.name,e.code,e.message)); show(got()); const d=rl.question('d? '),d2=rl.question('d2? '); input.write('1\n2\n'); show(await d, await Promise.race([d2,wait()]),got()); const pend=rl.question('pend? '); rl.close(); show(await Promise.race([pend,wait(10).then(()=>'pending')]).catch(e=>e.code+e.message)); await rl.question('late').catch(e=>show(e.code,e.message));}
+  {const c=new AbortController; const {rl}=mk({signal:c.signal}); rl.on('close',()=>show('closed by signal')); c.abort(); await wait(); const m=mk({signal:c.signal}); m.rl.on('close',()=>show('closed at once')); show(m.rl.closed); await wait(); show(m.rl.closed);}
+  let out=''; const s=new Writable({write(c,_,d){out+=c;d()}}); const R=new p.Readline(s); show(R.cursorTo(1,2)===R, R.moveCursor(-1,1).clearLine(0).clearLine(-1).clearLine(1).clearScreenDown().cursorTo(3)===R, JSON.stringify(out)); const cm=R.commit(); show(cm instanceof Promise,await cm,JSON.stringify(out)); out=''; show(R.cursorTo(1).rollback()===R); await R.commit(); show(JSON.stringify(out)); new p.Readline(s,{autoCommit:true}).cursorTo(1).moveCursor(0,0); await wait(); show(JSON.stringify(out)); for(const f of [()=>new p.Readline({}),()=>new p.Readline(),()=>new p.Readline(s,{autoCommit:1}),()=>R.cursorTo('a'),()=>R.cursorTo(1,'b'),()=>R.moveCursor(1),()=>R.clearLine(2),()=>R.clearLine()])try{f();show('ok')}catch(e){show(e.name,e.code,e.message)}
+  show(p.Interface.prototype instanceof Object, new p.Interface({input:new PassThrough}) instanceof readline.Interface, readline.createInterface({input:new PassThrough}) instanceof p.Interface, Object.getPrototypeOf(p.Interface)===Object.getPrototypeOf(readline.Interface), Object.getPrototypeOf(readline.Interface).name,readline.Interface.length,readline.createInterface.length,p.createInterface.length,p.Interface.length); }
+})();
+---
+PROM
+true
+yes "x? "
+AbortError ABORT_ERR The operation was aborted AbortError
+AbortError ABORT_ERR The operation was aborted
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+"x? y? \r\n"
+1 undefined "x? y? \r\nd? d? "
+pending
+ERR_USE_AFTER_CLOSE readline was closed
+closed by signal
+undefined
+closed at once
+true
+true true ""
+true null "\u001b[3;2H\u001b[1D\u001b[1B\u001b[2K\u001b[1K\u001b[0K\u001b[0J\u001b[4G"
+true
+""
+"\u001b[2G"
+TypeError ERR_INVALID_ARG_TYPE The "stream" argument must be an instance of Writable. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "stream" argument must be an instance of Writable. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "options.autoCommit" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "x" argument must be of type number. Received type string ('a')
+TypeError ERR_INVALID_ARG_TYPE The "y" argument must be of type number. Received type string ('b')
+TypeError ERR_INVALID_ARG_TYPE The "dy" argument must be of type number. Received undefined
+RangeError ERR_OUT_OF_RANGE The value of "dir" is out of range. It must be >= -1 && <= 1. Received 2
+TypeError ERR_INVALID_ARG_TYPE The "dir" argument must be of type number. Received undefined
+true false false true Interface 4 4 4 0
+### a dumb terminal
+{ show('DUMB'); process.env.TERM='dumb'; const {rl,state,press}=screen(); rl.prompt(); state('p'); press('abc','\x7f','\x1b[D','Z','\x15','q','\r','\x1b[A','\x01','\x04'); rl.close(); process.env.TERM='xterm';}
+---
+DUMB
+raw true
+p "> " "" 0
+"abc" "abc" "abc" 3
+"" "" "abc" 4
+"\u001b[D" "" "abc" 4
+"Z" "Z" "abcZ" 5
+"\u0015" "\u0015" "abcZ\u0015" 6
+"q" "q" "abcZ\u0015q" 7
+line "abcZ\u0015q"
+"\r" "\r\n" "" 0
+"\u001b[A" "" "" 0
+"\u0001" "\u0001" "\u0001" 1
+raw false
+"\u0004" "" "\u0001" 1
+### methods of its own
+(async () => {
+{ show('UTIL'); const {rl}=screen(); const util=require('util'); rl.question[util.promisify.custom]; const q=util.promisify(rl.question).bind(rl); const a=q('p? '); rl.write('v\n'); show(await a); show(util.inspect(rl.history),typeof rl[Symbol.for('x')],typeof rl._ttyWrite); rl._prompt; show(rl._prompt,rl._questionCallback); rl.output.columns=undefined; show(rl.columns); const old=rl._ttyWrite; rl._ttyWrite=function(s,k){show('own',s,k&&k.name);old.call(this,s,k)}; rl.input.emit('data',Buffer.from('w')); rl._writeToOutput=(t)=>show('wto',t); rl.input.emit('data',Buffer.from('v')); rl._setRawMode(false); rl.close();}
+})();
+---
+UTIL
+raw true
+v
+[ 'v' ] undefined function
+>  null
+Infinity
+own w w
+own v v
+wto v
+raw false
+raw false
+### typing into the middle
+{ const { rl, state, press, key } = screen({}, 12); rl.write("abcdef"); state("w"); key("left"); key("left"); rl.write("XY"); state("two"); rl.write("1\r\n2"); state("lines"); rl.write("a long text that wraps"); state("long"); key("home"); key("up", { shift: true }); key("down", { shift: true }); key("up", { ctrl: true });
+  rl.line = "other"; rl.cursor = 2; rl.prompt(true); state("set"); press("\r"); press("u", "\x1f", "\x1f", "v\r", "\x1f"); key("return", { shift: true }); key("a", { meta: true }); rl.write("t", { name: "t" }); state("t"); rl.write("", {}); state("empty");
+  rl.write("k"); rl.input.end(); setTimeout(() => state("end"), 5); }
+---
+raw true
+w "abcdef" "abcdef" 6
+left "\u001b[1D" "abcdef" 5
+left "\u001b[1D" "abcdef" 4
+two "\u001b[1G\u001b[0J> abcdXYef\u001b[9G" "abcdXYef" 6
+line "abcdXY1ef"
+lines "\u001b[1G\u001b[0J> abcdXY1ef\u001b[10G\u001b[2C\r\n2" "2" 1
+long "\u001b[1G\u001b[0J> 2a long text that wraps\u001b[2G" "2a long text that wraps" 23
+home "\u001b[2A\u001b[1G\u001b[0J> 2a long text that wraps\u001b[3G\u001b[2A" "2a long text that wraps" 0
+S-up "\u001b[1G\u001b[0J> abcdXY1ef\u001b[12G" "abcdXY1ef" 9
+S-down "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+C-up "" "" 0
+set "\u001b[1G\u001b[0J> other\u001b[5G" "other" 2
+line "other"
+"\r" "\u001b[3C\r\n" "" 0
+"u" "u" "u" 1
+"\u001f" "\u001b[1G\u001b[0J> \u001b[3G" "" 0
+"\u001f" "" "" 0
+line "v"
+"v\r" "v\r\n" "" 0
+"\u001f" "" "" 0
+line ""
+S-return "\r\n" "" 0
+M-a "" "" 0
+t "t" "t" 1
+empty "" "t" 1
+line "tk"
+raw false
+end "k" "tk" 2
+### completion with promises
+(async () => {
+const { rl, press, state } = (() => { const made = screen; const real = readline.createInterface; readline.createInterface = readline.promises.createInterface; try { return made({ completer: async (line) => [["abc", "abd"], line] }, 30); } finally { readline.createInterface = real; } })();
+  for (const text of ["a", "\t", "\t"]) { press(text); await wait(); state("later"); }
+})();
+---
+raw true
+"a" "a" "a" 1
+later "" "a" 1
+"\t" "" "a" 1
+later "b" "ab" 2
+"\t" "" "ab" 2
+later "\r\nabc  abd\r\n\r\n\u001b[1G\u001b[0J> ab\u001b[5G" "ab" 2

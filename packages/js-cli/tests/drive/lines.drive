@@ -1,0 +1,31 @@
+start --size 60x20 -- bmux-js packages/js-cli/tests/drive/lines.js
+expect --text 'Name?'
+type 'Anx'
+press Backspace Home Delete
+type 'A'
+press End
+type 'na'
+expect --text 'Name? Anna'
+press Enter
+expect --text 'Hello, Anna!'
+expect --text '> north'
+press Down Down
+expect --text '> south'
+press Down Up Up
+expect --text '> east'
+press Enter
+expect --text 'You go east.'
+expect --text 'Command?'
+press Up Up
+expect --text 'Command? look'
+press Down
+expect --text 'Command? take lamp'
+press C-Left
+type 'the '
+resize 50x18
+expect --text 'Command? take the lamp'
+press Enter
+expect --text 'Then: take the lamp.'
+expect --text '50 by 18, bye'
+wait --exit
+expect --exit-code 0

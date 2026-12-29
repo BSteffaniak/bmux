@@ -47,3 +47,20 @@ fn timers_come_when_they_do_in_node() {
 fn contexts_and_their_scripts_are_as_in_node() {
     check_all(include_str!("vm_cases.txt"));
 }
+
+/// Before the first case is what all begin with.
+#[test]
+fn lines_are_read_and_edited_as_in_node() {
+    let all = include_str!("readline_cases.txt").replace("\r\n", "\n");
+    let (tools, _) = all.split_once("### ").unwrap();
+    check(&all, |program| {
+        let argv = vec!["bmux".to_string()];
+        let limits = Limits {
+            turn_time: Some(Duration::from_secs(60)),
+            ..Limits::default()
+        };
+        run_with(limits, argv, |host| {
+            host.run_code(&format!("{tools}{program}"))
+        })
+    });
+}

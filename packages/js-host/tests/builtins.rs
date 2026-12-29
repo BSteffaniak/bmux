@@ -93,7 +93,6 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => dns.reverse("127.0.0.1", () => {}));
         attempt(() => new dns.Resolver().resolve4("localhost", () => {}));
         attempt(() => new (class extends require("worker_threads").Worker {})("file"));
-        attempt(() => require("readline").createInterface({}));
         attempt(() => createHook({}).enable());
         const socket = new net.Socket();
         socket.on("error", (error) => console.log("error", error.message));
@@ -109,7 +108,6 @@ fn what_cannot_act_yet_says_so() {
         "dns.reverse",
         "dns.Resolver.resolve4",
         "worker_threads.Worker",
-        "readline.createInterface",
         "async_hooks.AsyncHook.enable",
     ];
     let lines: Vec<_> = refused.out.lines().collect();

@@ -9,6 +9,7 @@ use bmux_js::{Gc, JsResult, Runtime, Value};
 
 use crate::colors::{self, Depth};
 use crate::host::State;
+use crate::inspect::width;
 use crate::machine::files::error_number;
 use crate::system::Stream;
 
@@ -47,6 +48,12 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let number = file(rt, args)?;
         let is_raw = matches!(args.get(1), Some(Value::Bool(true)));
         Ok(error(&own.machine.set_raw(number, is_raw)))
+    });
+    // How many columns a terminal gives a text.
+    rt.define_function(natives, "textWidth", 1, |rt, _, args| {
+        let text = rt.to_string(&args.first().cloned().unwrap_or_default())?;
+        let columns = width(&rt.string_text(text));
+        Ok(Value::from(u32::try_from(columns).unwrap_or(u32::MAX)))
     });
     // `(environment)`
     rt.define_function(natives, "colorDepth", 1, |rt, _, args| {

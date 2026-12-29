@@ -77,7 +77,7 @@ A module that cannot be parsed is an error whose message says where.
 
 There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
 `diagnostics_channel`, `events`, `fs`, `module`, `os`, `path`, `process`,
-`punycode`, `querystring`, `stream`, `stream/consumers`, `stream/promises`,
+`punycode`, `querystring`, `readline`, `readline/promises`, `stream`, `stream/consumers`, `stream/promises`,
 `stream/web`, `string_decoder`, `sys`, `timers`, `timers/promises`, `tty`,
 `url`, `util`, `vm` and
 `zlib`, with and without `node:`, for `require`, `import` and
@@ -90,7 +90,7 @@ output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
 act yet: `dns`, `dns/promises`, `http2`, `perf_hooks`,
-`readline`, `readline/promises`, `v8` and `worker_threads`.
+`v8` and `worker_threads`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
 The rest cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'cluster'
@@ -209,8 +209,7 @@ What else differs from Node:
 
 **`fs`**
 
-- Not there yet: `openAsBlob`, nor `readLines` and `readableWebStream` of
-  `FileHandle`.
+- Not there yet: `openAsBlob`, nor `readableWebStream` of `FileHandle`.
 - Functions with callbacks and promises work on up to four other threads, as in
   Node, so slow disks and pipes do not hold up timers. In a restricted run, what
   names a path is done at once instead, and only its callback comes later:
@@ -330,6 +329,13 @@ What else differs from Node:
   `DEPTH_ZERO_SELF_SIGNED_CERT`.
 - `dispatcher`, `WebSocket` and `EventSource` are not there.
 
+**`readline`**
+
+- Private methods of Node's have names with `_` here (`_ttyWrite`, `_refreshLine`), for both
+  `Interface`s, and not also symbols. There is no `historyManager`.
+- A wrong `escapeCodeTimeout` is named in the error, where Node names the default.
+- After Ctrl-Z and `fg`, lines come again when `prompt` or `resume` is called, as in Node.
+
 **`stream`**
 
 - Web streams follow the standard where Node differs: `CompressionStream` refuses
@@ -438,8 +444,9 @@ What else differs from Node:
   while somebody listens.
 - `getColorDepth` does not warn when `FORCE_COLOR` overrules `NO_COLOR`, and on
   Windows takes every console for one of today's.
-- `setRawMode` ends with the program, but not when a signal ends that. On Windows,
-  keys that are no letters give nothing.
+- `setRawMode` ends with the program, also when SIGINT, SIGTERM, SIGHUP or SIGQUIT
+  ends that; Node sees to the first two only. On Windows, keys that are no letters
+  give nothing.
 
 **`url`**
 
@@ -506,7 +513,6 @@ reject with it. This works:
 - **`perf_hooks`**: `performance` with marks, measures and `PerformanceObserver`s of the two. Nothing
   else is recorded, and `supportedEntryTypes` says so. There is no `nodeTiming`, and `timerify` and
   `eventLoopUtilization` throw.
-- **`readline`**: `cursorTo`, `moveCursor`, `clearLine` and `clearScreenDown`.
 - **`v8`**: `serialize`, `deserialize` and their four classes, with the same bytes as Node, and
   `startupSnapshot.isBuildingSnapshot`.
 - **`worker_threads`**: what the main thread is told of itself,

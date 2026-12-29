@@ -130,13 +130,14 @@
     truncate(len = 0) { return this.#use("ftruncate", (fd) => act(acts.ftruncate, fd, len)); }
     createReadStream(options) { return new (require("internal/file-streams").ReadStream)(undefined, { ...options, fd: this }); }
     createWriteStream(options) { return new (require("internal/file-streams").WriteStream)(undefined, { ...options, fd: this }); }
+    readLines(options) { return require("readline").createInterface({ input: this.createReadStream(options), crlfDelay: Infinity }); }
     utimes(atime, mtime) { return this.#use("futimes", (fd) => act(acts.futimes, fd, atime, mtime)); }
   }
   defineProperty(FileHandle.prototype, core.kHandle, { value: true });
-  for (const name of ["readLines", "readableWebStream"]) {
-    const missing = () => { throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", `Node's FileHandle.${name}() is not available in bmux js`); };
-    defineProperty(FileHandle.prototype, name, { value: missing, writable: true, configurable: true });
-  }
+  defineProperty(FileHandle.prototype, "readableWebStream", {
+    value: () => { throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", "Node's FileHandle.readableWebStream() is not available in bmux js"); },
+    writable: true, configurable: true,
+  });
 
   // ---------- Whole files ----------
 

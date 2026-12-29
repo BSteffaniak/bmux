@@ -499,6 +499,9 @@ impl Machine {
     /// open.
     pub fn set_raw(&self, number: i32, is_raw: bool) -> io::Result<()> {
         let open = self.opened(number)?;
+        if is_raw && open.file().is_terminal() {
+            self.signals.guard();
+        }
         self.open.raw().set(number, &open, is_raw)
     }
 

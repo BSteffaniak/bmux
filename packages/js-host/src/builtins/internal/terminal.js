@@ -128,7 +128,8 @@
   function ReadStream(fd, options) {
     if (!(this instanceof ReadStream)) return new ReadStream(fd, options);
     checkedFile(fd);
-    Input.call(this, fd, options);
+    // Without reading ahead: that would go on after `pause`, and the program with it.
+    Input.call(this, fd, { highWaterMark: 0, ...options });
     handled(this);
     this.isRaw = false;
     this.isTTY = true;

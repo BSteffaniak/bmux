@@ -261,6 +261,120 @@ mod terminal {
         assert!(shows());
     }
 
+    /// Programs that read keys without waiting for events, as `readline-sync` does, and `readline`
+    /// do not get what is the other's. (Node 24 gives the first an error, `EAGAIN`.)
+    #[test]
+    fn it_is_read_in_turn_with_and_without_events() {
+        let (screen, other) = pair();
+        let home = Directory::new("turns");
+        // With `TERM=dumb` there is less to see.
+        let code = "const fs = require('fs'), { TTY } = process.binding('tty_wrap'); process.env.TERM = 'dumb';
+            const ask = (text) => new Promise((done) => {
+                const rl = require('readline').createInterface(process.stdin, process.stdout);
+                rl.question(text, (answer) => { rl.close(); done(answer); });
+            });
+            const key = () => {
+                const terminal = new TTY(0, false), bytes = Buffer.alloc(16);
+                terminal.setRawMode(true); process.stdout.write('key? ');
+                const count = fs.readSync(0, bytes); terminal.setRawMode(false);
+                return bytes.toString('utf8', 0, count);
+            };
+            (async () => { for (let i = 0; i < 2; i++) console.log([await ask('line? '), key()]); })();";
+        let mut child = run(&other, &home, &["-e", code]);
+        let _watch = Watch::new(&child);
+        let mut screen = File::from(screen);
+        for (keys, shown) in [
+            ("", "line? "),
+            ("one\r", "one\r\r\nkey? "),
+            ("k", "[ 'one', 'k' ]\r\nline? "),
+            ("two\r", "two\r\r\nkey? "),
+            ("\x1b[A", "[ 'two', '\\x1B[A' ]\r\n"),
+        ] {
+            screen.write_all(keys.as_bytes()).unwrap();
+            let mut seen = vec![0; shown.len()];
+            screen.read_exact(&mut seen).unwrap();
+            assert_eq!(String::from_utf8_lossy(&seen), shown, "{keys:?}");
+        }
+        assert_eq!(ended(child.wait().unwrap()), "exit 0\n");
+    }
+
+    /// Also after those signals that nobody listens for. (SIGQUIT, too, but the system then writes a
+    /// file of its memory.)
+    #[test]
+    fn it_is_as_before_however_a_script_ends() {
+        let ends = [
+            ("process.exit(3)", None, "exit 3\n"),
+            ("setTimeout(() => null.x)", None, "exit 1\n"),
+            ("Promise.reject(1)", None, "exit 1\n"),
+            ("", Some(Signal::INT), "signal SIGINT\n"),
+            ("", Some(Signal::TERM), "signal SIGTERM\n"),
+            ("", Some(Signal::HUP), "signal SIGHUP\n"),
+        ];
+        for (code, signal, end) in ends {
+            let (screen, other) = pair();
+            let shows = || {
+                let modes = tcgetattr(&other).unwrap().local_modes;
+                modes.contains(LocalModes::ECHO | LocalModes::ICANON)
+            };
+            let code = format!(
+                "require('readline').createInterface(process.stdin, process.stdout);
+                process.stdin.once('data', () => {{ {code} }}); console.log('ready')"
+            );
+            let home = Directory::new("ends");
+            let mut child = run(&other, &home, &["-e", &code]);
+            let watch = Watch::new(&child);
+            let mut lines = BufReader::new(File::from(screen.try_clone().unwrap()));
+            let mut line = String::new();
+            lines.read_line(&mut line).unwrap();
+            assert_eq!(line, "ready\r\n");
+            assert!(!shows());
+            match signal {
+                Some(signal) => send(&child, signal),
+                None => File::from(screen).write_all(b"k").unwrap(),
+            }
+            drop(watch);
+            assert_eq!(ended(child.wait().unwrap()), end, "{code}");
+            assert!(shows(), "{end}");
+        }
+    }
+
+    /// What Node prints for it, too.
+    #[test]
+    fn a_person_answers_edits_and_leaves() {
+        let (screen, other) = pair();
+        let size = Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        tcsetwinsize(&other, size).unwrap();
+        let home = Directory::new("lines");
+        let code = "const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+            rl.question('name? ', (n) => { console.log('hi', n); rl.setPrompt('> '); rl.prompt(); });
+            rl.on('line', (l) => { console.log('got', l); rl.prompt(); }).on('close', () => console.log('closed'));";
+        let mut child = run(&other, &home, &["-e", code]);
+        let _watch = Watch::new(&child);
+        let mut screen = File::from(screen);
+        for (keys, shown) in [
+            ("", "\x1b[1G\x1b[0Jname? \x1b[7G"),
+            ("bob\r", "bob\r\r\nhi bob\r\n\x1b[1G\x1b[0J> \x1b[3G"),
+            ("ab\x1b[D", "ab\x1b[1D"),
+            ("X\r", "X\x1b[1C\r\r\ngot aXb\r\n\x1b[1G\x1b[0J> \x1b[3G"),
+            ("\x1b[A", "\x1b[1G\x1b[0J> aXb\x1b[6G"),
+            ("\r", "\r\r\ngot aXb\r\n\x1b[1G\x1b[0J> \x1b[3G"),
+            ("\x04", "closed\r\n"),
+        ] {
+            screen.write_all(keys.as_bytes()).unwrap();
+            let mut seen = vec![0; shown.len()];
+            screen.read_exact(&mut seen).unwrap();
+            assert_eq!(String::from_utf8_lossy(&seen), shown, "{keys:?}");
+        }
+        assert_eq!(ended(child.wait().unwrap()), "exit 0\n");
+        let modes = tcgetattr(&other).unwrap().local_modes;
+        assert!(modes.contains(LocalModes::ECHO | LocalModes::ICANON));
+    }
+
     #[test]
     fn a_prompt_calls_listeners_and_still_stops_what_runs() {
         let (screen, other) = pair();
