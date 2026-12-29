@@ -2523,13 +2523,18 @@ impl AttachTerminal for RealAttachTerminal {
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
         let asked = Arc::clone(&self.asked);
         Box::pin(async move {
-            switchy_async::select! {
-                biased;
-                () = asked.wait() => Ok(None),
-                event = self.terminal.next_event() => {
-                    event.context("failed reading terminal event")
+            let mut asked = std::pin::pin!(asked.wait());
+            let mut event = std::pin::pin!(self.terminal.next_event());
+            // Not `select!`, which in a simulation may say that nothing is ready yet: whoever
+            // looks for more input without waiting would then find none.
+            std::future::poll_fn(|cx| {
+                if asked.as_mut().poll(cx).is_ready() {
+                    return std::task::Poll::Ready(Ok(None));
                 }
-            }
+                event.as_mut().poll(cx)
+            })
+            .await
+            .context("failed reading terminal event")
         })
     }
 
