@@ -341,7 +341,7 @@
             # Vendored with cargo (a fixed-output hash): Cargo.lock has crates at one version
             # from both crates.io and git, which importCargoLock cannot vendor. Update the hash
             # when Cargo.lock changes (`nix build .#bmux-plain` prints the new one).
-            cargoHash = "sha256-3hwq7Y3V6eo7nr0ZTVFBWXyblSMV4cA/J498gWlq5CI=";
+            cargoHash = "sha256-yjNpkyjbthE/sNu6nYjEDfDJGQiWyU2jExDGzEJUAJI=";
             nativeBuildInputs = [
               llvmProfileTools
               pkgs.pkg-config
