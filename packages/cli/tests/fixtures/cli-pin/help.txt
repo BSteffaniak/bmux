@@ -3071,16 +3071,17 @@ Run a command on a host, with its input, output and exit code
 Usage: bmux remote exec [OPTIONS] <HOST> <COMMAND>...
 
 Arguments:
-  <HOST>        Host (see `bmux remote hosts`)
+  <HOST>        Host, or its key (see `bmux remote hosts --json`)
   <COMMAND>...  The program and its arguments, as they are: no shell reads them
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --terminal                    Give it a terminal there, for a shell or a full-screen program: it takes this one over
-      --dir <DIR>                   Where to run it (default: the home directory there)
+      --key <KEY>                   Refuse unless HOST has this key
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
+      --dir <DIR>                   Where to run it (default: the home directory there)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
       --id <ID>                     Name this run, to ask for its result later (default: a new one)
       --result <FILE>               Write how it ended to FILE as JSON, also when bmux itself failed
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -3093,16 +3094,17 @@ Run a command on a host, with its input, output and exit code
 Usage: bmux remote exec [OPTIONS] <HOST> <COMMAND>...
 
 Arguments:
-  <HOST>        Host (see `bmux remote hosts`)
+  <HOST>        Host, or its key (see `bmux remote hosts --json`)
   <COMMAND>...  The program and its arguments, as they are: no shell reads them
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --terminal                    Give it a terminal there, for a shell or a full-screen program: it takes this one over
-      --dir <DIR>                   Where to run it (default: the home directory there)
+      --key <KEY>                   Refuse unless HOST has this key
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
+      --dir <DIR>                   Where to run it (default: the home directory there)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
       --id <ID>                     Name this run, to ask for its result later (default: a new one)
       --result <FILE>               Write how it ended to FILE as JSON, also when bmux itself failed
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -3115,16 +3117,17 @@ Run a command on a host, with its input, output and exit code
 Usage: bmux remote exec [OPTIONS] <HOST> <COMMAND>...
 
 Arguments:
-  <HOST>        Host (see `bmux remote hosts`)
+  <HOST>        Host, or its key (see `bmux remote hosts --json`)
   <COMMAND>...  The program and its arguments, as they are: no shell reads them
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --terminal                    Give it a terminal there, for a shell or a full-screen program: it takes this one over
-      --dir <DIR>                   Where to run it (default: the home directory there)
+      --key <KEY>                   Refuse unless HOST has this key
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
+      --dir <DIR>                   Where to run it (default: the home directory there)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
       --id <ID>                     Name this run, to ask for its result later (default: a new one)
       --result <FILE>               Write how it ended to FILE as JSON, also when bmux itself failed
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -3137,11 +3140,12 @@ Ask a host what became of a command run there
 Usage: bmux remote result [OPTIONS] <HOST> <ID>
 
 Arguments:
-  <HOST>  Host (see `bmux remote hosts`)
+  <HOST>  Host, or its key (see `bmux remote hosts --json`)
   <ID>    The run's id (see `bmux remote exec --id`)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --key <KEY>                   Refuse unless HOST has this key
       --json                        Print output as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -3155,11 +3159,12 @@ Ask a host what became of a command run there
 Usage: bmux remote result [OPTIONS] <HOST> <ID>
 
 Arguments:
-  <HOST>  Host (see `bmux remote hosts`)
+  <HOST>  Host, or its key (see `bmux remote hosts --json`)
   <ID>    The run's id (see `bmux remote exec --id`)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --key <KEY>                   Refuse unless HOST has this key
       --json                        Print output as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -3173,11 +3178,12 @@ Ask a host what became of a command run there
 Usage: bmux remote result [OPTIONS] <HOST> <ID>
 
 Arguments:
-  <HOST>  Host (see `bmux remote hosts`)
+  <HOST>  Host, or its key (see `bmux remote hosts --json`)
   <ID>    The run's id (see `bmux remote exec --id`)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --key <KEY>                   Refuse unless HOST has this key
       --json                        Print output as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)

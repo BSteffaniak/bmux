@@ -146,6 +146,7 @@ running a command is here:
 | Option               | Does                                                                         |
 | -------------------- | ---------------------------------------------------------------------------- |
 | `--terminal`         | gives it a terminal there, which this one stands in for                      |
+| `--key KEY`          | refuses unless the host has this key (see "Which hosts")                     |
 | `--dir DIR`          | runs it there; otherwise in the home directory                               |
 | `--env NAME=VALUE`   | sets a variable for it; repeatable                                           |
 | `--env NAME`         | passes on this process's own value, which no list of processes then shows    |
@@ -203,6 +204,19 @@ whoever knows it: paired hosts, and what plugins add, such as the computers of
 `bmux machine add` over SSH. Members of a cluster are paired hosts of each
 other. If two have one name, the paired one keeps it and the other is
 `ssh:NAME`; `SOURCE:NAME` always works.
+
+A name can come to mean another computer: after `rename`, or when one is
+forgotten and another paired by its name. Whoever decided by the key, say to send
+a secret there, names the computer by it: in place of HOST, `bmux remote exec`
+and `bmux remote result` take the `host_key` that `bmux remote hosts --json` gives,
+or `--key KEY` beside the name. Any other computer is refused before anything is
+sent, and the connection itself is only made to the one that has the key. 64
+hexadecimal digits always mean a key, never a name.
+
+Hosts over SSH have no key here (`host_key` is `null`): `ssh` checks them by its
+own `known_hosts`, and bmux knows only the address that was added. With `--key`
+they are refused (`why` is `no-key`), so what may only go to a known computer
+goes to a paired one.
 
 `bmux remote hosts` shows what is known without waiting. `--check` asks every
 host at once and takes at most 8 seconds. Hosts of plugins need bmux to run on this
@@ -295,7 +309,9 @@ bmux remote exec --id build-42 --result result.json desk -- cargo test
 `unavailable` (the host can't keep its record of commands: a full disk, say),
 `invalid` or `other`; with `--terminal` also `no-terminal` (there is none here)
 and `too-old` (the host knows none). For `unreachable` it is as in the list of
-hosts, `unknown-host` or `ambiguous` (several have that name). No file means that `bmux remote exec` itself was killed.
+hosts, `unknown-host`, `ambiguous` (several have that name), `other-host` (it does not
+have the key you gave) or `no-key` (you gave one, and bmux knows none of this host). No
+file means that `bmux remote exec` itself was killed, or that its options were wrong.
 
 After `lost`, or no file, ask the host:
 

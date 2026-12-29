@@ -554,6 +554,17 @@ interface forward-tunnels {
     command open(host: string, target: string) -> result<tunnel, tunnel-error>;
 }
 
+// `forward-tunnels` to one computer and no other, whatever its alias has come
+// to mean since the caller looked: for those who decided by the key.
+@capability(CONNECTIONS_INVOKE)
+@access(owner-local)
+interface pinned-tunnels {
+    // `host-not-found` unless the saved host `host` has the key `host_key`;
+    // then nothing was sent to anyone.
+    command open(host: string, host_key: string, target: string)
+        -> result<forward-tunnels.tunnel, forward-tunnels.tunnel-error>;
+}
+
 // Share links: an app reached from anywhere, by anyone with its link,
 // through a relay this machine dials (`bmux/share/1`). The relay is
 // `<endpoint-key>@<host>:<port>` (it prints it when it starts). A share is
@@ -630,6 +641,7 @@ world connections {
     provide peer-trust-commands;
     provide peer-trust-state;
     provide forward-tunnels;
+    provide pinned-tunnels;
     provide share-links;
     require capability bmux.commands;
     // Without it every device that connects could do everything.
@@ -750,7 +762,7 @@ cli-command remote-hosts "List the hosts this device can reach" {
 cli-command remote-exec "Run a command on a host, with its input, output and exit code" {
     path remote exec;
     owns-terminal;
-    positional 0 host: string required value-name "HOST" summary "Host (see `bmux remote hosts`)";
+    positional 0 host: string required value-name "HOST" summary "Host, or its key (see `bmux remote hosts --json`)";
     positional 1 command: string
         multiple
         required
@@ -760,6 +772,7 @@ cli-command remote-exec "Run a command on a host, with its input, output and exi
         summary "The program and its arguments, as they are: no shell reads them";
     option terminal: boolean
         summary "Give it a terminal there, for a shell or a full-screen program: it takes this one over";
+    option key: string value-name "KEY" summary "Refuse unless HOST has this key";
     option dir: string value-name "DIR" summary "Where to run it (default: the home directory there)";
     option env: string multiple value-name "NAME[=VALUE]" summary "Set a variable for it, or pass on this one's (repeatable)";
     option id: string
@@ -772,8 +785,9 @@ cli-command remote-exec "Run a command on a host, with its input, output and exi
 
 cli-command remote-result "Ask a host what became of a command run there" {
     path remote result;
-    positional 0 host: string required value-name "HOST" summary "Host (see `bmux remote hosts`)";
+    positional 0 host: string required value-name "HOST" summary "Host, or its key (see `bmux remote hosts --json`)";
     positional 1 id: string required value-name "ID" summary "The run's id (see `bmux remote exec --id`)";
+    option key: string value-name "KEY" summary "Refuse unless HOST has this key";
     option json: boolean summary "Print output as JSON";
 }
 
