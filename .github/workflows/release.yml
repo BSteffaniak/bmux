@@ -164,6 +164,9 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
 
+      - name: Add swap for the phone build's link
+        run: scripts/ci-phone-build-swap.sh
+
       - name: Write the signing key
         shell: bash
         env:
