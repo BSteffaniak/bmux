@@ -677,6 +677,48 @@ class Smoke:
                      lambda: self.running() and not self.desktop.capture().count(blue), 10, interval=0.02)
         return f"{rounds} times"
 
+    def scrolling(self):
+        """Turns the wheel each way over a program that asked for the mouse."""
+        program, heard = self.root / "wheel.py", self.root / "wheel"
+        program.write_text(f"""import os, sys, termios, tty
+before = termios.tcgetattr(0)
+tty.setraw(0)
+print("\\x1b[?1000h\\x1b[?1006h", end="", flush=True)
+with open({str(heard)!r}, "wb", buffering=0) as file:
+    while (data := os.read(0, 4096)) and b"q" not in data:
+        file.write(data)
+print("\\x1b[?1006l\\x1b[?1000l", end="", flush=True)
+termios.tcsetattr(0, termios.TCSANOW, before)
+os.unlink({str(heard)!r})
+""")
+        self.desktop.type_line(f"python3 {program}")
+        wait("the program that asks for the mouse", lambda: self.running() and heard.exists(), 20)
+        _, _, width, height = self.desktop.rectangle()
+        self.desktop.xdotool("mousemove", "--window", self.desktop.window, width // 2, height // 2)
+        # The X11 button of each direction, and the SGR report a terminal gives for it.
+        turns = {"up": (4, b"<64;"), "down": (5, b"<65;"), "left": (6, b"<66;"), "right": (7, b"<67;")}
+        for way, (button, report) in turns.items():
+            before = len(heard.read_bytes())
+
+            def reported():
+                self.running()
+                return heard.read_bytes()[before:]
+
+            # The window may show the program's request for the mouse only a moment later.
+            for _ in range(20):
+                self.desktop.xdotool("click", button)
+                with contextlib.suppress(Failed):
+                    wait("a wheel report", reported, 1)
+                    break
+            time.sleep(0.3)
+            if report not in reported() or any(
+                other in reported() for _, other in turns.values() if other != report
+            ):
+                raise Failed(f"a wheel turned {way} was reported as {reported()!r}")
+        self.desktop.xdotool("key", "q")
+        wait("the end of that program", lambda: self.running() and not heard.exists(), 10)
+        return "up, down, left and right reach a program as such"
+
     def resizing(self):
         width, height = self.desktop.rectangle()[2:]
         self.desktop.resize(width * 2 // 3, height * 2 // 3)
@@ -737,7 +779,8 @@ class Smoke:
             ("the bmux server runs a shell", self.shell_starts),
             ("a typed command runs and its output is drawn", self.typing),
             *([("the cursor blinks beside changing output", self.blinking),
-               ("a part that was covered is drawn again", self.exposing)]
+               ("a part that was covered is drawn again", self.exposing),
+               ("the wheel scrolls the way it is turned", self.scrolling)]
               if kind is LinuxDesktop else []),
             ("a smaller window resizes the shell", self.resizing),
             ("closing the window and stopping the server leave nothing", self.closing),

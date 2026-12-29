@@ -124,7 +124,8 @@ pub enum NativePointerAction {
     /// It moved while down.
     Drag,
     /// Scroll by physical pixels (a finger drag or wheel); positive `y` scrolls
-    /// toward earlier content, as a finger moving down does.
+    /// toward earlier content, as a finger moving down does, and positive `x`
+    /// toward what is further left, as a finger moving right does.
     Scroll { x: f64, y: f64 },
 }
 

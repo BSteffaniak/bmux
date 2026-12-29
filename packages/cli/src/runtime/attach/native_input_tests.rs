@@ -792,6 +792,38 @@ fn a_click_on_something_the_user_did_not_see_there_is_dropped() {
     ));
 }
 
+/// Windows and touch screens report how the content moves: right and down for a positive
+/// delta, which shows what is further left and up.
+#[switchy_async::test]
+async fn a_scroll_goes_the_way_the_window_says() {
+    let (mut view, _handle, _host, _) = fixture();
+    let mut client = disconnected_focus_test_client().await;
+    let identity = identity(&view);
+    for (delta_x, delta_y, expected) in [
+        (0, 1, MouseEventKind::ScrollUp),
+        (0, -1, MouseEventKind::ScrollDown),
+        (1, 0, MouseEventKind::ScrollLeft),
+        (-1, 0, MouseEventKind::ScrollRight),
+    ] {
+        let event = NativeAttachEvent::Scroll {
+            identity,
+            column: 1,
+            row: 1,
+            delta_x,
+            delta_y,
+            modifiers: Modifiers::default(),
+        };
+        let Some(Event::Mouse(mouse)) =
+            super::native_attach_input(event, &mut client, &mut view, true)
+                .await
+                .unwrap()
+        else {
+            panic!("a scroll is a mouse event");
+        };
+        assert_eq!(mouse.kind, expected, "{delta_x} {delta_y}");
+    }
+}
+
 #[test]
 fn a_click_seen_before_a_pane_border_moved_does_not_drag_it() {
     let (mut view, _handle, host, mut layout) = fixture();

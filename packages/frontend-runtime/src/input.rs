@@ -284,7 +284,8 @@ pub enum PointerButton {
 }
 
 /// Preserve high-resolution scrolling; converting pixels to cells belongs to
-/// the committed presentation geometry, not the window backend.
+/// the committed presentation geometry, not the window backend. Positive values move the
+/// content right and down, showing what is further left and up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollDelta {
     Lines { x: f64, y: f64 },

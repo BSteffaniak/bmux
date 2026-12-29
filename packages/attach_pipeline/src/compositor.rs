@@ -1202,11 +1202,11 @@ impl RetainedPointerRouter {
                 .route_drag(compositor, event.column, event.row, button(next))
                 .into_iter()
                 .collect(),
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollRight => self
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollLeft => self
                 .route_wheel(compositor, event.column, event.row, 1)
                 .into_iter()
                 .collect(),
-            MouseEventKind::ScrollDown | MouseEventKind::ScrollLeft => self
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollRight => self
                 .route_wheel(compositor, event.column, event.row, -1)
                 .into_iter()
                 .collect(),
@@ -3952,6 +3952,39 @@ mod tests {
             RetainedPointerPhase::Drag
         );
         assert!(router.route_wheel(&compositor, 40, 20, 1).is_none());
+    }
+
+    /// Up and left both show what comes earlier.
+    #[test]
+    fn a_surface_takes_a_sideways_wheel_as_one_up_or_down() {
+        use bmux_terminal::event::{KeyModifiers, MouseEvent, MouseEventKind};
+        let mut compositor = RetainedCompositor::new();
+        compositor.replace_surfaces(
+            [
+                RetainedSurface::builder(Uuid::from_u128(614), DamageRect::new(2, 2, 8, 4))
+                    .interactive_region(DamageRect::new(2, 2, 8, 4))
+                    .build(),
+            ],
+            DamageRect::new(0, 0, 80, 24),
+            DamageCoalescingPolicy::default(),
+        );
+        let mut router = RetainedPointerRouter::default();
+        for (kind, delta) in [
+            (MouseEventKind::ScrollUp, 1),
+            (MouseEventKind::ScrollLeft, 1),
+            (MouseEventKind::ScrollDown, -1),
+            (MouseEventKind::ScrollRight, -1),
+        ] {
+            let event = MouseEvent {
+                kind,
+                column: 4,
+                row: 3,
+                modifiers: KeyModifiers::NONE,
+            };
+            let events = router.route_terminal_mouse(&compositor, event);
+            assert_eq!(events.len(), 1, "{kind:?}");
+            assert_eq!(events[0].wheel_delta, delta, "{kind:?}");
+        }
     }
 
     #[test]

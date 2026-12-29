@@ -502,6 +502,7 @@ pub enum NativePanePointer {
         drag: Option<bmux_frontend_runtime::input::PointerButton>,
         modifiers: bmux_frontend_runtime::input::Modifiers,
     },
+    /// Positive deltas show what is further left and up, as a window's wheel events do.
     Scroll {
         delta_x: i16,
         delta_y: i16,
@@ -550,6 +551,7 @@ pub enum NativeAttachEvent {
         drag: Option<bmux_frontend_runtime::input::PointerButton>,
         modifiers: bmux_frontend_runtime::input::Modifiers,
     },
+    /// Directions as in [`NativePanePointer::Scroll`].
     Scroll {
         identity: bmux_frontend_runtime::presentation::PresentationIdentity,
         column: u16,
@@ -1596,9 +1598,9 @@ async fn native_attach_input(
             } else if delta_y < 0 {
                 MouseEventKind::ScrollDown
             } else if delta_x > 0 {
-                MouseEventKind::ScrollRight
-            } else if delta_x < 0 {
                 MouseEventKind::ScrollLeft
+            } else if delta_x < 0 {
+                MouseEventKind::ScrollRight
             } else {
                 return Ok(None);
             };
