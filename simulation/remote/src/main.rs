@@ -19,6 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             views: Vec::new(),
             extra: || vec![sim_support::invariants::telemetry::<remote::Invariant>()],
             regression_seeds: concat!(env!("CARGO_MANIFEST_DIR"), "/regression-seeds"),
+            own_processes: false,
         },
         &args,
     )

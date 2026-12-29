@@ -30,4 +30,4 @@ fail-on-warnings = []
 [package.metadata.switchy.simulation]
 # The harness around runs: the dashboard and its telemetry (which never changes a run, so it
 # may keep real time), fleets, and the regression runner (which starts processes).
-exempt = ["lib.rs"]
+exempt = ["lib.rs", "processes.rs"]

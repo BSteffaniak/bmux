@@ -94,6 +94,10 @@ environment:
 | `SIMULATOR_SHRINK`              | `1`: shrink a failing run's thread schedule                                                                                                                                                                                             |
 | `SIMULATOR_SCHEDULE`            | Replay a thread schedule `SIMULATOR_SHRINK` printed                                                                                                                                                                                     |
 
+A fleet of the whole of `bmux` gives each run a process of its own, so the
+memory a run leaves behind ends with it. The seeds, results and exit code are
+those of a fleet in one process, which the other simulations still are.
+
 Each simulation documents its own variables and flags. `support` (crate
 `sim_support`) holds what they share: each run's timeline index, events and
 shape; scheduler and kernel telemetry for the runs the dashboard watches;

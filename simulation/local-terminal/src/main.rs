@@ -24,6 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 >()]
             },
             regression_seeds: concat!(env!("CARGO_MANIFEST_DIR"), "/regression-seeds"),
+            own_processes: false,
         },
         &args,
     )

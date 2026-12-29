@@ -66,6 +66,7 @@ macro_rules! note {
 
 pub mod invariants;
 pub mod kernel;
+mod processes;
 
 static INTEREST: OnceLock<Arc<Interest>> = OnceLock::new();
 
@@ -1072,6 +1073,9 @@ pub struct Simulation<B> {
     pub extra: Extra,
     /// Its regression seeds file, for `--regression` (see [`regression`]).
     pub regression_seeds: &'static str,
+    /// Whether each run of a fleet has a process of its own, as runs that keep much memory
+    /// need: what one leaves behind ends with it.
+    pub own_processes: bool,
 }
 
 /// Run every seed in the regression seeds file at `path`, each alone in a fresh process of
@@ -1156,12 +1160,20 @@ pub fn main<B: simvar::SimBootstrap + Send + 'static>(
         mut views,
         extra,
         regression_seeds,
+        own_processes,
     } = simulation;
     if args.first().map(String::as_str) == Some("--regression") {
         return regression(name, regression_seeds);
     }
     bmux_simvar_tui::register_predicates(kernel::PREDICATES);
     scheduling_defaults();
+    if own_processes
+        && args.is_empty()
+        && let Some(runs) = processes::runs()
+    {
+        let passed = processes::run(runs)?;
+        std::process::exit(i32::from(!passed));
+    }
     let results = match args.first().map(String::as_str) {
         None => simvar::run_simulation(bootstrap)?,
         Some("--tui") => {

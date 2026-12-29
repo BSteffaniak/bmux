@@ -47,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             views: vec![Box::new(telemetry::PanesView::default())],
             extra: telemetry::extra,
             regression_seeds: concat!(env!("CARGO_MANIFEST_DIR"), "/regression-seeds"),
+            own_processes: false,
         },
         &args,
     );
