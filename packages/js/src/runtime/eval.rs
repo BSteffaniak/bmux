@@ -68,6 +68,18 @@ pub enum InputValue {
     Awaiting(Value),
 }
 
+/// A compiled classic script of one runtime ([`Runtime::compile_kept_script`]).
+///
+/// Functions are compiled when they are first called; then their code stays here for later runs.
+/// It is gone with the last clone of this and the last function that a run has made.
+#[derive(Clone, Debug)]
+pub struct CompiledScript {
+    code: Arc<crate::bytecode::Code>,
+    /// The runtime that compiled it: the code names its atoms. (What this holds is one of the
+    /// things a runtime has for itself.)
+    runtime: Rc<std::cell::Cell<Option<std::time::Instant>>>,
+}
+
 impl Runtime {
     /// The code `eval` evaluates for `argument` (its string, or what the host's hook makes
     /// of it), or `None` when `eval` returns it as it is.
@@ -109,6 +121,16 @@ impl Runtime {
         name: &str,
         top_level_await: bool,
     ) -> Result<Rc<FunctionCode>, crate::lexer::SyntaxError> {
+        let script = crate::bytecode::Script::of(Arc::clone(source), Arc::from(name), None);
+        self.compile_program_of(source, script, top_level_await)
+    }
+
+    fn compile_program_of(
+        &mut self,
+        source: &Arc<str>,
+        script: crate::bytecode::Script,
+        top_level_await: bool,
+    ) -> Result<Rc<FunctionCode>, crate::lexer::SyntaxError> {
         let arena = self.take_arena();
         let r = parse(
             source,
@@ -120,12 +142,13 @@ impl Runtime {
             },
         )
         .and_then(|program| {
-            let mut c = Compiler::new(
+            let source_kept = Arc::clone(source);
+            let mut c = Compiler::in_script(
                 &mut self.atoms,
                 &arena,
                 source,
-                std::sync::Arc::clone(source),
-                std::sync::Arc::from(name),
+                source_kept,
+                Arc::new(script),
             );
             c.compile_program(&program).map(FunctionCode::new)
         });
@@ -352,18 +375,7 @@ impl Runtime {
         bytes: &[u8],
         source: &str,
     ) -> Option<Result<Value, JsError>> {
-        self.eval_placed_script(&Arc::from(bytes), &Arc::from(source), None)
-    }
-
-    /// [`Runtime::eval_script_bytes`] of a script whose text is from `placement`.
-    pub fn eval_placed_script(
-        &mut self,
-        bytes: &Arc<[u8]>,
-        source: &Arc<str>,
-        placement: Option<&Arc<Placement>>,
-    ) -> Option<Result<Value, JsError>> {
-        let code =
-            crate::code_cache::deserialize_placed(bytes, &mut self.atoms, source, placement)?;
+        let code = crate::code_cache::deserialize(bytes, &mut self.atoms, source)?;
         self.note_code(&code);
         self.enter_host_call();
         let this = Value::Object(self.intrinsics.global);
@@ -377,6 +389,66 @@ impl Runtime {
             }
             Err(t) => Err(self.js_error_from(t)),
         })
+    }
+
+    /// Compiles a classic script that [`Runtime::run_compiled_script`] runs any number of times.
+    /// Its text is from `placement`.
+    ///
+    /// # Errors
+    ///
+    /// * The script has a syntax error.
+    pub fn compile_kept_script(
+        &mut self,
+        source: &Arc<str>,
+        name: &str,
+        placement: Option<Arc<Placement>>,
+    ) -> Result<CompiledScript, JsError> {
+        self.enter_host_call();
+        let _compiling = crate::probe::phase(crate::probe::Phase::Compile);
+        let mut script =
+            crate::bytecode::Script::of(Arc::clone(source), Arc::from(name), placement);
+        script.keeps_bodies = true;
+        let code = self
+            .compile_program_of(source, script, false)
+            .map_err(Self::compile_failure)?;
+        Ok(CompiledScript {
+            code: code.shared(),
+            runtime: Rc::clone(&self.deadline),
+        })
+    }
+
+    /// Runs a script in the current realm and returns its completion value. Each run has its own
+    /// instance of the code, so realms share nothing but what was compiled.
+    ///
+    /// # Errors
+    ///
+    /// * The script throws, or exceeds a limit.
+    ///
+    /// # Panics
+    ///
+    /// * Another runtime compiled the script.
+    pub fn run_compiled_script(&mut self, script: &CompiledScript) -> Result<Value, JsError> {
+        assert!(
+            Rc::ptr_eq(&script.runtime, &self.deadline),
+            "the script is another runtime's"
+        );
+        self.enter_host_call();
+        let this = Value::Object(self.intrinsics.global);
+        let r = self
+            .push_code_frame(
+                FunctionCode::new(Arc::clone(&script.code)),
+                None,
+                this,
+                Ret::Native,
+            )
+            .and_then(|()| self.run(None));
+        match r {
+            Ok(v) => {
+                self.scratch.push(v.clone());
+                Ok(v)
+            }
+            Err(t) => Err(self.js_error_from(t)),
+        }
     }
 
     /// Compiles `source` as the body of a function with these parameters (distinct names), and

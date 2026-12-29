@@ -47,7 +47,7 @@
     return { filename, lineOffset, columnOffset, cachedData, produce: options.produceCachedData, from: referrer(options, filename) };
   }
 
-  // Compiled code is kept nowhere, and none is taken: it could be anything.
+  // Compiled code is not given away, and none is taken: it could be anything.
   function tellOfCache(target, { cachedData, produce }) {
     if (cachedData !== undefined) target.cachedDataRejected = true;
     if (produce) target.cachedDataProduced = false;

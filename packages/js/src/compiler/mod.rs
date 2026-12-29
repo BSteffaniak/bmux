@@ -500,14 +500,8 @@ impl<'a, 's> Compiler<'a, 's> {
         script_name: Arc<str>,
         placement: Option<Arc<crate::bytecode::Placement>>,
     ) -> Self {
-        let script = Arc::new(crate::bytecode::Script {
-            source: Some(source.clone()),
-            name: script_name,
-            from_cache: false,
-            checked: std::sync::OnceLock::new(),
-            placement,
-        });
-        Self::in_script(atoms, arena, src, source, script)
+        let script = crate::bytecode::Script::of(source.clone(), script_name, placement);
+        Self::in_script(atoms, arena, src, source, Arc::new(script))
     }
 
     /// Creates a compiler for `source` whose code belongs to `script` (the script of the

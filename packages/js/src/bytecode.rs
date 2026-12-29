@@ -2589,10 +2589,13 @@ pub struct LazyCode {
     /// Its nested lazy functions as skip data (taken when it is compiled; absent for code
     /// loaded from the code cache, which parses them again).
     pub skip: SkipData,
-    /// The body decoded from [`LazyCode::cached`], with what it was checked to need, once a
-    /// runtime decoded it: for every runtime that shares this code (a body compiled from source
-    /// is the compiling runtime's own, [`FunctionCode::take_body`]).
-    pub decoded: OnceLock<(Arc<Code>, Arc<crate::code_cache::Checked>)>,
+    /// The body, once there is one that others may use, too:
+    ///
+    /// * decoded from [`LazyCode::cached`], with what it was checked to need, for every runtime
+    ///   that shares this code;
+    /// * compiled from source in a script that keeps its bodies ([`Script::keeps_bodies`]). (Else
+    ///   one compiled from source is the instance's own, [`FunctionCode::take_body`].)
+    pub decoded: OnceLock<(Arc<Code>, Option<Arc<crate::code_cache::Checked>>)>,
     /// The code's body in the code-cache bytes it was loaded from, decoded instead of compiled
     /// (the other fields are then unused).
     pub cached: Option<crate::code_cache::CachedBody>,
@@ -2605,16 +2608,20 @@ impl LazyCode {
     /// No lock is held while decoding: runtimes that race decode it each, the first stored is
     /// kept and the others are dropped, so a failed or panicking decode leaves the slot empty.
     #[must_use]
-    pub fn decode(&self) -> Option<&(Arc<Code>, Arc<crate::code_cache::Checked>)> {
-        if let Some(d) = self.decoded.get() {
+    pub fn decode(&self) -> Option<(&Arc<Code>, &Arc<crate::code_cache::Checked>)> {
+        let checked = || {
+            let (code, checked) = self.decoded.get()?;
+            Some((code, checked.as_ref()?))
+        };
+        if let Some(d) = checked() {
             return Some(d);
         }
         let decoding = crate::probe::phase(crate::probe::Phase::LazyDecode);
         let decoded = self.cached.as_ref()?.decode();
         drop(decoding);
-        let decoded = decoded?;
-        let _ = self.decoded.set(decoded);
-        self.decoded.get()
+        let (code, needs) = decoded?;
+        let _ = self.decoded.set((code, Some(needs)));
+        checked()
     }
 }
 
@@ -2927,6 +2934,9 @@ pub struct Script {
     /// The code came from bytes (a code cache), so what is compiled later from its
     /// placeholders is verified before it runs (their recorded data may be damaged).
     pub from_cache: bool,
+    /// Bodies compiled when a function is first called stay with the code, for the next instance
+    /// of it ([`crate::runtime::CompiledScript`]).
+    pub keeps_bodies: bool,
     /// For a script or module loaded from shared code-cache bytes: what its own body (the
     /// top level) was checked to be, so writing it again carries that over.
     pub checked: OnceLock<std::sync::Arc<crate::code_cache::Checked>>,
@@ -2935,7 +2945,7 @@ pub struct Script {
 }
 
 /// Where the text of a script is from, besides its name.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
     /// The lines before the text, for stack traces.
     pub lines: i32,
@@ -2943,6 +2953,21 @@ pub struct Placement {
     pub columns: i32,
     /// What the module loader gets as the referrer of `import()`, in place of the name.
     pub referrer: Option<Arc<str>>,
+}
+
+impl Script {
+    /// A script that is compiled from its text.
+    #[must_use]
+    pub const fn of(source: Arc<str>, name: Arc<str>, placement: Option<Arc<Placement>>) -> Self {
+        Self {
+            source: Some(source),
+            name,
+            from_cache: false,
+            keeps_bodies: false,
+            checked: OnceLock::new(),
+            placement,
+        }
+    }
 }
 
 impl Placement {

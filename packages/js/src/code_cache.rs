@@ -30,12 +30,12 @@ use std::sync::{Arc, Mutex};
 use crate::ast::FunctionKind;
 use crate::atoms::Atoms;
 use crate::bigint::BigInt;
+use crate::bytecode::TemplateStrings;
 use crate::bytecode::{ARC, allocated};
 use crate::bytecode::{
     ClassDesc, Code, Const, FunctionCode, GlobalDecls, Handler, LazyCode, OuterNames, OuterRef,
     Reader, ScopeDesc, ThisMode,
 };
-use crate::bytecode::{Placement, TemplateStrings};
 use crate::compiler::BindKind;
 use crate::module::ModuleInfo;
 use crate::string::ConstStr;
@@ -1471,7 +1471,7 @@ fn load(
     source: &Arc<str>,
     share: bool,
 ) -> Option<(Rc<FunctionCode>, Option<ModuleInfo>)> {
-    let (code, info) = load_code(blob, atoms, source, share, None)?;
+    let (code, info) = load_code(blob, atoms, source, share)?;
     Some((FunctionCode::new(code), info))
 }
 
@@ -1482,7 +1482,6 @@ fn load_code(
     atoms: &mut Atoms,
     source: &Arc<str>,
     share: bool,
-    placement: Option<&Arc<Placement>>,
 ) -> Option<(Arc<Code>, Option<ModuleInfo>)> {
     let bytes: &[u8] = blob;
     let table_at = bytes.len().checked_sub(4)?;
@@ -1526,15 +1525,17 @@ fn load_code(
                 source: Some(Arc::clone(source)),
                 name: name.clone(),
                 from_cache: true,
+                keeps_bodies: false,
                 checked: std::sync::OnceLock::new(),
-                placement: placement.cloned(),
+                placement: None,
             }),
             bare: Arc::new(crate::bytecode::Script {
                 source: None,
                 name,
                 from_cache: true,
+                keeps_bodies: false,
                 checked: std::sync::OnceLock::new(),
-                placement: placement.cloned(),
+                placement: None,
             }),
             bodies,
             decoded: std::sync::atomic::AtomicUsize::new(
@@ -1589,20 +1590,6 @@ fn load_code(
 pub fn deserialize(bytes: &[u8], atoms: &mut Atoms, source: &str) -> Option<Rc<FunctionCode>> {
     match load(&Arc::from(bytes), atoms, &Arc::from(source), false)? {
         (code, None) => Some(code),
-        (_, Some(_)) => None,
-    }
-}
-
-/// [`deserialize`] of a script whose text is from `placement`.
-#[must_use]
-pub fn deserialize_placed(
-    bytes: &Arc<[u8]>,
-    atoms: &mut Atoms,
-    source: &Arc<str>,
-    placement: Option<&Arc<Placement>>,
-) -> Option<Rc<FunctionCode>> {
-    match load_code(bytes, atoms, source, false, placement)? {
-        (code, None) => Some(FunctionCode::new(code)),
         (_, Some(_)) => None,
     }
 }
@@ -1762,8 +1749,8 @@ mod tests {
         };
         let (pa, pb) = (lazy(&a), lazy(&b));
         assert!(Arc::ptr_eq(&pa, &pb));
-        let decoded = Arc::clone(&pa.lazy.as_ref().unwrap().decode().unwrap().0);
-        let again = Arc::clone(&pb.lazy.as_ref().unwrap().decode().unwrap().0);
+        let decoded = Arc::clone(pa.lazy.as_ref().unwrap().decode().unwrap().0);
+        let again = Arc::clone(pb.lazy.as_ref().unwrap().decode().unwrap().0);
         assert!(Arc::ptr_eq(&decoded, &again));
         assert_eq!(fa.code().as_ptr(), decoded.code().as_ptr());
         // Other ids for them: a tree of its own.

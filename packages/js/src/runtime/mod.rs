@@ -17,7 +17,7 @@ mod refusals;
 
 pub(crate) use call::Callback;
 pub(crate) use call::native_data;
-pub use eval::{CompileHook, CompileKind, CompileRequest, DynamicKind, InputValue};
+pub use eval::{CompileHook, CompileKind, CompileRequest, CompiledScript, DynamicKind, InputValue};
 pub use interp::js_pow;
 pub use module::ImportMetaHook;
 

@@ -196,7 +196,7 @@ fn contexts_live_for_callbacks_of_others() {
 }
 
 /// One script in several contexts and in the main realm, whose lexical names are not in the same
-/// order: from its bytes, and through a cache of code by text.
+/// order: from its bytes, through a cache of code by text, and compiled once.
 #[test]
 fn one_script_runs_in_many_contexts() {
     const SCRIPT: &str = "
@@ -225,24 +225,24 @@ fn one_script_runs_in_many_contexts() {
     thread_local! {
         static KEPT: RefCell<std::collections::BTreeMap<String, Vec<u8>>> = RefCell::default();
     }
-    for cached in [false, true] {
+    for way in ["bytes", "cache", "compiled"] {
         for interval in [None, Some(4096)] {
             let mut rt = with_contexts(interval);
-            if cached {
+            if way == "cache" {
                 rt.set_script_code_cache(Some(Rc::new(Texts)));
             }
             let bytes = rt.compile_script_bytes(SCRIPT, "shared.js").unwrap();
+            let text = std::sync::Arc::from(SCRIPT);
+            let compiled = rt.compile_kept_script(&text, "shared.js", None).unwrap();
             let global = rt.global_object();
             rt.define_function(global, "shared", 1, move |rt, _, args| {
                 let realm = rt
                     .context_of(&args[0])
                     .unwrap_or_else(|| rt.current_realm());
-                rt.with_realm(realm, |rt| {
-                    if cached {
-                        rt.eval_script(SCRIPT, "shared.js")
-                    } else {
-                        rt.eval_script_bytes(&bytes, SCRIPT).expect("its own bytes")
-                    }
+                rt.with_realm(realm, |rt| match way {
+                    "cache" => rt.eval_script(SCRIPT, "shared.js"),
+                    "compiled" => rt.run_compiled_script(&compiled),
+                    _ => rt.eval_script_bytes(&bytes, SCRIPT).expect("its own bytes"),
                 })
                 .map_err(|error| panic!("{error}"))
             });
@@ -278,7 +278,7 @@ fn one_script_runs_in_many_contexts() {
                  w5,101,string,undefined ownw5 w5\n\
                  w6,202,string,number ownw6 w6\n\
                  7\ntrue\nwrong,wrong,w6\nw2",
-                "{cached} {interval:?}"
+                "{way} {interval:?}"
             );
         }
     }
@@ -449,4 +449,42 @@ fn global_objects_may_be_on_the_chain_of_sandboxes() {
     ];
     let found = outcomes(&mut rt, "sandboxes[next++]", &cases);
     assert_eq!(found, ["1", "undefined,1,1,false,true"]);
+}
+
+/// What a compiled script holds is gone with it and with the functions its runs have made.
+#[test]
+fn compiled_scripts_go_with_their_last_use() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let text: std::sync::Arc<str> = std::sync::Arc::from(
+        "(function (n) { class A { m() { return ((x) => () => x + n)(1); } } return new A().m(); })",
+    );
+    let script = rt.compile_kept_script(&text, "kept.js", None).unwrap();
+    let global = rt.global_object();
+    let script = Rc::new(RefCell::new(Some(script)));
+    let again = Rc::clone(&script);
+    rt.define_function(global, "again", 0, move |rt, _, _| {
+        let script = again.borrow().clone().expect("not dropped yet");
+        rt.run_compiled_script(&script)
+            .map_err(|error| panic!("{error}"))
+    });
+    let sum = rt
+        .eval_script(
+            "let sum = 0; for (let i = 0; i < 100; i++) sum += again()(i)(); sum",
+            "sum.js",
+        )
+        .unwrap();
+    assert_eq!(rt.display_value(&sum), "5050");
+    // One function outlives the script.
+    rt.eval_script("globalThis.last = again()(41); 0", "last.js")
+        .unwrap();
+    script.take();
+    rt.collect_garbage();
+    assert!(std::sync::Arc::strong_count(&text) > 1);
+    let last = rt.eval_script("last()", "call.js").unwrap();
+    assert_eq!(rt.display_value(&last), "42");
+    rt.eval_script("last = undefined; 0", "end.js").unwrap();
+    // The heap is swept bit by bit after a collection; the next one finishes that.
+    rt.collect_garbage();
+    rt.collect_garbage();
+    assert_eq!(std::sync::Arc::strong_count(&text), 1);
 }

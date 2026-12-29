@@ -550,10 +550,18 @@ impl Runtime {
                 None => return self.syntax_error("function source is unavailable"),
             }
         } else {
-            // Not in its bytes: from later bytes another runtime offered, else compiled.
-            match self.pick_up(&code) {
-                Some((c, checked)) => (c, Some(checked)),
-                None => (self.compile_lazy(&code, lazy)?, None),
+            // Not in its bytes: from an earlier run of the script, from later bytes another runtime
+            // offered, else compiled.
+            if let Some((body, _)) = lazy.decoded.get() {
+                (Arc::clone(body), None)
+            } else if let Some((body, checked)) = self.pick_up(&code) {
+                (body, Some(checked))
+            } else {
+                let body = self.compile_lazy(&code, lazy)?;
+                if code.script.keeps_bodies {
+                    let _ = lazy.decoded.set((Arc::clone(&body), None));
+                }
+                (body, None)
             }
         };
         // Damaged placeholder data (from a code cache) can name a span that parses as a
