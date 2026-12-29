@@ -13,6 +13,7 @@ mod access;
 mod builtins;
 mod colors;
 mod commonjs;
+mod completion;
 mod console;
 mod context;
 mod copies;
@@ -39,6 +40,7 @@ mod works;
 
 pub use access::{Access, Permissions, Place, Ports};
 pub use bmux_js_resolve::FileKind;
+pub use completion::Completion;
 pub use host::{Host, HostOptions, Limits, SCRIPT_STACK_BYTES, Stop, on_script_thread};
 pub use machine::channel::Channel;
 pub use machine::signals::Signals;

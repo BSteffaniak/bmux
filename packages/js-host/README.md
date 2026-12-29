@@ -723,7 +723,10 @@ JSX in `.js` files, on the command line and in prompts is an error.
 they share their declarations, may await, print their value, and report errors
 without ending the program. `Host::is_unfinished` tells when an input needs
 another line, `Host::next_due` and `Host::run_due` run timers in between, and
-`Host::interrupt_handle` stops what runs.
+`Host::interrupt_handle` stops what runs. `Host::complete` says how the name
+before the cursor can go on, without calling a getter or a trap of a proxy; for
+the globals that the host makes when they are first used, call
+`Host::open_prompt` before any script runs.
 
 ## Inspecting values
 

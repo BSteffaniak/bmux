@@ -276,3 +276,83 @@ fn unfinished_inputs_wait_for_more() {
         Ok(())
     });
 }
+
+/// Runs `inputs`, then looks for what each text goes on as.
+fn complete(inputs: &[&str], look: impl Fn(&mut dyn FnMut(&str) -> Vec<String>) + Sync) {
+    let run = run_with(Limits::default(), vec!["bmux".to_string()], |host| {
+        host.open_prompt();
+        for input in inputs {
+            host.run_input(input)?;
+        }
+        look(&mut |text| host.complete(text).names);
+        // Nothing of the script ran for that.
+        host.run_input("if (globalThis.ran) throw ran")?;
+        host.end_line()
+    });
+    assert_eq!((run.err.as_str(), run.code), ("", 0));
+}
+
+#[test]
+fn names_complete_from_what_is_there() {
+    let inputs = [
+        "let letter = { inner: { deep: 1, deeper: 2 } }; const letters = 1; class Letterbox {}",
+        "var varied = [1]; function fun() {}",
+        "class A { own() {} get got() { return 1 } static made() {} }; class B extends A { more() {} }; const b = new B",
+    ];
+    complete(&inputs, |names| {
+        assert_eq!(names("lett"), ["letter", "letters"]);
+        assert_eq!(names("x = [Lett"), ["Letterbox"]);
+        assert_eq!(names("vari"), ["varied"]);
+        assert_eq!(names("letter.inner.d"), ["deep", "deeper"]);
+        assert_eq!(names("letter?.inner?.deeper"), ["deeper"]);
+        assert_eq!(names("b.m"), ["more"]);
+        assert_eq!(names("b.go"), ["got"]);
+        assert_eq!(names("B.ma"), ["made"]);
+        assert_eq!(names("letters.toF"), ["toFixed"]);
+        assert_eq!(names("'text'.padS"), ["padStart"]);
+        assert_eq!(names("varied.len"), ["length"]);
+        assert_eq!(names("varied.0"), [""; 0]);
+        assert_eq!(names("this.vari"), ["varied"]);
+        assert_eq!(names("none.a"), [""; 0]);
+        assert_eq!(names("letters.none.a"), [""; 0]);
+        assert_eq!(names("'lett"), [""; 0]);
+        assert_eq!(names("fun().a"), [""; 0]);
+        // Those that the host only makes when they are asked for.
+        assert_eq!(names("Buffer.allocU"), ["allocUnsafe", "allocUnsafeSlow"]);
+        assert_eq!(names("process.stdo"), ["stdout"]);
+        assert_eq!(names("process.versi"), ["version", "versions"]);
+        assert_eq!(names("require.resol"), ["resolve"]);
+        assert!(names("").contains(&"Array".to_string()));
+    });
+}
+
+#[test]
+fn nothing_of_a_script_runs_for_a_completion() {
+    let inputs = [
+        "const bad = (why) => () => { globalThis.ran = new Error(why) }",
+        "const getter = { get inner() { bad('getter')(); return { a: 1 } } }",
+        "const traps = new Proxy({}, { get: bad('get'), has: bad('has'), ownKeys: bad('ownKeys'),
+           getPrototypeOf: bad('getPrototypeOf'), getOwnPropertyDescriptor: bad('descriptor') })",
+        "const proxy = new Proxy({ a: 1 }, traps), below = { own: 1, __proto__: proxy }",
+        "const escapes = { '\\x1b[31m': 1, 'a b': 1, 'a\\u009b': 1, 'a\\u202eb': 1, ab: 1, 7: 1, [Symbol('a')]: 1 }",
+        "Object.defineProperty(globalThis, 'mine', { get: bad('global'), configurable: true })",
+        "Object.defineProperty(globalThis, 'Buffer', { get: bad('replaced'), configurable: true })",
+    ];
+    complete(&inputs, |names| {
+        assert_eq!(names("getter.in"), ["inner"]);
+        assert_eq!(names("getter.inner."), [""; 0]);
+        assert_eq!(names("proxy."), [""; 0]);
+        assert_eq!(names("proxy.a."), [""; 0]);
+        assert_eq!(names("below."), ["own"]);
+        assert_eq!(names("below.a."), [""; 0]);
+        assert_eq!(names("mine."), [""; 0]);
+        assert_eq!(names("Buffer."), [""; 0]);
+        // Only what can be typed is offered: nothing for the terminal is among it.
+        assert_eq!(names("escapes.a"), ["ab"]);
+        assert!(
+            names("escapes.")
+                .iter()
+                .all(|name| name.chars().all(char::is_alphanumeric) || name.starts_with('_'))
+        );
+    });
+}

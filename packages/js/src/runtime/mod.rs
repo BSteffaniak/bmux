@@ -363,6 +363,10 @@ impl GlobalLexTable {
         self.index.contains_key(&name)
     }
 
+    pub fn names(&self) -> impl Iterator<Item = Atom> {
+        self.index.keys().copied()
+    }
+
     /// Adds (or replaces) a binding.
     pub fn insert(&mut self, name: Atom, b: GlobalLex) {
         if let Some(slot) = self.get_mut(name) {

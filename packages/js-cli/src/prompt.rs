@@ -16,7 +16,8 @@ const NO_TIMER: Duration = Duration::from_secs(3600);
 
 const HELP: &str = "\
 Enter runs an input, or starts another line when it is not whole yet; Alt-Enter always does.
-Up and Down bring back earlier inputs. `_` is the last value. `await` works anywhere.
+Up and Down bring back earlier inputs, and Ctrl-R searches them. Tab completes a name.
+`_` is the last value. `await` works anywhere.
 Ctrl-C stops what runs or drops what is typed, Ctrl-L clears the screen, Ctrl-D leaves.
 ";
 
@@ -142,6 +143,10 @@ fn edit(
             Action::Enter if host.is_unfinished(&editor.text()) => {
                 editor.insert_line_break();
                 redraw = true;
+            }
+            Action::Complete => {
+                let found = host.complete(&editor.before_cursor());
+                redraw = editor.offer(&found) == Action::Redraw;
             }
             action => return Ok(Some(action)),
         }

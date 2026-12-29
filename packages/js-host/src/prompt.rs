@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 use bmux_js::InputValue;
 use bmux_js::host::{Rooted, SettledState};
 use bmux_js::lexer::SyntaxError;
+use bmux_js::value::Throw;
 
 use crate::commonjs;
+use crate::completion::Own;
 use crate::host::{Host, Stop};
 use crate::system::Stream;
 use crate::typescript::Code;
@@ -25,6 +27,8 @@ pub struct PromptState {
     last: Option<Rooted>,
     /// A script uses `_` itself.
     underscore_taken: bool,
+    /// What [`Host::open_prompt`] found, once it was called.
+    pub own: Option<Rc<Own>>,
 }
 
 /// Functions for prompts: inputs share one global scope in which `let`, `const` and `class`
@@ -148,7 +152,7 @@ impl Host {
 
     /// Evaluates an input and waits for what it awaits.
     fn input_value(&mut self, source: &str) -> Result<Rooted, Stop> {
-        if self.prompt.count == 0 {
+        if self.prompt.count == 0 && self.prompt.own.is_none() {
             self.guarded(|rt, state| Ok(commonjs::define_globals(rt, state)?))?;
         }
         self.prompt.count += 1;
@@ -256,7 +260,12 @@ impl Host {
     fn show(&mut self, value: &Rooted) -> Result<(), Stop> {
         self.end_line()?;
         self.guarded(|rt, state| {
-            let mut text = state.inspect(rt, &value.value(), &state.shown_as())?;
+            let shown = match state.shown_on(rt, Stream::Out) {
+                // The variables cannot be read.
+                Err(Throw::Value(_)) => state.shown_as(),
+                shown => shown?,
+            };
+            let mut text = state.inspect(rt, &value.value(), &shown)?;
             text.push('\n');
             state.write(Stream::Out, text.as_bytes())?;
             Ok(())

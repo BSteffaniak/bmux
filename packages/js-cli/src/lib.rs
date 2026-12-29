@@ -363,6 +363,9 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     for flag in node.flags {
         host.set_process_flag(flag);
     }
+    if matches!(program, Program::Inputs) {
+        host.open_prompt();
+    }
     let result = host.preload(&node.preload).and_then(|()| match program {
         // Node looks further than for this file.
         Program::File { path, .. } if is_node && !is_file(Path::new(path)) => {

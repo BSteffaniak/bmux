@@ -6,7 +6,7 @@
 use crate::host::SettledState;
 use crate::object::{IterKind, ObjectKind};
 use crate::runtime::Runtime;
-use crate::value::Value;
+use crate::value::{PropertyKey, Value};
 
 /// An object's kind and what its internal slots hold.
 #[derive(Debug, Clone)]
@@ -85,7 +85,98 @@ pub enum ObjectView {
     DataView,
 }
 
+/// What is there by a name, for hosts that must not run script to know.
+#[derive(Debug, Clone)]
+pub enum Found {
+    /// Nothing, or nothing yet.
+    Nothing,
+    /// A value.
+    Value(Value),
+    /// An accessor, with its getter.
+    Getter(Option<Value>),
+}
+
 impl Runtime {
+    /// The own property `name` of `value`, without running script. Of a proxy, nothing is known.
+    /// The value is only as rooted as the object holding it.
+    pub fn own_property_quietly(&mut self, value: &Value, name: &str) -> Found {
+        let Value::Object(g) = value else {
+            return Found::Nothing;
+        };
+        if matches!(self.heap.obj(*g).kind, ObjectKind::Proxy(_)) {
+            return Found::Nothing;
+        }
+        let key = self.key(name);
+        match self.ordinary_get_own_property(*g, key) {
+            None => Found::Nothing,
+            Some(found) => match (found.value, found.get) {
+                (Some(Value::Empty), _) => Found::Nothing,
+                (Some(value), _) => Found::Value(value),
+                (None, get) => Found::Getter(get.filter(|get| matches!(get, Value::Object(_)))),
+            },
+        }
+    }
+
+    /// Where the properties of `value` go on: its prototype, or that of the class of a primitive.
+    /// None for a proxy, whose trap would have to say it.
+    #[must_use]
+    pub fn prototype_quietly(&self, value: &Value) -> Option<Value> {
+        match value {
+            Value::Object(g) => {
+                let object = self.heap.obj(*g);
+                let is_proxy = matches!(object.kind, ObjectKind::Proxy(_));
+                object.proto.filter(|_| !is_proxy).map(Value::Object)
+            }
+            Value::Undefined | Value::Null | Value::Empty => None,
+            primitive => Some(Value::Object(self.proto_of_primitive(primitive))),
+        }
+    }
+
+    /// The names of the own properties of `value` in the order they were made, without the numbers
+    /// of elements. Of a proxy, none are known.
+    #[must_use]
+    pub fn own_names(&self, value: &Value) -> Vec<String> {
+        let Value::Object(g) = value else {
+            return Vec::new();
+        };
+        let object = self.heap.obj(*g);
+        let mut names = Vec::new();
+        match &object.kind {
+            ObjectKind::Proxy(_) => return names,
+            ObjectKind::Namespace(module) => {
+                let bindings = module.bindings.iter();
+                return bindings
+                    .map(|(name, _)| self.key_name((*name).into()))
+                    .collect();
+            }
+            ObjectKind::Array { .. } | ObjectKind::String(_) => names.push("length".to_string()),
+            _ => {}
+        }
+        let all = object.named_keys(&self.shapes).into_iter();
+        let all = all.filter(|(name, _)| !self.atoms.is_symbol(*name));
+        names.extend(all.map(|(name, _)| self.key_name(name.into())));
+        names
+    }
+
+    /// The variable `name` that scripts declared with `let`, `const` or `class`, if there is one:
+    /// [`Found::Nothing`] when it has no value yet.
+    pub fn global_binding_quietly(&mut self, name: &str) -> Option<Found> {
+        let PropertyKey::Atom(name) = self.key(name) else {
+            return None;
+        };
+        Some(match &self.global_lex.get(name)?.value {
+            Value::Empty => Found::Nothing,
+            value => Found::Value(value.clone()),
+        })
+    }
+
+    /// The names of all those variables.
+    #[must_use]
+    pub fn global_binding_names(&self) -> Vec<String> {
+        let names = self.global_lex.names();
+        names.map(|name| self.key_name(name.into())).collect()
+    }
+
     /// Whether `value` inherits from `Error.prototype`, like the instances of old-style error
     /// classes, without running script: a proxy ends the search.
     #[must_use]

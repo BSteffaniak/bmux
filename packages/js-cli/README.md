@@ -47,13 +47,24 @@ functions, and `_` is the last value. Timers run while you type.
 | ---------------------------- | ---------------------------------------------- |
 | Enter                        | run the input, or go on in another line        |
 | Alt-Enter                    | go on in another line                          |
+| Tab                          | complete a name, or show those it can be       |
 | Up, Down, Ctrl-P, Ctrl-N     | earlier inputs                                 |
+| Ctrl-R                       | search them; again for the one before          |
+| Ctrl-G                       | leave the search, with what was typed before   |
 | Ctrl-A, Ctrl-E, Alt-B, Alt-F | start and end of the line, word by word        |
 | Ctrl-U, Ctrl-K, Ctrl-W       | delete to the start or end of the line, a word |
 | Ctrl-Z, Ctrl-Y               | undo, redo                                     |
 | Ctrl-C                       | stop what runs, or drop what is typed          |
 | Ctrl-L                       | clear the screen                               |
 | Ctrl-D, `.exit`              | leave (Ctrl-D in text deletes a character)     |
+
+Tab knows variables, and after a dot the properties of what is before it, if that
+is a name or names with dots between them. It runs nothing of a script for that, so
+it does not look into what a getter would return, nor into a `Proxy`, and it says
+nothing after a call or an index. Names that cannot stand after a dot are not shown.
+
+Values have colours in a terminal, as with `console.log`; `NO_COLOR=1` or
+`TERM=dumb` turns them off.
 
 Inputs are kept in `bmux/js_history` under `$XDG_STATE_HOME` (`~/.local/state`),
 which only you can read; one that starts with a space is not kept.
