@@ -1,8 +1,6 @@
 //! The contexts and scripts under Node's `vm`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -89,9 +87,8 @@ fn realm_of(rt: &Runtime, plain: &Plain, object: &Value) -> Option<Realm> {
 }
 
 /// The functions `vm.js` is made of.
-pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
+pub fn functions(rt: &mut Runtime, _: &Rc<State>) -> Value {
     let plain = Plain::default();
-    let scripts = RefCell::new(Scripts::within(state.max_heap));
     let functions = rt.new_object();
     let held = rt.root_table().root(Value::Object(functions));
     // `(object, strings)`: makes a context of the object, or a new one without. Code may be made
@@ -123,18 +120,11 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
         let unit = Unit::of(rt, args, 0)?;
         let context = args.get(5).cloned().unwrap_or_default();
         let realm = realm_of(rt, &known, &context).unwrap_or(Realm::MAIN);
-        let kept = scripts.borrow_mut().get(&unit);
-        let script = if let Some(script) = kept {
-            script
-        } else {
-            let script = rt.with_realm(realm, |rt| {
-                let placement = Some(Arc::clone(&unit.placement));
-                rt.compile_kept_script(&unit.source, &unit.name, placement)
-                    .map_err(|error| unit.thrown(rt, error))
-            })?;
-            scripts.borrow_mut().keep(&unit, &script);
-            script
-        };
+        let script = rt.with_realm(realm, |rt| {
+            let placement = Some(Arc::clone(&unit.placement));
+            rt.compile_kept_script(&unit.source, &unit.name, placement)
+                .map_err(|error| unit.thrown(rt, error))
+        })?;
         let known = Rc::clone(&known);
         Ok(rt.create_function("", 2, move |rt, _, args| {
             let context = args.first().cloned().unwrap_or_default();
@@ -189,102 +179,6 @@ fn prepare(rt: &mut Runtime, has_strings: bool) -> JsResult<()> {
         ..HostProperty::default()
     };
     rt.define_host_property(&global, "console", property)
-}
-
-/// Scripts that were compiled, for the next `Script` of the same text: test runners make one of
-/// each module for every file of tests.
-struct Scripts {
-    /// By a hash of all that makes them the same.
-    kept: BTreeMap<u64, Kept>,
-    /// Their keys by the last use.
-    by_use: BTreeMap<u64, u64>,
-    /// What they weigh, and how much that may be.
-    weight: usize,
-    most: usize,
-    /// Counts the uses.
-    now: u64,
-}
-
-struct Kept {
-    source: Arc<str>,
-    name: String,
-    placement: Arc<Placement>,
-    script: CompiledScript,
-    used: u64,
-}
-
-impl Scripts {
-    /// Compiled code takes several times its text, and counts for the limit of the heap.
-    fn within(max_heap: Option<usize>) -> Self {
-        Self {
-            kept: BTreeMap::new(),
-            by_use: BTreeMap::new(),
-            weight: 0,
-            most: max_heap.map_or(usize::MAX, |max| max / 64).min(32 << 20),
-            now: 0,
-        }
-    }
-
-    fn key(unit: &Unit) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        (&unit.source, &unit.name).hash(&mut hasher);
-        (unit.placement.lines, unit.placement.columns).hash(&mut hasher);
-        unit.placement.referrer.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    fn get(&mut self, unit: &Unit) -> Option<CompiledScript> {
-        let key = Self::key(unit);
-        let kept = self.kept.get_mut(&key)?;
-        if kept.source != unit.source || kept.name != unit.name || kept.placement != unit.placement
-        {
-            return None;
-        }
-        self.now += 1;
-        self.by_use.remove(&kept.used);
-        self.by_use.insert(self.now, key);
-        kept.used = self.now;
-        Some(kept.script.clone())
-    }
-
-    /// Keeps `script`, and drops the ones not used for longest where they weigh too much.
-    fn keep(&mut self, unit: &Unit, script: &CompiledScript) {
-        self.now += 1;
-        let kept = Kept {
-            source: Arc::clone(&unit.source),
-            name: unit.name.clone(),
-            placement: Arc::clone(&unit.placement),
-            script: script.clone(),
-            used: self.now,
-        };
-        if kept.weight() > self.most {
-            return;
-        }
-        let key = Self::key(unit);
-        self.remove(key);
-        self.weight += kept.weight();
-        self.by_use.insert(kept.used, key);
-        self.kept.insert(key, kept);
-        while self.weight > self.most
-            && let Some((_, &key)) = self.by_use.first_key_value()
-        {
-            self.remove(key);
-        }
-    }
-
-    fn remove(&mut self, key: u64) {
-        if let Some(kept) = self.kept.remove(&key) {
-            self.by_use.remove(&kept.used);
-            self.weight -= kept.weight();
-        }
-    }
-}
-
-impl Kept {
-    /// The bytes of its texts, and about what the rest of the shortest script takes.
-    fn weight(&self) -> usize {
-        self.source.len() + self.name.len() + 2048
-    }
 }
 
 /// The text of a script or function, and where it is from.
@@ -384,53 +278,4 @@ fn head_stack(rt: &mut Runtime, error: &Value, head: &str) -> JsResult<()> {
         ..HostProperty::default()
     };
     rt.define_host_property(error, "stack", property)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn unit(name: &str, lines: i32) -> Unit {
-        Unit {
-            source: Arc::from("1".repeat(1000)),
-            name: name.to_string(),
-            placement: Arc::new(Placement {
-                lines,
-                ..Placement::default()
-            }),
-        }
-    }
-
-    #[test]
-    fn scripts_are_kept_until_others_need_the_room() {
-        let mut rt = Runtime::new(bmux_js::RuntimeOptions::default());
-        // Room for three.
-        let mut scripts = Scripts::within(Some(10_000 * 64));
-        let units = ["a", "b", "c", "d"].map(|name| unit(name, 0));
-        for unit in &units[..3] {
-            let script = rt
-                .compile_kept_script(&unit.source, &unit.name, None)
-                .unwrap();
-            scripts.keep(unit, &script);
-        }
-        assert!(scripts.get(&units[0]).is_some());
-        assert!(scripts.get(&unit("a", 1)).is_none());
-        let script = rt.compile_kept_script(&units[3].source, "d", None).unwrap();
-        scripts.keep(&units[3], &script);
-        scripts.keep(&units[3], &script);
-        let left = units.each_ref().map(|unit| scripts.get(unit).is_some());
-        assert_eq!(left, [true, false, true, true]);
-        // Only those hold their texts.
-        assert_eq!(Arc::strong_count(&units[1].source), 1);
-        assert_eq!(scripts.kept.len(), scripts.by_use.len());
-        // One that is too long pushes no others out.
-        let long = Unit {
-            source: Arc::from(" ".repeat(10_000)),
-            ..unit("long", 0)
-        };
-        let script = rt.compile_kept_script(&long.source, "long", None).unwrap();
-        scripts.keep(&long, &script);
-        assert!(scripts.get(&long).is_none());
-        assert_eq!(scripts.kept.len(), 3);
-    }
 }

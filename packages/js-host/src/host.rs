@@ -147,8 +147,6 @@ pub struct State {
     pub channel: RefCell<Option<Channel>>,
     /// The code from the command line.
     pub evaluated_code: RefCell<Option<String>>,
-    /// The bound of the memory of scripts.
-    pub max_heap: Option<usize>,
     /// The working directory at the start.
     pub directory: PathBuf,
     /// What `process.chdir` made of it.
@@ -371,7 +369,6 @@ impl Host {
         rt.set_stacks_replaced(true);
         let state = Rc::new_cyclic(|me| State {
             me: Weak::clone(me),
-            max_heap: options.limits.heap_bytes,
             listeners_of: RefCell::default(),
             later: RefCell::default(),
             extend_clones: RefCell::default(),

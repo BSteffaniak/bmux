@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use crate::ast::FunctionKind;
@@ -2169,6 +2170,14 @@ impl Drop for Nested {
 #[cfg(not(debug_assertions))]
 const _: () = assert!(std::mem::size_of::<FunctionCode>() <= 80);
 
+impl Drop for FunctionCode {
+    fn drop(&mut self) {
+        if let Some(count) = &self.script.instances {
+            count.fetch_sub(self.live_instance_bytes(), Ordering::Relaxed);
+        }
+    }
+}
+
 impl std::ops::Deref for FunctionCode {
     type Target = Code;
 
@@ -2184,6 +2193,9 @@ impl FunctionCode {
     /// A runtime's instance of `code`.
     #[must_use]
     pub fn new(code: Arc<Code>) -> Rc<Self> {
+        if let Some(count) = &code.script.instances {
+            count.fetch_add(code.live_instance_bytes(), Ordering::Relaxed);
+        }
         Rc::new(Self {
             feedback: Feedback::new(code.ic_props, code.ic_globals),
             body: Cell::new(code.body.as_deref().map(std::ptr::NonNull::from)),
@@ -2221,6 +2233,10 @@ impl FunctionCode {
     pub fn take_body(&self, body: Arc<Code>) {
         if !self.is_placeholder() || body.lazy.is_some() {
             return;
+        }
+        if let Some(count) = &self.script.instances {
+            let more = body.live_instance_bytes() - self.live_instance_bytes();
+            count.fetch_add(more, Ordering::Relaxed);
         }
         // A placeholder has no constants, so no nested instances, and never ran, so no caches.
         debug_assert!(self.nested.get().is_none() && !self.feedback.is_allocated());
@@ -2593,7 +2609,7 @@ pub struct LazyCode {
     ///
     /// * decoded from [`LazyCode::cached`], with what it was checked to need, for every runtime
     ///   that shares this code;
-    /// * compiled from source in a script that keeps its bodies ([`Script::keeps_bodies`]). (Else
+    /// * compiled from source in a script that keeps its bodies ([`Script::instances`]). (Else
     ///   one compiled from source is the instance's own, [`FunctionCode::take_body`].)
     pub decoded: OnceLock<(Arc<Code>, Option<Arc<crate::code_cache::Checked>>)>,
     /// The code's body in the code-cache bytes it was loaded from, decoded instead of compiled
@@ -2934,9 +2950,10 @@ pub struct Script {
     /// The code came from bytes (a code cache), so what is compiled later from its
     /// placeholders is verified before it runs (their recorded data may be damaged).
     pub from_cache: bool,
-    /// Bodies compiled when a function is first called stay with the code, for the next instance
-    /// of it ([`crate::runtime::CompiledScript`]).
-    pub keeps_bodies: bool,
+    /// `Some` for one that runs any number of times ([`crate::runtime::CompiledScript`]): bodies
+    /// compiled when a function is first called stay with the code, for the next instance of it.
+    /// Counts the bytes of its runtime's instances of the code of all such scripts.
+    pub instances: Option<Arc<AtomicUsize>>,
     /// For a script or module loaded from shared code-cache bytes: what its own body (the
     /// top level) was checked to be, so writing it again carries that over.
     pub checked: OnceLock<std::sync::Arc<crate::code_cache::Checked>>,
@@ -2963,7 +2980,7 @@ impl Script {
             source: Some(source),
             name,
             from_cache: false,
-            keeps_bodies: false,
+            instances: None,
             checked: OnceLock::new(),
             placement,
         }
@@ -3071,8 +3088,11 @@ impl Code {
         let mut bytes = 0;
         let mut left = vec![self];
         while let Some(code) = left.pop() {
+            // (Those of a script that runs any number of times count while they live.)
+            if code.script.instances.is_none() {
+                bytes += code.instance_bytes();
+            }
             bytes += code.allocated_bytes()
-                + code.instance_bytes()
                 + code.code().len()
                 + code.positions().map_or(0, |p| p.bytes().len());
             left.extend(code.consts.iter().filter_map(|c| match c {
@@ -3093,6 +3113,12 @@ impl Code {
         let sites = self.ic_props as usize + self.ic_globals as usize;
         let feedback = sites * size_of::<IcEntry>();
         allocated(ARC + size_of::<FunctionCode>()) + allocated(nested) + allocated(feedback)
+    }
+
+    /// What an instance takes, one of a function not compiled yet too.
+    fn live_instance_bytes(&self) -> usize {
+        self.instance_bytes()
+            .max(allocated(ARC + size_of::<FunctionCode>()))
     }
 
     /// The bytes this function's own allocations take (its record, tables and constants;

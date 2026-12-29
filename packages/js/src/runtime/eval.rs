@@ -80,6 +80,12 @@ pub struct CompiledScript {
     runtime: Rc<std::cell::Cell<Option<std::time::Instant>>>,
 }
 
+impl CompiledScript {
+    pub(super) fn script(&self) -> &crate::bytecode::Script {
+        &self.code.script
+    }
+}
+
 impl Runtime {
     /// The code `eval` evaluates for `argument` (its string, or what the host's hook makes
     /// of it), or `None` when `eval` returns it as it is.
@@ -394,6 +400,10 @@ impl Runtime {
     /// Compiles a classic script that [`Runtime::run_compiled_script`] runs any number of times.
     /// Its text is from `placement`.
     ///
+    /// The runtime keeps the last ones, and gives them out again for the same text, name and
+    /// placement: as long as they take at most a sixteenth of the heap's bound (and 64 MiB), and
+    /// the heap has room.
+    ///
     /// # Errors
     ///
     /// * The script has a syntax error.
@@ -404,17 +414,23 @@ impl Runtime {
         placement: Option<Arc<Placement>>,
     ) -> Result<CompiledScript, JsError> {
         self.enter_host_call();
+        self.bound_kept_scripts();
+        if let Some(script) = self.kept_scripts.get(source, name, placement.as_deref()) {
+            return Ok(script);
+        }
         let _compiling = crate::probe::phase(crate::probe::Phase::Compile);
         let mut script =
             crate::bytecode::Script::of(Arc::clone(source), Arc::from(name), placement);
-        script.keeps_bodies = true;
+        script.instances = Some(Arc::clone(&self.instances));
         let code = self
             .compile_program_of(source, script, false)
             .map_err(Self::compile_failure)?;
-        Ok(CompiledScript {
+        let script = CompiledScript {
             code: code.shared(),
             runtime: Rc::clone(&self.deadline),
-        })
+        };
+        self.kept_scripts.keep(&script);
+        Ok(script)
     }
 
     /// Runs a script in the current realm and returns its completion value. Each run has its own

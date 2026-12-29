@@ -9,6 +9,7 @@ pub mod diagnostics;
 mod eval;
 pub(crate) mod image;
 mod interp;
+mod kept_scripts;
 mod module;
 mod offers;
 pub(crate) mod ops;
@@ -631,8 +632,14 @@ pub struct Runtime {
     scripts: BTreeMap<usize, (std::sync::Weak<crate::bytecode::Script>, usize)>,
     /// The bytes of `scripts` when last measured, and of the code added since.
     script_bytes: usize,
-    /// The `script_bytes` at which the scripts still alive are measured again.
+    /// The [`Self::code_bytes`] at which the scripts still alive are measured again.
     scripts_due: usize,
+    /// All that [`Self::note_code`] ever counted.
+    noted_bytes: u64,
+    /// The bytes of the instances of code that may have any number of them
+    /// ([`crate::bytecode::Script::instances`]).
+    pub(crate) instances: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    kept_scripts: kept_scripts::KeptScripts,
     pub(crate) in_native: bool,
     /// The heap's pin count when the innermost interpreter activation started (see
     /// `Heap::pins`).
@@ -842,6 +849,9 @@ impl Runtime {
             scripts: BTreeMap::new(),
             script_bytes: 0,
             scripts_due: SCRIPTS_DUE,
+            noted_bytes: 0,
+            instances: std::sync::Arc::default(),
+            kept_scripts: kept_scripts::KeptScripts::default(),
             in_native: true,
             pin_base: 0,
             typeof_atoms,
@@ -1485,7 +1495,7 @@ impl Runtime {
             .saturating_add(self.stack.capacity() * size_of::<Val>())
             .saturating_add(self.scratch.capacity() * size_of::<Value>())
             .saturating_add(self.held_args)
-            .saturating_add(self.script_bytes)
+            .saturating_add(self.code_bytes())
             .saturating_add(self.regexp_fast.compiled_bytes())
     }
 
@@ -1504,19 +1514,37 @@ impl Runtime {
             });
         *counted += bytes;
         self.script_bytes += bytes;
-        if self.script_bytes > self.scripts_due {
+        self.noted_bytes += bytes as u64;
+        self.note_instances();
+    }
+
+    /// Asks for a collection when there is much more code, or instances of it, than there was.
+    pub(crate) fn note_instances(&mut self) {
+        if self.code_bytes() > self.scripts_due {
             // A safe point collects soon, and measures what is left (`measure_scripts`).
             self.heap.request_collection();
         }
     }
 
+    fn instance_bytes(&self) -> usize {
+        self.instances.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The bytes of scripts, their code and its instances.
+    #[inline]
+    fn code_bytes(&self) -> usize {
+        self.script_bytes + self.instance_bytes()
+    }
+
     /// Measures the scripts something still uses, after a full collection.
     fn measure_scripts(&mut self) {
+        // Dead closures hold their code until they are swept.
+        self.heap.finish_sweep();
         self.scripts
             .retain(|_, (script, _)| script.strong_count() > 0);
         self.script_bytes = self.scripts.values().map(|(_, bytes)| bytes).sum();
         let half = self.max_heap.map_or(SCRIPTS_DUE, |max| max / 2);
-        self.scripts_due = (self.script_bytes * 2).max(SCRIPTS_DUE.min(half));
+        self.scripts_due = (self.code_bytes() * 2).max(SCRIPTS_DUE.min(half));
     }
 
     /// Counts a call's long argument list, kept while the call runs
@@ -1806,9 +1834,16 @@ impl Runtime {
     fn collect(&mut self, full: bool) {
         self.key_cache = [None; KEY_CACHE_SIZE];
         crate::heap::notify_collection(crate::heap::CollectionEvent::Started);
+        // Near the bound, the memory of scripts that are only kept is for something else.
+        let is_near = |rt: &Self| {
+            rt.max_heap
+                .is_some_and(|max| rt.bound_bytes() > max - max / 8)
+        };
+        let dropped = (full || is_near(self)) && self.kept_scripts.clear();
         let major = full
+            || dropped
             || self.heap.major_due()
-            || self.script_bytes > self.scripts_due
+            || self.code_bytes() > self.scripts_due
             || self.max_heap.is_some_and(|max| self.bound_bytes() > max);
         // (Before marking: objects count their share of the patterns still cached.)
         self.regexp_fast
@@ -1829,7 +1864,8 @@ impl Runtime {
             self.shapes.bump_epoch();
         }
         if major
-            && (self.script_bytes > self.scripts_due
+            && (dropped
+                || self.code_bytes() > self.scripts_due
                 || self.max_heap.is_some_and(|max| self.bound_bytes() > max))
         {
             self.measure_scripts();

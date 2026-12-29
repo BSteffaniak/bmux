@@ -558,7 +558,7 @@ impl Runtime {
                 (body, Some(checked))
             } else {
                 let body = self.compile_lazy(&code, lazy)?;
-                if code.script.keeps_bodies {
+                if code.script.instances.is_some() {
                     let _ = lazy.decoded.set((Arc::clone(&body), None));
                 }
                 (body, None)
@@ -581,6 +581,9 @@ impl Runtime {
         }
         // Every closure of the function runs the body from now on.
         code.take_body(body);
+        if code.script.instances.is_some() {
+            self.note_instances();
+        }
         if let ObjectKind::Function(c) = &mut self.heap.obj_mut(callee).kind {
             c.set_instance(Rc::clone(&code));
         }
