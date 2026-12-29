@@ -6134,21 +6134,73 @@ enum NativeSessionEnd {
 }
 
 /// What a view reopened after a lost connection takes over from the last one.
+#[derive(Default)]
 struct NativeViewContinuation {
     /// The pane or surface typed input went to.
     focused: Option<Uuid>,
+    lost: LostTyping,
+}
+
+/// What was typed as a connection was lost and did not, or may not have, reached a pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LostTyping {
+    /// It was on its way: nobody said whether it arrived.
+    unconfirmed: bool,
+    /// It was typed while there was no connection, and dropped.
+    dropped: bool,
+}
+
+impl LostTyping {
+    /// What the user is told once the view is back; `None` when nothing was lost.
+    const fn notice(self) -> Option<&'static str> {
+        match (self.dropped, self.unconfirmed) {
+            (false, false) => None,
+            (true, false) => Some("reconnected; what you typed meanwhile was not sent"),
+            (false, true) => Some("reconnected; what you typed last may not have arrived"),
+            (true, true) => Some(
+                "reconnected; what you typed meanwhile was not sent, the keys before may be lost",
+            ),
+        }
+    }
+}
+
+/// A [`LostTyping`] as a view that has no status line shows it: on its top row, for a while.
+struct NativeNotice {
+    lost: LostTyping,
+    until: switchy_async::time::Instant,
+}
+
+impl NativeNotice {
+    fn of(lost: LostTyping) -> Option<Self> {
+        lost.notice().map(|_| Self {
+            lost,
+            until: switchy_async::time::Instant::now() + PASTE_STOPPED_STATUS_TTL,
+        })
+    }
+}
+
+/// What a native provider attachment shows.
+struct NativeView {
+    scene: bmux_attach_layout_protocol::AttachScene,
+    pane_buffers: BTreeMap<Uuid, PaneRenderBuffer>,
+    graphics: TerminalGraphicsCache,
+    /// Shown over the top row until it ends.
+    notice: Option<NativeNotice>,
 }
 
 /// The terminal of a native provider attachment while it reopens: keys
 /// answer the banner, painted on the top row over the last scene.
-struct NativeReconnectHost<'a, T: AttachTerminal>(&'a mut T);
+struct NativeReconnectHost<'a, T: AttachTerminal> {
+    terminal: &'a mut T,
+    lost: &'a mut LostTyping,
+}
 
 impl<T: AttachTerminal> super::reconnect::ReconnectHost for NativeReconnectHost<'_, T> {
     fn next_input(
         &mut self,
     ) -> Pin<Box<dyn Future<Output = Result<super::reconnect::ReconnectInput>> + Send + '_>> {
         use super::reconnect::ReconnectInput;
-        let event = self.0.next_event();
+        let event = self.terminal.next_event();
         Box::pin(async move {
             let Some(event) = event.await? else {
                 return Ok(ReconnectInput::Closed(AttachExitReason::Quit));
@@ -6164,9 +6216,13 @@ impl<T: AttachTerminal> super::reconnect::ReconnectHost for NativeReconnectHost<
     }
 
     fn show(&mut self, banner: &super::connection_banner::ConnectionBanner) -> Result<()> {
-        let geometry = self.0.geometry();
-        super::connection_banner::paint(&mut *self.0, banner, 0, geometry.cols)?;
+        let geometry = self.terminal.geometry();
+        super::connection_banner::paint(&mut *self.terminal, banner, 0, geometry.cols)?;
         Ok(())
+    }
+
+    fn typed_input_dropped(&mut self) {
+        self.lost.dropped = true;
     }
 }
 
@@ -6190,7 +6246,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
     let mut input_processor =
         InputProcessor::new(attach_keymap_from_config(&native_config), keyboard_enhanced);
     let reconnect_seed = super::reconnect::jitter_seed();
-    let mut continued = None;
+    let mut continued: Option<NativeViewContinuation> = None;
 
     let outcome = loop {
         let ended = run_native_provider_session(
@@ -6219,8 +6275,12 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
             ..*reopen.policy()
         };
         warn!(resumable = resume.is_some(), "attach.provider.reopen.start");
+        let lost = &mut continued.get_or_insert_default().lost;
         let reopened = super::reconnect::reconnect_in_place(
-            &mut NativeReconnectHost(&mut *terminal),
+            &mut NativeReconnectHost {
+                terminal: &mut *terminal,
+                lost,
+            },
             &policy,
             false,
             reconnect_seed,
@@ -6268,7 +6328,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
 /// Run one native provider session from its initial `snapshot` until it
 /// stops, leaving in `continued` what the next one goes on from.
 ///
-/// One that continues another puts the focus back.
+/// One that continues another puts the focus back, and says what of the typing was lost.
 #[allow(clippy::too_many_lines)] // Native provider loop keeps continuity, scene, input, and detach state synchronized.
 async fn run_native_provider_session<T: AttachTerminal>(
     session: &mut dyn AttachSession,
@@ -6284,16 +6344,15 @@ async fn run_native_provider_session<T: AttachTerminal>(
     continuity
         .apply_snapshot(&snapshot)
         .map_err(|error| bmux_error::err!("invalid attach provider snapshot: {error}"))?;
-    let mut scene = snapshot.scene.clone();
-    let mut pane_buffers = provider_pane_buffers_from_snapshot(&snapshot)?;
-    let mut terminal_graphics_cache = TerminalGraphicsCache::new();
     let mut focused_stream = focused_provider_stream(&snapshot);
-    render_native_provider_scene(
-        terminal,
-        &scene,
-        &mut pane_buffers,
-        &mut terminal_graphics_cache,
-    )?;
+    let last = continued.take().unwrap_or_default();
+    let mut view = NativeView {
+        scene: snapshot.scene.clone(),
+        pane_buffers: provider_pane_buffers_from_snapshot(&snapshot)?,
+        graphics: TerminalGraphicsCache::new(),
+        notice: NativeNotice::of(last.lost),
+    };
+    render_native_provider_scene(terminal, &mut view)?;
     let geometry = terminal.geometry();
     let mut command_sequence = 1_u64;
     let viewport = AttachProviderViewport {
@@ -6326,9 +6385,10 @@ async fn run_native_provider_session<T: AttachTerminal>(
 
     // Keys typed next must reach the pane they went to before the connection
     // was lost, not the one a new view focuses first.
-    if let Some(pane_id) = continued.take().and_then(|view| view.focused)
-        && scene_focused_pane(&scene) != Some(pane_id)
-        && scene
+    if let Some(pane_id) = last.focused
+        && scene_focused_pane(&view.scene) != Some(pane_id)
+        && view
+            .scene
             .surfaces
             .iter()
             .any(|surface| surface.id == pane_id && surface.accepts_input)
@@ -6346,8 +6406,11 @@ async fn run_native_provider_session<T: AttachTerminal>(
 
     let mut resize_pacer = AttachResizePacer::new(ATTACH_RESIZE_BURST_CADENCE);
     let mut deferred_event: Option<Event> = None;
+    let mut burst = ProviderInputBurst::default();
     let ended = loop {
         let resize_flush_deadline = resize_pacer.next_flush_deadline();
+        let notice_ends = view.notice.as_ref().map(|notice| notice.until);
+        burst.provider_changed = false;
         switchy_async::select! {
             biased;
             event = session.next_event() => {
@@ -6383,14 +6446,21 @@ async fn run_native_provider_session<T: AttachTerminal>(
                 if let Some(event_end) = handle_native_provider_event(
                     terminal,
                     &mut continuity,
-                    &mut scene,
-                    &mut pane_buffers,
-                    &mut terminal_graphics_cache,
+                    &mut view,
                     &mut focused_stream,
                     event,
                 )? {
                     break event_end;
                 }
+            }
+            () = async {
+                match notice_ends {
+                    Some(until) => switchy_async::time::sleep_until(until).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                view.notice = None;
+                render_native_provider_scene(terminal, &mut view)?;
             }
             // This view has no status line: what is wrong with a change is in the log.
             update = configuration.changed() => {
@@ -6408,7 +6478,6 @@ async fn run_native_provider_session<T: AttachTerminal>(
             } => {
                 if let Some(pending) = resize_pacer.flush_if_due(switchy_time::instant_now()) {
                     command_sequence = command_sequence.saturating_add(1);
-                    let mut burst = ProviderInputBurst::default();
                     if let Err(error) = apply_native_provider_resize(
                         session,
                         &mut controls,
@@ -6439,7 +6508,6 @@ async fn run_native_provider_session<T: AttachTerminal>(
                 // Input already waiting behind this event (keys typed while the last send was
                 // in flight, or a burst written at once) goes to the provider in one send, so a
                 // slow provider round trip is paid per burst rather than per key.
-                let mut burst = ProviderInputBurst::default();
                 let mut next = event?;
                 let mut drained = 0_usize;
                 let mut exit = loop {
@@ -6517,8 +6585,8 @@ async fn run_native_provider_session<T: AttachTerminal>(
                         session,
                         &continuity,
                         &mut controls,
-                        &scene,
-                        &pane_buffers,
+                        &view.scene,
+                        &view.pane_buffers,
                         input_processor,
                         focused_stream.as_ref(),
                         command_sequence,
@@ -6565,8 +6633,17 @@ async fn run_native_provider_session<T: AttachTerminal>(
         }
     };
     let _ = controls.detach();
+    // What the last view lost is said again if this one ended while it still said so.
+    let said = view
+        .notice
+        .map_or_else(LostTyping::default, |notice| notice.lost);
+    let left = deferred_event.map(|event| banner_input(&AttachHostEvent::Terminal(event)));
     *continued = Some(NativeViewContinuation {
-        focused: scene_focused_pane(&scene),
+        focused: scene_focused_pane(&view.scene),
+        lost: LostTyping {
+            unconfirmed: said.unconfirmed || burst.unconfirmed,
+            dropped: said.dropped || matches!(left, Some(BannerInput::Key(_) | BannerInput::Typed)),
+        },
     });
     Ok(ended)
 }
@@ -6588,9 +6665,7 @@ fn native_provider_request_failure(error: &bmux_error::Error) -> Option<AttachEx
 fn handle_native_provider_event<W: AttachTerminal>(
     terminal: &mut W,
     continuity: &mut AttachContinuityValidator,
-    scene: &mut bmux_attach_layout_protocol::AttachScene,
-    pane_buffers: &mut BTreeMap<Uuid, PaneRenderBuffer>,
-    terminal_graphics_cache: &mut TerminalGraphicsCache,
+    view: &mut NativeView,
     focused_stream: &mut Option<AttachStreamCursor>,
     event: AttachProviderEvent,
 ) -> Result<Option<NativeSessionEnd>> {
@@ -6612,14 +6687,14 @@ fn handle_native_provider_event<W: AttachTerminal>(
                     None
                 }
             }) {
-                scene.clone_from(replacement);
+                view.scene.clone_from(replacement);
                 *focused_stream = focused_provider_stream_for_scene(
                     replacement,
                     &continuity.resume_state().streams,
                 );
             }
-            apply_provider_delta(scene, pane_buffers, &delta)?;
-            render_native_provider_scene(terminal, scene, pane_buffers, terminal_graphics_cache)?;
+            apply_provider_delta(&view.scene, &mut view.pane_buffers, &delta)?;
+            render_native_provider_scene(terminal, view)?;
             Ok(None)
         }
         AttachProviderEvent::Disconnected(disconnect) => {
@@ -6664,12 +6739,18 @@ use bmux_frontend_runtime::state::{
     pane_buffers_from_snapshot as provider_pane_buffers_from_snapshot,
 };
 
+/// Draw `view`, with its notice over the top row.
 fn render_native_provider_scene<W: AttachTerminal>(
     terminal: &mut W,
-    scene: &bmux_attach_layout_protocol::AttachScene,
-    pane_buffers: &mut BTreeMap<Uuid, PaneRenderBuffer>,
-    terminal_graphics_cache: &mut TerminalGraphicsCache,
+    view: &mut NativeView,
 ) -> Result<()> {
+    let NativeView {
+        scene,
+        pane_buffers,
+        graphics: terminal_graphics_cache,
+        notice,
+    } = view;
+    let scene = &*scene;
     let panes = scene
         .surfaces
         .iter()
@@ -6720,6 +6801,9 @@ fn render_native_provider_scene<W: AttachTerminal>(
                 bmux_plugin::TerminalRenderCapabilities::default(),
                 None,
             )?;
+            if let Some(notice) = notice.as_ref().and_then(|notice| notice.lost.notice()) {
+                super::connection_banner::draw_notice(canvas, notice, size.0);
+            }
             canvas.set_cursor(cursor);
             Ok::<_, bmux_error::Error>(())
         },
@@ -7090,6 +7174,9 @@ struct ProviderInputBurst {
     /// A viewport change or action went to the provider: the focus or scene it brings is read
     /// before any more input, so later keys reach the pane they were typed at.
     provider_changed: bool,
+    /// The last send failed without an answer: when the connection turns out to be lost, what
+    /// was sent may be too.
+    unconfirmed: bool,
 }
 
 /// Validates one input and queues it for the burst's send.
@@ -7136,11 +7223,9 @@ async fn flush_native_provider_input(
         return Ok(());
     }
     let inputs = std::mem::take(&mut burst.pending);
-    let ack = session
-        .send_inputs(inputs)
-        .await
-        .map_err(bmux_error::Error::from)?;
-    ensure_provider_ack("input", &ack)
+    let sent = session.send_inputs(inputs).await;
+    burst.unconfirmed = sent.is_err();
+    ensure_provider_ack("input", &sent.map_err(bmux_error::Error::from)?)
 }
 
 pub async fn execute_native_provider_action(
@@ -30936,10 +31021,14 @@ mod tests {
                 provider_token: Vec::new(),
             },
         };
-        let mut buffers = provider_pane_buffers_from_snapshot(&snapshot).unwrap();
+        let mut view = NativeView {
+            scene,
+            pane_buffers: provider_pane_buffers_from_snapshot(&snapshot).unwrap(),
+            graphics: TerminalGraphicsCache::new(),
+            notice: None,
+        };
         let (mut terminal, handle) = HeadlessAttachTerminal::new(10, 2);
-        let mut graphics = TerminalGraphicsCache::new();
-        render_native_provider_scene(&mut terminal, &scene, &mut buffers, &mut graphics).unwrap();
+        render_native_provider_scene(&mut terminal, &mut view).unwrap();
 
         let (fixed, fixed_epoch) = reset_frame(b"fixed");
         let repaired_cursor = bmux_client::AttachStreamCursor {
@@ -30966,8 +31055,8 @@ mod tests {
                 provider_token: Vec::new(),
             },
         };
-        apply_provider_delta(&scene, &mut buffers, &delta).unwrap();
-        render_native_provider_scene(&mut terminal, &scene, &mut buffers, &mut graphics).unwrap();
+        apply_provider_delta(&view.scene, &mut view.pane_buffers, &delta).unwrap();
+        render_native_provider_scene(&mut terminal, &mut view).unwrap();
 
         let mut rendered = bmux_terminal_grid::TerminalGridStream::new(
             10,

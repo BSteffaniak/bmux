@@ -313,6 +313,20 @@ pub fn row_text(banner: &ConnectionBanner, cols: u16) -> String {
     fit(&format!(" {}", banner.text()), cols)
 }
 
+/// Draw `notice` over the top row of a frame of `cols` columns, in a banner's warning colors.
+pub fn draw_notice(
+    canvas: &mut bmux_attach_pipeline::canvas::Canvas<'_, '_, '_>,
+    notice: &str,
+    cols: u16,
+) {
+    canvas.ascii_run(
+        0,
+        0,
+        fit(&format!(" {notice}"), cols).as_bytes(),
+        bmux_plugin::render_paint::tui_style(BannerSeverity::Warning.style()),
+    );
+}
+
 /// Paint `banner` on row `row` straight over what the terminal shows, leaving
 /// the cursor where it was.
 ///

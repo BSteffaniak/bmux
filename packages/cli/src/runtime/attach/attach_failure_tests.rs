@@ -2265,6 +2265,279 @@ async fn a_reopened_view_puts_the_focus_back() {
     assert_eq!(asked, [("focus".to_string(), vec![RIGHT_PANE.to_string()])]);
 }
 
+/// What a [`LosableSession`] says to typed input.
+#[derive(Clone, Copy, Debug)]
+enum TypingAnswer {
+    /// It arrived, after this long.
+    ArrivesAfter(Duration),
+    /// Its pane was told that it was refused.
+    Refused,
+    /// The request failed without an answer.
+    Unanswered,
+}
+
+/// A view of two panes whose connection is lost when the test says so.
+#[derive(Debug)]
+struct LosableSession {
+    view: TwoPaneSession,
+    lose: Arc<switchy_async::sync::Notify>,
+    /// The answers to typed input, in order; the last one goes on.
+    answers: VecDeque<TypingAnswer>,
+    sent: Arc<AtomicUsize>,
+}
+
+impl AttachSession for LosableSession {
+    fn initial_snapshot(
+        &mut self,
+    ) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachProviderSnapshot> {
+        self.view.initial_snapshot()
+    }
+
+    fn next_event(&mut self) -> bmux_client::AttachSessionFuture<'_, AttachProviderEvent> {
+        Box::pin(async {
+            self.lose.notified().await;
+            Err(bmux_client::AttachSessionError::Provider {
+                reason: "transport closed".into(),
+            })
+        })
+    }
+
+    fn send_input(
+        &mut self,
+        _input: AttachProviderInput,
+    ) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachProviderAck> {
+        let answer = if self.answers.len() > 1 {
+            self.answers.pop_front()
+        } else {
+            self.answers.front().copied()
+        };
+        Box::pin(async move {
+            let accepted = match answer.expect("an answer to typed input") {
+                TypingAnswer::ArrivesAfter(wait) => {
+                    switchy_async::time::sleep(wait).await;
+                    true
+                }
+                TypingAnswer::Refused => false,
+                TypingAnswer::Unanswered => {
+                    self.sent.fetch_add(1, Ordering::SeqCst);
+                    return Err(bmux_client::AttachSessionError::Provider {
+                        reason: "transport closed".into(),
+                    });
+                }
+            };
+            self.sent.fetch_add(1, Ordering::SeqCst);
+            Ok(bmux_client::AttachProviderAck {
+                command_id: None,
+                accepted,
+                message: None,
+            })
+        })
+    }
+
+    fn update_viewport(
+        &mut self,
+        viewport: AttachProviderViewport,
+    ) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachProviderAck> {
+        self.view.update_viewport(viewport)
+    }
+
+    fn execute_action(
+        &mut self,
+        action: bmux_client::AttachProviderAction,
+    ) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachProviderAck> {
+        self.view.execute_action(action)
+    }
+
+    fn detach(&mut self) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachDetachOutcome> {
+        self.view.detach()
+    }
+}
+
+/// An attachment to a provider whose connection is lost and comes back when the test says so.
+struct LosableAttachment {
+    handle: HeadlessAttachTerminalHandle,
+    lose: Arc<switchy_async::sync::Notify>,
+    sent: Arc<AtomicUsize>,
+    reopened: Arc<Mutex<VecDeque<Box<dyn AttachSession>>>>,
+    attach: switchy_async::task::JoinHandle<bmux_error::Result<AttachRunOutcome>>,
+}
+
+impl LosableAttachment {
+    fn session(&self, answers: &[TypingAnswer]) -> Box<dyn AttachSession> {
+        Self::view(&self.lose, &self.sent, answers)
+    }
+
+    fn view(
+        lose: &Arc<switchy_async::sync::Notify>,
+        sent: &Arc<AtomicUsize>,
+        answers: &[TypingAnswer],
+    ) -> Box<dyn AttachSession> {
+        Box::new(LosableSession {
+            view: TwoPaneSession {
+                focused: LEFT_PANE,
+                actions: Arc::default(),
+                end: None,
+            },
+            lose: Arc::clone(lose),
+            answers: answers.iter().copied().collect(),
+            sent: Arc::clone(sent),
+        })
+    }
+
+    fn start(answers: &[TypingAnswer]) -> Self {
+        let (mut terminal, handle) = HeadlessAttachTerminal::new(80, 24);
+        let (lose, sent) = (Arc::default(), Arc::default());
+        let first = Self::view(&lose, &sent, answers);
+        let reopened: Arc<Mutex<VecDeque<Box<dyn AttachSession>>>> = Arc::default();
+        let sessions = Arc::clone(&reopened);
+        let reopen = super::super::reconnect::ProviderReopen::new(move |_, _| {
+            let session = sessions.lock().unwrap().pop_front();
+            async move { session.ok_or_else(|| bmux_error::err!("provider unreachable")) }
+        })
+        .with_policy(fast_reconnect_policy());
+        let attach = switchy_async::task::spawn(async move {
+            run_native_attach_session_with_terminal(first, &mut terminal, Some(reopen)).await
+        });
+        Self {
+            handle,
+            lose,
+            sent,
+            reopened,
+            attach,
+        }
+    }
+
+    fn type_key(&self, key: char) {
+        self.handle
+            .send_event(Event::Key(KeyEvent::new(
+                KeyCode::Char(key),
+                KeyModifiers::NONE,
+            )))
+            .unwrap();
+    }
+
+    /// Types `key` and waits until the provider dealt with it.
+    async fn types(&self, key: char) {
+        let before = self.sent.load(Ordering::SeqCst);
+        self.type_key(key);
+        eventually("the key's send", || {
+            self.sent.load(Ordering::SeqCst) > before
+        })
+        .await;
+    }
+
+    async fn loses_its_connection(&self) {
+        self.lose.notify_one();
+        eventually("the reconnecting banner", || {
+            screen(&self.handle).contains("connection lost")
+        })
+        .await;
+    }
+
+    /// The connection comes back: what the view then says on its top row.
+    async fn comes_back(&self) -> String {
+        let answers = [TypingAnswer::ArrivesAfter(Duration::ZERO)];
+        self.reopened
+            .lock()
+            .unwrap()
+            .push_back(self.session(&answers));
+        eventually("the view", || {
+            !screen(&self.handle).contains("connection lost")
+        })
+        .await;
+        self.top_row()
+    }
+
+    fn top_row(&self) -> String {
+        let screen = screen(&self.handle);
+        screen.lines().next().unwrap_or_default().trim().to_owned()
+    }
+}
+
+impl Drop for LosableAttachment {
+    fn drop(&mut self) {
+        self.attach.abort();
+    }
+}
+
+/// A view without a status line says for a while, over its top row, that keys typed while its
+/// connection was lost went nowhere.
+#[switchy_async::test(start_paused = true)]
+async fn a_reopened_provider_view_says_that_typed_keys_were_dropped() {
+    let attached = LosableAttachment::start(&[TypingAnswer::ArrivesAfter(Duration::ZERO)]);
+    attached.types('a').await;
+    attached.loses_its_connection().await;
+    attached.type_key('x');
+    switchy_async::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        attached.comes_back().await,
+        "reconnected; what you typed meanwhile was not sent"
+    );
+    // Lost again while it still says so: it is said again.
+    attached.loses_its_connection().await;
+    assert_eq!(
+        attached.comes_back().await,
+        "reconnected; what you typed meanwhile was not sent"
+    );
+    // It hides nothing for good, and typing goes on.
+    switchy_async::time::sleep(Duration::from_secs(9)).await;
+    assert_eq!(attached.top_row(), "");
+    attached.types('b').await;
+    attached.loses_its_connection().await;
+    assert_eq!(attached.comes_back().await, "");
+}
+
+/// Keys whose send got no answer before the connection was lost may be gone, and the view says so.
+#[switchy_async::test(start_paused = true)]
+async fn a_reopened_provider_view_says_that_the_last_keys_may_be_lost() {
+    let attached = LosableAttachment::start(&[TypingAnswer::Unanswered]);
+    attached.types('a').await;
+    attached.loses_its_connection().await;
+    assert_eq!(
+        attached.comes_back().await,
+        "reconnected; what you typed last may not have arrived"
+    );
+
+    let attached = LosableAttachment::start(&[TypingAnswer::Unanswered]);
+    attached.types('a').await;
+    attached.loses_its_connection().await;
+    attached.type_key('x');
+    switchy_async::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        attached.comes_back().await,
+        "reconnected; what you typed meanwhile was not sent, the keys before may be lost"
+    );
+}
+
+/// Nothing is said of keys that arrived, however long that took, nor of those a pane already
+/// shows as refused, nor of a failed send that the connection outlived.
+#[switchy_async::test(start_paused = true)]
+async fn a_reopened_provider_view_says_nothing_when_nothing_was_lost() {
+    let at_once = TypingAnswer::ArrivesAfter(Duration::ZERO);
+    let late = TypingAnswer::ArrivesAfter(Duration::from_secs(4));
+    for answers in [
+        &[at_once][..],
+        &[late],
+        &[TypingAnswer::Refused],
+        &[TypingAnswer::Unanswered, at_once],
+    ] {
+        let attached = LosableAttachment::start(answers);
+        for key in ['a', 'b'] {
+            attached.type_key(key);
+            // While it waits, too.
+            switchy_async::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(attached.top_row(), "", "{answers:?}");
+        }
+        eventually("both sends", || attached.sent.load(Ordering::SeqCst) >= 2).await;
+        attached.loses_its_connection().await;
+        assert_eq!(attached.comes_back().await, "", "{answers:?}");
+    }
+    // Nothing typed at all.
+    let attached = LosableAttachment::start(&[at_once]);
+    attached.loses_its_connection().await;
+    assert_eq!(attached.comes_back().await, "");
+}
+
 /// What the observer's latest frame shows, row by row.
 fn observed_text(observer: &super::super::observer::AttachObserver) -> String {
     observer.latest().map_or_else(String::new, |snapshot| {
