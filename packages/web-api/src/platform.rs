@@ -44,6 +44,7 @@ pub const DOCUMENTS: &str = include_str!("documents.js");
 pub const RANGE: &str = include_str!("range.js");
 /// `TreeWalker`, `NodeIterator` and `NodeFilter`, compiled on first use.
 pub const TRAVERSAL: &str = include_str!("traversal.js");
+pub const XPATH: &str = include_str!("xpath.js");
 
 /// `WebSocket` and `CloseEvent`, which the prelude compiles the first time a page uses one.
 pub const WEB_SOCKET: &str = include_str!("web_socket.js");
@@ -66,6 +67,7 @@ pub fn module_source(name: &str) -> Option<&'static str> {
         "trusted_types" => TRUSTED_TYPES,
         "web_socket" => WEB_SOCKET,
         "windows" => WINDOWS,
+        "xpath" => XPATH,
         _ => return None,
     })
 }

@@ -6,7 +6,7 @@ revision `3a047195e4f0495c684b970a61523c9f66ccafad` (BSD 3-Clause, see
 `*.any.js` files and the scripts they name, from `streams/`,
 `encoding/streams/`,
 `compression/`, `fetch/api/`, `FileAPI/` and `xhr/formdata/`, and all of
-`dom/traversal/` and most of `dom/ranges/` and `domparsing/` with the files they name, under the
+`dom/traversal/` and most of `dom/ranges/`, `domparsing/` and `domxpath/` with the files they name, under the
 same
 paths. `harness.js` and `mod.rs` are ours: the
 part of
@@ -35,6 +35,8 @@ Not copied:
   crash tests, which report nothing,
   `DOMParser-parseFromString-encoding.html`, which needs a page that is not UTF-8, and
   `innerhtml-mxss.sub.html`, which the tests' server completes.
+- Of `domxpath/`: those with frames (`*-cross-realm*`), the crash tests, and `xml_xpath_runner.html`,
+  whose data has 2.3 MB.
 
 To refresh, download each path from
 `https://raw.githubusercontent.com/web-platform-tests/wpt/<revision>/<path>`

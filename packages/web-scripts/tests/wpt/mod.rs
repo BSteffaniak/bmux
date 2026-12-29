@@ -21,7 +21,7 @@ pub const FETCH: &[&str] = &["FileAPI", "fetch", "xhr"];
 
 /// Where the tests of documents are.
 #[allow(dead_code)]
-pub const DOCUMENTS: &[&str] = &["dom", "domparsing"];
+pub const DOCUMENTS: &[&str] = &["dom", "domparsing", "domxpath"];
 
 /// The files with tests in these `directories`, as paths from here with `/`.
 #[allow(dead_code)]

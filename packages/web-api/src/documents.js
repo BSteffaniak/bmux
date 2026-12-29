@@ -308,9 +308,11 @@
   };
   // The namespace that `prefix` ("" for none) stands for at a node ("locate a namespace").
   function lookupNamespace(id, prefix) {
+    id = ofElement(id);
+    if (id < 0) return "";
     if (prefix === "xml") return XML;
     if (prefix === "xmlns") return XMLNS;
-    for (id = ofElement(id); id >= 0 && H.kind(id) === 1; id = H.parent(id)) {
+    for (; id >= 0 && H.kind(id) === 1; id = H.parent(id)) {
       if (H.ns(id) && H.names(id)[0] === prefix) return H.ns(id);
       const attributes = H.attributes(id), name = prefix === "" ? "xmlns" : "xmlns:" + prefix;
       for (let i = 0; i < attributes.length; i += 3) if (attributes[i] === name && attributes[i + 1] === XMLNS) return attributes[i + 2];

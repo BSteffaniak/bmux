@@ -54,7 +54,7 @@ fn web_platform_tests(engine: &HtmlEngine, has_body: bool, known: &[&str], least
 }
 
 /// What fails on every backend.
-const KNOWN: [&str; 9] = [
+const KNOWN: [&str; 13] = [
     // A frame is not a named property of the window, and its nodes are not nodes of the page.
     "FAIL dom/traversal/TreeWalker-acceptNode-filter-cross-realm.html: ",
     "FAIL dom/traversal/TreeWalker-realm.html: ",
@@ -72,13 +72,18 @@ const KNOWN: [&str; 9] = [
     "FAIL domparsing/XMLSerializer-serializeToString.html: Attribute nodes are serialized",
     "FAIL dom/ranges/Range-attribute-nodes.html: ",
     "FAIL dom/ranges/StaticRange-constructor.html: Throw on DocumentType or Attr container: ",
+    "FAIL domxpath/absolute-location-path-attribute-context.html: / selects nothing when ",
+    "FAIL domxpath/xpathevaluatorbase-creatensresolver.html: createNSResolver() should return ",
+    "FAIL domxpath/xpathevaluatorbase-creatensresolver.html: createNSResolver() resultant ",
+    // Results do not note that the tree changed.
+    "FAIL domxpath/result-iterateNext.html: Calling iterateNext after ",
 ];
 
 /// What fails on the simulator as well. Its parser is a simple one: it has no document type, leaves
 /// out the white space before the head, does not know `noembed` or line ends in attributes, and
 /// keeps all names in small letters.
 #[cfg(feature = "simulator")]
-const KNOWN_ON_THE_SIMULATOR: [&str; 28] = [
+const KNOWN_ON_THE_SIMULATOR: [&str; 31] = [
     "FAIL dom/traversal/TreeWalker-currentNode.html: \
      Test that we handle setting the currentNode to arbitrary nodes not under the root element.",
     "FAIL dom/traversal/NodeIterator-removal.html: ",
@@ -102,6 +107,7 @@ const KNOWN_ON_THE_SIMULATOR: [&str; 28] = [
     "FAIL domparsing/innerhtml-08.html: \
      innerHTML on html element with trailing comment (no explicit head)",
     "FAIL domparsing/innerhtml-empty-document-element.html: ",
+    "FAIL domxpath/text-html-attributes.html: ",
     // It has no shadow trees.
     "FAIL dom/ranges/Range-cloneContents-around-shadow.html: ",
     "FAIL dom/ranges/Range-cloneContents-in-ShadowRoot.html: ",
@@ -111,19 +117,21 @@ const KNOWN_ON_THE_SIMULATOR: [&str; 28] = [
     "FAIL dom/ranges/Range-extractContents-in-ShadowRoot.html: ",
     "FAIL dom/ranges/Range-in-shadow-after-the-shadow-removed.html: ",
     "FAIL dom/ranges/Range-intersectsNode-shadow.html: ",
+    "FAIL domxpath/absolute-location-path-attribute-context.html: / selects the same node ",
+    "FAIL domxpath/xpath-shadow-dom.html: ",
 ];
 
 #[test]
 #[cfg(feature = "native")]
 fn web_platform_tests_pass() {
-    web_platform_tests(&HtmlEngine::native(), false, &KNOWN, 39_000);
+    web_platform_tests(&HtmlEngine::native(), false, &KNOWN, 39_400);
 }
 
 #[test]
 #[cfg(feature = "simulator")]
 fn web_platform_tests_pass_on_the_simulator() {
     let known = [&KNOWN[..], &KNOWN_ON_THE_SIMULATOR].concat();
-    web_platform_tests(&HtmlEngine::simulator(), true, &known, 37_000);
+    web_platform_tests(&HtmlEngine::simulator(), true, &known, 37_400);
 }
 
 fn engines() -> Vec<HtmlEngine> {
@@ -279,6 +287,69 @@ fn many_ranges_and_deep_trees_are_no_problem() {
          const taken = range.extractContents().textContent;
          return [depth, copy.textContent, taken, at.textContent, range.startContainer === a].join();",
         "3001,ep,ep,de,true",
+    );
+}
+
+#[test]
+fn xpath_finds_nodes_and_values() {
+    let find = |cases: &[(&str, &str)]| {
+        for (expression, expected) in cases {
+            each(
+                &format!(
+                    "const a = document.getElementById('a');
+                     a.innerHTML = '<p class=x lang=en-GB>1</p><p title=t>2<b hx-on:click=go>3</b></p><!--c--><p>x</p>';
+                     const result = document.evaluate({expression:?}, a);
+                     const type = result.resultType;
+                     if (type < 4) return [, 'number', 'string', 'boolean'][type] + ' ' + result[[, 'numberValue', 'stringValue', 'booleanValue'][type]];
+                     const out = [];
+                     for (let node; node = result.iterateNext();) out.push(node.nodeName + '=' + (node.value ?? node.textContent));
+                     return out.join();"
+                ),
+                expected,
+            );
+        }
+    };
+    find(&[
+        ("p", "P=1,P=23,P=x"),
+        ("P[2]/b", "B=3"),
+        ("//p[last()]", "P=x"),
+        ("//p[position() < 3][2]", "P=23"),
+        (".//*[@*[starts-with(name(), 'hx-on:')]]", "B=3"),
+        ("p//@*", "class=x,lang=en-GB,title=t,hx-on:click=go"),
+        ("//b/ancestor::*[1]/@title | p[1]", "P=1,title=t"),
+        ("p[3]/preceding-sibling::p[1]", "P=23"),
+        ("//b/preceding::p", "P=1"),
+        ("//b/following::node()", "#comment=c,P=x,#text=x"),
+        ("comment()", "#comment=c"),
+        ("p[lang('en')]", ""),
+        ("id('a')/p[not(@*)]", "P=x"),
+        ("p[. = 1 or b * 2 = 6]", "P=1,P=23"),
+        ("count(p) * 2 - 1", "number 5"),
+        ("sum(p[position() mod 2 = 0]) div 2", "number 11.5"),
+        ("substring('12345', 1.5, 2.6)", "string 234"),
+        (
+            "translate(normalize-space('  b  a '), 'ab ', 'AB')",
+            "string BA",
+        ),
+        (
+            "concat(1 div 0, -(0), 10000000000 * 1000000000000)",
+            "string Infinity010000000000000000000000",
+        ),
+        ("p = 'x' and p != 'x' and p > 22", "boolean true"),
+        ("//p[1] < 1", "boolean false"),
+    ]);
+}
+
+#[test]
+fn wrong_xpath_is_an_error() {
+    each(
+        "const wrong = ['', 'p[', 'p]', '1 +', 'count(1)', 'foo()', '$x', '//', 'p | 1', 'a::b', '\\'', 'last(1)', '(p', 'p p', '(1)[1]',
+           '('.repeat(100000), '1' + '+1'.repeat(5000) + '+'];
+         const names = wrong.map((text) => { try { document.createExpression(text); return text; } catch (error) { return error.name; } });
+         const prefix = (() => { try { document.evaluate('x:p', document); } catch (error) { return error.name; } })();
+         const type = (() => { try { document.evaluate('1', document, null, 7); } catch (error) { return error.name; } })();
+         return [names.filter((name) => name !== 'SyntaxError' && name !== 'RangeError').length, prefix, type].join();",
+        "0,NamespaceError,TypeError",
     );
 }
 

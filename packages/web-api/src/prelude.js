@@ -1646,7 +1646,7 @@
       for (let i = 0; i < all.length; i += 3) {
         const name = all[i], namespaceURI = all[i + 1] || null;
         const colon = namespaceURI === null ? -1 : name.indexOf(":");
-        list.push({ name, localName: name.slice(colon + 1), nodeName: name, value: all[i + 2], namespaceURI, prefix: colon < 0 ? null : name.slice(0, colon), specified: true, ownerElement: el });
+        list.push({ nodeType: 2, name, localName: name.slice(colon + 1), nodeName: name, value: all[i + 2], namespaceURI, prefix: colon < 0 ? null : name.slice(0, colon), specified: true, ownerElement: el });
       }
       list.getNamedItem = (n) => list.find((a) => a.name === n) || null;
       list.item = (i) => list[i] || null;
@@ -1657,7 +1657,7 @@
     getAttributeNames() { return H.attrNames(this[ID]); }
     getAttribute(k) { const v = H.getAttr(this[ID], String(k)); return v === undefined ? null : v; }
     getAttributeNS(ns, k) { return attributeNS(this[ID], ns, k, 2); }
-    getAttributeNode(k) { const v = this.getAttribute(k); return v === null ? null : { name: k, value: v }; }
+    getAttributeNode(k) { k = String(k); return this.hasAttribute(k) ? this.attributes.find((at) => at.name === k || at.name === k.toLowerCase()) : null; }
     hasAttribute(k) { return H.getAttr(this[ID], String(k)) !== undefined; }
     hasAttributeNS(ns, k) { return attributeNS(this[ID], ns, k, 0) !== null; }
     setAttribute(k, v) {
@@ -2527,7 +2527,7 @@
   // (A name with a prefix is no selector, and XML has names in other cases.)
   function elementsByTagName(root, name) {
     if (name === "*" || (!hasXml && /^[\w-]+$/.test(name))) return nodeList(H.qsa(root, name));
-    const lower = isXml(root) ? name : name.toLowerCase();
+    const lower = isXml(root) ? name : name.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
     return nodeList(H.qsa(root, "*").filter((id) => qualifiedName(id) === (H.ns(id) === XHTML ? lower : name)));
   }
   function elementsByTagNameNS(root, ns, name) {
@@ -2623,6 +2623,9 @@
     }
     createRange() { return new (ranges().Range)(this); }
     createTreeWalker(root, whatToShow, filter) { return traversal().createTreeWalker(arguments.length, root, whatToShow, filter); }
+    createExpression(...given) { return xpath().functions.createExpression(...given); }
+    createNSResolver(node) { return node; }
+    evaluate(...given) { return xpath().functions.evaluate(...given); }
     createNodeIterator(root, whatToShow, filter) { return traversal().createNodeIterator(arguments.length, root, whatToShow, filter); }
     importNode(n, deep) {
       if (H.kind(idOf(n)) === 9 || n instanceof ShadowRoot) throw new DOMException("Documents and shadow roots cannot be imported.", "NotSupportedError");
@@ -4008,6 +4011,9 @@
     isShadowRoot: (node) => node instanceof ShadowRoot,
   }));
   for (const name of ["AbstractRange", "Range", "StaticRange"]) lazyGlobal(name, () => ranges()[name]);
+  let xpathModule = null;
+  const xpath = () => xpathModule || (xpathModule = H.module("xpath")(H, { ID, XHTML, Node, DOMException, wrap, hasData, isXml, reportError }));
+  for (const name of ["XPathEvaluator", "XPathExpression", "XPathResult"]) lazyGlobal(name, () => xpath()[name]);
   let documentsModule = null;
   const documents = () => documentsModule || (documentsModule = H.module("documents")(H, {
     ID, XHTML, Node, Document, DocumentType, DOMException, wrap, trusted, contentsOf,
