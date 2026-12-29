@@ -319,7 +319,8 @@ struct Observer {
     private_modes: BTreeMap<u16, bool>,
     keypad_application: bool,
     kitty_keyboard_depth: i64,
-    kitty_keyboard_set: bool,
+    /// The flags set without a level of their own, which no pop of one takes away.
+    kitty_keyboard_base: u16,
     sgr_active: bool,
     scroll_region_set: bool,
     sync_open: bool,
@@ -384,7 +385,7 @@ impl Observer {
         if self.keypad_application {
             left_on.push(("application keypad", "ESC >"));
         }
-        if self.kitty_keyboard_depth > 0 || self.kitty_keyboard_set {
+        if self.kitty_keyboard_depth > 0 || self.kitty_keyboard_base != 0 {
             left_on.push(("kitty keyboard protocol", "CSI <u"));
         }
         if self.scroll_region_set {
@@ -475,10 +476,19 @@ impl SequenceObserver for Observer {
             (b">", 'u') => self.kitty_keyboard_depth += 1,
             (b"<", 'u') => {
                 let pops = i64::from(values.first().copied().unwrap_or(1).max(1));
+                if pops > self.kitty_keyboard_depth {
+                    self.kitty_keyboard_base = 0;
+                }
                 self.kitty_keyboard_depth = (self.kitty_keyboard_depth - pops).max(0);
             }
-            (b"=", 'u') => {
-                self.kitty_keyboard_set = values.first().is_some_and(|flags| *flags != 0);
+            // The flags of a pushed level go with it.
+            (b"=", 'u') if self.kitty_keyboard_depth == 0 => {
+                let flags = values.first().copied().unwrap_or(0);
+                match values.get(1) {
+                    Some(2) => self.kitty_keyboard_base |= flags,
+                    Some(3) => self.kitty_keyboard_base &= !flags,
+                    _ => self.kitty_keyboard_base = flags,
+                }
             }
             (b"", 't') if matches!(values.first(), Some(14 | 16 | 18 | 19)) => {
                 self.query("window size (XTWINOPS)");
@@ -649,6 +659,28 @@ mod tests {
         }
         // While running, those modes are state, not problems.
         assert!(run(b"\x1b[?1049h\x1b[?1002h", false).findings.is_empty());
+    }
+
+    #[test]
+    fn keyboard_flags_set_in_a_pushed_level_go_with_it() {
+        for balanced in [
+            &b"\x1b[>7u\x1b[<1u"[..],
+            b"\x1b[>7u\x1b[=2;3u\x1b[=2;2u\x1b[<1u",
+            b"\x1b[=1u\x1b[=0u",
+            b"\x1b[=1;2u\x1b[=1;3u",
+        ] {
+            assert!(run(balanced, true).findings.is_empty(), "{balanced:?}");
+        }
+        for left_on in [
+            &b"\x1b[>7u\x1b[=2;3u"[..],
+            b"\x1b[=1u",
+            b"\x1b[=1u\x1b[>7u\x1b[<1u",
+        ] {
+            assert_eq!(
+                ids(&run(left_on, true)),
+                ["left-on:kitty keyboard protocol"]
+            );
+        }
     }
 
     #[test]
