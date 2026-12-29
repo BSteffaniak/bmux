@@ -65,3 +65,15 @@ a set that repeats: 50 | 50
 to a read-only one: 1 | 1
 two contexts: aba
 two contexts, changed: cdc | undefined
+inherits a global object: typeof first: undefined
+inherits a global object: typeof later: undefined
+inherits a global object: typeof inside: number
+inherits a global object: typeof assigned: number
+inherits a global object: Array.isArray([]): true
+inherits a global object: 'later' in globalThis: true
+inherits a global object: typeof globalThis.later: number
+inherits a global object: assigned = 8: 8
+inherits a global object: assigned: 8
+inherits a global object: later = 9: 9
+inherits a global object: later: 9
+both sandboxes: [7,5,["assigned","later"],9]

@@ -250,3 +250,16 @@ const warm = (c, source) => {
   b.v = "d";
   show("two contexts, changed", both(), run(b, "typeof other"));
 }
+// The global object of a context on the chain of a sandbox: scripts see its own globals, and what
+// scripts set there, but not what only its sandbox has.
+{
+  const a = context({ first: 1 });
+  const b = Object.create(evaluate(a, "globalThis"));
+  context(b);
+  a.later = 5;
+  evaluate(a, "var inside = 6; assigned = 7");
+  for (const source of ["typeof first", "typeof later", "typeof inside", "typeof assigned", "Array.isArray([])", "'later' in globalThis", "typeof globalThis.later", "assigned = 8", "assigned", "later = 9", "later"]) {
+    show("inherits a global object: " + source, evaluate(b, source));
+  }
+  show("both sandboxes", [a.assigned, a.later, Object.keys(b), b.later]);
+}

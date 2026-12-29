@@ -283,7 +283,7 @@ impl Runtime {
         }
     }
 
-    fn proxy_parts(&mut self, g: Gc) -> JsResult<Option<(Gc, Gc)>> {
+    pub(super) fn proxy_parts(&mut self, g: Gc) -> JsResult<Option<(Gc, Gc)>> {
         if let ObjectKind::Proxy(p) = &self.heap.obj(g).kind {
             let p = *p;
             // A chain of proxies recurses once per proxy.
@@ -294,14 +294,6 @@ impl Runtime {
             };
         }
         Ok(None)
-    }
-
-    /// The target of a proxy, and whether its handler has a `get` trap.
-    pub(super) fn proxy_target(&mut self, g: Gc) -> JsResult<Option<(Gc, bool)>> {
-        let Some((target, handler)) = self.proxy_parts(g)? else {
-            return Ok(None);
-        };
-        Ok(Some((target, self.trap(handler, names::GET)?.is_some())))
     }
 
     /// Whether a proxy trap's result for `key` needs no invariant check against `target`:
@@ -375,7 +367,7 @@ impl Runtime {
         Some(value.into_value())
     }
 
-    fn trap(&mut self, handler: Gc, name: Atom) -> JsResult<Option<Value>> {
+    pub(super) fn trap(&mut self, handler: Gc, name: Atom) -> JsResult<Option<Value>> {
         let f = match self.own_data_trap(handler, name) {
             Some(f) => f,
             None => self.get(handler, name.into())?,

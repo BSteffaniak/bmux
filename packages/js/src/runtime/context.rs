@@ -7,6 +7,7 @@
 //! in the realm only. (Elements are only the sandbox's.) So a lookup asks two objects, which the
 //! inline caches of globals avoid: [`IcKind::Sandbox`] and [`IcKind::Context`].
 
+use crate::atoms::names;
 use crate::bytecode::{FunctionCode, GlobalIc, IcKind};
 use crate::object::{ObjectKind, Slot};
 use crate::shape::{ACCESSOR, WEC};
@@ -17,12 +18,16 @@ use super::interp::{has_own_length, ic_kind_ok};
 use super::ops::{PropDesc, validate_only};
 use super::realm::Realm;
 
+/// The most proxies a look at a sandbox goes through.
+const MAX_PROXIES: usize = 10_000;
+
 impl Runtime {
     /// Creates a realm whose global object shows `sandbox`: scripts read its properties as
     /// globals, and the globals they set become its properties. `None` if it is no object. The
     /// current realm stays current.
     pub fn create_context(&mut self, sandbox: &Value) -> Option<Realm> {
         let sandbox = sandbox.as_object()?;
+        let rooted = self.scratch.len();
         self.scratch.push(Value::Object(sandbox));
         let realm = self.create_realm();
         let global = self.realm_global(realm);
@@ -32,6 +37,8 @@ impl Runtime {
         // As with a prototype, a new name on it starts an epoch, which the caches of the names
         // it does not have compare.
         self.heap.mark_proto(sandbox);
+        // From here on its realm holds it.
+        self.scratch.truncate(rooted);
         Some(realm)
     }
 
@@ -51,16 +58,45 @@ impl Runtime {
         sandbox: Gc,
         key: PropertyKey,
     ) -> JsResult<Option<Gc>> {
+        let rooted = self.scratch.len();
+        let found = self.walk_sandbox(sandbox, key);
+        self.scratch.truncate(rooted);
+        found
+    }
+
+    /// The walk of [`Runtime::find_in_sandbox`], which leaves what it stands on in `scratch`:
+    /// getters of handlers may take it from the chain.
+    fn walk_sandbox(&mut self, sandbox: Gc, key: PropertyKey) -> JsResult<Option<Gc>> {
         let mut at = sandbox;
+        let mut proxies = 0;
         loop {
-            if let Some((target, traps_get)) = self.proxy_target(at)? {
-                if traps_get {
+            if let Some((target, handler)) = self.proxy_parts(at)? {
+                // A proxy may be on the chain of its own target, and handlers may change the
+                // chain while it is walked. `[[Get]]` ends by the stack there.
+                proxies += 1;
+                if proxies > MAX_PROXIES {
+                    return self.range_error(crate::stack::TOO_DEEP);
+                }
+                self.scratch.push(Value::Object(target));
+                self.native_loop_check(1)?;
+                if self.trap(handler, names::GET)?.is_some() {
                     return Ok(Some(at));
                 }
                 at = target;
                 continue;
             }
-            if self.has_own_property(at, key)? {
+            // With its own global object on its chain there is nothing more to find: who asks
+            // here asks the global object next.
+            if self.sandbox_of(at) == Some(sandbox) {
+                return Ok(None);
+            }
+            // (Of another context's global object, only what it has itself.)
+            let found = if self.sandbox_of(at).is_some() {
+                self.ordinary_get_own_property(at, key).is_some()
+            } else {
+                self.has_own_property(at, key)?
+            };
+            if found {
                 return Ok(Some(at));
             }
             match self.heap.obj(at).proto {
@@ -78,7 +114,19 @@ impl Runtime {
         holder: Gc,
         key: PropertyKey,
     ) -> JsResult<Value> {
-        let v = self.get_with_receiver(holder, key, &Value::Object(sandbox))?;
+        let receiver = Value::Object(sandbox);
+        let v = if self.sandbox_of(holder).is_some() {
+            let own = self.ordinary_get_own_property(holder, key);
+            match own.map(|p| (p.value, p.get)) {
+                Some((None, Some(getter))) if !getter.is_undefined() => {
+                    self.call(&getter, &receiver, &[])?
+                }
+                Some((value, _)) => value.unwrap_or_default(),
+                None => Value::Undefined,
+            }
+        } else {
+            self.get_with_receiver(holder, key, &receiver)?
+        };
         Ok(match v {
             Value::Object(g) if g == sandbox => Value::Object(global),
             v => v,
