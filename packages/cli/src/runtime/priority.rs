@@ -237,7 +237,7 @@ fn is_executable_file(path: &Path) -> bool {
 /// (or `-20` when `rlim_cur == rlim_infinity`). When `rlim_cur == 0` and the
 /// process is unprivileged, lowering nice below `0` is disallowed, so this
 /// returns `None` to avoid needless `EACCES` failures.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(test, all(target_os = "linux", not(feature = "simulator"))))]
 #[must_use]
 fn clamp_nice_for_rlimit(
     desired: i8,
