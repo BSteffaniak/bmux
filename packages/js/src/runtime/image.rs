@@ -24,7 +24,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::code_paths::{Decoded, body_at, closure_at, layout_at, script_names};
-use super::{GlobalLexTable, Intrinsics, LazyAccessor, LazyBuiltin, Runtime, RuntimeOptions};
+use super::{
+    GlobalLexTable, Intrinsics, LazyAccessor, LazyBuiltin, LazyTable, Runtime, RuntimeOptions,
+};
 use crate::atoms::{AtomBase, Atoms};
 use crate::heap::{Declined, HeapImage};
 use crate::shape::Shapes;
@@ -88,8 +90,8 @@ struct State {
     global_lex: GlobalLexTable,
     global_lex_version: u32,
     global_lex_counter: u32,
-    lazy_builtins: Vec<LazyBuiltin>,
-    lazy_accessors: Vec<LazyAccessor>,
+    lazy_builtins: LazyTable<LazyBuiltin>,
+    lazy_accessors: LazyTable<LazyAccessor>,
     closure_shapes: [u32; 2],
     typeof_atoms: [Atom; 8],
     atom_cells: Vec<u32>,
@@ -246,6 +248,7 @@ fn load(
             let template = super::TemplateObject {
                 code: Rc::downgrade(&body),
                 object: *g,
+                realm: 0,
             };
             Some(((Runtime::code_key(&body), *idx), template))
         })

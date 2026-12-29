@@ -1,5 +1,7 @@
 //! Intrinsic objects of the realm.
 
+use std::collections::BTreeMap;
+
 use crate::heap::Heap;
 use crate::object::{Object, ObjectKind};
 use crate::value::Gc;
@@ -187,10 +189,18 @@ impl RealmState {
     }
 }
 
-/// Marks the state of the realms that are not current.
-pub fn mark_states(realms: &[Option<Box<RealmState>>], heap: &mut Heap) {
-    for r in realms.iter().flatten() {
-        r.mark(heap);
+/// Marks the state of the realms that are not current, except `unreached`.
+pub fn mark_states(
+    realms: &[Option<Box<RealmState>>],
+    unreached: &BTreeMap<u32, Gc>,
+    heap: &mut Heap,
+) {
+    for (index, r) in (0..).zip(realms) {
+        if let Some(r) = r
+            && !unreached.contains_key(&index)
+        {
+            r.mark(heap);
+        }
     }
 }
 
@@ -234,7 +244,8 @@ impl Runtime {
     }
 
     /// Makes `realm` current and returns the realm that was (the host restores it with
-    /// another call). For a host that calls back into the engine from a realm-specific scope;
+    /// another call). For a host that calls back into the engine from a realm-specific scope,
+    /// and keeps both realms alive if they are contexts;
     /// [`Runtime::with_realm`] is the scoped form.
     pub fn enter_realm(&mut self, realm: Realm) -> Realm {
         let previous = Realm(self.realm);
@@ -260,21 +271,31 @@ impl Runtime {
         if realm.0 == saved {
             return f(self);
         }
+        // Neither is garbage meanwhile.
+        let entered = self.entered.len();
+        self.entered.extend([saved, realm.0]);
         self.switch_realm(realm.0);
         let r = f(self);
         self.switch_realm(saved);
+        self.entered.truncate(entered);
         r
     }
 
     /// Creates a realm with fresh intrinsics and a fresh global object (an iframe's browsing
     /// context, or `$262.createRealm`). The current realm stays current.
     pub fn create_realm(&mut self) -> Realm {
-        let id = u32::try_from(self.realms.len()).unwrap_or(u32::MAX);
         let version = self.next_global_lex_version();
-        self.realms.push(Some(Box::new(RealmState {
+        let state = Some(Box::new(RealmState {
             global_lex_version: version,
             ..RealmState::default()
-        })));
+        }));
+        let id = if let Some(id) = self.free_realms.pop() {
+            self.realms[id as usize] = state;
+            id
+        } else {
+            self.realms.push(state);
+            u32::try_from(self.realms.len() - 1).unwrap_or(u32::MAX)
+        };
         let realm = Realm(id);
         self.with_realm(realm, |rt| {
             let saved = rt.in_native;

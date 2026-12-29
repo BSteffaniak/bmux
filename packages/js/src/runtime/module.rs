@@ -106,6 +106,11 @@ enum Resolution {
 }
 
 impl Runtime {
+    /// The realms that have modules.
+    pub(super) fn realms_of_modules(&self) -> impl Iterator<Item = u32> + '_ {
+        self.modules.by_name.keys().map(|(realm, _)| *realm)
+    }
+
     /// A module the host could not resolve or fetch.
     fn loader_error(&mut self, failure: &ModuleFailure) -> JsError {
         let error = self.new_error(failure.class, &failure.message);

@@ -732,6 +732,7 @@ impl Runtime {
                 realm: realm,
             }
         );
+        self.check_code_realm();
         Ok(())
     }
 
@@ -852,6 +853,7 @@ impl Runtime {
                 realm: realm,
             }
         );
+        self.check_code_realm();
         Ok(())
     }
 
@@ -994,6 +996,7 @@ impl Runtime {
                 realm: t.realm,
             }
         );
+        self.check_code_realm();
         self.run_rooted_val()
     }
 
@@ -1072,6 +1075,17 @@ impl Runtime {
             construct: false,
             realm: saved.realm,
         });
+        self.check_code_realm();
+    }
+
+    /// [`FunctionCode::check_realm`] of the frame that was just pushed.
+    #[inline]
+    pub(super) fn check_code_realm(&self) {
+        if cfg!(debug_assertions)
+            && let Some(frame) = self.frames.last()
+        {
+            frame.code.check_realm(frame.realm);
+        }
     }
 
     fn gen_data(&mut self, g: Gc) -> Option<&mut GeneratorData> {

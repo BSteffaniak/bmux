@@ -149,8 +149,7 @@ impl Runtime {
         length: u32,
         f: crate::object::NativeFnPtr,
     ) {
-        let index = u32::try_from(self.lazy_builtins.len()).expect("fewer than 2^32 builtins");
-        self.lazy_builtins.push(crate::runtime::LazyBuiltin {
+        let index = self.lazy_builtins.add(crate::runtime::LazyBuiltin {
             f: crate::runtime::LazyFn::Builtin(f),
             length,
             realm: self.realm,

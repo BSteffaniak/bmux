@@ -59,6 +59,255 @@ fn contexts_survive_a_collector_that_runs_all_the_time() {
     );
 }
 
+/// A runtime with `context(sandbox)`, `run(sandbox, script)` and `gc()`.
+fn with_contexts(gc_interval: Option<usize>) -> Runtime {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.set_gc_interval(gc_interval);
+    let global = rt.global_object();
+    rt.define_function(global, "context", 1, |rt, _, args| {
+        rt.create_context(&args[0]).expect("an object");
+        Ok(args[0].clone())
+    });
+    rt.define_function(global, "run", 2, |rt, _, args| {
+        let realm = rt.context_of(&args[0]).expect("a context");
+        let source = rt.display_value(&args[1]);
+        rt.with_realm(realm, |rt| rt.eval_script(&source, "case.js"))
+            .map_err(|error| panic!("{error}"))
+    });
+    rt.define_function(global, "gc", 0, |rt, _, _| {
+        rt.collect_garbage();
+        Ok(Value::Undefined)
+    });
+    rt
+}
+
+/// Each function returns something of a context whose sandbox is garbage, and what to do with it
+/// later.
+const NEEDED: &str = r#"
+const strange = "globalThis.name = 'mine'; ";
+const cases = {
+    "a function": () => [run(context({}), strange + "() => [name, typeof Math.max, [] instanceof Array, `t`].join()"), (f) => f()],
+    "a built-in one": () => [run(context({}), strange + "Function"), (f) => f("return name")()],
+    "one not made yet": () => [run(context({}), strange + "Object.setPrototypeOf(Math, null)"), (math) => math.max.constructor("return name")()],
+    "a generator": () => [run(context({}), strange + "const g = (function* () { yield 1; yield name; })(); g.next(); g"), (g) => g.next().value],
+    "an object": () => [run(context({}), strange + "({})"), (o) => o.constructor.constructor("return name")()],
+    "its global object": () => [run(context({}), strange + "this"), (g) => g.name + g.Array.name],
+    "an error": () => [run(context({}), strange + "try { null.x } catch (error) { error }"), (e) => typeof e.stack + e.constructor.constructor("return name")()],
+    "a template": () => [run(context({}), "const same = () => ((s) => s)`x`; same(); same"), (same) => String(same() === same())],
+    "a class with a lexical name": () => [run(context({}), "let kept = { n: 'kept' }; class A { m() { return kept.n; } } A"), (A) => new A().m()],
+    "the sandbox": () => { const c = context({}); run(c, strange + "let lexical = 'lexical'"); return [c, (c) => run(c, "name + lexical")]; },
+    "a weak map": () => { const c = context({}), key = {}; const map = new WeakMap([[key, run(c, strange + "() => name")]]); return [[key, map], ([key, map]) => map.get(key)()]; },
+    "another context": () => { const a = context({}), b = context({}); b.f = run(a, strange + "() => name"); return [run(b, "() => f()"), (f) => f()]; },
+};
+"#;
+
+#[test]
+fn what_needs_a_context_keeps_it() {
+    for interval in [None, Some(2048)] {
+        let mut rt = with_contexts(interval);
+        let script = format!(
+            "{NEEDED}
+            const kept = Object.entries(cases).map(([name, make]) => [name, ...make()]);
+            const noise = () => {{ for (let i = 0; i < 5; i++) run(context({{}}), \"globalThis.name = 'other'; let kept = 1; (() => name)()\"); }};
+            const all = [];
+            for (let i = 0; i < 3; i++) {{
+                gc(); noise(); gc(); noise();
+                all.push(kept.map(([name, value, use]) => name + ': ' + use(value)).join('\\n'));
+                kept[3][2] = () => 'mine';
+            }}
+            all[0] === all[1] && all[1] === all[2] ? all[0] : all.join('\\n\\n')"
+        );
+        let found = rt.eval_script(&script, "needed.js").unwrap();
+        assert_eq!(
+            rt.display_value(&found),
+            "a function: mine,function,true,t\na built-in one: mine\none not made yet: mine\n\
+             a generator: mine\nan object: mine\nits global object: mineArray\n\
+             an error: stringmine\na template: true\na class with a lexical name: kept\n\
+             the sandbox: minelexical\na weak map: mine\nanother context: mine"
+        );
+    }
+}
+
+#[test]
+fn jobs_keep_the_context_they_run_in() {
+    let mut rt = with_contexts(None);
+    let script = "globalThis.done = [];
+        const job = 'const wait = async (v) => { await 0; await 0; done.push(name + v); }; wait(1); Promise.resolve(2).then(wait)';
+        for (let i = 0; i < 3; i++) run(context({ done, name: 'n' + i }), job + '; 0');
+        gc(); run(context({}), '1'); gc()";
+    rt.eval_script(script, "jobs.js").unwrap();
+    rt.run_jobs().unwrap();
+    let done = rt.eval_script("done.sort().join()", "done.js").unwrap();
+    assert_eq!(rt.display_value(&done), "n01,n02,n11,n12,n21,n22");
+}
+
+/// Contexts that only a function of the one before holds: each is found once the one before is.
+#[test]
+fn chains_of_contexts_live_and_go_as_a_whole() {
+    let mut rt = with_contexts(None);
+    let script = "let first = () => 'end';
+        for (let i = 0; i < 200; i++) first = run(context({ next: first, i }), '(() => () => [i, next])()');
+        gc(); for (let i = 0; i < 20; i++) run(context({}), 'let next = 1; 0'); gc();
+        let n = 0, at = first(), right = true;
+        for (; at !== 'end'; at = at[1]()) { right &&= at[0] === 199 - n; n++; }
+        first = undefined;
+        [n, right].join()";
+    let found = rt.eval_script(script, "chain.js").unwrap();
+    assert_eq!(rt.display_value(&found), "200,true");
+    let before = rt.heap_stats().0;
+    rt.collect_garbage();
+    let after = rt.heap_stats().0;
+    assert!(after < before / 4, "{before} {after}");
+}
+
+/// A context that only a job needs which another context's promise queues, or only the callback
+/// of a registry, whose job a collection queues.
+#[test]
+fn contexts_live_for_callbacks_of_others() {
+    for interval in [None, Some(2048)] {
+        let mut rt = with_contexts(interval);
+        let script = "globalThis.done = [];
+            const noise = () => { for (let i = 0; i < 5; i++) run(context({}), \"globalThis.name = 'other'; let own = 'other'; 0\"); };
+            let resolve;
+            const registry = (() => {
+                const from = context({ done }), to = context({ done, name: 'job' });
+                const promise = run(from, 'let settle; const p = new Promise((r) => { settle = r; }); p');
+                resolve = run(from, 'settle');
+                promise.then(run(to, \"let own = 'own'; (v) => { done.push([name, own, v, typeof Math.max, [] instanceof Array].join()); }\"));
+                const last = context({ done, name: 'registry' });
+                return new FinalizationRegistry(run(last, \"let own = 'own'; (v) => { done.push([name, own, v, typeof Math.min, [] instanceof Array].join()); }\"));
+            })();
+            gc(); noise(); gc(); noise();
+            resolve('value'); resolve = undefined;
+            gc(); noise(); gc(); noise();
+            (() => { registry.register({}, 'held'); })(); 0";
+        rt.eval_script(script, "callbacks.js").unwrap();
+        for _ in 0..3 {
+            rt.eval_script("gc(); noise(); gc(); noise(); 0", "noise.js")
+                .unwrap();
+            rt.run_jobs().unwrap();
+        }
+        let done = rt.eval_script("done.sort().join(' ')", "done.js").unwrap();
+        assert_eq!(
+            rt.display_value(&done),
+            "job,own,value,function,true registry,own,held,function,true"
+        );
+    }
+}
+
+/// One script in several contexts and in the main realm, whose lexical names are not in the same
+/// order: from its bytes, and through a cache of code by text.
+#[test]
+fn one_script_runs_in_many_contexts() {
+    const SCRIPT: &str = "
+        (() => {
+            const tag = (parts) => parts;
+            const read = () => [a, b, typeof a, typeof c].join();
+            const write = (v) => { a = v; b += 1; };
+            const parts = () => tag`x${1}y`;
+            class Named { get() { return this.#own + a; } #own = 'own'; }
+            // Warm, so that the caches are in use.
+            for (let i = 0; i < 100; i++) { read(); write(a); parts(); new Named().get(); }
+            return { read, write, parts, named: () => new Named().get(), late: (0, eval)('() => a') };
+        })()";
+    struct Texts;
+    impl bmux_js::ModuleCodeCache for Texts {
+        fn accepts(&self, _: &str) -> bool {
+            true
+        }
+        fn lookup(&self, source: &str) -> Option<std::sync::Arc<[u8]>> {
+            KEPT.with_borrow(|kept| Some(kept.get(source)?.as_slice().into()))
+        }
+        fn store(&self, source: &str, bytes: Vec<u8>) {
+            KEPT.with_borrow_mut(|kept| kept.insert(source.to_string(), bytes));
+        }
+    }
+    thread_local! {
+        static KEPT: RefCell<std::collections::BTreeMap<String, Vec<u8>>> = RefCell::default();
+    }
+    for cached in [false, true] {
+        for interval in [None, Some(4096)] {
+            let mut rt = with_contexts(interval);
+            if cached {
+                rt.set_script_code_cache(Some(Rc::new(Texts)));
+            }
+            let bytes = rt.compile_script_bytes(SCRIPT, "shared.js").unwrap();
+            let global = rt.global_object();
+            rt.define_function(global, "shared", 1, move |rt, _, args| {
+                let realm = rt
+                    .context_of(&args[0])
+                    .unwrap_or_else(|| rt.current_realm());
+                rt.with_realm(realm, |rt| {
+                    if cached {
+                        rt.eval_script(SCRIPT, "shared.js")
+                    } else {
+                        rt.eval_script_bytes(&bytes, SCRIPT).expect("its own bytes")
+                    }
+                })
+                .map_err(|error| panic!("{error}"))
+            });
+            let found = rt
+                .eval_script(
+                    "let a = 'main', b = 0;
+                     const contexts = [
+                         ['let a = \"one\", b = 0; 0'],
+                         ['let z1 = \"wrong\", b = 0, z2 = \"wrong\", a = \"two\", c = 1; 0'],
+                         ['let c = 1; 0', 'let b = 0; 0', 'let a = \"three\"; 0'],
+                         ['var a = \"four\", b = 0; 0'],
+                     ].map((scripts) => { const c = context({}); scripts.forEach((s) => run(c, s)); return c; });
+                     const [one, two, three, four] = contexts;
+                     const runs = [one, two, undefined, three, one, four, two].map((c) => shared(c));
+                     const all = [];
+                     runs.forEach((r, i) => { r.write('w' + i); });
+                     gc();
+                     for (const r of runs) all.push(r.read() + ' ' + r.named() + ' ' + r.late());
+                     const templates = new Set(runs.map((r) => r.parts()));
+                     all.push(templates.size, runs.every((r) => r.parts() === r.parts() && r.parts().join('') === 'xy'));
+                     all.push(run(two, '[z1, z2, a].join()'), a);
+                     all.join('\\n')",
+                    "runs.js",
+                )
+                .unwrap();
+            assert_eq!(
+                rt.display_value(&found),
+                "w4,202,string,undefined ownw4 w4\n\
+                 w6,202,string,number ownw6 w6\n\
+                 w2,101,string,undefined ownw2 w2\n\
+                 w3,101,string,number ownw3 w3\n\
+                 w4,202,string,undefined ownw4 w4\n\
+                 w5,101,string,undefined ownw5 w5\n\
+                 w6,202,string,number ownw6 w6\n\
+                 7\ntrue\nwrong,wrong,w6\nw2",
+                "{cached} {interval:?}"
+            );
+        }
+    }
+}
+
+/// What a program does with contexts it is done with (a test runner has one per file).
+#[test]
+fn contexts_nobody_needs_are_freed() {
+    let mut rt = with_contexts(None);
+    let script = "for (let i = 0; i < 50; i++) {
+        const c = context({ i, data: [] });
+        c.self = c;
+        run(c, 'let l = 1; class A { m() { return ((s) => s)`t`; } } function* g() { yield l; } const it = g(); it.next(); data.push(new A().m(), it, Array.from(\"ab\"), /a/.exec(\"a\"), Math.max(1, 2), new Map([[self, this]])); Promise.resolve().then(() => l); new WeakRef(self); 0');
+    }";
+    let mut after = Vec::new();
+    for _ in 0..20 {
+        rt.eval_script(script, "many.js").unwrap();
+        rt.run_jobs().unwrap();
+        rt.collect_garbage();
+        after.push(rt.heap_stats().0);
+    }
+    // The first rounds also leave what later ones use again.
+    let (early, late) = (after[3], after[19]);
+    assert!(late <= early + early / 20, "{after:?}");
+    let next = Value::Object(rt.new_object());
+    let realm = rt.create_context(&next).unwrap();
+    assert!(realm.index() <= 101, "{realm:?}");
+}
+
 #[test]
 fn what_is_no_object_has_no_context() {
     let mut rt = Runtime::new(RuntimeOptions::default());

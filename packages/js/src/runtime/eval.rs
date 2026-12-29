@@ -165,6 +165,7 @@ impl Runtime {
             construct: false,
             realm: self.realm,
         });
+        self.check_code_realm();
         Ok(())
     }
 
@@ -602,6 +603,7 @@ impl Runtime {
             construct: false,
             realm: self.realm,
         });
+        self.check_code_realm();
         Ok(true)
     }
 

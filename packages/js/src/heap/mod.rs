@@ -771,7 +771,7 @@ impl Heap {
     }
 
     /// Whether the current collection found `g` live (marked, or old in a minor one).
-    fn is_marked(&self, g: Gc) -> bool {
+    pub(crate) fn is_marked(&self, g: Gc) -> bool {
         self.space.is_live(g)
     }
 
@@ -789,13 +789,18 @@ impl Heap {
     /// Marks what weak maps hold: a value is alive if its map and its key are. Either may be
     /// alive only through such a value, so this goes on until nothing new is found. Each entry is
     /// looked at once: one whose key is not marked waits under its key.
-    fn trace_weak_maps(&mut self) {
+    ///
+    /// When nothing is left, `mark_more` marks what is alive for another reason, if there is
+    /// something (see [`Heap::finish_collection`]).
+    fn trace_weak_maps(&mut self, mark_more: MarkMore<'_>) {
         let mut waiting: BTreeMap<Gc, Vec<Gc>> = BTreeMap::new();
+        // The cells marked since `mark_more` was called.
+        let mut found: Option<Vec<Gc>> = None;
         // The maps whose entries are still to be looked at.
         let mut maps: Vec<Gc> = (self.weak_all.iter().copied())
             .filter(|&g| self.is_marked(g))
             .collect();
-        while !maps.is_empty() {
+        loop {
             let Self { space, marker, .. } = self;
             for map in std::mem::take(&mut maps) {
                 let Some(ObjectKind::WeakMap(m)) = space.object(map).map(|o| &o.kind) else {
@@ -817,12 +822,21 @@ impl Heap {
                 let bytes = children(space, g, &mut Marking { space, marker });
                 marker.live_bytes += bytes;
                 marker.marked += 1;
+                if let Some(found) = &mut found {
+                    found.push(g);
+                }
                 for value in waiting.remove(&g).into_iter().flatten() {
                     marker.mark(space, value);
                 }
                 if (space.object(g)).is_some_and(|o| matches!(o.kind, ObjectKind::WeakMap(_))) {
                     maps.push(g);
                 }
+            }
+            if maps.is_empty() {
+                if !mark_more(self, found.as_deref()) {
+                    return;
+                }
+                found = Some(Vec::new());
             }
         }
     }
@@ -832,6 +846,22 @@ impl Heap {
     fn mark_children(&mut self, g: Gc) {
         let Self { space, marker, .. } = self;
         children(space, g, &mut Marking { space, marker });
+    }
+
+    /// Calls `f` with every realm that a cell needs that the current collection found live.
+    pub(crate) fn for_each_realm_use(&self, cells: Option<&[Gc]>, f: impl FnMut(RealmUse)) {
+        let mut uses = RealmUses(f);
+        if let Some(cells) = cells {
+            for &g in cells {
+                children(&self.space, g, &mut uses);
+            }
+            return;
+        }
+        for g in self.space.all_cells() {
+            if self.space.is_live(g) {
+                children(&self.space, g, &mut uses);
+            }
+        }
     }
 
     /// The embedder's weak entry for `key`.
@@ -958,8 +988,9 @@ impl Heap {
     }
 
     /// Finishes a collection after all roots were marked: ephemerons, weak clearing and sweep.
-    /// Returns the number of freed cells.
-    pub fn finish_collection(&mut self) -> usize {
+    /// Returns the number of freed cells. `mark_more` marks what is only a root because of what
+    /// was marked before it is called, and returns whether it did ([`MarkMore`]).
+    pub fn finish_collection(&mut self, mark_more: MarkMore<'_>) -> usize {
         self.mark(self.empty.0);
         for i in 0..self.chars.len() {
             if self.chars[i] != 0 {
@@ -975,7 +1006,7 @@ impl Heap {
             self.mark_immortal_children();
         }
         self.trace();
-        self.trace_weak_maps();
+        self.trace_weak_maps(mark_more);
         // The weak containers still alive (marked, or old in a minor collection).
         let mut weak_all = std::mem::take(&mut self.weak_all);
         weak_all.retain(|&g| self.is_marked(g));
@@ -1196,6 +1227,10 @@ impl Heap {
     }
 }
 
+/// Marks more in a collection where nothing is left to follow. It gets the cells marked since the
+/// last call (all but leaves), `None` in the first one.
+pub type MarkMore<'a> = &'a mut dyn FnMut(&mut Heap, Option<&[Gc]>) -> bool;
+
 /// A collection's marking state, apart from the space so the tracer can borrow a cell while it
 /// marks the cell's children (see [`Space::mark_shared`]).
 #[derive(Default)]
@@ -1241,6 +1276,31 @@ impl Marker {
 trait Edge {
     /// Handles an edge to `g`.
     fn edge(&mut self, g: Gc);
+
+    /// Handles something that belongs to a realm. (Marking has nothing to do for it.)
+    #[inline]
+    fn realm(&mut self, _: RealmUse) {}
+}
+
+/// Names a realm that something in the heap needs without having its cells.
+pub(crate) enum RealmUse {
+    /// A function's or a suspended frame's.
+    Index(u32),
+    /// That of a builtin method that was not used yet.
+    Builtin(u32),
+    /// That of an accessor that was not used yet.
+    Accessor(u32),
+}
+
+/// Collecting the realms.
+struct RealmUses<F>(F);
+
+impl<F: FnMut(RealmUse)> Edge for RealmUses<F> {
+    fn edge(&mut self, _: Gc) {}
+
+    fn realm(&mut self, realm: RealmUse) {
+        (self.0)(realm);
+    }
 }
 
 /// Marking through a collection's edges.
@@ -1283,7 +1343,9 @@ fn visit_value(f: &mut impl Edge, v: &Value) {
 fn visit_slot(f: &mut impl Edge, s: &Slot) {
     match s {
         Slot::Data(v) => visit_opt(f, v.as_cell()),
-        Slot::LazyPrototype | Slot::LazyBuiltin(_) | Slot::LazyAccessor(_) => {}
+        Slot::LazyPrototype => {}
+        Slot::LazyBuiltin(index) => f.realm(RealmUse::Builtin(*index)),
+        Slot::LazyAccessor(index) => f.realm(RealmUse::Accessor(*index)),
         Slot::Accessor { get, set } => {
             visit_opt(f, *get);
             visit_opt(f, *set);
@@ -1293,6 +1355,7 @@ fn visit_slot(f: &mut impl Edge, s: &Slot) {
 
 fn visit_generator(f: &mut impl Edge, g: &GeneratorData) {
     if let Some(fr) = &g.frame {
+        f.realm(RealmUse::Index(fr.realm));
         for v in &fr.regs {
             visit_opt(f, v.as_cell());
         }
@@ -1366,6 +1429,8 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
                     // The pair cell is a leaf: its functions are traced here.
                     f.edge(space.cell_of_payload(pair));
                     visit_slot(f, &s.unpack());
+                } else {
+                    visit_slot(f, &s.unpack());
                 }
             }
         }
@@ -1392,6 +1457,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
     }
     match &o.kind {
         ObjectKind::Function(c) => {
+            f.realm(RealmUse::Index(c.realm));
             visit_opt(f, c.env);
             visit_opt(f, c.home);
             for fr in c.fields() {
@@ -1410,6 +1476,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
             }
         }
         ObjectKind::Native(n) => {
+            f.realm(RealmUse::Index(n.realm));
             external += n.data.capacity() * size_of::<Value>();
             for v in &n.data {
                 visit_value(f, v);

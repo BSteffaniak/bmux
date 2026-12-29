@@ -2379,9 +2379,12 @@ impl Runtime {
                             _ => break 'body,
                         };
                         let object = self.template_object(&t)?;
-                        let code = Rc::downgrade(&code);
-                        self.template_cache
-                            .insert(key, super::TemplateObject { code, object });
+                        let made = super::TemplateObject {
+                            code: Rc::downgrade(&code),
+                            object,
+                            realm: self.realm,
+                        };
+                        self.template_cache.insert(key, made);
                         Value::Object(object)
                     };
                     r!(dst) = Val::from(v);
@@ -4776,7 +4779,9 @@ impl Runtime {
             .map(|(_, p)| p.slot);
         match slot {
             Some(Slot::LazyBuiltin(index)) => {
-                let entry = self.lazy_builtins[index as usize];
+                let Some(entry) = self.lazy_builtins.get(index) else {
+                    return Value::Undefined;
+                };
                 // The function's name is its key (`define_method` interned it).
                 let name = if self.atoms.is_symbol(atom) {
                     let description = self.atoms.description(atom);

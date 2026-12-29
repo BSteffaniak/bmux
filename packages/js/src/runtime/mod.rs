@@ -83,6 +83,8 @@ pub(crate) struct TemplateObject {
     /// The code with the template: while this refers to it, no other code has its address.
     pub(crate) code: std::rc::Weak<crate::bytecode::FunctionCode>,
     pub(crate) object: Gc,
+    /// The realm it was made in, which need not live for it.
+    pub(crate) realm: u32,
 }
 
 /// A builtin method created on first access (see `Slot::LazyBuiltin`). Its name is the key of
@@ -111,6 +113,51 @@ pub(crate) struct LazyAccessor {
     pub(crate) set: Option<crate::object::HostId>,
     /// The realm whose object holds the slot: the functions are made in that realm.
     pub(crate) realm: u32,
+}
+
+/// Functions to create on first access, by the index in the slot that will have each.
+#[derive(Clone)]
+pub(crate) struct LazyTable<T> {
+    entries: Vec<T>,
+    /// The indexes that no slot has any more.
+    free: Vec<u32>,
+}
+
+impl<T: Copy> LazyTable<T> {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+            free: Vec::new(),
+        }
+    }
+
+    pub(crate) fn add(&mut self, entry: T) -> u32 {
+        if let Some(index) = self.free.pop() {
+            self.entries[index as usize] = entry;
+            return index;
+        }
+        self.entries.push(entry);
+        u32::try_from(self.entries.len() - 1).expect("fewer than 2^32 functions")
+    }
+
+    pub(crate) fn get(&self, index: u32) -> Option<T> {
+        self.entries.get(index as usize).copied()
+    }
+
+    /// The entry of a slot.
+    pub(crate) fn at(&mut self, index: u32) -> &mut T {
+        &mut self.entries[index as usize]
+    }
+
+    /// Gives back the entries that `is_dead` picks.
+    fn free(&mut self, is_dead: impl Fn(&T) -> bool) {
+        let known: std::collections::BTreeSet<u32> = self.free.iter().copied().collect();
+        for (index, entry) in (0..).zip(&self.entries) {
+            if is_dead(entry) && !known.contains(&index) {
+                self.free.push(index);
+            }
+        }
+    }
 }
 
 /// Runtime ids (0 is never used).
@@ -541,6 +588,12 @@ pub struct Runtime {
     pub(crate) realm: u32,
     /// Every realm's state, by index; `None` at the current realm's index.
     pub(crate) realms: Vec<Option<Box<realm::RealmState>>>,
+    /// The contexts by the object that each shows (see `runtime::context`).
+    pub(crate) contexts: BTreeMap<Gc, u32>,
+    /// The indexes of contexts that were freed.
+    pub(crate) free_realms: Vec<u32>,
+    /// The realms that host code is in ([`Runtime::with_realm`]).
+    pub(crate) entered: Vec<u32>,
     /// The last global lexical version handed out (see `Runtime::next_global_lex_version`).
     pub(crate) global_lex_counter: u32,
     /// The realm that was current when the innermost `run` started (its entry frame's caller).
@@ -588,9 +641,9 @@ pub struct Runtime {
     /// matches, once a process has made 2^32 runtimes.
     pub(crate) id: u32,
     /// Builtin methods not created yet (`Slot::LazyBuiltin` indexes).
-    pub(crate) lazy_builtins: Vec<LazyBuiltin>,
+    pub(crate) lazy_builtins: LazyTable<LazyBuiltin>,
     /// Host accessor pairs not created yet (`Slot::LazyAccessor` indexes).
-    pub(crate) lazy_accessors: Vec<LazyAccessor>,
+    pub(crate) lazy_accessors: LazyTable<LazyAccessor>,
     /// Each realm's host data ([`Runtime::set_realm_host_data`]), by realm id.
     pub(crate) realm_host_data: Vec<Option<Rc<dyn std::any::Any>>>,
     /// The interned `typeof` results (see `ops::TYPEOF_NAMES`).
@@ -767,6 +820,9 @@ impl Runtime {
             global: Gc::new(0),
             realm: 0,
             realms: vec![None],
+            contexts: BTreeMap::new(),
+            free_realms: Vec::new(),
+            entered: Vec::new(),
             global_lex_counter: 1,
             run_caller_realm: 0,
             native_caller: (u32::MAX, 0),
@@ -789,9 +845,9 @@ impl Runtime {
             in_native: true,
             pin_base: 0,
             typeof_atoms,
-            lazy_builtins: Vec::with_capacity(512),
+            lazy_builtins: LazyTable::with_capacity(512),
             realm_host_data: Vec::new(),
-            lazy_accessors: Vec::new(),
+            lazy_accessors: LazyTable::with_capacity(0),
             id: u32::try_from(NEXT_RUNTIME_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 .unwrap_or(0),
             native_depth: 0,
@@ -1065,8 +1121,7 @@ impl Runtime {
             );
             return;
         };
-        let index = u32::try_from(self.lazy_builtins.len()).expect("fewer than 2^32 builtins");
-        self.lazy_builtins.push(LazyBuiltin {
+        let index = self.lazy_builtins.add(LazyBuiltin {
             f: LazyFn::Host(id),
             length,
             realm: self.realm,
@@ -1110,8 +1165,7 @@ impl Runtime {
             self.define_accessor(obj, k, getter, setter, attrs);
             return;
         };
-        let index = u32::try_from(self.lazy_accessors.len()).expect("fewer than 2^32 accessors");
-        self.lazy_accessors.push(LazyAccessor {
+        let index = self.lazy_accessors.add(LazyAccessor {
             get,
             set,
             realm: self.realm,
@@ -1136,7 +1190,7 @@ impl Runtime {
         atom: crate::value::Atom,
         index: u32,
     ) -> (Option<Gc>, Option<Gc>) {
-        let Some(entry) = self.lazy_accessors.get(index as usize).copied() else {
+        let Some(entry) = self.lazy_accessors.get(index) else {
             return (None, None);
         };
         let Some((_, p)) = self.heap.obj(holder).get_named(&self.shapes, atom) else {
@@ -1760,8 +1814,17 @@ impl Runtime {
         self.regexp_fast
             .trim_compiled(self.max_heap.map_or(usize::MAX, |max| max / 8));
         self.heap.prepare_collection(!major);
-        self.mark_roots();
-        let freed_cells = self.heap.finish_collection();
+        // Contexts that may be garbage: only a major collection finds out.
+        let mut unreached = if major {
+            self.contexts_not_running()
+        } else {
+            BTreeMap::new()
+        };
+        self.mark_roots(&unreached);
+        let freed_cells = self.finish_collection(&mut unreached);
+        for realm in unreached.into_keys() {
+            self.free_context(realm);
+        }
         if self.heap.take_freed_proto() {
             self.shapes.bump_epoch();
         }
@@ -1798,7 +1861,8 @@ impl Runtime {
     }
 
     /// Marks every root the runtime holds (the heap traces from them).
-    fn mark_roots(&mut self) {
+    /// `unreached` are contexts of which nobody knows yet that they are roots, too.
+    fn mark_roots(&mut self, unreached: &BTreeMap<u32, Gc>) {
         let heap = &mut self.heap;
         for v in &self.stack {
             heap.mark_val(v);
@@ -1830,7 +1894,9 @@ impl Runtime {
         self.template_cache
             .retain(|_, template| template.code.strong_count() > 0);
         for template in self.template_cache.values() {
-            heap.mark(template.object);
+            if !unreached.contains_key(&template.realm) {
+                heap.mark(template.object);
+            }
         }
         for b in self.global_lex.values() {
             heap.mark_value(&b.value);
@@ -1862,7 +1928,7 @@ impl Runtime {
         }
         self.intrinsics.mark(heap);
         self.regexp_fast.realm.mark(heap);
-        realm::mark_states(&self.realms, heap);
+        realm::mark_states(&self.realms, unreached, heap);
         self.modules.mark(heap);
         for g in self.atoms.cells() {
             heap.mark(g);

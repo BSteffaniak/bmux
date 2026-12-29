@@ -2055,6 +2055,9 @@ pub struct FunctionCode {
     /// This runtime's instances of the functions in [`Code::consts`] (by constant index), made
     /// on first use: every closure of one function shares its caches.
     nested: OnceCell<Nested>,
+    /// The realm the instance runs in, once it ran ([`FunctionCode::check_realm`]).
+    #[cfg(debug_assertions)]
+    realm: Cell<Option<u32>>,
 }
 
 /// The fields of a [`Code`] calls read, copied into its [`FunctionCode`] (they change when a
@@ -2163,6 +2166,7 @@ impl Drop for Nested {
 }
 
 // Every instantiated function has one: it fits a 96-byte allocation with the `Rc` counts.
+#[cfg(not(debug_assertions))]
 const _: () = assert!(std::mem::size_of::<FunctionCode>() <= 80);
 
 impl std::ops::Deref for FunctionCode {
@@ -2188,7 +2192,27 @@ impl FunctionCode {
             placeholder: OnceCell::new(),
             slack: Slack::default(),
             nested: OnceCell::new(),
+            #[cfg(debug_assertions)]
+            realm: Cell::new(None),
         })
+    }
+
+    /// Asserts in debug builds that an instance runs in one realm only: its caches name globals
+    /// by where they are in the tables of that realm, and its tagged templates have their objects
+    /// from it. (The [`Code`] behind it may serve any number of realms.)
+    #[inline]
+    pub(crate) fn check_realm(&self, realm: u32) {
+        #[cfg(debug_assertions)]
+        {
+            let ran_in = self.realm.replace(Some(realm));
+            assert!(
+                ran_in.is_none_or(|r| r == realm),
+                "{:?} ran in realm {ran_in:?} and runs in {realm}",
+                self.name
+            );
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = realm;
     }
 
     /// Makes this instance of a placeholder run `body`, the placeholder's body this runtime

@@ -152,6 +152,11 @@ too; other realms check nothing more for it. `tests/contexts.js` holds the cases
 - An index that a script sets is gone when the sandbox loses it.
 - What is deleted through a proxy is gone; Node may put it back.
 
+A context lives as long as something can reach it: its sandbox, its global object, or a function
+or suspended call of it. A major collection finds the others once everything else is marked, by
+the realms that the live cells name, and their indexes are used again. That pass over the heap
+is only made while there is a context that does not run. Realms of `create_realm` are never freed.
+
 `Runtime::set_rejection_tracking(true)` turns on HTML's
 `HostPromiseRejectionTracker`: the
 runtime records promises rejected without a handler and handlers added to such

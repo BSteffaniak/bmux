@@ -6,9 +6,32 @@
 //! sets it at both, so it stays when the sandbox loses it; one that declares a variable makes it
 //! in the realm only. (Elements are only the sandbox's.) So a lookup asks two objects, which the
 //! inline caches of globals avoid: [`IcKind::Sandbox`] and [`IcKind::Context`].
+//!
+//! Unlike other realms, contexts are garbage at some time, and another takes the index of one
+//! that was. These things name a realm by its index, and keep the context or are gone with it:
+//!
+//! * In the heap, where a major collection looks for them once all else is marked
+//!   ([`RealmUse`]): functions of scripts and built-in ones, the frames of suspended generators
+//!   and async functions, and slots whose function was not made yet. Queued jobs, reactions of
+//!   promises, timers and other callbacks of the host all have a function or such a frame, and
+//!   the frames that an error has captured name none.
+//! * On the way: the frames that run and their callers, and the realms that host code entered
+//!   with [`Runtime::with_realm`]. (A built-in function that runs is in the heap.)
+//! * In tables of the runtime: a context with modules is never freed. Its state (with the
+//!   compile hook), its host data, its template objects and the entries for functions that were
+//!   not made yet go with it.
+//! * In the caches of code: a [`FunctionCode`] runs in one realm only, with the functions in it
+//!   ([`FunctionCode::check_realm`] asserts that). A script that runs in several realms is a new
+//!   instance in each run, as every way to run its text or its bytes makes one; what the runs
+//!   share, the compiled [`Code`](crate::bytecode::Code), names no realm. The caches need that:
+//!   one of a `let` of the global scope is just its place in the realm's table.
+//! * The sandbox, with which the host finds the context ([`Runtime::context_of`]).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::atoms::names;
 use crate::bytecode::{FunctionCode, GlobalIc, IcKind};
+use crate::heap::RealmUse;
 use crate::object::{ObjectKind, Slot};
 use crate::shape::{ACCESSOR, WEC};
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Val, Value};
@@ -24,7 +47,8 @@ const MAX_PROXIES: usize = 10_000;
 impl Runtime {
     /// Creates a realm whose global object shows `sandbox`: scripts read its properties as
     /// globals, and the globals they set become its properties. `None` if it is no object. The
-    /// current realm stays current.
+    /// current realm stays current. The context lives as long as anything uses it: the sandbox,
+    /// or a function made in it.
     pub fn create_context(&mut self, sandbox: &Value) -> Option<Realm> {
         let sandbox = sandbox.as_object()?;
         let rooted = self.scratch.len();
@@ -37,9 +61,97 @@ impl Runtime {
         // As with a prototype, a new name on it starts an epoch, which the caches of the names
         // it does not have compare.
         self.heap.mark_proto(sandbox);
+        self.contexts.insert(sandbox, realm.index());
         // From here on its realm holds it.
         self.scratch.truncate(rooted);
         Some(realm)
+    }
+
+    /// The context that shows `sandbox`.
+    #[must_use]
+    pub fn context_of(&self, sandbox: &Value) -> Option<Realm> {
+        let sandbox = sandbox.as_object()?;
+        self.contexts.get(&sandbox).copied().map(Realm::from_index)
+    }
+
+    /// The contexts, with their sandboxes, that are garbage unless a collection finds something
+    /// that needs them (see the list above).
+    pub(super) fn contexts_not_running(&self) -> BTreeMap<u32, Gc> {
+        let mut contexts: BTreeMap<_, _> = self.contexts.iter().map(|(g, r)| (*r, *g)).collect();
+        if contexts.is_empty() {
+            return contexts;
+        }
+        let running = [self.realm, self.run_caller_realm, self.native_caller.1];
+        let frames = self.frames.iter().map(|frame| frame.realm);
+        let entered = self.entered.iter().copied();
+        for realm in frames
+            .chain(running)
+            .chain(entered)
+            .chain(self.realms_of_modules())
+        {
+            contexts.remove(&realm);
+        }
+        contexts
+    }
+
+    /// Ends the marking of a collection: contexts of `unreached` that something needs are roots,
+    /// and leave it.
+    pub(super) fn finish_collection(&mut self, unreached: &mut BTreeMap<u32, Gc>) -> usize {
+        let Self {
+            heap,
+            realms,
+            template_cache,
+            lazy_builtins,
+            lazy_accessors,
+            ..
+        } = self;
+        heap.finish_collection(&mut |heap, found| {
+            if unreached.is_empty() {
+                return false;
+            }
+            let mut needed: BTreeSet<u32> = unreached
+                .iter()
+                .filter(|(_, sandbox)| heap.is_marked(**sandbox))
+                .map(|(realm, _)| *realm)
+                .collect();
+            if needed.len() < unreached.len() {
+                heap.for_each_realm_use(found, |realm| {
+                    needed.extend(match realm {
+                        RealmUse::Index(realm) => Some(realm),
+                        RealmUse::Builtin(index) => lazy_builtins.get(index).map(|e| e.realm),
+                        RealmUse::Accessor(index) => lazy_accessors.get(index).map(|e| e.realm),
+                    });
+                });
+            }
+            let before = unreached.len();
+            for realm in needed {
+                if unreached.remove(&realm).is_none() {
+                    continue;
+                }
+                if let Some(Some(state)) = realms.get(realm as usize) {
+                    state.mark(heap);
+                }
+                for template in template_cache.values() {
+                    if template.realm == realm {
+                        heap.mark(template.object);
+                    }
+                }
+            }
+            unreached.len() < before
+        })
+    }
+
+    /// Forgets a context that nothing needs any more.
+    pub(super) fn free_context(&mut self, realm: u32) {
+        self.contexts.retain(|_, r| *r != realm);
+        self.realms[realm as usize] = None;
+        if let Some(data) = self.realm_host_data.get_mut(realm as usize) {
+            *data = None;
+        }
+        self.template_cache.retain(|_, t| t.realm != realm);
+        self.lazy_builtins.free(|entry| entry.realm == realm);
+        self.lazy_accessors.free(|entry| entry.realm == realm);
+        self.free_realms.push(realm);
     }
 
     /// The object that `g` shows if it is the global object of a context.
