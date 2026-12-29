@@ -4,6 +4,7 @@ use std::time::Duration;
 use bmux_cli_args::{Args as _, Command, Error, Parser};
 use bmux_js_host::{Access, Limits, Place, Ports};
 
+use crate::node;
 use crate::settings::{Around, Settings};
 
 /// The value of `--allow-listen` without a port.
@@ -90,7 +91,18 @@ impl Cli {
         if Self::is_run(&arguments) {
             arguments.remove(1);
         }
-        Self::try_parse_from(arguments)
+        loop {
+            let cli = Self::try_parse_from(arguments.clone())?;
+            // The parser takes an option that it does not know for the script.
+            let at = arguments.len() - cli.script.len();
+            let is_ignored = cli.script.first().is_some_and(|first| {
+                arguments[at - 1] != "--" && node::changes_nothing(&first.to_string_lossy())
+            });
+            if !is_ignored {
+                return Ok(cli);
+            }
+            arguments.remove(at);
+        }
     }
 
     /// The options before the script in the `arguments` this was parsed from.
@@ -339,6 +351,31 @@ mod tests {
     #[test]
     fn unknown_options_are_errors() {
         assert!(parse(&["--nope", "a.js"]).is_err());
+        assert!(parse(&["--", "--enable-source-maps", "a.js"]).is_err());
+    }
+
+    #[test]
+    fn options_of_node_that_change_nothing_are_taken() {
+        let given = [
+            "--enable-source-maps",
+            "--max-heap",
+            "64",
+            "--no-warnings-x",
+            "a.js",
+        ];
+        assert!(parse(&given).is_err());
+        let given = [
+            "--enable-source-maps",
+            "--max-heap",
+            "64",
+            "--trace-warnings",
+            "a.js",
+            "--trace-warnings",
+        ];
+        let (program, limits) = parse(&given).unwrap();
+        assert_eq!(program, file("a.js", &["--trace-warnings"]));
+        assert_eq!(limits.heap_bytes, Some(64 << 20));
+        assert_eq!(parse(&["--trace-warnings"]).unwrap().0, Program::Inputs);
     }
 
     fn access(arguments: &[&str], settings: &Settings) -> Result<Access, String> {

@@ -553,8 +553,10 @@ reject with it. This works:
 - **`http2`**: `constants` and `getDefaultSettings`.
 - **`perf_hooks`**: `performance` with marks, measures and `PerformanceObserver`s of the two. Nothing
   else is recorded, and `supportedEntryTypes` says so. There is no `nodeTiming`, and `timerify` and
-  `eventLoopUtilization` throw.
-- **`v8`**: `serialize`, `deserialize` and their four classes, with the same bytes as Node,
+  `eventLoopUtilization` throw. `createHistogram` works, but a histogram cannot be sent to another
+  thread.
+- **`v8`**: `takeCoverage` and `stopCoverage` do nothing, and `NODE_V8_COVERAGE` neither: no coverage
+  is recorded. `serialize`, `deserialize` and their four classes, with the same bytes as Node,
   `startupSnapshot.isBuildingSnapshot`, and `getHeapStatistics` with what scripts hold and may hold
   (`total_heap_size`, `total_physical_size`, `total_available_size`, `used_heap_size` and
   `heap_size_limit`). Its other numbers are not known and 0.

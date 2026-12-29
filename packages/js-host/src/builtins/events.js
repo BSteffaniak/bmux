@@ -256,7 +256,7 @@
     if (typeof emitter?.on === "function") {
       if (options?.once) emitter.once(name, listener);
       else emitter.on(name, listener);
-      return () => emitter.removeListener(name, listener);
+      return () => emitter.removeListener?.(name, listener);
     }
     if (typeof emitter?.addEventListener === "function") {
       emitter.addEventListener(name, listener, options);

@@ -289,6 +289,12 @@ fn kind_by_start(name: &str) -> Kind {
     }
 }
 
+/// Whether an option of Node, without a value, changes nothing here. `bmux js` takes those, too:
+/// programs give them to the ones they start with `fork` and `process.execPath`.
+pub fn changes_nothing(option: &str) -> bool {
+    kind_by_start(option) == Kind::Ignored
+}
+
 /// Where an option was given.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {

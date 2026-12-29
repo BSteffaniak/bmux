@@ -18,6 +18,9 @@
 
   return lazily({
     getHeapStatistics,
+    // There is no coverage to write.
+    stopCoverage() {},
+    takeCoverage() {},
     GCProfiler: closed("v8.GCProfiler", undefined, "start stop"),
     promiseHooks: group("v8.promiseHooks", "createHook onInit onBefore onAfter onSettled"),
     startupSnapshot: {

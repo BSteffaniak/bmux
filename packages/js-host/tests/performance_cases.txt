@@ -163,3 +163,159 @@ told [ 'later' ] true 1 0
 InvalidModificationError 13 PerformanceObserver can not change to multiple observations
 InvalidModificationError 13 PerformanceObserver can not change to single observation
 kept z4 [ 'again' ]
+### how often numbers occurred
+const { createHistogram } = require("perf_hooks"), { inspect } = require("util"), h = createHistogram();
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+console.log(h, Object.prototype.toString.call(h), h.constructor.name, h.minBigInt, h.percentile(50));
+for (const value of [1, 5, 5, 1000, 123456, 2 ** 40]) h.record(value);
+h.record(5n);
+console.log(h, JSON.stringify(h), h.percentile(50), h.percentile(99), h.countBigInt, h.maxBigInt, h.minBigInt, h.exceedsBigInt, h.percentileBigInt(60), h.percentilesBigInt);
+for (const wrong of [() => h.record(0), () => h.record(1.5), () => h.record("a"), () => h.record(2 ** 53), () => h.record(0n), () => h.percentile(0), () => h.percentile(101), () => h.percentile("a"), () => createHistogram({ lowest: 0 }), () => createHistogram({ lowest: 5, highest: 9 }), () => createHistogram({ lowest: 5n, highest: 9n }), () => createHistogram({ figures: 6 }), () => createHistogram(1), () => h.add(1), () => new h.constructor()]) told(wrong);
+const g = createHistogram({ lowest: 1, highest: 1000, figures: 1 });
+for (let i = 1; i <= 1200; i++) g.record(i);
+console.log(g);
+h.add(g);
+console.log(h.count, h.mean.toFixed(6), h.stddev.toFixed(6), h.exceeds, h.percentiles);
+for (const options of [{ lowest: 10, highest: 1e6, figures: 2 }, { figures: 5 }, { lowest: 1000 }]) {
+  const e = createHistogram(options);
+  for (let i = 1, x = 7; i < 3000; i++) e.record(x = x * 16807 % 2147483647 >> i % 31 || 7);
+  console.log(e.min, e.max, e.mean.toFixed(4), e.stddev.toFixed(4), e.exceeds, e.percentiles, [0.001, 1, 10, 33.3, 50, 75, 99.9, 100].map((p) => e.percentile(p)));
+}
+h.reset();
+console.log(h.count, h.recordDelta(), h.count, h.recordDelta(), h.count, h.min > 0, inspect({ a: { b: { c: h } } }), inspect(h, { depth: 0 }).length);
+
+---
+Histogram {
+  min: 9223372036854776000,
+  max: 0,
+  mean: NaN,
+  exceeds: 0,
+  stddev: NaN,
+  count: 0,
+  percentiles: Map(1) { 100 => 0 }
+} [object Object] RecordableHistogram 9223372036854775807n 0
+Histogram {
+  min: 1,
+  max: 1100585369599,
+  mean: 157149803313.14285,
+  exceeds: 0,
+  stddev: 384936780467.39453,
+  count: 7,
+  percentiles: Map(5) {
+    0 => 1,
+    50 => 5,
+    75 => 123456,
+    87.5 => 1099511627776,
+    100 => 1099511627776
+  }
+} {"count":7,"min":1,"max":1100585369599,"mean":157149803313.14285,"exceeds":0,"stddev":384936780467.39453,"percentiles":{"0":1,"50":5,"75":123456,"100":1099511627776,"87.5":1099511627776}} 5 1100585369599 7n 1100585369599n 1n 0n 5n Map(5) {
+  0 => 1,
+  50 => 5,
+  75 => 123456,
+  87.5 => 1099511627776,
+  100 => 1099511627776
+}
+RangeError ERR_OUT_OF_RANGE The value of "val" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+RangeError ERR_OUT_OF_RANGE The value of "val" is out of range. It must be an integer. Received 1.5
+TypeError ERR_INVALID_ARG_TYPE The "val" argument must be of type number. Received type string ('a')
+RangeError ERR_OUT_OF_RANGE The value of "val" is out of range. It must be >= 1 && <= 9007199254740991. Received 9_007_199_254_740_992
+RangeError ERR_OUT_OF_RANGE value is out of range
+RangeError ERR_OUT_OF_RANGE The value of "percentile" is out of range. It must be > 0 && <= 100. Received 0
+RangeError ERR_OUT_OF_RANGE The value of "percentile" is out of range. It must be > 0 && <= 100. Received 101
+TypeError ERR_INVALID_ARG_TYPE The "percentile" argument must be of type number. Received type string ('a')
+RangeError ERR_OUT_OF_RANGE The value of "options.lowest" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+RangeError ERR_OUT_OF_RANGE The value of "options.highest" is out of range. It must be >= 10 && <= 9007199254740991. Received 9
+RangeError ERR_INVALID_ARG_VALUE The property 'options.highest' is invalid. Received 9n
+RangeError ERR_OUT_OF_RANGE The value of "options.figures" is out of range. It must be >= 1 && <= 5. Received 6
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of RecordableHistogram. Received type number (1)
+TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+Histogram {
+  min: 1,
+  max: 1023,
+  mean: 501.088,
+  exceeds: 200,
+  stddev: 288.79897551064823,
+  count: 1000,
+  percentiles: Map(9) {
+    0 => 1,
+    50 => 496,
+    75 => 736,
+    87.5 => 864,
+    93.75 => 928,
+    96.875 => 960,
+    98.4375 => 960,
+    99.21875 => 992,
+    100 => 992
+  }
+}
+1007 1092402297.652433 34648253820.885506 200 Map(12) {
+  0 => 1,
+  50 => 496,
+  75 => 736,
+  87.5 => 864,
+  93.75 => 928,
+  96.875 => 960,
+  98.4375 => 960,
+  99.21875 => 992,
+  99.609375 => 992,
+  99.8046875 => 123456,
+  99.90234375 => 1099511627776,
+  100 => 1099511627776
+}
+0 901119 63262.3287 155398.7265 967 Map(13) {
+  0 => 0,
+  50 => 0,
+  75 => 31360,
+  87.5 => 187392,
+  93.75 => 219136,
+  96.875 => 692224,
+  98.4375 => 692224,
+  99.21875 => 692224,
+  99.609375 => 692224,
+  99.8046875 => 692224,
+  99.90234375 => 692224,
+  99.951171875 => 897024,
+  100 => 897024
+} [
+       7,      7,     7,
+       7,      7, 31487,
+  696319, 901119
+]
+1 988663807 50498998.4208 182569726.9663 0 Map(7) {
+  0 => 1,
+  50 => 31429,
+  75 => 3228464,
+  87.5 => 59565056,
+  93.75 => 346073088,
+  96.875 => 988659712,
+  100 => 988659712
+} [ 1, 2, 7, 7, 31429, 3228479, 988663807, 988663807 ]
+0 988807167 50499146.2648 182555509.2331 0 Map(7) {
+  0 => 0,
+  50 => 31232,
+  75 => 3227648,
+  87.5 => 59539456,
+  93.75 => 346030080,
+  96.875 => 988282880,
+  100 => 988282880
+} [
+        511,       511,
+        511,       511,
+      31743,   3229695,
+  988807167, 988807167
+]
+0 undefined 0 undefined 1 true { a: { b: { c: [RecordableHistogram] } } } 18
+### nothing records coverage
+const v8 = require("v8");
+console.log(v8.takeCoverage(), v8.stopCoverage());
+
+---
+undefined undefined
+### an emitter that cannot take listeners off
+const { once } = require("events"), listeners = {};
+const emitter = { on(name, listener) { listeners[name] = listener; }, once(name, listener) { listeners[name] = listener; } };
+once(emitter, "x").then(console.log, (e) => console.log(e.name));
+listeners.x(1, 2);
+---
+[ 1, 2 ]
