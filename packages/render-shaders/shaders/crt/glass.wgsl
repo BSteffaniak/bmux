@@ -1,5 +1,25 @@
-// The tube itself: where each point of the glass looks at the picture, what the raster and the
-// mask leave of it, and the light around it. Works in linear light.
+// What of the tube stands still: where each point of the glass looks at the picture, what the
+// raster leaves of it, and the light around it. Works in linear light. `air.wgsl` draws what
+// moves over this and finishes it. While nothing moves, this is the whole tube.
+
+/// Whether `air.wgsl` follows, as the manifest's `when` has it.
+fn moves() -> bool {
+    return params.noise != 0.0 || params.flicker != 0.0 || params.jitter != 0.0
+        || params.sync_wobble != 0.0 || params.sweep != 0.0;
+}
+
+/// The brightest light `air.wgsl` gets from here. It gets the square root of it, which takes
+/// less work than the target's values and keeps dark tones apart as well as they do.
+fn headroom() -> f32 {
+    return select(1.0, 1.0 / max(1.0 - params.mask_strength, 0.25), params.mask != MASK_NONE);
+}
+
+/// Where a point of the glass looks at the picture: the manifest's warps without the jitter,
+/// which bends this picture instead of making it anew.
+fn still_warp(uv: vec2<f32>) -> vec2<f32> {
+    let placed = fx_scale_offset(uv, params.zoom, params.offset_x, params.offset_y);
+    return fx_barrel(placed, params.curvature);
+}
 
 fn raster_size() -> f32 {
     return max(params.line_height * frame.scale_factor, 2.0);
@@ -14,34 +34,46 @@ fn dot_uv(uv: vec2<f32>) -> vec2<f32> {
     return (floor(uv * size) + 0.5) / size;
 }
 
-fn channel(uv: vec2<f32>, spread: vec2<f32>) -> vec3<f32> {
+/// Light of the picture there. `gone` is what still glows of what was there before.
+fn channel(uv: vec2<f32>, gone: vec3<f32>) -> vec3<f32> {
     // Four samples across the dot, so that thin strokes do not fall between two of them.
     if params.low_resolution != 0 {
         let step = raster_size() * 0.25 / frame.target_size;
-        let a = textureSampleLevel(picture, picture_sampler, uv + spread + step, 0.0).rgb;
-        let b = textureSampleLevel(picture, picture_sampler, uv + spread - step, 0.0).rgb;
-        let c = textureSampleLevel(picture, picture_sampler, uv + spread + vec2<f32>(step.x, -step.y), 0.0).rgb;
-        let d = textureSampleLevel(picture, picture_sampler, uv + spread + vec2<f32>(-step.x, step.y), 0.0).rgb;
-        return fx_to_linear(a) * 0.25 + fx_to_linear(b) * 0.25 + fx_to_linear(c) * 0.25 + fx_to_linear(d) * 0.25;
+        let a = textureSampleLevel(composition, composition_sampler, uv + step, 0.0).rgb;
+        let b = textureSampleLevel(composition, composition_sampler, uv - step, 0.0).rgb;
+        let c = textureSampleLevel(composition, composition_sampler, uv + vec2<f32>(step.x, -step.y), 0.0).rgb;
+        let d = textureSampleLevel(composition, composition_sampler, uv + vec2<f32>(-step.x, step.y), 0.0).rgb;
+        return (fx_to_linear_fast(a + gone) + fx_to_linear_fast(b + gone)
+            + fx_to_linear_fast(c + gone) + fx_to_linear_fast(d + gone)) * 0.25;
     }
-    return fx_to_linear(textureSampleLevel(picture, picture_sampler, uv + spread, 0.0).rgb);
+    return fx_to_linear_fast(textureSampleLevel(composition, composition_sampler, uv, 0.0).rgb + gone);
 }
 
 /// The picture's light, and how opaque the window is there.
 fn read_picture(uv: vec2<f32>) -> vec4<f32> {
+    let at = dot_uv(uv);
+    var gone = vec3<f32>(0.0);
+    if params.persistence > 0.0 {
+        gone = textureSampleLevel(fading, fading_sampler, at, 0.0).rgb;
+    }
+    if params.aberration == 0.0 && params.rgb_shift == 0.0 {
+        let one = textureSampleLevel(composition, composition_sampler, uv, 0.0);
+        if params.low_resolution == 0 {
+            return vec4<f32>(fx_to_linear_fast(one.rgb + gone), one.a);
+        }
+        return vec4<f32>(channel(at, gone), one.a);
+    }
     let from_middle = uv * 2.0 - 1.0;
     let spread = (from_middle * params.aberration * dot(from_middle, from_middle) * 0.5
         + vec2<f32>(params.rgb_shift, 0.0)) * frame.scale_factor / frame.target_size;
-    let at = dot_uv(uv);
-    if all(spread == vec2<f32>(0.0)) && params.low_resolution == 0 {
-        let one = textureSampleLevel(picture, picture_sampler, uv, 0.0);
-        return vec4<f32>(fx_to_linear(one.rgb), one.a);
+    if params.low_resolution == 0 {
+        let middle = textureSampleLevel(composition, composition_sampler, uv, 0.0);
+        let red = textureSampleLevel(composition, composition_sampler, uv + spread, 0.0).r;
+        let blue = textureSampleLevel(composition, composition_sampler, uv - spread, 0.0).b;
+        return vec4<f32>(fx_to_linear_fast(vec3<f32>(red, middle.g, blue) + gone), middle.a);
     }
-    let alpha = textureSampleLevel(picture, picture_sampler, uv, 0.0).a;
-    if all(spread == vec2<f32>(0.0)) {
-        return vec4<f32>(channel(at, spread), alpha);
-    }
-    return vec4<f32>(channel(at, spread).r, channel(at, vec2<f32>(0.0)).g, channel(at, -spread).b, alpha);
+    let alpha = textureSampleLevel(composition, composition_sampler, uv, 0.0).a;
+    return vec4<f32>(channel(at + spread, gone).r, channel(at, gone).g, channel(at - spread, gone).b, alpha);
 }
 
 /// What the beam leaves dark between lines and dots. A bright line is wider than a dim one.
@@ -85,16 +117,6 @@ fn mask(position: vec2<f32>) -> vec3<f32> {
     return mix(vec3<f32>(1.0), open * gap * 1.8, params.mask_strength);
 }
 
-/// Sideways slide of a line, in parts of the width.
-fn wobble(y: f32) -> f32 {
-    if params.sync_wobble == 0.0 {
-        return 0.0;
-    }
-    let slow = fx_noise(vec2<f32>(y * 6.0, frame.time * 1.3), 3.0) - 0.5;
-    let line = fx_noise(vec2<f32>(y * frame.target_size.y / raster_size(), frame.time * 8.0), 5.0) - 0.5;
-    return (slow * 1.4 + line * 0.6) * params.sync_wobble * frame.scale_factor / frame.target_size.x;
-}
-
 fn case_color(uv: vec2<f32>, position: vec2<f32>) -> vec3<f32> {
     if params.bezel == BEZEL_NONE {
         return vec3<f32>(0.0);
@@ -118,23 +140,26 @@ fn phosphor_tint(amount: f32) -> vec3<f32> {
 }
 
 fn effect(pixel: FxPixel) -> vec4<f32> {
-    let glass = fx_warp(pixel.uv);
-    let uv = vec2<f32>(glass.x + wobble(glass.y), glass.y);
+    let uv = still_warp(pixel.uv);
     // How much of this point the picture covers: 1 inside, with a soft edge of about a pixel.
-    let edge = (0.5 - abs(glass - 0.5)) * frame.target_size;
+    let edge = (0.5 - abs(uv - 0.5)) * frame.target_size;
     let flat = params.curvature == 0.0 && params.zoom == 1.0
         && params.offset_x == 0.0 && params.offset_y == 0.0;
     let inside = select(clamp(min(edge.x, edge.y) + 0.5, 0.0, 1.0), 1.0, flat);
 
     // Beside the glass there is only the case.
     if inside == 0.0 {
-        return vec4<f32>(fx_to_srgb(clamp(case_color(glass, pixel.position), vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
+        let color = clamp(case_color(uv, pixel.position), vec3<f32>(0.0), vec3<f32>(1.0));
+        if moves() {
+            return vec4<f32>(sqrt(color / headroom()), 1.0);
+        }
+        return vec4<f32>(fx_to_srgb(color), 1.0);
     }
 
     let read = read_picture(uv);
     var color = read.rgb;
     if params.burn_in > 0.0 {
-        let ghost = fx_to_linear(textureSampleLevel(burned, burned_sampler, uv, 0.0).rgb);
+        let ghost = fx_to_linear_fast(textureSampleLevel(burned, burned_sampler, uv, 0.0).rgb);
         color = max(color, ghost * params.burn_in * 0.35);
     }
     color *= raster(uv, fx_luma(color));
@@ -146,7 +171,7 @@ fn effect(pixel: FxPixel) -> vec4<f32> {
     let grey = fx_luma(color);
     color = mix(vec3<f32>(grey), color, params.saturation);
     if params.monochrome > 0.0 {
-        let tint = fx_to_linear(params.phosphor_color.rgb);
+        let tint = textureLoad(tone, vec2<i32>(0, 0), 0).rgb;
         let single = mix(tint * grey * 1.25, vec3<f32>(grey), smoothstep(0.7, 2.5, grey) * 0.5);
         color = mix(max(color, vec3<f32>(0.0)), single, params.monochrome);
         color += mix(vec3<f32>(0.5), tint, params.monochrome) * params.background_glow * 0.25;
@@ -154,35 +179,28 @@ fn effect(pixel: FxPixel) -> vec4<f32> {
         color += params.background_glow * 0.125;
     }
 
-    if params.sweep > 0.0 {
-        let band = fract(uv.y - frame.time * 0.12);
-        color *= 1.0 + params.sweep * 0.6 * smoothstep(0.75, 1.0, band);
-        color += phosphor_tint(1.0) * params.sweep * 0.02 * smoothstep(0.85, 1.0, band);
-    }
-    if params.noise > 0.0 {
-        // A new piece of the noise for every frame.
-        let frame_bits = fx_random(u32(max(frame.frame, 0)));
-        let shift = vec2<f32>(f32(frame_bits & 255u), f32((frame_bits >> 8u) & 255u));
-        let place = (floor(pixel.position / frame.scale_factor) + shift) / 256.0;
-        let grit = textureSampleLevel(grain, grain_sampler, place, 0.0).r - 0.5;
-        color += phosphor_tint(1.0) * grit * params.noise * (0.05 + 0.35 * grey);
-    }
-    if params.flicker > 0.0 {
-        color *= 1.0 + fx_flicker(3.0) * params.flicker * 0.5;
-    }
-    color *= mask(pixel.position);
-
     color = max(color, vec3<f32>(0.0)) * params.brightness;
+    var corners = 1.0;
+    if params.vignette > 0.0 {
+        let place = uv * (1.0 - uv);
+        corners = mix(1.0, pow(clamp(place.x * place.y * 16.0, 0.0, 1.0), 0.35), params.vignette);
+    }
+    let alpha = mix(1.0, read.a, inside);
+    if moves() {
+        color *= corners;
+        if inside < 1.0 {
+            color = mix(case_color(uv, pixel.position), color, inside);
+        }
+        return vec4<f32>(sqrt(clamp(color / headroom(), vec3<f32>(0.0), vec3<f32>(1.0))), alpha);
+    }
+
+    color *= mask(pixel.position);
     if params.contrast != 1.0 {
         color = pow(color, vec3<f32>(params.contrast));
     }
-    if params.vignette > 0.0 {
-        let corners = glass * (1.0 - glass);
-        color *= mix(1.0, pow(clamp(corners.x * corners.y * 16.0, 0.0, 1.0), 0.35), params.vignette);
-    }
-
+    color *= corners;
     if inside < 1.0 {
-        color = mix(case_color(glass, pixel.position), color, inside);
+        color = mix(case_color(uv, pixel.position), color, inside);
     }
     // A window behind the viewer: a soft patch of light at the upper left.
     if params.ambient > 0.0 {
@@ -190,6 +208,5 @@ fn effect(pixel: FxPixel) -> vec4<f32> {
         color += vec3<f32>(0.9, 0.95, 1.0) * params.ambient * 0.05
             * (0.4 + 0.6 * smoothstep(0.6, 0.0, patch_distance)) * inside;
     }
-
-    return vec4<f32>(fx_to_srgb(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), mix(1.0, read.a, inside));
+    return vec4<f32>(fx_to_srgb(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), alpha);
 }

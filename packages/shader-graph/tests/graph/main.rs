@@ -1,5 +1,6 @@
 //! Effects drawn on a software adapter.
 
+mod kept;
 mod looks;
 mod support;
 

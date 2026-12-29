@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use bmux_render_shaders::{
-    AnimationMode, Duration, Limits, Origin, ParameterValues, RawValue, ShaderError, ShaderPackage, TargetKind, Value,
+    AnimationMode, Duration, Limits, Origin, ParameterValues, RawValue, ShaderError, ShaderPackage,
+    TargetKind, Value,
 };
 use proptest::prelude::*;
 
@@ -235,8 +236,16 @@ fn passes_say_when_they_settle_and_rest() {
         ("settle_ms = -1.0", "", "not a number of milliseconds"),
         ("settle_ms = \"gone\"", "", "names the parameter `gone`"),
         ("", "settle_ms = 10.0", "`settle_ms`"),
-        ("", "when = [\"shake\"]", "the last pass can have `when` only if"),
-        ("", "inputs = [\"still\"]\nwhen = [\"shake|gone\"]", "`gone`"),
+        (
+            "",
+            "when = [\"shake\"]",
+            "the last pass can have `when` only if",
+        ),
+        (
+            "",
+            "inputs = [\"still\"]\nwhen = [\"shake|gone\"]",
+            "`gone`",
+        ),
     ] {
         let text = problems(rest(first, last));
         assert!(text.contains(expected), "{expected} is not in\n{text}");

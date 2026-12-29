@@ -34,7 +34,7 @@ const SHADERS: [(&str, Content); 11] = [
     directory!("bloom": "shader.toml" "bright.wgsl" "down.wgsl" "up.wgsl" "add.wgsl"),
     file!("chromatic"),
     file!("color-vision"),
-    directory!("crt": "shader.toml" "afterglow.wgsl" "burn.wgsl" "first.wgsl" "down.wgsl" "up.wgsl" "tube.wgsl" "bezel.png"),
+    directory!("crt": "shader.toml" "afterglow.wgsl" "burn.wgsl" "first.wgsl" "down.wgsl" "up.wgsl" "fading.wgsl" "glass.wgsl" "tone.wgsl" "signal.wgsl" "air.wgsl" "bezel.png"),
     file!("cursor-trail"),
     file!("film-grain"),
     file!("focus-dim"),
