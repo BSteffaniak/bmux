@@ -11,7 +11,7 @@ use bmux_js::{JsResult, Runtime, Value};
 use bmux_wipe::WipeOnDrop;
 use subtle::ConstantTimeEq as _;
 
-use super::files::Define;
+use super::files::{Define, given};
 use super::{Unreachable, copied, reach};
 use crate::digests::{Hash, NAMES, Running, ScryptCost};
 use crate::host::State;
@@ -121,7 +121,7 @@ fn define_hashes(define: &mut Define<'_>) {
         match args.get(1) {
             Some(Value::String(text)) => hash.borrow_mut().update(rt.string_text(*text).as_bytes()),
             value => match reach(rt, value) {
-                Ok(bytes) => hash.borrow_mut().update(bytes),
+                Ok(bytes) => hash.borrow_mut().update(&bytes),
                 Err(_) => return Err(Unreachable::thrown(rt)),
             },
         }
@@ -145,7 +145,7 @@ fn define_hashes(define: &mut Define<'_>) {
     // Of bytes with the same length.
     define.now("equal", |rt, _, args| {
         let same = match (reach(rt, args.first()), reach(rt, args.get(1))) {
-            (Ok(a), Ok(b)) => a.ct_eq(b).into(),
+            (Ok(a), Ok(b)) => a.ct_eq(&b).into(),
             _ => return Err(Unreachable::thrown(rt)),
         };
         Ok(Value::Bool(same))
@@ -217,13 +217,15 @@ fn define_random(define: &mut Define<'_>) {
         if size == 0 {
             return Ok(Value::Undefined);
         }
-        let all = args.first().and_then(|into| rt.bytes_of_mut(into));
-        let part = all.and_then(|all| all.get_mut(from..from.checked_add(size)?));
+        let part = from..from.saturating_add(size);
+        let filled = rt.change_bytes_of(&given(args, 0), part, |part| {
+            state.machine.fill_random(part)
+        });
         // Nothing may go on with bytes that are not random.
-        let Some(part) = part else {
+        let Some(filled) = filled else {
             return Err(Unreachable::thrown(rt));
         };
-        if let Err(error) = state.machine.fill_random(part) {
+        if let Err(error) = filled {
             let message = format!("The system has no random bytes: {error}");
             return Err(Throw::Value(rt.new_error("Error", &message)));
         }

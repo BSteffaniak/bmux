@@ -408,12 +408,13 @@ undefined
 (async () => {
   const { port1, port2 } = new MessageChannel();
   port1.postMessage("before");
-  const worker = run("parentPort.once('message', ({ port }) => { port.on('message', (m) => { port.postMessage(m + '!'); if (m === 'after') port.close(); }); })");
+  const worker = run("parentPort.on('message', ({ port }) => { if (!port) process.exit(); port.on('message', (m) => { port.postMessage(m + '!'); if (m === 'after') port.close(); }); })");
   port1.on("message", (m) => console.log("port", m));
   worker.postMessage({ port: port2 }, [port2]);
   port1.postMessage("after");
   await heard(port1, "close");
   console.log("closed");
+  worker.postMessage({});
   await worker.ended;
 })();
 ---
@@ -655,6 +656,7 @@ exit 0
   other.port2.postMessage(1);
   other.port2.close();
 })();
+
 ---
 { message: 1 } undefined
 closed
@@ -667,3 +669,154 @@ exit 0
 { message: 1 } undefined
 closed
 own close
+### memory that threads share
+(async () => {
+  const shared = new SharedArrayBuffer(96), numbers = new Int32Array(shared), small = new Uint16Array(shared, 32, 16), big = new BigInt64Array(shared, 80);
+  const all = Array.from({ length: 4 }, (_, i) => run(`
+    const { numbers, small, big } = workerData;
+    for (let i = 0; i < 5000; i++) {
+      Atomics.add(numbers, 0, 1); Atomics.sub(numbers, 1, 1); Atomics.add(small, 1, 3); Atomics.add(big, 0, 2n);
+      Atomics.xor(numbers, 2, 1 << (i % 8)); Atomics.or(numbers, 3, 1 << ${i}); Atomics.and(numbers, 4, ~(1 << ${i}));
+      let old; do { old = Atomics.load(small, 5); } while (Atomics.compareExchange(small, 5, old, old + 1) !== old);
+    }
+    small[${i} + 8] = ${i} + 1;`, { workerData: { numbers, small, big } }, ""));
+  numbers[4] = -1;
+  await Promise.all(all.map((worker) => new Promise((resolve) => worker.removeAllListeners().on("exit", resolve))));
+  console.log(numbers.subarray(0, 4), numbers[4] & 15, small, big);
+})();
+
+---
+Int32Array(4) [ 20000, -20000, 0, 15 ] 0 Uint16Array(16) [
+  0, 60000, 0, 0,
+  0, 20000, 0, 0,
+  1,     2, 3, 4,
+  0,     0, 0, 0
+] BigInt64Array(2) [ 40000n, 0n ]
+### a thread waits for another
+(async () => {
+  const flags = new Int32Array(new SharedArrayBuffer(16));
+  const worker = new Worker(`const { workerData: flags, parentPort } = require("worker_threads");
+    parentPort.postMessage([Atomics.wait(flags, 0, 1), Atomics.wait(flags, 3, 0, 1), Atomics.wait(flags, 0, 0)]);
+    Atomics.store(flags, 1, 7); Atomics.notify(flags, 1);
+    parentPort.postMessage(Atomics.wait(flags, 2, 0, Infinity));`, { eval: true, workerData: flags });
+  const first = heard(worker, "message");
+  while (Atomics.notify(flags, 0) === 0);
+  console.log(["ok", "not-equal"].includes(Atomics.wait(flags, 1, 0)), flags[1]);
+  console.log(await first);
+  while (Atomics.notify(flags, 2, 3) === 0);
+  console.log(await heard(worker, "message"));
+  const start = performance.now();
+  console.log(Atomics.wait(flags, 3, 0, 30), performance.now() - start >= 29, Atomics.wait(flags, 3, 0, -5), Atomics.wait(new BigInt64Array(flags.buffer), 1, 5n));
+  for (const wrong of [() => Atomics.wait(new Int32Array(4), 0, 0), () => Atomics.wait(new Int16Array(flags.buffer), 0, 0), () => Atomics.wait(flags, 9, 0)]) console.log(attempt(wrong)[0]);
+  console.log(Atomics.notify(new Int32Array(4), 0), Atomics.notify(flags, 0, 0), Atomics.isLockFree(4));
+})();
+
+---
+true 7
+[ 'not-equal', 'timed-out', 'ok' ]
+ok
+timed-out true timed-out not-equal
+TypeError
+TypeError
+RangeError
+0 0 true
+### a thread that waits forever is ended
+(async () => {
+  const worker = run("tell(1); Atomics.wait(workerData, 0, 0); tell(2)", { workerData: new Int32Array(new SharedArrayBuffer(4)) });
+  await heard(worker, "message");
+  setTimeout(async () => console.log(await worker.terminate()), 30);
+})();
+
+---
+online
+message [ 1 ]
+exit 1
+1
+### shared memory grows for all
+(async () => {
+  const shared = new SharedArrayBuffer(4, { maxByteLength: 16 }), view = new Uint8Array(shared);
+  const worker = run("const v = new Uint8Array(workerData); parentPort.once('message', () => { tell(workerData.byteLength, workerData.growable, v.length, v[11]); workerData.grow(16); v[15] = 4; tell('grown'); })", { workerData: shared });
+  shared.grow(12);
+  view[11] = 9;
+  worker.postMessage(0);
+  await heard(worker, "message");
+  await worker.ended;
+  console.log(shared.byteLength, view.length, view[15], attempt(() => shared.grow(12))[0], attempt(() => shared.grow(17))[0]);
+})();
+
+---
+online
+message [ 12, true, 12, 9 ]
+message [ 'grown' ]
+exit 0
+16 16 4 RangeError RangeError
+### shared memory in each message
+(async () => {
+  const shared = new SharedArrayBuffer(8), view = new Uint8Array(shared, 1, 4);
+  view.set([1, 2, 3, 4]);
+  const clone = structuredClone({ shared, view, again: shared });
+  view[0] = 9;
+  console.log(clone, clone.shared === clone.again, clone.view.buffer === clone.shared, clone.shared === shared);
+  const { port1, port2 } = new MessageChannel();
+  port1.postMessage({ view, data: new DataView(shared, 2) });
+  const { message } = receiveMessageOnPort(port2);
+  message.data.setUint8(0, 77);
+  console.log(view, message.view, attempt(() => port1.postMessage(1, [shared])));
+  const channel = new BroadcastChannel("shared"), worker = run("const c = new BroadcastChannel('shared'); c.onmessage = ({ data }) => { data[1]++; c.postMessage(data); c.close(); }; tell('ready')");
+  await heard(worker, "message");
+  channel.postMessage(view);
+  await new Promise((resolve) => { channel.onmessage = ({ data }) => { console.log(data, view); channel.close(); resolve(); }; });
+  await worker.ended;
+})();
+
+---
+{
+  shared: SharedArrayBuffer {
+    [Uint8Contents]: <00 09 02 03 04 00 00 00>,
+    [byteLength]: 8
+  },
+  view: Uint8Array(4) [ 9, 2, 3, 4 ],
+  again: SharedArrayBuffer {
+    [Uint8Contents]: <00 09 02 03 04 00 00 00>,
+    [byteLength]: 8
+  }
+} true true false
+Uint8Array(4) [ 9, 77, 3, 4 ] Uint8Array(4) [ 9, 77, 3, 4 ] [ 'DataCloneError', 25, 'Found invalid value in transferList.' ]
+online
+message [ 'ready' ]
+Uint8Array(4) [ 9, 78, 3, 4 ] Uint8Array(4) [ 9, 78, 3, 4 ]
+exit 0
+### what works with shared bytes
+const shared = new SharedArrayBuffer(32), bytes = Buffer.from(shared), fs = require("fs"), crypto = require("crypto"), file = require("path").join(require("os").tmpdir(), `bmux-js-shared-${process.pid}`);
+console.log(bytes.write("héllo wörld", 2), bytes.toString("utf8", 2, 15), bytes.indexOf("w"), bytes.subarray(2, 7).toString("hex"));
+bytes.writeDoubleBE(1.5, 16); bytes.writeInt32LE(-7, 24); bytes.fill("ab", 28);
+console.log(bytes.readDoubleBE(16), bytes.readInt32LE(24), bytes.compare(Buffer.from(shared.slice(0))), Buffer.concat([bytes.subarray(26)]), shared);
+bytes.copy(bytes, 0, 26, 32); bytes.subarray(0, 4).swap16();
+console.log(bytes.subarray(0, 8), bytes.equals(new Uint8Array(shared)));
+fs.writeFileSync(file, bytes);
+const other = new Uint8Array(new SharedArrayBuffer(8)), fd = fs.openSync(file, "r");
+console.log(fs.readSync(fd, other, 1, 6, 16), other, fs.readFileSync(file).equals(bytes));
+fs.closeSync(fd); fs.unlinkSync(file);
+console.log(crypto.createHash("sha1").update(bytes).digest("hex"), crypto.randomFillSync(new Uint8Array(new SharedArrayBuffer(64))).some((byte) => byte !== 0));
+const numbers = new Float64Array(new SharedArrayBuffer(48));
+numbers.set([3, -1, 2.5, 0, 8, 1]);
+console.log(numbers.slice(1, 3), numbers.toSorted(), numbers.sort(), numbers.reverse(), numbers.copyWithin(1, 0, 3), numbers.fill(4, 5), numbers.includes(8), new Float32Array(numbers), [...numbers.subarray(4)]);
+const view = new DataView(numbers.buffer, 3);
+view.setUint32(3, 0xdeadbeef); view.setBigInt64(9, -5n, true);
+console.log(view.getUint16(4).toString(16), view.getBigInt64(9, true), new Uint8Array(numbers.buffer, 6, 4), new Uint8Array(new Uint16Array(numbers.buffer).subarray(1, 3)));
+console.log(new TextDecoder().decode(new Uint8Array(shared, 8, 4)), require("util").isDeepStrictEqual(new Uint8Array(shared), new Uint8Array(shared.slice())), Object.prototype.toString.call(shared));
+---
+13 héllo wörld 9 68c3a96c6c
+1.5 -7 0 <Buffer ff ff 61 62 61 62> SharedArrayBuffer {
+  [Uint8Contents]: <00 00 68 c3 a9 6c 6c 6f 20 77 c3 b6 72 6c 64 00 3f f8 00 00 00 00 00 00 f9 ff ff ff 61 62 61 62>,
+  [byteLength]: 32
+}
+<Buffer ff ff 62 61 61 62 6c 6f> true
+6 Uint8Array(8) [
+  0, 63, 248, 0,
+  0,  0,   0, 0
+] true
+f22dee8cdeeb78c6a858b1c8652a8a3c3e7fb725 true
+Float64Array(2) [ -1, 2.5 ] Float64Array(6) [ -1, 0, 1, 2.5, 3, 8 ] Float64Array(6) [ 8, 8, 3, 2.5, 0, 4 ] Float64Array(6) [ 8, 8, 3, 2.5, 0, 4 ] Float64Array(6) [ 8, 8, 3, 2.5, 0, 4 ] Float64Array(6) [ 8, 8, 3, 2.5, 0, 4 ] true Float32Array(6) [ 8, 8, 3, 2.5, 0, 4 ] [ 0, 4 ]
+adbe -5n Uint8Array(4) [ 222, 173, 190, 239 ] Uint8Array(2) [ 0, 0 ]
+ wö true [object SharedArrayBuffer]

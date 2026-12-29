@@ -57,9 +57,9 @@ fn plain_path(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<PathBuf> 
     let value = given(args, at);
     if let Some(bytes) = rt.bytes_of(&value) {
         #[cfg(unix)]
-        return Ok(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes).into());
+        return Ok(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&bytes).into());
         #[cfg(not(unix))]
-        return Ok(String::from_utf8_lossy(bytes).into_owned().into());
+        return Ok(String::from_utf8_lossy(&bytes).into_owned().into());
     }
     text(rt, args, at).map(PathBuf::from)
 }
@@ -539,8 +539,11 @@ fn define_open(define: &mut Define<'_>) {
         let path = path(rt, state, args, 0)?;
         let flags = Flags(small(rt, args, 1)?);
         let into = given(args, 2);
-        let into = rt.bytes_of_mut(&into).unwrap_or_default();
-        let found = state.machine.read_small(&path, flags, into);
+        let all = 0..rt.count_bytes_of(&into);
+        let read = |into: &mut [u8]| state.machine.read_small(&path, flags, into);
+        // (What has no bytes takes none.)
+        let found = rt.change_bytes_of(&into, all, read);
+        let found = found.unwrap_or_else(|| state.machine.read_small(&path, flags, &mut []));
         done(rt, state, found, |rt, _, found| {
             Ok(match found {
                 SmallFile::Read(count) => size_value(count),
@@ -608,12 +611,12 @@ fn define_reading(define: &mut Define<'_>) {
         let number = small(rt, args, 0)?;
         let place = position(rt, args, 4)?;
         let into = given(args, 1);
-        let size = rt.bytes_of(&into).map_or(0, <[u8]>::len);
+        let size = rt.count_bytes_of(&into);
         let range = range(rt, args, size)?;
         let read = wait(rt, state, number)?.and_then(|()| {
-            let into = rt.bytes_of_mut(&into).and_then(|all| all.get_mut(range));
-            let into = into.unwrap_or_default();
-            state.machine.read_open(number, into, place)
+            let read = |into: &mut [u8]| state.machine.read_open(number, into, place);
+            rt.change_bytes_of(&into, range, read)
+                .unwrap_or_else(|| state.machine.read_open(number, &mut [], place))
         });
         let read = read.map_err(Into::into);
         done(rt, state, read, |_, _, count| Ok(size_value(count)))
@@ -622,7 +625,7 @@ fn define_reading(define: &mut Define<'_>) {
         let number = small(rt, args, 0)?;
         let place = position(rt, args, 4)?;
         let into = rt.root_table().root(given(args, 1));
-        let size = rt.bytes_of(&into.value()).map_or(0, <[u8]>::len);
+        let size = rt.count_bytes_of(&into.value());
         let range = range(rt, args, size)?;
         let quit = Arc::<AtomicBool>::default();
         let until = Arc::clone(&quit);
@@ -633,12 +636,7 @@ fn define_reading(define: &mut Define<'_>) {
             .map(|(weight, task)| Start::holding(weight, Kind::Files, move |_| task).until(quit));
         let finish = move |rt: &mut Runtime, _: &State, bytes: Vec<u8>| {
             // Its buffer may have been given away or cut meanwhile.
-            let into = into.value();
-            let into = rt.bytes_of_mut(&into);
-            let into = into.and_then(|all| all.get_mut(range.start..range.start + bytes.len()));
-            if let Some(into) = into {
-                into.copy_from_slice(&bytes);
-            }
+            rt.write_bytes_of(&into.value(), range.start, &bytes);
             Ok(size_value(bytes.len()))
         };
         Ok((start.map_err(Into::into), finish))
@@ -648,11 +646,11 @@ fn define_reading(define: &mut Define<'_>) {
         let number = small(rt, args, 0)?;
         let place = position(rt, args, 4)?;
         let from = given(args, 1);
-        let size = rt.bytes_of(&from).map_or(0, <[u8]>::len);
+        let size = rt.count_bytes_of(&from);
         let range = range(rt, args, size)?;
-        let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));
+        let bytes = rt.part_of(&from, range);
         let bytes = bytes.unwrap_or_default();
-        let written = state.machine.write_open(number, bytes, place);
+        let written = state.machine.write_open(number, &bytes, place);
         let written = written.map_err(Into::into);
         done(rt, state, written, |_, _, count| Ok(size_value(count)))
     });
@@ -660,14 +658,14 @@ fn define_reading(define: &mut Define<'_>) {
         let number = small(rt, args, 0)?;
         let place = position(rt, args, 4)?;
         let from = given(args, 1);
-        let size = rt.bytes_of(&from).map_or(0, <[u8]>::len);
+        let size = rt.count_bytes_of(&from);
         let range = range(rt, args, size)?;
         let finish = |_: &mut Runtime, _: &State, count| Ok(size_value(count));
         if Machine::is_written_at_once(number, place) {
-            let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));
+            let bytes = rt.part_of(&from, range);
             let written = state
                 .machine
-                .write_open(number, bytes.unwrap_or_default(), None);
+                .write_open(number, &bytes.unwrap_or_default(), None);
             return Ok((Ok(Task::ready(written).into()), finish));
         }
         let from = rt.root_table().root(from);
@@ -680,8 +678,8 @@ fn define_reading(define: &mut Define<'_>) {
             Start::holding(range.len(), kind, move |rt| {
                 // Its buffer may have been given away or cut meanwhile.
                 let from = from.value();
-                let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));
-                task(bytes.unwrap_or_default().to_vec())
+                let bytes = rt.part_of(&from, range);
+                task(bytes.unwrap_or_default().into_owned())
             })
         });
         Ok((start.map_err(Into::into), finish))

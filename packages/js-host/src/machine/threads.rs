@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use bmux_js::shared::SharedBytes;
+
 use super::Machine;
 use super::tasks::Signal;
 use crate::access::{Denied, Need};
@@ -35,6 +37,8 @@ pub struct Parcel {
     pub bytes: Vec<u8>,
     pub buffers: Vec<Buffer>,
     pub ports: Vec<Half>,
+    /// Memory that both threads have then.
+    pub shared: Vec<Arc<SharedBytes>>,
 }
 
 /// How the script of a thread ended.
@@ -257,12 +261,20 @@ impl Group {
     }
 
     /// Sends the bytes of a value to all others than member `id`.
-    pub fn tell(&self, name: &str, id: u64, bytes: &[u8], most: Option<usize>) -> Result<(), Full> {
+    pub fn tell(
+        &self,
+        name: &str,
+        id: u64,
+        bytes: &[u8],
+        shared: &[Arc<SharedBytes>],
+        most: Option<usize>,
+    ) -> Result<(), Full> {
         let channels = locked(&self.channels);
         let members = channels.get(name).into_iter().flatten();
         for (_, member) in members.filter(|(other, _)| *other != id) {
             let parcel = Parcel {
                 bytes: bytes.to_vec(),
+                shared: shared.to_vec(),
                 ..Parcel::default()
             };
             member.send(Letter::Parcel(parcel), most)?;
@@ -532,7 +544,7 @@ mod tests {
         let (first, a) = group.join("x");
         let (second, b) = group.join("x");
         let (_, other) = group.join("y");
-        group.tell("x", first, b"hi", None).unwrap();
+        group.tell("x", first, b"hi", &[], None).unwrap();
         assert!(matches!(a.receive(), Received::Nothing));
         assert_eq!(bytes(b.receive()), b"hi");
         assert!(matches!(other.receive(), Received::Nothing));

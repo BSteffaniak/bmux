@@ -272,7 +272,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
             let bytes = args.get(1).and_then(|bytes| rt.bytes_of(bytes));
             let count = pipe
                 .zip(bytes)
-                .map_or(0, |(pipe, bytes)| pipe.write_now(bytes));
+                .map_or(0, |(pipe, bytes)| pipe.write_now(&bytes));
             #[allow(clippy::cast_precision_loss)] // No array is that long.
             Ok(Value::Number(count as f64))
         });

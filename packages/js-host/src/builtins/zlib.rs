@@ -1,6 +1,7 @@
 //! The functions of the host under Node's `zlib`. `zlib.js` checks what scripts give, and does
 //! one thing at a time with each handle.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -181,7 +182,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
         define_work(define);
         // `(bytes, value)`
         define.now("crc32", |rt, _, args| {
-            let sum = reach(rt, args.first()).map(|bytes| packing::crc32(bits(args, 1), bytes));
+            let sum = reach(rt, args.first()).map(|bytes| packing::crc32(bits(args, 1), &bytes));
             let sum = sum.map_err(|_| Unreachable::thrown(rt))?;
             Ok(Value::Number(sum.into()))
         });
@@ -256,8 +257,10 @@ fn define_work(define: &mut Define<'_>) {
             return Ok(Value::Undefined);
         };
         let (flush, most) = (bits(args, 2), size(args, 3));
-        let length = match reach(rt, args.get(1)) {
-            Ok(input) => input.len(),
+        // Of memory that threads share, one copy for all steps.
+        let (length, copy) = match reach(rt, args.get(1)) {
+            Ok(Cow::Borrowed(input)) => (input.len(), None),
+            Ok(Cow::Owned(input)) => (input.len(), Some(input)),
             Err(_) => return Err(Unreachable::thrown(rt)),
         };
         let weight = handle.options.weight(length, true);
@@ -268,8 +271,10 @@ fn define_work(define: &mut Define<'_>) {
             handle
                 .total
                 .want(rt, state, weight.saturating_add(out.len()))?;
-            let input = reach(rt, args.get(1)).unwrap_or_default();
-            match job.packer.advance(input, &mut at, &mut out, most, flush) {
+            let input = copy
+                .as_deref()
+                .map_or_else(|| reach(rt, args.get(1)).unwrap_or_default(), Cow::Borrowed);
+            match job.packer.advance(&input, &mut at, &mut out, most, flush) {
                 Ok(Progress::More) => {}
                 Ok(progress) => break Ok(progress),
                 Err(broken) => break Err(broken),
@@ -319,7 +324,7 @@ fn define_work(define: &mut Define<'_>) {
                 // Its buffer may have been given away or cut meanwhile.
                 let input = input.map(|input| {
                     let bytes = reach(rt, Some(&input.value())).unwrap_or_default();
-                    bytes.to_vec()
+                    bytes.into_owned()
                 });
                 Task::computing(move || {
                     Ok(shared

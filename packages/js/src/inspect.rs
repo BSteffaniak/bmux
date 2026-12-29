@@ -145,7 +145,7 @@ impl Runtime {
             ObjectKind::Generator(_) => "Generator",
             ObjectKind::Arguments { .. } => "Arguments",
             ObjectKind::Namespace(_) => "Module",
-            ObjectKind::ArrayBuffer(b) if b.shared => "SharedArrayBuffer",
+            ObjectKind::ArrayBuffer(b) if b.shared.is_some() => "SharedArrayBuffer",
             ObjectKind::ArrayBuffer(_) => "ArrayBuffer",
             ObjectKind::TypedArray(t) => t.kind.name(),
             ObjectKind::DataView(_) => "DataView",
@@ -242,7 +242,7 @@ impl Runtime {
             ObjectKind::Arguments { .. } => ObjectView::Arguments,
             ObjectKind::Namespace(_) => ObjectView::Namespace,
             ObjectKind::ArrayBuffer(b) => ObjectView::ArrayBuffer {
-                shared: b.shared,
+                shared: b.shared.is_some(),
                 detached: b.detached,
             },
             ObjectKind::TypedArray(t) => ObjectView::TypedArray {

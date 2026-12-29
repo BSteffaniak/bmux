@@ -232,7 +232,7 @@ fn external_size(o: &Object) -> usize {
         | ObjectKind::WeakMap(m)
         | ObjectKind::WeakSet(m) => m.heap_bytes(),
         ObjectKind::Generator(g) => g.frame.as_ref().map_or(0, |f| f.regs.len() * 16 + 128),
-        ObjectKind::ArrayBuffer(b) => boxed::<crate::object::BufferData>() + b.bytes.len(),
+        ObjectKind::ArrayBuffer(b) => boxed::<crate::object::BufferData>() + b.held(),
         ObjectKind::TypedArray(_) => boxed::<crate::object::TypedArrayData>(),
         ObjectKind::DataView(_) => boxed::<crate::object::ViewData>(),
         ObjectKind::WeakRef(_) => boxed::<Value>(),
@@ -1590,7 +1590,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
         // Weak collections are traced as ephemerons in `finish_collection`.
         ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) => external += m.heap_bytes(),
         ObjectKind::ArrayBuffer(b) => {
-            external += boxed::<crate::object::BufferData>() + b.bytes.len();
+            external += boxed::<crate::object::BufferData>() + b.held();
         }
         ObjectKind::WeakRef(_) => external += boxed::<Value>(),
         ObjectKind::Ordinary

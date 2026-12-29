@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use bmux_js::shared::SharedBytes;
 use bmux_js::value::{Termination, Throw};
 use bmux_js::{JsResult, Runtime, Value};
 
@@ -78,7 +79,16 @@ const fn full(_: Full) -> Throw {
     Throw::Terminate(Termination::HeapLimit)
 }
 
-/// `(half, bytes, buffers, halves)`: gives all of them away.
+/// The memory of the `SharedArrayBuffer`s in a list.
+fn memories(rt: &mut Runtime, list: &Value) -> JsResult<Vec<Arc<SharedBytes>>> {
+    let buffers = elements(rt, list)?;
+    Ok(buffers
+        .iter()
+        .filter_map(|buffer| rt.shared_bytes_of(buffer))
+        .collect())
+}
+
+/// `(half, bytes, buffers, halves, shared)`: gives all of them away, but for what is shared.
 fn send(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
     let mut parcel = Parcel::default();
     for buffer in elements(rt, &given(args, 2))? {
@@ -93,6 +103,7 @@ fn send(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
             half
         }));
     }
+    parcel.shared = memories(rt, &given(args, 4))?;
     parcel.bytes = rt.take_array_buffer(&given(args, 1)).unwrap_or_default().0;
     if let Some(half) = half_of(rt, state, args) {
         let sent = half.send(Letter::Parcel(parcel), state.heap_bytes);
@@ -102,7 +113,7 @@ fn send(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
 }
 
 /// `(half)`: nothing if there is nothing, `null` when nothing comes any more, or a list that
-/// starts with what it is: 0 (bytes, buffers, halves), 1 or 2 (what was printed there) or 3 (the
+/// starts with what it is: 0 (bytes, buffers, halves, shared), 1 or 2 (what was printed there) or 3 (the
 /// code, why, and more of that).
 fn receive(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
     let received = half_of(rt, state, args).map_or(Received::Closed, |half| half.receive());
@@ -123,6 +134,12 @@ fn receive(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
             let halves: Vec<_> = halves
                 .map(|half| roots.root(kept(rt, state, half)))
                 .collect();
+            let mut shared = Vec::new();
+            for memory in parcel.shared {
+                shared.push(roots.root(rt.new_shared_array_buffer(memory)?));
+            }
+            let shared = shared.iter().map(bmux_js::host::Rooted::value).collect();
+            let shared = roots.root(list(rt, shared));
             let buffers = buffers.iter().map(bmux_js::host::Rooted::value).collect();
             let buffers = roots.root(list(rt, buffers));
             let halves = halves.iter().map(bmux_js::host::Rooted::value).collect();
@@ -132,6 +149,7 @@ fn receive(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
                 bytes.value(),
                 buffers.value(),
                 halves.value(),
+                shared.value(),
             ]
         }
         Letter::Output(stream, bytes) => {
@@ -195,14 +213,13 @@ fn define_channels(define: &mut Define<'_>) {
         let half = roots.root(kept(rt, state, half));
         Ok(list(rt, vec![number_of(id), half.value()]))
     });
-    // `(name, number, bytes)`
+    // `(name, number, bytes, shared)`
     define.now("tellOthers", |rt, state, args| {
         let (name, id) = (text(rt, args, 0)?, member(rt, args)?);
+        let shared = memories(rt, &given(args, 3))?;
         let bytes = rt.take_array_buffer(&given(args, 2)).unwrap_or_default().0;
-        let told = state
-            .threads
-            .group
-            .tell(&name, id, &bytes, state.heap_bytes);
+        let group = &state.threads.group;
+        let told = group.tell(&name, id, &bytes, &shared, state.heap_bytes);
         told.map_err(full)?;
         Ok(Value::Undefined)
     });

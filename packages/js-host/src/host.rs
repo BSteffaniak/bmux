@@ -365,6 +365,7 @@ fn runtime(machine: &Rc<Machine>, options: &HostOptions) -> Runtime {
         max_call_depth: MAX_CALL_DEPTH,
         clock: Some(Box::new(move || clock.wall_ms())),
         time_zone: machine.time_zone(),
+        can_block: true,
         ..RuntimeOptions::default()
     });
     if options.gc_interval.is_some() {

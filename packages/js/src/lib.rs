@@ -26,6 +26,7 @@ pub mod probe;
 pub mod regexp;
 pub mod runtime;
 pub mod shape;
+pub mod shared;
 pub mod stack;
 pub mod string;
 pub mod unicode;

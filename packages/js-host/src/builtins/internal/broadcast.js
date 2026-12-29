@@ -41,7 +41,8 @@
     postMessage(message) {
       if (arguments.length === 0) throw fail(TypeError, "ERR_MISSING_ARGS", 'The "message" argument must be specified');
       if (this.#id === undefined) throw new DOMException("BroadcastChannel is closed.", "InvalidStateError");
-      threads.tellOthers(this.#name, this.#member, pack(message, [], kit)[0]);
+      const [bytes, , , shared] = pack(message, [], kit);
+      threads.tellOthers(this.#name, this.#member, bytes, shared);
     }
     ref() {
       if (this.#id !== undefined) natives.keepPort(this.#id, true);

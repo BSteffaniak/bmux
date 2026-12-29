@@ -506,7 +506,7 @@ impl Runtime {
         if let ObjectKind::TypedArray(t) = &self.heap.obj(g).kind {
             let fixed = t.length.is_some()
                 && match &self.heap.obj(t.buffer).kind {
-                    ObjectKind::ArrayBuffer(b) => b.max_len.is_none() || b.shared,
+                    ObjectKind::ArrayBuffer(b) => b.max_len.is_none() || b.shared.is_some(),
                     _ => true,
                 };
             if !fixed {

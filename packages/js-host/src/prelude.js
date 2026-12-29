@@ -374,6 +374,7 @@
       case "buffer":
         if (detached(value)) throw uncloneable("A detached ArrayBuffer");
         return keep(value.resizable ? sliceResizable(value) : sliceBuffer(value, 0));
+      case "shared": return keep(natives.shareAgain(value));
       case "view": {
         const buffer = clone(viewBuffer(value), seen);
         return keep(new views[viewName(value)](buffer, viewOffset(value), viewLength(value)));
@@ -403,7 +404,7 @@
       }
       let move;
       for (let i = 0; i < movers.length && move === undefined; i++) move = movers[i](item);
-      if (move === undefined) throw new DOMException("Found invalid object in transferList", "DataCloneError");
+      if (move === undefined) throw new DOMException("Found invalid value in transferList.", "DataCloneError");
       mapSet(seen, item, move[0]);
       moves[moves.length] = move[1];
     }

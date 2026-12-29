@@ -4,6 +4,8 @@
 //! What scripts give is checked here once more: a range is cut to the bytes there are, and room
 //! for a result is asked for before it is made.
 
+use std::ops::Range;
+
 use bmux_js::heap::StrUnits;
 use bmux_js::host::Rooted;
 use bmux_js::module::ModuleFailure;
@@ -454,14 +456,10 @@ fn encoding(args: &[Value], i: usize) -> Encoding {
 }
 
 /// The part from `from` to `to`, as far as it is there.
-fn part(bytes: &[u8], from: usize, to: usize) -> &[u8] {
-    let to = to.min(bytes.len());
-    &bytes[from.min(to)..to]
-}
-
-fn part_mut(bytes: &mut [u8], from: usize, to: usize) -> &mut [u8] {
-    let to = to.min(bytes.len());
-    &mut bytes[from.min(to)..to]
+/// What there is from `from` to `to` of the bytes of `value`.
+fn part(rt: &Runtime, value: &Value, from: usize, to: usize) -> Range<usize> {
+    let to = to.min(rt.count_bytes_of(value));
+    from.min(to)..to
 }
 
 /// The bytes of a string or view, up to `max`, after asking for the room they take.
@@ -476,11 +474,10 @@ fn bytes_from(
         rt.want_room(size.min(max))?;
         return Ok(encode(rt.string_parts(*text), encoding, max));
     }
-    let size = rt.bytes_of(value).map_or(0, <[u8]>::len).min(max);
+    let size = rt.count_bytes_of(value).min(max);
     rt.want_room(size)?;
-    Ok(rt
-        .bytes_of(value)
-        .map_or_else(Vec::new, |b| part(b, 0, size).to_vec()))
+    let bytes = rt.part_of(value, 0..size);
+    Ok(bytes.unwrap_or_default().into_owned())
 }
 
 fn too_long(rt: &mut Runtime) -> Throw {
@@ -497,7 +494,8 @@ fn text_of(rt: &mut Runtime, args: &[Value]) -> JsResult<Value> {
     let encoding = encoding(args, 1);
     let (from, to) = (end(args, 2), end(args, 3));
     let view = at(args, 0);
-    let size = rt.bytes_of(&view).map_or(0, |b| part(b, from, to).len());
+    let part = part(rt, &view, from, to);
+    let size = part.len();
     let (least, most) = match encoding {
         // The characters of UTF-8 can take three bytes each; then two bytes hold them.
         Encoding::Utf8 => (size / 3, size * 2),
@@ -511,10 +509,7 @@ fn text_of(rt: &mut Runtime, args: &[Value]) -> JsResult<Value> {
     }
     // Decoded, and then as a string.
     rt.want_room(2 * most)?;
-    let decoded = decode(
-        rt.bytes_of(&view).map_or(&[], |b| part(b, from, to)),
-        encoding,
-    );
+    let decoded = decode(&rt.part_of(&view, part).unwrap_or_default(), encoding);
     let length = match &decoded {
         Text::Latin1(text) => text.len(),
         Text::Utf16(units) => units.len(),
@@ -544,13 +539,9 @@ pub fn functions(rt: &mut Runtime, prototype: &Value) -> Value {
     rt.define_function(functions, "write", 5, |rt, _, args| {
         let view = at(args, 0);
         let (from, count) = (end(args, 3), end(args, 4));
-        let room = rt
-            .bytes_of(&view)
-            .map_or(0, |b| part(b, from, usize::MAX).len());
-        let bytes = bytes_from(rt, &at(args, 1), encoding(args, 2), room.min(count))?;
-        if let Some(target) = rt.bytes_of_mut(&view) {
-            part_mut(target, from, from.saturating_add(bytes.len())).copy_from_slice(&bytes);
-        }
+        let part = part(rt, &view, from, usize::MAX);
+        let bytes = bytes_from(rt, &at(args, 1), encoding(args, 2), part.len().min(count))?;
+        rt.write_bytes_of(&view, part.start, &bytes);
         Ok(number(bytes.len()))
     });
     rt.define_function(functions, "lengthOf", 2, |rt, _, args| {
@@ -652,10 +643,9 @@ fn read_number(
 ) -> JsResult<Value> {
     if let Some(layout) = with_count(layout, args, 1)
         && let Some(from) = place(args.first())
-        && let Some(bytes) = rt.bytes_of(this)
-        && let Some(bytes) = bytes.get(from..from + layout.size)
+        && let Some(bytes) = rt.part_of(this, from..from + layout.size)
     {
-        return Ok(Value::Number(layout.read(bytes)));
+        return Ok(Value::Number(layout.read(&bytes)));
     }
     let [size, chosen] = asked(layout, args, 1);
     rt.call(&failed.value(), this, &[at(args, 0), size, chosen])
@@ -675,10 +665,12 @@ fn write_number(
         && let (low, high) = layout.range()
         && !(value < low || value > high)
         && let Some(from) = place(args.get(1))
-        && let Some(bytes) = rt.bytes_of_mut(this)
-        && let Some(bytes) = bytes.get_mut(from..from + layout.size)
+        && rt
+            .change_bytes_of(this, from..from + layout.size, |bytes| {
+                layout.write(value, bytes);
+            })
+            .is_some()
     {
-        layout.write(value, bytes);
         return Ok(number(from + layout.size));
     }
     let [size, chosen] = asked(layout, args, 2);
@@ -719,74 +711,66 @@ fn define_parts(rt: &mut Runtime, functions: Gc) {
         let wide = encoding == Encoding::Ucs2 && !matches!(value, Value::Number(_));
         let bytes = rt.bytes_of(&at(args, 0)).unwrap_or_default();
         #[allow(clippy::cast_precision_loss)] // Sizes are far below 2^53.
-        let found = find(bytes, &needle, from, wide, forward) as f64;
+        let found = find(&bytes, &needle, from, wide, forward) as f64;
         Ok(Value::Number(found))
     });
     // `(one, other, from, to, from, to)`: -1, 0 or 1.
     rt.define_function(functions, "compare", 6, |rt, _, args| {
         let bytes = |value: usize, range: usize| {
-            let bytes = args.get(value).and_then(|view| rt.bytes_of(view));
-            part(
-                bytes.unwrap_or_default(),
-                end(args, range),
-                end(args, range + 1),
-            )
+            let view = args.get(value)?;
+            rt.part_of(view, part(rt, view, end(args, range), end(args, range + 1)))
         };
-        let order = bytes(0, 2).cmp(bytes(1, 4));
+        let (one, other) = (bytes(0, 2), bytes(1, 4));
+        let order = one.unwrap_or_default().cmp(&other.unwrap_or_default());
         Ok(Value::Number(f64::from(order as i8)))
     });
     // `(source, target, at, from, to)`: how many were copied.
     rt.define_function(functions, "copy", 5, |rt, _, args| {
         let (source, target) = (at(args, 0), at(args, 1));
         let (to, from) = (end(args, 2), end(args, 3));
-        let room = rt
-            .bytes_of(&target)
-            .map_or(0, |b| part(b, to, usize::MAX).len());
-        let until = end(args, 4).min(from.saturating_add(room));
-        let size = rt
-            .bytes_of(&source)
-            .map_or(0, |b| part(b, from, until).len());
+        let room = part(rt, &target, to, usize::MAX);
+        let until = end(args, 4).min(from.saturating_add(room.len()));
+        let part = part(rt, &source, from, until);
+        let size = part.len();
         // They may be parts of the same buffer.
         rt.want_room(size)?;
-        let bytes = rt
-            .bytes_of(&source)
-            .map_or_else(Vec::new, |b| part(b, from, until).to_vec());
-        if let Some(target) = rt.bytes_of_mut(&target) {
-            part_mut(target, to, to.saturating_add(size)).copy_from_slice(&bytes);
-        }
+        let bytes = rt.part_of(&source, part).unwrap_or_default().into_owned();
+        rt.write_bytes_of(&target, room.start, &bytes);
         Ok(number(size))
     });
     // `(bytes, value, encoding, from, to)`: whether there was something to fill them with.
     rt.define_function(functions, "fill", 5, |rt, _, args| {
         let (view, from, to) = (at(args, 0), end(args, 3), end(args, 4));
-        let size = rt.bytes_of(&view).map_or(0, |b| part(b, from, to).len());
+        let part = part(rt, &view, from, to);
+        let is_empty = part.is_empty();
         let pattern = bytes_from(rt, &at(args, 1), encoding(args, 2), usize::MAX)?;
-        if let Some(bytes) = rt.bytes_of_mut(&view) {
-            fill(part_mut(bytes, from, to), &pattern);
-        }
-        Ok(Value::Bool(size == 0 || !pattern.is_empty()))
+        rt.change_bytes_of(&view, part, |bytes| fill(bytes, &pattern));
+        Ok(Value::Bool(is_empty || !pattern.is_empty()))
     });
     // `(bytes, size)`: turns around each `size` bytes.
     rt.define_function(functions, "swap", 2, |rt, _, args| {
-        let size = end(args, 1).clamp(1, 8);
-        if let Some(bytes) = rt.bytes_of_mut(&at(args, 0)) {
+        let (view, size) = (at(args, 0), end(args, 1).clamp(1, 8));
+        let all = 0..rt.count_bytes_of(&view);
+        rt.change_bytes_of(&view, all, |bytes| {
             bytes.chunks_exact_mut(size).for_each(<[u8]>::reverse);
-        }
+        });
         Ok(Value::Undefined)
     });
     rt.define_function(functions, "isAscii", 1, |rt, _, args| {
-        let ascii = rt.bytes_of(&at(args, 0)).is_none_or(<[u8]>::is_ascii);
+        let ascii = rt
+            .bytes_of(&at(args, 0))
+            .is_none_or(|bytes| bytes.is_ascii());
         Ok(Value::Bool(ascii))
     });
     rt.define_function(functions, "isUtf8", 1, |rt, _, args| {
         let bytes = rt.bytes_of(&at(args, 0)).unwrap_or_default();
-        Ok(Value::Bool(std::str::from_utf8(bytes).is_ok()))
+        Ok(Value::Bool(std::str::from_utf8(&bytes).is_ok()))
     });
     // `(bytes, encoding)`: how many bytes at the end wait for more, times 8, plus how many the
     // character takes.
     rt.define_function(functions, "unfinished", 2, |rt, _, args| {
         let bytes = rt.bytes_of(&at(args, 0)).unwrap_or_default();
-        let (waiting, whole) = unfinished(bytes, encoding(args, 1));
+        let (waiting, whole) = unfinished(&bytes, encoding(args, 1));
         Ok(number(waiting * 8 + whole))
     });
     // `(object, hidden, target)`: puts the properties of `object` that are no elements into

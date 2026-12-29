@@ -508,8 +508,8 @@ that, its files, sockets and timers before its 'exit' is told.
 
 What differs from Node:
 
-- **No memory is shared.** A `SharedArrayBuffer` in a message is a `DataCloneError`, and nothing
-  wakes an `Atomics.wait`.
+- There is no `Atomics.waitAsync`. A `SharedArrayBuffer` that can grow takes the memory of its
+  maximum at once.
 - A worker that reaches the bound of its memory ends alone, with `ERR_WORKER_OUT_OF_MEMORY`; Node
   24 can end the whole program then. The bound is `maxOldGenerationSizeMb` and
   `maxYoungGenerationSizeMb` together, but at least 8 MB and never more than that of the thread that

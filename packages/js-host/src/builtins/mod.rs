@@ -20,6 +20,7 @@ mod threads;
 mod tls;
 mod zlib;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -271,18 +272,18 @@ impl Unreachable {
 
 /// The bytes of a view or buffer. A view that lost its part of the buffer has none, as scripts
 /// see it. What else has no bytes here must not pass for empty.
-fn reach<'a>(rt: &'a Runtime, value: Option<&Value>) -> Result<&'a [u8], Unreachable> {
+fn reach<'a>(rt: &'a Runtime, value: Option<&Value>) -> Result<Cow<'a, [u8]>, Unreachable> {
     let value = value.ok_or(Unreachable)?;
     match rt.bytes_of(value) {
         Some(bytes) => Ok(bytes),
-        None if rt.is_lost_view(value) => Ok(&[]),
+        None if rt.is_lost_view(value) => Ok(Cow::Borrowed(&[])),
         None => Err(Unreachable),
     }
 }
 
 /// A copy of them.
 fn copied(rt: &mut Runtime, value: Option<&Value>) -> JsResult<Vec<u8>> {
-    let bytes = reach(rt, value).map(<[u8]>::to_vec);
+    let bytes = reach(rt, value).map(Cow::into_owned);
     bytes.map_err(|_| Unreachable::thrown(rt))
 }
 

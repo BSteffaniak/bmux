@@ -108,14 +108,16 @@ fn array_bytes(rt: &mut Runtime, g: Gc) -> JsResult<Vec<u8>> {
     rt.reserve_heap(5 * len)?;
     Ok(rt
         .buffer(t.buffer)
-        .map_or_default(|b| b.bytes[t.offset..t.offset + len].to_vec()))
+        .and_then(|b| b.get(t.offset..t.offset + len))
+        .unwrap_or_default()
+        .into_owned())
 }
 
 /// Writes `bytes` at the start of the array (the caller checked they fit).
 fn write_bytes(rt: &mut Runtime, g: Gc, bytes: &[u8]) {
     let t = rt.typed_array(g).expect("typed array");
     if let Some(b) = rt.buffer_mut(t.buffer) {
-        b.bytes[t.offset..t.offset + bytes.len()].copy_from_slice(bytes);
+        b.put(t.offset, bytes);
     }
 }
 

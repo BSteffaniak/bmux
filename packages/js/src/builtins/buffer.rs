@@ -1,11 +1,16 @@
 //! `ArrayBuffer`, `SharedArrayBuffer`, `DataView` and `Atomics`.
 
+use std::borrow::Cow;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use super::{arg, getter, make_ctor};
 use crate::atoms::symbols;
 use crate::bigint::BigInt;
 use crate::object::{BufferData, ObjectKind, TaKind, ViewData};
 use crate::runtime::Runtime;
 use crate::shape::CONFIGURABLE;
+use crate::shared::{SharedBytes, Waited};
 use crate::value::{Gc, JsResult, Value};
 
 /// Largest buffer this engine allocates (larger requests throw a `RangeError`).
@@ -194,16 +199,35 @@ impl Runtime {
         }
         // The bytes count against the heap bound before they are allocated.
         self.check_heap_room(usize::try_from(len).unwrap_or(usize::MAX))?;
-        let bytes = vec![0u8; usize::try_from(len).unwrap_or(0)];
+        let len = usize::try_from(len).unwrap_or(0);
+        let max_len = max.map(|m| usize::try_from(m).unwrap_or(0));
+        if shared {
+            // All that it can grow to is there from the start.
+            self.check_heap_room(max_len.unwrap_or(len))?;
+            return Ok(self.buffer_with(proto, Arc::new(SharedBytes::new(len, max_len))));
+        }
         Ok(self.new_object_with(
             Some(proto),
             ObjectKind::ArrayBuffer(Box::new(BufferData {
-                bytes,
+                bytes: vec![0u8; len],
                 detached: false,
-                max_len: max.map(|m| usize::try_from(m).unwrap_or(0)),
-                shared,
+                max_len,
+                shared: None,
             })),
         ))
+    }
+
+    /// A `SharedArrayBuffer` of `shared`.
+    pub(crate) fn buffer_with(&mut self, proto: Gc, shared: Arc<SharedBytes>) -> Gc {
+        self.new_object_with(
+            Some(proto),
+            ObjectKind::ArrayBuffer(Box::new(BufferData {
+                bytes: Vec::new(),
+                detached: false,
+                max_len: shared.max(),
+                shared: Some(shared),
+            })),
+        )
     }
 
     /// A buffer that takes `bytes` over.
@@ -219,7 +243,7 @@ impl Runtime {
                 bytes,
                 detached: false,
                 max_len: None,
-                shared: false,
+                shared: None,
             })),
         ))
     }
@@ -227,6 +251,17 @@ impl Runtime {
     /// Copies `count` bytes between buffers (`(buffer, offset)`, both in range), as if through
     /// a copy when they are one buffer.
     pub(crate) fn copy_bytes(&mut self, from: (Gc, usize), to: (Gc, usize), count: usize) {
+        let is_shared = |b: &BufferData| b.shared.is_some();
+        if self.buffer(from.0).is_some_and(is_shared) || self.buffer(to.0).is_some_and(is_shared) {
+            let bytes = self
+                .buffer(from.0)
+                .and_then(|b| b.get(from.1..from.1 + count));
+            let bytes = bytes.unwrap_or_default().into_owned();
+            if let Some(b) = self.buffer_mut(to.0) {
+                b.put(to.1, &bytes);
+            }
+            return;
+        }
         let mut target = match self.buffer_mut(to.0) {
             Some(b) if from.0 == to.0 => {
                 b.bytes.copy_within(from.1..from.1 + count, to.1);
@@ -246,7 +281,7 @@ impl Runtime {
     /// Detaches an `ArrayBuffer` (host hook and `transfer`).
     pub(crate) fn detach_buffer(&mut self, g: Gc) -> JsResult<()> {
         match self.buffer_mut(g) {
-            Some(b) if !b.shared => {
+            Some(b) if b.shared.is_none() => {
                 b.bytes = Vec::new();
                 b.detached = true;
                 Ok(())
@@ -259,7 +294,7 @@ impl Runtime {
 fn this_buffer(rt: &mut Runtime, this: &Value, shared: bool, method: &str) -> JsResult<Gc> {
     if let Value::Object(g) = this
         && let Some(b) = rt.buffer(*g)
-        && b.shared == shared
+        && b.shared.is_some() == shared
     {
         return Ok(*g);
     }
@@ -339,7 +374,7 @@ fn ab_byte_length(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let g = this_buffer(rt, this, false, "ArrayBuffer.prototype.byteLength")?;
-    Ok(num(rt.buffer(g).map_or(0, |b| b.bytes.len())))
+    Ok(num(rt.buffer(g).map_or(0, BufferData::len)))
 }
 
 fn ab_max_byte_length(
@@ -353,7 +388,7 @@ fn ab_max_byte_length(
     Ok(num(if b.detached {
         0
     } else {
-        b.max_len.unwrap_or(b.bytes.len())
+        b.max_len.unwrap_or_else(|| b.len())
     }))
 }
 
@@ -389,7 +424,7 @@ fn ab_resize(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
 /// Makes the buffer `g` hold `len` bytes; new ones are zero, and count against the heap bound
 /// before they are allocated.
 fn resize_bytes(rt: &mut Runtime, g: Gc, len: usize) -> JsResult<()> {
-    let more = len.saturating_sub(rt.buffer(g).map_or(0, |b| b.bytes.len()));
+    let more = len.saturating_sub(rt.buffer(g).map_or(0, BufferData::len));
     rt.reserve_heap(more)?;
     rt.heap.note_growth(more);
     if let Some(b) = rt.buffer_mut(g) {
@@ -432,7 +467,7 @@ fn buffer_slice(rt: &mut Runtime, this: &Value, args: &[Value], shared: bool) ->
     if rt.is_detached(g) {
         return rt.type_error("ArrayBuffer is detached");
     }
-    let len = rt.buffer(g).map_or(0, |b| b.bytes.len());
+    let len = rt.buffer(g).map_or(0, BufferData::len);
     let (first, last) = clamp_range(rt, args, len)?;
     let new_len = last - first;
     let default = if shared {
@@ -446,7 +481,7 @@ fn buffer_slice(rt: &mut Runtime, this: &Value, args: &[Value], shared: bool) ->
         return rt.type_error("species constructor did not return an object");
     };
     match rt.buffer(ng) {
-        Some(b) if b.shared == shared => {}
+        Some(b) if b.shared.is_some() == shared => {}
         _ => return rt.type_error("species constructor did not return a matching buffer"),
     }
     if rt.is_detached(ng) {
@@ -455,13 +490,13 @@ fn buffer_slice(rt: &mut Runtime, this: &Value, args: &[Value], shared: bool) ->
     if ng == g {
         return rt.type_error("species constructor returned the same buffer");
     }
-    if rt.buffer(ng).map_or(0, |b| b.bytes.len()) < new_len {
+    if rt.buffer(ng).map_or(0, BufferData::len) < new_len {
         return rt.type_error("new ArrayBuffer is too small");
     }
     if rt.is_detached(g) {
         return rt.type_error("ArrayBuffer is detached");
     }
-    let cur_len = rt.buffer(g).map_or(0, |b| b.bytes.len());
+    let cur_len = rt.buffer(g).map_or(0, BufferData::len);
     let first = first.min(cur_len);
     let end = (first + new_len).min(cur_len);
     rt.copy_bytes((g, first), (ng, 0), end.saturating_sub(first));
@@ -531,7 +566,7 @@ fn sab_byte_length(
     _: Option<&Value>,
 ) -> JsResult<Value> {
     let g = this_buffer(rt, this, true, "SharedArrayBuffer.prototype.byteLength")?;
-    Ok(num(rt.buffer(g).map_or(0, |b| b.bytes.len())))
+    Ok(num(rt.buffer(g).map_or(0, BufferData::len)))
 }
 
 fn sab_growable(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -549,7 +584,7 @@ fn sab_max_byte_length(
 ) -> JsResult<Value> {
     let g = this_buffer(rt, this, true, "SharedArrayBuffer.prototype.maxByteLength")?;
     let b = rt.buffer(g).expect("buffer");
-    Ok(num(b.max_len.unwrap_or(b.bytes.len())))
+    Ok(num(b.max_len.unwrap_or_else(|| b.len())))
 }
 
 fn sab_grow(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -560,12 +595,16 @@ fn sab_grow(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -
     let n = rt.to_index(&arg(args, 0))?;
     let (cur, max) = {
         let b = rt.buffer(g).expect("buffer");
-        (b.bytes.len(), b.max_len.unwrap_or(0))
+        (b.len(), b.max_len.unwrap_or(0))
     };
     if n > max as u64 || n < cur as u64 {
         return rt.range_error("invalid length for SharedArrayBuffer.prototype.grow");
     }
-    resize_bytes(rt, g, usize::try_from(n).unwrap_or(0))?;
+    // Another thread may have been faster.
+    let shared = rt.buffer(g).and_then(|b| b.shared.as_ref());
+    if !shared.is_some_and(|shared| shared.grow(usize::try_from(n).unwrap_or(0))) {
+        return rt.range_error("invalid length for SharedArrayBuffer.prototype.grow");
+    }
     Ok(Value::Undefined)
 }
 
@@ -590,7 +629,7 @@ fn data_view_ctor(
     if rt.is_detached(buf) {
         return rt.type_error("ArrayBuffer is detached");
     }
-    let buf_len = rt.buffer(buf).map_or(0, |b| b.bytes.len()) as u64;
+    let buf_len = rt.buffer(buf).map_or(0, BufferData::len) as u64;
     if offset > buf_len {
         return rt.range_error("start offset is outside the bounds of the buffer");
     }
@@ -614,7 +653,7 @@ fn data_view_ctor(
     if rt.is_detached(buf) {
         return rt.type_error("ArrayBuffer is detached");
     }
-    let buf_len = rt.buffer(buf).map_or(0, |b| b.bytes.len()) as u64;
+    let buf_len = rt.buffer(buf).map_or(0, BufferData::len) as u64;
     if offset > buf_len || length.is_some_and(|l| offset + l > buf_len) {
         return rt.range_error("DataView is out of bounds");
     }
@@ -640,13 +679,14 @@ fn this_view(rt: &mut Runtime, this: &Value) -> JsResult<ViewData> {
 /// The view's byte length, or `None` when out of bounds (or detached).
 fn view_len(rt: &Runtime, v: &ViewData) -> Option<usize> {
     let b = rt.buffer(v.buffer)?;
-    if b.detached || v.offset > b.bytes.len() {
+    if b.detached {
         return None;
     }
+    let room = b.len().checked_sub(v.offset)?;
     match v.length {
-        Some(l) if v.offset + l <= b.bytes.len() => Some(l),
+        Some(l) if l <= room => Some(l),
         Some(_) => None,
-        None => Some(b.bytes.len() - v.offset),
+        None => Some(room),
     }
 }
 
@@ -691,7 +731,8 @@ fn view_get(rt: &mut Runtime, this: &Value, args: &[Value], kind: TaKind) -> JsR
     let at = v.offset + usize::try_from(idx).unwrap_or(0);
     let mut raw = rt
         .buffer(v.buffer)
-        .map_or_default(|b| b.bytes[at..at + kind.size()].to_vec());
+        .and_then(|b| b.get(at..at + kind.size()))
+        .map_or_else(|| vec![0; kind.size()], Cow::into_owned);
     if !little {
         raw.reverse();
     }
@@ -715,7 +756,7 @@ fn view_set(rt: &mut Runtime, this: &Value, args: &[Value], kind: TaKind) -> JsR
         raw.reverse();
     }
     if let Some(b) = rt.buffer_mut(v.buffer) {
-        b.bytes[at..at + kind.size()].copy_from_slice(&raw);
+        b.put(at, &raw[..kind.size()]);
     }
     Ok(Value::Undefined)
 }
@@ -749,7 +790,7 @@ fn atomic_target(
     let Some(len) = rt.ta_length(g) else {
         return rt.type_error("typed array is detached or out of bounds");
     };
-    if waitable && !rt.buffer(t.buffer).is_some_and(|b| b.shared) && wait_only {
+    if waitable && rt.buffer(t.buffer).is_none_or(|b| b.shared.is_none()) && wait_only {
         return rt.type_error("Atomics.wait requires a shared typed array");
     }
     let idx = rt.to_index(&arg(args, 1))?;
@@ -768,6 +809,22 @@ fn revalidate(rt: &mut Runtime, g: Gc, idx: usize) -> JsResult<()> {
     }
 }
 
+/// The shared memory of element `idx` of `g`, if it is shared, and where it is there.
+fn shared_place(rt: &Runtime, g: Gc, idx: usize) -> Option<(Arc<SharedBytes>, usize)> {
+    let (_, buffer, at) = rt.ta_place(g, idx)?;
+    Some((Arc::clone(rt.buffer(buffer)?.shared.as_ref()?), at.start))
+}
+
+/// The bits of `value` as an element.
+fn bits_of(rt: &mut Runtime, kind: TaKind, value: &BigInt) -> u64 {
+    let value = from_int(kind, value, &mut rt.heap);
+    let value = super::typed_array::coerce_int(kind, &value, &mut rt.heap);
+    let raw = super::typed_array::encode(kind, &value, &rt.heap);
+    let mut bytes = [0; 8];
+    bytes[..kind.size()].copy_from_slice(&raw[..kind.size()]);
+    u64::from_le_bytes(bytes)
+}
+
 #[derive(Clone, Copy)]
 enum Rmw {
     Add,
@@ -782,6 +839,21 @@ fn atomic_rmw(rt: &mut Runtime, args: &[Value], op: Rmw) -> JsResult<Value> {
     let (g, kind, idx) = atomic_target(rt, args, false, false)?;
     let v = to_element_int(rt, kind, &arg(args, 2))?;
     revalidate(rt, g, idx)?;
+    if let Some((shared, at)) = shared_place(rt, g, idx) {
+        let v = bits_of(rt, kind, &v);
+        let old = shared.update(at, kind.size(), |old| {
+            Some(match op {
+                Rmw::Add => old.wrapping_add(v),
+                Rmw::Sub => old.wrapping_sub(v),
+                Rmw::And => old & v,
+                Rmw::Or => old | v,
+                Rmw::Xor => old ^ v,
+                Rmw::Exchange => v,
+            })
+        });
+        let old = old.unwrap_or_default().to_le_bytes();
+        return Ok(super::typed_array::decode(kind, &old, &mut rt.heap));
+    }
     let old = rt.ta_get(g, idx);
     let old_v = to_element_int(rt, kind, &old)?;
     let new = match op {
@@ -852,6 +924,17 @@ fn atomics_compare_exchange(
     let expected = to_element_int(rt, kind, &arg(args, 2))?;
     let replacement = to_element_int(rt, kind, &arg(args, 3))?;
     revalidate(rt, g, idx)?;
+    if let Some((shared, at)) = shared_place(rt, g, idx) {
+        let (expected, replacement) = (
+            bits_of(rt, kind, &expected),
+            bits_of(rt, kind, &replacement),
+        );
+        let old = shared.update(at, kind.size(), |old| {
+            (old == expected).then_some(replacement)
+        });
+        let old = old.unwrap_or_default().to_le_bytes();
+        return Ok(super::typed_array::decode(kind, &old, &mut rt.heap));
+    }
     let old = rt.ta_get(g, idx);
     let old_raw = super::typed_array::encode(kind, &old, &rt.heap);
     let exp_raw = super::typed_array::encode(
@@ -884,6 +967,27 @@ fn atomics_wait(rt: &mut Runtime, _: &Value, args: &[Value], _: Option<&Value>) 
     let (g, kind, idx) = atomic_target(rt, args, true, true)?;
     let v = to_element_int(rt, kind, &arg(args, 2))?;
     let t = rt.to_number(&arg(args, 3))?;
+    if rt.can_block
+        && let Some((shared, at)) = shared_place(rt, g, idx)
+    {
+        let expected = bits_of(rt, kind, &v);
+        // One that is too long for the clock never ends.
+        let time = Duration::try_from_secs_f64(t.max(0.0) / 1000.0);
+        let until = time.ok().filter(|_| !t.is_nan());
+        let until = until.and_then(|time| Instant::now().checked_add(time));
+        let mut ended = Ok(());
+        let waited = shared.wait(at, kind.size(), expected, until, || {
+            ended = rt.check_interrupt();
+            ended.is_err()
+        });
+        ended?;
+        let waited = match waited {
+            Waited::Woken => "ok",
+            Waited::Differs => "not-equal",
+            Waited::TimedOut | Waited::Interrupted => "timed-out",
+        };
+        return Ok(Value::string_in(waited, &mut rt.heap));
+    }
     let current = rt.ta_get(g, idx);
     let cur = to_element_int(rt, kind, &current)?;
     if cur != v.as_int_n(if kind.is_bigint() { 64 } else { 32 }) {
@@ -902,10 +1006,16 @@ fn atomics_notify(
     args: &[Value],
     _: Option<&Value>,
 ) -> JsResult<Value> {
-    atomic_target(rt, args, true, false)?;
-    // The count is still coerced (observably), but a single agent has no waiters to wake.
-    if !arg(args, 2).is_undefined() {
-        rt.to_integer(&arg(args, 2))?;
-    }
-    Ok(Value::Number(0.0))
+    let (g, _, idx) = atomic_target(rt, args, true, false)?;
+    let count = match arg(args, 2) {
+        Value::Undefined => f64::INFINITY,
+        count => rt.to_integer(&count)?.max(0.0),
+    };
+    // Nobody waits for what is not shared.
+    let Some((shared, at)) = shared_place(rt, g, idx) else {
+        return Ok(Value::Number(0.0));
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Saturates.
+    let count = count as usize;
+    Ok(num(shared.notify(at, count)))
 }

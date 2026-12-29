@@ -52,6 +52,21 @@ pub fn decode(kind: TaKind, b: &[u8], heap: &mut crate::heap::Heap) -> Value {
     Value::bigint_in(n, heap)
 }
 
+/// The bytes of an element in memory that threads share.
+#[cold]
+fn shared_element(data: &BufferData, at: &Range<usize>) -> Option<[u8; 8]> {
+    let mut bytes = [0; 8];
+    let is_there = data.shared.as_ref()?.read(at.start, &mut bytes[..at.len()]);
+    is_there.then_some(bytes)
+}
+
+#[cold]
+fn put_shared(data: &BufferData, at: usize, bytes: &[u8]) -> bool {
+    data.shared
+        .as_ref()
+        .is_some_and(|shared| shared.write(at, bytes))
+}
+
 /// The little-endian bytes of a number as an element: the first ones, as many as an element has.
 /// Not for `BigInt`s.
 #[inline]
@@ -157,7 +172,7 @@ impl Runtime {
 
     /// The kind of element `i`, its buffer and where it is there, if there is one now.
     #[inline]
-    fn ta_place(&self, g: Gc, i: usize) -> Option<(TaKind, Gc, Range<usize>)> {
+    pub(super) fn ta_place(&self, g: Gc, i: usize) -> Option<(TaKind, Gc, Range<usize>)> {
         let (t, b) = self.ta_parts(g)?;
         if i >= t.length_in(b)? {
             return None;
@@ -171,7 +186,11 @@ impl Runtime {
     #[inline(never)] // The loop of the interpreter stays small.
     pub(crate) fn ta_read(&self, g: Gc, i: u32) -> Option<Val> {
         let (kind, buffer, at) = self.ta_place(g, i as usize)?;
-        let n = decode_number(kind, self.buffer(buffer)?.bytes.get(at)?)?;
+        let data = self.buffer(buffer)?;
+        let n = match data.bytes.get(at.clone()) {
+            Some(bytes) => decode_number(kind, bytes)?,
+            None => decode_number(kind, &shared_element(data, &at)?[..at.len()])?,
+        };
         Some(Val::number(n))
     }
 
@@ -185,12 +204,15 @@ impl Runtime {
         if kind.is_bigint() {
             return false;
         }
-        let place = self.buffer_mut(buffer).and_then(|b| b.bytes.get_mut(at));
-        let Some(place) = place else {
+        let Some(data) = self.buffer_mut(buffer) else {
             return false;
         };
-        place.copy_from_slice(&encode_number(kind, n)[..kind.size()]);
-        true
+        let raw = &encode_number(kind, n)[..kind.size()];
+        if let Some(place) = data.bytes.get_mut(at.clone()) {
+            place.copy_from_slice(raw);
+            return true;
+        }
+        put_shared(data, at.start, raw)
     }
 
     /// The `length` of a typed array if `getter` is the function that gives it.
@@ -216,10 +238,14 @@ impl Runtime {
             return Value::Undefined;
         };
         let mut bytes = [0_u8; 8];
-        let Some(from) = self.buffer(buffer).and_then(|b| b.bytes.get(at)) else {
+        let Some(data) = self.buffer(buffer) else {
             return Value::Undefined;
         };
-        bytes[..from.len()].copy_from_slice(from);
+        if let Some(from) = data.bytes.get(at.clone()) {
+            bytes[..from.len()].copy_from_slice(from);
+        } else if let Some(shared) = shared_element(data, &at) {
+            bytes = shared;
+        }
         decode(kind, &bytes, &mut self.heap)
     }
 
@@ -230,7 +256,12 @@ impl Runtime {
         };
         let raw = encode(kind, v, &self.heap);
         if let Some(b) = self.buffer_mut(buffer) {
-            b.bytes[at].copy_from_slice(&raw);
+            match b.bytes.get_mut(at.clone()) {
+                Some(place) => place.copy_from_slice(&raw),
+                None => {
+                    put_shared(b, at.start, &raw);
+                }
+            }
         }
     }
 
@@ -577,7 +608,7 @@ fn construct(
         if rt.is_detached(src) {
             return rt.type_error("ArrayBuffer is detached");
         }
-        let buf_len = rt.buffer(src).map_or(0, |b| b.bytes.len()) as u64;
+        let buf_len = rt.buffer(src).map_or(0, BufferData::len) as u64;
         let length = match new_len {
             None if resizable => {
                 if offset > buf_len {
@@ -835,8 +866,9 @@ fn copy_within(
         }
         if let Some(b) = rt.buffer_mut(t.buffer) {
             let base = t.offset;
-            b.bytes
-                .copy_within(base + from_b..base + from_b + n, base + to_b);
+            let part = base + from_b.min(to_b)..base + from_b.max(to_b) + n;
+            let (from, to) = (base + from_b - part.start, base + to_b - part.start);
+            b.change(part, |bytes| bytes.copy_within(from..from + n, to));
         }
     }
     Ok(Value::Object(g))
@@ -1079,11 +1111,12 @@ fn reverse_elements(rt: &mut Runtime, g: Gc, len: usize) {
     let size = t.kind.size();
     if let Some(b) = rt.buffer_mut(t.buffer) {
         // All bytes reversed, then each element's put back in order.
-        let bytes = &mut b.bytes[t.offset..t.offset + len * size];
-        bytes.reverse();
-        for element in bytes.chunks_exact_mut(size) {
-            element.reverse();
-        }
+        b.change(t.offset..t.offset + len * size, |bytes| {
+            bytes.reverse();
+            for element in bytes.chunks_exact_mut(size) {
+                element.reverse();
+            }
+        });
     }
 }
 
@@ -1172,10 +1205,15 @@ fn slice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
             let mut dst = ad.offset;
             let stop = dst + end.saturating_sub(start) * size;
             while dst < stop {
-                let byte = rt.buffer(t.buffer).and_then(|b| b.bytes.get(src).copied());
-                match (byte, rt.buffer_mut(ad.buffer)) {
-                    (Some(byte), Some(b)) if dst < b.bytes.len() => b.bytes[dst] = byte,
-                    _ => break,
+                let byte = rt.buffer(t.buffer).and_then(|b| b.get(src..src + 1));
+                let Some(byte) = byte.map(|byte| byte[0]) else {
+                    break;
+                };
+                if !rt
+                    .buffer_mut(ad.buffer)
+                    .is_some_and(|b| b.put(dst, &[byte]))
+                {
+                    break;
                 }
                 src += 1;
                 dst += 1;
@@ -1241,7 +1279,9 @@ fn sort_in_place(rt: &mut Runtime, g: Gc, len: usize) -> JsResult<()> {
     let count = len * t.kind.size();
     rt.reserve_heap(count)?;
     if let Some(b) = rt.buffer_mut(t.buffer) {
-        sort_elements(t.kind, &mut b.bytes[t.offset..t.offset + count]);
+        b.change(t.offset..t.offset + count, |bytes| {
+            sort_elements(t.kind, bytes);
+        });
     }
     Ok(())
 }

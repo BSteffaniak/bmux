@@ -32,6 +32,8 @@
   }
 
   class Packer extends Serializer {
+    // The `SharedArrayBuffer`s in it.
+    shared = [];
     #ports;
     #kit;
     constructor(ports, kit) {
@@ -49,6 +51,10 @@
       if (name === "[object Blob]" || name === "[object File]") return require("internal/web-fetch").internals.isBlob(value);
       if (UNCLONEABLE.has(name)) throw refused("Cannot clone object of unsupported type.");
       return false;
+    }
+    _getSharedArrayBufferId(buffer) {
+      const at = this.shared.indexOf(buffer);
+      return at < 0 ? this.shared.push(buffer) - 1 : at;
     }
     _writeHostObject(value) {
       if (this.#kit.isPort(value)) {
@@ -70,10 +76,13 @@
 
   class Opener extends Deserializer {
     #ports;
-    constructor(bytes, ports) {
+    #shared;
+    constructor(bytes, ports, shared) {
       super(bytes);
       this.#ports = ports;
+      this.#shared = shared;
     }
+    _getSharedArrayBufferFromId(id) { return this.#shared[id]; }
     _readHostObject() {
       switch (this.readUint32()) {
         case PORT: return this.#ports[this.readUint32()];
@@ -100,13 +109,13 @@
     packer.writeHeader();
     for (let i = 0; i < buffers.length; i++) packer.transferArrayBuffer(i, buffers[i]);
     packer.writeValue(value);
-    return [packer.releaseBuffer().buffer, buffers, ports.map(kit.give)];
+    return [packer.releaseBuffer().buffer, buffers, ports.map(kit.give), packer.shared];
   }
 
   // The other way: `{ data, ports }`.
-  function open([, bytes, buffers, halves], kit) {
+  function open([, bytes, buffers, halves, shared], kit) {
     const ports = halves.map(kit.portOf);
-    const opener = new Opener(Buffer.from(bytes.buffer), ports);
+    const opener = new Opener(Buffer.from(bytes.buffer), ports, shared);
     for (let i = 0; i < buffers.length; i++) opener.transferArrayBuffer(i, buffers[i]);
     opener.readHeader();
     return { data: opener.readValue(), ports };

@@ -7,13 +7,16 @@
 //! expose the pieces of the object model an embedding layer needs (property definition,
 //! promises, byte buffers, constructors that see `new.target`, deadlines).
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::object::{NativeImpl, ObjectKind, PromiseState, TaKind, TypedArrayData};
 use crate::runtime::Runtime;
 use crate::runtime::ops::PropDesc;
+use crate::shared::SharedBytes;
 use crate::value::{JsResult, PropertyKey, Value};
 
 /// Values held by the host; the collector marks every occupied slot.
@@ -416,7 +419,9 @@ impl Runtime {
         let Value::Object(g) = value else {
             return None;
         };
-        let buffer = self.buffer_mut(*g).filter(|b| !b.shared && !b.detached)?;
+        let buffer = self
+            .buffer_mut(*g)
+            .filter(|b| b.shared.is_none() && !b.detached)?;
         buffer.detached = true;
         Some((std::mem::take(&mut buffer.bytes), buffer.max_len))
     }
@@ -424,21 +429,73 @@ impl Runtime {
     /// The bytes viewed by a typed array or `DataView`, or held by an `ArrayBuffer`.
     #[must_use]
     pub fn view_bytes(&self, value: &Value) -> Option<Vec<u8>> {
-        self.bytes_of(value).map(<[u8]>::to_vec)
+        self.bytes_of(value).map(Cow::into_owned)
     }
 
-    /// [`Self::view_bytes`] without a copy.
+    /// [`Self::view_bytes`] without a copy, but for memory that threads share.
     #[must_use]
-    pub fn bytes_of(&self, value: &Value) -> Option<&[u8]> {
+    pub fn bytes_of(&self, value: &Value) -> Option<Cow<'_, [u8]>> {
         let (buffer, range) = self.viewed(value)?;
-        self.buffer(buffer)?.bytes.get(range)
+        self.buffer(buffer)?.get(range)
     }
 
-    /// The bytes of [`Self::bytes_of`], to change them.
+    /// `part` of these bytes, if it is there.
     #[must_use]
-    pub fn bytes_of_mut(&mut self, value: &Value) -> Option<&mut [u8]> {
+    pub fn part_of(&self, value: &Value, part: std::ops::Range<usize>) -> Option<Cow<'_, [u8]>> {
         let (buffer, range) = self.viewed(value)?;
-        self.buffer_mut(buffer)?.bytes.get_mut(range)
+        let part = range.start + part.start..range.start.checked_add(part.end)?;
+        (part.end <= range.end)
+            .then(|| self.buffer(buffer)?.get(part))
+            .flatten()
+    }
+
+    /// Replaces the bytes from `at` on of those of [`Self::bytes_of`], if they are there.
+    pub fn write_bytes_of(&mut self, value: &Value, at: usize, bytes: &[u8]) -> bool {
+        let part = at..at.saturating_add(bytes.len());
+        self.change_bytes_of(value, part, |into| into.copy_from_slice(bytes))
+            .is_some()
+    }
+
+    /// How many bytes [`Self::bytes_of`] gives; 0 if none.
+    #[must_use]
+    pub fn count_bytes_of(&self, value: &Value) -> usize {
+        self.viewed(value).map_or(0, |(_, range)| range.len())
+    }
+
+    /// Has `change` change `part` of the bytes of [`Self::bytes_of`]; `None` if they are not
+    /// there. In memory that threads share, what it wrote is there when it is done.
+    pub fn change_bytes_of<T>(
+        &mut self,
+        value: &Value,
+        part: std::ops::Range<usize>,
+        change: impl FnOnce(&mut [u8]) -> T,
+    ) -> Option<T> {
+        let (buffer, range) = self.viewed(value)?;
+        if part.end > range.len() {
+            return None;
+        }
+        let part = range.start + part.start..range.start + part.end;
+        self.buffer_mut(buffer)?.change(part, change)
+    }
+
+    /// The memory of a `SharedArrayBuffer`, for a runtime on another thread.
+    #[must_use]
+    pub fn shared_bytes_of(&self, value: &Value) -> Option<Arc<SharedBytes>> {
+        let Value::Object(g) = value else {
+            return None;
+        };
+        self.buffer(*g)?.shared.clone()
+    }
+
+    /// Another `SharedArrayBuffer` with the memory of one.
+    ///
+    /// # Errors
+    ///
+    /// * It exceeds the heap bound.
+    pub fn new_shared_array_buffer(&mut self, shared: Arc<SharedBytes>) -> JsResult<Value> {
+        self.check_heap_room(shared.held())?;
+        let proto = self.intrinsics.shared_array_buffer_prototype;
+        Ok(Value::Object(self.buffer_with(proto, shared)))
     }
 
     /// The buffer and the part of it that `value` views; `None` for what views nothing, or no
@@ -448,7 +505,7 @@ impl Runtime {
             return None;
         };
         match &self.heap.obj(*obj).kind {
-            ObjectKind::ArrayBuffer(data) => Some((*obj, 0..data.bytes.len())),
+            ObjectKind::ArrayBuffer(data) => Some((*obj, 0..data.len())),
             ObjectKind::TypedArray(view) => {
                 let len = self.ta_length(*obj)? * view.kind.size();
                 Some((view.buffer, view.offset..view.offset + len))
@@ -457,7 +514,7 @@ impl Runtime {
                 let data = self.buffer(view.buffer)?;
                 let end = view
                     .length
-                    .map_or(data.bytes.len(), |len| view.offset + len);
+                    .map_or_else(|| data.len(), |len| view.offset + len);
                 (view.offset <= end).then_some((view.buffer, view.offset..end))
             }
             _ => None,
@@ -481,7 +538,7 @@ impl Runtime {
         };
         // What has a buffer of another kind is not lost, but out of reach.
         self.buffer(buffer)
-            .is_some_and(|data| data.detached || end > data.bytes.len())
+            .is_some_and(|data| data.detached || end > data.len())
     }
 
     /// The code units of a string in the form it has, one byte each if all are below 256.

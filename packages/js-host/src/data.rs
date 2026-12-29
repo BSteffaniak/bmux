@@ -188,6 +188,7 @@ const fn clone_kind(view: &ObjectView) -> &'static str {
         ObjectView::Map(_) => "map",
         ObjectView::Set(_) => "set",
         ObjectView::ArrayBuffer { shared: false, .. } => "buffer",
+        ObjectView::ArrayBuffer { shared: true, .. } => "shared",
         ObjectView::TypedArray { .. } => "view",
         ObjectView::DataView => "dataview",
         _ => "",
@@ -251,6 +252,13 @@ pub fn install(rt: &mut Runtime, natives: Gc) {
         let text = rt.string_from_units(&decoded.units);
         let pending = Value::from(u32::try_from(decoded.pending).unwrap_or(0));
         Ok(Value::Object(rt.new_array(vec![text, pending])))
+    });
+    // Another `SharedArrayBuffer` with the same memory.
+    rt.define_function(natives, "shareAgain", 1, |rt, _, args| {
+        let shared = args.first().and_then(|value| rt.shared_bytes_of(value));
+        shared.map_or(Ok(Value::Undefined), |shared| {
+            rt.new_shared_array_buffer(shared)
+        })
     });
     rt.define_function(natives, "cloneKind", 1, |rt, _, args| {
         let view = args.first().and_then(|v| rt.object_view(v));

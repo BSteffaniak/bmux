@@ -61,6 +61,9 @@ pub struct RuntimeOptions {
     /// On an atom base, copy the realm from the process's realm image for that base (made
     /// by the first runtime on it) instead of building it (on by default).
     pub realm_image: bool,
+    /// Whether `Atomics.wait` may stop the thread until another one wakes it. Without that, it
+    /// waits for nothing, and fails if it would wait forever.
+    pub can_block: bool,
 }
 
 impl Default for RuntimeOptions {
@@ -75,6 +78,7 @@ impl Default for RuntimeOptions {
             time_zone: None,
             atom_base: None,
             realm_image: true,
+            can_block: false,
         }
     }
 }
@@ -748,6 +752,8 @@ pub struct Runtime {
     pub(crate) lazy_compiled_sources: std::collections::BTreeSet<usize>,
     pub(crate) modules: crate::runtime::call::Modules,
     pub(crate) interrupt: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// See [`RuntimeOptions::can_block`].
+    pub(crate) can_block: bool,
     pub(crate) host_defined: BTreeMap<String, Value>,
     pub(crate) suspend: call::Suspend,
     pub(crate) current_native: Option<Gc>,
@@ -865,6 +871,7 @@ impl Runtime {
             check_left: 0,
             step_limited: options.max_steps.is_some(),
             max_heap: options.max_heap_bytes,
+            can_block: options.can_block,
             native_ticks: 0,
             names_at_sweep: 0,
             max_call_depth: options.max_call_depth,

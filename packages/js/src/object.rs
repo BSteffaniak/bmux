@@ -1,11 +1,15 @@
 //! Objects: property storage (shapes, dictionaries, elements) and exotic object kinds.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::bytecode::FunctionCode;
 use crate::heap::external::BLOCK;
 use crate::shape::{self, Attrs, ShapeId, Shapes, WEC};
+use crate::shared::SharedBytes;
 use crate::string::JsStr;
 use crate::value::{Atom, Gc, PropertyKey, Val, Value};
 
@@ -1134,14 +1138,89 @@ impl DisposableStack {
 /// `ArrayBuffer` / `SharedArrayBuffer` storage.
 #[derive(Debug, Clone, Default)]
 pub struct BufferData {
-    /// The bytes (empty once detached).
+    /// The bytes (empty once detached, and for a `SharedArrayBuffer`).
     pub bytes: Vec<u8>,
     /// Detached (transferred or detached by the host).
     pub detached: bool,
     /// `maxByteLength` for resizable / growable buffers.
     pub max_len: Option<usize>,
-    /// A `SharedArrayBuffer`.
-    pub shared: bool,
+    /// The memory of a `SharedArrayBuffer`, which runtimes on other threads may have, too.
+    pub shared: Option<Arc<SharedBytes>>,
+}
+
+impl BufferData {
+    /// How many bytes it has now.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.shared
+            .as_ref()
+            .map_or(self.bytes.len(), |shared| shared.len())
+    }
+
+    /// Whether it has none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The bytes that it keeps in memory.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        self.shared
+            .as_ref()
+            .map_or(self.bytes.len(), |shared| shared.held())
+    }
+
+    /// The bytes of `range`, if they are there; a copy if they are shared.
+    #[must_use]
+    pub fn get(&self, range: Range<usize>) -> Option<Cow<'_, [u8]>> {
+        let Some(shared) = &self.shared else {
+            return self.bytes.get(range).map(Cow::Borrowed);
+        };
+        let mut bytes = vec![0; range.len()];
+        shared
+            .read(range.start, &mut bytes)
+            .then_some(Cow::Owned(bytes))
+    }
+
+    /// Replaces the bytes from `at` on, if they are there.
+    pub fn put(&mut self, at: usize, bytes: &[u8]) -> bool {
+        if let Some(shared) = &self.shared {
+            return shared.write(at, bytes);
+        }
+        let place = self.bytes.get_mut(at..at + bytes.len());
+        place.map(|place| place.copy_from_slice(bytes)).is_some()
+    }
+
+    /// Has `change` change the bytes of `range`, if they are there; in a copy if they are shared,
+    /// which is then written back.
+    pub fn change<T>(
+        &mut self,
+        range: Range<usize>,
+        change: impl FnOnce(&mut [u8]) -> T,
+    ) -> Option<T> {
+        let Some(shared) = &self.shared else {
+            return self.bytes.get_mut(range).map(change);
+        };
+        let mut bytes = vec![0; range.len()];
+        if !shared.read(range.start, &mut bytes) {
+            return None;
+        }
+        let before = bytes.clone();
+        let made = change(&mut bytes);
+        // What stayed is left alone: another thread may have changed it meanwhile.
+        let mut at = range.start;
+        for (new, old) in bytes.chunks(8).zip(before.chunks(8)) {
+            let differs = |(new, old): (&u8, &u8)| new != old;
+            if let Some(first) = new.iter().zip(old).position(differs)
+                && let Some(last) = new.iter().zip(old).rposition(differs)
+            {
+                shared.write(at + first, &new[first..=last]);
+            }
+            at += new.len();
+        }
+        Some(made)
+    }
 }
 
 /// Typed array element types.
@@ -1239,12 +1318,28 @@ impl TypedArrayData {
     /// How many elements it has now that its buffer is `buffer`; `None` when that is detached or
     /// too short for the view.
     #[must_use]
-    pub const fn length_in(&self, buffer: &BufferData) -> Option<usize> {
+    #[inline]
+    pub fn length_in(&self, buffer: &BufferData) -> Option<usize> {
         let size = self.kind.size();
-        if buffer.detached || self.offset > buffer.bytes.len() {
+        // (Only then are the bytes here: those that are shared are elsewhere.)
+        if let Some(length) = self.length
+            && let Some(room) = buffer.bytes.len().checked_sub(self.offset)
+            && length * size <= room
+            && !buffer.detached
+        {
+            return Some(length);
+        }
+        self.other_length_in(buffer)
+    }
+
+    /// The same, for what [`Self::length_in`] does not know at once.
+    #[inline(never)]
+    fn other_length_in(&self, buffer: &BufferData) -> Option<usize> {
+        if buffer.detached {
             return None;
         }
-        let room = buffer.bytes.len() - self.offset;
+        let size = self.kind.size();
+        let room = buffer.len().checked_sub(self.offset)?;
         match self.length {
             Some(length) if length * size <= room => Some(length),
             Some(_) => None,
