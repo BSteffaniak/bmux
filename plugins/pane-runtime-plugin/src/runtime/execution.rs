@@ -61,6 +61,9 @@ pub(super) struct ExecutionCapture {
     /// The size the pane's layout last asked an ordered capture's terminal to take, until
     /// [`apply_layout_resize`] commits it through the capture (see `resize_pty_admitted`).
     pub(super) layout_size: Mutex<Option<(u16, u16)>>,
+    /// Whether a worker tries again to commit [`Self::layout_size`], which had to wait for the
+    /// pane's reader.
+    pub(super) layout_size_retried: AtomicBool,
     /// Whose turn it is to take the pane's size, image and grid locks.
     pub(super) turns: super::turns::Turns,
     pub(super) output_drained: AtomicBool,
@@ -96,6 +99,7 @@ impl Default for ExecutionCapture {
             capture_writer: Mutex::new(None),
             master: Mutex::new(None),
             layout_size: Mutex::new(None),
+            layout_size_retried: AtomicBool::new(false),
             turns: super::turns::Turns::default(),
             output_drained: AtomicBool::new(false),
             geometry_revision: AtomicU64::new(0),
@@ -1506,27 +1510,32 @@ pub(crate) fn resize(
 /// takes the latest size under the capture order, so a run that finds none left has nothing to
 /// do. Until the terminal's master is installed the size stays pending, and the pane's startup
 /// runs this again once it is.
+///
+/// Returns whether that is done. It is not while the pane's reader is behind with output it
+/// admitted before: the size then stays pending, and the caller has to try again, as a pane
+/// must always take its size.
 pub(super) fn apply_layout_resize(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
-) -> Result<(), ExecutionError> {
+) -> Result<bool, ExecutionError> {
     let execution = with_pane(host, reference, |pane| Ok(Arc::clone(&pane.execution)))?;
     let Some(writer) = execution.writer().map_err(failed)? else {
-        return Ok(());
+        return Ok(true);
     };
     let reservation = writer.reserve_resize().map_err(failed)?;
     let order = execution.capture_order.lock().map_err(failed)?;
-    if execution.master.lock().map_err(failed)?.is_none() {
-        return Ok(());
+    if execution.master.lock().map_err(failed)?.is_none() || execution.layout_size.lock().map_err(failed)?.is_none()
+    {
+        return Ok(true);
     }
-    let Some((rows, cols)) = execution.layout_size.lock().map_err(failed)?.take() else {
-        return Ok(());
-    };
     writer.check_open().map_err(failed)?;
     let boundary = writer.progress().map_err(failed)?.admitted.raw_end;
-    writer
-        .wait_projected_raw(boundary, Duration::from_secs(2))
-        .map_err(failed)?;
+    if let Err(error) = writer.wait_projected_raw(boundary, Duration::from_secs(2)) {
+        // The wait ends early when the capture fails, which ends the pane's program too.
+        writer.check_open().map_err(failed)?;
+        switchy_log::debug!(pane_id = %reference.pane_id, %error, "a pane's size waits for its reader");
+        return Ok(false);
+    }
     let mut ticket = None;
     let result = with_pane(host, reference, |pane| {
         if !Arc::ptr_eq(&execution, &pane.execution) {
@@ -1535,6 +1544,9 @@ pub(super) fn apply_layout_resize(
         if pane.exited.load(Ordering::SeqCst) {
             return Ok(());
         }
+        let Some((rows, cols)) = execution.layout_size.lock().map_err(failed)?.take() else {
+            return Ok(());
+        };
         // The grid may already have this size while the terminal does not (the grid took it
         // before the capture was ordered): only both having it makes this a no-op.
         let opened = execution
@@ -1556,7 +1568,7 @@ pub(super) fn apply_layout_resize(
     if let Some(ticket) = ticket {
         writer.wait_committed(ticket).map_err(failed)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) fn presentation_wait_capabilities()

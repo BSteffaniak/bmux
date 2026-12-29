@@ -8402,13 +8402,22 @@ fn schedule_layout_resize(
     let pending = Arc::clone(execution);
     drop(bmux_plugin_sdk::rt::spawn_blocking(move || {
         // A pane that closed or restarted meanwhile has no size to take.
-        if let Err(error) = execution::apply_layout_resize(&host, &reference) {
-            warn!(
-                pane_id = %reference.pane_id,
-                pending = ?pending.layout_size.lock().ok().and_then(|size| *size),
-                ?error,
-                "layout resize of an ordered capture's terminal failed"
-            );
+        let commit = || match execution::apply_layout_resize(&host, &reference) {
+            Ok(done) => done,
+            Err(error) => {
+                warn!(
+                    pane_id = %reference.pane_id,
+                    pending = ?pending.layout_size.lock().ok().and_then(|size| *size),
+                    ?error,
+                    "layout resize of an ordered capture's terminal failed"
+                );
+                true
+            }
+        };
+        // One worker tries again, for the latest size: it looks once more after it gave that up.
+        while !commit() && !pending.layout_size_retried.swap(true, Ordering::SeqCst) {
+            while !commit() {}
+            pending.layout_size_retried.store(false, Ordering::SeqCst);
         }
     }));
 }
@@ -27004,87 +27013,135 @@ exit 7"#
         assert_eq!(*pane.last_requested_size.lock().unwrap(), (106, 120));
     }
 
-    // fb-12: a pane with an ordered capture (a program session's) dropped every layout resize
-    // ("ordered capture resize requires execution control path"), so it kept its old size
-    // whatever size the client gave it. Layout resizes now reach it through the capture.
-    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn layout_resize_reaches_an_ordered_capture_terminal() {
-        let host = PaneRuntimeHost::new(None);
-        activate_pane_runtime(
-            &host,
-            PaneRuntimePluginConfig {
-                shell: "/bin/sh".into(),
-                pane_term: "xterm-256color".into(),
-                bracketed_paste: true,
-                shell_integration_root: None,
-                scrollback_rows: 10_000,
-                images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
-                colors: bmux_terminal_protocol::ReportedColors::default(),
-            },
-            PanePaddingConfig::default(),
-            viewport_owner::ViewportSettings::default(),
-        )
-        .expect("activate pane runtime");
-        let manager = host.spawn_runtime_handle().expect("activated runtime").0;
-        let session_id = SessionId(crate::ids::new_uuid());
-        let pane_id = crate::ids::new_uuid();
-        let client = ClientId(crate::ids::new_uuid());
-        let mut runtime = runtime_with_panes(&[pane_id]);
-        runtime.attached_clients.insert(client);
-        let pane = runtime.panes.get_mut(&pane_id).unwrap();
-        pane.home = PaneHome::new(session_id);
-        pane.host = host.clone();
-        let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
-        *pane.execution.master.lock().unwrap() = Some(pty.master);
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let capture = durable_capture::DurableCapture::create(root.path()).unwrap();
-        let (writer, mut owner) = capture_writer::CaptureWriter::start(capture).unwrap();
-        *pane.execution.capture_writer.lock().unwrap() = Some(writer.clone());
-        let execution = Arc::clone(&pane.execution);
-        let mut changes = execution.subscribe();
-        manager.lock().unwrap().runtimes.insert(session_id, runtime);
+    /// A pane of a program session: its terminal is open, and its output goes to an ordered
+    /// capture. No reader and no program run.
+    struct OrderedPane {
+        manager: Arc<Mutex<SessionRuntimeManager>>,
+        session_id: SessionId,
+        pane_id: Uuid,
+        client: ClientId,
+        execution: Arc<execution::ExecutionCapture>,
+        writer: capture_writer::CaptureWriter,
+        owner: capture_writer::WriterOwner,
+        _root: switchy_fs::standard::temp_dir::TempDir,
+    }
 
-        for (cols, rows) in [(200, 108), (120, 40)] {
-            let expected = {
-                let manager = manager.lock().unwrap();
-                let pane = &manager.runtimes[&session_id].panes[&pane_id];
-                pane_pty_size(
-                    &PanePaddingConfig::default(),
-                    pane,
-                    scene_root_from_viewport(Some(AttachViewport::normalized(
-                        cols, rows, 0, 0, 0, 0,
-                    ))),
-                )
-            };
+    impl OrderedPane {
+        fn open() -> Self {
+            let host = PaneRuntimeHost::new(None);
+            activate_pane_runtime(
+                &host,
+                PaneRuntimePluginConfig {
+                    shell: "/bin/sh".into(),
+                    pane_term: "xterm-256color".into(),
+                    bracketed_paste: true,
+                    shell_integration_root: None,
+                    scrollback_rows: 10_000,
+                    images: bmux_pane_runtime_plugin_api::PaneImageSettings::default(),
+                    colors: bmux_terminal_protocol::ReportedColors::default(),
+                },
+                PanePaddingConfig::default(),
+                viewport_owner::ViewportSettings::default(),
+            )
+            .expect("activate pane runtime");
+            let manager = host.spawn_runtime_handle().expect("activated runtime").0;
+            let session_id = SessionId(crate::ids::new_uuid());
+            let pane_id = crate::ids::new_uuid();
+            let client = ClientId(crate::ids::new_uuid());
+            let mut runtime = runtime_with_panes(&[pane_id]);
+            runtime.attached_clients.insert(client);
+            let pane = runtime.panes.get_mut(&pane_id).unwrap();
+            pane.home = PaneHome::new(session_id);
+            pane.host = host.clone();
+            let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
+            *pane.execution.master.lock().unwrap() = Some(pty.master);
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let capture = durable_capture::DurableCapture::create(root.path()).unwrap();
+            let (writer, owner) = capture_writer::CaptureWriter::start(capture).unwrap();
+            *pane.execution.capture_writer.lock().unwrap() = Some(writer.clone());
+            let execution = Arc::clone(&pane.execution);
+            manager.lock().unwrap().runtimes.insert(session_id, runtime);
+            Self {
+                manager,
+                session_id,
+                pane_id,
+                client,
+                execution,
+                writer,
+                owner,
+                _root: root,
+            }
+        }
+
+        /// Give the session's client a terminal of this size; returns the size the pane is to
+        /// take then, as (rows, columns).
+        fn view(&self, cols: u16, rows: u16) -> (u16, u16) {
+            let mut manager = self.manager.lock().unwrap();
+            let viewport = AttachViewport::normalized(cols, rows, 0, 0, 0, 0);
+            let pane = &manager.runtimes[&self.session_id].panes[&self.pane_id];
+            let root = scene_root_from_viewport(Some(viewport));
+            let expected = pane_pty_size(&PanePaddingConfig::default(), pane, root);
             manager
-                .lock()
-                .unwrap()
-                .set_attach_viewport(session_id, client, cols, rows, 0, 0, 0, 0, 0, 0)
+                .set_attach_viewport(self.session_id, self.client, cols, rows, 0, 0, 0, 0, 0, 0)
                 .expect("size the session");
-            let sized = |manager: &SessionRuntimeManager| {
-                terminal_and_grid_size(&manager.runtimes[&session_id].panes[&pane_id])
-                    == (expected, (usize::from(expected.0), usize::from(expected.1)))
-            };
+            expected
+        }
+
+        fn has_size(&self, (rows, cols): (u16, u16)) -> bool {
+            let manager = self.manager.lock().unwrap();
+            let pane = &manager.runtimes[&self.session_id].panes[&self.pane_id];
+            terminal_and_grid_size(pane) == ((rows, cols), (usize::from(rows), usize::from(cols)))
+        }
+
+        async fn takes_size(&self, size: (u16, u16)) {
+            let mut changes = self.execution.subscribe();
             bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
-                while !sized(&manager.lock().unwrap()) {
+                while !self.has_size(size) {
                     changes.changed().await.unwrap();
                 }
             })
             .await
             .expect("the layout's size reaches the terminal and its grid");
         }
-        assert!(execution.outcome.lock().unwrap().2.is_none());
 
-        let end = writer.reserve_end().unwrap().end(None).unwrap();
-        writer.wait_committed(end).unwrap();
-        owner.take().join().unwrap();
-        let mut removed = manager
-            .lock()
-            .unwrap()
-            .runtimes
-            .remove(&session_id)
-            .unwrap();
-        removed.panes.remove(&pane_id).unwrap().task.abort();
+        fn close(mut self) {
+            assert!(self.execution.outcome.lock().unwrap().2.is_none());
+            let end = self.writer.reserve_end().unwrap().end(None).unwrap();
+            self.writer.wait_committed(end).unwrap();
+            self.owner.take().join().unwrap();
+            let mut manager = self.manager.lock().unwrap();
+            let mut removed = manager.runtimes.remove(&self.session_id).unwrap();
+            removed.panes.remove(&self.pane_id).unwrap().task.abort();
+        }
+    }
+
+    // fb-12: a pane with an ordered capture (a program session's) dropped every layout resize
+    // ("ordered capture resize requires execution control path"), so it kept its old size
+    // whatever size the client gave it. Layout resizes now reach it through the capture.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn layout_resize_reaches_an_ordered_capture_terminal() {
+        let pane = OrderedPane::open();
+        for (cols, rows) in [(200, 108), (120, 40)] {
+            let expected = pane.view(cols, rows);
+            pane.takes_size(expected).await;
+        }
+        pane.close();
+    }
+
+    /// A reader that is behind with output for longer than a resize waits for it only delays the
+    /// pane's size. It was lost, until the client changed its own again.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pane_whose_reader_is_behind_takes_its_size_when_it_is_not() {
+        let pane = OrderedPane::open();
+        let output = pane.writer.reserve_output().unwrap();
+        let admitted = output.output(b"read, not followed yet".to_vec()).unwrap();
+        pane.view(200, 108);
+        let latest = pane.view(120, 40);
+        bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(2500)).await;
+        assert!(!pane.has_size(latest), "the output before it comes first");
+        pane.writer.projected(admitted).unwrap();
+        pane.takes_size(latest).await;
+        pane.close();
     }
 
     #[switchy_async::test]
