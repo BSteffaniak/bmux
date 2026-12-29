@@ -786,6 +786,47 @@ impl Heap {
         }
     }
 
+    /// Marks what weak maps hold: a value is alive if its map and its key are. Either may be
+    /// alive only through such a value, so this goes on until nothing new is found. Each entry is
+    /// looked at once: one whose key is not marked waits under its key.
+    fn trace_weak_maps(&mut self) {
+        let mut waiting: BTreeMap<Gc, Vec<Gc>> = BTreeMap::new();
+        // The maps whose entries are still to be looked at.
+        let mut maps: Vec<Gc> = (self.weak_all.iter().copied())
+            .filter(|&g| self.is_marked(g))
+            .collect();
+        while !maps.is_empty() {
+            let Self { space, marker, .. } = self;
+            for map in std::mem::take(&mut maps) {
+                let Some(ObjectKind::WeakMap(m)) = space.object(map).map(|o| &o.kind) else {
+                    continue;
+                };
+                for (key, value) in m.entries.iter().flatten() {
+                    let Some(value) = value.as_cell().filter(|&g| !space.is_live(g)) else {
+                        continue;
+                    };
+                    match key {
+                        Value::Object(key) if !space.is_live(*key) => {
+                            waiting.entry(*key).or_default().push(value);
+                        }
+                        _ => marker.mark(space, value),
+                    }
+                }
+            }
+            while let Some(g) = marker.worklist.pop() {
+                let bytes = children(space, g, &mut Marking { space, marker });
+                marker.live_bytes += bytes;
+                marker.marked += 1;
+                for value in waiting.remove(&g).into_iter().flatten() {
+                    marker.mark(space, value);
+                }
+                if (space.object(g)).is_some_and(|o| matches!(o.kind, ObjectKind::WeakMap(_))) {
+                    maps.push(g);
+                }
+            }
+        }
+    }
+
     /// Marks the children of `g` (which stays as it is: old in a minor collection, immortal
     /// in a major one).
     fn mark_children(&mut self, g: Gc) {
@@ -934,34 +975,12 @@ impl Heap {
             self.mark_immortal_children();
         }
         self.trace();
+        self.trace_weak_maps();
         // The weak containers still alive (marked, or old in a minor collection).
         let mut weak_all = std::mem::take(&mut self.weak_all);
         weak_all.retain(|&g| self.is_marked(g));
         self.weak_all = weak_all;
         self.weak_seen.clone_from(&self.weak_all);
-        // Ephemeron fixpoint for WeakMap: a value is live if its map and key are live.
-        loop {
-            let mut newly = Vec::new();
-            for &g in &self.weak_seen {
-                if let ObjectKind::WeakMap(m) = &self.obj(g).kind {
-                    for (k, v) in m.entries.iter().flatten() {
-                        if let (Value::Object(kg), Value::Object(vg)) = (k, v)
-                            && self.is_marked(*kg)
-                            && !self.is_marked(*vg)
-                        {
-                            newly.push(*vg);
-                        }
-                    }
-                }
-            }
-            if newly.is_empty() {
-                break;
-            }
-            for g in newly {
-                self.mark(g);
-            }
-            self.trace();
-        }
         self.clear_weak();
         let mut protos = std::mem::take(&mut self.protos);
         let before = protos.len();
