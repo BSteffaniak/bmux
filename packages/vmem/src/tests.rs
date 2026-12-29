@@ -350,6 +350,59 @@ mod os_only {
         }
     }
 
+    /// The flags of the kernel's areas between two addresses.
+    #[cfg(target_os = "linux")]
+    fn flags_between(start: usize, end: usize) -> Vec<String> {
+        let all = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let mut flags = Vec::new();
+        let mut is_inside = false;
+        for line in all.lines() {
+            if let Some(found) = line.strip_prefix("VmFlags:") {
+                if is_inside {
+                    flags.push(format!("{found} "));
+                }
+                continue;
+            }
+            let range = line
+                .split(' ')
+                .next()
+                .and_then(|range| range.split_once('-'));
+            let hex = |text: &str| usize::from_str_radix(text, 16).ok();
+            if let Some((Some(from), Some(to))) = range.map(|(from, to)| (hex(from), hex(to))) {
+                is_inside = from < end && to > start;
+            }
+        }
+        flags
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn core_dumps_leave_it_out() {
+        let page = crate::page_size();
+        for protect in [true, false] {
+            let options = ReservationOptions::new(64 * page)
+                .granule(page)
+                .alignment(16 * page)
+                .guard_size(2 * page)
+                .protect_uncommitted(protect);
+            let mut r = reserve::<Os>(&options);
+            r.commit(0, 8 * page).unwrap();
+            r.decommit(2 * page, page).unwrap();
+            r.commit(2 * page, page).unwrap();
+            let (base, guard) = (r.as_ptr().addr(), r.guard_size());
+            let flags = flags_between(base - guard, base + r.size() + guard);
+            assert!(flags.len() >= 3, "{flags:?}");
+            assert!(flags.iter().all(|all| all.contains(" dd ")), "{flags:?}");
+        }
+        // It is the same for all, so it splits nothing.
+        let options = ReservationOptions::new(64 * page).protect_uncommitted(false);
+        let r = reserve::<Os>(&options);
+        let base = r.as_ptr().addr();
+        if !r.protects_uncommitted() {
+            assert_eq!(flags_between(base, base + r.size()).len(), 1);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn decommit_returns_memory() {

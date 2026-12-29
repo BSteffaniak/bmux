@@ -54,6 +54,7 @@ bitset (no system call), and makes one system call per remaining contiguous run.
 | discard | `madvise(DONTNEED)` | `mmap(MAP_FIXED, RW)` | decommit + commit | zero the range |
 | populate | `madvise(POPULATE_WRITE)` (5.14+), else one write per page | one write per page | one write per page | nothing |
 | huge pages | `madvise(HUGEPAGE)` | ignored | ignored (large pages need a privilege and up-front commit) | ignored |
+| core dumps | left out: `madvise(DONTDUMP)` | in them | as Windows is set | as other memory |
 | uncommitted access | faults | faults | faults | allowed (not trapped) |
 | decommit returns memory | yes | yes | yes | no (only on drop) |
 

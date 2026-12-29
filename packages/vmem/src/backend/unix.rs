@@ -14,6 +14,9 @@
 //!
 //! `MADV_DONTNEED` on a private anonymous mapping zero-fills on the next touch on Linux; on
 //! macOS and the BSDs it only hints, so those replace the pages with a new mapping instead.
+//!
+//! On Linux and Android a reservation is not in core dumps: the kernel would go through all of
+//! it, untouched pages too, which takes a crashed program with 32 GiB many seconds.
 
 use core::ffi::c_int;
 use core::ptr::{NonNull, null_mut};
@@ -168,6 +171,17 @@ fn advise_huge(ptr: NonNull<u8>, len: usize) {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 const fn advise_huge(_ptr: NonNull<u8>, _len: usize) {}
 
+/// Leaves the range out of core dumps.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn leave_out_of_dumps(ptr: NonNull<u8>, len: usize) {
+    // Nothing depends on it, so a refusal is fine.
+    // SAFETY: the range is a fresh reservation; the advice changes no contents.
+    let _ = unsafe { madvise(ptr, len, libc::MADV_DONTDUMP) };
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const fn leave_out_of_dumps(_ptr: NonNull<u8>, _len: usize) {}
+
 /// Populate with `MADV_POPULATE_WRITE`; `Ok(false)` if the kernel lacks it.
 ///
 /// # Safety
@@ -249,6 +263,8 @@ impl Sealed for Os {
         // the kept range.
         let raw = unsafe { NonNull::new_unchecked(raw) };
         let base = unsafe { raw.add(request.guard) };
+        // All at once and while it is one mapping, so that it splits none.
+        leave_out_of_dumps(raw, total);
         // Unprotected: open the usable range up front. Under strict overcommit accounting
         // this charges the whole range and may be refused; then stay protected.
         // SAFETY: the usable range of the mapping just made.
