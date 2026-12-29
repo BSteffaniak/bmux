@@ -12,9 +12,11 @@ use bmux_render_shaders::{
 };
 
 use crate::blit::Blit;
-use crate::program::{gpu_format, plain};
+use crate::plan::{Given, Memory, Work};
+use crate::program::{NOTHING, gpu_format, plain};
 use crate::textures::{Pool, Tex};
 use crate::timing::{Costs, Timing};
+use crate::tuned::Tuner;
 use crate::{Budget, Program, Rect, Region};
 
 /// The most inputs a pass can have, as `bmux_render_shaders::Limits` has it.
@@ -83,21 +85,19 @@ pub struct Shown {
     pub changed: bool,
 }
 
+/// What of the frame before does not hold any more.
+#[derive(Clone, Copy)]
+struct New {
+    all: bool,
+    theme: bool,
+}
+
 /// What decides that everything has to be drawn again.
 #[derive(PartialEq, Eq)]
 struct Shape {
     target: Target,
     /// Numbers of the effects and their programs.
     effects: Vec<(u64, u64)>,
-}
-
-struct Memory {
-    program: u64,
-    uniforms: Vec<u8>,
-    values: Vec<u8>,
-    /// For each feedback buffer in use, two textures and which one the last frame wrote.
-    feedback: Vec<Option<([Tex; 2], usize)>>,
-    seen: u64,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -113,14 +113,6 @@ struct Buffer {
     buffer: wgpu::Buffer,
     /// How many there were before it.
     number: u64,
-}
-
-/// What one effect of a chain has to do.
-struct Work {
-    active: Vec<bool>,
-    values: Vec<u8>,
-    /// What of the target it draws.
-    run: Region,
 }
 
 /// Draws effects, and owns what that takes on one device.
@@ -146,8 +138,11 @@ pub struct Graph {
     outside: Vec<(Tex, u64)>,
     timing: Option<Timing>,
     costs: Costs,
+    tuner: Tuner,
     /// Size of the picture.
     window: [u32; 2],
+    /// Its format.
+    composition: wgpu::TextureFormat,
     frame: u64,
 }
 
@@ -208,7 +203,9 @@ impl Graph {
             outside: Vec::new(),
             timing: Timing::new(context),
             costs: Costs::default(),
+            tuner: Tuner::default(),
             window: [1, 1],
+            composition: wgpu::TextureFormat::Rgba8Unorm,
             frame: 0,
             context: context.clone(),
         }
@@ -229,6 +226,7 @@ impl Graph {
         let format = frame.composition.format();
         let picture = everything(size);
         self.window = size;
+        self.composition = format;
         let chains: Vec<&Chain<'_>> = frame
             .chains
             .iter()
@@ -254,7 +252,10 @@ impl Graph {
         } else {
             frame.damage.of(picture)
         };
-        let theme_changed = self.set_theme(frame.theme);
+        let new = New {
+            all: whole,
+            theme: self.set_theme(frame.theme),
+        };
         self.reserve_uniforms(&chains);
 
         let composition = self.outside(frame.composition);
@@ -273,14 +274,7 @@ impl Graph {
             changed |= !damage.is_empty();
             copy(encoder, &shown, [0, 0], &paned, [0, 0], damage.rects());
             for chain in chains.iter().filter(|chain| chain.target.pane.is_some()) {
-                let drawn = self.pane(
-                    encoder,
-                    chain,
-                    (&shown, &layers),
-                    &paned,
-                    &damage,
-                    theme_changed,
-                );
+                let drawn = self.pane(encoder, chain, (&shown, &layers), &paned, &damage, new);
                 for rect in drawn {
                     changed = true;
                     damage.add(rect);
@@ -296,9 +290,9 @@ impl Graph {
                 .shaded
                 .get_or_insert_with(|| Tex::new(device, "window with shaders", size, format, 1))
                 .clone();
-            if let Some(work) = self.plan(chain, &damage, size, theme_changed) {
+            if let Some((work, _)) = self.plan(chain, &damage, size, new) {
                 self.run(encoder, chain, &work, (&shown, &layers), size, &shaded);
-                changed = true;
+                changed |= work.last().is_some_and(|work| !work.drawn().is_empty());
             }
             shown = shaded;
         } else {
@@ -313,6 +307,7 @@ impl Graph {
             timing.finish(encoder);
         }
         self.forget();
+        self.tuner.collect(self.frame);
         Some(Shown {
             texture: shown.texture,
             changed,
@@ -370,6 +365,22 @@ impl Graph {
         Some(self.costs.last)
     }
 
+    /// Whether passes with an effect's parameters built in are there, or cannot be made. Until
+    /// then it is slower than it will be.
+    #[must_use]
+    pub fn is_tuned(&self, key: EffectKey) -> bool {
+        self.memories
+            .get(&key)
+            .is_some_and(|memory| self.tuner.has(memory.program, &memory.values))
+    }
+
+    /// How often each pass of an effect ran since the effect was first drawn.
+    #[must_use]
+    pub fn runs(&self, key: EffectKey) -> Option<Vec<u64>> {
+        let memory = self.memories.get(&key)?;
+        Some(memory.passes.iter().map(|pass| pass.runs).collect())
+    }
+
     /// The effects that took longer than the budget for too many frames in a row.
     pub fn exceeded(&self) -> impl Iterator<Item = EffectKey> + '_ {
         self.costs.exceeded()
@@ -378,11 +389,7 @@ impl Graph {
     /// GPU memory of all textures.
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        let kept = self
-            .memories
-            .values()
-            .flat_map(|memory| memory.feedback.iter().flatten())
-            .flat_map(|(textures, _)| textures);
+        let kept = self.memories.values().flat_map(Memory::textures);
         kept.chain(&self.paned)
             .chain(&self.shaded)
             .map(Tex::bytes)
@@ -498,24 +505,18 @@ impl Graph {
         (picture, layers): (&Tex, &[(Layer, Tex)]),
         paned: &Tex,
         damage: &Region,
-        theme_changed: bool,
+        new: New,
     ) -> Vec<Rect> {
         let area = chain.target.area.within(everything(picture.size()));
         let (origin, size) = ([area.x, area.y], area.size());
-        let Some(work) = self.plan(chain, &damage.of(area), size, theme_changed) else {
+        let Some((work, read)) = self.plan(chain, &damage.of(area), size, new) else {
             return Vec::new();
         };
         let format = plain(picture.texture.format());
         let device = self.context.device().clone();
-        // The first effect reads everything it can depend on; its own region says how far.
-        let read = chain.effects.first().zip(work.first()).map_or_else(
-            || Region::from(everything(size)),
-            |(effect, work)| needed(effect.program, work, size),
-        );
         let part = |pool: &mut Pool, encoder: &mut wgpu::CommandEncoder, whole: &Tex| {
             let tex = pool.take(&device, size, format, 1);
-            let moved: Vec<Rect> = read.rects().to_vec();
-            copy(encoder, whole, origin, &tex, [0, 0], &moved);
+            copy(encoder, whole, origin, &tex, [0, 0], read.rects());
             tex
         };
         let source = part(&mut self.pool, encoder, picture);
@@ -531,7 +532,7 @@ impl Graph {
             .collect();
         let drawn = self.pool.take(&device, size, format, 1);
         self.run(encoder, chain, &work, (&source, &wanted), size, &drawn);
-        let last = work.last().map_or_default(|work| work.run.clone());
+        let last = work.last().map_or_default(|work| work.drawn().clone());
         let shown: Vec<Rect> = chain
             .target
             .visible
@@ -567,82 +568,124 @@ impl Graph {
     }
 
     /// Works out what each effect of a chain has to draw, given what of the target changed.
-    /// `None`: nothing.
+    /// `None`: nothing. Also returns what the chain reads of the picture and its layers.
     fn plan(
         &mut self,
         chain: &Chain<'_>,
         damage: &Region,
         size: [u32; 2],
-        theme_changed: bool,
-    ) -> Option<Vec<Work>> {
-        let all = Region::from(everything(size));
-        let mut dirty = damage.clone();
-        let mut work: Vec<Work> = Vec::with_capacity(chain.effects.len());
-        for effect in &chain.effects {
-            let program = effect.program;
-            let manifest = program.manifest();
-            let values = effect.values.to_bytes(&manifest.parameters);
-            let active: Vec<bool> = manifest
-                .passes
-                .iter()
-                .map(|pass| pass.when.holds(effect.values))
-                .collect();
+        new: New,
+    ) -> Option<(Vec<Work>, Region)> {
+        let largest = self.context.device().limits().max_texture_dimension_2d;
+        let mut work: Vec<Work> = chain
+            .effects
+            .iter()
+            .map(|effect| {
+                Work::new(
+                    effect.program,
+                    effect.values,
+                    effect.uniforms,
+                    size,
+                    largest,
+                )
+            })
+            .collect();
+        let mut picture = damage.clone();
+        for (at, effect) in chain.effects.iter().enumerate() {
+            let last = at + 1 == work.len();
+            // One that stands still is not drawn again for one after it that moves.
+            let keep = !last && !work[at].moves && work[at + 1..].iter().any(|work| work.moves);
+            let work = &mut work[at];
+            work.keeps_picture = last || keep;
             let key = EffectKey {
                 pane: chain.target.pane,
                 effect: effect.id,
             };
-            let uniforms = effect.uniforms.to_bytes();
-            let known = self.memories.get(&key).filter(|memory| {
-                memory.program == program.id
-                    && memory.values == values
-                    && program
-                        .fields
-                        .iter()
-                        .all(|field| memory.uniforms[field.clone()] == uniforms[field.clone()])
-            });
-            let remembers = program.remembers(&active);
-            let changed = known.is_none()
-                || (theme_changed && program.reads_theme)
-                || (remembers && (effect.uniforms.animating != 0 || theme_changed));
-            let memory = self.memories.entry(key).or_insert_with(|| Memory {
-                program: program.id,
-                uniforms: Vec::new(),
-                values: Vec::new(),
-                feedback: Vec::new(),
-                seen: 0,
-            });
-            if memory.program != program.id {
-                memory.program = program.id;
-                memory.feedback.clear();
-            }
-            memory.uniforms = uniforms;
-            memory.values.clone_from(&values);
+            let format = keep.then(|| plain(self.composition));
+            let mut memory = self
+                .memories
+                .remove(&key)
+                .filter(|memory| memory.program == effect.program.id)
+                .unwrap_or_else(|| Memory::new(effect.program.id));
             memory.seen = self.frame;
-            dirty = match program.reach(&active) {
-                _ if changed => all.clone(),
-                _ if dirty.is_empty() => dirty,
-                Some(reach) if !remembers => dirty.widened(reach, size),
-                _ => all.clone(),
-            };
-            work.push(Work {
-                active,
-                values,
-                run: Region::default(),
-            });
-        }
-        if dirty.is_empty() {
-            return None;
-        }
-        // Textures between effects keep nothing, so each draws what those after it read.
-        let mut run = dirty;
-        for (work, effect) in work.iter_mut().zip(&chain.effects).rev() {
-            if effect.program.remembers(&work.active) {
-                run = all.clone();
+            let empty = self.provide(effect.program, work, &mut memory, (size, format));
+            picture = work.look(
+                effect.program,
+                &mut memory,
+                &Given {
+                    uniforms: effect.uniforms,
+                    bytes: effect.uniforms.to_bytes(),
+                    values: effect.values,
+                    picture: &picture,
+                    layers: damage,
+                    anew: new.all,
+                    theme_changed: new.theme,
+                    empty: &empty,
+                },
+            );
+            self.memories.insert(key, memory);
+            if last && !damage.is_empty() {
+                // The picture itself was drawn there.
+                work.redraw(damage);
             }
-            work.run = run;
-            run = needed(effect.program, work, size);
         }
-        Some(work)
+        let mut read = Region::default();
+        for (work, effect) in work.iter_mut().zip(&chain.effects).rev() {
+            read = work.ask(effect.program, &read);
+        }
+        (!work.iter().all(Work::is_empty)).then_some((work, read))
+    }
+
+    /// Makes the textures an effect keeps from frame to frame, and drops those it no longer
+    /// needs. Returns which passes have a new one.
+    fn provide(
+        &self,
+        program: &Program,
+        work: &Work,
+        memory: &mut Memory,
+        (size, picture): ([u32; 2], Option<wgpu::TextureFormat>),
+    ) -> Vec<bool> {
+        let device = self.context.device();
+        let manifest = program.manifest();
+        let mut empty = vec![false; manifest.passes.len()];
+        memory
+            .passes
+            .resize_with(manifest.passes.len(), Default::default);
+        memory.feedback.resize(manifest.feedback.len(), None);
+        for (at, pass) in manifest.passes.iter().enumerate() {
+            let fits = |tex: &Tex| tex.size() == work.sizes[at];
+            let make = |label, format| Tex::new(device, label, work.sizes[at], format, 1);
+            if let Output::Feedback(index) = pass.output
+                && let Some(kept) = memory.feedback.get_mut(index)
+            {
+                if !work.active[at] {
+                    // It begins empty when the pass is back.
+                    *kept = None;
+                } else if !kept.as_ref().is_some_and(|(both, _)| fits(&both[0])) {
+                    let format = gpu_format(manifest.feedback[index].format);
+                    let new = || make("shader feedback", format);
+                    *kept = Some(([new(), new()], 0));
+                    empty[at] = true;
+                }
+            }
+            let kept = &mut memory.passes[at].kept;
+            if !work.keep[at] {
+                *kept = None;
+            } else if !kept.as_ref().is_some_and(fits) {
+                let format = program.texture_format(at, self.composition);
+                *kept = Some(make("kept shader pass", format));
+                empty[at] = true;
+            }
+        }
+        memory.picture = memory
+            .picture
+            .take()
+            .filter(|tex| tex.size() == size && Some(tex.texture.format()) == picture);
+        if let (None, Some(format)) = (&memory.picture, picture) {
+            memory.picture = Some(Tex::new(device, "kept shader", size, format, 1));
+            empty[work.last] = true;
+        }
+        empty
     }
 
     /// Draws the effects of a chain, the last one into `to`.
@@ -661,10 +704,19 @@ impl Graph {
         let mut lent: Option<Tex> = None;
         for (at, (effect, work)) in chain.effects.iter().zip(work).enumerate() {
             let last = at + 1 == chain.effects.len();
+            let key = EffectKey {
+                pane: chain.target.pane,
+                effect: effect.id,
+            };
+            let kept = self
+                .memories
+                .get(&key)
+                .and_then(|memory| memory.picture.clone());
+            let keeps = kept.is_some();
             let target = if last {
                 to.clone()
             } else {
-                self.pool.take(&device, size, format, 1)
+                kept.unwrap_or_else(|| self.pool.take(&device, size, format, 1))
             };
             self.effect(
                 encoder,
@@ -677,7 +729,7 @@ impl Graph {
             if let Some(tex) = lent.take() {
                 self.pool.give_back(&tex);
             }
-            if !last {
+            if !last && !keeps {
                 lent = Some(target.clone());
             }
             source = target;
@@ -699,59 +751,62 @@ impl Graph {
             pane: place.pane,
             effect: effect.id,
         };
-        let grid = effect.uniforms.grid_size;
+        if work.is_empty() {
+            return;
+        }
         let values = self.add_uniforms(|bytes| bytes.extend_from_slice(&work.values));
-        let feedback = self.feedback(key, program, &work.active, size, grid);
+        let Some(memory) = self.memories.get(&key) else {
+            return;
+        };
+        let feedback = memory.feedback.clone();
+        let tuned = self.tuner.of(
+            &self.context,
+            program,
+            (effect.values, &work.values),
+            &work.active,
+            (memory.steady, self.frame),
+        );
+        // What passes drew in earlier frames is there from the start.
+        let kept: Vec<Option<Tex>> = memory.passes.iter().map(|pass| pass.kept.clone()).collect();
         let reading = Reading {
             program,
-            active: &work.active,
+            work,
             picture,
             layers,
             feedback: &feedback,
             transparent: self.transparent.clone(),
         };
-        let mut drawn: Vec<Option<Tex>> = vec![None; manifest.passes.len()];
+        let mut drawn = kept.clone();
         let mut lent: Vec<Tex> = Vec::new();
         let mut smaller: Vec<(u64, Tex)> = Vec::new();
-        let around = needed(program, work, size);
         for (at, pass) in manifest.passes.iter().enumerate() {
-            if !work.active[at] {
+            let region = &work.run[at];
+            if region.is_empty() {
                 continue;
             }
             let output = match pass.output {
-                Output::Target => target.clone(),
+                _ if at == work.last => target.clone(),
+                Output::Target => continue,
                 Output::Feedback(index) => {
                     let Some(Some((textures, now))) = feedback.get(index) else {
                         continue;
                     };
                     textures[1 - *now].clone()
                 }
-                Output::Texture => {
-                    let largest = self.context.device().limits().max_texture_dimension_2d;
+                Output::Texture => kept[at].clone().unwrap_or_else(|| {
                     let tex = self.pool.take(
                         self.context.device(),
-                        pass.size.resolve(size, grid, largest),
-                        gpu_format(pass.format),
+                        work.sizes[at],
+                        program.texture_format(at, target.texture.format()),
                         1,
                     );
                     lent.push(tex.clone());
                     tex
-                }
+                }),
             };
-            let mut textures: Vec<Tex> = pass
-                .inputs
-                .iter()
-                .map(|input| {
-                    let tex = reading.input(input.source, at, &drawn);
-                    if input.mipmaps {
-                        self.smaller(encoder, &mut smaller, &tex)
-                    } else {
-                        tex
-                    }
-                })
-                .collect();
+            let mut textures = self.inputs(encoder, &reading, at, &drawn, &mut smaller);
             textures.resize(program.passes[at].inputs, self.transparent.clone());
-            let uniforms = pass_uniforms(
+            let mut uniforms = pass_uniforms(
                 effect.uniforms,
                 place,
                 self.window,
@@ -759,17 +814,17 @@ impl Graph {
                 &output,
                 &textures,
             );
+            if let Some(delta) = work.delta[at] {
+                uniforms.time_delta = delta;
+            }
             let uniforms = self.add_uniforms(|bytes| bytes.extend(uniforms.to_bytes()));
             let bind = self.bind(program, at, &pass.inputs, &textures);
-            let region = if pass.output == Output::Target {
-                work.run.clone()
-            } else {
-                around.scaled(size, output.size())
-            };
+            let region = region.scaled(size, output.size());
             let writes = self.timing.as_mut().and_then(|timing| timing.pass(key, at));
+            let tuned = tuned.as_ref().and_then(|tuned| tuned.get(at)?.as_ref());
             draw(
                 encoder,
-                &program.passes[at].pipeline,
+                tuned.unwrap_or(&program.passes[at].pipeline),
                 (&bind, &[uniforms, values]),
                 &output,
                 &region,
@@ -781,52 +836,31 @@ impl Graph {
             self.pool.give_back(tex);
         }
         if let Some(memory) = self.memories.get_mut(&key) {
-            // What was written is what the next frame reads.
-            for (_, now) in memory.feedback.iter_mut().flatten() {
-                *now = 1 - *now;
-            }
+            memory.ran(program, work);
         }
     }
 
-    /// The feedback buffers that active passes write, made or made anew where their size
-    /// changed. The others are dropped, so that they begin empty.
-    fn feedback(
+    /// The textures that pass `at` reads.
+    fn inputs(
         &mut self,
-        key: EffectKey,
-        program: &Program,
-        active: &[bool],
-        size: [u32; 2],
-        grid: [f32; 2],
-    ) -> Vec<Option<([Tex; 2], usize)>> {
-        let device = self.context.device();
-        let largest = device.limits().max_texture_dimension_2d;
-        let Some(memory) = self.memories.get_mut(&key) else {
-            return Vec::new();
-        };
-        let declared = &program.manifest().feedback;
-        memory.feedback.resize(declared.len(), None);
-        for (index, (kept, declared)) in memory.feedback.iter_mut().zip(declared).enumerate() {
-            let written = program.writer(index).is_some_and(|writer| active[writer]);
-            let size = declared.size.resolve(size, grid, largest);
-            if !written {
-                *kept = None;
-            } else if kept
-                .as_ref()
-                .is_none_or(|(textures, _)| textures[0].size() != size)
-            {
-                let new = || {
-                    Tex::new(
-                        device,
-                        "shader feedback",
-                        size,
-                        gpu_format(declared.format),
-                        1,
-                    )
-                };
-                *kept = Some(([new(), new()], 0));
-            }
-        }
-        memory.feedback.clone()
+        encoder: &mut wgpu::CommandEncoder,
+        reading: &Reading<'_>,
+        at: usize,
+        drawn: &[Option<Tex>],
+        smaller: &mut Vec<(u64, Tex)>,
+    ) -> Vec<Tex> {
+        reading.program.manifest().passes[at]
+            .inputs
+            .iter()
+            .map(|input| {
+                let tex = reading.input(input.source, at, drawn);
+                if input.mipmaps {
+                    self.smaller(encoder, smaller, &tex)
+                } else {
+                    tex
+                }
+            })
+            .collect()
     }
 
     /// `tex` with smaller copies, made once for an effect.
@@ -959,18 +993,10 @@ fn shape(chain: &Chain<'_>) -> Shape {
     }
 }
 
-/// What an effect reads around what it draws.
-fn needed(program: &Program, work: &Work, size: [u32; 2]) -> Region {
-    match program.reach(&work.active) {
-        Some(reach) if !program.remembers(&work.active) => work.run.widened(reach, size),
-        _ => Region::from(everything(size)),
-    }
-}
-
 /// Where the inputs of an effect's passes come from.
 struct Reading<'a> {
     program: &'a Program,
-    active: &'a [bool],
+    work: &'a Work,
     picture: &'a Tex,
     layers: &'a [(Layer, Tex)],
     feedback: &'a [Option<([Tex; 2], usize)>],
@@ -978,40 +1004,31 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    /// What `source` is for pass `reader`. A pass that does not run stands for its own first
-    /// input.
+    /// What `source` is for pass `reader`.
     fn input(&self, source: InputSource, reader: usize, drawn: &[Option<Tex>]) -> Tex {
-        let instead_of = |pass: usize| {
-            self.program.manifest().passes[pass]
-                .inputs
-                .first()
-                .map_or_else(
-                    || self.transparent.clone(),
-                    |input| self.input(input.source, pass, drawn),
-                )
-        };
-        match source {
-            InputSource::Layer(Layer::Composition) => self.picture.clone(),
+        let (source, reader) = self.program.source(&self.work.active, source, reader);
+        let found = match source {
+            NOTHING => None,
+            InputSource::Layer(Layer::Composition) => Some(self.picture),
             InputSource::Layer(layer) => self
                 .layers
                 .iter()
                 .find(|(one, _)| *one == layer)
-                .map_or_else(|| self.transparent.clone(), |(_, tex)| tex.clone()),
-            InputSource::Pass(pass) => drawn[pass].clone().unwrap_or_else(|| instead_of(pass)),
-            InputSource::Asset(asset) => self.program.assets[asset].clone(),
+                .map(|(_, tex)| tex),
+            InputSource::Pass(pass) => drawn[pass].as_ref(),
+            InputSource::Asset(asset) => self.program.assets.get(asset),
             InputSource::Feedback(index) => {
-                let writer = self.program.writer(index);
-                match (writer, self.feedback.get(index)) {
-                    (Some(writer), _) if writer < reader && !self.active[writer] => {
-                        instead_of(writer)
-                    }
-                    (Some(writer), Some(Some((textures, now)))) => {
-                        textures[if writer < reader { 1 - *now } else { *now }].clone()
-                    }
-                    _ => self.transparent.clone(),
-                }
+                let new = self
+                    .program
+                    .writer(index)
+                    .is_some_and(|writer| writer < reader && !self.work.run[writer].is_empty());
+                self.feedback
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .map(|(both, now)| &both[if new { 1 - *now } else { *now }])
             }
-        }
+        };
+        found.unwrap_or(&self.transparent).clone()
     }
 }
 

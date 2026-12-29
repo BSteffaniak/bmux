@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bmux_gpu::GpuContext;
 use bmux_render_shaders::{
-    AssetContent, BINDING_FIRST_INPUT, BINDING_FRAME, BINDING_PARAMETERS, BINDING_THEME,
-    FrameUniforms, Manifest, Output, ParameterValues, ShaderPackage, TextureFormat, ThemeUniforms,
-    UniformBlock as _, VERTEX_ENTRY, VERTEX_WGSL,
+    AssetContent, BINDING_FIRST_INPUT, BINDING_FRAME, BINDING_PARAMETERS, BINDING_THEME, Facts,
+    FrameUniforms, InputSource, Manifest, Output, ParameterValues, Pass, ShaderPackage,
+    TextureFormat, ThemeUniforms, UniformBlock as _, VERTEX_ENTRY, VERTEX_WGSL,
 };
 
 use crate::textures::Tex;
@@ -30,6 +30,11 @@ pub struct PassPipeline {
     pub layout: wgpu::BindGroupLayout,
     /// Inputs the shader declares; more than the manifest names in GLSL.
     pub inputs: usize,
+    /// Of what it draws.
+    pub format: wgpu::TextureFormat,
+    /// Where the uniforms it reads lie in the block.
+    pub fields: Vec<Range<usize>>,
+    pub theme: bool,
 }
 
 /// A package ready to be drawn into targets of one format.
@@ -39,9 +44,7 @@ pub struct Program {
     package: Arc<ShaderPackage>,
     pub(crate) passes: Vec<PassPipeline>,
     pub(crate) assets: Vec<Tex>,
-    /// Where the uniforms it reads lie in the block.
-    pub(crate) fields: Vec<Range<usize>>,
-    pub(crate) reads_theme: bool,
+    cache: Option<wgpu::PipelineCache>,
 }
 
 /// The same program, not one built from the same source.
@@ -117,23 +120,12 @@ impl Program {
                 context.lost_reason().unwrap_or_default()
             ));
         }
-        let read = |name: &str| {
-            package
-                .passes
-                .iter()
-                .any(|pass| pass.facts.frame.contains(name))
-        };
         Ok(Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            fields: FrameUniforms::FIELDS
-                .iter()
-                .filter(|field| !OWN_FIELDS.contains(&field.wgsl) && read(field.wgsl))
-                .map(|field| field.offset..field.offset + field.size)
-                .collect(),
-            reads_theme: package.passes.iter().any(|pass| pass.facts.theme),
             package: Arc::clone(package),
             passes,
             assets,
+            cache: cache.cloned(),
         })
     }
 
@@ -143,21 +135,20 @@ impl Program {
         format: wgpu::TextureFormat,
         cache: Option<&wgpu::PipelineCache>,
     ) -> Result<Vec<PassPipeline>, String> {
-        let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("shader triangle"),
-            source: wgpu::ShaderSource::Wgsl(VERTEX_WGSL.into()),
-        });
         let manifest = &package.manifest;
         let parameters = ParameterValues::defaults(&manifest.parameters)
             .to_bytes(&manifest.parameters)
             .len();
+        let stand_in = stand_in(manifest);
         manifest
             .passes
             .iter()
             .zip(&package.passes)
-            .map(|(pass, compiled)| {
+            .enumerate()
+            .map(|(at, (pass, compiled))| {
                 let format = match pass.output {
                     Output::Target => plain(format),
+                    Output::Texture if stand_in == Some(at) => plain(format),
                     Output::Texture => gpu_format(pass.format),
                     Output::Feedback(index) => gpu_format(
                         manifest
@@ -168,42 +159,60 @@ impl Program {
                     ),
                 };
                 let layout = layout(device, compiled.bound_inputs, parameters);
-                let fragment = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(&pass.name),
-                    source: wgpu::ShaderSource::Wgsl(compiled.wgsl.as_str().into()),
-                });
-                let pipeline_layout =
-                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: None,
-                        bind_group_layouts: &[Some(&layout)],
-                        immediate_size: 0,
-                    });
-                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(&pass.name),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &vertex,
-                        entry_point: Some(VERTEX_ENTRY),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        buffers: &[],
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &fragment,
-                        entry_point: Some(compiled.entry),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        targets: &[Some(format.into())],
-                    }),
-                    primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
+                let pipeline = pipeline(
+                    device,
+                    &pass.name,
+                    (&compiled.wgsl, compiled.entry),
+                    &layout,
+                    format,
                     cache,
-                });
+                );
                 Ok(PassPipeline {
                     pipeline,
                     layout,
                     inputs: compiled.bound_inputs,
+                    format,
+                    fields: fields(pass, &compiled.facts),
+                    theme: compiled.facts.theme,
                 })
+            })
+            .collect()
+    }
+
+    /// The pipelines once more with `values` built in, as far as that can be done. They take the
+    /// same bindings. The driver compiles here, which can take long.
+    pub(crate) fn with_values(
+        &self,
+        context: &GpuContext,
+        values: &ParameterValues,
+        active: &[bool],
+    ) -> Vec<Option<wgpu::RenderPipeline>> {
+        let device = context.device();
+        self.passes
+            .iter()
+            .zip(
+                self.package
+                    .manifest
+                    .passes
+                    .iter()
+                    .zip(&self.package.passes),
+            )
+            .zip(active)
+            .map(|((own, (pass, compiled)), active)| {
+                let text = compiled.wgsl_with(values).filter(|_| *active)?;
+                let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let built = pipeline(
+                    device,
+                    &pass.name,
+                    (&text, compiled.entry),
+                    &own.layout,
+                    own.format,
+                    self.cache.as_ref(),
+                );
+                let refused = [validation, internal]
+                    .map(|scope| switchy_async::owned::block_on(scope.pop()).is_some());
+                (!refused.contains(&true)).then_some(built)
             })
             .collect()
     }
@@ -217,19 +226,6 @@ impl Program {
         &self.package.manifest
     }
 
-    /// The most pixels a changed pixel changes around it, with `active` passes; `None` when it
-    /// can change any.
-    pub(crate) fn reach(&self, active: &[bool]) -> Option<u32> {
-        self.manifest()
-            .passes
-            .iter()
-            .zip(active)
-            .filter(|(_, active)| **active)
-            .try_fold(0_u32, |sum, (pass, _)| {
-                Some(sum.saturating_add(pass.reach?))
-            })
-    }
-
     /// The pass that writes feedback buffer `index`.
     pub(crate) fn writer(&self, index: usize) -> Option<usize> {
         self.manifest()
@@ -238,15 +234,148 @@ impl Program {
             .position(|pass| pass.output == Output::Feedback(index))
     }
 
-    /// Whether an active pass writes something for the next frame. Such a program draws all of
-    /// its target or nothing, or parts of it would be older than others.
-    pub(crate) fn remembers(&self, active: &[bool]) -> bool {
-        self.manifest()
-            .passes
-            .iter()
-            .zip(active)
-            .any(|(pass, active)| *active && matches!(pass.output, Output::Feedback(_)))
+    /// The pass that draws the target: the last one, or while that does not run its first input.
+    pub(crate) fn last(&self, active: &[bool]) -> usize {
+        let last = active.len().saturating_sub(1);
+        match stand_in(self.manifest()) {
+            Some(pass) if active.get(last) == Some(&false) => pass,
+            _ => last,
+        }
     }
+
+    /// The format a pass that draws a texture was built for.
+    pub(crate) fn texture_format(
+        &self,
+        pass: usize,
+        target: wgpu::TextureFormat,
+    ) -> wgpu::TextureFormat {
+        if stand_in(self.manifest()) == Some(pass) {
+            plain(target)
+        } else {
+            gpu_format(self.manifest().passes[pass].format)
+        }
+    }
+
+    /// What `source` is for pass `reader`, and which pass reads it: one that does not run stands
+    /// for its own first input. An asset that is not there is nothing at all.
+    pub(crate) fn source(
+        &self,
+        active: &[bool],
+        source: InputSource,
+        reader: usize,
+    ) -> (InputSource, usize) {
+        let idle = match source {
+            InputSource::Pass(pass) if !active[pass] => pass,
+            InputSource::Feedback(index) => match self.writer(index) {
+                Some(writer) if writer < reader && !active[writer] => writer,
+                _ => return (source, reader),
+            },
+            _ => return (source, reader),
+        };
+        self.manifest().passes[idle]
+            .inputs
+            .first()
+            .map_or((NOTHING, reader), |input| {
+                self.source(active, input.source, idle)
+            })
+    }
+
+    /// Which active passes can draw something else when only time goes by. One that settles
+    /// does not count: it says itself when it draws.
+    pub(crate) fn moving(&self, active: &[bool]) -> Vec<bool> {
+        let passes = &self.manifest().passes;
+        let mut moving = vec![false; passes.len()];
+        for (at, pass) in passes.iter().enumerate() {
+            let rests = pass.settles.is_some() || pass.every.is_some();
+            let by_itself = match pass.output {
+                Output::Feedback(_) => !rests,
+                _ => self.package.passes[at].facts.moves(),
+            };
+            moving[at] = active[at]
+                && (by_itself
+                    || pass.inputs.iter().any(|input| {
+                        match self.source(active, input.source, at) {
+                            (InputSource::Pass(from), _) => moving[from],
+                            (InputSource::Feedback(index), reader) => {
+                                self.writer(index).is_some_and(|writer| {
+                                    writer != at && (writer >= reader || moving[writer])
+                                })
+                            }
+                            _ => false,
+                        }
+                    }));
+        }
+        moving
+    }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    name: &str,
+    (text, entry): (&str, &str),
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    cache: Option<&wgpu::PipelineCache>,
+) -> wgpu::RenderPipeline {
+    let module = |label, text: &str| {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(text.into()),
+        })
+    };
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(name),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module("shader triangle", VERTEX_WGSL),
+            entry_point: Some(VERTEX_ENTRY),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module(name, text),
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(format.into())],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache,
+    })
+}
+
+/// An asset no program has.
+pub const NOTHING: InputSource = InputSource::Asset(usize::MAX);
+
+/// The pass that draws the target while the last one does not run.
+fn stand_in(manifest: &Manifest) -> Option<usize> {
+    let last = manifest.passes.last()?;
+    match last.inputs.first()?.source {
+        InputSource::Pass(pass) if !last.when.0.is_empty() => Some(pass),
+        _ => None,
+    }
+}
+
+/// The uniforms whose change is a reason to run `pass` again. Time is none for a pass that says
+/// when it runs.
+fn fields(pass: &Pass, facts: &Facts) -> Vec<Range<usize>> {
+    let rests = pass.settles.is_some() || pass.every.is_some();
+    FrameUniforms::FIELDS
+        .iter()
+        .filter(|field| {
+            facts.frame.contains(field.wgsl)
+                && !OWN_FIELDS.contains(&field.wgsl)
+                && !(rests && Facts::MOVING.contains(&field.wgsl))
+        })
+        .map(|field| field.offset..field.offset + field.size)
+        .collect()
 }
 
 fn layout(device: &wgpu::Device, inputs: usize, parameters: usize) -> wgpu::BindGroupLayout {

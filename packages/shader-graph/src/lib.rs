@@ -8,10 +8,12 @@ pub mod bench;
 mod blit;
 mod compiler;
 mod graph;
+mod plan;
 mod program;
 mod region;
 mod textures;
 mod timing;
+mod tuned;
 
 pub use compiler::{Build, Compiler};
 pub use graph::{Chain, Effect, EffectKey, Frame, Graph, Shown, Target};

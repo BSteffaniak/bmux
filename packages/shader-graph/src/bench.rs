@@ -6,13 +6,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bmux_gpu::GpuContext;
-use bmux_render_shaders::{AnimationMode, FrameUniforms, ParameterValues, ShaderPackage, ThemeUniforms};
+use bmux_render_shaders::{
+    AnimationMode, FrameUniforms, ParameterValues, ShaderPackage, ThemeUniforms,
+};
 
 use crate::{Chain, Effect, EffectKey, Frame, Graph, Program, Rect, Region, Target};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 /// Frames drawn before any is measured, so that afterglow has ended and clocks are up.
 const WARM: u32 = 60;
+/// How long to wait for the passes with the look's values built in.
+const LONGEST_BUILD: Duration = Duration::from_secs(10);
 /// A key is pressed every so many frames.
 const KEY: u32 = 4;
 
@@ -84,7 +88,7 @@ impl Spread {
 pub struct Measured {
     pub size: [u32; 2],
     pub times: Vec<Times>,
-    /// Average GPU milliseconds of each pass that ran, in the runs that ran it.
+    /// Average GPU milliseconds of each pass, over the runs that drew all or a part of it.
     pub passes: Vec<(String, f32)>,
     /// GPU memory of the look's textures.
     pub bytes: u64,
@@ -106,8 +110,11 @@ pub fn measure(
     let program = Arc::new(Program::build(context, package, FORMAT, None)?);
     let mut bench = Bench::new(context, size, &program, values);
     bench.moves = mode != AnimationMode::Static;
-    for _ in 0..WARM {
+    let started = Instant::now();
+    let mut frame = 0;
+    while frame < WARM || (!bench.graph.is_tuned(KEY_OF_IT) && started.elapsed() < LONGEST_BUILD) {
         bench.frame(&Region::default())?;
+        frame += 1;
     }
     let mut times = Vec::new();
     for activity in Activity::ALL {
@@ -235,7 +242,7 @@ impl<'a> Bench<'a> {
             },
             all.size(),
         );
-        let mut bench = Self {
+        let bench = Self {
             context,
             graph: Graph::new(context),
             program,
@@ -260,7 +267,7 @@ impl<'a> Bench<'a> {
     }
 
     /// Shows the text from `line` on in `rect`.
-    fn copy(&mut self, line: u32, rect: Rect) {
+    fn copy(&self, line: u32, rect: Rect) {
         let mut encoder = self
             .context
             .device()
@@ -325,8 +332,7 @@ impl<'a> Bench<'a> {
         done()?;
         self.uniforms.animating = i32::from(self.moves);
         let area = Rect::of_size([self.screen.width(), self.screen.height()]);
-        let mut encoder =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.graph.encode(
             &mut encoder,
             &Frame {
@@ -389,4 +395,5 @@ pub fn table(look: &str, measured: &Measured) -> String {
 }
 
 /// GPU milliseconds of a frame's passes, then of the whole frame until it is done.
-pub const HEADER: &str = "look             size  text       median     p95    most    whole     MiB";
+pub const HEADER: &str =
+    "look             size  text       median     p95    most    whole     MiB";

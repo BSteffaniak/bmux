@@ -64,7 +64,9 @@ fn main() -> Result<(), String> {
             if !problems.is_empty() {
                 return Err(problems.join("; "));
             }
-            let preset = look.as_ref().and_then(|look| package.manifest.presets.get(look));
+            let preset = look
+                .as_ref()
+                .and_then(|look| package.manifest.presets.get(look));
             let mut animation = package.manifest.animation;
             if let Some(preset) = preset {
                 animation = animation.layered(preset.animation);

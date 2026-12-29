@@ -146,6 +146,12 @@ impl Region {
         }
     }
 
+    pub fn extend(&mut self, other: &Self) {
+        for rect in &other.0 {
+            self.add(*rect);
+        }
+    }
+
     /// The part inside `rect`, seen from its corner.
     #[must_use]
     pub fn of(&self, rect: Rect) -> Self {

@@ -36,7 +36,7 @@ type Timed = Vec<(EffectKey, usize)>;
 /// What effects cost, apart from how it is measured.
 #[derive(Default)]
 pub struct Costs {
-    costs: HashMap<EffectKey, Cost>,
+    effects: HashMap<EffectKey, Cost>,
     pub budget: Option<Budget>,
     /// Milliseconds of all passes of the frame taken in last.
     pub last: f32,
@@ -48,7 +48,7 @@ impl Costs {
         self.last = ms.iter().sum();
         let mut sums: Vec<(EffectKey, f32)> = Vec::new();
         for ((key, pass), ms) in timed.iter().zip(ms) {
-            let cost = self.costs.entry(*key).or_default();
+            let cost = self.effects.entry(*key).or_default();
             if cost.passes.len() <= *pass {
                 cost.passes.resize(pass + 1, 0.0);
             }
@@ -64,7 +64,7 @@ impl Costs {
             }
         }
         for (key, sum) in sums {
-            if let (Some(cost), Some(budget)) = (self.costs.get_mut(&key), self.budget) {
+            if let (Some(cost), Some(budget)) = (self.effects.get_mut(&key), self.budget) {
                 cost.over = if sum > budget.ms { cost.over + 1 } else { 0 };
             }
         }
@@ -72,13 +72,13 @@ impl Costs {
 
     /// Average milliseconds of each pass of an effect, once known.
     pub fn of(&self, key: EffectKey) -> Option<&[f32]> {
-        self.costs.get(&key).map(|cost| cost.passes.as_slice())
+        self.effects.get(&key).map(|cost| cost.passes.as_slice())
     }
 
     /// The effects that were over the budget for too many frames in a row.
     pub fn exceeded(&self) -> impl Iterator<Item = EffectKey> + '_ {
         self.budget.into_iter().flat_map(|budget| {
-            self.costs
+            self.effects
                 .iter()
                 .filter(move |(_, cost)| cost.over >= budget.frames.max(1))
                 .map(|(key, _)| *key)
@@ -86,7 +86,7 @@ impl Costs {
     }
 
     pub fn retain(&mut self, keep: impl Fn(&EffectKey) -> bool) {
-        self.costs.retain(|key, _| keep(key));
+        self.effects.retain(|key, _| keep(key));
     }
 }
 
