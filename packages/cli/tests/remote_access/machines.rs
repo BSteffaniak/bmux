@@ -293,7 +293,7 @@ fn an_added_computer_keeps_its_identity_and_is_only_forgotten() {
     let usual = std::fs::read(&profile).expect("the host's profile");
     let bare = quoted(host.env.root().join("bin").as_os_str());
     std::fs::write(&profile, format!("PATH={bare}\n")).expect("leave only bmux on the PATH");
-    let run = client.run(&["remote", "exec", "desk.local", "/bin/echo", "here"]);
+    let run = client.run(&["remote", "exec", "desk.local", "/bin/sh", "-c", "echo here"]);
     assert_eq!(run.stdout, b"here\n", "{}", combined_output(&run));
     std::fs::write(&profile, usual).expect("restore the profile");
 

@@ -453,14 +453,15 @@ async fn refusals_say_why_and_run_nothing() {
 async fn records_name_the_program_and_nothing_it_was_given() {
     granted(async {
         let world = World::new();
-        let mut ask = run("quiet", &["/bin/cat", "s3cret-argument"]);
+        let mut ask = run("quiet", &["/bin/sh", "-c", "cat", "s3cret-argument"]);
         ask.environment = [("TOKEN".to_owned(), "s3cret-variable".to_owned())].into();
         let shown = format!("{ask:?}");
         let (mut input, mut output) = client::run(world.stream(), ask).await.unwrap().unwrap();
         let _ = input.write(b"s3cret-input").await;
+        let _ = input.end().await;
         rest(&mut output).await;
         let record = world.host.records().newest(10).unwrap().pop().unwrap();
-        assert_eq!(record.program, "cat");
+        assert_eq!(record.program, "sh");
         assert_eq!(record.device_name, "laptop");
         let stored = std::fs::read(world.root.path().join("connections/commands/commands.json"));
         let stored = String::from_utf8(stored.unwrap()).unwrap();
