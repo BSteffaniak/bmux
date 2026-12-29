@@ -1619,3 +1619,73 @@ async fn a_linked_device_forwards_on_bmux_forward_to_hosts_without_link_forwards
     })
     .await;
 }
+
+/// A server that stops cancels its calls, and waits until they ended.
+#[tokio::test]
+async fn cancelling_a_call_ends_its_dial_that_nobody_answers() {
+    use crate::known_hosts::{KnownHost, KnownHosts};
+    use bmux_connections_plugin_api::connection_types::{
+        ConnectionError, ServiceInvocation, ServiceInvokeKind,
+    };
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let paths = bmux_config::ConfigPaths::new(
+        root.path().join("c"),
+        root.path().join("r"),
+        root.path().join("d"),
+        root.path().join("s"),
+    );
+    std::fs::create_dir_all(&paths.config_dir).unwrap();
+    std::fs::write(
+        paths.config_dir.join("bmux.toml"),
+        "[plugins.settings.\"bmux.connections\".remote.relay]\nmode = \"disabled\"\n",
+    )
+    .unwrap();
+    // Takes packets and says nothing, as a machine that was switched off.
+    let gone = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    KnownHosts::open(&paths.state_dir, crate::cli::CLIENT_PROFILE)
+        .unwrap()
+        .insert(
+            "gone",
+            KnownHost {
+                host_key: bmux_plugin_sdk::rt::quic::SecretKey::generate()
+                    .public()
+                    .to_string(),
+                addrs: vec![gone.local_addr().unwrap()],
+                relay: None,
+                principal: switchy_uuid::Uuid::from_u128(1),
+                role: None,
+                last_path: None,
+                last_runtime: None,
+            },
+        )
+        .unwrap();
+    let cancellation = bmux_plugin_sdk::ServiceCancellation::new();
+    let invocation = ServiceInvocation {
+        target: "gone".into(),
+        capability: "x".into(),
+        kind: ServiceInvokeKind::InvokeQuery,
+        interface_id: "x".into(),
+        operation: "x".into(),
+        payload: vec![],
+        options: None,
+    };
+    let mut call = std::pin::pin!(host_scope(crate::invoke::invoke(
+        &paths,
+        &cancellation,
+        invocation
+    )));
+    let mut packet = [0; 2048];
+    tokio::select! {
+        result = &mut call => panic!("ended before it dialled: {result:?}"),
+        dialled = gone.recv_from(&mut packet) => drop(dialled.unwrap()),
+    }
+    cancellation.cancel();
+    // The dial's own limit is longer.
+    let ended = tokio::time::timeout(Duration::from_secs(5), call).await;
+    assert_eq!(
+        ended.expect("the dial ends when it is cancelled"),
+        Err(ConnectionError::Cancelled {
+            target: "gone".into()
+        })
+    );
+}

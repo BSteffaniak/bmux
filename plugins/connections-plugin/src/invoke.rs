@@ -72,18 +72,32 @@ async fn open(
         })
 }
 
+/// Runs `invocation` until it is done or cancelled. A server that stops cancels it, and waits
+/// for it: a dial to a host that is gone would hold that up until its timeout.
 pub async fn invoke(
     paths: &bmux_config::ConfigPaths,
     cancellation: &ServiceCancellation,
     invocation: ServiceInvocation,
 ) -> Result<Vec<u8>, ConnectionError> {
     let target = invocation.target.trim().to_owned();
+    let cancelled = cancellation.waiter();
+    switchy_async::select! {
+        biased;
+        () = std::future::poll_fn(|cx| cancelled.poll_cancelled(cx)) => {
+            Err(ConnectionError::Cancelled { target })
+        }
+        done = invoke_uncancelled(paths, target.clone(), invocation) => done,
+    }
+}
+
+async fn invoke_uncancelled(
+    paths: &bmux_config::ConfigPaths,
+    target: String,
+    invocation: ServiceInvocation,
+) -> Result<Vec<u8>, ConnectionError> {
     let options = normalized(invocation.options.as_ref());
     // The caller's own deadline cancels this invocation from the host.
     let timeout_ms = options.timeout_ms;
-    if cancellation.is_cancelled() {
-        return Err(ConnectionError::Cancelled { target });
-    }
     if timeout_ms == 0 {
         return Err(timed_out(&target, "request", timeout_ms));
     }
@@ -91,9 +105,6 @@ pub async fn invoke(
     let mut last_error = None;
     let mut client = None;
     for attempt in 1..=options.max_attempts {
-        if cancellation.is_cancelled() {
-            return Err(ConnectionError::Cancelled { target });
-        }
         match bmux_plugin_sdk::rt::time::timeout_at(deadline, open(paths, &target)).await {
             Err(_) => return Err(timed_out(&target, "connect", timeout_ms)),
             Ok(Ok(opened)) => {
