@@ -511,7 +511,12 @@ async fn clients_of_different_sizes_see_the_new_place() {
     fixture.server.finish();
 }
 
+// The places come back from the snapshot plugin's file.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(
+    not(feature = "bundled-plugin-snapshot"),
+    ignore = "needs the snapshot plugin"
+)]
 async fn a_tab_closes_with_its_last_pane_and_a_restart_finds_the_new_places() {
     let mut fixture = Fixture::start("pane-moves-restart").await;
     let dev = fixture.tab("dev").await;

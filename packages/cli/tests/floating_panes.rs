@@ -306,7 +306,12 @@ async fn a_tiled_pane_floats_and_returns_with_its_program() {
     fixture.server.finish();
 }
 
+// The panes come back from the snapshot plugin's file.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(
+    not(feature = "bundled-plugin-snapshot"),
+    ignore = "needs the snapshot plugin"
+)]
 async fn floating_panes_fit_the_screen_and_survive_detach_and_restart() {
     let mut fixture = Fixture::start("floating-screens").await;
     let dev = fixture.session("dev").await;

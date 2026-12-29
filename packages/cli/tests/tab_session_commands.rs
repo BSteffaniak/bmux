@@ -488,6 +488,7 @@ async fn everyday_commands_write_nothing_to_stderr() {
         &["list-sessions"][..],
         &["list-clients"],
         &["list-tabs"],
+        #[cfg(feature = "bundled-plugin-recording")]
         &["recording", "list"],
         &["plugin", "list"],
         &["server", "status"],

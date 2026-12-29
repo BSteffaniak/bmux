@@ -60,7 +60,12 @@ fn until(
         );
         match client.next_event_timeout(Duration::from_millis(50)) {
             Some(PtyEvent::Output(bytes) | PtyEvent::Stdout(bytes)) => {
-                // The client waits for its terminal to say what it is.
+                // The client waits for its terminal to say what it is. Off Linux it asks first
+                // whether the terminal has the keyboard protocol, in the same write.
+                if bytes.windows(4).any(|window| window == b"\x1b[?u") {
+                    let writer = client.writer().expect("terminal writer");
+                    writer.write(b"\x1b[?0u").expect("answer");
+                }
                 if bytes.windows(3).any(|window| window == b"\x1b[c") {
                     let writer = client.writer().expect("terminal writer");
                     writer.write(b"\x1b[?62;22c").expect("answer");

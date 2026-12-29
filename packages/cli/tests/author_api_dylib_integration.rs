@@ -167,7 +167,7 @@ impl Sandbox {
                     .map(|cache| ("BMUX_EXECUTABLE_DIGEST_CACHE", cache)),
             )
             .current_dir(env.root())
-            .env("PATH", support::system_path())
+            .env("PATH", callers_path_first())
             .env("HOME", env.root().join("home"))
             .env("TMPDIR", env.root().join("tmp"))
             .env("XDG_CONFIG_HOME", &env.config_dir)
@@ -1182,6 +1182,15 @@ fn a_dylib_plugin_embeds_a_terminal_it_runs() {
             },
         )
         .expect("a valid presentation");
+}
+
+/// `PATH` for the server, the caller's directories first: the system's own `python3` on macOS
+/// is older than the SDK takes (3.10).
+fn callers_path_first() -> std::ffi::OsString {
+    let mut path = std::env::var_os("PATH").unwrap_or_default();
+    path.push(":");
+    path.push(support::system_path());
+    path
 }
 
 /// Put the Python SDK beside a plugin, as an installed one ships it.
