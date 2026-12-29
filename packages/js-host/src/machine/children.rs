@@ -234,7 +234,7 @@ enum Side {
     #[cfg(windows)]
     Reader(io::PipeReader),
     #[cfg(windows)]
-    Writer(io::PipeWriter),
+    Writer(Arc<io::PipeWriter>),
 }
 
 impl Side {
@@ -273,7 +273,20 @@ impl Side {
     }
 
     /// Writes all of it.
-    fn write(&mut self, mut bytes: &[u8], quit: &AtomicBool) -> io::Result<()> {
+    fn write(&mut self, bytes: &[u8], quit: &AtomicBool) -> io::Result<()> {
+        #[cfg(windows)]
+        if let Self::Writer(pipe) = self {
+            let pipe = Arc::clone(pipe);
+            // (If this fails, writing says why.)
+            let _ = super::channel::set_waiting(&pipe, true);
+            let written = self.write_all(bytes, quit);
+            let is_as_before = super::channel::set_waiting(&pipe, false);
+            return written.and(is_as_before);
+        }
+        self.write_all(bytes, quit)
+    }
+
+    fn write_all(&mut self, mut bytes: &[u8], quit: &AtomicBool) -> io::Result<()> {
         while !bytes.is_empty() {
             self.wait(quit, true)?;
             let written = match self {
@@ -281,7 +294,7 @@ impl Side {
                 #[cfg(unix)]
                 Self::Channel(socket) => (&**socket).write(bytes),
                 #[cfg(windows)]
-                Self::Writer(pipe) => pipe.write(bytes),
+                Self::Writer(pipe) => (&**pipe).write(bytes),
                 _ => return Err(io::ErrorKind::Unsupported.into()),
             };
             match written {
@@ -360,6 +373,8 @@ enum Direct {
     In(Arc<ChildStdin>),
     #[cfg(unix)]
     Channel(Arc<UnixStream>),
+    #[cfg(windows)]
+    Channel(Arc<io::PipeWriter>),
 }
 
 /// A pipe to a program, or one way of a channel. It is closed when this is gone, and a channel
@@ -379,6 +394,11 @@ impl Pipe {
             Side::In(pipe) if gives_up(pipe) => Some(Direct::In(Arc::clone(pipe))),
             #[cfg(unix)]
             Side::Channel(socket) => Some(Direct::Channel(Arc::clone(socket))),
+            // Else the last message before the end would be lost, which its thread has yet to write.
+            #[cfg(windows)]
+            Side::Writer(pipe) if super::channel::set_waiting(pipe, false).is_ok() => {
+                Some(Direct::Channel(Arc::clone(pipe)))
+            }
             _ => None,
         };
         Self {
@@ -398,7 +418,8 @@ impl Pipe {
 
     #[cfg(windows)]
     pub fn both(channel: Channel) -> [Self; 2] {
-        [Side::Reader(channel.reader), Side::Writer(channel.writer)].map(Self::new)
+        let writer = Arc::new(channel.writer);
+        [Side::Reader(channel.reader), Side::Writer(writer)].map(Self::new)
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -427,8 +448,8 @@ impl Pipe {
         }
         let written = match &self.direct {
             Some(Direct::In(pipe)) => (&**pipe).write(bytes),
-            #[cfg(unix)]
-            Some(Direct::Channel(socket)) => (&**socket).write(bytes),
+            #[cfg(any(unix, windows))]
+            Some(Direct::Channel(channel)) => (&**channel).write(bytes),
             None => Ok(0),
         };
         written.unwrap_or(0)

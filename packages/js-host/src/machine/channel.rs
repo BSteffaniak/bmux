@@ -169,8 +169,14 @@ mod windows {
         GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
     };
     use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+    use windows_sys::Win32::System::Pipes::{
+        CreatePipe, PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_WAIT, SetNamedPipeHandleState,
+    };
 
     use super::{Channel, HANDLES, MODE, Messages};
+
+    /// So much a pipe holds, as those of Node do.
+    const SIZE: u32 = 64 * 1024;
 
     impl Channel {
         pub(super) fn of(handles: &str, messages: Messages) -> Result<Self, String> {
@@ -226,14 +232,40 @@ mod windows {
         }
     }
 
+    /// Sets whether writing to `pipe` waits until there is room for all, or writes what there is
+    /// room for.
+    pub(in crate::machine) fn set_waiting(pipe: &PipeWriter, waits: bool) -> io::Result<()> {
+        let mode = PIPE_READMODE_BYTE | if waits { PIPE_WAIT } else { PIPE_NOWAIT };
+        let (handle, none) = (pipe.as_raw_handle(), std::ptr::null());
+        // SAFETY: `pipe` is open, and the call only reads `mode`.
+        match unsafe { SetNamedPipeHandleState(handle, &raw const mode, none, none) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+
+    /// As `std::io::pipe`, whose pipes hold only 4 KB.
+    fn new_pipe() -> io::Result<(PipeReader, PipeWriter)> {
+        let (mut reader, mut writer) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: It writes the two handles, if it works.
+        let made = unsafe { CreatePipe(&raw mut reader, &raw mut writer, std::ptr::null(), SIZE) };
+        if made == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: They are new, and nobody else has them.
+        let [reader, writer] =
+            [reader, writer].map(|handle| unsafe { OwnedHandle::from_raw_handle(handle) });
+        Ok((reader.into(), writer.into()))
+    }
+
     /// Makes a channel that `command` inherits: this end, and the other, which has to be closed
     /// here once it was started. As on Unix, every program that starts until then inherits it.
     pub(in crate::machine) fn open(
         command: &mut Command,
         messages: Messages,
     ) -> io::Result<(Channel, (PipeReader, PipeWriter))> {
-        let (reader, their_writer) = io::pipe()?;
-        let (their_reader, writer) = io::pipe()?;
+        let (reader, their_writer) = new_pipe()?;
+        let (their_reader, writer) = new_pipe()?;
         make_inherited(&their_reader, true)?;
         make_inherited(&their_writer, true)?;
         let [from, to] = [their_reader.as_raw_handle(), their_writer.as_raw_handle()]
@@ -282,6 +314,22 @@ mod windows {
         }
 
         #[test]
+        fn what_there_is_room_for_is_written_at_once_and_survives_the_end() {
+            let (mut reader, writer) = new_pipe().unwrap();
+            set_waiting(&writer, false).unwrap();
+            let all = vec![7; 3 * SIZE as usize];
+            assert_eq!((&writer).write(&all[..1000]).unwrap(), 1000);
+            let more = (&writer).write(&all).unwrap();
+            assert!(more < all.len(), "{more}");
+            set_waiting(&writer, true).unwrap();
+            let rest = std::thread::spawn(move || (&writer).write_all(&all[more..]));
+            let mut read = Vec::new();
+            reader.read_to_end(&mut read).unwrap();
+            rest.join().unwrap().unwrap();
+            assert_eq!(read.len(), 1000 + 3 * SIZE as usize);
+        }
+
+        #[test]
         fn wrong_handles_lead_nowhere() {
             let (own, _writer) = io::pipe().unwrap();
             let own = own.as_raw_handle().expose_provenance();
@@ -301,7 +349,7 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub(super) use windows::open;
+pub(super) use windows::{open, set_waiting};
 
 #[cfg(all(test, unix))]
 mod tests {
