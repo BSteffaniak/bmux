@@ -73,7 +73,8 @@ fn a_signal_reaches_a_shells_job_in_a_group_of_its_own() {
         .unwrap();
     let writer = process.writer().unwrap();
     // The job survives its shell unless it is signalled too: it ignores the hangup.
-    let line = "sh -c 'trap \"\" HUP; echo \"job=$$\"; sleep 1000; echo woke; exit 5'\r";
+    // Its line has "woke" in two pieces: some shells print the line of a job that was killed.
+    let line = "sh -c 'trap \"\" HUP; echo \"job=$$\"; sleep 1000; echo wo\"\"ke; exit 5'\r";
     writer.write(line).unwrap();
     let mut output = Vec::new();
     while !text(&output)
