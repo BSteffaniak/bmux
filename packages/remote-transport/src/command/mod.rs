@@ -44,9 +44,10 @@
 //! **Terminals.** Input is what is typed, and the terminal there makes signals
 //! of it. Output and errors are one stream, sent as output. The end of the
 //! input means nothing: a terminal's has none. The command ends when its first
-//! process does, as in a terminal's window, and what it left running is hung up
-//! on. A host that knows no terminals refuses [`Ask::Terminal`] as it does all
-//! it can't read ([`Why::Invalid`]), and [`About::terminal`] says it before.
+//! process does, as in a terminal's window. The system hangs up on what it left
+//! in the foreground; jobs in the background stay, without a terminal. A host that
+//! knows no terminals refuses [`Ask::Terminal`] as it does all it can't read
+//! ([`Why::Invalid`]), and [`About::terminal`] says it before.
 //!
 //! **Endings.** Only [`END`](wire) says how a command ended. A stream that ends
 //! without it is a lost connection: the command may have started, may still
