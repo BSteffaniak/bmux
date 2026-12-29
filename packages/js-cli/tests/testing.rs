@@ -284,3 +284,51 @@ fn a_failure_after_all_tests_is_one_of_the_run() {
         "{out}"
     );
 }
+
+/// Others may write to the same output, in the middle of what a file tells of its tests.
+#[test]
+fn rubbish_among_what_files_tell_ends_no_run() {
+    let place = Place::new("rubbish");
+    place.write(
+        "prints.js",
+        r"const { test } = require('node:test');
+        test('prints', () => {
+            process.stdout.write('\x1b_bmux-test:rubbish\x1b\\');
+            process.stdout.write('\x1b_bmux-test:12:[');
+        });
+        test('goes on', () => {});",
+    );
+    place.write(
+        "leaves.js",
+        r"const { test } = require('node:test');
+        process.removeAllListeners('exit');
+        test('leaves', () => {
+            process.removeAllListeners('exit');
+            process.exit(0);
+        });",
+    );
+    place.write("other.js", "require('node:test').test('other', () => {});");
+    let output = place
+        .command(
+            &place.own(),
+            "--test --test-reporter=tap prints.js other.js leaves.js",
+            &place.root,
+        )
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    // The files are told of in the order of their names.
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    for text in [
+        "not ok 1 - leaves.js",
+        "a result may be missing",
+        "ok 2 - other",
+        "ok 3 - prints",
+        "ok 4 - goes on",
+        "bmux-test:rubbish",
+        "# tests 4",
+        "# fail 1",
+    ] {
+        assert!(out.contains(text), "{text}: {out}");
+    }
+}

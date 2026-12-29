@@ -61,7 +61,8 @@
   function ofProgram(Harness) {
     const options = { names: given.names(), skipped: given.skipped(), only: given.only, timeout: given.timeout };
     if (given.isFile) {
-      const { toParent } = require("internal/test/wire");
+      const { close, toParent } = require("internal/test/wire");
+      process.on("exit", close);
       return new Harness({ ...options, isFile: true, tell: toParent, ended(success) { if (!success) process.exitCode = 1; } });
     }
     const { ready, tell, ended } = toReporters();

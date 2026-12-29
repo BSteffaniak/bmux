@@ -9,6 +9,8 @@
   const { defineProperty, getOwnPropertyDescriptor } = Object;
 
   const START = "\x1b_bmux-test:", END = "\x1b\\";
+  // The type of the message that ends a file. It is told to nobody.
+  const LAST = "last";
   const startBytes = Buffer.from(START), endBytes = Buffer.from(END);
 
   // ---------- Values ----------
@@ -63,63 +65,162 @@
     }
   }
 
-  function toParent(type, data) {
+  let sent = 0;
+  // The text of a message: the length of the JSON is before it, as others may print in between.
+  function toMessage(type, data) {
     if (data.details?.error !== undefined) data = { ...data, details: { ...data.details, error: pack(data.details.error) } };
-    // Not by `process.stdout`, which tests may change.
-    natives.print(1, `${START}${JSON.stringify([type, data])}${END}`);
+    const text = JSON.stringify([type, data]);
+    return `${START}${Buffer.byteLength(text)}:${text}${END}`;
   }
+  function toParent(type, data) {
+    sent++;
+    // Not by `process.stdout`, which tests may change.
+    natives.print(1, toMessage(type, data));
+  }
+  // The last message, by which the other side knows whether it got them all.
+  function close() { natives.print(1, toMessage(LAST, { sent })); }
 
   // ---------- Reading ----------
 
-  const bare = (value) => (value !== null && typeof value === "object" && !Array.isArray(value) ? Object.assign({ __proto__: null }, value) : value);
+  const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+  const isNamed = (data) => typeof data.name === "string" && isCount(data.nesting);
+  const isEnded = (data) => isNamed(data) && isObject(data.details);
+  // What can come, and what it needs so that it can be told of.
+  const TYPES = {
+    __proto__: null,
+    "test:enqueue": isNamed, "test:dequeue": isNamed, "test:start": isNamed,
+    "test:complete": isEnded, "test:pass": isEnded, "test:fail": isEnded,
+    "test:plan": (data) => isCount(data.nesting) && isCount(data.count),
+    "test:diagnostic": (data) => isCount(data.nesting),
+    "test:summary": (data) => isObject(data.counts) && isCount(data.counts.tests) && isCount(data.counts.suites),
+    [LAST]: (data) => isCount(data.sent),
+  };
+  const bare = (value) => Object.assign({ __proto__: null }, value);
+
+  // The type and the data of a message, or nothing if it is none.
+  function toParts(bytes) {
+    try {
+      const text = bytes.toString("utf8");
+      const colon = text.indexOf(":");
+      const json = text.slice(colon + 1);
+      if (text.slice(0, colon) !== `${Buffer.byteLength(json)}`) return undefined;
+      const parts = JSON.parse(json);
+      if (!Array.isArray(parts) || parts.length !== 2) return undefined;
+      const [type, data] = parts;
+      if (typeof type !== "string" || !isObject(data) || TYPES[type]?.(data) !== true) return undefined;
+      if (data.details !== undefined) {
+        data.details = bare(data.details);
+        if (data.details.error !== undefined) data.details.error = unpack(data.details.error);
+      }
+      return [type, bare(data)];
+    } catch { return undefined; }
+  }
+
+  const ESCAPE = 0x1b, NOTHING = Buffer.alloc(0);
 
   // Takes apart what a file prints: `tell(type, data)` for what it tells, `print(text)` for the
-  // rest.
+  // rest. That includes messages that others printed into. No message holds an escape character,
+  // so the next one ends it: with it begins the end, or something else.
   class Reader {
-    #left = Buffer.alloc(0);
+    // The start of a sequence, which may go on in the next bytes.
+    #left = NOTHING;
+    // The parts of the message that has begun.
+    #message;
     #text = new StringDecoder("utf8");
     #tell;
     #print;
+    #received = 0;
+    #results = 0;
+    #isBroken = false;
+    #sent;
+    #summary;
     constructor(tell, print) {
       this.#tell = tell;
       this.#print = print;
     }
+    // Whether all came that the file told. One that ends without its last message, as its tests
+    // took the listener for that away, tells how many tests there were.
+    get isWhole() {
+      if (this.#sent !== undefined) return this.#sent === this.#received;
+      if (this.#summary !== undefined) return this.#results >= this.#summary.tests + this.#summary.suites;
+      return this.#received === 0 && !this.#isBroken;
+    }
+
     #show(bytes) {
       const text = this.#text.write(bytes);
       if (text !== "") this.#print(text);
     }
+    #give(bytes) {
+      const parts = toParts(bytes);
+      if (parts === undefined) {
+        this.#break(bytes, endBytes);
+        return;
+      }
+      const [type, data] = parts;
+      if (type === LAST) {
+        this.#sent = data.sent;
+        return;
+      }
+      this.#received++;
+      if (type === "test:pass" || type === "test:fail") this.#results++;
+      else if (type === "test:summary") this.#summary = data.counts;
+      this.#tell(type, data);
+    }
+    // It is no message.
+    #break(...parts) {
+      this.#isBroken = true;
+      this.#show(Buffer.concat([startBytes, ...parts]));
+    }
+
     take(bytes) {
-      bytes = this.#left.length === 0 ? bytes : Buffer.concat([this.#left, bytes]);
+      if (this.#left.length > 0) bytes = Buffer.concat([this.#left, bytes]);
+      this.#left = NOTHING;
       let from = 0;
-      for (;;) {
-        const start = bytes.indexOf(startBytes, from);
-        if (start < 0) break;
-        if (start > from) this.#show(bytes.subarray(from, start));
-        const end = bytes.indexOf(endBytes, start);
-        if (end < 0) {
-          this.#left = bytes.subarray(start);
+      while (from < bytes.length) {
+        if (this.#message === undefined) {
+          const start = bytes.indexOf(startBytes, from);
+          if (start < 0) {
+            // The rest may end with the start of the sequence.
+            let keep = Math.min(startBytes.length - 1, bytes.length - from);
+            while (keep > 0 && !bytes.subarray(bytes.length - keep).equals(startBytes.subarray(0, keep))) keep--;
+            const end = bytes.length - keep;
+            if (end > from) this.#show(bytes.subarray(from, end));
+            this.#left = bytes.subarray(end);
+            return;
+          }
+          if (start > from) this.#show(bytes.subarray(from, start));
+          this.#message = [];
+          from = start + startBytes.length;
+          continue;
+        }
+        const at = bytes.indexOf(ESCAPE, from);
+        this.#message.push(bytes.subarray(from, at < 0 ? bytes.length : at));
+        if (at < 0) return;
+        if (at + 1 === bytes.length) {
+          this.#left = bytes.subarray(at);
           return;
         }
-        const [type, data] = JSON.parse(bytes.toString("utf8", start + startBytes.length, end));
-        if (data.details !== undefined) {
-          data.details = bare(data.details);
-          if (data.details.error !== undefined) data.details.error = unpack(data.details.error);
+        const message = this.#message;
+        this.#message = undefined;
+        if (bytes[at + 1] === endBytes[1]) {
+          this.#give(Buffer.concat(message));
+          from = at + endBytes.length;
+        } else {
+          // It was cut off. Another one may begin here.
+          this.#break(...message);
+          from = at;
         }
-        this.#tell(type, bare(data));
-        from = end + endBytes.length;
       }
-      // The rest may end with the start of a sequence.
-      let keep = Math.min(startBytes.length - 1, bytes.length - from);
-      while (keep > 0 && !bytes.subarray(bytes.length - keep).equals(startBytes.subarray(0, keep))) keep--;
-      if (bytes.length - keep > from) this.#show(bytes.subarray(from, bytes.length - keep));
-      this.#left = bytes.subarray(bytes.length - keep);
     }
     end() {
+      if (this.#message !== undefined) this.#break(...this.#message);
+      this.#message = undefined;
       if (this.#left.length > 0) this.#show(this.#left);
-      this.#left = Buffer.alloc(0);
+      this.#left = NOTHING;
       const rest = this.#text.end();
       if (rest !== "") this.#print(rest);
     }
   }
-  return { Reader, toParent };
+  return { Reader, close, toMessage, toParent };
 })

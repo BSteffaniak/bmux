@@ -68,6 +68,10 @@
           signal?.removeEventListener("abort", kill);
           workers[worker] = undefined;
           reader.end();
+          if (exitCode === 0 && !reader.isWhole) {
+            reject(failure("part of what the file told about its tests was lost among its output: a result may be missing", "testCodeFailure"));
+            return;
+          }
           if (exitCode === 0 || (this.#hasFailed && endedBy === null)) {
             resolve();
             return;
