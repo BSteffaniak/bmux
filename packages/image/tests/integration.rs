@@ -92,6 +92,46 @@ mod pipeline {
         assert_eq!(registry.images()[0].protocol, ImageProtocol::Sixel);
     }
 
+    /// A client so far behind that the registry no longer knows what changed for it is told all
+    /// there is, and that nothing else is left of what it has.
+    #[test]
+    fn a_client_far_behind_is_told_that_it_gets_everything() {
+        let mut registry = ImageRegistry::default();
+        let mut interceptor = ImageInterceptor::new();
+        let mut run = |registry: &mut ImageRegistry, wire: &[u8]| {
+            for event in interceptor.process(wire).events {
+                registry.handle_event(event, 8, 16);
+            }
+        };
+        let mut wire = b"\x1b_".to_vec();
+        let pixel = [255, 0, 0, 255];
+        wire.extend(bmux_image::codec::kitty::encode_transmit(
+            42,
+            KittyFormat::Rgba,
+            &pixel,
+            1,
+            1,
+        ));
+        wire.extend_from_slice(b"\x1b\\\x1b_Ga=p,i=42,p=1;\x1b\\\x1b_Ga=p,i=42,p=2;\x1b\\");
+        run(&mut registry, &wire);
+        assert_eq!(registry.images().len(), 2);
+        let seen = registry.sequence();
+        run(&mut registry, b"\x1b_Ga=d,d=i,i=42,p=1;\x1b\\");
+        let soon = registry.delta_since(seen);
+        assert!(
+            !soon
+                .removed
+                .contains(&bmux_attach_image_protocol::ALL_IMAGES)
+        );
+        for _ in 0..1000 {
+            run(&mut registry, b"\x1b_Ga=p,i=42,p=2;\x1b\\");
+        }
+        let late = registry.delta_since(seen);
+        assert_eq!(late.removed, [bmux_attach_image_protocol::ALL_IMAGES]);
+        let named: Vec<_> = late.added.iter().map(|image| image.id).collect();
+        assert_eq!(named, [registry.images()[0].id]);
+    }
+
     /// The alternate screen's image cannot be cut to the new height. It is left out, and the
     /// hidden normal screen's image moves with its text.
     #[test]

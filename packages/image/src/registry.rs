@@ -1554,10 +1554,10 @@ impl ImageRegistry {
 
         if since_sequence < oldest_log_seq {
             // Change log was compacted past the client's sequence.
-            // Fall back to full snapshot.
+            // Fall back to full snapshot, in place of whatever the client has.
             return ImageDelta {
                 added: self.ready().map(sent).collect(),
-                removed: Vec::new(),
+                removed: vec![bmux_attach_image_protocol::ALL_IMAGES],
                 sequence: self.sequence,
             };
         }

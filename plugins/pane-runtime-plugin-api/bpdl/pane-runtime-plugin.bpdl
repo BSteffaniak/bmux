@@ -2049,7 +2049,8 @@ interface attach-image-contents-v1 {
         pixel_height: u32,
     }
 
-    // One pane's changes since the sequence the caller named.
+    // One pane's changes since the sequence the caller named. An id of 2^64 - 1 in `removed` stands
+    // for all images the caller has: `added` is then all there are.
     record pane-image-delta {
         pane_id: uuid,
         added: list<pane-image>,

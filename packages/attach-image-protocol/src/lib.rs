@@ -65,6 +65,12 @@ pub struct AttachPaneImage {
     pub pixel_height: u32,
 }
 
+/// Among the images a delta removes: all of them, so that those it adds are all there are.
+///
+/// A server says this to a client so far behind that it no longer knows what changed for it. No
+/// image has this id: a client that does not know it removes nothing for it.
+pub const ALL_IMAGES: u64 = u64::MAX;
+
 /// Incremental image update for a single pane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachPaneImageDelta {

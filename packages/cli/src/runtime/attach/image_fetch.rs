@@ -15,7 +15,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bmux_attach_image_protocol::{
-    AttachImageProtocol, AttachPaneImage, AttachPaneImageDelta, CompressionId,
+    ALL_IMAGES, AttachImageProtocol, AttachPaneImage, AttachPaneImageDelta, CompressionId,
 };
 use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
     ContentCompression, ContentError, ContentPart, ImageContent, ImageProtocol, PaneImage,
@@ -430,6 +430,7 @@ impl ImageFetch {
                         .image_sequences
                         .get(&delta.pane_id)
                         .is_none_or(|it| *it == 0)
+                        || delta.removed.contains(&ALL_IMAGES)
                     {
                         stack.clear();
                     }
@@ -543,7 +544,8 @@ fn place(
         return false;
     }
     // Asked for from the start, the answer is all the pane shows.
-    let whole = view.image_sequences.insert(pane, sequence).unwrap_or(0) == 0;
+    let whole = view.image_sequences.insert(pane, sequence).unwrap_or(0) == 0
+        || removed.contains(&ALL_IMAGES);
     let images = view.pane_images.entry(pane).or_default();
     if whole {
         let changed = *images != added;
@@ -551,7 +553,7 @@ fn place(
         return changed && redraw(view, pane);
     }
     let before = images.len();
-    // A server that no longer knows what changed names again what the pane has already.
+    // An older server that no longer knows what changed names again what the pane has already.
     images.retain(|image| {
         !removed.contains(&image.id) && !added.iter().any(|added| added.id == image.id)
     });
@@ -1152,10 +1154,17 @@ mod tests {
         assert_eq!(shown_ids(&view), [10, 3, 5]);
         // In how many parts depends on which of those asked for at once comes back first.
         assert_eq!(server.sent() - sent, other.len(), "only it is fetched");
-        // One that no longer knows what changed names all there are, in another order.
+        // An older one that no longer knows what changed names all there are, in another order.
         server.show(3, &[], &[over[1], (10, 4, &other), over[0]]);
         ask(&mut fetch, &mut view, &server).await;
         assert_eq!(shown_ids(&view), [5, 10, 3]);
+        // It says so, and what it does not name is gone.
+        server.show(4, &[ALL_IMAGES], &[over[0], (10, 4, &other)]);
+        ask(&mut fetch, &mut view, &server).await;
+        assert_eq!(shown_ids(&view), [3, 10]);
+        server.show(5, &[], &[over[1]]);
+        ask(&mut fetch, &mut view, &server).await;
+        assert_eq!(shown_ids(&view), [3, 10, 5]);
         // An older server gives them as they changed; its ids count up as they are placed.
         view.pane_images
             .get_mut(&PANE)
