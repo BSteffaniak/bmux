@@ -25,7 +25,8 @@ struct Place {
 
 impl Place {
     fn new(name: &str) -> Self {
-        let dir = FixtureDir::create(&format!("js-testing-{name}")).unwrap();
+        // Others may run the same test at the same time.
+        let dir = FixtureDir::create(&format!("js-testing-{name}-{}", std::process::id())).unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         // Its own name for the program of this package.
         std::fs::create_dir_all(root.join("bin")).unwrap();

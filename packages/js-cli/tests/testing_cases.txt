@@ -97,10 +97,10 @@ c.js
 === c.js
 const {test,describe,it}=require('node:test');const wait=(n)=>new Promise((r)=>setTimeout(r,n));
 const one=(name,n)=>async()=>{console.log('start',name);await wait(n);console.log('end',name)};
-describe('all',{concurrency:true},()=>{it('a',one('a',60));it('b',one('b',20));it('c',one('c',40))});
-describe('two',{concurrency:2},()=>{it('a',one('a',40));it('b',one('b',20));it('c',one('c',5))});
+describe('all',{concurrency:true},()=>{it('a',one('a',900));it('b',one('b',100));it('c',one('c',500))});
+describe('two',{concurrency:2},()=>{it('a',one('a',900));it('b',one('b',100));it('c',one('c',50))});
 describe('one after another',()=>{it('a',one('a',20));it('b',one('b',5))});
-test('sub',{concurrency:3},async(t)=>{await Promise.all([t.test('x',one('x',40)),t.test('y',one('y',10))])});
+test('sub',{concurrency:3},async(t)=>{await Promise.all([t.test('x',one('x',500)),t.test('y',one('y',50))])});
 ### a context
 x.js
 === x.js
@@ -387,7 +387,7 @@ const {test}=require('node:test');const assert=require('assert');test('deep',()=
 ### composed
 r.mjs
 === r.mjs
-import {run} from 'node:test';import {spec,tap} from 'node:test/reporters';for(const r of [spec,new spec(),tap]){run({files:['./q.mjs']}).compose(r).pipe(process.stdout,{end:false});await new Promise((r)=>setTimeout(r,400))}const s=run({files:['./q.mjs']});s.on('test:fail',()=>{process.exitCode=3});s.pipe(new spec()).pipe(process.stdout);
+import {once} from 'node:events';import {run} from 'node:test';import {spec,tap} from 'node:test/reporters';for(const r of [spec,new spec(),tap]){const all=run({files:['./q.mjs']}).compose(r);all.pipe(process.stdout,{end:false});await once(all,'end')}const s=run({files:['./q.mjs']});s.on('test:fail',()=>{process.exitCode=3});s.pipe(new spec()).pipe(process.stdout);
 === q.mjs
 import {test} from 'node:test';test('x',()=>{});test('y',()=>{throw 1});
 ### hooks fail in more ways

@@ -78,9 +78,22 @@ fn field(status: &str, name: &str) -> u64 {
         .map_or(0, |kib| kib * 1024)
 }
 
-/// Loads page `index` and prints its resident growth, what is left of that when its scripts
-/// ended, whether they were stopped for memory, and whether the page renders (in a child
-/// process of the test).
+/// The milliseconds that all threads of this process computed: other than the time that passed,
+/// they do not depend on what else the machine does.
+fn computed_ms() -> u64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    // The name before may hold anything, but no `)` comes after it. Times are in hundredths.
+    let fields = stat.rsplit(')').next().unwrap_or_default();
+    let times = fields.split_whitespace().skip(11).take(2);
+    times
+        .filter_map(|time| time.parse::<u64>().ok())
+        .sum::<u64>()
+        * 10
+}
+
+/// Loads page `index` and prints the time it computed, its resident growth, what is left of
+/// that when its scripts ended, whether they were stopped for memory, and whether the page
+/// renders (in a child process of the test).
 fn child(index: usize) {
     let policy = PagePolicy {
         limits: ResourceLimits {
@@ -104,7 +117,8 @@ fn child(index: usize) {
         .all(|text| snapshot.runs.iter().any(|run| run.text.contains(text)));
     let (left, peak) = rss();
     println!(
-        "OUTCOME {} {} {stopped} {renders}",
+        "OUTCOME {} {} {} {stopped} {renders}",
+        computed_ms(),
         peak.saturating_sub(before),
         left.saturating_sub(before)
     );
@@ -113,7 +127,8 @@ fn child(index: usize) {
 /// How a page ended.
 #[derive(Debug)]
 struct Outcome {
-    ms: u128,
+    /// The time it computed.
+    ms: u64,
     /// The peak of the resident set, less what it was before the page.
     grown: u64,
     /// The same once the scripts ended.
@@ -142,7 +157,7 @@ fn run(index: usize) -> Option<Outcome> {
     while process.try_wait().ok()?.is_none() {
         let status = std::fs::read_to_string(format!("/proc/{}/status", process.id()));
         let resident = field(&status.unwrap_or_default(), "VmRSS:");
-        if started.elapsed() > Duration::from_secs(60) || resident > 16 * BOUND {
+        if started.elapsed() > Duration::from_secs(300) || resident > 16 * BOUND {
             let _ = process.kill();
             let _ = process.wait();
             return None;
@@ -154,7 +169,7 @@ fn run(index: usize) -> Option<Outcome> {
     let line = out.lines().find_map(|l| l.strip_prefix("OUTCOME "))?;
     let mut parts = line.split(' ');
     Some(Outcome {
-        ms: started.elapsed().as_millis(),
+        ms: parts.next()?.parse().ok()?,
         grown: parts.next()?.parse().ok()?,
         left: parts.next()?.parse().ok()?,
         stopped: parts.next()? == "true",

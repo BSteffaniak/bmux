@@ -245,8 +245,8 @@ exit 0
 ### unref
 const worker = run("setInterval(() => {}, 1000)");
 worker.unref();
-worker.once("online", () => setTimeout(() => console.log("end"), 10));
-setTimeout(() => {}, 300);
+const waits = setInterval(() => {}, 1000);
+worker.once("online", () => setTimeout(() => { console.log("end"); clearInterval(waits); }, 10));
 ---
 online
 end
