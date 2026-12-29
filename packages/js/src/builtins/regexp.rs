@@ -68,6 +68,17 @@ struct Places {
     species: u32,
 }
 
+impl RegExpRealm {
+    /// Marks the functions that [`is_pristine`] knows by their cells: one that a script removed
+    /// must not give its cell to the function that replaces it.
+    pub(crate) fn mark(&self, heap: &mut crate::heap::Heap) {
+        let functions = self.proto.iter().flatten().map(|&(_, g)| g);
+        for g in functions.chain(self.species) {
+            heap.mark(g);
+        }
+    }
+}
+
 impl RegExpFast {
     /// The bytes the compiled-pattern cache held at the last collection.
     pub(crate) const fn compiled_bytes(&self) -> usize {

@@ -176,9 +176,11 @@ pub struct RealmState {
 }
 
 impl RealmState {
-    /// Marks the realm's intrinsics and global lexical bindings.
+    /// Marks the realm's intrinsics, the functions its fast paths compare and its global lexical
+    /// bindings.
     pub(crate) fn mark(&self, heap: &mut Heap) {
         self.intrinsics.mark(heap);
+        self.regexp.mark(heap);
         for b in self.global_lex.values() {
             heap.mark_value(&b.value);
         }

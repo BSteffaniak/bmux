@@ -1861,6 +1861,7 @@ impl Runtime {
             heap.mark(prototype);
         }
         self.intrinsics.mark(heap);
+        self.regexp_fast.realm.mark(heap);
         realm::mark_states(&self.realms, heap);
         self.modules.mark(heap);
         for g in self.atoms.cells() {

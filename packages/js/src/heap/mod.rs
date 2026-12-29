@@ -1497,8 +1497,9 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
             external += namespace_bytes(ns);
             visit_opt(f, ns.env);
             for (_, v) in &ns.bindings {
-                if let crate::module::NsBinding::Value(v) = v {
-                    visit_value(f, v);
+                match v {
+                    crate::module::NsBinding::Value(v) => visit_value(f, v),
+                    crate::module::NsBinding::Slot(env, _) => f.edge(*env),
                 }
             }
         }

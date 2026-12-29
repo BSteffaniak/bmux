@@ -203,3 +203,22 @@ fn a_new_realm_leaves_the_natives_under_way_alone() {
     let value = rt.eval_script(script, "test.js").unwrap();
     assert_eq!(rt.display_value(&value), "0246,0246,0246,0246");
 }
+
+/// The fast paths of regular expressions compare the functions of `RegExp.prototype` with those
+/// it had at first. One that was removed gives its place to no other.
+#[test]
+fn removed_functions_are_not_mistaken_for_new_ones() {
+    check(
+        "const realm = $262.createRealm();
+         realm.global.gc = $262.gc;
+         realm.evalScript(`
+             /a/.test('a');
+             delete RegExp.prototype.exec;
+             gc(); gc();
+             let calls = 0;
+             const made = Array.from({ length: 5000 }, () => () => { calls++; return null; });
+             for (const f of made) { RegExp.prototype.exec = f; /a/.test('a'); }
+             calls`)",
+        "5000",
+    );
+}
