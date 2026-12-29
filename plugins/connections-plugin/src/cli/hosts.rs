@@ -1,5 +1,5 @@
 //! `bmux remote hosts [--check] [--json]`: every host this machine can reach.
-use super::reach;
+use super::reach::{self, Unreached};
 use super::status::running_server;
 use super::{CLIENT_PROFILE, flag, positional};
 use crate::commands::{self, Fact, Facts};
@@ -28,16 +28,27 @@ struct Listed {
     /// What it said of itself, now or before.
     fact: Option<Fact>,
     /// Why `--check` got no answer.
-    problem: Option<String>,
+    problem: Option<Unreached>,
 }
 
 impl Listed {
     /// Whether this device may run commands there, as far as is known.
     fn may_run(&self) -> Option<bool> {
-        if self.role == Some(Role::ViewOnly) {
+        if self.role() == Some(Role::ViewOnly.name()) {
             return Some(false);
         }
         self.fact.as_ref().map(|fact| fact.about.may_run)
+    }
+
+    /// The role the host said this device has, or else the one it gave when they
+    /// paired: its owner may have changed that since.
+    fn role(&self) -> Option<&str> {
+        let said = self
+            .fact
+            .as_ref()
+            .filter(|_| self.host.source == SAVED)
+            .and_then(|fact| fact.about.role.as_deref());
+        said.or_else(|| self.role.map(Role::name))
     }
 
     fn json(&self) -> Value {
@@ -52,10 +63,12 @@ impl Listed {
             "processor": about.map(|about| &about.processor),
             "version": about.map(|about| &about.version),
             "may_run": self.may_run(),
+            "terminal": about.map(|about| about.terminal),
             "known_at": self.fact.as_ref().map(|fact| fact.at),
             "host_key": self.host.host_key,
-            "role": self.role.map(crate::host::role_name),
-            "problem": self.problem,
+            "role": self.role(),
+            "problem": self.problem.as_ref().map(|problem| &problem.message),
+            "why": self.problem.as_ref().map(|problem| problem.why),
         })
     }
 }
@@ -82,7 +95,7 @@ async fn list(paths: &bmux_config::ConfigPaths) -> Result<(Hosts, bool)> {
     ))
 }
 
-async fn check(paths: bmux_config::ConfigPaths, name: String) -> Result<About, String> {
+async fn check(paths: bmux_config::ConfigPaths, name: String) -> Result<About, Unreached> {
     let asked = async {
         let found = reach::find(&paths, &name).await?;
         let stream = found.open(&paths).await?;
@@ -94,7 +107,7 @@ async fn check(paths: bmux_config::ConfigPaths, name: String) -> Result<About, S
     };
     rt::time::timeout(CHECK, asked)
         .await
-        .unwrap_or_else(|_| Err("it did not answer in time".to_owned()))
+        .unwrap_or_else(|_| Err("it did not answer in time".to_owned().into()))
 }
 
 pub async fn hosts(context: &NativeCommandContext) -> Result<i32> {
@@ -147,8 +160,11 @@ pub async fn hosts(context: &NativeCommandContext) -> Result<i32> {
             match check.await {
                 Ok(Ok(about)) => {
                     listed.host.online = Some(true);
-                    // Newer than the role noted when they paired.
-                    listed.role = listed.role.filter(|_| !about.may_run);
+                    // An older host does not say its role, which is no longer
+                    // the one it gave when this one may run commands now.
+                    if about.role.is_none() {
+                        listed.role = listed.role.filter(|_| !about.may_run);
+                    }
                     let at = crate::trust::now_secs();
                     listed.fact = Some(Fact { about, at });
                 }
@@ -157,9 +173,12 @@ pub async fn hosts(context: &NativeCommandContext) -> Result<i32> {
                     if listed.host.online != Some(true) {
                         listed.host.online = Some(false);
                     }
-                    listed.problem = Some(printable_line(&problem).into_owned());
+                    listed.problem = Some(Unreached {
+                        message: printable_line(&problem.message).into_owned(),
+                        ..problem
+                    });
                 }
-                Err(error) => listed.problem = Some(error.to_string()),
+                Err(error) => listed.problem = Some(error.to_string().into()),
             }
         }
     }
@@ -209,7 +228,7 @@ fn print(listed: &[Listed]) {
             host.host.last_path.as_deref().unwrap_or("-")
         );
         if let Some(problem) = &host.problem {
-            switchy_process::println!("  {problem}");
+            switchy_process::println!("  {}", problem.message);
         }
     }
 }

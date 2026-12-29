@@ -1,6 +1,6 @@
 //! `bmux remote exec`, `bmux remote result`, and `bmux remote serve-command`
 //! at the other end of a host's program.
-use super::reach::{self, Found, READY};
+use super::reach::{self, Found, READY, Unreached};
 use super::stdio::{self, To, Writer};
 use super::{flag, positional};
 use bmux_cli_output::printable_line;
@@ -170,11 +170,18 @@ pub async fn exec(context: &NativeCommandContext) -> Result<i32> {
     Ok(said.code)
 }
 
+fn unreachable(error: &Unreached, message: String) -> Said {
+    let mut said = said("unreachable", FAILED, Some(message));
+    said.result["why"] = json!(error.why);
+    said
+}
+
 async fn run(paths: &bmux_config::ConfigPaths, host: String, run: Run) -> Said {
-    let unreachable = |error: String| said("unreachable", FAILED, Some(format!("{host}: {error}")));
+    let unreachable =
+        |error: Unreached| unreachable(&error, format!("{host}: {}", error.message));
     let found = match reach::find(paths, &host).await {
         Ok(found) => found,
-        Err(error) => return said("unreachable", FAILED, Some(error)),
+        Err(error) => return self::unreachable(&error, error.message.clone()),
     };
     let stream = match found.open(paths).await {
         Ok(stream) => stream,
@@ -195,7 +202,7 @@ async fn run(paths: &bmux_config::ConfigPaths, host: String, run: Run) -> Said {
         Ok(Ok(running)) => running,
         Ok(Err(why)) => return refused(&why),
         Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-            return unreachable(error.to_string());
+            return unreachable(error.to_string().into());
         }
         Err(error) => return lost(&error),
     };
@@ -319,11 +326,13 @@ pub async fn result(context: &NativeCommandContext) -> Result<i32> {
     ensure!(command::valid_id(id), "{id} can't be the id of a command");
     let paths = super::paths(context);
     let asked = async {
-        let found: Found = reach::find(&paths, host).await?;
+        let found: Found = reach::find(&paths, host)
+            .await
+            .map_err(|error| error.message)?;
         let stream = found
             .open(&paths)
             .await
-            .map_err(|error| format!("{host}: {error}"))?;
+            .map_err(|error| format!("{host}: {}", error.message))?;
         told(host, client::outcome(stream, id).await)
     };
     let outcome = match asked.await {

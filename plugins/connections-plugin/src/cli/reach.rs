@@ -31,6 +31,34 @@ const MAX_GREETING: usize = 256 * 1024;
 const SERVE: &str = r#"exec "${SHELL:-sh}" -lc 'exec bmux remote serve-command'"#;
 const SERVED_BUFFER: usize = 64 * 1024;
 
+/// [`Unreached::why`] of a host whose bmux does not know what was asked.
+pub const TOO_OLD: &str = "too-old";
+/// Of a name that no host has.
+const UNKNOWN: &str = "unknown-host";
+
+/// Why a host can't be asked: `why` for programs, `message` for people.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreached {
+    pub why: &'static str,
+    pub message: String,
+}
+
+impl Unreached {
+    fn new(why: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            why,
+            message: message.into(),
+        }
+    }
+}
+
+/// There is no better reason than that it did not work.
+impl From<String> for Unreached {
+    fn from(message: String) -> Self {
+        Self::new("unreachable", message)
+    }
+}
+
 /// A host, and how to open streams to it.
 #[derive(Clone)]
 pub struct Found {
@@ -64,7 +92,7 @@ pub async fn serve(paths: &bmux_config::ConfigPaths, stream: impl Duplex) {
 }
 
 /// The host called `name`.
-pub async fn find(paths: &bmux_config::ConfigPaths, name: &str) -> Result<Found, String> {
+pub async fn find(paths: &bmux_config::ConfigPaths, name: &str) -> Result<Found, Unreached> {
     let connector = SavedHostConnector::new(paths.clone());
     let saved = |alias: &str| {
         connector
@@ -75,7 +103,7 @@ pub async fn find(paths: &bmux_config::ConfigPaths, name: &str) -> Result<Found,
                     way: Way::Saved(alias.to_owned()),
                 })
             })
-            .map_err(|error| format!("{error:#}"))
+            .map_err(|error| Unreached::from(format!("{error:#}")))
     };
     if let Some(found) = saved(name)? {
         return Ok(found);
@@ -88,28 +116,32 @@ pub async fn find(paths: &bmux_config::ConfigPaths, name: &str) -> Result<Found,
         return Ok(found);
     }
     let Some(mut client) = running_server(paths).await else {
-        return Err(format!(
-            "no paired host is named {name}; start bmux to use hosts that its plugins know"
+        return Err(Unreached::new(
+            UNKNOWN,
+            format!(
+                "no paired host is named {name}; start bmux to use hosts that its plugins know"
+            ),
         ));
     };
     match hosts_state::client::reach(&mut client, name.to_owned())
         .await
         .map_err(|error| format!("bmux can't tell which hosts it knows ({error})"))?
     {
-        Ok(HostReach::Saved { alias }) => {
-            saved(&alias)?.ok_or_else(|| format!("no host is named {name}"))
-        }
+        Ok(HostReach::Saved { alias }) => saved(&alias)?
+            .ok_or_else(|| Unreached::new(UNKNOWN, format!("no host is named {name}"))),
         Ok(HostReach::Through { name, program }) => Ok(Found {
             key: name,
             way: Way::Through(program),
         }),
-        Err(HostError::NotFound) => {
-            Err(format!("no host is named {name}; see `bmux remote hosts`"))
-        }
-        Err(HostError::Several { names }) => {
-            Err(format!("{name} is several hosts: {}", names.join(", ")))
-        }
-        Err(HostError::Failed { reason }) => Err(reason),
+        Err(HostError::NotFound) => Err(Unreached::new(
+            UNKNOWN,
+            format!("no host is named {name}; see `bmux remote hosts`"),
+        )),
+        Err(HostError::Several { names }) => Err(Unreached::new(
+            "ambiguous",
+            format!("{name} is several hosts: {}", names.join(", ")),
+        )),
+        Err(HostError::Failed { reason }) => Err(reason.into()),
     }
 }
 
@@ -123,7 +155,7 @@ impl Found {
     }
 
     /// A stream for one request.
-    pub async fn open(&self, paths: &bmux_config::ConfigPaths) -> Result<Stream, String> {
+    pub async fn open(&self, paths: &bmux_config::ConfigPaths) -> Result<Stream, Unreached> {
         match &self.way {
             Way::Saved(alias) => match open_saved(paths, alias).await {
                 Ok(stream) => Ok(stream),
@@ -135,13 +167,19 @@ impl Found {
                     }));
                     Ok(Box::new(near))
                 }
-                Err(TunnelError::HostNotFound) => Err(format!("no saved host is named {alias}")),
-                Err(TunnelError::NotFound | TunnelError::Forbidden) => Err(format!(
-                    "the bmux on {alias} is too old to run commands for other devices; update it \
-                     there"
+                Err(TunnelError::HostNotFound) => Err(Unreached::new(
+                    UNKNOWN,
+                    format!("no saved host is named {alias}"),
+                )),
+                Err(TunnelError::NotFound | TunnelError::Forbidden) => Err(Unreached::new(
+                    TOO_OLD,
+                    format!(
+                        "the bmux on {alias} is too old to run commands for other devices; update \
+                         it there"
+                    ),
                 )),
                 Err(TunnelError::Unreachable { reason } | TunnelError::Unavailable { reason }) => {
-                    Err(reason)
+                    Err(reason.into())
                 }
             },
             Way::Through(program) => through(program).await,
@@ -180,7 +218,7 @@ async fn connect(tunnel: &forward_tunnels::Tunnel) -> io::Result<rt::net::TcpStr
 }
 
 /// A stream to the bmux that `program` runs on its host.
-async fn through(program: &HostProgram) -> Result<Stream, String> {
+async fn through(program: &HostProgram) -> Result<Stream, Unreached> {
     let mut command = Command::new(&program.program);
     // Of its own group: Ctrl-C is for the command there, and this carries it.
     command
@@ -197,7 +235,7 @@ async fn through(program: &HostProgram) -> Result<Stream, String> {
     let (Some(input), Some(mut output), Some(errors)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
-        return Err(format!("{} has no streams", program.program));
+        return Err(format!("{} has no streams", program.program).into());
     };
     let said = rt::spawn_named("connections-host-errors", last_words(errors));
     if let Err(error) = greeting(&mut output).await {
@@ -241,12 +279,18 @@ async fn greeting(output: &mut (impl switchy_async::io::AsyncRead + Unpin)) -> i
 
 /// Why the bmux on a host did not answer, from how its program ended and what
 /// it said last.
-fn explain(status: Option<i32>, said: &str, error: &io::Error) -> String {
+fn explain(status: Option<i32>, said: &str, error: &io::Error) -> Unreached {
     if status == Some(127) {
-        return "bmux is not installed there, or not on the PATH".to_owned();
+        return Unreached::new(
+            "not-installed",
+            "bmux is not installed there, or not on the PATH",
+        );
     }
     if said.contains("unrecognized subcommand") {
-        return "the bmux there is too old to run commands; update it there".to_owned();
+        return Unreached::new(
+            TOO_OLD,
+            "the bmux there is too old to run commands; update it there",
+        );
     }
     said.lines()
         .map(str::trim)
@@ -255,6 +299,7 @@ fn explain(status: Option<i32>, said: &str, error: &io::Error) -> String {
             || format!("bmux did not start there ({error})"),
             |line| bmux_cli_output::printable_line(line).into_owned(),
         )
+        .into()
 }
 
 /// The last of what a program says, read to its end.
@@ -277,15 +322,15 @@ mod tests {
     fn a_host_that_does_not_answer_is_explained() {
         let ended = io::Error::from(io::ErrorKind::UnexpectedEof);
         let explain = |status, said| explain(Some(status), said, &ended);
-        assert!(explain(127, "sh: bmux: not found").contains("not installed"));
+        assert_eq!(explain(127, "sh: bmux: not found").why, "not-installed");
         let old = "error: unrecognized subcommand 'serve-command'\n\nFor more information, ...";
-        assert!(explain(2, old).contains("too old"));
+        assert_eq!(explain(2, old).why, TOO_OLD);
         let refused = "Warning: x\nme@big: Permission denied (publickey).\n\n";
         assert_eq!(
             explain(255, refused),
-            "me@big: Permission denied (publickey)."
+            Unreached::new("unreachable", "me@big: Permission denied (publickey).")
         );
-        assert!(explain(1, "").contains("did not start"));
+        assert!(explain(1, "").message.contains("did not start"));
     }
 
     #[switchy_async::test]

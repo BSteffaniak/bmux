@@ -91,6 +91,24 @@ impl Facts {
     }
 }
 
+/// Forget what the host known as `key` said: it is another to this device now.
+pub fn forget(state_dir: &Path, key: &str) {
+    let forgotten = || {
+        if !Facts::exist(state_dir) {
+            return Ok(());
+        }
+        Facts::open(state_dir)?.0.transaction(|bytes| {
+            let mut facts = parse(bytes.as_deref())?;
+            facts.remove(key);
+            *bytes = Some(serde_json::to_vec(&facts)?);
+            Ok(())
+        })
+    };
+    if let Err(error) = forgotten() {
+        switchy_log::warn!(error = %error, "connections.host_facts.not_forgotten");
+    }
+}
+
 fn parse(bytes: Option<&[u8]>) -> Result<BTreeMap<String, Fact>> {
     bytes.map_or_else(
         || Ok(BTreeMap::new()),
@@ -115,5 +133,10 @@ mod tests {
         let known = Facts::open(root.path()).unwrap().all().unwrap();
         assert_eq!(known.keys().collect::<Vec<_>>(), ["key", "ssh:big"]);
         assert_eq!(known["key"].about, about);
+
+        // It paired again: what it said before may be wrong now.
+        forget(root.path(), "key");
+        let known = facts.all().unwrap();
+        assert_eq!(known.keys().collect::<Vec<_>>(), ["ssh:big"]);
     }
 }
