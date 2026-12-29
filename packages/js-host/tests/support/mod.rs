@@ -17,6 +17,8 @@ pub struct TestSystem {
     out: RefCell<Vec<u8>>,
     err: RefCell<Vec<u8>>,
     time: Cell<Duration>,
+    /// How long each look at the clock takes.
+    look: Duration,
     /// It has no random bytes.
     is_without_random: bool,
 }
@@ -24,6 +26,11 @@ pub struct TestSystem {
 /// An argument for a run whose system has no random bytes.
 #[allow(dead_code)] // Not every test file needs it.
 pub const WITHOUT_RANDOM: &str = "--without-random";
+
+/// An argument for a run in which each look at the clock takes time, for scripts that wait for
+/// a time in a loop. The speed of the machine changes nothing.
+#[allow(dead_code)] // Not every test file needs it.
+pub const SLOW_CLOCK: &str = "--slow-clock";
 
 impl System for TestSystem {
     fn write(&self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
@@ -56,10 +63,11 @@ impl System for TestSystem {
     }
 
     fn wall_ms(&self) -> f64 {
-        self.time.get().as_secs_f64().mul_add(1000.0, 1e12)
+        self.elapsed().as_secs_f64().mul_add(1000.0, 1e12)
     }
 
     fn elapsed(&self) -> Duration {
+        self.time.set(self.time.get() + self.look);
         self.time.get()
     }
 
@@ -183,7 +191,9 @@ pub fn run_by(
     program: impl FnOnce(&mut Host) -> Result<(), Stop> + Send,
 ) -> Run {
     on_script_thread(move || {
+        let is_slow = argv.iter().any(|argument| argument == SLOW_CLOCK);
         let system = Rc::new(TestSystem {
+            look: Duration::from_micros(if is_slow { 10 } else { 0 }),
             is_without_random: argv.iter().any(|argument| argument == WITHOUT_RANDOM),
             ..TestSystem::default()
         });

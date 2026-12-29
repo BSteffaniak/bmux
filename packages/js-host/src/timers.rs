@@ -49,10 +49,10 @@ pub struct Timers {
     held_immediates: usize,
     next_id: u32,
     next_order: u64,
-    /// The time timers count from: when the current round of the event loop began.
+    /// When the current round of the event loop began: timers due by then are called in it.
     now: Duration,
-    /// The timer whose callback runs, until it is cleared.
-    running: Option<Entry>,
+    /// The timer whose callback runs, until it is cleared, and when it was called.
+    running: Option<(Entry, Duration)>,
 }
 
 /// Whether `ms` is a delay timers take.
@@ -78,9 +78,10 @@ impl Timers {
         self.now = self.now.max(now);
     }
 
-    fn insert(&mut self, entry: Entry) {
+    /// The delay counts from `now`, not from the start of the round: a round may take long.
+    fn insert(&mut self, entry: Entry, now: Duration) {
         self.next_order += 1;
-        let place = (self.now + entry.timer.delay, self.next_order);
+        let place = (now + entry.timer.delay, self.next_order);
         self.held += usize::from(entry.timer.held);
         self.places.insert(entry.id, place);
         self.queue.insert(place, entry);
@@ -93,17 +94,17 @@ impl Timers {
         Some(entry)
     }
 
-    /// Sets a timer and returns its id.
-    pub fn set(&mut self, timer: Timer) -> u32 {
+    /// Sets a timer at the time `now` and returns its id.
+    pub fn set(&mut self, timer: Timer, now: Duration) -> u32 {
         let id = self.id();
-        self.insert(Entry { id, timer });
+        self.insert(Entry { id, timer }, now);
         id
     }
 
     /// Sets a timer that was called already again, with the id it had.
-    pub fn set_again(&mut self, id: u32, timer: Timer) {
+    pub fn set_again(&mut self, id: u32, timer: Timer, now: Duration) {
         self.clear(id);
-        self.insert(Entry { id, timer });
+        self.insert(Entry { id, timer }, now);
     }
 
     /// Calls `callback` after this round's timers.
@@ -117,7 +118,11 @@ impl Timers {
     /// Clears a timer or immediate; unknown ids are ignored.
     pub fn clear(&mut self, id: u32) {
         self.take(id);
-        if self.running.as_ref().is_some_and(|entry| entry.id == id) {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|(entry, _)| entry.id == id)
+        {
             self.running = None;
         }
         self.take_immediate(id);
@@ -127,18 +132,21 @@ impl Timers {
     pub fn waits(&self, id: u32) -> bool {
         self.places.contains_key(&id)
             || self.immediates.contains_key(&id)
-            || self.running.as_ref().is_some_and(|entry| entry.id == id)
+            || self
+                .running
+                .as_ref()
+                .is_some_and(|(entry, _)| entry.id == id)
     }
 
     /// Starts the delay of a pending timer over; `false` if it is none. (That of a repeating one
-    /// starts over after its callback anyway.)
-    pub fn refresh(&mut self, id: u32) -> bool {
+    /// counts from its call, whatever its callback does.)
+    pub fn refresh(&mut self, id: u32, now: Duration) -> bool {
         if let Some(entry) = self.take(id) {
-            self.insert(entry);
+            self.insert(entry, now);
             return true;
         }
         let running = self.running.as_ref();
-        running.is_some_and(|entry| entry.id == id && entry.timer.repeat)
+        running.is_some_and(|(entry, _)| entry.id == id && entry.timer.repeat)
     }
 
     /// Whether the event loop waits for a timer or immediate from now on.
@@ -148,7 +156,7 @@ impl Timers {
             self.held += usize::from(held);
             entry.timer.held = held;
         }
-        if let Some(entry) = self.running.as_mut().filter(|entry| entry.id == id) {
+        if let Some((entry, _)) = self.running.as_mut().filter(|(entry, _)| entry.id == id) {
             entry.timer.held = held;
         }
         if let Some((_, was_held)) = self.immediates.get_mut(&id) {
@@ -163,9 +171,9 @@ impl Timers {
         self.next_order
     }
 
-    /// Takes the next timer due in this round and set before `mark`. [`Self::finish`] follows
-    /// its call.
-    pub fn take_due(&mut self, mark: u64) -> Option<Callback> {
+    /// Takes the next timer due in this round and set before `mark`, to call it at the time
+    /// `now`. [`Self::finish`] follows its call.
+    pub fn take_due(&mut self, mark: u64, now: Duration) -> Option<Callback> {
         let id = self
             .queue
             .range(..=(self.now, u64::MAX))
@@ -173,18 +181,18 @@ impl Timers {
             .map(|(_, entry)| entry.id)?;
         let entry = self.take(id)?;
         let callback = entry.timer.callback.clone();
-        self.running = Some(entry);
+        self.running = Some((entry, now));
         Some(callback)
     }
 
     /// The callback of the last timer taken ran: sets a repeating one again, unless that was
-    /// cleared or must not `go_on`.
+    /// cleared or must not `go_on`. Its delay counts from the call, not from the end of it.
     pub fn finish(&mut self, go_on: bool) {
-        if let Some(entry) = self.running.take()
+        if let Some((entry, called)) = self.running.take()
             && entry.timer.repeat
             && go_on
         {
-            self.insert(entry);
+            self.insert(entry, called);
         }
     }
 

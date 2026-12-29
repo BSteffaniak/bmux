@@ -982,7 +982,8 @@ impl Host {
             timers.mark()
         };
         loop {
-            let due = self.state.timers.borrow_mut().take_due(mark);
+            let now = self.state.machine.elapsed();
+            let due = self.state.timers.borrow_mut().take_due(mark, now);
             let Some(callback) = due else {
                 break;
             };
@@ -1039,9 +1040,7 @@ impl Host {
                 Err(stop) => return Err(stop),
             }
             self.checkpoint()?;
-            let timers = self.state.timers.borrow();
-            let none = timers.next_due().is_none() && !timers.has_immediates();
-            if none && !self.state.works.is_working() {
+            if !self.goes_on() {
                 break;
             }
         }
@@ -1057,8 +1056,15 @@ impl Host {
         Ok(())
     }
 
+    /// Whether there is anything the event loop waits for.
+    fn goes_on(&self) -> bool {
+        let timers = self.state.timers.borrow();
+        timers.next_due().is_some() || timers.has_immediates() || self.state.works.is_working()
+    }
+
     fn run_rounds(&mut self) -> Result<(), Stop> {
-        loop {
+        // Timers that nothing waits for are not called at the end, even when they are due.
+        while self.goes_on() {
             self.run_round()?;
             if self.state.timers.borrow().has_immediates() {
                 continue;
@@ -1083,6 +1089,7 @@ impl Host {
                 self.finish_works()?;
             }
         }
+        Ok(())
     }
 
     /// Until there is something to do: at once, a timer that is due, or work that may be done;
@@ -1383,12 +1390,14 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
         rt.define_function(natives, "setBackgroundTimer", 2, move |rt, _, args| {
             let callback = callback(rt, args, 2)?;
             let ms = rt.to_number(&args.get(1).cloned().unwrap_or_default())?;
-            let id = timers.timers.borrow_mut().set(Timer {
+            let timer = Timer {
                 callback,
                 delay: delay(ms),
                 repeat: false,
                 held: false,
-            });
+            };
+            let now = timers.machine.elapsed();
+            let id = timers.timers.borrow_mut().set(timer, now);
             Ok(Value::from(id))
         });
         let global = Value::Object(rt.global_object());

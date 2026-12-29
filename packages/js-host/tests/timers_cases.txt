@@ -1,0 +1,128 @@
+### intervals count from the start of the callback
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const i = setInterval(() => { console.log(gap()); until(last + 30); if (++n === 4) clearInterval(i); }, 20);
+---
+20
+30
+30
+30
+### intervals with a callback shorter than the delay
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const i = setInterval(() => { console.log(gap()); until(last + 20); if (++n === 4) clearInterval(i); }, 60);
+---
+60
+60
+60
+60
+### intervals that refresh themselves
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const i = setInterval(() => { console.log(gap()); until(last + 20); i.refresh(); until(last + 40); if (++n === 4) clearInterval(i); }, 60);
+---
+60
+60
+60
+60
+### intervals that are cleared, then refreshed
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const i = setInterval(() => { console.log(gap()); if (++n === 3) clearInterval(i); until(last + 20); if (n === 3) i.refresh(); }, 60);
+---
+60
+60
+60
+### intervals that stop holding the program
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const i = setInterval(() => { console.log("i", gap()); until(last + 20); if (++n === 2) i.unref(); }, 60);
+setTimeout(() => console.log("end"), 210); process.on("exit", () => console.log("exit", n));
+---
+i 60
+i 60
+i 60
+end
+exit 3
+### intervals that nothing waits for any longer
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const i = setInterval(() => { console.log("i", gap()); until(last + 30); i.unref(); }, 20); process.on("exit", () => console.log("exit"));
+---
+i 20
+exit
+### timeouts that refresh themselves
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const t = setTimeout(() => { console.log(gap()); until(last + 20); if (++n < 4) t.refresh(); until(last + 40); }, 60);
+---
+60
+80
+80
+80
+### intervals with async callbacks
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const i = setInterval(async () => { console.log(gap()); until(last + 20); await null; until(last + 40); if (++n === 4) clearInterval(i); }, 60);
+---
+60
+60
+60
+60
+### intervals whose microtasks take longer than the delay
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const i = setInterval(async () => { console.log(gap()); await null; until(last + 40); if (++n === 4) clearInterval(i); }, 20);
+---
+20
+40
+40
+40
+### intervals that wait for timeouts
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+const i = setInterval(async () => { const k = ++n; console.log("in", k, gap()); await new Promise((done) => setTimeout(done, 30)); console.log("out", k); if (k === 3) clearInterval(i); }, 50);
+---
+in 1 50
+out 1
+in 2 50
+out 2
+in 3 50
+out 3
+### intervals that throw
+const round = (ms) => Math.round(ms / 10) * 10, until = (time) => { while (performance.now() < time); };
+let n = 0, last = performance.now(); const gap = () => { const now = performance.now(), ms = round(now - last); last = now; return ms; };
+process.on("uncaughtException", () => {}); const i = setInterval(() => { console.log(gap()); until(last + 30); if (++n === 4) clearInterval(i); throw 1; }, 60);
+---
+60
+60
+60
+60
+### timeouts set in a long callback
+const until = (time) => { while (performance.now() < time); };
+setTimeout(() => console.log("first"), 100);
+setTimeout(() => { until(performance.now() + 50); setTimeout(() => console.log("second"), 60); });
+---
+first
+second
+### timeouts refreshed in a long callback
+const until = (time) => { while (performance.now() < time); };
+setTimeout(() => console.log("first"), 100);
+const again = setTimeout(() => console.log("second"), 90);
+setTimeout(() => { until(performance.now() + 50); again.refresh(); });
+---
+first
+second
+### timeouts that nothing waits for, due at the end
+const until = (time) => { while (performance.now() < time); };
+setTimeout(() => console.log("never"), 5).unref();
+until(performance.now() + 20); console.log("end");
+---
+end
+### timeouts that nothing waits for, due while others are
+const until = (time) => { while (performance.now() < time); };
+setTimeout(() => console.log("unref"), 5).unref();
+setTimeout(() => console.log("end"), 10); until(performance.now() + 20);
+---
+unref
+end

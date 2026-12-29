@@ -130,7 +130,7 @@ fn set_timer(rt: &mut Runtime, state: &Rc<State>, args: &[Value], repeat: bool) 
         // For when it is started again.
         rt.define_hidden(&object.value(), &shapes.context.value(), value)?;
     }
-    let id = state.timers.borrow_mut().set(Timer {
+    let timer = Timer {
         callback: Callback {
             function,
             this: Some(object.clone()),
@@ -140,7 +140,9 @@ fn set_timer(rt: &mut Runtime, state: &Rc<State>, args: &[Value], repeat: bool) 
         delay: delay(ms),
         repeat,
         held: true,
-    });
+    };
+    let now = state.machine.elapsed();
+    let id = state.timers.borrow_mut().set(timer, now);
     rt.define_hidden(&object.value(), &shapes.id.value(), Value::from(id))?;
     Ok(object.value())
 }
@@ -233,7 +235,8 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     let own = Rc::clone(state);
     rt.define_function(natives, "timerRefresh", 1, move |rt, _, args| {
         let id = rt.to_uint32(&at(args, 0))?;
-        Ok(Value::Bool(own.timers.borrow_mut().refresh(id)))
+        let now = own.machine.elapsed();
+        Ok(Value::Bool(own.timers.borrow_mut().refresh(id, now)))
     });
     // `(object, id, callback, delay, args, held, context)`
     let own = Rc::clone(state);
@@ -264,6 +267,7 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
                 repeat: false,
                 held,
             },
+            own.machine.elapsed(),
         );
         Ok(Value::Undefined)
     });
