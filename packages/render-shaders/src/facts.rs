@@ -6,8 +6,6 @@ use naga::{Block, Expression, Function, Handle, Module, Statement};
 
 use crate::{FrameUniforms, UniformBlock as _};
 
-/// Fields that change with every frame that is drawn.
-const MOVING: [&str; 5] = ["time", "time_delta", "frame", "date", "channel_time"];
 /// Times of single events. A shader that reads them reacts to something and then ends.
 const EVENTS: [&str; 6] = [
     "cursor_change_time",
@@ -33,10 +31,13 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// Fields that change with every frame that is drawn.
+    pub const MOVING: [&str; 5] = ["time", "time_delta", "frame", "date", "channel_time"];
+
     /// Whether two frames of the same content can differ.
     #[must_use]
     pub fn moves(&self) -> bool {
-        MOVING.iter().any(|field| self.frame.contains(field))
+        Self::MOVING.iter().any(|field| self.frame.contains(field))
     }
 
     /// Whether it moves in answer to an event, rather than all the time.

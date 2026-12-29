@@ -380,6 +380,33 @@ impl ParameterValues {
     }
 }
 
+impl ParameterValues {
+    /// The block with these values as a WGSL expression.
+    pub(crate) fn wgsl(&self, name: &str) -> String {
+        let vector = |values: &[f32]| {
+            let values: Vec<String> = values.iter().map(|value| format!("{value:?}")).collect();
+            format!("vec{}<f32>({})", values.len(), values.join(", "))
+        };
+        let mut values: Vec<String> = self
+            .0
+            .iter()
+            .map(|value| match value {
+                Value::Float(value) => format!("{value:?}"),
+                Value::Color(value) | Value::Vec4(value) => vector(value),
+                Value::Vec2(value) => vector(value),
+                Value::Vec3(value) => vector(value),
+                Value::Int(value) => format!("i32({value})"),
+                Value::Bool(value) => i32::from(*value).to_string(),
+                Value::Choice(index) => index.to_string(),
+            })
+            .collect();
+        if values.is_empty() {
+            values.push(vector(&[0.0; 4]));
+        }
+        format!("{name}({})", values.join(", "))
+    }
+}
+
 /// Where each parameter lies in the block, and the block's size.
 fn layout(parameters: &[Parameter]) -> (Vec<usize>, usize) {
     let mut end: usize = 0;

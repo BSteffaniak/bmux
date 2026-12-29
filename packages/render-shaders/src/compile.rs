@@ -6,7 +6,7 @@ use naga::{Module, ShaderStage};
 use crate::diagnostic::{Diagnostic, ShaderError};
 use crate::facts::Facts;
 use crate::limits::Limits;
-use crate::{Input, Language, Parameter, Warp, glsl, wgsl};
+use crate::{Input, Language, Parameter, ParameterValues, Warp, glsl, wgsl};
 
 /// Bindings of group 0. Each input takes two from [`BINDING_FIRST_INPUT`] on: its texture and
 /// its sampler.
@@ -40,6 +40,15 @@ pub struct CompiledPass {
     /// Inputs the module declares: at least [`GLSL_CHANNELS`] for GLSL.
     pub bound_inputs: usize,
     pub facts: Facts,
+}
+
+impl CompiledPass {
+    /// The module with `values` in it instead of what is bound: faster to run, but only for
+    /// them. `None` for a shader written in GLSL.
+    #[must_use]
+    pub fn wgsl_with(&self, values: &ParameterValues) -> Option<String> {
+        wgsl::with_values(&self.wgsl, values)
+    }
 }
 
 /// One source to compile, with what its manifest says about it.

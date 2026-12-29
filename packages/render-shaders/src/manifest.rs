@@ -152,16 +152,40 @@ pub enum Output {
     Feedback(usize),
 }
 
-/// Whether a pass runs: every named parameter must be on (or off).
+/// Whether a pass runs: of each group, one named parameter must be on (or off).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Condition(pub Vec<(usize, bool)>);
+pub struct Condition(pub Vec<Vec<(usize, bool)>>);
 
 impl Condition {
     #[must_use]
     pub fn holds(&self, values: &crate::ParameterValues) -> bool {
-        self.0
-            .iter()
-            .all(|(index, on)| values.get(*index).is_some_and(|value| value.is_on() == *on))
+        self.0.iter().all(|group| {
+            group
+                .iter()
+                .any(|(index, on)| values.get(*index).is_some_and(|value| value.is_on() == *on))
+        })
+    }
+}
+
+/// A number of milliseconds: fixed, or as a parameter has it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Duration {
+    Fixed(f32),
+    /// So many milliseconds for each 1 of the parameter with this index.
+    Parameter(usize, f32),
+}
+
+impl Duration {
+    /// Seconds, under these values.
+    #[must_use]
+    pub fn seconds(&self, values: &crate::ParameterValues) -> f32 {
+        let ms = match self {
+            Self::Fixed(ms) => *ms,
+            Self::Parameter(index, times) => {
+                values.get(*index).map_or(0.0, crate::Value::as_f32) * times
+            }
+        };
+        ms.max(0.0) / 1000.0
     }
 }
 
@@ -178,6 +202,15 @@ pub struct Pass {
     /// How many of the target's pixels around a pixel it depends on. 0 is only itself; `None`
     /// is any. A small reach lets the renderer redraw only around what changed.
     pub reach: Option<u32>,
+    /// It reads what the manifest's warp has at a pixel, not the pixel itself. `reach` counts
+    /// from there.
+    pub warped: bool,
+    /// For a pass that writes a feedback buffer: how long after its last new input it still
+    /// draws something else than before. `None` is for ever.
+    pub settles: Option<Duration>,
+    /// For a pass that writes a feedback buffer: it runs at most this often. Its `time_delta`
+    /// is the time since it ran.
+    pub every: Option<Duration>,
     /// When it does not hold, readers of the pass get the pass's first input instead.
     pub when: Condition,
 }
@@ -339,10 +372,41 @@ struct RawPass {
     per_cell: Option<[f32; 2]>,
     reach: Option<u32>,
     #[serde(default)]
+    warped: bool,
+    settle_ms: Option<RawDuration>,
+    every_ms: Option<RawDuration>,
+    #[serde(default)]
     when: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawDuration {
+    Fixed(f32),
+    Parameter(String),
+    Times(RawTimes),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTimes {
+    parameter: String,
+    times: f32,
+}
+
 impl RawPass {
+    /// Whether it always runs, and draws a texture of the target's size and format.
+    fn is_plain(&self) -> bool {
+        self.output.is_none()
+            && self.format == TextureFormat::default()
+            && self
+                .scale
+                .is_none_or(|scale| (scale - 1.0).abs() < f32::EPSILON)
+            && self.size.is_none()
+            && self.per_cell.is_none()
+            && self.when.is_empty()
+    }
+
     /// Draws `source` over the target.
     fn of(source: &str) -> Self {
         Self {
@@ -355,6 +419,9 @@ impl RawPass {
             size: None,
             per_cell: None,
             reach: None,
+            warped: false,
+            settle_ms: None,
+            every_ms: None,
             when: Vec::new(),
         }
     }
@@ -789,6 +856,64 @@ fn check_png(bytes: &[u8], limits: &Limits) -> Result<(), String> {
     }
 }
 
+/// Where a pass draws, by its `output`. `written` has the feedback buffers of those before it.
+fn output(
+    name: Option<&str>,
+    last: bool,
+    feedback: &[Feedback],
+    written: &mut [bool],
+    problem: &mut dyn FnMut(String),
+) -> Output {
+    let Some(name) = name else {
+        return if last {
+            Output::Target
+        } else {
+            Output::Texture
+        };
+    };
+    let Some(buffer) = feedback.iter().position(|one| one.name == name) else {
+        problem(format!("`{name}` is no [[feedback]] buffer"));
+        return Output::Texture;
+    };
+    if last {
+        problem("the last pass draws the target, not a feedback buffer".into());
+    } else if std::mem::replace(&mut written[buffer], true) {
+        problem(format!("`{name}` is already written by an earlier pass"));
+    }
+    Output::Feedback(buffer)
+}
+
+fn own_size(
+    output: Output,
+    size: &RawSize,
+    format: TextureFormat,
+    problem: &mut dyn FnMut(String),
+) {
+    let sized = size.scale.is_some() || size.size.is_some() || size.per_cell.is_some();
+    if output != Output::Texture && (sized || format != TextureFormat::default()) {
+        problem(
+            "the target and feedback buffers have a size and format of their own; \
+             only passes that draw a texture set them"
+                .into(),
+        );
+    }
+}
+
+/// Checks that another pass can draw the target while the last one does not run. `plain` says
+/// which always run and draw a texture like the target.
+fn rests(inputs: &[Input], when: &Condition, plain: &[bool], problem: &mut dyn FnMut(String)) {
+    let stands_in = inputs.first().is_some_and(
+        |input| matches!(input.source, InputSource::Pass(pass) if plain.get(pass) == Some(&true)),
+    );
+    if !when.0.is_empty() && !stands_in {
+        problem(
+            "the last pass can have `when` only if its first input is a pass that always runs, \
+             in the target's size and format: that one draws the target instead"
+                .into(),
+        );
+    }
+}
+
 fn passes(
     raw: Vec<RawPass>,
     parameters: &[Parameter],
@@ -817,6 +942,7 @@ fn passes(
         declare(&one.name, InputSource::Asset(index), problems);
     }
     let last = raw.len() - 1;
+    let plain: Vec<bool> = raw.iter().map(RawPass::is_plain).collect();
     let mut names = Vec::new();
     for (index, one) in raw.iter().enumerate() {
         let name = one.name.clone().unwrap_or_else(|| format!("pass{index}"));
@@ -835,26 +961,13 @@ fn passes(
                     one.source
                 ));
             }
-            let output = match one.output.as_deref() {
-                None if index == last => Output::Target,
-                None => Output::Texture,
-                Some(output) => match feedback.iter().position(|one| one.name == output) {
-                    Some(buffer) if index == last => {
-                        problem("the last pass draws the target, not a feedback buffer".into());
-                        Output::Feedback(buffer)
-                    }
-                    Some(buffer) => {
-                        if std::mem::replace(&mut written[buffer], true) {
-                            problem(format!("`{output}` is already written by an earlier pass"));
-                        }
-                        Output::Feedback(buffer)
-                    }
-                    None => {
-                        problem(format!("`{output}` is no [[feedback]] buffer"));
-                        Output::Texture
-                    }
-                },
-            };
+            let output = output(
+                one.output.as_deref(),
+                index == last,
+                feedback,
+                &mut written,
+                &mut problem,
+            );
             if one.inputs.len() > limits.inputs {
                 problem(format!(
                     "{} inputs are more than the {} allowed",
@@ -869,21 +982,21 @@ fn passes(
                 size: one.size,
                 per_cell: one.per_cell,
             };
-            if output != Output::Texture
-                && (raw_size.scale.is_some()
-                    || raw_size.size.is_some()
-                    || raw_size.per_cell.is_some()
-                    || one.format != TextureFormat::default())
-            {
-                problem(
-                    "the target and feedback buffers have a size and format of their own; \
-                     only passes that draw a texture set them"
-                        .into(),
-                );
+            own_size(output, &raw_size, one.format, &mut problem);
+            if index == last {
+                rests(&inputs, &when, &plain, &mut problem);
             }
-            if index == last && !when.0.is_empty() {
-                problem("the last pass always runs; it cannot have `when`".into());
-            }
+            let mut time = |key: &str, raw: Option<RawDuration>| {
+                let raw = raw?;
+                if !matches!(output, Output::Feedback(_)) {
+                    problem(format!(
+                        "only a pass that writes a feedback buffer has `{key}`"
+                    ));
+                }
+                duration(key, raw, parameters, &mut problem)
+            };
+            let settles = time("settle_ms", one.settle_ms);
+            let every = time("every_ms", one.every_ms);
             Pass {
                 size: size(&name, &raw_size, limits, problems),
                 name,
@@ -892,6 +1005,9 @@ fn passes(
                 output,
                 format: one.format,
                 reach: one.reach,
+                warped: one.warped,
+                settles,
+                every,
                 when,
             }
         })
@@ -951,17 +1067,47 @@ fn condition(
     parameters: &[Parameter],
     problem: &mut dyn FnMut(String),
 ) -> Condition {
-    let terms = raw.iter().filter_map(|term| {
-        let (name, on) = term
-            .strip_prefix('!')
-            .map_or((term.as_str(), true), |name| (name, false));
-        let index = parameters.iter().position(|one| one.name == name);
-        if index.is_none() {
-            problem(format!(
-                "`when` names the parameter `{name}`, which does not exist"
-            ));
-        }
-        Some((index?, on))
+    let groups = raw.iter().map(|group| {
+        let terms = group.split('|').map(str::trim).filter_map(|term| {
+            let (name, on) = term
+                .strip_prefix('!')
+                .map_or((term, true), |name| (name, false));
+            let index = parameters.iter().position(|one| one.name == name);
+            if index.is_none() {
+                problem(format!(
+                    "`when` names the parameter `{name}`, which does not exist"
+                ));
+            }
+            Some((index?, on))
+        });
+        terms.collect()
     });
-    Condition(terms.collect())
+    Condition(groups.collect())
+}
+
+fn duration(
+    key: &str,
+    raw: RawDuration,
+    parameters: &[Parameter],
+    problem: &mut dyn FnMut(String),
+) -> Option<Duration> {
+    let (name, times) = match raw {
+        RawDuration::Fixed(ms) if ms >= 0.0 && ms.is_finite() => return Some(Duration::Fixed(ms)),
+        RawDuration::Fixed(ms) => {
+            problem(format!("`{key}` is {ms}, not a number of milliseconds"));
+            return None;
+        }
+        RawDuration::Parameter(name) => (name, 1.0),
+        RawDuration::Times(RawTimes { parameter, times }) => (parameter, times),
+    };
+    let index = parameters.iter().position(|one| one.name == name);
+    if index.is_none() {
+        problem(format!(
+            "`{key}` names the parameter `{name}`, which does not exist"
+        ));
+    }
+    if !(times >= 0.0 && times.is_finite()) {
+        problem(format!("`{key}` takes the parameter {times} times"));
+    }
+    Some(Duration::Parameter(index?, times))
 }

@@ -270,6 +270,35 @@ same in the shader.
 `[animation]` is described above. `[reduced]` has parameters for systems set to less motion.
 `[presets.NAME]` has `about`, `values` and `animation`.
 
+### Moving without drawing everything again
+
+bterm keeps what a pass drew for as long as nothing it reads changes: its inputs, the parameters and
+the `frame` fields it uses. A shader that moves is cheap when only its last pass does. Put what
+stands still into passes before it that read neither `time` nor `frame`, and let the last one draw
+over the result. The monitor `crt` is made this way: `glass.wgsl` draws the tube, and `air.wgsl`
+adds noise, flicker and what shakes.
+
+These keys of a `[[pass]]` say more about when and where it draws:
+
+| Key         | Meaning                                                                                      |
+| ----------- | -------------------------------------------------------------------------------------------- |
+| `warped`    | It reads what `fx_warp` has at a pixel, not the pixel itself; `reach` counts from there      |
+| `settle_ms` | For a pass that writes feedback: how long after its last new input its result still changes |
+| `every_ms`  | For a pass that writes feedback: it runs at most this often, for averages over a long time   |
+
+Without `settle_ms`, a pass that writes feedback is drawn in every frame that moves, and so is
+whatever reads it. With it, the pass rests once it has settled, and `reach` limits it to the parts
+that still change. A pass with `every_ms` gets the time since it last ran as `time_delta`; what it
+wrote reaches the picture in strips over the next frames, so that no single frame is slow.
+
+Both take milliseconds, the name of a parameter that has them, or a multiple of one:
+`settle_ms = { parameter = "persistence", times = 3.0 }`. A time that is too short leaves traces
+standing, so rather give too much.
+
+`when = ["noise|flicker"]` lets a pass run while either parameter is on. The last pass can have a
+`when`, too, if its first input is a pass of the target's size and format: that one draws the picture
+while the last one rests.
+
 ### What a shader knows
 
 `frame.NAME` in WGSL, the other name in GLSL. Positions are pixels of the target.

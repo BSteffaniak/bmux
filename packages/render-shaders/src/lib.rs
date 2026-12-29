@@ -30,8 +30,8 @@ pub use diagnostic::{Diagnostic, Severity, ShaderError};
 pub use facts::Facts;
 pub use limits::Limits;
 pub use manifest::{
-    Address, Asset, AssetContent, Condition, Feedback, Filter, Input, InputSource, Layer, Manifest,
-    Output, Pass, Size, TargetKind, TextureFormat,
+    Address, Asset, AssetContent, Condition, Duration, Feedback, Filter, Input, InputSource, Layer,
+    Manifest, Output, Pass, Size, TargetKind, TextureFormat,
 };
 pub use package::{Files, Language, Origin, ShaderPackage, file_name_is_shader};
 pub use parameter::{Parameter, ParameterKind, ParameterValues, RawValue, Value};

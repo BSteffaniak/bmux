@@ -397,6 +397,9 @@ fn plain(file: &str) -> Manifest {
             format: TextureFormat::Rgba8,
             size: Size::default(),
             reach: None,
+            warped: false,
+            settles: None,
+            every: None,
             when: Condition::default(),
         }],
         feedback: Vec::new(),
@@ -470,19 +473,19 @@ fn warnings(
             "reads the time but is declared `static`, so it only moves with new content",
         ));
     }
-    let used = sources.values().any(|source| source.contains("fx_warp"));
-    if !manifest.warp.is_none() && !used {
-        warnings.push(Diagnostic::warning(
-            manifest::FILE_NAME,
-            "declares a warp, but no pass calls `fx_warp`: clicks would miss what is drawn",
-        ));
-    }
+    let used = |name: &str| sources.values().any(|source| source.contains(name));
     let warps = [
         "fx_barrel(",
         "fx_pincushion(",
         "fx_scale_offset(",
         "fx_jitter(",
     ];
+    if !manifest.warp.is_none() && !used("fx_warp") && !warps.iter().any(|name| used(name)) {
+        warnings.push(Diagnostic::warning(
+            manifest::FILE_NAME,
+            "declares a warp, but no pass calls `fx_warp`: clicks would miss what is drawn",
+        ));
+    }
     for (file, source) in sources {
         if manifest.warp.is_none() && warps.iter().any(|warp| source.contains(warp)) {
             warnings.push(Diagnostic::warning(

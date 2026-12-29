@@ -42,6 +42,12 @@ fn fx_to_linear(color: vec3<f32>) -> vec3<f32> {
     return select(high, low, color <= vec3<f32>(0.04045));
 }
 
+/// The same to within half of an 8-bit step, for full-size passes that read many pixels.
+fn fx_to_linear_fast(color: vec3<f32>) -> vec3<f32> {
+    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    return c * (0.066442 + c * (0.195225 + c * (1.767918 + c * (-1.775451 + c * 0.749634))));
+}
+
 /// The sRGB value of light. What the target takes.
 fn fx_to_srgb(color: vec3<f32>) -> vec3<f32> {
     let low = color * 12.92;

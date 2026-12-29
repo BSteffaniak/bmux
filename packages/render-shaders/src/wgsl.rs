@@ -5,7 +5,26 @@ use std::fmt::Write as _;
 
 use crate::compile::{BINDING_FIRST_INPUT, BINDING_FRAME, BINDING_PARAMETERS, BINDING_THEME};
 use crate::parameter::wgsl_struct;
-use crate::{FrameUniforms, Input, Parameter, ThemeUniforms, UniformBlock as _, Warp};
+use crate::{
+    FrameUniforms, Input, Parameter, ParameterValues, ThemeUniforms, UniformBlock as _, Warp,
+};
+
+/// How [`assemble`] declares the parameters.
+const PARAMETERS: &str = "@group(0) @binding(2) var<uniform> params: FxParams;";
+const _: () = assert!(BINDING_PARAMETERS == 2);
+
+/// An assembled text with `values` in it instead of what the binding has. The driver then works
+/// out once what depends only on them, and leaves out what they switch off. `None` for a text
+/// that was not assembled here.
+pub fn with_values(text: &str, values: &ParameterValues) -> Option<String> {
+    text.contains(PARAMETERS).then(|| {
+        let own = format!(
+            "var<private> params: FxParams = {};",
+            values.wgsl("FxParams")
+        );
+        text.replacen(PARAMETERS, &own, 1)
+    })
+}
 
 const LIBRARY: &str = include_str!("library.wgsl");
 

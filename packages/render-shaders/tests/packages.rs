@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use bmux_render_shaders::{
-    AnimationMode, Limits, Origin, RawValue, ShaderError, ShaderPackage, TargetKind, Value,
+    AnimationMode, Duration, Limits, Origin, ParameterValues, RawValue, ShaderError, ShaderPackage, TargetKind, Value,
 };
 use proptest::prelude::*;
 
@@ -185,6 +185,60 @@ fn every_mistake_of_a_manifest_is_listed() {
         "`when` names the parameter `absent`",
         "scale 9 is not above 0",
     ] {
+        assert!(text.contains(expected), "{expected} is not in\n{text}");
+    }
+}
+
+#[test]
+fn passes_say_when_they_settle_and_rest() {
+    let rest = |first: &str, last: &str| {
+        let text = format!(
+            r#"{HEAD}
+            [[parameter]]
+            name = "shake"
+            type = "float"
+            default = 0.0
+            [[parameter]]
+            name = "fade"
+            type = "float"
+            default = 200.0
+            max = 600.0
+            [[feedback]]
+            name = "trace"
+            [[pass]]
+            name = "remember"
+            source = "a.wgsl"
+            output = "trace"
+            {first}
+            [[pass]]
+            name = "still"
+            source = "a.wgsl"
+            [[pass]]
+            name = "last"
+            source = "a.wgsl"
+            {last}"#
+        );
+        load(&[("shader.toml", &text), ("a.wgsl", EFFECT)])
+    };
+    let loads = rest(
+        "settle_ms = { parameter = \"fade\", times = 3.0 }\nevery_ms = 50.0",
+        "inputs = [\"still\"]\nwhen = [\"shake|fade\"]\nwarped = true",
+    )
+    .expect("valid");
+    let passes = &loads.manifest.passes;
+    let values = ParameterValues::defaults(&loads.manifest.parameters);
+    let seconds = |time: &Option<Duration>| time.as_ref().map(|time| time.seconds(&values));
+    assert_eq!(seconds(&passes[0].settles), Some(0.6));
+    assert_eq!(seconds(&passes[0].every), Some(0.05));
+    assert!(passes[2].warped && passes[2].when.holds(&values));
+    for (first, last, expected) in [
+        ("settle_ms = -1.0", "", "not a number of milliseconds"),
+        ("settle_ms = \"gone\"", "", "names the parameter `gone`"),
+        ("", "settle_ms = 10.0", "`settle_ms`"),
+        ("", "when = [\"shake\"]", "the last pass can have `when` only if"),
+        ("", "inputs = [\"still\"]\nwhen = [\"shake|gone\"]", "`gone`"),
+    ] {
+        let text = problems(rest(first, last));
         assert!(text.contains(expected), "{expected} is not in\n{text}");
     }
 }
