@@ -2254,6 +2254,14 @@
   class HTMLLinkElement extends HTMLElement {}
   reflect(HTMLLinkElement, ["rel", "href", "type", "media", "as"]);
   htmlClass("link", HTMLLinkElement);
+  class HTMLMetaElement extends HTMLElement {}
+  reflect(HTMLMetaElement, ["name", "content", "media", "scheme"]);
+  Object.defineProperty(HTMLMetaElement.prototype, "httpEquiv", {
+    get() { return this.getAttribute("http-equiv") || ""; },
+    set(v) { this.setAttribute("http-equiv", v); },
+    enumerable: true, configurable: true,
+  });
+  htmlClass("meta", HTMLMetaElement);
   class HTMLBodyElement extends HTMLElement {}
   defineHandlerAccessors(HTMLBodyElement.prototype, BODY_EVENTS, windowGet, windowSet);
   htmlClass("body", HTMLBodyElement);
@@ -2272,6 +2280,54 @@
     get tBodies() { return this.querySelectorAll("tbody"); }
   }
   htmlClass("table", HTMLTableElement);
+  // Those that have nothing of their own but what they reflect.
+  class HTMLHeadingElement extends HTMLElement {}
+  htmlClass("h1 h2 h3 h4 h5 h6", HTMLHeadingElement);
+  class HTMLUListElement extends HTMLElement {}
+  htmlClass("ul", HTMLUListElement);
+  class HTMLOListElement extends HTMLElement {}
+  htmlClass("ol", HTMLOListElement);
+  class HTMLLIElement extends HTMLElement {}
+  htmlClass("li", HTMLLIElement);
+  class HTMLDListElement extends HTMLElement {}
+  htmlClass("dl", HTMLDListElement);
+  class HTMLHRElement extends HTMLElement {}
+  htmlClass("hr", HTMLHRElement);
+  class HTMLBRElement extends HTMLElement {}
+  htmlClass("br", HTMLBRElement);
+  class HTMLPreElement extends HTMLElement {}
+  htmlClass("pre", HTMLPreElement);
+  class HTMLQuoteElement extends HTMLElement {}
+  reflect(HTMLQuoteElement, ["cite"]);
+  htmlClass("blockquote q", HTMLQuoteElement);
+  class HTMLModElement extends HTMLElement {}
+  reflect(HTMLModElement, ["cite", "dateTime"]);
+  htmlClass("ins del", HTMLModElement);
+  class HTMLTimeElement extends HTMLElement {}
+  reflect(HTMLTimeElement, ["dateTime"]);
+  htmlClass("time", HTMLTimeElement);
+  class HTMLTitleElement extends HTMLElement {
+    get text() { return this.textContent; }
+    set text(v) { this.textContent = v; }
+  }
+  htmlClass("title", HTMLTitleElement);
+  class HTMLBaseElement extends HTMLElement {
+    get href() { const h = this.getAttribute("href"); try { return new URL(h || "", G.document.URL).href; } catch (e) { return h || ""; } }
+    set href(v) { this.setAttribute("href", v); }
+  }
+  reflect(HTMLBaseElement, ["target"]);
+  htmlClass("base", HTMLBaseElement);
+  class HTMLPictureElement extends HTMLElement {}
+  htmlClass("picture", HTMLPictureElement);
+  class HTMLSourceElement extends HTMLElement {}
+  reflect(HTMLSourceElement, ["src", "srcset", "sizes", "type", "media"]);
+  htmlClass("source", HTMLSourceElement);
+  class HTMLTableSectionElement extends HTMLElement {}
+  htmlClass("thead tbody tfoot", HTMLTableSectionElement);
+  class HTMLTableRowElement extends HTMLElement {}
+  htmlClass("tr", HTMLTableRowElement);
+  class HTMLTableCellElement extends HTMLElement {}
+  htmlClass("td th", HTMLTableCellElement);
   class HTMLTemplateElement extends HTMLElement {
     get content() { return wrap(H.contents(this[ID])); }
   }
