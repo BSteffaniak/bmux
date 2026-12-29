@@ -207,7 +207,16 @@ macro_rules! stream_io {
     };
 }
 
-/// A TCP connection.
+/// `stream`, which sends small writes at once. What plugins carry over TCP is asked
+/// and answered in turns (keys, frames, requests), and the system would hold a small
+/// write back until the one before it was acknowledged, which the other side delays
+/// too. Not every stream can be told, and one that can't still works.
+pub(crate) fn prompt(stream: switchy_async::net::TcpStream) -> switchy_async::net::TcpStream {
+    let _ = stream.set_nodelay(true);
+    stream
+}
+
+/// A TCP connection. Small writes are sent at once (`TCP_NODELAY`).
 pub struct TcpStream {
     inner: Stream,
 }
@@ -228,7 +237,7 @@ impl TcpStream {
         #[cfg(not(bmux_plugin_dylib))]
         {
             Ok(Self {
-                inner: Stream::Tcp(switchy_async::net::TcpStream::connect(addr).await?),
+                inner: Stream::Tcp(prompt(switchy_async::net::TcpStream::connect(addr).await?)),
             })
         }
         #[cfg(bmux_plugin_dylib)]
@@ -242,7 +251,7 @@ impl TcpStream {
             #[cfg(not(bmux_plugin_dylib))]
             Route::Local => {
                 super::io::check_local(super::io::HostIo::TcpConnect)?;
-                Stream::Tcp(switchy_async::net::TcpStream::connect(addr).await?)
+                Stream::Tcp(prompt(switchy_async::net::TcpStream::connect(addr).await?))
             }
             Route::Remote { .. } => Stream::Remote(
                 route
@@ -360,7 +369,7 @@ impl TcpListener {
             Listener::Tcp(listener) => listener.poll_accept(cx).map_ok(|(stream, peer)| {
                 (
                     TcpStream {
-                        inner: Stream::Tcp(stream),
+                        inner: Stream::Tcp(prompt(stream)),
                     },
                     peer,
                 )

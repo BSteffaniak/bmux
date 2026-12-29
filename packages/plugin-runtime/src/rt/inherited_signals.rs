@@ -10,6 +10,7 @@ pub(super) fn ignored(kind: SignalKind) -> io::Result<bool> {
         SignalKind::Terminate => libc::SIGTERM,
         SignalKind::Hangup => libc::SIGHUP,
         SignalKind::Suspend => libc::SIGTSTP,
+        SignalKind::WindowChange => libc::SIGWINCH,
         SignalKind::Logoff | SignalKind::Shutdown => return Ok(false),
     };
     let mut action = std::mem::MaybeUninit::<libc::sigaction>::uninit();

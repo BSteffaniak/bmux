@@ -468,7 +468,7 @@ impl PlugRtHost {
                 let opening: Opening = Box::pin(async move {
                     switchy_async::net::TcpStream::connect(addr.as_str())
                         .await
-                        .map(|stream| Object::Stream(Stream::Tcp(stream)))
+                        .map(|stream| Object::Stream(Stream::Tcp(net::prompt(stream))))
                 });
                 Ok((self.insert_io(scope, State::Opening(opening)), false))
             }
@@ -934,7 +934,7 @@ pub(crate) unsafe extern "C" fn host_io_accept(
                 let accepted = match object {
                     Object::TcpListener(listener) => listener
                         .poll_accept(cx)
-                        .map_ok(|(stream, _)| Stream::Tcp(stream)),
+                        .map_ok(|(stream, _)| Stream::Tcp(net::prompt(stream))),
                     #[cfg(unix)]
                     Object::UnixListener(listener) => listener
                         .poll_accept(cx)
