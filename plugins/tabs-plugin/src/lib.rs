@@ -1124,13 +1124,13 @@ impl Plugin for TabsPlugin {
         if let Some(events) = &events {
             register_channels(events);
         } else {
-            // Without an in-process bus (a dynamic artifact) the services and
+            // Without a bus (a command run outside a server) the services and
             // commands work, but the tab list, status and bell snapshots and
             // pane events are not published, and catalog changes made
             // elsewhere are not observed.
-            switchy_log::warn!(
-                "bmux.tabs activated without an in-process event bus; tab snapshots, pane events \
-                 and catalog observation are disabled"
+            switchy_log::debug!(
+                "bmux.tabs activated without an event bus; tab snapshots, pane events and \
+                 catalog observation are disabled"
             );
         }
         let shared = TabsSharedState {

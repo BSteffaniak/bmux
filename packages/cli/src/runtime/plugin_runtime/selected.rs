@@ -1134,6 +1134,7 @@ impl ProductionPlugin {
         self.activate_scoped_command(execution, &context, None)
     }
 
+    /// Activate this instance for a server's lifetime.
     pub(in crate::runtime) async fn activate_async(
         &self,
         context: &NativeLifecycleContext,
@@ -1160,6 +1161,14 @@ impl ProductionPlugin {
                 activated
             }
             Backend::Scoped(execution) => {
+                // A command's activation does without a bus; a server's would
+                // leave everything that follows the plugin's events stale.
+                if !execution.has_event_bus() {
+                    switchy_log::warn!(
+                        plugin_id = %context.plugin_id,
+                        "server activates a plugin without an event bus; its events are disabled"
+                    );
+                }
                 let lifecycle_host = Arc::new(KernelServices {
                     declaration: Arc::clone(&self.declaration_arc),
                     instance: execution.scope().id(),

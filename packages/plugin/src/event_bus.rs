@@ -1437,11 +1437,13 @@ pub fn activation_binder(bus: Arc<EventBus>) -> Arc<crate::ActivationBinder> {
 }
 
 /// Take the event bus view the host supplied for a legacy author's
-/// activation (in-process, or the remote view inside a dynamic plugin),
-/// reporting at activation time when there is none.
+/// activation (in-process, or the remote view inside a dynamic plugin), or
+/// `None` when there is none.
 ///
 /// A plugin without a bus keeps running with its events disabled; it never
-/// falls back to process-wide state.
+/// falls back to process-wide state. That is how a command of a plugin runs
+/// outside a server, so it is no more than a debug record here: a server that
+/// activates a plugin without a bus reports it itself.
 #[must_use]
 pub fn activation_event_bus(
     context: &bmux_plugin_sdk::NativeLifecycleContext,
@@ -1449,7 +1451,7 @@ pub fn activation_event_bus(
     match take_activation_event_bus(&context.capabilities) {
         Ok(bus) => Some(bus),
         Err(error) => {
-            switchy_log::warn!(
+            switchy_log::debug!(
                 plugin_id = %context.plugin_id,
                 error = %error.message,
                 "activation has no host event bus; this plugin's events are disabled"

@@ -1147,6 +1147,14 @@ impl LoadedExecution {
         }
     }
 
+    /// Whether [`bind_event_bus`](Self::bind_event_bus) gave this instance a bus.
+    #[must_use]
+    pub fn has_event_bus(&self) -> bool {
+        self.remote_event_bus
+            .lock()
+            .is_ok_and(|bound| bound.is_some())
+    }
+
     fn bind_activation_capabilities(
         &self,
         activation: &ActivationScope,

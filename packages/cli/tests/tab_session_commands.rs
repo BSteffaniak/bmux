@@ -68,10 +68,13 @@ impl Fixture {
         Self { server, client }
     }
 
-    /// Run a command that must succeed; what it printed.
+    /// Run a command that must succeed, with nothing to say beside its output;
+    /// what it printed.
     fn ok(&self, args: &[&str]) -> String {
         let output = self.server.run(args);
         support::assert_success(&output, &args.join(" "));
+        let beside = String::from_utf8_lossy(&output.stderr);
+        assert!(beside.is_empty(), "{args:?} wrote to stderr: {beside}");
         String::from_utf8(output.stdout).unwrap()
     }
 
@@ -471,5 +474,27 @@ async fn pane_commands_act_in_their_session() {
     assert_eq!(other_view.layout().await, other_layout);
     assert_eq!(fixture.focused(other).await, other_focus);
     drop((dev_view, other_view));
+    fixture.server.finish();
+}
+
+/// Commands of the other plugins, and of bmux itself, say nothing beside their
+/// output either: a plugin a command runs in its own process does without what
+/// only a server has.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn everyday_commands_write_nothing_to_stderr() {
+    let mut fixture = Fixture::start("tab-session-quiet").await;
+    fixture.session("dev").await;
+    for command in [
+        &["list-sessions"][..],
+        &["list-clients"],
+        &["list-tabs"],
+        &["recording", "list"],
+        &["plugin", "list"],
+        &["server", "status"],
+        &["config", "path"],
+        &["logs", "path"],
+    ] {
+        fixture.ok(command);
+    }
     fixture.server.finish();
 }

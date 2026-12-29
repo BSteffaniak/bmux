@@ -522,3 +522,109 @@ fn dropped_owner_still_deactivates_its_instances() {
         "the component was deactivated"
     );
 }
+
+/// Notes the plugin each warning names.
+struct Warned(Arc<Mutex<Vec<String>>>);
+impl switchy_log::registry::Layer for Warned {
+    fn on_event(&self, event: &switchy_log::Event<'_>, _: switchy_log::registry::Scope<'_>) {
+        struct PluginId<'a>(&'a mut Vec<String>);
+        impl switchy_log::field::Visit for PluginId<'_> {
+            fn record_debug(
+                &mut self,
+                field: &switchy_log::field::Field,
+                value: &dyn std::fmt::Debug,
+            ) {
+                if field.name() == "plugin_id" {
+                    self.0.push(format!("{value:?}"));
+                }
+            }
+        }
+        if event.metadata().level() == switchy_log::Level::WARN {
+            event
+                .fields()
+                .record(&mut PluginId(&mut self.0.lock().unwrap()));
+        }
+    }
+}
+
+/// A command does without an event bus as a matter of course; a server that
+/// activates a plugin without one says so, for the plugin's events are lost.
+#[test]
+fn only_a_server_reports_a_plugin_without_an_event_bus() {
+    with_runtime(|owner, paths| {
+        let plugin_id = format!("example.busless-{}", switchy_uuid::Uuid::new_v4());
+        let manifest = format!("id='{plugin_id}'\nname='Busless'\nversion='1.0.0'\n");
+        let definition = PluginDefinition::new(
+            PluginMetadata {
+                plugin_id: plugin_id.clone(),
+                version: "1.0.0".into(),
+                roles: vec![ComponentRole::Backend],
+                required_capabilities: Vec::new(),
+                contracts: Vec::new(),
+                manifest_toml: Some(manifest),
+            },
+            |_| Ok(Arc::new(RoleProbe) as Arc<dyn PluginInstance>),
+        );
+        let embedded = register_bundled_definition(&plugin_id, definition).unwrap();
+        let mut registry = bmux_plugin::PluginRegistry::new();
+        registry.register_bundled_manifest(&embedded).unwrap();
+        let state = build_runtime_command_state(
+            BmuxConfig::default(),
+            paths,
+            Arc::new(registry),
+            Some(&owner),
+        )
+        .unwrap();
+        owner.handle().block_on(async move {
+            switchy_async::task::spawn_blocking(move || {
+                let _selected = SelectedCommandStateGuard::enter(&state);
+                let plugin = state.registry.get(&plugin_id).unwrap();
+                let load = || {
+                    let host = plugin_host_metadata();
+                    load_plugin(plugin, &host, &BTreeMap::new(), &state.config).unwrap()
+                };
+                let command = command_context(&state, plugin);
+                let lifecycle = crate::runtime::plugin_runtime::command_lifecycle_context(
+                    &state,
+                    &plugin.declaration,
+                );
+                let runtime = switchy_async::runtime::Handle::current();
+                let events = Arc::new(bmux_plugin::EventBus::new());
+                let warnings = |activate: &dyn Fn(&ProductionPlugin), loaded: ProductionPlugin| {
+                    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+                    let registry = switchy_log::registry::Registry::new(
+                        switchy_log::filter::Filter::try_new("warn").unwrap(),
+                        vec![Box::new(Warned(seen.clone()))],
+                    );
+                    switchy_log::with_default(registry, || activate(&loaded));
+                    runtime
+                        .block_on(loaded.deactivate_async(&lifecycle))
+                        .unwrap();
+                    std::mem::take(&mut *seen.lock().unwrap())
+                };
+                let serve = |loaded: &ProductionPlugin| {
+                    runtime.block_on(loaded.activate_async(&lifecycle)).unwrap();
+                };
+
+                assert_eq!(warnings(&serve, load()), std::slice::from_ref(&plugin_id));
+                let with_bus = load();
+                with_bus
+                    .bind_host_handles(
+                        &events,
+                        &(Arc::new(|_: &ActivationScope, _: &ActivationCapabilities| Ok(()))
+                            as Arc<bmux_plugin::ActivationBinder>),
+                    )
+                    .unwrap();
+                assert_eq!(warnings(&serve, with_bus), Vec::<String>::new());
+                let run = |loaded: &ProductionPlugin| {
+                    loaded
+                        .run_command_with_context_and_outcome("show", &[], Some(&command))
+                        .unwrap();
+                };
+                assert_eq!(warnings(&run, load()), Vec::<String>::new());
+            })
+            .await
+            .unwrap();
+        });
+    });
+}
