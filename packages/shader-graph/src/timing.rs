@@ -38,11 +38,14 @@ type Timed = Vec<(EffectKey, usize)>;
 pub struct Costs {
     costs: HashMap<EffectKey, Cost>,
     pub budget: Option<Budget>,
+    /// Milliseconds of all passes of the frame taken in last.
+    pub last: f32,
 }
 
 impl Costs {
     /// Takes in one frame's times.
     fn add(&mut self, timed: &[(EffectKey, usize)], ms: &[f32]) {
+        self.last = ms.iter().sum();
         let mut sums: Vec<(EffectKey, f32)> = Vec::new();
         for ((key, pass), ms) in timed.iter().zip(ms) {
             let cost = self.costs.entry(*key).or_default();
@@ -128,12 +131,17 @@ impl Timing {
         })
     }
 
-    /// Starts a frame, and takes in the times that have arrived.
+    /// Starts a frame.
     pub fn begin(&mut self, costs: &mut Costs) {
         self.passes.clear();
         if let Some((ticket, _)) = self.recorded.take() {
             self.ring.discard(ticket);
         }
+        self.collect(costs);
+    }
+
+    /// Takes in the times that have arrived.
+    pub fn collect(&mut self, costs: &mut Costs) {
         while let Some((ticket, timed)) = self.under_way.pop_front() {
             let period = self.period;
             let read = self.ring.take(ticket, |read| {
@@ -159,6 +167,11 @@ impl Timing {
                 Err(_) => {}
             }
         }
+    }
+
+    /// Whether times are still to come.
+    pub fn waits(&self) -> bool {
+        !self.under_way.is_empty()
     }
 
     /// Times the next render pass.

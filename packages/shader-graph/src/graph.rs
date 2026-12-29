@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bmux_gpu::GpuContext;
 use bmux_render_shaders::{
@@ -354,6 +354,20 @@ impl Graph {
     #[must_use]
     pub fn cost(&self, key: EffectKey) -> Option<&[f32]> {
         self.costs.of(key)
+    }
+
+    /// Waits for the times of the frames submitted so far. Returns the GPU milliseconds of all
+    /// passes of the last one, 0 if it had none; `None` where the GPU cannot time passes. For
+    /// measuring: a window has no time to wait.
+    pub fn wait_for_times(&mut self, longest: Duration) -> Option<f32> {
+        let timing = self.timing.as_mut()?;
+        self.costs.last = 0.0;
+        let started = Instant::now();
+        while timing.waits() && started.elapsed() < longest {
+            let _ = self.context.device().poll(wgpu::PollType::Poll);
+            timing.collect(&mut self.costs);
+        }
+        Some(self.costs.last)
     }
 
     /// The effects that took longer than the budget for too many frames in a row.
