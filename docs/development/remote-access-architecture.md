@@ -387,9 +387,10 @@ Lane G state:
   loopback hop of a tunnel would hold keys back otherwise.
 - **Signals to a terminal** go to the group in the foreground too, since a shell gives each
   job a group of its own. A lost device is a hangup, not SIGTERM, which shells ignore. The
-  first process ends the command, and closing the terminal hangs up on the rest, by the
-  system's own rule. The guard is the same: when bmux is killed, the system hangs up on the
-  terminal, and the guard ends the first group.
+  first process ends the command; the system hangs up on the group in the foreground then,
+  and jobs a shell put in the background stay without a terminal, as over SSH. The guard is
+  the same: when bmux is killed, the system hangs up on the terminal, and the guard ends the
+  first group.
 - **The end is read to the end.** What joins a stream to its server
   (`switchy_connect::forward`, in the host and in a tunnel) drops the output with the input
   when one of them fails. So after `END` the host reads on and drops the input still coming,

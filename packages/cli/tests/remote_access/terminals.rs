@@ -58,15 +58,15 @@ fn code(term: &mut Term) -> i32 {
 }
 
 /// A program that takes the whole screen, the mouse and the paste, draws its
-/// size whenever that changes, and has a child.
+/// size whenever that changes, has a child, and says what lines were typed.
 const FULL_SCREEN: &str = r#"
 draw() { printf '\033[H\033[2Jsize %s.' "$(stty size)"; }
 trap draw WINCH
 stty raw -echo
-printf '\033[?1049h\033[?1000h\033[?2004h\033[?25l'
+printf '\033[?1049h\033[?1000h\033[?2004h\033[?25l\033[>4;2m'
 sleep 1000 & printf 'pid=%s. pid=%s.' $$ $!
 draw
-while :; do sleep 0.05; done"#;
+while :; do IFS= read -r line && printf 'got %s.' "$line"; done"#;
 
 fn full_screen(client: &Client, id: &str) -> (Term, u32, Vec<u32>) {
     let mut term = exec(client, &["--id", id, ALIAS, "sh", "-c", FULL_SCREEN]);
@@ -78,7 +78,13 @@ fn full_screen(client: &Client, id: &str) -> (Term, u32, Vec<u32>) {
 
 /// Nothing the program there switched on is on any more.
 fn assert_undone(term: &Term) {
-    for undo in ["\x1b[?1049l", "\x1b[?1000l", "\x1b[?2004l", "\x1b[?25h"] {
+    for undo in [
+        "\x1b[?1049l",
+        "\x1b[?1000l",
+        "\x1b[?2004l",
+        "\x1b[?25h",
+        "\x1b[>4m",
+    ] {
         assert!(
             term.raw_contains(undo.as_bytes()),
             "{} is missing",
@@ -158,6 +164,52 @@ fn gate15_without_a_terminal_here_there_is_none_there() {
 }
 
 #[test]
+fn gate15_a_bmux_that_was_stopped_takes_the_terminal_again() {
+    let Pair {
+        host: _host,
+        client,
+    } = pair("term-stop", Role::Full);
+    let bmux = client.command(&[]);
+    let mut environment: Vec<_> = bmux
+        .get_envs()
+        .map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned)))
+        .collect();
+    environment.push(("TERM".into(), Some("xterm-256color".into())));
+    environment.push(("PS1".into(), Some("$ ".into())));
+    environment.push(("THE_BMUX".into(), Some(bmux.get_program().to_owned())));
+    environment.push(("THE_PROGRAM".into(), Some(FULL_SCREEN.into())));
+    // A shell with jobs, as a person has.
+    let mut term = Term::start(
+        "remote-terminal-stopped",
+        Path::new("/bin/sh"),
+        &["-i"],
+        client.root(),
+        &environment,
+    );
+    let line = format!(
+        "sh -c 'echo \"bmux=$$.\"; exec \"$THE_BMUX\" remote exec --terminal {ALIAS} \
+         sh -c \"$THE_PROGRAM\"'\n"
+    );
+    term.write(line.as_bytes());
+    let bmux = number(&mut term, "bmux");
+    let pids = [number(&mut term, "pid"), number(&mut term, "pid")];
+    term.expect(r"size 30 100\.", STEP);
+    signal(bmux, "STOP");
+    term.expect("[Ss]topped", STEP);
+    // The shell takes the terminal for itself, and it gets another size.
+    term.write(b"stty sane; echo ready=$((40 + 2)).\n");
+    term.expect(r"ready=42\.", STEP);
+    term.resize(80, 20);
+    term.write(b"fg\n");
+    term.expect(r"size 20 80\.", STEP);
+    // Raw again: Ctrl-C is a byte for the program there.
+    term.write(b"\x03c\n");
+    term.expect(r"got \x03c\.", STEP);
+    signal(bmux, "TERM");
+    wait_gone(&pids);
+}
+
+#[test]
 fn gate15_what_is_typed_is_for_the_program_there() {
     let Pair {
         host: _host,
@@ -202,12 +254,14 @@ fn gate15_a_killed_bmux_here_ends_the_program_there() {
         client,
     } = pair("term-kill", Role::Full);
     // Asked to end, it leaves the terminal as it was.
-    let (mut term, bmux, pids) = full_screen(&client, "asked");
-    signal(bmux, "TERM");
-    assert_eq!(code(&mut term), 129, "{}", term.text());
-    assert_undone(&term);
-    wait_gone(&pids);
-    assert_eq!(ended(&client, "asked")["stopped"], "asked");
+    for name in ["TERM", "QUIT"] {
+        let (mut term, bmux, pids) = full_screen(&client, name);
+        signal(bmux, name);
+        assert_eq!(code(&mut term), 129, "{}", term.text());
+        assert_undone(&term);
+        wait_gone(&pids);
+        assert_eq!(ended(&client, name)["stopped"], "asked");
+    }
 
     // Killed, it can't; the program there ends all the same.
     let (_term, bmux, pids) = full_screen(&client, "killed");
@@ -259,9 +313,13 @@ fn gate15_a_silent_host_leaves_no_dead_terminal() {
     let (mut term, _, pids) = full_screen(&client, "lost");
     proxy.blackhole(true);
     term.wait_text("does not answer", STEP);
+    term.write(b"typed meanwhile\n");
     proxy.blackhole(false);
     term.expect("answers again", STEP);
-    term.expect(r"size 30 100\.", STEP);
+    term.expect(
+        r"(?s)got typed meanwhile\..*size 30 100\.|size 30 100\..*got typed meanwhile\.",
+        STEP,
+    );
 
     // The next one is not waited for.
     proxy.blackhole(true);

@@ -360,7 +360,7 @@ async fn send(mut input: Input) {
 /// Pass on what asks this process to end. The second time the command is
 /// killed, and if even that is not confirmed soon, it is given up.
 async fn signals(stopper: Stopper, gave_up: mpsc::BoundedSender<()>) {
-    pass_on(&stopper, |stop| stop, None).await;
+    pass_on(&stopper, |stop| stop, None, None).await;
     let _ = gave_up.send(()).await;
 }
 
@@ -370,22 +370,22 @@ async fn signals(stopper: Stopper, gave_up: mpsc::BoundedSender<()>) {
 async fn terminal_signals(stopper: Stopper, gave_up: mpsc::BoundedSender<()>) {
     // As long as the host takes at most to end it, and a little for the way.
     let patience = command::host::GRACE * 3;
-    pass_on(&stopper, |_| Stop::Hangup, Some(patience)).await;
+    let quit = unless_ignored(SignalKind::Quit);
+    pass_on(&stopper, |_| Stop::Hangup, quit, Some(patience)).await;
     let _ = gave_up.send(()).await;
 }
 
 /// Returns once the end of the command is not to be waited for any longer:
 /// that is `patience` after the first signal, or soon after the second.
-async fn pass_on(stopper: &Stopper, stop_for: impl Fn(Stop) -> Stop, patience: Option<Duration>) {
-    let listen = |kind| Signal::new(kind).ok();
-    // What `nohup` or a script's `&` ignores is not meant for the command.
-    let unless_ignored = |kind| match ignored(kind) {
-        Ok(true) => None,
-        _ => listen(kind),
-    };
+async fn pass_on(
+    stopper: &Stopper,
+    stop_for: impl Fn(Stop) -> Stop,
+    mut quit: Option<Signal>,
+    patience: Option<Duration>,
+) {
     let (mut interrupt, mut terminate, mut hangup) = (
         unless_ignored(SignalKind::Interrupt),
-        listen(SignalKind::Terminate),
+        Signal::new(SignalKind::Terminate).ok(),
         unless_ignored(SignalKind::Hangup),
     );
     let mut asked = false;
@@ -400,6 +400,7 @@ async fn pass_on(stopper: &Stopper, stop_for: impl Fn(Stop) -> Stop, patience: O
             () = next(&mut interrupt) => Stop::Interrupt,
             () = next(&mut terminate) => Stop::Terminate,
             () = next(&mut hangup) => Stop::Hangup,
+            () = next(&mut quit) => Stop::Terminate,
             () = waited => return,
         };
         if !asked {
@@ -418,7 +419,15 @@ async fn pass_on(stopper: &Stopper, stop_for: impl Fn(Stop) -> Stop, patience: O
     }
 }
 
-async fn next(signal: &mut Option<Signal>) {
+/// Listen for `kind`, unless `nohup` or a script's `&` had it ignored: then it is
+/// not meant for the command.
+fn unless_ignored(kind: SignalKind) -> Option<Signal> {
+    (!matches!(ignored(kind), Ok(true)))
+        .then(|| Signal::new(kind).ok())
+        .flatten()
+}
+
+pub(super) async fn next(signal: &mut Option<Signal>) {
     if let Some(signal) = signal
         && signal.recv().await.is_some()
     {
