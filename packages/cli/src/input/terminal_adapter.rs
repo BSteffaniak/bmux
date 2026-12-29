@@ -64,6 +64,14 @@ fn key_event_to_input_event(
     }))
 }
 
+/// What `key` is called, if it makes a stroke.
+pub(super) fn key_names(key: &TermKeyEvent) -> Option<super::KeyNames> {
+    Some(super::KeyNames {
+        typed: key_event_to_stroke(key)?.key,
+        unshifted: key.alternates.unshifted,
+    })
+}
+
 /// The bytes releasing `key` sends, for a pane that asked for releases.
 pub(super) fn release_bytes(
     key: &TermKeyEvent,

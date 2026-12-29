@@ -688,6 +688,39 @@ impl Command for PushKeyboardEnhancementFlags {
     }
 }
 
+/// Add flags to the kitty keyboard protocol flags in effect, or take them away
+/// (`CSI = flags ; 2 u`, `CSI = flags ; 3 u`). The level they were pushed as stays.
+///
+/// Not available on Windows consoles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeKeyboardEnhancementFlags {
+    /// The flags to change; the others stay as they are.
+    pub flags: KeyboardEnhancementFlags,
+    /// Whether they are added.
+    pub enabled: bool,
+}
+
+impl Command for ChangeKeyboardEnhancementFlags {
+    fn write_ansi(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        out.write_all(b"\x1b[=")?;
+        crate::command::write_u16(out, u16::from(self.flags.bits()))?;
+        out.write_all(if self.enabled { b";2u" } else { b";3u" })
+    }
+
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "keyboard enhancement is not available on Windows consoles",
+        ))
+    }
+
+    #[cfg(windows)]
+    fn is_ansi_code_supported(&self) -> bool {
+        false
+    }
+}
+
 /// Pop one level of kitty keyboard protocol flags (`CSI < 1 u`).
 ///
 /// Not available on Windows consoles.

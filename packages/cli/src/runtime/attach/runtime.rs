@@ -154,6 +154,13 @@ pub trait AttachTerminal: Write {
         Ok(())
     }
 
+    /// Have the entered terminal report repeats and releases of keys, or presses only. It goes
+    /// with the next output, or at once with `flush`. Hosts whose events say so by themselves
+    /// have nothing to do.
+    fn set_key_events(&mut self, _enabled: bool, _flush: bool) -> Result<()> {
+        Ok(())
+    }
+
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_>;
 
     /// Pause/drain/reset the real input owner; unsupported producers deny private capture.
@@ -302,6 +309,11 @@ trait AttachHost {
         Ok(())
     }
 
+    /// See [`AttachTerminal::set_key_events`].
+    fn set_key_events(&mut self, _enabled: bool, _flush: bool) -> Result<()> {
+        Ok(())
+    }
+
     fn next_event(&mut self) -> AttachHostEventFuture<'_>;
 
     fn fence_private_input(&mut self) -> Result<u64> {
@@ -395,6 +407,9 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     }
     fn set_mouse_capture(&mut self, enabled: bool) -> Result<()> {
         self.0.set_mouse_capture(enabled)
+    }
+    fn set_key_events(&mut self, enabled: bool, flush: bool) -> Result<()> {
+        self.0.set_key_events(enabled, flush)
     }
     fn fence_private_input(&mut self) -> Result<u64> {
         self.0.fence_private_input()
@@ -1843,6 +1858,8 @@ pub struct RealAttachTerminal {
     startup_probe: Option<StartupTerminalProbe>,
     embedder_frontend: Option<super::frontend_bindings::EmbedderFrontend>,
     read_only: bool,
+    /// The user's terminal may be a slow round trip away.
+    over_ssh: bool,
 }
 
 impl RealAttachTerminal {
@@ -1871,6 +1888,7 @@ impl RealAttachTerminal {
             startup_probe: None,
             embedder_frontend: None,
             read_only: false,
+            over_ssh: super::terminal_copy::CopyPlace::detect().ssh,
         })
     }
 
@@ -2473,6 +2491,13 @@ impl AttachTerminal for RealAttachTerminal {
         self.terminal
             .set_mouse_capture(enabled)
             .context("failed to change mouse reporting")
+    }
+
+    fn set_key_events(&mut self, enabled: bool, flush: bool) -> Result<()> {
+        // Over SSH a change can arrive after the first repeats, which would then be presses.
+        self.terminal
+            .set_key_events(enabled || self.over_ssh, flush)
+            .context("failed to change key reporting")
     }
 
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
@@ -8753,6 +8778,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         // While the host is still taking the last frame, nothing new is rendered; its catching up
         // wakes the loop to render once, against what the host then shows.
         let (output_backlogged, output_backlog_deadline) = output_backlog(terminal);
+        // What the last pass decided without a frame to send it with.
+        if !output_backlogged {
+            let wanted = host_key_events_wanted(&view_state, &attach_input_processor);
+            terminal.set_key_events(wanted, true)?;
+        }
         // Between frames: the last one was handed over whole. A copy waits for the host as frames
         // do, and only the newest: a flush would wait for the host once enough is outstanding.
         if !output_backlogged {
@@ -10610,6 +10640,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             publish_attached_session(terminal, &view_state, deferred_host_event.as_ref());
             let render_started_at = SystemAttachClock.now();
             let render_geometry = terminal.geometry();
+            // In one write with the frame that shows what the key did.
+            let wanted = host_key_events_wanted(&view_state, &attach_input_processor);
+            terminal.set_key_events(wanted, false)?;
             let frame_stats = render_attach_frame_to_output(
                 terminal.output(),
                 &mut view_state,
@@ -21291,6 +21324,34 @@ fn can_coalesce_plain_focused_keystrokes(view_state: &mut AttachViewState) -> bo
         && attach_input_hooks_cached(view_state).is_empty()
 }
 
+/// Whether the terminal has to report repeats and releases of keys (kitty keyboard flag 2), and
+/// not only presses. Typing into a pane that did not ask for them needs neither, and is most of
+/// what anyone does: some terminals (Ghostty 1.3) show a key's echo one frame later while they
+/// report releases. Everything else may tell a repeat from a press: bmux's own bindings, plugin
+/// surfaces and hooks, prompts, scroll mode, and programs that asked.
+fn host_key_events_wanted(view_state: &AttachViewState, input: &InputProcessor) -> bool {
+    let key_hooks = view_state
+        .cached_input_hooks
+        .as_ref()
+        .is_some_and(|cached| {
+            // As of the last key, which is when they are read again.
+            cached.hooks.iter().any(|hook| !hook.filter.keys.is_empty())
+        });
+    !view_state.can_write
+        || view_state.input_suspended
+        || view_state.help_open()
+        || view_state.prompt.is_active()
+        || view_state.scrollback_active()
+        || view_state.retained_compositor.has_modal_scope()
+        || view_state.plugin_focus.focused().is_some()
+        || view_state.mouse.input_capture.is_some()
+        || key_hooks
+        || focused_attach_pane_input_mode(view_state).keyboard_flags
+            & bmux_keyboard::encode::flags::REPORT_EVENT_TYPES
+            != 0
+        || input.needs_key_events()
+}
+
 /// A plain character key (pressed, repeated or released, at most with shift): one that
 /// encodes to the focused pane alone when nothing can intercept it. Releases count, so a
 /// native window's press/release pairs (and kitty release reporting) keep a burst whole.
@@ -26286,9 +26347,8 @@ fn rect_max_y(rect: AttachRect) -> Option<u16> {
 
 pub fn restore_terminal_after_attach_ui() -> Result<()> {
     let mut stdout = switchy_process::stdout();
-    // Safety net: restore terminal input flags in case the drop guard didn't run.
-    #[cfg(feature = "kitty-keyboard")]
-    let _ = queue!(stdout, bmux_terminal::event::PopKeyboardEnhancementFlags);
+    // The keyboard level is popped with the terminal's other modes, once: a second pop would
+    // take one that the program before bmux pushed.
     let _ = queue_attach_input_mode_restore(&mut stdout);
     queue!(
         stdout,

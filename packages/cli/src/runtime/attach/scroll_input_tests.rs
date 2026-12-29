@@ -519,3 +519,44 @@ async fn a_search_takes_what_scroll_mode_would_hold() {
         attached.sent_in_all(0).await;
     }
 }
+
+/// The host terminal reports repeats and releases only while something tells them apart: a
+/// typed key changes nothing, in the ordinary case of a program that did not ask.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_into_a_plain_pane_never_asks_the_host_for_key_events() {
+    let ctrl_a = |kind| key(KeyCode::Char('a'), KeyModifiers::CONTROL, kind);
+    let (press, release) = (KeyEventKind::Press, KeyEventKind::Release);
+    let wanted = |attached: &Attached| host_key_events_wanted(&attached.state, &attached.processor);
+
+    let mut attached = Attached::new("").await;
+    assert!(!wanted(&attached));
+    for character in "ls -la".chars() {
+        attached.take(typed(character)).await;
+        assert!(!wanted(&attached), "{character:?}");
+    }
+    for code in [KeyCode::Enter, KeyCode::Up, KeyCode::Backspace] {
+        attached.take(key(code, KeyModifiers::NONE, press)).await;
+        assert!(!wanted(&attached), "{code:?}");
+    }
+    // The prefix is held or waited on, until a key that types ends the chord.
+    attached.take(ctrl_a(press)).await;
+    assert!(wanted(&attached));
+    attached.take(ctrl_a(release)).await;
+    assert!(wanted(&attached));
+    attached.take(ctrl_a(press)).await;
+    attached.take(ctrl_a(release)).await;
+    assert!(!wanted(&attached));
+    // What is shown over the pane takes the keys.
+    attached.select().await;
+    assert!(wanted(&attached));
+
+    // A program asks for releases, and for a while not.
+    let mut attached = Attached::new("\x1b[>3u").await;
+    assert!(wanted(&attached));
+    let pane = attached.pane;
+    bmux_attach_pipeline::render::append_pane_output(
+        attached.state.pane_buffers.get_mut(&pane).unwrap(),
+        b"\x1b[=2;3u",
+    );
+    assert!(!wanted(&attached));
+}

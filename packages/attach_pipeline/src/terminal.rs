@@ -12,9 +12,9 @@
 use std::io::{self, Write};
 
 use bmux_terminal::event::{
-    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, EnableMouseCapture, Event, EventStream, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    ChangeKeyboardEnhancementFlags, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture,
+    EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event, EventStream,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use bmux_terminal::queue;
 use bmux_terminal::terminal::{
@@ -37,6 +37,15 @@ pub struct TerminalOptions {
     pub focus_reporting: bool,
     pub alternate_screen: bool,
     pub disable_wrap: bool,
+}
+
+/// How the owned keyboard protocol reports keys ([`TerminalIo::set_key_events`]).
+#[derive(Clone, Copy, Debug)]
+struct KeyEvents {
+    /// Repeats and releases too, and not only presses.
+    on: bool,
+    /// That changed since the last flush.
+    unsent: bool,
 }
 
 /// An exclusively owned terminal input backend with a real decoder/raw barrier.
@@ -443,6 +452,7 @@ pub struct TerminalIo<W: Write> {
     input_generation: u64,
     input_paused: bool,
     owned: Option<TerminalOptions>,
+    key_events: KeyEvents,
     raw_owned: bool,
     pointer_output: PointerOutput,
 }
@@ -469,6 +479,10 @@ impl<W: Write> TerminalIo<W> {
             input_generation: 0,
             input_paused: false,
             owned: None,
+            key_events: KeyEvents {
+                on: false,
+                unsent: false,
+            },
             raw_owned: false,
             pointer_output: PointerOutput::new(false),
         }
@@ -611,6 +625,10 @@ impl<W: Write> TerminalIo<W> {
         // Mark requested modes before writing: a partial write can enable any
         // prefix, and every requested mode must then be undone during repair.
         self.owned = Some(options);
+        self.key_events = KeyEvents {
+            on: true,
+            unsent: false,
+        };
         if let Err(entry) =
             queue_entry(&mut self.writer, options).and_then(|()| self.writer.flush())
         {
@@ -762,6 +780,32 @@ impl<W: Write> TerminalIo<W> {
         Ok(())
     }
 
+    /// Have the terminal report repeats and releases of keys, or presses only, where the
+    /// keyboard protocol is owned (on entry it reports them). Written with whatever is flushed
+    /// next, such as a frame; `flush` sends it now, also if it was left waiting before.
+    ///
+    /// # Errors
+    /// Reports output failures. The mode ends with the protocol's level either way.
+    pub fn set_key_events(&mut self, enabled: bool, flush: bool) -> io::Result<()> {
+        if self.keyboard_enhanced() && self.key_events.on != enabled {
+            queue!(
+                self.writer,
+                ChangeKeyboardEnhancementFlags {
+                    flags: KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
+                    enabled,
+                }
+            )?;
+            self.key_events = KeyEvents {
+                on: enabled,
+                unsent: true,
+            };
+        }
+        if flush && std::mem::take(&mut self.key_events.unsent) {
+            self.writer.flush()?;
+        }
+        Ok(())
+    }
+
     /// Restore all owned modes, attempting raw-mode cleanup even if output fails.
     /// Failed ownership remains tracked so drop can retry; success is explicit.
     ///
@@ -808,6 +852,7 @@ impl<W: Write> Write for TerminalIo<W> {
         self.writer.write(bytes)
     }
     fn flush(&mut self) -> io::Result<()> {
+        self.key_events.unsent = false;
         self.writer.flush()
     }
 }
@@ -1204,6 +1249,66 @@ mod tests {
         bytes.clear();
         queue_restore(&mut bytes, options).unwrap();
         assert_eq!(bytes, b"\x1b[<1u");
+    }
+
+    /// The level pushed on entry is changed in place, only when the wanted value differs, and
+    /// popped once however often it changed.
+    #[test]
+    fn key_events_change_in_place_and_only_when_they_differ() {
+        let mut terminal = TerminalIo::new(Vec::new());
+        terminal.set_key_events(false, true).unwrap();
+        assert_eq!(terminal.writer, b"", "nothing is owned");
+        terminal.owned = Some(TerminalOptions {
+            keyboard_enhanced: true,
+            ..TerminalOptions::default()
+        });
+        terminal.key_events.on = true;
+        for enabled in [true, false, false, true, true] {
+            terminal.set_key_events(enabled, true).unwrap();
+        }
+        assert_eq!(terminal.writer, b"\x1b[=2;3u\x1b[=2;2u");
+        terminal.writer.clear();
+        terminal.restore().unwrap();
+        terminal.set_key_events(false, true).unwrap();
+        terminal.restore().unwrap();
+        assert_eq!(terminal.writer, b"\x1b[<1u");
+    }
+
+    /// A change waits for the frame after it, and goes alone when there is none.
+    #[test]
+    fn key_events_travel_with_the_next_frame() {
+        #[derive(Default)]
+        struct Host {
+            buffered: Vec<u8>,
+            sent: Vec<Vec<u8>>,
+        }
+        impl Write for Host {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.buffered.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.sent.push(std::mem::take(&mut self.buffered));
+                Ok(())
+            }
+        }
+        let mut terminal = TerminalIo::new(Host::default());
+        terminal.owned = Some(TerminalOptions {
+            keyboard_enhanced: true,
+            ..TerminalOptions::default()
+        });
+        terminal.key_events.on = true;
+        terminal.set_key_events(false, false).unwrap();
+        write_frame(&mut terminal, b"frame").unwrap();
+        // Nothing is left to send.
+        terminal.set_key_events(false, true).unwrap();
+        terminal.set_key_events(true, false).unwrap();
+        terminal.set_key_events(true, true).unwrap();
+        assert_eq!(
+            terminal.writer.sent,
+            [b"\x1b[=2;3uframe".to_vec(), b"\x1b[=2;2u".to_vec()]
+        );
+        terminal.owned = None;
     }
 
     #[test]

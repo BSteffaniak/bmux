@@ -173,6 +173,9 @@ pub struct InputProcessor {
     /// The same for keys that make no stroke (modifiers alone, media keys): the release each
     /// is owed.
     held_alone: BTreeMap<bmux_terminal::event::KeyCode, Vec<u8>>,
+    /// The last key pressed, while it is down and bmux took it: its repeats must be told from
+    /// new presses ([`Self::needs_key_events`]).
+    taken: Option<KeyNames>,
     /// The pane `held` keys were pressed in ([`Self::retarget`]).
     target: Option<switchy_uuid::Uuid>,
     /// Where chord timeouts read the time; tests substitute a manual clock.
@@ -1009,6 +1012,7 @@ impl InputProcessor {
             keyboard_flags: 0,
             held: Vec::new(),
             held_alone: BTreeMap::new(),
+            taken: None,
             target: None,
             now: Instant::now,
         }
@@ -1045,6 +1049,14 @@ impl InputProcessor {
             self.resolve_pending(&mut actions, true);
         }
 
+        // Before the pane's encoding: a release says nothing to a pane that did not ask.
+        if let Event::Key(key) = &event
+            && key.kind == bmux_terminal::event::KeyEventKind::Release
+            && let Some(names) = terminal_adapter::key_names(key)
+        {
+            self.taken = self.taken.filter(|taken| !taken.same_key(names));
+        }
+
         let Some(input_event) = terminal_event_to_input_event(
             &event,
             self.enhanced,
@@ -1059,14 +1071,55 @@ impl InputProcessor {
             self.process_strokeless_key(key, raw, &mut actions);
             return actions;
         }
-        if let InputEvent::Key(decoded) = &input_event
-            && decoded.kind == bmux_terminal::event::KeyEventKind::Release
-        {
+        let InputEvent::Key(decoded) = &input_event else {
+            return actions;
+        };
+        let names = decoded.names();
+        if decoded.kind == bmux_terminal::event::KeyEventKind::Release {
             self.process_release(decoded.clone(), &mut actions);
             return actions;
         }
-        actions.extend(self.process_input_events(std::iter::once(input_event)));
+        // A prefix key that goes to the pane (the second press, or one that timed out) counts:
+        // its next repeat must not begin a chord.
+        let is_prefix = self.is_prefix(decoded.bound_as());
+        let done = self.process_input_events(std::iter::once(input_event));
+        let typed = !done.is_empty()
+            && done.iter().all(|action| {
+                matches!(
+                    action,
+                    RuntimeAction::ForwardToPane(_) | RuntimeAction::ForwardUntyped(_)
+                )
+            });
+        self.taken = (is_prefix || !typed).then_some(names);
+        actions.extend(done);
         actions
+    }
+
+    /// Whether the terminal must report repeats and releases for the keys pressed so far: while
+    /// a chord is unfinished, a key that bmux took is down (a binding runs once however long it
+    /// is held), keys do not go to the pane, or a pane still waits for releases of keys it holds.
+    /// A key that only types into a pane needs neither.
+    ///
+    /// The answer follows a press, and is in time for its first repeat: that comes a few hundred
+    /// milliseconds later. A release that never gets here (the terminal lost the focus, or a
+    /// surface that the key opened took it) keeps the answer until the next key.
+    pub(crate) fn needs_key_events(&self) -> bool {
+        self.pending.is_some()
+            || self.taken.is_some()
+            || !self.held.is_empty()
+            || !self.held_alone.is_empty()
+            || self.scroll_mode
+            || self
+                .active_mode
+                .as_deref()
+                .is_some_and(|mode_id| !self.keymap.mode_passthrough(mode_id))
+    }
+
+    /// Whether `stroke` is the prefix key.
+    fn is_prefix(&self, stroke: KeyStroke) -> bool {
+        self.active_mode
+            .as_deref()
+            .is_some_and(|mode_id| self.keymap.is_doubled_prefix(mode_id, &[stroke, stroke]))
     }
 
     /// A key that makes no stroke (a modifier alone, a media key), as `raw` for the pane. As for
@@ -1253,16 +1306,16 @@ impl InputProcessor {
     /// neither starts a chord nor goes on with one.
     fn is_prefix_repeat(&self, decoded: &DecodedStroke) -> bool {
         let stroke = decoded.bound_as();
-        let is_prefix = |stroke| {
-            self.active_mode
-                .as_deref()
-                .is_some_and(|mode_id| self.keymap.is_doubled_prefix(mode_id, &[stroke, stroke]))
-        };
         decoded.kind == bmux_terminal::event::KeyEventKind::Repeat
-            && is_prefix(stroke)
+            && self.is_prefix(stroke)
             && self.pending.as_ref().map_or_else(
                 || !self.scroll_mode || self.keymap.exact_scroll_action(&[stroke]).is_none(),
-                |pending| pending.decoded.iter().all(|key| is_prefix(key.bound_as())),
+                |pending| {
+                    pending
+                        .decoded
+                        .iter()
+                        .all(|key| self.is_prefix(key.bound_as()))
+                },
             )
     }
 
@@ -3092,6 +3145,108 @@ mod tests {
             []
         );
         assert_eq!(forwarded(processor.process_chunk(b"d")), b"d");
+    }
+
+    /// Repeats and releases are asked for only while something tells them from presses.
+    #[test]
+    fn typing_needs_no_key_events_and_bindings_do() {
+        let ctrl_a = |kind| key_with_kind_and(KeyCode::Char('a'), KeyModifiers::CONTROL, kind);
+        let letter = |ch, kind| key_with_kind_and(KeyCode::Char(ch), KeyModifiers::NONE, kind);
+        let (press, repeat, release) = (
+            KeyEventKind::Press,
+            KeyEventKind::Repeat,
+            KeyEventKind::Release,
+        );
+        let runtime = [
+            ("d", RuntimeAction::Detach),
+            ("s", RuntimeAction::EnterScrollMode),
+        ];
+        let global = [("alt+n", RuntimeAction::ShowHelp)];
+        let mut processor = new_processor(prefix_keymap("ctrl+a", None, &global, &runtime));
+        let mut needs = |event| {
+            processor.process_terminal_event(event);
+            processor.needs_key_events()
+        };
+        // Typing never asks for them, held keys and a terminal that reports all the same
+        // included.
+        for kind in [press, press, repeat, release] {
+            assert!(!needs(letter('x', kind)));
+        }
+        // The prefix is waited on, held or not, until its command ran and that key is up.
+        assert!(needs(ctrl_a(press)));
+        assert!(needs(ctrl_a(repeat)));
+        assert!(needs(ctrl_a(release)));
+        assert!(needs(letter('d', press)));
+        assert!(!needs(letter('d', release)));
+        // The second prefix goes to the pane, and still must not repeat as a new one.
+        assert!(needs(ctrl_a(press)));
+        assert!(needs(ctrl_a(press)));
+        assert!(needs(ctrl_a(repeat)));
+        assert!(!needs(ctrl_a(release)));
+        // A binding without a prefix, and one whose release never came.
+        let alt_n = |kind| key_with_kind_and(KeyCode::Char('n'), KeyModifiers::ALT, kind);
+        assert!(needs(alt_n(press)));
+        assert!(!needs(letter('n', release)));
+        assert!(needs(alt_n(press)));
+        assert!(!needs(letter('x', press)));
+        // In scroll mode every key is a command.
+        needs(ctrl_a(press));
+        assert!(needs(letter('s', press)));
+        assert!(needs(letter('s', release)));
+    }
+
+    /// Focus left a pane that holds a key: the release is still asked for, so the pane gets it
+    /// when the key goes up and not at the next press.
+    #[test]
+    fn a_key_held_in_a_pane_keeps_key_events_on() {
+        let pane = switchy_uuid::Uuid::from_u128(1);
+        let mut processor = kitty_processor(0b11);
+        processor.retarget(Some(pane));
+        let key = |kind| key_with_kind(KeyCode::Char('x'), kind);
+        processor.process_terminal_event(key(KeyEventKind::Press));
+        assert!(processor.needs_key_events());
+        let (left, releases) = processor
+            .retarget(Some(switchy_uuid::Uuid::from_u128(2)))
+            .unwrap();
+        assert_eq!((left, releases.is_empty()), (pane, false));
+        processor.set_pane_input_mode(false, false, 0);
+        assert_eq!(
+            processor.process_terminal_event(key(KeyEventKind::Release)),
+            []
+        );
+        assert!(!processor.needs_key_events());
+    }
+
+    /// The terminal changes how it reports keys a round trip after it was asked to. A release
+    /// whose press nobody recorded goes nowhere, and one that never comes leaves nothing held.
+    #[test]
+    fn keys_held_across_a_change_of_key_events_do_not_stick() {
+        let key = |kind| key_with_kind(KeyCode::Char('x'), kind);
+        let mut processor = kitty_processor(0);
+        assert_eq!(
+            forwarded(processor.process_terminal_event(key(KeyEventKind::Press))),
+            b"x"
+        );
+        // The pane asks for releases while the key is down.
+        processor.set_pane_input_mode(false, false, 0b11);
+        assert_eq!(
+            processor.process_terminal_event(key(KeyEventKind::Release)),
+            []
+        );
+        processor.process_terminal_event(key(KeyEventKind::Press));
+        // It stops asking while the key is down: no release comes.
+        processor.set_pane_input_mode(false, false, 0);
+        assert!(!processor.needs_key_events());
+        // Repeats in the old form are presses to the pane, as they are to a program there.
+        assert_eq!(
+            forwarded(processor.process_terminal_event(key(KeyEventKind::Press))),
+            b"x"
+        );
+        assert!(processor.held.is_empty() && processor.pending.is_none());
+    }
+
+    fn key_with_kind_and(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> Event {
+        Event::Key(KeyEvent::new_with_kind(code, modifiers, kind))
     }
 
     #[test]
