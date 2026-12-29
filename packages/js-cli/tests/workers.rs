@@ -210,9 +210,16 @@ fn threads_leave_nothing_behind() {
          }});
          (async () => {{
            for (let i = 0; i < {first}; i++) await one(kinds[i % kinds.length]);
+           // The system may count a thread for a moment after it told its end.
+           const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+           await pause(500);
            const before = now();
            for (let i = 0; i < {count}; i++) await one(kinds[i % kinds.length]);
-           const after = now();
+           let after = now();
+           for (let i = 0; i < 100 && (after.threads > before.threads || after.files > before.files); i++) {{
+             await pause(100);
+             after = now();
+           }}
            console.log(after.files - before.files, after.threads - before.threads, after.rss - before.rss < 30000 || [before, after], after.size - before.size < 200000 || [before, after]);
          }})();"
     );
