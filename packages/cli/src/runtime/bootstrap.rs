@@ -298,13 +298,14 @@ fn startup_diagnostics_tail(path: &std::path::Path) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-#[cfg(windows)]
+// Simulated processes start the same way on every host.
+#[cfg(all(windows, not(feature = "simulator")))]
 #[path = "bootstrap/daemon_windows.rs"]
 mod daemon_windows;
 
-#[cfg(unix)]
+#[cfg(any(unix, feature = "simulator"))]
 type DaemonChild = switchy_process::Child;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "simulator")))]
 use daemon_windows::DaemonChild;
 
 /// Start the background server detached from the caller, with null stdin and
@@ -320,7 +321,7 @@ fn spawn_daemon(
     command: &mut ProcessCommand,
     stderr: switchy_fs::sync::File,
 ) -> std::io::Result<DaemonChild> {
-    #[cfg(unix)]
+    #[cfg(any(unix, feature = "simulator"))]
     {
         use switchy_process::unix::CommandExt as _;
         // Terminal Ctrl-C targets the foreground process group, not the daemon.
@@ -333,7 +334,7 @@ fn spawn_daemon(
     }
     // Outside the caller's SSH job and console lifetime, inheriting none of
     // its handles. Failure to detach is explicit; never retry attached.
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "simulator")))]
     {
         daemon_windows::spawn(command, &stderr.into())
     }
@@ -2474,10 +2475,10 @@ state/diagnostics/events.jsonl:
             ])
             .env("BMUX_LIFETIME_TEST_ROOT", root.path());
         let stderr = switchy_fs::sync::File::create(root.path().join("child-stderr.log")).unwrap();
-        #[cfg(unix)]
+        #[cfg(any(unix, feature = "simulator"))]
         let mut child = spawn_daemon(&mut command, stderr).unwrap();
         // The test runner's job forbids the production breakaway.
-        #[cfg(windows)]
+        #[cfg(all(windows, not(feature = "simulator")))]
         let mut child = daemon_windows::spawn_in_caller_job(&command, &stderr.into()).unwrap();
         #[cfg(unix)]
         {
