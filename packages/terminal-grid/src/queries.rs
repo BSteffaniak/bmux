@@ -25,6 +25,7 @@ impl QueriedTerminal for TerminalGrid {
             1 => protocol.application_cursor,
             6 => self.terminal_state.origin_mode,
             7 => self.autowrap(),
+            80 => self.sixel_modes().display,
             9 => mouse == MouseProtocolMode::Press,
             25 => self.cursor().visible,
             47 | 1047 | 1049 => self.mode() == GridMode::Alternate,
@@ -39,6 +40,7 @@ impl QueriedTerminal for TerminalGrid {
             1048 => self.saved_cursors.of(self.mode()).saved,
             2004 => protocol.bracketed_paste,
             2026 => self.synchronized_update(),
+            8452 => self.sixel_modes().cursor_right,
             _ => return None,
         })
     }
@@ -120,9 +122,9 @@ mod tests {
     use crate::model::{GridLimits, TerminalGrid};
     use bmux_terminal_protocol::QueriedTerminal;
 
-    const DEC_MODES: [u16; 19] = [
-        1, 6, 7, 9, 25, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1047, 1048, 1049, 2004,
-        2026,
+    const DEC_MODES: [u16; 21] = [
+        1, 6, 7, 9, 25, 47, 80, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1047, 1048, 1049,
+        2004, 2026, 8452,
     ];
 
     fn grid() -> TerminalGrid {

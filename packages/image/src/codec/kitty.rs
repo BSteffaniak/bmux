@@ -180,6 +180,12 @@ pub fn parse_command(body: &[u8], cursor_pos: ImagePosition) -> Option<KittyComm
                 .and_then(|v| v.parse::<i32>().ok())
                 .unwrap_or(0),
             quiet,
+            // Placements of Unicode placeholders (`U`) and relative ones (`P`) are not made at
+            // the cursor.
+            keeps_cursor: parse_u32(&params, "C") == Some(1)
+                || ["U", "P"]
+                    .iter()
+                    .any(|key| parse_u32(&params, key).is_some_and(|value| value > 0)),
         })
     };
 

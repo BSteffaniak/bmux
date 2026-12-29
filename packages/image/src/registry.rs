@@ -615,18 +615,28 @@ impl ImageRegistry {
     ///
     /// `cell_width` and `cell_height` are the pane's cell dimensions in
     /// pixels, used to compute `cell_size` from pixel dimensions.
+    ///
+    /// Returns how an image shown by the event moves the cursor it was shown at: to its last
+    /// row, past its last column. `None` when none was shown, or the program wants the cursor
+    /// left where it is.
     pub fn handle_event(
         &mut self,
         event: ImageEvent,
         cell_pixel_width: u16,
         cell_pixel_height: u16,
-    ) {
-        self.apply_event(event, cell_pixel_width, cell_pixel_height);
+    ) -> Option<crate::model::CursorMove> {
+        let moved = self.apply_event(event, cell_pixel_width, cell_pixel_height);
         self.settle();
+        moved
     }
 
     #[allow(unused_variables)]
-    fn apply_event(&mut self, event: ImageEvent, cell_pixel_width: u16, cell_pixel_height: u16) {
+    fn apply_event(
+        &mut self,
+        event: ImageEvent,
+        cell_pixel_width: u16,
+        cell_pixel_height: u16,
+    ) -> Option<crate::model::CursorMove> {
         match event {
             #[cfg(feature = "sixel")]
             ImageEvent::SixelImage {
@@ -638,7 +648,7 @@ impl ImageRegistry {
                 // Scrolling part of an image off the screen decodes it, so one that cannot be
                 // decoded is not kept.
                 if !crate::codec::sixel::decodable(pixel_size) {
-                    return;
+                    return None;
                 }
                 let cell_size =
                     pixel_size_to_cells(pixel_size, cell_pixel_width, cell_pixel_height);
@@ -652,24 +662,21 @@ impl ImageRegistry {
                     cell_size,
                     pixel_size,
                 );
+                Some(cursor_move(cell_size, true))
             }
 
             #[cfg(feature = "kitty")]
             ImageEvent::KittyCommand { command: cmd, .. } => {
-                self.handle_kitty_command(cmd, cell_pixel_width, cell_pixel_height);
+                self.handle_kitty_command(cmd, cell_pixel_width, cell_pixel_height)
             }
 
             #[cfg(feature = "iterm2")]
             ImageEvent::ITerm2Image { data, position, .. } => {
-                let Some((params, bytes)) = crate::codec::iterm2::parse_body(&data) else {
-                    return;
-                };
+                let (params, bytes) = crate::codec::iterm2::parse_body(&data)?;
                 if !params.inline {
-                    return;
+                    return None;
                 }
-                let Some(pixel_size) = crate::codec::iterm2::estimate_pixel_size(&bytes) else {
-                    return;
-                };
+                let pixel_size = crate::codec::iterm2::estimate_pixel_size(&bytes)?;
                 let mut cell_size =
                     pixel_size_to_cells(pixel_size, cell_pixel_width, cell_pixel_height);
                 // Bare numeric dimensions in OSC 1337 are terminal cells.
@@ -699,6 +706,7 @@ impl ImageRegistry {
                     cell_size,
                     pixel_size,
                 );
+                (!params.keeps_cursor).then(|| cursor_move(cell_size, false))
             }
         }
     }
@@ -1807,7 +1815,7 @@ impl ImageRegistry {
         placement: &crate::model::KittyPlacement,
         cell_pixel_width: u16,
         cell_pixel_height: u16,
-    ) -> Result<(), &'static str> {
+    ) -> Result<ImageCellSize, &'static str> {
         let Some(transmitted) = self.kitty_transmitted.get(&placement.image_id) else {
             return Err("ENOENT: no such image");
         };
@@ -1941,7 +1949,7 @@ impl ImageRegistry {
             self.kitty_placements.insert(key, retained_id);
         }
         // The oldest go first, so one that did not stay is over a limit by itself.
-        if kept { Ok(()) } else { Err(TOO_LARGE) }
+        if kept { Ok(cell_size) } else { Err(TOO_LARGE) }
     }
 
     #[cfg(feature = "kitty")]
@@ -1951,15 +1959,17 @@ impl ImageRegistry {
             .is_some_and(|(image, _)| image.payload.raw.is_some())
     }
 
-    /// Handle a kitty graphics command.
+    /// Handle a kitty graphics command. Returns how the cursor moves past an image it showed.
     #[cfg(feature = "kitty")]
     fn handle_kitty_command(
         &mut self,
         cmd: crate::model::KittyCommand,
         cell_pixel_width: u16,
         cell_pixel_height: u16,
-    ) {
+    ) -> Option<crate::model::CursorMove> {
         use crate::model::{KittyCommand, KittyDeleteSpecifier, KittyTransmittedImage};
+
+        let mut moved = None;
 
         match cmd {
             KittyCommand::Transmit {
@@ -2047,7 +2057,16 @@ impl ImageRegistry {
                         placement.image_id = image_id;
                         let placed =
                             self.place_kitty(&placement, cell_pixel_width, cell_pixel_height);
-                        self.kitty_reply(image_id, placement.placement_id, quiet, placed);
+                        moved = placed
+                            .ok()
+                            .filter(|_| !placement.keeps_cursor)
+                            .map(|size| cursor_move(size, true));
+                        self.kitty_reply(
+                            image_id,
+                            placement.placement_id,
+                            quiet,
+                            placed.map(|_| ()),
+                        );
                     } else {
                         self.kitty_reply(image_id, 0, quiet, Ok(()));
                     }
@@ -2055,11 +2074,15 @@ impl ImageRegistry {
             }
             KittyCommand::Place(placement) => {
                 let placed = self.place_kitty(&placement, cell_pixel_width, cell_pixel_height);
+                moved = placed
+                    .ok()
+                    .filter(|_| !placement.keeps_cursor)
+                    .map(|size| cursor_move(size, true));
                 self.kitty_reply(
                     placement.image_id,
                     placement.placement_id,
                     placement.quiet,
-                    placed,
+                    placed.map(|_| ()),
                 );
             }
             KittyCommand::Delete { specifier } => match specifier {
@@ -2137,6 +2160,7 @@ impl ImageRegistry {
             }
         }
         self.trim_kitty_uploads();
+        moved
     }
 
     /// Hidden uploads and incomplete transfers share a bounded retention budget.
@@ -2498,6 +2522,16 @@ fn kitty_source_pixels(
     Ok(shown(transmitted.format, data))
 }
 
+/// From an image's top left cell to its last row, past its last column.
+#[allow(dead_code)] // Called from feature-gated image processing paths
+const fn cursor_move(size: ImageCellSize, wraps: bool) -> crate::model::CursorMove {
+    crate::model::CursorMove {
+        down: size.rows.saturating_sub(1),
+        right: size.cols,
+        wraps,
+    }
+}
+
 /// Convert pixel dimensions to cell dimensions.
 #[allow(dead_code)] // Called from feature-gated image processing paths
 fn pixel_size_to_cells(
@@ -2509,8 +2543,9 @@ fn pixel_size_to_cells(
         return ImageCellSize { rows: 1, cols: 1 };
     }
     ImageCellSize {
-        rows: (pixel_size.height as u16).div_ceil(cell_pixel_height),
-        cols: (pixel_size.width as u16).div_ceil(cell_pixel_width),
+        rows: u16::try_from(pixel_size.height.div_ceil(cell_pixel_height.into()))
+            .unwrap_or(u16::MAX),
+        cols: u16::try_from(pixel_size.width.div_ceil(cell_pixel_width.into())).unwrap_or(u16::MAX),
     }
 }
 

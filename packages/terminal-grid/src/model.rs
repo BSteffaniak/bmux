@@ -1137,6 +1137,17 @@ pub(crate) struct TerminalState {
     pub(crate) insert_mode: bool,
     /// `None` is the power-on eight-column pattern; `Some([])` means all cleared.
     pub(crate) tab_stops: Option<Vec<u16>>,
+    pub(crate) sixel: SixelModes,
+}
+
+/// How Sixel images lie and move the cursor. The grid shows none: whoever does reads this.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SixelModes {
+    /// DECSDM (mode 80): images begin at the screen's top left, and neither move the cursor nor
+    /// scroll the screen.
+    pub display: bool,
+    /// Mode 8452: images leave the cursor to their right, rather than below their first column.
+    pub cursor_right: bool,
 }
 
 impl TerminalState {
@@ -1145,6 +1156,7 @@ impl TerminalState {
             origin_mode: snapshot.origin_mode,
             insert_mode: snapshot.insert_mode,
             tab_stops: snapshot.tab_stops,
+            sixel: SixelModes::default(),
         }
     }
 }
@@ -2138,6 +2150,16 @@ impl TerminalGrid {
             self.restore_cursor();
             self.saved_cursors.of_mut(self.mode).saved = false;
         }
+    }
+
+    /// How Sixel images lie and move the cursor.
+    #[must_use]
+    pub const fn sixel_modes(&self) -> SixelModes {
+        self.terminal_state.sixel
+    }
+
+    pub(crate) const fn sixel_modes_mut(&mut self) -> &mut SixelModes {
+        &mut self.terminal_state.sixel
     }
 
     pub(crate) fn set_autowrap(&mut self, enabled: bool) {

@@ -3148,6 +3148,7 @@ impl PaneReader {
             bytes,
             visible: &mut self.visible,
             held: &mut self.held,
+            moved: Vec::new(),
             cursor: 0,
             holding: false,
         };
@@ -3165,6 +3166,7 @@ impl PaneReader {
                 bytes,
                 visible: observer.visible,
                 held: observer.held,
+                moved: Vec::new(),
                 cursor: 0,
                 holding: false,
             }
@@ -3187,8 +3189,15 @@ trait ReaderImages {
     fn string_start(&mut self, _kind: StreamedString) {}
     fn string_data(&mut self, _data: &[u8]) {}
     /// An image string ended: a complete image is placed at the cursor, its replies in order with
-    /// the program's others.
-    fn string_end(&mut self, _grid: &TerminalGrid, _completed: bool, _replies: &mut Vec<u8>) {}
+    /// the program's others. The cursor's movement past it goes to `after`, as output.
+    fn string_end(
+        &mut self,
+        _grid: &TerminalGrid,
+        _completed: bool,
+        _replies: &mut Vec<u8>,
+        _after: &mut Vec<u8>,
+    ) {
+    }
 }
 
 /// No image support (a build without it, and tests of what does not concern images).
@@ -3350,16 +3359,37 @@ impl ReaderImages for FollowImages<'_, '_> {
         self.images.collector.push(data);
     }
 
-    fn string_end(&mut self, grid: &TerminalGrid, completed: bool, replies: &mut Vec<u8>) {
+    fn string_end(
+        &mut self,
+        grid: &TerminalGrid,
+        completed: bool,
+        replies: &mut Vec<u8>,
+        after: &mut Vec<u8>,
+    ) {
         let Some(mut event) = self.images.collector.finish(completed) else {
             return;
         };
         self.catch_up(grid);
-        let (row, col) = grid_cursor_position(grid);
+        let sixel = matches!(event, bmux_image::ImageEvent::SixelImage { .. });
+        let modes = grid.sixel_modes();
+        let (row, col) = if sixel && modes.display {
+            (0, 0)
+        } else {
+            grid_cursor_position(grid)
+        };
         event.set_position(bmux_image::ImagePosition { row, col });
         let (width, height) = self.images.cell_pixels;
         let registry = &mut *self.images.registry;
-        registry.handle_event(event.clone(), width, height);
+        let moved = registry.handle_event(event.clone(), width, height);
+        // The one place the cursor moves past an image (docs/images.md has the rule).
+        if let Some(mut moved) = moved
+            && !(sixel && modes.display)
+        {
+            if sixel && !modes.cursor_right {
+                moved.right = 0;
+            }
+            after.extend(moved.sequence(grid.cursor().col, (grid.width(), grid.height())));
+        }
         // Kitty graphics answers go back to the program in order with its other replies.
         replies.extend(registry.take_replies());
         self.following = !registry.holds_nothing();
@@ -3407,6 +3437,8 @@ struct ReaderObserver<'a, F, I> {
     bytes: &'a [u8],
     visible: &'a mut Vec<u8>,
     held: &'a mut Vec<u8>,
+    /// The cursor's movement past an image that just ended: output in place of its string.
+    moved: Vec<u8>,
     /// How far into `bytes` output is decided.
     cursor: usize,
     /// Whether the chunk's end is held.
@@ -3801,8 +3833,10 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
         self.images.string_data(data);
     }
 
-    fn string_end(&mut self, grid: &TerminalGrid, completed: bool) {
-        self.images.string_end(grid, completed, self.replies);
+    fn string_end(&mut self, grid: &TerminalGrid, completed: bool, after: &mut Vec<u8>) {
+        self.images
+            .string_end(grid, completed, self.replies, after);
+        self.moved.extend_from_slice(after);
     }
 
     fn cut(&mut self, from: ChunkMark, to: usize) {
@@ -3810,6 +3844,7 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
             ChunkMark::Before => self.held.clear(),
             ChunkMark::At(start) => self.release(start),
         }
+        self.visible.append(&mut self.moved);
         self.cursor = to;
     }
 
@@ -4160,6 +4195,9 @@ fn follow_image_chunk(
     follow_chunk(reader, grid, protocol, &mut images, chunk, replies)?;
     Ok(images.events)
 }
+
+#[cfg(all(test, feature = "image-registry"))]
+mod image_cursor_tests;
 
 #[cfg(all(test, feature = "image-registry"))]
 mod image_lifecycle_tests {

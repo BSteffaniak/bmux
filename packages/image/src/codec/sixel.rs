@@ -17,11 +17,20 @@ pub use adaptive::{SixelPalette, encode_adaptive, encode_with};
 /// Estimate the pixel dimensions of a sixel image from its raw body data
 /// (the bytes between `ESC P q` and `ESC \`).
 ///
-/// This does a fast scan without fully decoding the image.
+/// This does a fast scan without fully decoding the image. An image that does not declare its
+/// size is as high as its lowest pixel set, as in xterm: encoders end the last band with a
+/// newline too, and no row follows it.
 pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
     let mut max_x: u32 = 0;
     let mut current_x: u32 = 0;
-    let mut band_count: u32 = 1;
+    let mut band: u32 = 0;
+    let mut height: u32 = 0;
+    let bottom = |band: u32, sixel: u8| match sixel - 0x3F {
+        0 => 0,
+        bits => band
+            .saturating_mul(6)
+            .saturating_add(u8::BITS - bits.leading_zeros()),
+    };
 
     let mut i = 0;
     while i < data.len() {
@@ -30,6 +39,7 @@ pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
             // Sixel data characters: 0x3F ('?') through 0x7E ('~')
             // Each represents one column of 6 vertical pixels.
             0x3F..=0x7E => {
+                height = height.max(bottom(band, b));
                 current_x = current_x.saturating_add(1);
                 if current_x > max_x {
                     max_x = current_x;
@@ -42,7 +52,7 @@ pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
             // '-' = Graphics New Line (next 6-pixel band)
             b'-' => {
                 current_x = 0;
-                band_count = band_count.saturating_add(1);
+                band = band.saturating_add(1);
             }
             // '!' = Repeat introducer: !<count><sixel-char>
             b'!' => {
@@ -57,6 +67,7 @@ pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
                 }
                 // The next byte is the sixel character to repeat.
                 if i < data.len() && (0x3F..=0x7E).contains(&data[i]) {
+                    height = height.max(bottom(band, data[i]));
                     current_x = current_x.saturating_add(count);
                     if current_x > max_x {
                         max_x = current_x;
@@ -103,7 +114,7 @@ pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
 
     ImagePixelSize {
         width: max_x,
-        height: band_count.saturating_mul(6),
+        height: height.max(1),
     }
 }
 
@@ -691,21 +702,22 @@ mod tests {
     }
 
     #[test]
-    fn estimate_simple_sixel() {
-        // Two columns, one band: "??" (each '?' = 0x3F = all zeros)
-        let data = b"??";
-        let size = estimate_pixel_size(data);
-        assert_eq!(size.width, 2);
-        assert_eq!(size.height, 6); // 1 band = 6 pixels
-    }
-
-    #[test]
-    fn estimate_with_newline() {
-        // Two bands: "??-??"
-        let data = b"??-??";
-        let size = estimate_pixel_size(data);
-        assert_eq!(size.width, 2);
-        assert_eq!(size.height, 12); // 2 bands = 12 pixels
+    fn estimate_without_a_declared_size() {
+        // Heights are to the lowest pixel set, as in xterm: a band's empty rows, and the newline
+        // encoders end the last band with, add none.
+        for (data, width, height) in [
+            (&b"~~"[..], 2, 6),
+            (b"~~-~~", 2, 12),
+            (b"~~-~~-", 2, 12),
+            (b"~~-~~-??", 2, 12),
+            (b"~~-@@", 2, 7),
+            (b"-~", 1, 12),
+            (b"!3@", 3, 1),
+            (b"??", 2, 1),
+        ] {
+            let size = estimate_pixel_size(data);
+            assert_eq!((size.width, size.height), (width, height), "{data:?}");
+        }
     }
 
     #[test]

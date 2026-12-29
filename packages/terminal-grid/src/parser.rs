@@ -56,7 +56,9 @@ struct StreamRecord {
 #[cfg(feature = "record")]
 #[derive(Debug, Clone)]
 enum Fed {
-    Output(Vec<u8>),
+    /// A chunk, and what its observer had the grid apply at which places in it
+    /// ([`SequenceObserver::string_end`]).
+    Output(Vec<u8>, Vec<(usize, Vec<u8>)>),
     Resize(u16, u16),
 }
 
@@ -129,7 +131,7 @@ impl TerminalGridStream {
             .fed
             .iter()
             .filter_map(|fed| match fed {
-                Fed::Output(bytes) => Some(bytes.as_slice()),
+                Fed::Output(bytes, _) => Some(bytes.as_slice()),
                 Fed::Resize(..) => None,
             })
             .collect()
@@ -163,7 +165,7 @@ impl TerminalGridStream {
             .record
             .fed
             .iter()
-            .filter(|fed| matches!(fed, Fed::Output(_)))
+            .filter(|fed| matches!(fed, Fed::Output(..)))
             .count();
         Err(format!(
             "the grid differs from a replay of its {outputs} output chunks and {} resizes: \
@@ -220,7 +222,7 @@ impl TerminalGridStream {
                     "the snapshot is at output byte {offset}, past the {taken} the stream took in"
                 ));
             };
-            if let Fed::Output(bytes) = next {
+            if let Fed::Output(bytes, _) = next {
                 taken += passed_on(at, bytes);
             }
             replay.replay_one(next)?;
@@ -239,7 +241,7 @@ impl TerminalGridStream {
             match fed.next() {
                 Some((_, resize @ Fed::Resize(..))) => replay.replay_one(resize)?,
                 // Images only.
-                Some((at, output @ Fed::Output(bytes))) if passed_on(at, bytes) == 0 => {
+                Some((at, output @ Fed::Output(bytes, _))) if passed_on(at, bytes) == 0 => {
                     replay.replay_one(output)?;
                 }
                 _ => {
@@ -271,7 +273,15 @@ impl TerminalGridStream {
     #[cfg(feature = "record")]
     fn replay_one(&mut self, fed: &Fed) -> Result<(), String> {
         match fed {
-            Fed::Output(bytes) => self.process(bytes),
+            Fed::Output(bytes, added) => {
+                let mut from = 0;
+                for (at, added) in added {
+                    self.process(&bytes[from..*at]);
+                    self.process(added);
+                    from = *at;
+                }
+                self.process(&bytes[from..]);
+            }
             Fed::Resize(width, height) => self
                 .resize(*width, *height)
                 .map_err(|error| format!("replaying a resize to {width}x{height}: {error}"))?,
@@ -327,8 +337,6 @@ impl TerminalGridStream {
         if bytes.is_empty() {
             return;
         }
-        #[cfg(feature = "record")]
-        self.record.fed.push(Fed::Output(bytes.to_vec()));
         let revision = self.grid.revision();
         std::mem::swap(&mut self.pending_bytes, &mut self.previous_pending);
         let mut performer = GridPerformer {
@@ -340,8 +348,14 @@ impl TerminalGridStream {
             replacement: &mut self.replacement,
             replayer: Some(&mut self.replayer),
             replaying: false,
+            #[cfg(feature = "record")]
+            added: (Vec::new(), Vec::new()),
         };
         self.parser.advance(&mut performer, bytes);
+        #[cfg(feature = "record")]
+        self.record
+            .fed
+            .push(Fed::Output(bytes.to_vec(), performer.added.1));
         // Written into the storage of the prefix before last: normal text writes nothing.
         self.parser.write_replay_prefix(&mut self.pending_bytes);
         // Parser prefixes are replicated state even when no terminal operation
@@ -548,6 +562,8 @@ pub(crate) fn process(grid: &mut TerminalGrid, bytes: &[u8]) {
         replacement: &mut Vec::new(),
         replayer: None,
         replaying: false,
+        #[cfg(feature = "record")]
+        added: (Vec::new(), Vec::new()),
     };
     parser.advance(&mut performer, bytes);
 }
@@ -653,8 +669,10 @@ pub trait SequenceObserver {
     fn string_data(&mut self, _data: &[u8]) {}
 
     /// The streamed string ended: `completed` by its terminator, or cancelled (CAN, SUB, or an ESC
-    /// beginning something else). `grid` is as the bytes before the string left it.
-    fn string_end(&mut self, _grid: &TerminalGrid, _completed: bool) {}
+    /// beginning something else). `grid` is as the bytes before the string left it. What is
+    /// written to `after` (an image's cursor movement) the grid applies next, before the bytes
+    /// after the string, as it would a filter's replacement ([`FilterVerdict::Replace`]).
+    fn string_end(&mut self, _grid: &TerminalGrid, _completed: bool, _after: &mut Vec<u8>) {}
 
     /// The bytes of this chunk from `from` to `to` were no output the grid applied: a streamed
     /// string with its introducer and terminator, or the start of a sequence that might have begun
@@ -945,6 +963,10 @@ struct GridPerformer<'a, O: SequenceObserver> {
     /// Whether a replacement is being applied: no filter is consulted, nothing is streamed, and
     /// no span of the chunk is reported.
     replaying: bool,
+    /// What the observer added after the string that just ended, and the places in this chunk of
+    /// what it added before.
+    #[cfg(feature = "record")]
+    added: (Vec<u8>, Vec<(usize, Vec<u8>)>),
 }
 
 impl<O: SequenceObserver> Perform for GridPerformer<'_, O> {
@@ -982,12 +1004,22 @@ impl<O: SequenceObserver> Perform for GridPerformer<'_, O> {
 
     fn string_end(&mut self, completed: bool) {
         if !self.replaying {
-            self.observer.string_end(self.grid, completed);
+            self.observer
+                .string_end(self.grid, completed, self.replacement);
+            if !self.replacement.is_empty() {
+                #[cfg(feature = "record")]
+                self.added.0.clone_from(self.replacement);
+                self.replay();
+            }
         }
     }
 
     fn cut(&mut self, from: ChunkMark, to: usize) {
         if !self.replaying {
+            #[cfg(feature = "record")]
+            if !self.added.0.is_empty() {
+                self.added.1.push((to, std::mem::take(&mut self.added.0)));
+            }
             self.observer.cut(from, to);
         }
     }
@@ -1404,6 +1436,7 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
                         1 => self.grid.set_application_cursor(enabled),
                         6 => self.grid.set_origin_mode(enabled),
                         7 => self.grid.set_autowrap(enabled),
+                        80 => self.grid.sixel_modes_mut().display = enabled,
                         9 => self
                             .grid
                             .set_mouse_tracking_mode(MouseProtocolMode::Press, enabled),
@@ -1430,6 +1463,7 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
                         1015 => self.grid.set_mouse_urxvt_encoding(enabled),
                         2004 => self.grid.set_bracketed_paste(enabled),
                         2026 => self.grid.set_synchronized_update(enabled),
+                        8452 => self.grid.sixel_modes_mut().cursor_right = enabled,
                         _ => {}
                     }
                 }
@@ -1744,6 +1778,8 @@ mod tests {
             replacement: &mut stream.replacement,
             replayer: Some(&mut stream.replayer),
             replaying: false,
+            #[cfg(feature = "record")]
+            added: (Vec::new(), Vec::new()),
         };
         stream
             .parser
@@ -3300,6 +3336,50 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod string_end_tests {
+    use super::{SequenceObserver, TerminalGridStream};
+    use crate::{GridLimits, TerminalGrid};
+
+    /// Has the grid move down a line after each complete APC graphics string.
+    #[derive(Default)]
+    pub(super) struct Below {
+        ends: Vec<(usize, bool)>,
+        operations: usize,
+    }
+
+    impl SequenceObserver for Below {
+        const STREAMS_APC: bool = true;
+
+        fn operation(&mut self, _grid: &TerminalGrid) {
+            self.operations += 1;
+        }
+
+        fn string_end(&mut self, grid: &TerminalGrid, completed: bool, after: &mut Vec<u8>) {
+            self.ends.push((grid.cursor().row, completed));
+            if completed {
+                after.extend_from_slice(b"\x1bD");
+            }
+        }
+    }
+
+    #[test]
+    fn what_an_observer_adds_after_a_string_comes_before_the_bytes_after_it() {
+        let mut stream = TerminalGridStream::new(10, 3, GridLimits::default()).unwrap();
+        let mut observer = Below::default();
+        stream.process_observed(b"a\x1b_Gx\x1b\\b\x1b_Gx\x1b[mc", &mut observer);
+        // The second string was cancelled by the sequence after it: nothing was added.
+        assert_eq!(observer.ends, [(0, true), (1, false)]);
+        assert!(observer.operations > 0, "the movement is an operation");
+        assert_eq!(
+            crate::visible_text_lines(stream.grid(), 0, 3),
+            ["a         ", " bc       ", "          "]
+        );
+        let cursor = stream.grid().cursor();
+        assert_eq!((cursor.row, cursor.col), (1, 3));
+    }
+}
+
 #[cfg(all(test, feature = "record"))]
 mod record_tests {
     use super::TerminalGridStream;
@@ -3314,6 +3394,16 @@ mod record_tests {
         // A chunk split inside an escape sequence replays the same.
         stream.process(b"\x1b[3");
         stream.process(b"1mred");
+        assert_eq!(stream.check_record(), Ok(()));
+    }
+
+    #[test]
+    fn what_an_observer_adds_is_replayed_where_it_was_added() {
+        let mut stream = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
+        let mut observer = super::string_end_tests::Below::default();
+        stream.process_observed(b"one\x1b_Gx\x1b\\two\x1b_G", &mut observer);
+        stream.process_observed(b"x\x1b\\three", &mut observer);
+        assert_eq!(stream.grid().cursor().row, 2);
         assert_eq!(stream.check_record(), Ok(()));
     }
 

@@ -22,6 +22,8 @@ pub struct ITerm2Params {
     pub size: Option<u64>,
     /// Whether to preserve aspect ratio (default true).
     pub preserve_aspect_ratio: bool,
+    /// Whether the cursor stays where it is (`doNotMoveCursor=1`, which WezTerm added).
+    pub keeps_cursor: bool,
 }
 
 /// Parse the iTerm2 OSC 1337 body (bytes after "1337;File=" and before ST).
@@ -54,6 +56,7 @@ pub fn parse_body(body: &[u8]) -> Option<(ITerm2Params, Vec<u8>)> {
                     );
                 }
                 "size" => params.size = value.parse().ok(),
+                "doNotMoveCursor" => params.keeps_cursor = value == "1",
                 "preserveAspectRatio" => params.preserve_aspect_ratio = value != "0",
                 _ => {}
             }

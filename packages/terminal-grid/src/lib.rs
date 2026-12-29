@@ -62,7 +62,7 @@ pub use model::{
     MouseProtocolEncoding, MouseProtocolMode, PhysicalRow, ProjectedRows, ProtocolState,
     RegionHistoryScroll, ReplicaCursor, ResizedPositions, ScreenRowSource, ScreenRows,
     ScreenSelectionRow, SearchChunk, SearchMatch, SearchNumbering, SearchPlace, SearchStep,
-    SearchText, SelectionCell, TerminalGrid, TerminalGridError, ViewportScroll,
+    SearchText, SelectionCell, SixelModes, TerminalGrid, TerminalGridError, ViewportScroll,
     physical_row_is_blank, screen_row_places,
 };
 pub use parser::{

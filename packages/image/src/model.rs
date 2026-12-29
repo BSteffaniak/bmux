@@ -224,6 +224,9 @@ pub struct KittyPlacement {
     /// Which replies the program asked to suppress (`q`): 0 none, 1 successes, 2 all.
     #[serde(default)]
     pub quiet: u8,
+    /// Whether the cursor stays where it is (`C=1`, and always for placements not made at it).
+    #[serde(default)]
+    pub keeps_cursor: bool,
 }
 
 /// Where a Kitty transmission's bytes are (`t`).
@@ -266,6 +269,35 @@ pub struct KittySourceRect {
     pub y: u32,
     pub width: u32,
     pub height: u32,
+}
+
+/// How showing an image moves the text cursor from the cell at the image's top left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorMove {
+    pub down: u16,
+    pub right: u16,
+    /// Whether a cursor that would pass the last column goes to the start of the next line,
+    /// rather than staying in the last column.
+    pub wraps: bool,
+}
+
+impl CursorMove {
+    /// The movement as a program would write it, for a cursor in `column` of a screen `columns`
+    /// wide and `rows` high. Moving down scrolls at the bottom as line feeds do.
+    #[must_use]
+    pub fn sequence(self, column: usize, (columns, rows): (usize, usize)) -> Vec<u8> {
+        let wraps = self.wraps && column + usize::from(self.right) >= columns;
+        // To the bottom, and then a screenful: past that nothing more of the image is seen, and
+        // the size is the program's word.
+        let down = (usize::from(self.down) + usize::from(wraps)).min(rows.saturating_mul(2));
+        let mut sequence = b"\x1bD".repeat(down);
+        if wraps {
+            sequence.push(b'\r');
+        } else if self.right > 0 {
+            sequence.extend_from_slice(format!("\x1b[{}C", self.right).as_bytes());
+        }
+        sequence
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -398,5 +430,29 @@ impl ImageEvent {
             #[allow(unreachable_patterns)]
             _ => unreachable!(),
         }
+    }
+}
+
+#[cfg(test)]
+mod cursor_move_tests {
+    use super::CursorMove;
+
+    #[test]
+    fn a_cursor_move_is_written_as_a_program_would() {
+        let screen = (10, 4);
+        let sequence = |down, right, wraps, column| {
+            let bytes = CursorMove { down, right, wraps }.sequence(column, screen);
+            String::from_utf8(bytes).unwrap().replace('\x1b', "^")
+        };
+        assert_eq!(sequence(0, 0, true, 9), "");
+        assert_eq!(sequence(2, 0, true, 3), "^D^D");
+        assert_eq!(sequence(1, 6, true, 3), "^D^[6C");
+        assert_eq!(sequence(1, 7, true, 3), "^D^D\r");
+        assert_eq!(sequence(1, 7, false, 3), "^D^[7C");
+        // Two screens of rows show nothing of what comes after them.
+        assert_eq!(
+            sequence(u16::MAX, 1, true, 0),
+            format!("{}^[1C", "^D".repeat(8))
+        );
     }
 }
