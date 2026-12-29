@@ -906,8 +906,7 @@ impl Screen {
                 let name = dialog
                     .input
                     .as_ref()
-                    .map(|input| input.text().trim().to_owned())
-                    .unwrap_or_default();
+                    .map_or_default(|input| input.text().trim().to_owned());
                 let Some(editor) = &self.editor else { return };
                 if name.is_empty() {
                     dialog.problem = Some("It needs a name".to_owned());
