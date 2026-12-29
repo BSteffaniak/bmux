@@ -192,6 +192,7 @@ impl PairedHosts {
             last_runtime: None,
         };
         hosts.insert(&alias, host.clone())?;
+        crate::commands::forget(&self.paths.state_dir, &host.host_key);
         Ok((PairedHost::new(alias, &host), paired.route))
     }
 
