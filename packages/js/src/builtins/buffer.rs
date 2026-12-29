@@ -251,6 +251,10 @@ impl Runtime {
     /// Copies `count` bytes between buffers (`(buffer, offset)`, both in range), as if through
     /// a copy when they are one buffer.
     pub(crate) fn copy_bytes(&mut self, from: (Gc, usize), to: (Gc, usize), count: usize) {
+        if count == 0 {
+            // The places may be behind the end.
+            return;
+        }
         let is_shared = |b: &BufferData| b.shared.is_some();
         if self.buffer(from.0).is_some_and(is_shared) || self.buffer(to.0).is_some_and(is_shared) {
             let bytes = self

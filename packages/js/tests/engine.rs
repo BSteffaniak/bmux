@@ -1773,6 +1773,41 @@ fn chains_of_bound_functions_call_and_construct_the_innermost() {
 
 /// Each function runs often before its array changes, so what the loop remembers is tested.
 #[test]
+fn typed_arrays_are_filled_and_sliced_at_once() {
+    for buffer in ["ArrayBuffer", "SharedArrayBuffer"] {
+        for (code, expected) in [
+            ("new Int32Array(new B(24)).fill(-2, 1, -1)", "0,-2,-2,-2,-2,0"),
+            ("new Uint8Array(new B(8), 2, 5).fill(300)", "44,44,44,44,44"),
+            ("new Uint8Array((new Float64Array(new B(16)).fill(1.5, 1), new B(3))).fill(1, 2, 1)", "0,0,0"),
+            ("new BigInt64Array(new B(24)).fill(-1n, 1)", "0,-1,-1"),
+            ("new Uint16Array(new B(8)).fill(7, 9)", "0,0,0,0"),
+            // Longer than what is written at once to shared memory.
+            (
+                "(() => { const a = new Uint32Array(new B(12000), 4).fill(9, 1, 2998); return [a[0], a.indexOf(0, 1), a.lastIndexOf(9), a.length]; })()",
+                "0,2998,2997,2999",
+            ),
+            // Its buffer becomes shorter meanwhile.
+            (
+                "(() => { if (B !== ArrayBuffer) return '1,1,0,0'; const b = new B(4, { maxByteLength: 8 }), a = new Uint8Array(b);
+                   a.fill(1, { valueOf() { b.resize(2); return 0; } }); b.resize(4); return a; })()",
+                "1,1,0,0",
+            ),
+            ("(() => { const a = new Int16Array(new B(10), 2); a.set([1, 2, 3, 4]); return a.slice(1, -1); })()", "2,3"),
+            ("new Uint8Array(new B(4)).slice(3, 1).length", "0"),
+            // Into another part of the same memory: front to back.
+            (
+                "(() => { const b = new B(8), a = new Uint8Array(b); a.set([1, 2, 3, 4]);
+                   a.constructor = { [Symbol.species]: function () { return new Uint8Array(b, 1); } };
+                   a.slice(0, 4); return a; })()",
+                "1,1,1,1,1,0,0,0",
+            ),
+        ] {
+            check(&format!("{{ const B = {buffer}; String({code}) }}"), expected);
+        }
+    }
+}
+
+#[test]
 fn typed_arrays_that_change_in_a_loop() {
     // The lengths it saw, and what it read from three turns before the change on.
     let tools = "const seen = (all) => all.filter((x, i) => x !== all[i - 1]).join('>');

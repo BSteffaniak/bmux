@@ -1,6 +1,7 @@
 //! `%TypedArray%`, the eleven typed array constructors, and the integer-indexed element model.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::iterator::create_array_iterator;
 use super::{arg, getter, incompatible};
@@ -185,11 +186,15 @@ impl Runtime {
     /// Element `i` of a typed array if there is one and it is a number.
     #[inline(never)] // The loop of the interpreter stays small.
     pub(crate) fn ta_read(&self, g: Gc, i: u32) -> Option<Val> {
-        let (kind, buffer, at) = self.ta_place(g, i as usize)?;
-        let data = self.buffer(buffer)?;
-        let n = match data.bytes.get(at.clone()) {
-            Some(bytes) => decode_number(kind, bytes)?,
-            None => decode_number(kind, &shared_element(data, &at)?[..at.len()])?,
+        let (t, data) = self.ta_parts(g)?;
+        if i as usize >= t.length_in(data)? {
+            return None;
+        }
+        let size = t.kind.size();
+        let at = t.offset + i as usize * size;
+        let n = match data.bytes.get(at..at + size) {
+            Some(bytes) => decode_number(t.kind, bytes)?,
+            None => decode_number(t.kind, &shared_element(data, &(at..at + size))?[..size])?,
         };
         Some(Val::number(n))
     }
@@ -213,6 +218,15 @@ impl Runtime {
             return true;
         }
         put_shared(data, at.start, raw)
+    }
+
+    /// Whether two buffers have no byte in common.
+    fn is_copied_at_once(&self, from: Gc, to: Gc) -> bool {
+        let shared = |g| self.buffer(g).and_then(|b| b.shared.as_ref());
+        from != to
+            && !shared(from)
+                .zip(shared(to))
+                .is_some_and(|(from, to)| Arc::ptr_eq(from, to))
     }
 
     /// The `length` of a typed array if `getter` is the function that gives it.
@@ -915,6 +929,29 @@ fn predicate(rt: &mut Runtime, this: &Value, args: &[Value], pred: Pred) -> JsRe
     })
 }
 
+/// Repeats `element` in `range`, whose bytes are there.
+fn fill_bytes(buffer: &mut BufferData, range: Range<usize>, element: &[u8]) {
+    let repeat = |bytes: &mut [u8]| {
+        bytes[..element.len()].copy_from_slice(element);
+        let mut done = element.len();
+        while done < bytes.len() {
+            let count = done.min(bytes.len() - done);
+            bytes.copy_within(..count, done);
+            done += count;
+        }
+    };
+    if let Some(bytes) = buffer.bytes.get_mut(range.clone()) {
+        repeat(bytes);
+        return;
+    }
+    // What threads share is written from a part of it.
+    let mut part = vec![0; range.len().min(4096)];
+    repeat(&mut part);
+    for at in range.clone().step_by(part.len()) {
+        buffer.put(at, &part[..part.len().min(range.end - at)]);
+    }
+}
+
 fn fill(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
     let (g, t, len) = validate(rt, this, "TypedArray.prototype.fill")?;
     let v = to_element(rt, t.kind, &arg(args, 0))?;
@@ -923,9 +960,13 @@ fn fill(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> Js
     let Some(new_len) = rt.ta_length(g) else {
         return rt.type_error("typed array is detached or out of bounds");
     };
-    for k in start..end.min(new_len) {
-        rt.loop_tick(k as u64)?;
-        rt.ta_put(g, k, &v);
+    let end = end.min(new_len);
+    if start < end {
+        let element = encode(t.kind, &v, &rt.heap);
+        let range = t.offset + start * element.len()..t.offset + end * element.len();
+        if let Some(b) = rt.buffer_mut(t.buffer) {
+            fill_bytes(b, range, &element);
+        }
     }
     Ok(Value::Object(g))
 }
@@ -1198,12 +1239,19 @@ fn slice(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> J
         let at = rt.typed_array(a).map(|x| x.kind);
         if at == Some(t.kind) {
             // Byte-wise copy for identical element types.
-            // Byte-wise, front to back (the source and target may share a buffer).
             let size = t.kind.size();
             let ad = rt.typed_array(a).expect("typed array");
             let mut src = t.offset + start * size;
             let mut dst = ad.offset;
-            let stop = dst + end.saturating_sub(start) * size;
+            let count = end.saturating_sub(start) * size;
+            if rt.is_copied_at_once(t.buffer, ad.buffer) {
+                let room = |buffer, at| rt.buffer(buffer).map_or(0, |b| b.len().saturating_sub(at));
+                let count = count.min(room(t.buffer, src)).min(room(ad.buffer, dst));
+                rt.copy_bytes((t.buffer, src), (ad.buffer, dst), count);
+                return Ok(Value::Object(a));
+            }
+            // Front to back: parts of the source may be written before they are read.
+            let stop = dst + count;
             while dst < stop {
                 let byte = rt.buffer(t.buffer).and_then(|b| b.get(src..src + 1));
                 let Some(byte) = byte.map(|byte| byte[0]) else {
