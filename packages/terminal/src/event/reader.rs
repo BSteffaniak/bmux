@@ -304,9 +304,8 @@ fn on_host<R>(operation: impl FnOnce(&mut Reader) -> R) -> Option<R> {
         return None;
     }
     let mut reader = READER.lock().unwrap_or_else(PoisonError::into_inner);
-    let reader = reader.get_or_insert_with(Reader::new);
     Some(switchy_time::simulator::with_real_time(|| {
-        operation(reader)
+        operation(reader.get_or_insert_with(Reader::new))
     }))
 }
 
