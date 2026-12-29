@@ -17,7 +17,8 @@ use std::time::Duration;
 use crate::models::{
     Activation, CellPoint, CellRect, ComputedStyle, ConsoleMessage, Dirty, DispatchFlags,
     DispatchInit, DispatchStep, ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot,
-    ListenOptions, NodeId, PixelSize, RasterImage, SnapshotRequest, Viewport,
+    ListenOptions, NodeId, NodeInit, PixelSize, QualifiedAttribute, RasterImage, SnapshotRequest,
+    Viewport,
 };
 pub use crate::models::{DomEvent, EventDetail};
 
@@ -37,6 +38,8 @@ pub enum NodeKind {
     Element,
     /// A text node.
     Text,
+    /// A CDATA section (of an XML document).
+    CData,
     /// A comment.
     Comment,
     /// A document type.
@@ -111,14 +114,59 @@ pub trait Dom {
         let _ = iterator;
     }
 
+    /// The document a node belongs to: this one, or an inert one, such as that of the
+    /// contents of templates (a document belongs to itself).
+    fn node_document(&self, node: NodeId) -> Option<NodeId>;
+
+    /// Whether a node is in a document, this one or an inert one.
+    fn is_in_document(&self, node: NodeId) -> bool;
+
+    /// A new empty document next to this one, for HTML or for XML. It is inert: nothing in it
+    /// is shown, runs or loads.
+    fn create_document(&mut self, html: bool) -> NodeId;
+
+    /// A new inert document of `html`, whose templates may declare shadow roots when
+    /// `shadow_roots`.
+    fn parse_document(&mut self, html: &str, shadow_roots: bool) -> NodeId;
+
+    /// Move a node, with what is in it, from its parent and its document to `document`.
+    fn adopt(&mut self, node: NodeId, document: NodeId);
+
+    /// A new detached node of `document`; `None` when its name or data is not valid.
+    fn create_node(&mut self, document: NodeId, init: NodeInit<'_>) -> Option<NodeId>;
+
+    /// The names of a node: the prefix and the local name of an element (in their case), the
+    /// name, the public and the system identifier of a document type, the target of a
+    /// processing instruction.
+    fn names(&self, node: NodeId) -> Vec<String>;
+
+    /// The attributes of an element with their namespaces.
+    fn attributes(&self, node: NodeId) -> Vec<QualifiedAttribute>;
+
+    /// Set the attribute with a namespace and the local part of a name, which may have a
+    /// prefix.
+    ///
+    /// # Errors
+    ///
+    /// * The node is no element, or the name does not go with the namespace.
+    fn set_attribute_ns(
+        &mut self,
+        node: NodeId,
+        namespace: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), HtmlError>;
+
     /// The fragment that holds the contents of a `template` element. They are not its
-    /// children, and not in the document.
+    /// children, and not in the document. Or the inert document that the contents of the
+    /// templates of a document belong to, once there is one.
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {
         let _ = node;
         None
     }
 
-    /// The `template` element whose contents the fragment `node` holds.
+    /// The `template` element whose contents the fragment `node` holds, or the document whose
+    /// templates' contents belong to the document `node`.
     fn template_host(&self, node: NodeId) -> Option<NodeId> {
         let _ = node;
         None
@@ -224,7 +272,7 @@ pub trait Dom {
     /// * The node does not exist or is not an element.
     fn set_inner_html(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError>;
 
-    /// Whether a node is in the document.
+    /// Whether a node is in the document (this one, not an inert one).
     fn is_connected(&self, node: NodeId) -> bool {
         let document = self.document();
         let mut current = Some(node);

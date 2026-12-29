@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use bmux_html_models::{
     ConsoleLevel, DispatchFlags, DispatchInit, DispatchStep, EventTargetId, ListenOptions, NodeId,
-    Viewport,
+    NodeInit, QualifiedAttribute, Viewport,
 };
 
 /// The DOM `nodeType` of an element.
@@ -46,6 +46,8 @@ impl std::fmt::Debug for FrameDocument {
 pub const ELEMENT_NODE: u16 = 1;
 /// The DOM `nodeType` of a text node.
 pub const TEXT_NODE: u16 = 3;
+/// The DOM `nodeType` of a CDATA section.
+pub const CDATA_SECTION_NODE: u16 = 4;
 /// The DOM `nodeType` of a comment.
 pub const COMMENT_NODE: u16 = 8;
 /// The DOM `nodeType` of a document.
@@ -171,9 +173,11 @@ pub trait WebHost {
     /// A node's children in tree order.
     fn children(&self, node: NodeId) -> Vec<NodeId>;
     /// The fragment that holds the contents of a `template` element (its `nodeType` is
-    /// [`crate::DOCUMENT_FRAGMENT_NODE`]); they are not its children.
+    /// [`crate::DOCUMENT_FRAGMENT_NODE`]); they are not its children. Or the inert document
+    /// that the contents of the templates of a document belong to, once there is one.
     fn template_contents(&self, node: NodeId) -> Option<NodeId>;
-    /// The `template` element whose contents the fragment `node` holds.
+    /// The `template` element whose contents the fragment `node` holds, or the document whose
+    /// templates' contents belong to the document `node`.
     fn template_host(&self, node: NodeId) -> Option<NodeId>;
     /// All that goes when `node` is released: its children and its template contents.
     fn owned(&self, node: NodeId) -> Vec<NodeId> {
@@ -202,8 +206,26 @@ pub trait WebHost {
     fn move_node_iterator(&self, iterator: u64, node: NodeId, before: bool);
     /// Forget a place.
     fn drop_node_iterator(&self, iterator: u64);
-    /// Whether a node is in the document.
+    /// Whether a node is in the document (this one, not an inert one).
     fn is_connected(&self, node: NodeId) -> bool;
+    /// Whether a node is in a document, this one or an inert one.
+    fn is_in_document(&self, node: NodeId) -> bool;
+    /// The document a node belongs to (a document belongs to itself).
+    fn node_document(&self, node: NodeId) -> Option<NodeId>;
+    /// A new empty document, for HTML or for XML. It is inert: nothing in it is shown, runs
+    /// or loads.
+    fn create_document(&self, html: bool) -> NodeId;
+    /// A new inert document of `html`, whose templates may declare shadow roots when
+    /// `shadow_roots`; `None` when the page's memory is full.
+    fn parse_document(&self, html: &str, shadow_roots: bool) -> Option<NodeId>;
+    /// Move a node, with what is in it, from its parent and its document to `document`.
+    fn adopt(&self, node: NodeId, document: NodeId);
+    /// A new detached node of `document`; `None` when its name or data is not valid.
+    fn create_node(&self, document: NodeId, init: NodeInit<'_>) -> Option<NodeId>;
+    /// The names of a node: the prefix and the local name of an element (in their case), the
+    /// name, the public and the system identifier of a document type, the target of a
+    /// processing instruction.
+    fn names(&self, node: NodeId) -> Vec<String>;
     /// A new detached HTML element.
     fn create_element(&self, tag: &str) -> NodeId;
     /// A new detached element in `namespace`.
@@ -239,6 +261,22 @@ pub trait WebHost {
     ///
     /// * The node does not exist.
     fn set_attribute(&self, node: NodeId, name: &str, value: &str) -> Result<(), String>;
+    /// The attributes of an element with their namespaces.
+    fn attributes(&self, node: NodeId) -> Vec<QualifiedAttribute>;
+    /// Set the attribute with a namespace and the local part of a name, which may have a
+    /// prefix.
+    ///
+    /// # Errors
+    ///
+    /// * The node is no element, or the name does not go with the namespace (the name of the
+    ///   `DOMException`).
+    fn set_attribute_ns(
+        &self,
+        node: NodeId,
+        namespace: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), String>;
     /// Remove an attribute.
     fn remove_attribute(&self, node: NodeId, name: &str);
     /// An element's attribute names in order.

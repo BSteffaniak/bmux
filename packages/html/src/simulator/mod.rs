@@ -10,6 +10,7 @@
 //! Consumers test against it so their tests do not depend on a real engine's
 //! behavior or build time.
 
+mod documents;
 mod events;
 mod iterators;
 mod parse;
@@ -25,8 +26,8 @@ use crate::models::{
     Anchor, BorderEdge, Borders, CellPoint, CellRect, ComputedStyle, Dirty, DispatchFlags,
     DispatchInit, DispatchStep, ErrorKind, EventTargetId, FocusRole, Focusable, HtmlError,
     IslandId, IslandKind, IslandSource, LayoutBox, LayoutSnapshot, LineStyle, LinkRegion,
-    ListenOptions, NodeId, PixelSize, RasterImage, RasterIsland, Rgba, Rule, RuleAxis, TextCluster,
-    TextRun, TextRunKind, TextStyle, Viewport,
+    ListenOptions, NodeId, NodeInit, PixelSize, QualifiedAttribute, RasterImage, RasterIsland,
+    Rgba, Rule, RuleAxis, TextCluster, TextRun, TextRunKind, TextStyle, Viewport,
 };
 use crate::raster::scale_pixels;
 use crate::seams::{
@@ -125,16 +126,24 @@ pub struct SimulatorOptions {
 #[derive(Debug, Clone)]
 struct SimNode {
     kind: NodeKind,
+    /// The document it belongs to.
+    document: u64,
     tag: String,
+    /// The prefix of its name.
+    prefix: String,
     /// The element's namespace when not HTML.
     namespace: Option<String>,
     attrs: Vec<(String, String)>,
+    /// The namespaces of attributes that have one, by their names.
+    attr_namespaces: BTreeMap<String, String>,
     text: String,
     parent: Option<u64>,
     children: Vec<u64>,
-    /// The fragment with the contents, of a template.
+    /// The fragment with the contents, of a template; of a document, the one that the
+    /// contents of its templates belong to.
     contents: Option<u64>,
-    /// The template that this fragment has the contents of.
+    /// The template that this fragment has the contents of, or the document that this one is
+    /// for the templates' contents of.
     host: Option<u64>,
     style: BTreeMap<String, String>,
 }
@@ -143,9 +152,12 @@ impl SimNode {
     const fn new(kind: NodeKind) -> Self {
         Self {
             kind,
+            document: DOCUMENT,
             tag: String::new(),
+            prefix: String::new(),
             namespace: None,
             attrs: Vec::new(),
+            attr_namespaces: BTreeMap::new(),
             text: String::new(),
             parent: None,
             children: Vec::new(),
@@ -294,8 +306,11 @@ impl SimulatorPage {
         let is_template = |node: &SimNode| node.tag == "template" && node.namespace.is_none();
         if self.nodes.get(&id).is_some_and(is_template) {
             let contents = self.alloc(NodeKind::Fragment);
+            let document = self.nodes.get(&id).map_or(DOCUMENT, |node| node.document);
+            let document = self.contents_document(document);
             if let Some(node) = self.nodes.get_mut(&contents) {
                 node.host = Some(id);
+                node.document = document;
             }
             if let Some(node) = self.nodes.get_mut(&id) {
                 node.contents = Some(contents);
@@ -363,6 +378,9 @@ impl SimulatorPage {
 
     fn attach(&mut self, parent: u64, child: u64, before: Option<u64>) {
         self.detach(child);
+        if let Some(document) = self.nodes.get(&parent).map(|node| node.document) {
+            self.adopt_into(child, document);
+        }
         if let Some(node) = self.nodes.get_mut(&child) {
             node.parent = Some(parent);
         }
@@ -443,7 +461,7 @@ impl SimulatorPage {
             return;
         };
         match node.kind {
-            NodeKind::Text => out.push_str(&node.text),
+            NodeKind::Text | NodeKind::CData => out.push_str(&node.text),
             NodeKind::Element | NodeKind::Document | NodeKind::Fragment => {
                 for &child in &node.children {
                     self.text_of(child, out);
@@ -693,6 +711,64 @@ impl Dom for SimulatorPage {
         self.iterators.remove(iterator);
     }
 
+    fn node_document(&self, node: NodeId) -> Option<NodeId> {
+        self.nodes.get(&node.0).map(|node| NodeId(node.document))
+    }
+
+    fn is_in_document(&self, node: NodeId) -> bool {
+        let root = self.root(node.0);
+        self.kind(NodeId(root)) == Some(NodeKind::Document)
+    }
+
+    fn create_document(&mut self, _html: bool) -> NodeId {
+        NodeId(self.new_document())
+    }
+
+    fn parse_document(&mut self, html: &str, _shadow_roots: bool) -> NodeId {
+        let document = self.new_document();
+        let start = html.trim_start().get(..9).unwrap_or_default();
+        if !start.eq_ignore_ascii_case("<!doctype")
+            && let Some(node) = self.nodes.get_mut(&document)
+        {
+            node.tag = "quirks".to_string();
+        }
+        for parsed in parse::parse_whole_document(html) {
+            let child = self.build(parsed, None);
+            self.attach(document, child, None);
+        }
+        NodeId(document)
+    }
+
+    fn adopt(&mut self, node: NodeId, document: NodeId) {
+        self.detach(node.0);
+        self.adopt_into(node.0, document.0);
+    }
+
+    fn create_node(&mut self, document: NodeId, init: NodeInit<'_>) -> Option<NodeId> {
+        self.new_node(document.0, init).map(NodeId)
+    }
+
+    fn names(&self, node: NodeId) -> Vec<String> {
+        self.nodes.get(&node.0).map_or_default(documents::names)
+    }
+
+    fn attributes(&self, node: NodeId) -> Vec<QualifiedAttribute> {
+        self.nodes
+            .get(&node.0)
+            .map_or_default(documents::attributes)
+    }
+
+    fn set_attribute_ns(
+        &mut self,
+        node: NodeId,
+        namespace: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), HtmlError> {
+        let name = self.name_in(node, namespace, name)?;
+        self.set_attribute(node, &name, value)
+    }
+
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {
         self.contents(node.0).map(NodeId)
     }
@@ -722,7 +798,10 @@ impl Dom for SimulatorPage {
     }
 
     fn text_content(&self, node: NodeId) -> String {
-        if self.kind(node) == Some(NodeKind::Comment) {
+        if matches!(
+            self.kind(node),
+            Some(NodeKind::Comment | NodeKind::ProcessingInstruction)
+        ) {
             return self.nodes[&node.0].text.clone();
         }
         let mut out = String::new();
@@ -777,13 +856,19 @@ impl Dom for SimulatorPage {
     }
 
     fn create_element_ns(&mut self, namespace: &str, tag: &str) -> NodeId {
-        if namespace == crate::seams::HTML_NAMESPACE || namespace.is_empty() {
-            return self.create_element(tag);
+        let (prefix, tag) = tag.split_once(':').unwrap_or(("", tag));
+        if namespace == crate::seams::HTML_NAMESPACE {
+            let id = self.create_element(tag);
+            if let Some(node) = self.nodes.get_mut(&id.0) {
+                node.prefix = prefix.to_string();
+            }
+            return id;
         }
         let id = self.alloc(NodeKind::Element);
         if let Some(node) = self.nodes.get_mut(&id) {
             // Foreign elements keep their case (`foreignObject`, `linearGradient`).
             node.tag = tag.to_string();
+            node.prefix = prefix.to_string();
             node.namespace = Some(namespace.to_string());
         }
         self.record(DomOperation::CreateElement {
@@ -918,6 +1003,7 @@ impl Dom for SimulatorPage {
         let name = attribute_key(self.element(node)?, name);
         if let Some(element) = self.nodes.get_mut(&node.0) {
             element.attrs.retain(|(key, _)| *key != name);
+            element.attr_namespaces.remove(&name);
         }
         self.dirty = true;
         self.record(DomOperation::RemoveAttribute { node, name });
@@ -928,7 +1014,10 @@ impl Dom for SimulatorPage {
         let kind = self
             .kind(node)
             .ok_or_else(|| HtmlError::new(ErrorKind::NotFound, format!("no node {node}")))?;
-        if matches!(kind, NodeKind::Text | NodeKind::Comment) {
+        if matches!(
+            kind,
+            NodeKind::Text | NodeKind::CData | NodeKind::Comment | NodeKind::ProcessingInstruction
+        ) {
             if let Some(entry) = self.nodes.get_mut(&node.0) {
                 entry.text = text.to_string();
             }
@@ -956,7 +1045,7 @@ impl Dom for SimulatorPage {
         let detached_root = self.nodes.get(&node.0).is_some_and(|entry| {
             entry.parent.is_none() && entry.host.is_none() && node.0 != DOCUMENT
         });
-        if detached_root && !self.connected(node.0) {
+        if detached_root && !self.connected(node.0) && !self.has_strays(node.0) {
             let mut subtree = vec![node.0];
             while let Some(id) = subtree.pop() {
                 if let Some(entry) = self.nodes.remove(&id) {

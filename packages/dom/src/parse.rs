@@ -636,12 +636,38 @@ impl Dom {
 
     /// Parse a whole HTML document from bytes into a new document of this arena.
     pub fn parse_html_document(&mut self, bytes: &[u8], opts: ParseOpts) -> NodeId {
+        self.parse_into_new_document(opts, true, |parser| parser.feed(bytes))
+    }
+
+    /// Parse a whole HTML document from text into a new document of this arena, as
+    /// `DOMParser` does. Scripts do not run, and `noscript` holds markup.
+    pub fn parse_html_text(&mut self, markup: &str, declarative_shadow_roots: bool) -> NodeId {
+        let opts = ParseOpts {
+            tree_builder: TreeBuilderOpts {
+                scripting_enabled: false,
+                ..TreeBuilderOpts::default()
+            },
+            ..ParseOpts::default()
+        };
+        let document = self.parse_into_new_document(opts, declarative_shadow_roots, |parser| {
+            parser.feed_str(markup)
+        });
+        self.mark_scripts_started(document);
+        document
+    }
+
+    fn parse_into_new_document(
+        &mut self,
+        opts: ParseOpts,
+        declarative_shadow_roots: bool,
+        feed: impl FnOnce(&mut Parser<DomSink<'_>>) -> ParseStatus<NodeId>,
+    ) -> NodeId {
         let document = self.create_document(true);
         if let Some(d) = self.document_data_mut(document) {
-            d.allow_declarative_shadow_roots = true;
+            d.allow_declarative_shadow_roots = declarative_shadow_roots;
         }
         let mut parser = Parser::new(DomSink::new(self, document), opts);
-        let mut status = parser.feed(bytes);
+        let mut status = feed(&mut parser);
         loop {
             status = match status {
                 ParseStatus::Script(_) => parser.resume(),
@@ -720,15 +746,7 @@ impl Dom {
             }
         }
         // Scripts from fragment parsing never run.
-        let scripts: Vec<NodeId> = self
-            .descendants(fragment)
-            .filter(|&d| self.is_html_element(d, "script"))
-            .collect();
-        for script in scripts {
-            if let Some(data) = self.element_data_mut(script) {
-                data.script.already_started = true;
-            }
-        }
+        self.mark_scripts_started(fragment);
         let _ = self.free(temp);
         // The changes in the document just freed are of no use to the styles: what was parsed
         // is new wherever it is inserted. (Past the limit all is kept, so that the host sees
@@ -737,6 +755,19 @@ impl Dom {
             self.drop_invalidations(noted);
         }
         fragment
+    }
+
+    /// Have the scripts below `root` never run.
+    fn mark_scripts_started(&mut self, root: NodeId) {
+        let scripts: Vec<NodeId> = self
+            .descendants(root)
+            .filter(|&d| self.is_html_element(d, "script"))
+            .collect();
+        for script in scripts {
+            if let Some(data) = self.element_data_mut(script) {
+                data.script.already_started = true;
+            }
+        }
     }
 
     fn parser_name_and_attrs(&self, element: NodeId) -> (PQualName, Vec<PAttribute>) {

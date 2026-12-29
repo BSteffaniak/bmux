@@ -62,7 +62,7 @@
   // The tests only want its shared memory.
   self.WebAssembly ??= { Memory: class { buffer = new SharedArrayBuffer(65536); } };
   Object.assign(self, {
-    test(callback, name) {
+    test(callback, name = globalThis.document?.title) {
       const test = new Test(name);
       test.step(callback, test, test);
       test.done();
@@ -73,6 +73,7 @@
       if (callback) test.step(callback, test, test);
       return test;
     },
+    generate_tests(callback, tests) { for (const [name, ...args] of tests) self.test(() => callback(...args), name); },
     // One after another, as testharness.js does.
     promise_test(callback, name) { waiting.push({ callback, name }); },
     step_timeout: setTimeout,

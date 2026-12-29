@@ -6,7 +6,8 @@ revision `3a047195e4f0495c684b970a61523c9f66ccafad` (BSD 3-Clause, see
 `*.any.js` files and the scripts they name, from `streams/`,
 `encoding/streams/`,
 `compression/`, `fetch/api/`, `FileAPI/` and `xhr/formdata/`, and all of
-`dom/traversal/` with the files it names, under the same
+`dom/traversal/` and most of `domparsing/` with the files they name, under the
+same
 paths. `harness.js` and `mod.rs` are ours: the
 part of
 `testharness.js` that these need, and what the tests of `bmux_js_host` and
@@ -25,9 +26,12 @@ Not copied:
 - Those of `fetch/`, `FileAPI/` and `xhr/` that need the tests' server or a document. (The
   harness itself answers the forms' `echo-content.py`.)
 
-- Of `dom/traversal/`: `NodeIterator.html`, `NodeIterator-removal.html` and `TreeWalker.html`,
-  which need documents of `document.implementation`, and
-  `TreeWalker-acceptNode-filter-cross-realm-null-browsing-context.html`, which loads a frame.
+- Of `dom/traversal/`: `TreeWalker-acceptNode-filter-cross-realm-null-browsing-context.html`,
+  which loads a frame.
+- Of `domparsing/`: those that load a frame, navigate, or are themselves XML (`.xhtml`), the
+  crash tests, which report nothing, `createContextualFragment*`,
+  `DOMParser-parseFromString-encoding.html`, which needs a page that is not UTF-8, and
+  `innerhtml-mxss.sub.html`, which the tests' server completes.
 
 To refresh, download each path from
 `https://raw.githubusercontent.com/web-platform-tests/wpt/<revision>/<path>`

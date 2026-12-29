@@ -3,7 +3,7 @@
 //! The facade's `NodeId(u64)` is `bmux_dom::NodeId::to_bits()`, so ids are never reused within
 //! a document (generations make a freed slot's next id differ).
 
-use crate::models::{ErrorKind, HtmlError, NodeId};
+use crate::models::{ErrorKind, HtmlError, NodeId, NodeInit, QualifiedAttribute};
 use crate::seams::{Dom, HTML_NAMESPACE, NodeKind};
 use bmux_dom::{Dom as Arena, DomError, IteratorId, NodeData, NodeId as Id};
 
@@ -95,16 +95,114 @@ impl Dom for NativeDom {
     }
 
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {
+        let id = self.id(node)?;
+        match &self.dom.node(id).data {
+            NodeData::Element(data) => data.template_contents.map(ext),
+            NodeData::Document(_) => self.dom.template_owner(id).map(ext),
+            _ => None,
+        }
+    }
+
+    fn node_document(&self, node: NodeId) -> Option<NodeId> {
+        self.id(node).map(|id| ext(self.dom.node_document(id)))
+    }
+
+    fn is_in_document(&self, node: NodeId) -> bool {
+        self.id(node).is_some_and(|id| self.dom.is_in_document(id))
+    }
+
+    fn create_document(&mut self, html: bool) -> NodeId {
+        ext(self.dom.create_document(html))
+    }
+
+    fn parse_document(&mut self, html: &str, shadow_roots: bool) -> NodeId {
+        ext(self.dom.parse_html_text(html, shadow_roots))
+    }
+
+    fn adopt(&mut self, node: NodeId, document: NodeId) {
+        if let (Some(node), Some(document)) = (self.id(node), self.id(document)) {
+            let _ = self.dom.adopt_node(document, node);
+        }
+    }
+
+    fn create_node(&mut self, document: NodeId, init: NodeInit<'_>) -> Option<NodeId> {
+        let document = self.id(document)?;
+        let node = match init {
+            NodeInit::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => self
+                .dom
+                .create_document_type(document, name, public_id, system_id),
+            NodeInit::ProcessingInstruction { target, data } => self
+                .dom
+                .create_processing_instruction(document, target, data),
+            NodeInit::CData(data) => self.dom.create_cdata_section(document, data),
+        };
+        node.ok().map(ext)
+    }
+
+    fn names(&self, node: NodeId) -> Vec<String> {
+        let Some(id) = self.id(node) else {
+            return Vec::new();
+        };
+        match &self.dom.node(id).data {
+            NodeData::Element(_) => [self.dom.prefix(id), self.dom.local_name(id)]
+                .map(|name| name.unwrap_or_default().to_string())
+                .to_vec(),
+            NodeData::Doctype(data) => vec![
+                data.name.clone(),
+                data.public_id.clone(),
+                data.system_id.clone(),
+            ],
+            NodeData::ProcessingInstruction { target, .. } => vec![target.clone()],
+            NodeData::Document(data)
+                if data.quirks_mode == bmux_html_parser::QuirksMode::Quirks =>
+            {
+                vec!["BackCompat".to_string()]
+            }
+            NodeData::Document(_) => vec!["CSS1Compat".to_string()],
+            _ => Vec::new(),
+        }
+    }
+
+    fn attributes(&self, node: NodeId) -> Vec<QualifiedAttribute> {
+        self.id(node).map_or_default(|id| {
+            let attributes = self.dom.attributes(id).iter();
+            attributes
+                .map(|attribute| QualifiedAttribute {
+                    name: self.dom.attr_qualified_name(attribute),
+                    namespace: self
+                        .dom
+                        .attr_namespace(attribute)
+                        .unwrap_or_default()
+                        .to_string(),
+                    value: attribute.value.clone(),
+                })
+                .collect()
+        })
+    }
+
+    fn set_attribute_ns(
+        &mut self,
+        node: NodeId,
+        namespace: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), HtmlError> {
+        let id = self.require(node)?;
+        let namespace = Some(namespace).filter(|namespace| !namespace.is_empty());
         self.dom
-            .node(self.id(node)?)
-            .element()?
-            .template_contents
-            .map(ext)
+            .set_attribute_ns(id, namespace, name, value)
+            .map_err(|error| HtmlError::new(ErrorKind::NotFound, error.name()))
     }
 
     fn template_host(&self, node: NodeId) -> Option<NodeId> {
-        match self.dom.node(self.id(node)?).data {
+        let id = self.id(node)?;
+        match &self.dom.node(id).data {
             NodeData::Fragment { host } => host.map(ext),
+            NodeData::Document(_) => self.dom.template_owner_of(id).map(ext),
             _ => None,
         }
     }
@@ -114,7 +212,8 @@ impl Dom for NativeDom {
         Some(match self.dom.node(id).data {
             NodeData::Document(_) => NodeKind::Document,
             NodeData::Element(_) => NodeKind::Element,
-            NodeData::Text(_) | NodeData::CData(_) => NodeKind::Text,
+            NodeData::Text(_) => NodeKind::Text,
+            NodeData::CData(_) => NodeKind::CData,
             NodeData::Comment(_) => NodeKind::Comment,
             NodeData::Doctype(_) => NodeKind::Doctype,
             NodeData::ProcessingInstruction { .. } => NodeKind::ProcessingInstruction,
@@ -125,7 +224,7 @@ impl Dom for NativeDom {
     fn tag_name(&self, node: NodeId) -> Option<String> {
         self.id(node)
             .and_then(|id| self.dom.local_name(id))
-            .map(str::to_ascii_lowercase)
+            .map(ToString::to_string)
     }
 
     fn attribute(&self, node: NodeId, name: &str) -> Option<String> {

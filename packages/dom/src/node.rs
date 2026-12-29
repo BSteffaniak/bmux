@@ -298,8 +298,10 @@ pub struct DocumentData {
     pub allow_declarative_shadow_roots: bool,
     /// The document's inert template contents owner document, once created.
     pub(crate) template_owner: Option<NodeId>,
-    /// Whether this is itself a template contents owner document.
-    pub(crate) is_template_owner: bool,
+    /// The document whose template contents owner document this is.
+    pub(crate) template_owner_of: Option<NodeId>,
+    /// How many other nodes belong to this document (not counted for the main document).
+    pub(crate) nodes: usize,
     /// The focused element.
     pub(crate) focused: Option<NodeId>,
     /// The hovered element.

@@ -27,8 +27,8 @@ use crate::assets::{AssetLoader, DocumentResponse};
 use crate::console::{ConsoleBuffer, bounded};
 use crate::models::{
     Activation, CellPoint, ConsoleLevel, ConsoleMessage, Dirty, DispatchFlags, DispatchInit,
-    DispatchStep, ErrorKind, EventTargetId, HtmlError, ListenOptions, NodeId, PixelSize,
-    RasterImage, ResourceLimits, Viewport,
+    DispatchStep, ErrorKind, EventTargetId, HtmlError, ListenOptions, NodeId, NodeInit, PixelSize,
+    QualifiedAttribute, RasterImage, ResourceLimits, Viewport,
 };
 use crate::page_memory::{MemoryShare, PageMemory};
 use crate::script::ScriptHooks;
@@ -442,6 +442,7 @@ impl WebHost for PageHost {
         self.page.borrow().kind(node).map(|kind| match kind {
             NodeKind::Element => bmux_web_api::ELEMENT_NODE,
             NodeKind::Text => bmux_web_api::TEXT_NODE,
+            NodeKind::CData => bmux_web_api::CDATA_SECTION_NODE,
             NodeKind::Comment => bmux_web_api::COMMENT_NODE,
             NodeKind::Document => bmux_web_api::DOCUMENT_NODE,
             NodeKind::Fragment => bmux_web_api::DOCUMENT_FRAGMENT_NODE,
@@ -511,6 +512,78 @@ impl WebHost for PageHost {
 
     fn is_connected(&self, node: NodeId) -> bool {
         self.page.borrow().is_connected(node)
+    }
+
+    fn is_in_document(&self, node: NodeId) -> bool {
+        self.page.borrow().is_in_document(node)
+    }
+
+    fn node_document(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().node_document(node)
+    }
+
+    fn create_document(&self, html: bool) -> NodeId {
+        self.may_grow(0);
+        self.page.borrow_mut().create_document(html)
+    }
+
+    fn parse_document(&self, html: &str, shadow_roots: bool) -> Option<NodeId> {
+        if !self.may_grow(0) {
+            return None;
+        }
+        let document = {
+            let mut page = self.page.borrow_mut();
+            let limit = page.memory_bytes().saturating_add(self.memory.page.left());
+            page.set_memory_limit(limit);
+            page.parse_document(html, shadow_roots)
+        };
+        // (Markup may hold less than its length, or far more.)
+        self.may_grow(0);
+        Some(document)
+    }
+
+    fn adopt(&self, node: NodeId, document: NodeId) {
+        self.page.borrow_mut().adopt(node, document);
+    }
+
+    fn create_node(&self, document: NodeId, init: NodeInit<'_>) -> Option<NodeId> {
+        let bytes = match init {
+            NodeInit::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => name.len() + public_id.len() + system_id.len(),
+            NodeInit::ProcessingInstruction { target, data } => target.len() + data.len(),
+            NodeInit::CData(data) => data.len(),
+        };
+        if !self.may_grow(bytes) {
+            return None;
+        }
+        self.page.borrow_mut().create_node(document, init)
+    }
+
+    fn names(&self, node: NodeId) -> Vec<String> {
+        self.page.borrow().names(node)
+    }
+
+    fn attributes(&self, node: NodeId) -> Vec<QualifiedAttribute> {
+        self.page.borrow().attributes(node)
+    }
+
+    fn set_attribute_ns(
+        &self,
+        node: NodeId,
+        namespace: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        if !self.may_grow(namespace.len() + name.len() + value.len()) {
+            return Err(MEMORY_FULL.to_string());
+        }
+        self.page
+            .borrow_mut()
+            .set_attribute_ns(node, namespace, name, value)
+            .map_err(|error| error.message)
     }
 
     fn create_element(&self, tag: &str) -> NodeId {

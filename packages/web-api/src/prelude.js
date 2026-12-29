@@ -206,8 +206,22 @@
   function releaseIfUnreferenced(root) {
     if (H.kind(root) < 0 || alive(root)) return;
     for (const n of H.subtree(root, true)) if (alive(n)) return;
+    if (inertDocuments.size === 0) { H.release(root); return; }
+    // The host keeps an inert document until no node elsewhere belongs to it.
+    const from = H.documentOf(root), document = H.owner(from) < 0 ? from : H.owner(from);
     H.release(root);
+    if (document === root) { if (H.kind(root) < 0) inertDocuments.delete(root); }
+    else if (document !== mainDocument) releaseIfUnreferenced(document);
   }
+  // The id of the page's document. Others are inert: nothing in them runs, loads or is shown.
+  // What scripts made has its type and URL here. (The one of the templates' contents has not.)
+  let mainDocument = -1;
+  const inertDocuments = new Map();
+  const PAGE_LIKE = { type: "text/html", url: "about:blank" };
+  function aboutDocument(id) { return inertDocuments.get(id) || inertDocuments.get(H.owner(id)) || PAGE_LIKE; }
+  // Whether scripts made a document of XML, and then whether node `id` belongs to one.
+  let hasXml = false;
+  function isXml(id) { return hasXml && aboutDocument(H.documentOf(id)).type !== "text/html"; }
 
   // The bindings make wrappers once they know the classes (the end of this script).
   let nativeWrap = false;
@@ -225,11 +239,14 @@
     const kind = H.kind(id);
     if (kind < 0) return null;
     let obj;
-    if (kind === 9) obj = make(Document, id);
+    if (kind === 9) obj = make(aboutDocument(id).isXmlDocument ? documents().XMLDocument : Document, id);
     else if (kind === 3) obj = make(Text, id);
     else if (kind === 8) obj = make(Comment, id);
     else if (kind === 1) obj = createElementWrapper(id);
     else if (kind === 11) obj = make(DocumentFragment, id);
+    else if (kind === 4) obj = make(CDATASection, id);
+    else if (kind === 7) obj = make(ProcessingInstruction, id);
+    else if (kind === 10) obj = make(DocumentType, id);
     else obj = make(Node, id);
     if (!B) remember(id, obj);
     return obj;
@@ -249,17 +266,12 @@
     const cls = HTML_CLASSES[tag];
     const obj = make(cls || HTMLElement, id);
     const definition = ceDefinitions.get(tag);
-    if (definition && !inTemplate(id)) {
+    // (Custom elements stay as they are in an inert document.)
+    if (definition && H.documentOf(id) === mainDocument) {
       if (NATIVE_WRAPPERS) H.setWrapper(id, obj); else cache.set(id, new WeakRef(obj));
       upgradeElement(obj, definition);
     }
     return obj;
-  }
-
-  // Whether a node is in the contents of a template, where custom elements stay as they are.
-  function inTemplate(id) {
-    for (let p = H.parent(id); p >= 0; p = H.parent(id)) id = p;
-    return H.owner(id) >= 0;
   }
 
   function idOf(node) {
@@ -954,8 +966,11 @@
         out.push(ptag && RAW.has(ptag) ? H.text(id) : escText(H.text(id)));
       } else if (kind === 8) {
         out.push("<!--" + H.text(id) + "-->");
-      } else if (kind === 1) {
-        const tag = H.tag(id);
+      } else if (kind === 4) out.push(escText(H.text(id)));
+      else if (kind === 7) out.push("<?" + H.names(id)[0] + " " + H.text(id) + ">");
+      else if (kind === 10) out.push("<!DOCTYPE " + H.names(id)[0] + ">");
+      else if (kind === 1) {
+        const tag = qualifiedName(id);
         if (tag === "bmux-fragment") { inside(id); continue; }
         const svg = H.ns(id) === SVGNS;
         out.push("<" + tag);
@@ -968,6 +983,13 @@
         inside(contents < 0 ? id : contents);
       } else if (kind === 9 || kind === 11) inside(id);
     }
+  }
+
+  // The name of an element with its prefix, unless it is one of HTML.
+  function qualifiedName(id) {
+    if (H.ns(id) === XHTML) return H.tag(id);
+    const [prefix, name] = H.names(id);
+    return prefix === "" ? name : prefix + ":" + name;
   }
 
   function textOf(id) {
@@ -1045,9 +1067,13 @@
       if (k === 3) return "#text";
       if (k === 8) return "#comment";
       if (k === 9) return "#document";
-      return this.tagName;
+      if (k === 4) return "#cdata-section";
+      return k === 7 || k === 10 ? H.names(this[ID])[0] : this.tagName;
     }
-    get ownerDocument() { return H.kind(this[ID]) === 9 ? null : G.document; }
+    get ownerDocument() {
+      const id = H.documentOf(this[ID]);
+      return id === mainDocument ? this === G.document ? null : G.document : id === this[ID] ? null : wrap(id);
+    }
     get parentNode() { return wrap(H.parent(this[ID])); }
     get parentElement() { const p = H.parent(this[ID]); return p >= 0 && H.kind(p) === 1 ? wrap(p) : null; }
     get childNodes() { return nodeList(childIds(this)); }
@@ -1067,13 +1093,14 @@
       const i = c.indexOf(this[ID]);
       return i > 0 ? wrap(c[i - 1]) : null;
     }
-    get isConnected() { return H.connected(this[ID]); }
-    get textContent() { const k = H.kind(this[ID]); return k === 9 ? null : textOf(this[ID]); }
+    get isConnected() { return H.inDocument(this[ID]); }
+    get textContent() { const k = H.kind(this[ID]); return k === 9 || k === 10 ? null : textOf(this[ID]); }
     set textContent(v) {
       const k = H.kind(this[ID]);
       if (ttRequired && k === 1 && H.tag(this[ID]) === "script") v = trusted("TrustedScript", v === null || v === undefined ? "" : v, "HTMLScriptElement textContent");
       const text = v === null || v === undefined ? "" : String(v);
-      if (k === 3 || k === 8) {
+      if (k === 9 || k === 10) return;
+      if (hasData(k)) {
         const old = H.text(this[ID]);
         H.setText(this[ID], text);
         mutated(this, "characterData", { oldValue: old });
@@ -1090,8 +1117,8 @@
       if (removed) mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
       repinRemoved(removedIds);
     }
-    get nodeValue() { const k = H.kind(this[ID]); return k === 3 || k === 8 ? H.text(this[ID]) : null; }
-    set nodeValue(v) { const k = H.kind(this[ID]); if (k === 3 || k === 8) this.textContent = v; }
+    get nodeValue() { return hasData(H.kind(this[ID])) ? H.text(this[ID]) : null; }
+    set nodeValue(v) { if (hasData(H.kind(this[ID]))) this.textContent = v; }
     hasChildNodes() { return childIds(this).length > 0; }
     appendChild(c) { return insertNode(this, c, null); }
     insertBefore(c, ref) { return insertNode(this, c, ref || null); }
@@ -1121,11 +1148,19 @@
     isSameNode(o) { return o === this; }
     isEqualNode(o) { return !!o && o.nodeType === this.nodeType && serializeNode(this) === serializeNode(o); }
     normalize() {}
-    cloneNode(deep) { return cloneInto(this, !!deep); }
-    lookupNamespaceURI() { return null; }
+    cloneNode(deep) {
+      if (this instanceof ShadowRoot) throw new DOMException("A shadow root cannot be cloned.", "NotSupportedError");
+      return cloneInto(this, !!deep, H.documentOf(this[ID]));
+    }
+    lookupNamespaceURI(prefix) { return documents().lookupNamespace(this[ID], prefix === null || prefix === undefined ? "" : String(prefix)) || null; }
+    lookupPrefix(namespace) { return namespace ? documents().lookupPrefix(this[ID], String(namespace)) : null; }
+    isDefaultNamespace(namespace) { return this.lookupNamespaceURI(null) === (namespace ? String(namespace) : null); }
     get baseURI() { return H.resolve(""); }
   }
   Object.assign(Node, { ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4, PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11, DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32 });
+
+  // Whether nodes of a type have data: text, CDATA, processing instructions, comments.
+  function hasData(kind) { return kind === 3 || kind === 4 || kind === 7 || kind === 8; }
 
   function serializeNode(n) {
     const out = [];
@@ -1134,7 +1169,8 @@
   }
 
   // (With a list of the nodes to copy into copies: trees can be deeper than the stack.)
-  function cloneInto(node, deep) {
+  // The copy belongs to the document with the id `document`.
+  function cloneInto(node, deep, document) {
     const next = [node[ID], -1];
     let root = null;
     const inside = (id, copy) => {
@@ -1150,10 +1186,17 @@
       else if (kind === 11) {
         copy = H.create("bmux-fragment");
         if (deep) inside(id, copy);
+      } else if (kind === 4 || kind === 7) copy = H.createNode(H.documentOf(id), kind, kind === 7 ? H.names(id)[0] : "", H.text(id), "");
+      else if (kind === 10) copy = H.createNode(H.documentOf(id), 10, ...H.names(id));
+      else if (kind === 9) {
+        const about = aboutDocument(id);
+        copy = H.newDocument(about.type === "text/html");
+        inertDocuments.set(copy, id === mainDocument ? { type: about.type, url: locationHref } : about);
+        if (deep) inside(id, copy);
       } else if (kind === 1) {
         const ns = H.ns(id), tag = H.tag(id);
-        copy = ns && ns !== XHTML ? H.createNS(ns, tag) : H.create(tag);
-        for (const name of H.attrNames(id)) H.setAttr(copy, name, H.getAttr(id, name));
+        copy = ns !== XHTML ? H.createNS(ns, qualifiedName(id)) : H.create(tag);
+        H.copyAttrs(id, copy);
         // (A script that ran, or never will, has copies that do not run either.)
         if (tag === "script" && ran.has(id)) ran.add(copy);
         if (deep) {
@@ -1163,9 +1206,12 @@
         }
       } else throw new DOMException("cannot clone this node", "NotSupportedError");
       if (into >= 0) H.insert(into, copy, -1);
-      else root = wrap(copy);
+      else root = copy;
     }
-    return root;
+    if (H.kind(root) === 9) return wrap(root);
+    if (document !== mainDocument) H.adopt(root, document);
+    else if (ceDefinitions.size) customIn(root); // (What is wrapped is upgraded.)
+    return wrap(root);
   }
 
   const ChildNodeMethods = {
@@ -1186,16 +1232,39 @@
   }
   Object.assign(CharacterData.prototype, ChildNodeMethods);
   class Text extends CharacterData {
+    constructor(data) {
+      if (typeof data === "number") { super(data); return; }
+      const id = H.createText(data === undefined ? "" : String(data));
+      super(id);
+      remember(id, this);
+    }
     get wholeText() { return this.data; }
     splitText(offset) {
       const rest = this.data.slice(offset);
       this.data = this.data.slice(0, offset);
-      const t = G.document.createTextNode(rest);
+      const t = this.ownerDocument.createTextNode(rest);
       if (this.parentNode) this.parentNode.insertBefore(t, this.nextSibling);
       return t;
     }
   }
-  class Comment extends CharacterData {}
+  class Comment extends CharacterData {
+    constructor(data) {
+      if (typeof data === "number") { super(data); return; }
+      const id = H.createComment(data === undefined ? "" : String(data));
+      super(id);
+      remember(id, this);
+    }
+  }
+  class CDATASection extends Text {}
+  class ProcessingInstruction extends CharacterData {
+    get target() { return H.names(this[ID])[0]; }
+  }
+  class DocumentType extends Node {
+    get name() { return H.names(this[ID])[0]; }
+    get publicId() { return H.names(this[ID])[1]; }
+    get systemId() { return H.names(this[ID])[2]; }
+  }
+  Object.assign(DocumentType.prototype, ChildNodeMethods);
 
   function nextElement(node, step) {
     const p = H.parent(node[ID]);
@@ -1484,14 +1553,25 @@
   const windowGet = (type) => handlerGet.call(G, type), windowSet = (type, fn) => handlerSet.call(G, type, fn);
   defineHandlerAccessors(G, HANDLER_EVENTS.filter((type) => type !== "focusin" && type !== "focusout").concat(WINDOW_ONLY_EVENTS), windowGet, windowSet);
 
+  // The name (`part` 0) or the value (2) of the attribute with a namespace and a local name.
+  function attributeNS(id, ns, local, part) {
+    ns = ns === null || ns === undefined ? "" : String(ns);
+    local = String(local);
+    const all = H.attributes(id);
+    for (let i = 0; i < all.length; i += 3) {
+      if (all[i + 1] === ns && (ns === "" ? all[i] : all[i].slice(all[i].indexOf(":") + 1)) === local) return all[i + part];
+    }
+    return null;
+  }
+
   class Element extends Node {
     get tagName() {
-      const t = H.tag(this[ID]) || "";
-      return H.ns(this[ID]) === XHTML ? t.toUpperCase() : t;
+      const name = qualifiedName(this[ID]);
+      return H.ns(this[ID]) === XHTML && !isXml(this[ID]) ? name.toUpperCase() : name;
     }
     get localName() { return H.tag(this[ID]); }
     get namespaceURI() { return H.ns(this[ID]) || null; }
-    get prefix() { return null; }
+    get prefix() { return H.names(this[ID])[0] || null; }
     get id() { return H.getAttr(this[ID], "id") || ""; }
     set id(v) { this.setAttribute("id", v); }
     get className() { return H.getAttr(this[ID], "class") || ""; }
@@ -1502,19 +1582,24 @@
     set style(v) { styleOf(this).cssText = v; }
     get attributes() {
       const el = this;
-      const list = H.attrNames(this[ID]).map((n) => ({ name: n, localName: n, nodeName: n, value: H.getAttr(el[ID], n), namespaceURI: null, prefix: null, specified: true, ownerElement: el }));
+      const all = H.attributes(this[ID]), list = [];
+      for (let i = 0; i < all.length; i += 3) {
+        const name = all[i], namespaceURI = all[i + 1] || null;
+        const colon = namespaceURI === null ? -1 : name.indexOf(":");
+        list.push({ name, localName: name.slice(colon + 1), nodeName: name, value: all[i + 2], namespaceURI, prefix: colon < 0 ? null : name.slice(0, colon), specified: true, ownerElement: el });
+      }
       list.getNamedItem = (n) => list.find((a) => a.name === n) || null;
       list.item = (i) => list[i] || null;
-      list.getNamedItemNS = (_, n) => list.getNamedItem(n);
+      list.getNamedItemNS = (ns, n) => list.find((a) => a.localName === n && a.namespaceURI === (ns || null)) || null;
       return list;
     }
     hasAttributes() { return H.attrNames(this[ID]).length > 0; }
     getAttributeNames() { return H.attrNames(this[ID]); }
     getAttribute(k) { const v = H.getAttr(this[ID], String(k)); return v === undefined ? null : v; }
-    getAttributeNS(ns, k) { return this.getAttribute(k); }
+    getAttributeNS(ns, k) { return attributeNS(this[ID], ns, k, 2); }
     getAttributeNode(k) { const v = this.getAttribute(k); return v === null ? null : { name: k, value: v }; }
     hasAttribute(k) { return H.getAttr(this[ID], String(k)) !== undefined; }
-    hasAttributeNS(ns, k) { return this.hasAttribute(k); }
+    hasAttributeNS(ns, k) { return attributeNS(this[ID], ns, k, 0) !== null; }
     setAttribute(k, v) {
       k = String(k);
       if (ttRequired) v = S().trustedAttribute(H.tag(this[ID]), H.ns(this[ID]), k, v);
@@ -1527,7 +1612,18 @@
         if (this[CE]) attributeChanged(this, k.toLowerCase(), old, String(v));
       }
     }
-    setAttributeNS(ns, k, v) { const colon = String(k).indexOf(":"); this.setAttribute(colon >= 0 && ns !== "http://www.w3.org/1999/xlink" && ns !== "http://www.w3.org/XML/1998/namespace" ? String(k).slice(colon + 1) : k, v); }
+    setAttributeNS(ns, k, v) {
+      ns = ns === null || ns === undefined ? "" : String(ns);
+      k = String(k);
+      if (ttRequired) v = S().trustedAttribute(H.tag(this[ID]), H.ns(this[ID]), k, v);
+      const recorded = observers.length > 0 || this[CE];
+      const old = recorded ? this.getAttributeNS(ns, k.slice(k.indexOf(":") + 1)) : null;
+      H.setAttrNS(this[ID], ns, k, String(v));
+      if (recorded) {
+        mutated(this, "attributes", { attributeName: k, oldValue: old });
+        if (this[CE]) attributeChanged(this, k, old, String(v));
+      }
+    }
     removeAttribute(k) {
       const old = this.getAttribute(k);
       if (old === null) return;
@@ -1535,7 +1631,7 @@
       mutated(this, "attributes", { attributeName: String(k), oldValue: old });
       if (this[CE]) attributeChanged(this, String(k).toLowerCase(), old, null);
     }
-    removeAttributeNS(ns, k) { this.removeAttribute(k); }
+    removeAttributeNS(ns, k) { const name = attributeNS(this[ID], ns, k, 0); if (name !== null) this.removeAttribute(name); }
     toggleAttribute(k, force) {
       const has = this.hasAttribute(k);
       const want = force === undefined ? !has : !!force;
@@ -1554,17 +1650,21 @@
     replaceChildren(...nodes) { for (const c of this.childNodes) removeNode(c); this.append(...nodes); }
     querySelectorAll(sel) { return nodeList(H.qsa(this[ID], String(sel))); }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-    getElementsByTagName(t) { return this.querySelectorAll(t === "*" ? "*" : String(t)); }
-    getElementsByTagNameNS(ns, t) { return this.getElementsByTagName(t); }
+    getElementsByTagName(t) { return elementsByTagName(this[ID], String(t)); }
+    getElementsByTagNameNS(ns, t) { return elementsByTagNameNS(this[ID], ns, String(t)); }
     getElementsByClassName(c) { return this.querySelectorAll(String(c).trim().split(/\s+/).map((x) => "." + x).join("")); }
     matches(sel) { return H.matches(this[ID], String(sel)); }
     webkitMatchesSelector(sel) { return this.matches(sel); }
     closest(sel) { for (let el = this; el; el = el.parentElement) if (el.matches(sel)) return el; return null; }
-    get innerHTML() { const out = []; for (const c of childIds(contentsOf(this))) serialize(c, out); return out.join(""); }
+    get innerHTML() {
+      if (isXml(this[ID])) return documents().serializeInside(this);
+      const out = []; for (const c of childIds(contentsOf(this))) serialize(c, out); return out.join("");
+    }
     set innerHTML(v) {
+      if (isXml(this[ID])) { const text = trusted("TrustedHTML", v === null ? "" : v, "Element innerHTML"), fragment = documents().parseInside(this, text); this.replaceChildren(fragment); return; }
       // Inline (hot: frameworks decode entities through it): the Trusted Types check only
       // when a policy requires it.
-      const text = v === null || v === undefined ? "" : ttRequired ? S().comply("TrustedHTML", v, "Element innerHTML") : String(v);
+      const text = v === null ? "" : ttRequired ? S().comply("TrustedHTML", v, "Element innerHTML") : String(v);
       const into = contentsOf(this);
       const removedIds = H.children(into[ID]);
       const removed = observers.length ? removedIds.map(wrap) : null;
@@ -1573,9 +1673,9 @@
       if (removed) mutated(into, "childList", { removedNodes: removed, addedNodes: into.childNodes });
       repinRemoved(removedIds);
     }
-    get outerHTML() { return serializeNode(this); }
+    get outerHTML() { return isXml(this[ID]) ? documents().serialize(this) : serializeNode(this); }
     set outerHTML(v) {
-      const html = trusted("TrustedHTML", v === null || v === undefined ? "" : v, "Element outerHTML");
+      const html = trusted("TrustedHTML", v === null ? "" : v, "Element outerHTML");
       const p = this.parentNode;
       if (!p) return;
       if (p.nodeType === 9) throw new DOMException("The parent is the document.", "NoModificationAllowedError");
@@ -1604,7 +1704,7 @@
       }
       return el;
     }
-    insertAdjacentText(where, text) { this.insertAdjacentElement(where, G.document.createTextNode(text)); }
+    insertAdjacentText(where, text) { this.insertAdjacentElement(where, this.ownerDocument.createTextNode(text)); }
     getBoundingClientRect() { return clientRect(this); }
     getClientRects() { const r = clientRect(this); const l = r.width || r.height ? [r] : []; l.item = (i) => l[i] || null; return l; }
     // CSSOM View: the root element's client box is the viewport; the host scrolls the
@@ -2875,6 +2975,12 @@
   let pageHidden = false;
 
   class DocumentFragment extends Node {
+    constructor(id) {
+      if (typeof id === "number") { super(id); return; }
+      id = H.create("bmux-fragment");
+      super(id);
+      remember(id, this);
+    }
     get nodeType() { return 11; }
     get nodeName() { return "#document-fragment"; }
     get children() { return nodeList(childIds(this).filter((c) => H.kind(c) === 1)); }
@@ -2917,7 +3023,7 @@
     get parentNode() { return null; }
     get innerHTML() { const out = []; for (const c of childIds(this)) serialize(c, out); return out.join(""); }
     set innerHTML(v) {
-      setInnerHTML(this, trusted("TrustedHTML", v === null || v === undefined ? "" : v, "ShadowRoot innerHTML"));
+      setInnerHTML(this, trusted("TrustedHTML", v === null ? "" : v, "ShadowRoot innerHTML"));
     }
     get adoptedStyleSheets() { return this[ADOPTED].slice(); }
     set adoptedStyleSheets(sheets) {
@@ -2932,40 +3038,68 @@
     get activeElement() { return null; }
   }
 
-  function firstTag(tag) {
-    const hit = H.qsa(G.document[ID], tag);
+  function firstTag(document, tag) {
+    const hit = H.qsa(document[ID], tag);
     return hit.length ? wrap(hit[0]) : null;
+  }
+  // (A name with a prefix is no selector, and XML has names in other cases.)
+  function elementsByTagName(root, name) {
+    if (name === "*" || (!hasXml && /^[\w-]+$/.test(name))) return nodeList(H.qsa(root, name));
+    const lower = isXml(root) ? name : name.toLowerCase();
+    return nodeList(H.qsa(root, "*").filter((id) => qualifiedName(id) === (H.ns(id) === XHTML ? lower : name)));
+  }
+  function elementsByTagNameNS(root, ns, name) {
+    ns = ns === null || ns === undefined ? "" : String(ns);
+    return nodeList(H.qsa(root, "*").filter((id) => (ns === "*" || H.ns(id) === ns) && (name === "*" || H.tag(id) === name)));
+  }
+  // A node just made belongs to the page's document: have it belong to `document`.
+  function madeIn(document, id) {
+    if (document[ID] !== mainDocument) H.adopt(id, document[ID]);
+    return wrap(id);
   }
 
   class Document extends Node {
+    constructor(id) {
+      if (typeof id === "number") { super(id); return; }
+      id = H.newDocument(false);
+      hasXml = true;
+      if (B) B.xml();
+      inertDocuments.set(id, { type: "application/xml", url: "about:blank" });
+      super(id);
+      remember(id, this);
+    }
+    get doctype() { const c = childIds(this).find((id) => H.kind(id) === 10); return c === undefined ? null : wrap(c); }
+    get implementation() { return documents().implementationOf(this); }
     get documentElement() { const c = childIds(this).find((id) => H.kind(id) === 1); return c === undefined ? null : wrap(c); }
-    get head() { return firstTag("head"); }
-    get body() { return firstTag("body"); }
-    get title() { const t = firstTag("title"); return t ? t.textContent.replace(/\s+/g, " ").trim() : ""; }
-    set title(v) { let t = firstTag("title"); if (!t) { const h = this.head; if (!h) return; t = this.createElement("title"); h.appendChild(t); } t.textContent = v; }
-    get readyState() { return readyState; }
+    get head() { return firstTag(this, "head"); }
+    get body() { return firstTag(this, "body"); }
+    get title() { const t = firstTag(this, "title"); return t ? t.textContent.replace(/\s+/g, " ").trim() : ""; }
+    set title(v) { let t = firstTag(this, "title"); if (!t) { const h = this.head; if (!h) return; t = this.createElement("title"); h.appendChild(t); } t.textContent = v; }
+    get readyState() { return this === G.document ? readyState : "complete"; }
     get children() { return nodeList(childIds(this).filter((c) => H.kind(c) === 1)); }
     get childElementCount() { return this.children.length; }
     get firstElementChild() { return this.children[0] || null; }
     get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
-    get defaultView() { return G; }
-    get compatMode() { return "CSS1Compat"; }
+    get defaultView() { return this === G.document ? G : null; }
+    get compatMode() { return this === G.document ? "CSS1Compat" : H.names(this[ID])[0]; }
     get characterSet() { return "UTF-8"; }
     get charset() { return "UTF-8"; }
-    get contentType() { return "text/html"; }
-    get URL() { return locationHref; }
-    get documentURI() { return locationHref; }
-    get location() { return G.location; }
+    get inputEncoding() { return "UTF-8"; }
+    get rootElement() { const root = this.documentElement; return root && H.tag(root[ID]) === "svg" && root.namespaceURI === SVGNS ? root : null; }
+    get contentType() { return aboutDocument(this[ID]).type; }
+    get URL() { return this === G.document ? locationHref : aboutDocument(this[ID]).url; }
+    get documentURI() { return this.URL; }
+    get location() { return this === G.document ? G.location : null; }
     get referrer() { return ""; }
     get cookie() { return ""; }
     set cookie(v) {}
     get domain() { return ""; }
-    get visibilityState() { return pageHidden ? "hidden" : "visible"; }
-    get hidden() { return pageHidden; }
+    get visibilityState() { return this.hidden ? "hidden" : "visible"; }
+    get hidden() { return pageHidden || this !== G.document; }
     get prerendering() { return false; }
     get wasDiscarded() { return false; }
-    get activeElement() { return activeId >= 0 && H.connected(activeId) ? wrap(activeId) : this.body; }
-    get currentScript() { return currentScript; }
+    get activeElement() { return this === G.document && activeId >= 0 && H.connected(activeId) ? wrap(activeId) : this.body; }
+    get currentScript() { return this === G.document ? currentScript : null; }
     get scrollingElement() { return this.documentElement; }
     get styleSheets() { return []; }
     get fonts() { return FONTS; }
@@ -2974,8 +3108,9 @@
     get links() { return this.querySelectorAll("a[href]"); }
     get scripts() { return this.querySelectorAll("script"); }
     get dir() { const d = this.documentElement; return d ? d.getAttribute("dir") || "" : ""; }
-    hasFocus() { return true; }
+    hasFocus() { return this === G.document; }
     createElement(tag, options) {
+      if (this !== G.document && G.document) return documents().createElement(this, String(tag));
       const name = String(tag).toLowerCase();
       const definition = ceDefinitions.get(name);
       if (definition) return new definition.ctor();
@@ -2985,13 +3120,19 @@
     }
     createElementNS(ns, tag) {
       tag = String(tag);
+      if (this !== G.document) return documents().createElementNS(this, ns === null || ns === undefined ? "" : String(ns), tag);
       const colon = tag.indexOf(":");
-      if (colon >= 0) tag = tag.slice(colon + 1);
-      return wrap(ns === null || ns === XHTML ? H.create(tag.toLowerCase()) : H.createNS(String(ns), tag));
+      if (ns === null || ns === XHTML) return wrap(H.create(tag.slice(colon + 1).toLowerCase()));
+      return wrap(H.createNS(String(ns), tag));
     }
-    createTextNode(s) { return wrap(H.createText(String(s))); }
-    createComment(s) { return wrap(H.createComment(String(s))); }
-    createDocumentFragment() { return wrap(H.create("bmux-fragment")); }
+    createTextNode(s) { return madeIn(this, H.createText(String(s))); }
+    createComment(s) { return madeIn(this, H.createComment(String(s))); }
+    createDocumentFragment() { return madeIn(this, H.create("bmux-fragment")); }
+    createCDATASection(data) {
+      if (!isXml(this[ID])) throw new DOMException("A document of HTML has no CDATA sections.", "NotSupportedError");
+      return documents().createNode(this[ID], 4, "", String(data));
+    }
+    createProcessingInstruction(target, data) { return documents().createNode(this[ID], 7, String(target), String(data)); }
     createEvent(kind) {
       const k = String(kind).toLowerCase();
       const cls = k.startsWith("mouse") ? MouseEvent : k.startsWith("keyboard") ? KeyboardEvent : k.startsWith("custom") ? CustomEvent : k.startsWith("ui") ? UIEvent : Event;
@@ -3000,13 +3141,25 @@
     createRange() { return new Range(); }
     createTreeWalker(root, whatToShow, filter) { return traversal().createTreeWalker(arguments.length, root, whatToShow, filter); }
     createNodeIterator(root, whatToShow, filter) { return traversal().createNodeIterator(arguments.length, root, whatToShow, filter); }
-    importNode(n, deep) { return n.cloneNode(!!deep); }
-    adoptNode(n) { if (n.parentNode) removeNode(n); return n; }
-    getElementById(id) { return wrap(H.byId(String(id))); }
+    importNode(n, deep) {
+      if (H.kind(idOf(n)) === 9 || n instanceof ShadowRoot) throw new DOMException("Documents and shadow roots cannot be imported.", "NotSupportedError");
+      return cloneInto(n, !!deep, this[ID]);
+    }
+    adoptNode(n) {
+      if (H.kind(idOf(n)) === 9) throw new DOMException("A document cannot be adopted.", "NotSupportedError");
+      if (n instanceof ShadowRoot) throw new DOMException("A shadow root cannot be adopted.", "HierarchyRequestError");
+      if (n.parentNode) removeNode(n);
+      if (H.documentOf(n[ID]) !== this[ID]) H.adopt(n[ID], this[ID]);
+      return n;
+    }
+    getElementById(id) {
+      if (this === G.document) return wrap(H.byId(String(id)));
+      return id === "" ? null : this.querySelector("#" + CSS.escape(String(id)));
+    }
     querySelectorAll(sel) { return nodeList(H.qsa(this[ID], String(sel))); }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-    getElementsByTagName(t) { return this.querySelectorAll(String(t)); }
-    getElementsByTagNameNS(ns, t) { return this.querySelectorAll(String(t)); }
+    getElementsByTagName(t) { return elementsByTagName(this[ID], String(t)); }
+    getElementsByTagNameNS(ns, t) { return elementsByTagNameNS(this[ID], ns, String(t)); }
     getElementsByClassName(c) { return this.querySelectorAll(String(c).trim().split(/\s+/).map((x) => "." + x).join("")); }
     getElementsByName(n) { return nodeList(H.qsa(this[ID], "[name]").filter((id) => H.getAttr(id, "name") === n)); }
     elementFromPoint(x, y) { const v = viewport(); const id = H.hitTest(x / v.cw, y / v.ch); return id >= 0 ? wrap(id) : null; }
@@ -4382,6 +4535,20 @@
   let traversalModule = null;
   const traversal = () => traversalModule || (traversalModule = H.module("traversal")(H, { ID, Node, wrap, DOMException }));
   for (const name of ["NodeFilter", "NodeIterator", "TreeWalker"]) lazyGlobal(name, () => traversal()[name]);
+  let documentsModule = null;
+  const documents = () => documentsModule || (documentsModule = H.module("documents")(H, {
+    ID, XHTML, Node, Document, DocumentType, DOMException, wrap, trusted, contentsOf,
+    pageUrl: () => locationHref,
+    // Notes a document that a script made.
+    noted(id, about) {
+      if (about.type !== "text/html") { hasXml = true; if (B) B.xml(); }
+      inertDocuments.set(id, about);
+      return id;
+    },
+    about: aboutDocument, isXml, qualifiedName,
+    started: markScriptsStarted,
+  }));
+  for (const name of ["DOMParser", "XMLSerializer", "XMLDocument", "DOMImplementation"]) lazyGlobal(name, () => documents()[name]);
   lazyGlobal("CloseEvent", () => sockets().CloseEvent);
   const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
   class Headers {
@@ -4948,7 +5115,7 @@
     EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent,
     InputEvent, SubmitEvent, ErrorEvent, ProgressEvent, PopStateEvent, HashChangeEvent, PageTransitionEvent,
     MessageEvent, CompositionEvent, StorageEvent, AbortController, AbortSignal, DOMException,
-    Node, CharacterData, Text, Comment, Element, HTMLElement, SVGElement, SVGGraphicsElement, SVGSVGElement,
+    Node, CharacterData, Text, Comment, CDATASection, ProcessingInstruction, DocumentType, Element, HTMLElement, SVGElement, SVGGraphicsElement, SVGSVGElement,
     SVGTextContentElement, SVGForeignObjectElement, Document, HTMLDocument: Document, DocumentFragment, Range,
     ShadowRoot, CSSStyleSheet,
     CSSStyleDeclaration, DOMTokenList, DOMRect, DOMRectReadOnly, DOMPoint, DOMMatrix, SVGMatrix: DOMMatrix,
@@ -5120,7 +5287,8 @@
     defineBridges();
     refreshEvalGuard();
     // Made as before the bindings were installed (the script path).
-    G.document = wrapScript(H.document());
+    mainDocument = H.document();
+    G.document = wrapScript(mainDocument);
   }
 
   const engine = {

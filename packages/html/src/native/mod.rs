@@ -50,8 +50,9 @@ use self::style::{Generated, Styles, generated_key};
 use crate::assets::AssetLoader;
 use crate::models::{
     CellPoint, CellRect, ComputedStyle, Dirty, DispatchFlags, DispatchInit, DispatchStep,
-    ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot, ListenOptions, NodeId,
-    PixelSize, RasterImage, Rgba, SnapshotOffsets, SnapshotRequest, SnapshotText, Viewport,
+    ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot, ListenOptions, NodeId, NodeInit,
+    PixelSize, QualifiedAttribute, RasterImage, Rgba, SnapshotOffsets, SnapshotRequest,
+    SnapshotText, Viewport,
 };
 use crate::seams::{Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
@@ -2454,6 +2455,48 @@ impl Dom for NativePage {
 
     fn drop_node_iterator(&mut self, iterator: u64) {
         self.native.drop_node_iterator(iterator);
+    }
+
+    fn node_document(&self, node: NodeId) -> Option<NodeId> {
+        self.native.node_document(node)
+    }
+
+    fn is_in_document(&self, node: NodeId) -> bool {
+        self.native.is_in_document(node)
+    }
+
+    fn create_document(&mut self, html: bool) -> NodeId {
+        self.native.create_document(html)
+    }
+
+    fn parse_document(&mut self, html: &str, shadow_roots: bool) -> NodeId {
+        self.native.parse_document(html, shadow_roots)
+    }
+
+    fn adopt(&mut self, node: NodeId, document: NodeId) {
+        self.native.adopt(node, document);
+    }
+
+    fn create_node(&mut self, document: NodeId, init: NodeInit<'_>) -> Option<NodeId> {
+        self.native.create_node(document, init)
+    }
+
+    fn names(&self, node: NodeId) -> Vec<String> {
+        self.native.names(node)
+    }
+
+    fn attributes(&self, node: NodeId) -> Vec<QualifiedAttribute> {
+        self.native.attributes(node)
+    }
+
+    fn set_attribute_ns(
+        &mut self,
+        node: NodeId,
+        namespace: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), HtmlError> {
+        self.native.set_attribute_ns(node, namespace, name, value)
     }
 
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {

@@ -56,6 +56,49 @@ pub fn parse_document(source: &str) -> Vec<Parsed> {
     }]
 }
 
+/// Parse a document that has an `html` element with a `head` and a `body` in any case.
+#[must_use]
+pub fn parse_whole_document(source: &str) -> Vec<Parsed> {
+    let is = |node: &Parsed, name: &str| matches!(node, Parsed::Element { tag, .. } if tag == name);
+    let element = |tag: &str, attrs, children| Parsed::Element {
+        tag: tag.to_string(),
+        attrs,
+        children,
+    };
+    let mut outside = Vec::new();
+    let mut root = (Vec::new(), Vec::new());
+    for node in parse(source) {
+        match node {
+            Parsed::Element {
+                tag,
+                attrs,
+                children,
+            } if tag == "html" => {
+                root.0 = attrs;
+                root.1.extend(children);
+            }
+            Parsed::Comment(_) if root.1.is_empty() => outside.push(node),
+            node => root.1.push(node),
+        }
+    }
+    let mut head = None;
+    let mut body = None;
+    let mut rest = Vec::new();
+    for node in root.1 {
+        if head.is_none() && is(&node, "head") {
+            head = Some(node);
+        } else if body.is_none() && is(&node, "body") {
+            body = Some(node);
+        } else if body.is_none() && !matches!(&node, Parsed::Text(text) if text.trim().is_empty()) {
+            rest.push(node);
+        }
+    }
+    let head = head.unwrap_or_else(|| element("head", Vec::new(), Vec::new()));
+    let body = body.unwrap_or_else(|| element("body", Vec::new(), rest));
+    outside.push(element("html", root.0, vec![head, body]));
+    outside
+}
+
 /// Parse a document fragment into top-level nodes.
 #[must_use]
 pub fn parse(source: &str) -> Vec<Parsed> {

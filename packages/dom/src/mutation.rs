@@ -804,7 +804,9 @@ impl Dom {
             }
             let mut contents = Vec::new();
             for d in self.shadow_including_inclusive_descendants(node) {
-                self.node_mut(d).owner = document;
+                let from = std::mem::replace(&mut self.node_mut(d).owner, document);
+                self.count_nodes(from, -1);
+                self.count_nodes(document, 1);
                 if let Some(c) = self.element_data(d).and_then(|e| e.template_contents)
                     && !self.node(c).is_shadow_root()
                 {

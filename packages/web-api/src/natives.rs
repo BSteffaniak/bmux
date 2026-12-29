@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use bmux_html_models::{
     ColorScheme, ConsoleLevel, DispatchFlags, DispatchInit, EventTargetId, ListenOptions, NodeId,
+    NodeInit, QualifiedAttribute,
 };
 
 use crate::compression::Failure;
@@ -773,7 +774,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
                 steps += 1;
                 match s.host.owner(root) {
                     Some(owner) => root = owner,
-                    None => break s.host.node_type(root) != Some(9),
+                    None => break root != s.host.document(),
                 }
             };
             if new {
@@ -784,6 +785,55 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         roots.dedup();
         JsResult::Ok(ids(roots))
     });
+    native!("inDocument", |s, rt, a| JsResult::Ok(
+        a.node(0)?.is_some_and(|n| s.host.is_in_document(n))
+    ));
+    // Inert documents: documentOf(node) -> the document it belongs to, newDocument(is HTML),
+    // parseDocument(html, may declare shadow roots), adopt(node, document)
+    native!("documentOf", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.node_document(n))
+            .map_or(-1.0, number)
+    ));
+    native!("newDocument", |s, rt, a| JsResult::Ok(number(
+        s.host.create_document(a.boolean(0))
+    )));
+    native!("parseDocument", |s, rt, a| JsResult::Ok(
+        s.host
+            .parse_document(&a.string(0)?, a.boolean(1))
+            .map_or(-1.0, number)
+    ));
+    native!("adopt", |s, rt, a| {
+        if let (Some(n), Some(document)) = (a.node(0)?, a.node(1)?) {
+            s.host.adopt(n, document);
+        }
+        JsResult::Ok(())
+    });
+    // createNode(document, nodeType, name or target, data or public id, system id) -> its id,
+    // or -1 when the name or the data is not valid
+    native!("createNode", |s, rt, a| {
+        let (name, data, last) = (a.string(2)?, a.string(3)?, a.string(4)?);
+        let init = match a.number(1)? {
+            4.0 => NodeInit::CData(&data),
+            7.0 => NodeInit::ProcessingInstruction {
+                target: &name,
+                data: &data,
+            },
+            _ => NodeInit::Doctype {
+                name: &name,
+                public_id: &data,
+                system_id: &last,
+            },
+        };
+        JsResult::Ok(
+            a.node(0)?
+                .and_then(|document| s.host.create_node(document, init))
+                .map_or(-1.0, number),
+        )
+    });
+    native!("names", |s, rt, a| JsResult::Ok(
+        a.node(0)?.map_or_default(|n| s.host.names(n))
+    ));
     native!("connected", |s, rt, a| JsResult::Ok(
         a.node(0)?.is_some_and(|n| s.host.is_connected(n))
     ));
@@ -953,6 +1003,46 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             let name = a.string(1)?;
             s.host.remove_attribute(n, &name);
             crate::bindings::attribute_changed(rt, n, &name, false)?;
+        }
+        JsResult::Ok(())
+    });
+    // attributes(id) -> name, namespace and value of each, one after the other
+    native!("attributes", |s, rt, a| {
+        let all = a.node(0)?.map_or_default(|n| s.host.attributes(n));
+        JsResult::Ok(
+            all.into_iter()
+                .flat_map(|attribute| [attribute.name, attribute.namespace, attribute.value])
+                .collect::<Vec<String>>(),
+        )
+    });
+    native!("setAttrNS", |s, rt, a| {
+        let Some(n) = a.node(0)? else {
+            return Ok(());
+        };
+        let name = a.string(2)?;
+        s.host
+            .set_attribute_ns(n, &a.string(1)?, &name, &a.string(3)?)
+            .map_err(|error| rt.throw_dom_exception(&error, "invalid attribute name"))?;
+        crate::bindings::attribute_changed(rt, n, &name, true)
+    });
+    // copyAttrs(from, to)
+    native!("copyAttrs", |s, rt, a| {
+        let (Some(from), Some(to)) = (a.node(0)?, a.node(1)?) else {
+            return Ok(());
+        };
+        for attribute in s.host.attributes(from) {
+            let QualifiedAttribute {
+                name,
+                namespace,
+                value,
+            } = &attribute;
+            let set = if namespace.is_empty() {
+                s.host.set_attribute(to, name, value)
+            } else {
+                s.host.set_attribute_ns(to, namespace, name, value)
+            };
+            set.map_err(|message| rt.throw_dom_exception("NotFoundError", &message))?;
+            crate::bindings::attribute_changed(rt, to, name, true)?;
         }
         JsResult::Ok(())
     });

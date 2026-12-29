@@ -622,6 +622,41 @@ pub enum EventTargetId {
     Window,
 }
 
+/// What a new node of a kind that markup in HTML hardly has is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeInit<'a> {
+    /// A document type.
+    Doctype {
+        /// Its name.
+        name: &'a str,
+        /// Its public identifier.
+        public_id: &'a str,
+        /// Its system identifier.
+        system_id: &'a str,
+    },
+    /// A processing instruction.
+    ProcessingInstruction {
+        /// Its target.
+        target: &'a str,
+        /// Its data.
+        data: &'a str,
+    },
+    /// A CDATA section.
+    CData(&'a str),
+}
+
+/// An attribute with its namespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct QualifiedAttribute {
+    /// Its name, with the prefix.
+    pub name: String,
+    /// Its namespace URI (empty: none).
+    pub namespace: String,
+    /// Its value.
+    pub value: String,
+}
+
 /// `addEventListener` options for a document that keeps listener lists itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

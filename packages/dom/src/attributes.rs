@@ -76,6 +76,12 @@ impl Dom {
         )
     }
 
+    /// An attribute's namespace, if it has one.
+    #[must_use]
+    pub fn attr_namespace(&self, attr: &Attr) -> Option<&str> {
+        Some(attr.name.ns.url(&self.atoms)).filter(|url| !url.is_empty())
+    }
+
     /// The value of the no-namespace attribute `local` (exact local name).
     #[must_use]
     pub fn attr(&self, element: NodeId, local: &str) -> Option<&str> {

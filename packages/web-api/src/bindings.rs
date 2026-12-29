@@ -28,6 +28,8 @@ pub struct Bindings {
     /// Script paths are needed: a mutation observer observes, Trusted Types are enforced or
     /// custom elements are defined.
     slow: Cell<bool>,
+    /// Scripts made a document of XML, whose elements have other names.
+    xml: Cell<bool>,
     /// Nodes whose wrappers have listeners (the prelude's `listened`, a superset).
     listened: RefCell<BTreeSet<NodeId>>,
     /// The event handlers (`onclick`) of nodes and the window by event type: whether the
@@ -124,6 +126,7 @@ impl Bindings {
     pub fn export<P: 'static, V>(&self, value: impl Fn(&P) -> V) -> Option<BindingsImage<V>> {
         let Self {
             slow,
+            xml: _,
             listened,
             handlers,
             listeners,
@@ -406,7 +409,7 @@ fn create_wrapper<'js, R: JsRuntime<'js>>(
 ) -> JsResult<R::Value> {
     let class = match s.host.node_type(node) {
         None => return Ok(rt.null()),
-        Some(9) => rt.get(classes, "Document")?,
+        Some(9) if node == s.host.document() => rt.get(classes, "Document")?,
         Some(3) => rt.get(classes, "Text")?,
         Some(8) => rt.get(classes, "Comment")?,
         Some(11) => rt.get(classes, "DocumentFragment")?,
@@ -432,7 +435,8 @@ fn create_wrapper<'js, R: JsRuntime<'js>>(
                 }
             }
         }
-        Some(_) => rt.get(classes, "Node")?,
+        // (Rare: other documents, and what only XML has.)
+        Some(_) => return engine_call(rt, "wrapScript", vec![rt.number(number(node))]),
     };
     let proto = rt.get(&class, "prototype")?;
     make_wrapper(rt, s, &proto, node)
@@ -520,7 +524,10 @@ fn tag_name(s: &State, node: NodeId) -> String {
     if s.host.namespace(node).as_deref() == Some("http://www.w3.org/1999/xhtml") {
         tag.to_ascii_uppercase()
     } else {
-        tag
+        match s.host.names(node).first() {
+            Some(prefix) if !prefix.is_empty() => format!("{prefix}:{tag}"),
+            _ => tag,
+        }
     }
 }
 
@@ -1226,6 +1233,12 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
 
     // ---- the prelude's state ----
+    // There is a document of XML from here on.
+    binding!("xml", |s, rt, call| {
+        let _ = call;
+        s.bindings.xml.set(true);
+        JsResult::Ok(())
+    });
     binding!("slow", |s, rt, call| {
         s.bindings
             .slow
@@ -1485,14 +1498,14 @@ pub fn install<'js, R: JsRuntime<'js>>(
     // ---- Node ----
     bound!("textContent.get", slow: false, |s, rt, call, node| {
         let text = match s.host.node_type(node) {
-            Some(9) | None => None,
+            Some(9 | 10) | None => None,
             _ => Some(s.host.text_content(node)),
         };
         string_or_null(rt, text)
     });
     bound!("textContent.set", slow: true, |s, rt, call, node| {
         match s.host.node_type(node) {
-            Some(3 | 8) => {
+            Some(3 | 4 | 7 | 8) => {
                 let text = text_arg(rt, call, 0, true)?;
                 s.host.set_text_content(node, &text);
             }
@@ -1514,7 +1527,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     bound!("nodeValue.get", slow: false, |s, rt, call, node| {
         let text = match s.host.node_type(node) {
-            Some(3 | 8) => Some(s.host.text_content(node)),
+            Some(3 | 4 | 7 | 8) => Some(s.host.text_content(node)),
             _ => None,
         };
         string_or_null(rt, text)
@@ -1622,6 +1635,9 @@ pub fn install<'js, R: JsRuntime<'js>>(
 
     // ---- Document factories ----
     bound!("createElement", slow: true, |s, rt, call, node| {
+        if node != s.host.document() {
+            return script(rt, "createElement", call).map(Js);
+        }
         let name = text_arg(rt, call, 0, false)?.to_lowercase();
         let element = s.host.create_element(&name);
         let wrapper = wrap(rt, s, Some(element))?;
@@ -1632,34 +1648,37 @@ pub fn install<'js, R: JsRuntime<'js>>(
                 set_attribute(rt, s, element, "is", &is)?;
             }
         }
-        let _ = node;
         JsResult::Ok(wrapper)
     });
     bound!("createElementNS", slow: false, |s, rt, call, node| {
-        let ns = call.arg(0).cloned().unwrap_or_else(|| rt.undefined());
-        let mut tag = text_arg(rt, call, 1, false)?;
-        if let Some(colon) = tag.find(':') {
-            tag = tag[colon + 1..].to_string();
+        if node != s.host.document() {
+            return script(rt, "createElementNS", call).map(Js);
         }
+        let ns = call.arg(0).cloned().unwrap_or_else(|| rt.undefined());
+        let tag = text_arg(rt, call, 1, false)?;
         let html = matches!(rt.kind(&ns), ValueKind::Null)
             || (rt.kind(&ns) == ValueKind::String
                 && rt.to_string(&ns)? == "http://www.w3.org/1999/xhtml");
         let element = if html {
-            s.host.create_element(&tag.to_lowercase())
+            let local = tag.split_once(':').map_or(tag.as_str(), |(_, local)| local);
+            s.host.create_element(&local.to_lowercase())
         } else {
             s.host.create_element_ns(&rt.to_string(&ns)?, &tag)
         };
-        let _ = node;
         wrap(rt, s, Some(element))
     });
     bound!("createTextNode", slow: false, |s, rt, call, node| {
+        if node != s.host.document() {
+            return script(rt, "createTextNode", call).map(Js);
+        }
         let text = text_arg(rt, call, 0, false)?;
-        let _ = node;
         wrap(rt, s, Some(s.host.create_text(&text)))
     });
     bound!("createComment", slow: false, |s, rt, call, node| {
+        if node != s.host.document() {
+            return script(rt, "createComment", call).map(Js);
+        }
         let text = text_arg(rt, call, 0, false)?;
-        let _ = node;
         wrap(rt, s, Some(s.host.create_comment(&text)))
     });
 
@@ -1669,7 +1688,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
     });
     bound!("nodeName.get", slow: false, |s, rt, call, node| {
         match s.host.node_type(node) {
-            Some(1) => rt.string(&tag_name(s, node)).map(Js),
+            Some(1) if !s.bindings.xml.get() => rt.string(&tag_name(s, node)).map(Js),
             Some(3) => rt.string("#text").map(Js),
             Some(8) => rt.string("#comment").map(Js),
             Some(9) => rt.string("#document").map(Js),
@@ -1677,7 +1696,10 @@ pub fn install<'js, R: JsRuntime<'js>>(
         }
     });
     bound!("tagName.get", slow: false, |s, rt, call, node| {
-        JsResult::Ok(tag_name(s, node))
+        if s.bindings.xml.get() {
+            return script(rt, "tagName.get", call).map(Js);
+        }
+        rt.string(&tag_name(s, node)).map(Js)
     });
     bound!("localName.get", slow: false, |s, rt, call, node| {
         JsResult::Ok(s.host.tag_name(node))
@@ -1723,7 +1745,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
         JsResult::Ok(count)
     });
     bound!("isConnected.get", slow: false, |s, rt, call, node| {
-        JsResult::Ok(s.host.is_connected(node))
+        JsResult::Ok(s.host.is_connected(node) || s.host.is_in_document(node))
     });
 
     // ---- Element attributes ----

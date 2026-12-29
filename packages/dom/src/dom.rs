@@ -199,6 +199,7 @@ impl Dom {
             data.has_browsing_context = true;
             data.allow_declarative_shadow_roots = true;
         }
+        dom.node_mut(document).flags.set(NodeFlags::CONNECTED, true);
         dom.document = document;
         dom
     }
@@ -334,6 +335,9 @@ impl Dom {
     pub(crate) fn alloc(&mut self, owner: Option<NodeId>, data: NodeData) -> NodeId {
         self.live += 1;
         self.bytes += node_bytes(&data);
+        if let Some(owner) = owner {
+            self.count_nodes(owner, 1);
+        }
         let id = if let Some(index) = self.free_slots.pop() {
             let slot = &mut self.slots[index as usize];
             NodeId::new(index, slot.generation)
@@ -356,6 +360,16 @@ impl Dom {
             data,
         });
         id
+    }
+
+    /// Add to the nodes that belong to `document`, unless it is the main one.
+    pub(crate) fn count_nodes(&mut self, document: NodeId, more: isize) {
+        if document != self.document
+            && self.is_alive(document)
+            && let NodeData::Document(data) = &mut self.node_mut(document).data
+        {
+            data.nodes = data.nodes.saturating_add_signed(more);
+        }
     }
 
     #[cfg(test)]
@@ -412,7 +426,8 @@ impl Dom {
     /// # Errors
     ///
     /// * [`DomError::StaleNode`] for a stale id.
-    /// * [`DomError::InvalidState`] when the node has a parent or is the main document.
+    /// * [`DomError::InvalidState`] when the node has a parent, or is the main document, one
+    ///   that nodes elsewhere belong to, or one for the template contents of a document.
     pub fn free(&mut self, root: NodeId) -> DomResult<()> {
         let node = self.check(root)?;
         if node.parent.is_some() || root == self.document {
@@ -423,21 +438,39 @@ impl Dom {
         {
             return Err(DomError::InvalidState);
         }
-        let mut stack = vec![root];
-        while let Some(id) = stack.pop() {
+        // (The list grows while it is walked: what a node holds comes after it.)
+        let mut held = vec![root];
+        let mut at = 0;
+        while let Some(&id) = held.get(at) {
+            at += 1;
             let mut child = self.node(id).first_child;
             while let Some(c) = child {
-                stack.push(c);
+                held.push(c);
                 child = self.node(c).next_sibling;
             }
             match &self.node(id).data {
                 NodeData::Element(data) => {
-                    stack.extend(data.template_contents);
-                    stack.extend(data.shadow_root);
+                    held.extend(data.template_contents);
+                    held.extend(data.shadow_root);
                 }
-                NodeData::Document(data) => stack.extend(data.template_owner),
+                NodeData::Document(data) => held.extend(data.template_owner),
                 _ => {}
             }
+        }
+        if let NodeData::Document(data) = &self.node(root).data {
+            let inside = data
+                .template_owner
+                .and_then(|owner| self.document_data(owner))
+                .map_or(0, |data| data.nodes);
+            if data.template_owner_of.is_some()
+                // (All that is held belongs to the two, except for the two themselves.)
+                || data.nodes + inside > held.len() - 1 - usize::from(data.template_owner.is_some())
+            {
+                return Err(DomError::InvalidState);
+            }
+        }
+        // (The documents last: freeing a node notes it there.)
+        for id in held.into_iter().rev() {
             self.forget(id);
         }
         Ok(())
@@ -451,7 +484,11 @@ impl Dom {
             self.note_bytes(list.iter().map(listener_bytes).sum(), 0);
         }
         if let Some(node) = self.get(id) {
+            let owner = node.owner;
             self.note_bytes(node_bytes(&node.data), 0);
+            if owner != id {
+                self.count_nodes(owner, -1);
+            }
         }
         self.registrations.remove(&id);
         self.slottables.remove(&id);
@@ -477,9 +514,11 @@ impl Dom {
     // ----- Creation ---------------------------------------------------------------------
 
     /// Create a document (`document.implementation.createHTMLDocument` creates an HTML one
-    /// with content; this creates an empty one). It has no browsing context.
+    /// with content; this creates an empty one). It has no browsing context, and what is in
+    /// it does not count as connected ([`Dom::is_connected`]): nothing styles it, and its
+    /// scripts do not run.
     pub fn create_document(&mut self, is_html: bool) -> NodeId {
-        let document = self.alloc(
+        self.alloc(
             None,
             NodeData::Document(Box::new(DocumentData {
                 is_html,
@@ -493,17 +532,14 @@ impl Dom {
                 has_browsing_context: false,
                 allow_declarative_shadow_roots: false,
                 template_owner: None,
-                is_template_owner: false,
+                template_owner_of: None,
+                nodes: 0,
                 focused: None,
                 hovered: None,
                 active: None,
                 selection: SelectionData::default(),
             })),
-        );
-        self.node_mut(document)
-            .flags
-            .set(NodeFlags::CONNECTED, true);
-        document
+        )
     }
 
     /// `document.implementation.createHTMLDocument(title)`: a document with a doctype, `html`,
@@ -687,7 +723,7 @@ impl Dom {
         let Some(data) = self.document_data(document) else {
             return document;
         };
-        if data.is_template_owner {
+        if data.template_owner_of.is_some() {
             return document;
         }
         if let Some(owner) = data.template_owner {
@@ -696,7 +732,7 @@ impl Dom {
         let is_html = data.is_html;
         let owner = self.create_document(is_html);
         if let NodeData::Document(data) = &mut self.node_mut(owner).data {
-            data.is_template_owner = true;
+            data.template_owner_of = Some(document);
         }
         if let NodeData::Document(data) = &mut self.node_mut(document).data {
             data.template_owner = Some(owner);
@@ -1192,10 +1228,28 @@ impl Dom {
         }
     }
 
-    /// `isConnected`: the shadow-including root is a document.
+    /// Whether a node is in the main document (or a shadow tree there).
     #[must_use]
     pub fn is_connected(&self, node: NodeId) -> bool {
         self.node(node).flags.contains(NodeFlags::CONNECTED)
+    }
+
+    /// `isConnected`: the shadow-including root is a document, the main one or another.
+    #[must_use]
+    pub fn is_in_document(&self, node: NodeId) -> bool {
+        self.is_connected(node) || self.node(self.shadow_including_root(node)).is_document()
+    }
+
+    /// The document whose template contents belong to `document`.
+    #[must_use]
+    pub fn template_owner_of(&self, document: NodeId) -> Option<NodeId> {
+        self.document_data(document)?.template_owner_of
+    }
+
+    /// The document that the template contents of `document` belong to, once there is one.
+    #[must_use]
+    pub fn template_owner(&self, document: NodeId) -> Option<NodeId> {
+        self.document_data(document)?.template_owner
     }
 
     /// `getRootNode({ composed })`.
