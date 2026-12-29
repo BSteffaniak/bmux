@@ -8,7 +8,7 @@ use bmux_ipc::{
     transport::ErasedIpcStream,
 };
 use bmux_remote_transport::{
-    command::{self, Outcome, Run, client::Event},
+    command::{self, Outcome, Run, Size, Terminal, client::Event},
     identity::DeviceKey,
     link::PairingLink,
     pairing::client::{Paired, pair},
@@ -181,13 +181,15 @@ impl Device {
         answer
     }
 
-    /// Run [`PROGRAM`] on the host as `id`: `lines` of output, then `code`.
+    /// Run [`PROGRAM`] on the host as `id`: `lines` of output, then `code`; on a
+    /// `terminal` there, or on pipes.
     pub fn command(
         &self,
         route: &HostRoute,
         id: &str,
         lines: usize,
         code: i32,
+        terminal: bool,
         leave: (Leave, Duration),
     ) -> impl Future<Output = Learned> + Send + use<> {
         let (manager, route) = (Arc::clone(&self.manager), route.clone());
@@ -206,20 +208,44 @@ impl Device {
                     Err(error) => return Learned::Unreached(error),
                 };
                 let lost = |error: std::io::Error| Learned::Lost(error.to_string());
-                let (input, mut output) = match command::client::run(stream, run).await {
+                let running = if terminal {
+                    let terminal = Terminal {
+                        size: Size {
+                            columns: 80,
+                            rows: 24,
+                        },
+                        kind: Some("xterm-256color".to_owned()),
+                        ..Terminal::default()
+                    };
+                    command::client::run_on_terminal(stream, run, terminal).await
+                } else {
+                    command::client::run(stream, run).await
+                };
+                let (input, mut output) = match running {
                     Ok(Ok(running)) => running,
                     Ok(Err(refused)) => return Learned::Refused(refused),
                     Err(error) => return lost(error),
                 };
                 let (leave, after) = leave;
                 let stopper = input.stopper();
+                let screen = input.screen();
                 let mut leaving = std::pin::pin!(switchy_async::time::sleep(after));
                 let mut left = leave == Leave::Stays;
                 let mut written = Vec::new();
                 loop {
                     switchy_async::select! {
                         event = output.next() => match event {
-                            Ok(Event::Output(bytes) | Event::Error(bytes)) => written.extend(bytes),
+                            Ok(Event::Output(bytes) | Event::Error(bytes)) => {
+                                if let Some(screen) = &screen {
+                                    // A lost stream is told by the next event.
+                                    let _ = screen.shown(bytes.len()).await;
+                                    let rows = u16::try_from(written.len()).unwrap_or(1);
+                                    let _ = screen.resize(Size { columns: 80, rows }).await;
+                                    let _ = screen.ping().await;
+                                }
+                                written.extend(bytes);
+                            }
+                            Ok(Event::Alive) => {}
                             Ok(Event::Ended(ending)) => {
                                 return Learned::Ended { ending, output: written };
                             }

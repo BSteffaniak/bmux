@@ -48,6 +48,17 @@ pub enum Role {
     ViewOnly,
 }
 
+impl Role {
+    /// As `bmux remote role` takes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::ViewOnly => "view-only",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Device {

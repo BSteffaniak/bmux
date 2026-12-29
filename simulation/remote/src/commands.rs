@@ -100,9 +100,18 @@ fn written(id: &str, line: usize) -> String {
     format!("{id}/{line}\n")
 }
 
-/// What the program writes in all.
-pub fn output(id: &str, lines: usize) -> String {
-    (0..lines).map(|line| written(id, line)).collect()
+/// Whether `seen` is all that the program writes. A terminal turns its ends of
+/// lines into its own, and a Windows console draws what it shows anew.
+pub fn is_whole(seen: &[u8], id: &str, lines: usize, terminal: bool) -> bool {
+    let output: String = (0..lines).map(|line| written(id, line)).collect();
+    if !terminal {
+        return seen == output.as_bytes();
+    }
+    if !groups() {
+        let seen = String::from_utf8_lossy(seen);
+        return (0..lines).all(|line| seen.contains(written(id, line).trim_end()));
+    }
+    seen == output.replace('\n', "\r\n").as_bytes()
 }
 
 /// Which of the commands' processes still run.

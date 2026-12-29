@@ -618,11 +618,14 @@ impl Person {
             format!("{}-{}", self.device.node, self.calls),
         );
         let code = i32::try_from(draw(200)).unwrap_or(0);
-        self.log(format!("runs {id}: {lines} lines, {code}, {leave:?}"));
+        let terminal = self.calls.is_multiple_of(3);
+        self.log(format!(
+            "runs {id}: {lines} lines, {code}, {leave:?}, terminal: {terminal}"
+        ));
         let after = Duration::from_millis(draw(3_000));
         let learned = self
             .device
-            .command(&route, &id, lines, code, (leave, after))
+            .command(&route, &id, lines, code, terminal, (leave, after))
             .await;
         self.log(format!("learned of {id}: {learned}"));
         let work = self.world.commands.of(&id);
@@ -644,7 +647,7 @@ impl Person {
         match &learned {
             Learned::Ended { ending, output } => {
                 checked(Invariant::ToldTheEnd);
-                let whole = output == commands::output(&id, lines).as_bytes();
+                let whole = commands::is_whole(output, &id, lines, terminal);
                 let ended = *ending == Ending::Exited { code } && work.finished == Some(code);
                 let stopped = matches!(leave, Leave::Stops(_)) && commands::is_stopped(*ending);
                 let told = (whole && ended) || stopped;

@@ -1,11 +1,16 @@
 //! The host's side: runs the command a stream asks for (see [`super`]).
 use super::records::{Caller, Records};
+use super::terminal::{self, Screen};
 use super::wire::{Frame, FrameReader, Kind, MAX_DATA, write_frame};
-use super::{About, Answer, Ask, Ending, INPUT_WINDOW, Refused, Run, Stop, Stopped, Why, valid_id};
+use super::{
+    About, Answer, Ask, Ending, INPUT_WINDOW, Refused, Run, Stop, Stopped, Terminal, Why, valid_id,
+};
+use crate::trust::Role;
 use bmux_error::Result;
 use bmux_plugin_runtime::rt::io::Duplex;
 use bmux_plugin_runtime::rt::process::{Child, Command, ExitStatus, Signal, Stdio};
 use bmux_plugin_runtime::rt::{self, time};
+use bmux_pty::PtyProcess;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -27,7 +32,7 @@ const LINGER: Duration = Duration::from_mins(5);
 const DRAIN: Duration = Duration::from_secs(1);
 
 /// Variables of the host's bmux that are its own business, as in a pane.
-const OWN_VARIABLES: [&str; 5] = [
+pub(super) const OWN_VARIABLES: [&str; 5] = [
     "BMUX_MANAGED_EXECUTABLE_SHA256",
     "BMUX_MANAGED_TARGET_IDENTITY",
     "BMUX_MANAGED_TARGET_ID",
@@ -88,11 +93,23 @@ impl Host {
         if ask.kind != Kind::Ask {
             return Err(io::Error::from(io::ErrorKind::InvalidData).into());
         }
-        let answer = match ask.parse() {
-            Ok(Ask::Run(run)) => match self.start(&run, caller, allowed).await {
-                Ok(started) => return self.run(started, &run.id, caller, read, write).await,
-                Err(refused) => Answer::Refused(refused),
-            },
+        let ask = match ask.parse() {
+            Ok(Ask::Run(run)) => Ok((run, None)),
+            Ok(Ask::Terminal { run, terminal }) => Ok((run, Some(terminal))),
+            other => Err(other),
+        };
+        let ask = match ask {
+            Ok((run, terminal)) => {
+                match self.start(&run, terminal.as_ref(), caller, allowed).await {
+                    Ok(started) => return self.run(started, &run.id, caller, read, write).await,
+                    Err(refused) => {
+                        return answered(&mut write, &Answer::Refused(refused)).await;
+                    }
+                }
+            }
+            Err(ask) => ask,
+        };
+        let answer = match ask {
             Ok(Ask::Outcome { id }) => {
                 let (host, key) = (self.clone(), caller.key.clone());
                 match blocking(move || host.records.outcome(&key, &id)).await {
@@ -100,20 +117,21 @@ impl Host {
                     Err(error) => Answer::Refused(no_record(&error)),
                 }
             }
-            Ok(Ask::About) => Answer::About(about(allowed.is_ok())),
-            Err(_) => Answer::Refused(Refused::new(
+            Ok(Ask::About) => Answer::About(about(allowed.is_ok(), Some(caller.role))),
+            _ => Answer::Refused(Refused::new(
                 Why::Invalid,
                 "the host does not understand the request; a newer bmux may be needed there",
             )),
         };
-        write_frame(&mut write, &Frame::json(Kind::Answer, &answer)?).await?;
-        Ok(write.shutdown().await?)
+        answered(&mut write, &answer).await
     }
 
-    /// Start `run`, on record before it starts.
+    /// Start `run`, on `terminal` if it is to have one, on record before it
+    /// starts.
     async fn start(
         &self,
         run: &Run,
+        terminal: Option<&Terminal>,
         caller: &Caller,
         allowed: std::result::Result<(), Refused>,
     ) -> std::result::Result<Started, Refused> {
@@ -127,9 +145,15 @@ impl Host {
         if program.is_empty() {
             return refused("the command has no name");
         }
-        if run.environment.iter().any(|(name, value)| {
-            name.is_empty() || name.contains(['=', '\0']) || value.contains('\0')
-        }) {
+        let described = terminal.iter().flat_map(|terminal| &terminal.environment);
+        if run
+            .environment
+            .iter()
+            .chain(described)
+            .any(|(name, value)| {
+                name.is_empty() || name.contains(['=', '\0']) || value.contains('\0')
+            })
+        {
             return refused("a variable has a name or value that no system takes");
         }
         let (host, whose) = (self.clone(), caller.clone());
@@ -152,12 +176,12 @@ impl Host {
             .unwrap_or_else(|error| Err(no_record(&error)))?;
         let started = async {
             let mut guard = Guard::new(SHELL)?;
-            let child = self.spawn(program, arguments, run)?;
+            let running = self.spawn(program, arguments, run, terminal).await?;
             guard
-                .watch(&child)
+                .watch(running.group())
                 .await
                 .map_err(|error| unguarded(&error))?;
-            Ok::<_, Refused>(Started { child, guard })
+            Ok::<_, Refused>(Started { running, guard })
         };
         match started.await {
             Ok(started) => Ok(started),
@@ -174,40 +198,35 @@ impl Host {
         }
     }
 
-    fn spawn(
+    async fn spawn(
         &self,
         program: &str,
         arguments: &[String],
         run: &Run,
-    ) -> std::result::Result<Child, Refused> {
-        let mut command = Command::new(program);
-        command
-            .args(arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(true)
-            .kill_on_drop(true);
-        for name in OWN_VARIABLES {
-            command.env_remove(name);
-        }
-        command.envs(&run.environment);
+        terminal: Option<&Terminal>,
+    ) -> std::result::Result<Running, Refused> {
         let directory = match (&self.home, &run.directory) {
             (Some(home), Some(directory)) => Some(home.join(directory)),
             (None, Some(directory)) => Some(PathBuf::from(directory)),
             (home, None) => home.clone(),
         };
-        if let Some(directory) = &directory {
-            // Else a missing directory looks like a missing program.
-            if !is_directory(directory) {
-                return Err(Refused::new(
-                    Why::NotStarted,
-                    "the host has no such directory",
-                ));
-            }
-            command.current_dir(directory);
+        // Else a missing directory looks like a missing program.
+        if directory.as_deref().is_some_and(|path| !is_directory(path)) {
+            return Err(Refused::new(
+                Why::NotStarted,
+                "the host has no such directory",
+            ));
         }
-        command.spawn().map_err(|error| match error.kind() {
+        let directory = directory.as_deref();
+        let spawned = match terminal {
+            Some(terminal) => {
+                terminal::spawn(program, arguments, &run.environment, directory, terminal)
+                    .await
+                    .map(Running::Terminal)
+            }
+            None => on_pipes(program, arguments, run, directory).map(Running::Pipes),
+        };
+        spawned.map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => Refused::new(Why::NoProgram, "the host has no such program"),
             _ => not_started(&error),
         })
@@ -222,11 +241,18 @@ impl Host {
         read: FrameReader<impl AsyncRead + Unpin + Send>,
         mut write: impl switchy_async::io::AsyncWrite + Unpin + Send,
     ) -> Result<()> {
-        let Started { mut child, guard } = started;
+        let Started { running, guard } = started;
         let (frames, mut queued) = mpsc::channel::<Frame>(2);
         let (stop, mut stops) = mpsc::unbounded_channel::<Asked>();
         let (input, chunks) = mpsc::unbounded_channel();
         let lost = stop.clone();
+        let (screen, shown) = match &running {
+            Running::Pipes(_) => (None, None),
+            Running::Terminal(_) => {
+                let (screen, shown) = Screen::new(frames.clone());
+                (Some(screen), Some(shown))
+            }
+        };
         let writing = async move {
             let mut open = true;
             while let Some(frame) = queued.recv().await {
@@ -236,34 +262,28 @@ impl Host {
                     open = false;
                     let _ = lost.send(Asked::Lost);
                 }
+                // Whoever else could still send has nothing to say after it.
+                if frame.kind == Kind::End {
+                    break;
+                }
             }
             if open {
                 let _ = write.shutdown().await;
             }
         };
+        let host = about(true, Some(caller.role));
         let (records, caller, id) = (Arc::clone(&self.records), caller.clone(), id.to_owned());
         let supervising = async move {
             frames
-                .send(Frame::json(Kind::Answer, &Answer::Started(about(true)))?)
+                .send(Frame::json(Kind::Answer, &Answer::Started(host))?)
                 .await
                 .map_err(io::Error::other)?;
-            let (ending, stopped) = {
-                let stdin = child.stdin.take();
-                let mut feeding = pin!(async {
-                    feed(stdin, chunks, &frames).await;
-                    std::future::pending::<()>().await;
-                });
-                let (output, errors) = (child.stdout.take(), child.stderr.take());
-                let outputs = async {
-                    switchy_async::join!(
-                        pump(output, Kind::Output, &frames),
-                        pump(errors, Kind::Error, &frames)
-                    );
-                };
-                switchy_async::select! {
-                    end = supervise(&mut child, outputs, &mut stops) => end,
-                    () = &mut feeding => unreachable!("feeding never ends"),
+            let (ending, stopped) = match (running, shown) {
+                (Running::Terminal(process), Some(shown)) => {
+                    terminal::serve(process, chunks, shown, &frames, &mut stops).await
                 }
+                (Running::Pipes(child), _) => piped(child, chunks, &frames, &mut stops).await,
+                (Running::Terminal(_), None) => unreachable!("every terminal is shown"),
             };
             drop(guard);
             // First on record, then told: who is told can rely on the record.
@@ -275,7 +295,7 @@ impl Host {
             Ok::<_, io::Error>(())
         };
         let mut serving = pin!(async { switchy_async::join!(supervising, writing).0 });
-        let mut listening = pin!(listen(read, input, stop));
+        let mut listening = pin!(listen(read, input, screen, stop));
         let mut open = true;
         let served = loop {
             switchy_async::select! {
@@ -292,6 +312,64 @@ impl Host {
     }
 }
 
+/// Start a command with a pipe for each of its streams.
+fn on_pipes(
+    program: &str,
+    arguments: &[String],
+    run: &Run,
+    directory: Option<&Path>,
+) -> io::Result<Child> {
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(true)
+        .kill_on_drop(true);
+    for name in OWN_VARIABLES {
+        command.env_remove(name);
+    }
+    command.envs(&run.environment);
+    if let Some(directory) = directory {
+        command.current_dir(directory);
+    }
+    command.spawn()
+}
+
+/// Carry the pipes of `child` until it ended.
+async fn piped(
+    mut child: Child,
+    chunks: mpsc::UnboundedReceiver<Chunk>,
+    frames: &mpsc::BoundedSender<Frame>,
+    stops: &mut mpsc::UnboundedReceiver<Asked>,
+) -> (Ending, Option<Stopped>) {
+    let stdin = child.stdin.take();
+    let mut feeding = pin!(async {
+        feed(stdin, chunks, frames).await;
+        std::future::pending::<()>().await;
+    });
+    let (output, errors) = (child.stdout.take(), child.stderr.take());
+    let outputs = async {
+        switchy_async::join!(
+            pump(output, Kind::Output, frames),
+            pump(errors, Kind::Error, frames)
+        );
+    };
+    switchy_async::select! {
+        end = supervise(&mut child, outputs, stops) => end,
+        () = &mut feeding => unreachable!("feeding never ends"),
+    }
+}
+
+async fn answered(
+    write: &mut (impl switchy_async::io::AsyncWrite + Unpin),
+    answer: &Answer,
+) -> Result<()> {
+    write_frame(write, &Frame::json(Kind::Answer, answer)?).await?;
+    Ok(write.shutdown().await?)
+}
+
 /// Answer the one request on `stream` when there is no [`Host`], for `reason`.
 pub async fn unavailable(stream: impl Duplex, reason: Refused) {
     if let Err(error) = refuse(stream, reason).await {
@@ -305,7 +383,7 @@ async fn refuse(stream: impl Duplex, reason: Refused) -> io::Result<()> {
         .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
     let answer = match ask.parse() {
-        Ok(Ask::About) => Answer::About(about(false)),
+        Ok(Ask::About) => Answer::About(about(false, None)),
         _ => Answer::Refused(reason),
     };
     write_frame(&mut write, &Frame::json(Kind::Answer, &answer)?).await?;
@@ -338,8 +416,23 @@ fn unguarded(error: &io::Error) -> Refused {
 
 /// A command that runs.
 struct Started {
-    child: Child,
+    running: Running,
     guard: Guard,
+}
+
+enum Running {
+    Pipes(Child),
+    Terminal(PtyProcess),
+}
+
+impl Running {
+    /// The process group it leads.
+    fn group(&self) -> Option<u32> {
+        match self {
+            Self::Pipes(child) => child.id(),
+            Self::Terminal(process) => Some(process.id()),
+        }
+    }
 }
 
 /// Ends a command's process group when this process is gone, however it went:
@@ -384,10 +477,9 @@ impl Guard {
             .map_err(|error| unguarded(&error))
     }
 
-    /// Guard the group that `child` leads.
-    async fn watch(&mut self, child: &Child) -> io::Result<()> {
+    async fn watch(&mut self, group: Option<u32>) -> io::Result<()> {
         if let Some(input) = self.0.as_mut().and_then(|guard| guard.stdin.as_mut())
-            && let Some(group) = child.id()
+            && let Some(group) = group
         {
             input.write_all(format!("{group}\n").as_bytes()).await?;
             input.flush().await?;
@@ -407,7 +499,7 @@ impl Drop for Guard {
 }
 
 /// Why a command is to end.
-enum Asked {
+pub(super) enum Asked {
     Stop(Stop),
     /// The device is gone.
     Lost,
@@ -425,14 +517,16 @@ fn is_directory(path: &Path) -> bool {
     switchy_fs::sync::metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
-/// This machine, for a caller that `may_run` commands.
+/// This machine, for a caller that `may_run` commands, as what it is now.
 #[must_use]
-pub fn about(may_run: bool) -> About {
+pub fn about(may_run: bool, role: Option<Role>) -> About {
     About {
         system: std::env::consts::OS.to_owned(),
         processor: std::env::consts::ARCH.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         may_run,
+        terminal: true,
+        role: role.map(|role| role.name().to_owned()),
     }
 }
 
@@ -441,6 +535,7 @@ pub fn about(may_run: bool) -> About {
 async fn listen(
     mut read: FrameReader<impl AsyncRead + Unpin>,
     input: mpsc::UnboundedSender<Chunk>,
+    screen: Option<Screen>,
     stop: mpsc::UnboundedSender<Asked>,
 ) {
     let mut input = Some(input);
@@ -466,6 +561,7 @@ async fn listen(
                 Ok(asked) => drop(stop.send(Asked::Stop(asked))),
                 Err(_) => break,
             },
+            _ if screen.as_ref().is_some_and(|screen| screen.take(&frame)) => {}
             _ => break,
         }
     }
@@ -473,7 +569,7 @@ async fn listen(
 }
 
 /// Input on its way to the command, counted against the device's credit.
-struct Chunk {
+pub(super) struct Chunk {
     bytes: Vec<u8>,
     window: Arc<Semaphore>,
 }
@@ -489,10 +585,14 @@ impl Chunk {
         })
     }
 
-    /// Welcome as much again: the credit to send.
-    fn credit(self) -> Frame {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Welcome as much again: how much credit to send.
+    pub(super) fn credited(self) -> usize {
         self.window.add_permits(self.bytes.len());
-        Frame::credit(self.bytes.len())
+        self.bytes.len()
     }
 }
 
@@ -513,7 +613,7 @@ async fn feed(
                 stdin = None;
             }
         }
-        if frames.send(chunk.credit()).await.is_err() {
+        if frames.send(Frame::credit(chunk.credited())).await.is_err() {
             return;
         }
     }
@@ -544,22 +644,25 @@ async fn pump(
 }
 
 /// The first process of a command and the group it leads.
-trait Leader {
+pub(super) trait Leader {
+    /// What tells it that the device is gone.
+    const LOST: Signal = Signal::Terminate;
+
     fn signal_group(&mut self, signal: Signal) -> io::Result<()>;
-    fn wait(&mut self) -> impl Future<Output = io::Result<ExitStatus>> + Send;
+    fn wait(&mut self) -> impl Future<Output = io::Result<Ending>> + Send;
     /// Then end what is left of the group.
-    fn wait_ending_group(&mut self) -> impl Future<Output = io::Result<ExitStatus>> + Send;
+    fn wait_ending_group(&mut self) -> impl Future<Output = io::Result<Ending>> + Send;
 }
 
 impl Leader for Child {
     fn signal_group(&mut self, signal: Signal) -> io::Result<()> {
         Self::signal_group(self, signal)
     }
-    async fn wait(&mut self) -> io::Result<ExitStatus> {
-        Self::wait(self).await
+    async fn wait(&mut self) -> io::Result<Ending> {
+        Self::wait(self).await.map(ending)
     }
-    async fn wait_ending_group(&mut self) -> io::Result<ExitStatus> {
-        Self::wait_ending_group(self).await
+    async fn wait_ending_group(&mut self) -> io::Result<Ending> {
+        Self::wait_ending_group(self).await.map(ending)
     }
 }
 
@@ -567,20 +670,17 @@ impl Leader for Child {
 ///
 /// The child is not waited for while something may still have to be signalled:
 /// until then its group's number is its own.
-async fn supervise(
+pub(super) async fn supervise(
     child: &mut impl Leader,
     outputs: impl Future<Output = ()>,
     stops: &mut mpsc::UnboundedReceiver<Asked>,
 ) -> (Ending, Option<Stopped>) {
     // Else its record would say that it runs.
-    let known = |status: io::Result<ExitStatus>| {
-        status.map_or_else(
-            |error| {
-                switchy_log::warn!(error = %error, "remote.command.ending_unknown");
-                Ending::Unknown
-            },
-            ending,
-        )
+    let known = |ending: io::Result<Ending>| {
+        ending.unwrap_or_else(|error| {
+            switchy_log::warn!(error = %error, "remote.command.ending_unknown");
+            Ending::Unknown
+        })
     };
     let mut outputs = pin!(outputs);
     let mut drained = false;
@@ -606,14 +706,14 @@ async fn supervise(
 
 /// A signal that is refused says nothing about the command: macOS refuses one
 /// for a group whose processes all ended. So it is waited for all the same.
-async fn stop(
-    child: &mut impl Leader,
+async fn stop<L: Leader>(
+    child: &mut L,
     mut outputs: Pin<&mut impl Future<Output = ()>>,
     mut drained: bool,
     asked: Asked,
     stops: &mut mpsc::UnboundedReceiver<Asked>,
-) -> io::Result<ExitStatus> {
-    let mut signal = signal_of(&asked);
+) -> io::Result<Ending> {
+    let mut signal = signal_of::<L>(&asked);
     let deadline = time::Instant::now() + GRACE;
     while signal != Signal::Kill {
         if let Err(error) = child.signal_group(signal) {
@@ -626,7 +726,7 @@ async fn stop(
                     status = child.wait_ending_group() => return status,
                     () = time::sleep_until(deadline) => break Signal::Kill,
                     Some(asked) = stops.recv() => if !matches!(asked, Asked::Lost) {
-                        break signal_of(&asked);
+                        break signal_of::<L>(&asked);
                     },
                 }
             } else {
@@ -634,7 +734,7 @@ async fn stop(
                     () = &mut outputs => drained = true,
                     () = time::sleep_until(deadline) => break Signal::Kill,
                     Some(asked) = stops.recv() => if !matches!(asked, Asked::Lost) {
-                        break signal_of(&asked);
+                        break signal_of::<L>(&asked);
                     },
                 }
             }
@@ -653,9 +753,10 @@ async fn stop(
     }
 }
 
-const fn signal_of(asked: &Asked) -> Signal {
+const fn signal_of<L: Leader>(asked: &Asked) -> Signal {
     match asked {
-        Asked::Lost | Asked::Stop(Stop::Terminate) => Signal::Terminate,
+        Asked::Lost => L::LOST,
+        Asked::Stop(Stop::Terminate) => Signal::Terminate,
         Asked::Stop(Stop::Interrupt) => Signal::Interrupt,
         Asked::Stop(Stop::Hangup) => Signal::Hangup,
         Asked::Stop(Stop::Kill) => Signal::Kill,
@@ -693,19 +794,19 @@ mod tests {
 
     /// A group macOS refuses to signal: every process of it ended, or (`None`)
     /// it is another user's.
-    struct Refusing(Option<ExitStatus>);
+    struct Refusing(Option<Ending>);
 
     impl Leader for Refusing {
         fn signal_group(&mut self, _signal: Signal) -> io::Result<()> {
             Err(refused())
         }
-        async fn wait(&mut self) -> io::Result<ExitStatus> {
+        async fn wait(&mut self) -> io::Result<Ending> {
             match self.0 {
                 Some(status) => Ok(status),
                 None => std::future::pending().await,
             }
         }
-        async fn wait_ending_group(&mut self) -> io::Result<ExitStatus> {
+        async fn wait_ending_group(&mut self) -> io::Result<Ending> {
             self.wait().await
         }
     }
@@ -715,7 +816,7 @@ mod tests {
         for asked in [Stop::Terminate, Stop::Kill] {
             let (stop, mut stops) = mpsc::unbounded_channel();
             stop.send(Asked::Stop(asked)).unwrap();
-            let mut child = Refusing(Some(ExitStatus::from_raw(15)));
+            let mut child = Refusing(Some(ending(ExitStatus::from_raw(15))));
             // Its output ends a moment later, as pipes of the dead do.
             let outputs = time::sleep(Duration::from_millis(20));
             assert_eq!(
@@ -742,7 +843,7 @@ mod tests {
             .process_group(true)
             .spawn()
             .unwrap();
-        guard.watch(&child).await.unwrap();
+        guard.watch(child.id()).await.unwrap();
         (child, guard)
     }
 

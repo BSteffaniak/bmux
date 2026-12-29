@@ -881,10 +881,7 @@ pub fn explain_source(enabled: bool, source: &str) -> &'static str {
 }
 
 pub const fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::Full => "full",
-        Role::ViewOnly => "view-only",
-    }
+    role.name()
 }
 
 /// The home relay, whether the endpoint reaches it, and its latency.
