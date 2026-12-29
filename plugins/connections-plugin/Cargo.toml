@@ -28,6 +28,8 @@ bmux_plugin_sdk = { workspace = true, features = ["quic"] }
 bmux_ports_gateway = { workspace = true }
 bmux_ports_model = { workspace = true }
 bmux_remote_transport = { workspace = true }
+bmux_terminal = { workspace = true }
+bmux_terminal_grid = { workspace = true }
 bmux_toml = { workspace = true }
 libc = { workspace = true }
 qrcode = { workspace = true }
@@ -66,6 +68,8 @@ fail-on-warnings = [
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_remote_transport/fail-on-warnings",
+    "bmux_terminal/fail-on-warnings",
+    "bmux_terminal_grid/fail-on-warnings",
     "bmux_cli_args/fail-on-warnings",
     "bmux_connections_admin/fail-on-warnings",
     "bmux_error/fail-on-warnings",
@@ -82,6 +86,7 @@ simulator = [
     "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",
     "bmux_remote_transport/simulator",
+    "bmux_terminal/simulator",
     "switchy_async/thread-simulator",
     "switchy_fs/simulator",
     "switchy_thread/simulator",
@@ -109,6 +114,7 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 bmux_plugin_runtime = { workspace = true }
 bmux_plugin_test    = { workspace = true }
+bmux_pty            = { workspace = true, features = ["native"] }
 bmux_test_support   = { workspace = true }
 switchy_fs          = { workspace = true, features = ["std"] }
 switchy_p2p         = { workspace = true, features = ["serde"] }

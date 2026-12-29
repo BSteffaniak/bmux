@@ -3076,11 +3076,12 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --terminal                    Give it a terminal there, for a shell or a full-screen program: it takes this one over
       --dir <DIR>                   Where to run it (default: the home directory there)
-      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --id <ID>                     Name this run, to ask for its result later (default: a new one)
+      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --id <ID>                     Name this run, to ask for its result later (default: a new one)
       --result <FILE>               Write how it ended to FILE as JSON, also when bmux itself failed
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -3097,11 +3098,12 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --terminal                    Give it a terminal there, for a shell or a full-screen program: it takes this one over
       --dir <DIR>                   Where to run it (default: the home directory there)
-      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --id <ID>                     Name this run, to ask for its result later (default: a new one)
+      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --id <ID>                     Name this run, to ask for its result later (default: a new one)
       --result <FILE>               Write how it ended to FILE as JSON, also when bmux itself failed
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -3118,11 +3120,12 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --terminal                    Give it a terminal there, for a shell or a full-screen program: it takes this one over
       --dir <DIR>                   Where to run it (default: the home directory there)
-      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --id <ID>                     Name this run, to ask for its result later (default: a new one)
+      --env <NAME[=VALUE]>          Set a variable for it, or pass on this one's (repeatable)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --id <ID>                     Name this run, to ask for its result later (default: a new one)
       --result <FILE>               Write how it ended to FILE as JSON, also when bmux itself failed
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help

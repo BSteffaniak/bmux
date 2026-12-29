@@ -37,6 +37,7 @@ bmux connect desk work
 bmux remote hosts
 bmux remote hosts --check --json
 bmux remote exec desk -- ls -la
+bmux remote exec --terminal desk bash -l
 bmux remote exec --dir work --id build-42 --result result.json desk -- make all
 bmux remote result desk build-42 --json
 bmux remote rename desk desktop

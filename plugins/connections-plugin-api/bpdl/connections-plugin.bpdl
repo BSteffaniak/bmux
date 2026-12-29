@@ -749,6 +749,7 @@ cli-command remote-hosts "List the hosts this device can reach" {
 
 cli-command remote-exec "Run a command on a host, with its input, output and exit code" {
     path remote exec;
+    owns-terminal;
     positional 0 host: string required value-name "HOST" summary "Host (see `bmux remote hosts`)";
     positional 1 command: string
         multiple
@@ -757,6 +758,8 @@ cli-command remote-exec "Run a command on a host, with its input, output and exi
         allow-hyphen-values
         value-name "COMMAND"
         summary "The program and its arguments, as they are: no shell reads them";
+    option terminal: boolean
+        summary "Give it a terminal there, for a shell or a full-screen program: it takes this one over";
     option dir: string value-name "DIR" summary "Where to run it (default: the home directory there)";
     option env: string multiple value-name "NAME[=VALUE]" summary "Set a variable for it, or pass on this one's (repeatable)";
     option id: string

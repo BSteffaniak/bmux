@@ -33,6 +33,8 @@ mod relay;
 mod tcp_proxy;
 #[path = "remote_access/terminal_copy.rs"]
 mod terminal_copy;
+#[path = "remote_access/terminals.rs"]
+mod terminals;
 #[path = "remote_access/udp_proxy.rs"]
 mod udp_proxy;
 

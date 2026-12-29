@@ -36,6 +36,7 @@ design.
   stored state), and `cli::doctor` is `remote doctor <host>`, the timed
   step-by-step diagnosis of a saved host. `cli::exec` is `remote exec`,
   `remote result` and `remote serve-command`, which a source's
-  program (`ssh`) starts on its host; `cli::reach` finds a host and opens a
+  program (`ssh`) starts on its host; `cli::screen` is the terminal of
+  `remote exec --terminal`; `cli::reach` finds a host and opens a
   stream to its runner.
 - `invoke`: `connections-commands.invoke-service` on `local` or a saved host.
