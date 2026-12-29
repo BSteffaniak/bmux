@@ -1420,8 +1420,8 @@
     return rectKey ? clientRect(el)[rectKey] : 0;
   }
   function clientRect(el) {
-    if (el instanceof SVGElement && insideSvg(el)) return svgClientRect(el);
-    if (!(el instanceof SVGElement) && insideSvg(el)) return foreignClientRect(el);
+    if (el instanceof SVGElement && insideSvg(el)) return svg().svgClientRect(el);
+    if (!(el instanceof SVGElement) && insideSvg(el)) return svg().foreignClientRect(el);
     const r = H.rect(el[ID]);
     return r ? new DOMRect(r[0], r[1], r[2], r[3]) : new DOMRect(0, 0, 0, 0);
   }
@@ -2242,312 +2242,8 @@
   G.HTMLUnknownElement = HTMLUnknownElement;
 
   // ---------- canvas ----------
-  const INTERNAL = Symbol("internal");
-  class CanvasGradient {
-    constructor(canvas, kind, args) { this._canvas = canvas; this._kind = kind; this._args = args; this._offsets = []; this._colors = []; this._id = -1; }
-    addColorStop(offset, color) {
-      offset = +offset;
-      if (!(offset >= 0 && offset <= 1)) throw new DOMException("offset out of range", "IndexSizeError");
-      this._offsets.push(offset);
-      this._colors.push(String(color));
-      this._id = -1;
-    }
-    _register() {
-      if (this._id < 0) this._id = H.canvasGradient(this._canvas[ID], this._kind, this._args, this._offsets, this._colors);
-      return this._id;
-    }
-  }
-  // A pattern holds its source (an image handle or a canvas) and matrix; it registers
-  // with the drawing canvas when set as a style, as gradients do.
-  class CanvasPattern {
-    constructor(key, canvas, source, fromCanvas, repetition) {
-      if (key !== INTERNAL) throw new TypeError("Illegal constructor");
-      this._canvas = canvas; this._source = source; this._fromCanvas = fromCanvas;
-      this._repetition = repetition; this._matrix = [1, 0, 0, 1, 0, 0]; this._id = -1;
-    }
-    setTransform(m) {
-      const t = matrix2d(m);
-      if (!t.every(isFinite)) return;
-      this._matrix = t;
-      this._id = -1;
-    }
-    _register(canvas) {
-      if (this._id < 0 || this._on !== canvas) {
-        this._on = canvas;
-        this._id = H.canvasPattern(canvas[ID], this._source, this._fromCanvas, this._repetition, this._matrix);
-      }
-      return this._id;
-    }
-  }
-  // A DOMMatrix2DInit as [a, b, c, d, e, f] (identity for undefined).
-  function matrix2d(m) {
-    if (m === undefined || m === null) return [1, 0, 0, 1, 0, 0];
-    if (typeof m !== "object") throw new TypeError("the transform is not a DOMMatrix2DInit");
-    const pick = (short, long, fallback) => Number(m[short] !== undefined ? m[short] : m[long] !== undefined ? m[long] : fallback);
-    return [pick("a", "m11", 1), pick("b", "m12", 0), pick("c", "m21", 0), pick("d", "m22", 1), pick("e", "m41", 0), pick("f", "m42", 0)];
-  }
-  // The pixels of a CanvasImageSource for drawImage / createPattern: [handle, fromCanvas,
-  // width, height], or null when it has no pixels yet.
-  function imageSource(image) {
-    if (image instanceof HTMLCanvasElement) {
-      if (!image.getContext("2d")) return null;
-      return [image[ID], true, image.width, image.height];
-    }
-    if (image && typeof image._decoded === "function") { const d = image._decoded(); return d ? [d[0], false, d[1], d[2]] : null; }
-    if (image && image._bitmap) return [image._bitmap[0], false, image._bitmap[1], image._bitmap[2]];
-    throw new TypeError("the image argument is not a CanvasImageSource");
-  }
-
-  const CTX_PROPS = {
-    fillStyle: "#000000", strokeStyle: "#000000", lineWidth: 1, font: "10px sans-serif",
-    textAlign: "start", textBaseline: "alphabetic", direction: "ltr", globalAlpha: 1,
-    globalCompositeOperation: "source-over", lineCap: "butt", lineJoin: "miter", miterLimit: 10,
-    lineDashOffset: 0, shadowBlur: 0, shadowColor: "rgba(0, 0, 0, 0)", shadowOffsetX: 0, shadowOffsetY: 0,
-    imageSmoothingEnabled: true, imageSmoothingQuality: "low", filter: "none",
-    letterSpacing: "0px", wordSpacing: "0px", fontKerning: "auto", textRendering: "auto",
-  };
-  class CanvasRenderingContext2D {
-    constructor(canvas) {
-      ctxProps();
-      this.canvas = canvas;
-      this._state = Object.assign({}, CTX_PROPS);
-      this._stack = [];
-      this._dash = [];
-    }
-    save() { this._stack.push([Object.assign({}, this._state), this._dash.slice()]); H.canvasCall(this.canvas[ID], "save", []); }
-    restore() {
-      const s = this._stack.pop();
-      if (!s) return;
-      this._state = s[0];
-      this._dash = s[1];
-      H.canvasCall(this.canvas[ID], "restore", []);
-    }
-    reset() { this._state = Object.assign({}, CTX_PROPS); this._stack = []; this._dash = []; H.canvasCall(this.canvas[ID], "reset", []); }
-    setLineDash(segments) {
-      const list = Array.from(segments || [], Number);
-      if (list.some((x) => !isFinite(x) || x < 0)) return;
-      this._dash = list.length % 2 ? list.concat(list) : list;
-      H.canvasCall(this.canvas[ID], "setLineDash", this._dash);
-    }
-    getLineDash() { return this._dash.slice(); }
-    createLinearGradient(x0, y0, x1, y1) { return new CanvasGradient(this.canvas, "linear", [x0, y0, x1, y1].map(Number)); }
-    createRadialGradient(x0, y0, r0, x1, y1, r1) { return new CanvasGradient(this.canvas, "radial", [x0, y0, r0, x1, y1, r1].map(Number)); }
-    createConicGradient(a, x, y) { return new CanvasGradient(this.canvas, "conic", [a, x, y].map(Number)); }
-    createPattern(image, repetition) {
-      const source = imageSource(image);
-      repetition = repetition === null || repetition === undefined ? "" : String(repetition);
-      if (repetition === "") repetition = "repeat";
-      if (!["repeat", "repeat-x", "repeat-y", "no-repeat"].includes(repetition)) {
-        throw new DOMException("'" + repetition + "' is not a valid repetition", "SyntaxError");
-      }
-      if (!source) return null;
-      if (source[1] && (source[2] === 0 || source[3] === 0)) throw new DOMException("the canvas has no pixels", "InvalidStateError");
-      const pattern = new CanvasPattern(INTERNAL, this.canvas, source[0], source[1], repetition);
-      // The source's pixels as they are now.
-      pattern._register(this.canvas);
-      return pattern;
-    }
-    measureText(text) {
-      // The canvas measures with the faces and settings it paints with.
-      const c = H.canvasCall(this.canvas[ID], "measureText", [], String(text));
-      if (c && c.length >= 12) {
-        return {
-          width: c[0], actualBoundingBoxLeft: c[1], actualBoundingBoxRight: c[2],
-          actualBoundingBoxAscent: c[3], actualBoundingBoxDescent: c[4],
-          fontBoundingBoxAscent: c[5], fontBoundingBoxDescent: c[6],
-          emHeightAscent: c[7], emHeightDescent: c[8], hangingBaseline: c[9], alphabeticBaseline: c[10], ideographicBaseline: c[11],
-        };
-      }
-      const m = H.measure(this._state.font, String(text));
-      return {
-        width: m[0], actualBoundingBoxLeft: 0, actualBoundingBoxRight: m[0],
-        actualBoundingBoxAscent: m[1], actualBoundingBoxDescent: m[2],
-        fontBoundingBoxAscent: m[3], fontBoundingBoxDescent: m[4],
-        emHeightAscent: m[3], emHeightDescent: m[4], alphabeticBaseline: 0, hangingBaseline: m[3] * 0.8, ideographicBaseline: -m[4],
-      };
-    }
-    fillText(text, x, y, maxWidth) { H.canvasCall(this.canvas[ID], "fillText", maxWidth === undefined ? [x, y] : [x, y, maxWidth], String(text)); }
-    strokeText(text, x, y, maxWidth) { H.canvasCall(this.canvas[ID], "strokeText", maxWidth === undefined ? [x, y] : [x, y, maxWidth], String(text)); }
-    drawImage(image, ...args) {
-      let handle = -1, canvasSource = false, w = 0, h = 0;
-      if (image instanceof HTMLCanvasElement) { handle = image[ID]; canvasSource = true; w = image.width; h = image.height; }
-      else if (image && typeof image._decoded === "function") { const d = image._decoded(); if (!d) return; handle = d[0]; w = d[1]; h = d[2]; }
-      else if (image && image._bitmap) { handle = image._bitmap[0]; w = image._bitmap[1]; h = image._bitmap[2]; }
-      else return;
-      let sx = 0, sy = 0, sw = w, sh = h, dx, dy, dw, dh;
-      if (args.length === 2) { [dx, dy] = args; dw = w; dh = h; }
-      else if (args.length === 4) { [dx, dy, dw, dh] = args; }
-      else if (args.length === 8) { [sx, sy, sw, sh, dx, dy, dw, dh] = args; }
-      else throw new TypeError("drawImage takes 3, 5 or 9 arguments");
-      H.canvasDrawImage(this.canvas[ID], handle, canvasSource, [sx, sy, sw, sh, dx, dy, dw, dh].map(Number));
-    }
-    getImageData(x, y, w, h) {
-      const data = H.getImageData(this.canvas[ID], x, y, w, h);
-      return new ImageData(new Uint8ClampedArray(data), Math.max(0, w | 0), Math.max(0, h | 0));
-    }
-    putImageData(image, x, y) { H.putImageData(this.canvas[ID], Array.from(image.data), image.width, image.height, x, y); }
-    createImageData(w, h) { if (typeof w === "object") { h = w.height; w = w.width; } return new ImageData(new Uint8ClampedArray(Math.max(0, w * h * 4)), w, h); }
-    getContextAttributes() { return { alpha: true, desynchronized: false, colorSpace: "srgb", willReadFrequently: false }; }
-    getTransform() { const t = H.canvasCall(this.canvas[ID], "getTransform", []) || [1, 0, 0, 1, 0, 0]; return new DOMMatrix(t); }
-    setTransform(a, b, c, d, e, f) {
-      if (typeof a === "object" && a !== null) { const m = a; a = m.a; b = m.b; c = m.c; d = m.d; e = m.e; f = m.f; }
-      if (a === undefined) { H.canvasCall(this.canvas[ID], "resetTransform", []); return; }
-      H.canvasCall(this.canvas[ID], "setTransform", [a, b, c, d, e, f]);
-    }
-    drawFocusIfNeeded() {}
-  }
-  // The state accessors, defined when the first context is made (startup stays cheap).
-  let ctxPropsDefined = false;
-  function ctxProps() {
-    if (ctxPropsDefined) return;
-    ctxPropsDefined = true;
-    for (const name of Object.keys(CTX_PROPS)) defineCtxProp(name, CTX_PROPS[name]);
-    ctxMethods();
-  }
-  function defineCtxProp(name, value) {
-    Object.defineProperty(CanvasRenderingContext2D.prototype, name, {
-      get() { return this._state[name]; },
-      set(v) {
-        if (typeof value === "number") {
-          v = Number(v);
-          if (!isFinite(v)) return;
-          if ((name === "lineWidth" || name === "miterLimit") && v <= 0) return;
-          if (name === "globalAlpha" && (v < 0 || v > 1)) return;
-        }
-        if (name === "fillStyle" || name === "strokeStyle") {
-          if (v instanceof CanvasGradient) {
-            this._state[name] = v;
-            H.canvasSet(this.canvas[ID], name, "", v._register());
-            return;
-          }
-          if (v instanceof CanvasPattern) {
-            const id = v._register(this.canvas);
-            if (id < 0) return;
-            this._state[name] = v;
-            H.canvasSet(this.canvas[ID], name, "", id);
-            return;
-          }
-          v = String(v);
-        }
-        this._state[name] = v;
-        H.canvasSet(this.canvas[ID], name, String(v), -1);
-      },
-    });
-  }
-  // The drawing methods, defined with the state accessors (`ctxProps`).
-  function ctxMethods() {
-  for (const m of ["fillRect", "strokeRect", "clearRect", "beginPath", "closePath", "moveTo", "lineTo", "arc", "arcTo", "ellipse", "rect", "roundRect", "bezierCurveTo", "quadraticCurveTo", "translate", "rotate", "scale", "transform", "resetTransform"]) {
-    CanvasRenderingContext2D.prototype[m] = function (...args) {
-      if (m === "roundRect") {
-        const r = roundRectRadii(args[4]);
-        if (!r) return;
-        args = [args[0], args[1], args[2], args[3]].concat(r);
-      }
-      H.canvasCall(this.canvas[ID], m, args.map(Number));
-    };
-  }
-  for (const m of ["fill", "stroke", "clip"]) {
-    CanvasRenderingContext2D.prototype[m] = function (a, b) {
-      if (a instanceof Path2D) {
-        const rule = m === "stroke" ? 0 : fillRule(b);
-        H.canvasCall(this.canvas[ID], m + "Path", [rule].concat(a._ops), a._strings.join("\0"));
-        return;
-      }
-      H.canvasCall(this.canvas[ID], m, [m === "stroke" ? 0 : fillRule(a)]);
-    };
-  }
-  }
-  function fillRule(rule) {
-    if (rule === undefined) return 0;
-    rule = String(rule);
-    if (rule !== "nonzero" && rule !== "evenodd") throw new TypeError("'" + rule + "' is not a valid CanvasFillRule");
-    return rule === "evenodd" ? 1 : 0;
-  }
-  CanvasRenderingContext2D.prototype.isPointInPath = function (...args) {
-    const path = args[0] instanceof Path2D ? args.shift() : null;
-    const x = Number(args[0]), y = Number(args[1]), rule = fillRule(args[2]);
-    if (!isFinite(x) || !isFinite(y)) return false;
-    const r = path
-      ? H.canvasCall(this.canvas[ID], "isPointInPath2d", [x, y, rule].concat(path._ops), path._strings.join("\0"))
-      : H.canvasCall(this.canvas[ID], "isPointInPath", [x, y, rule]);
-    return !!(r && r[0]);
-  };
-  CanvasRenderingContext2D.prototype.isPointInStroke = function (...args) {
-    const path = args[0] instanceof Path2D ? args.shift() : null;
-    const x = Number(args[0]), y = Number(args[1]);
-    if (!isFinite(x) || !isFinite(y)) return false;
-    const r = path
-      ? H.canvasCall(this.canvas[ID], "isPointInStroke2d", [x, y, 0].concat(path._ops), path._strings.join("\0"))
-      : H.canvasCall(this.canvas[ID], "isPointInStroke", [x, y]);
-    return !!(r && r[0]);
-  };
-  // Path2D records, [code, argc, args...] each (see bmux_html's canvas `path_codes`).
-  const PATH_CODE = { closePath: 0, moveTo: 1, lineTo: 2, quadraticCurveTo: 3, bezierCurveTo: 4, arcTo: 5, arc: 6, ellipse: 7, rect: 8, roundRect: 9 };
-  const PATH_ARITY = { closePath: 0, moveTo: 2, lineTo: 2, quadraticCurveTo: 4, bezierCurveTo: 6, arcTo: 5, arc: 6, ellipse: 8, rect: 4 };
-  const PATH_SVG = 10, PATH_BEGIN_ADD = 11, PATH_END_ADD = 12;
-  // roundRect radii as [rx, ry] pairs, validated as the HTML Standard says.
-  function roundRectRadii(radii) {
-    if (radii === undefined) radii = 0;
-    const list = typeof radii === "number" || (radii && typeof radii === "object" && radii.length === undefined) ? [radii] : Array.from(radii);
-    if (list.length < 1 || list.length > 4) throw new RangeError("roundRect takes 1 to 4 radii");
-    const out = [];
-    for (const r of list) {
-      const [x, y] = typeof r === "object" && r !== null ? [Number(r.x === undefined ? 0 : r.x), Number(r.y === undefined ? 0 : r.y)] : [Number(r), Number(r)];
-      if (!isFinite(x) || !isFinite(y)) return null;
-      if (x < 0 || y < 0) throw new RangeError("roundRect radii must not be negative");
-      out.push(x, y);
-    }
-    return out;
-  }
-  class Path2D {
-    constructor(path) {
-      pathMethods();
-      this._ops = [];
-      this._strings = [];
-      if (path instanceof Path2D) this.addPath(path);
-      else if (path !== undefined) { this._ops.push(PATH_SVG, 1, 0); this._strings.push(String(path)); }
-    }
-    addPath(path, transform) {
-      if (!(path instanceof Path2D)) throw new TypeError("addPath requires a Path2D");
-      const m = matrix2d(transform);
-      if (!m.every(isFinite)) return;
-      const offset = this._strings.length;
-      const ops = path._ops;
-      this._ops.push(PATH_BEGIN_ADD, 6, ...m);
-      for (let i = 0; i < ops.length; i += 2 + ops[i + 1]) {
-        const record = ops.slice(i, i + 2 + ops[i + 1]);
-        if (record[0] === PATH_SVG) record[2] += offset;
-        this._ops.push(...record);
-      }
-      this._ops.push(PATH_END_ADD, 0);
-      this._strings.push(...path._strings);
-    }
-    roundRect(x, y, w, h, radii) {
-      const r = roundRectRadii(radii);
-      const box = [x, y, w, h].map(Number);
-      if (!r || !box.every(isFinite)) return;
-      this._ops.push(PATH_CODE.roundRect, 4 + r.length, ...box, ...r);
-    }
-  }
-  // Path2D's path methods, defined when the first path is made.
-  let pathMethodsDefined = false;
-  function pathMethods() {
-  if (pathMethodsDefined) return;
-  pathMethodsDefined = true;
-  for (const m of Object.keys(PATH_ARITY)) {
-    Path2D.prototype[m] = function (...args) {
-      const values = args.slice(0, PATH_ARITY[m]).map(Number);
-      while (values.length < PATH_ARITY[m]) values.push(m === "arc" || m === "ellipse" ? 0 : NaN);
-      if ((m === "arc" && values[2] < 0) || (m === "ellipse" && (values[2] < 0 || values[3] < 0)) || (m === "arcTo" && values[4] < 0)) {
-        throw new DOMException("the radius is negative", "IndexSizeError");
-      }
-      if (m === "arc") values[5] = args[5] ? 1 : 0;
-      if (m === "ellipse") values[7] = args[7] ? 1 : 0;
-      this._ops.push(PATH_CODE[m], values.length, ...values);
-    };
-  }
-  }
-
+  let canvasModule = null;
+  const canvas = () => canvasModule || (canvasModule = H.module("canvas")(H, { ID, DOMException, DOMMatrix, HTMLCanvasElement, ImageData }));
   class ImageData {
     constructor(a, b, c) {
       if (typeof a === "number") { this.width = a; this.height = b; this.data = new Uint8ClampedArray(a * b * 4); }
@@ -2564,13 +2260,13 @@
     // Setting either dimension clears the bitmap and the context state.
     _reset() {
       H.canvasResize(this[ID], this.width, this.height, true);
-      if (this._ctx) { this._ctx._state = Object.assign({}, CTX_PROPS); this._ctx._stack = []; this._ctx._dash = []; }
+      if (this._ctx) { this._ctx._clear(); }
     }
     getContext(kind) {
       if (kind !== "2d") return null;
       if (!this._ctx) {
         H.canvasResize(this[ID], this.width, this.height, false);
-        Object.defineProperty(this, "_ctx", { value: new CanvasRenderingContext2D(this), configurable: true });
+        Object.defineProperty(this, "_ctx", { value: new (canvas().CanvasRenderingContext2D)(this), configurable: true });
         // A drawn canvas must outlive its wrapper while connected.
         pinned.add(this);
       }
@@ -2612,8 +2308,8 @@
     focus() { focusElement(this); }
   }
   class SVGGraphicsElement extends SVGElement {
-    getBBox() { return svgBBox(this); }
-    getCTM() { return new DOMMatrix(svgTransform(this.getAttribute("transform"))); }
+    getBBox() { return svg().svgBBox(this); }
+    getCTM() { return new DOMMatrix(svg().svgTransform(this.getAttribute("transform"))); }
     getScreenCTM() {
       let m = new DOMMatrix();
       const chain = [];
@@ -2621,18 +2317,18 @@
       const root = chain[0];
       const r = root && root.parentElement ? clientRect(root) : new DOMRect();
       m = new DOMMatrix([1, 0, 0, 1, r.left, r.top]);
-      for (const el of chain) if (el !== root) m = m.multiply(new DOMMatrix(svgTransform(el.getAttribute("transform"))));
+      for (const el of chain) if (el !== root) m = m.multiply(new DOMMatrix(svg().svgTransform(el.getAttribute("transform"))));
       return m;
     }
     get transform() {
       const el = this;
-      return { baseVal: { consolidate() { const t = el.getAttribute("transform"); if (!t) return null; return { matrix: new DOMMatrix(svgTransform(t)) }; }, get numberOfItems() { return el.getAttribute("transform") ? 1 : 0; } } };
+      return { baseVal: { consolidate() { const t = el.getAttribute("transform"); if (!t) return null; return { matrix: new DOMMatrix(svg().svgTransform(t)) }; }, get numberOfItems() { return el.getAttribute("transform") ? 1 : 0; } } };
     }
-    getComputedTextLength() { return textWidth(this); }
-    getTotalLength() { return pathLength(this); }
-    getPointAtLength(d) { return pointAtLength(this, d); }
+    getComputedTextLength() { return svg().textWidth(this); }
+    getTotalLength() { return svg().pathLength(this); }
+    getPointAtLength(d) { return svg().pointAtLength(this, d); }
     getNumberOfChars() { return this.textContent.length; }
-    getSubStringLength(start, count) { return measureSvgText(this, this.textContent.substr(start, count)); }
+    getSubStringLength(start, count) { return svg().measureSvgText(this, this.textContent.substr(start, count)); }
     isPointInFill() { return false; }
   }
   class SVGSVGElement extends SVGGraphicsElement {
@@ -2656,291 +2352,8 @@
   class SVGForeignObjectElement extends SVGGraphicsElement {}
   SVG_CLASSES.foreignObject = SVGForeignObjectElement;
 
-  function num(el, name, fallback) {
-    const v = parseFloat(el.getAttribute(name));
-    return isFinite(v) ? v : fallback === undefined ? 0 : fallback;
-  }
-  function cssNumber(el, name) {
-    for (let e = el; e && e[ID] !== undefined && H.kind(e[ID]) === 1; e = e.parentElement) {
-      const inline = H.kind(e[ID]) === 1 ? styleOf(e).getPropertyValue(name) : "";
-      const attr = e.getAttribute(name);
-      const v = parseFloat(inline || attr);
-      if (isFinite(v)) return v;
-    }
-    return NaN;
-  }
-  function fontSizeOf(el) {
-    const v = cssNumber(el, "font-size");
-    return isFinite(v) && v > 0 ? v : 16;
-  }
-  // The rules of an SVG's own <style> elements, as [selector, declarations] pairs (cached by
-  // their text), so script measurement sees the fonts the SVG renderer applies.
-  const svgRuleCache = new Map();
-  function svgRules(root) {
-    if (!root) return [];
-    const text = Array.from(root.querySelectorAll("style"), (s) => s.textContent).join("\n");
-    if (!text) return [];
-    let rules = svgRuleCache.get(text);
-    if (!rules) {
-      rules = [];
-      const body = text.replace(/\/\*[\s\S]*?\*\//g, "");
-      const re = /([^{}@]+)\{([^{}]*)\}/g;
-      let match;
-      while ((match = re.exec(body))) rules.push([match[1].trim(), splitDeclarations(match[2])]);
-      if (svgRuleCache.size > 64) svgRuleCache.clear();
-      svgRuleCache.set(text, rules);
-    }
-    return rules;
-  }
-  // A font property of an SVG element as the renderer cascades it: inline style, then the
-  // SVG's own style rules, then the presentation attribute, inherited up the tree.
-  function svgFontProp(el, name) {
-    let root = el;
-    while (root.parentElement instanceof SVGElement) root = root.parentElement;
-    const rules = svgRules(root);
-    for (let e = el; e && e instanceof SVGElement; e = e.parentElement) {
-      const inline = styleOf(e).getPropertyValue(name);
-      if (inline && inline !== "inherit") return inline.trim();
-      let ruled = "";
-      for (const [selector, decls] of rules) {
-        let hit = false;
-        try { hit = e.matches(selector); } catch (err) { hit = false; }
-        if (!hit) continue;
-        for (const [n, v] of decls) if (n === name) ruled = v;
-      }
-      if (ruled && ruled !== "inherit") return ruled.trim();
-      const attr = e.getAttribute(name);
-      if (attr && attr !== "inherit") return attr.trim();
-    }
-    return "";
-  }
-  // The CSS font an SVG text element is set in (`serif`, the renderer's default family,
-  // when none is given).
-  function svgFont(el, size) {
-    const style = svgFontProp(el, "font-style");
-    const weight = svgFontProp(el, "font-weight");
-    const family = svgFontProp(el, "font-family") || "serif";
-    return [style === "normal" ? "" : style, weight === "normal" ? "" : weight, size + "px", family].filter(Boolean).join(" ");
-  }
-  function measureSvgText(el, text) {
-    return H.measure(svgFont(el, fontSizeOf(el)), String(text))[0];
-  }
-  function textWidth(el) { return measureSvgText(el, el.textContent); }
-
-  function svgTransform(text) {
-    let m = [1, 0, 0, 1, 0, 0];
-    if (!text) return m;
-    const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
-    const re = /(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)/g;
-    let match;
-    while ((match = re.exec(text))) {
-      const a = match[2].split(/[\s,]+/).filter(Boolean).map(Number);
-      let t;
-      switch (match[1]) {
-        case "matrix": t = a.length === 6 ? a : [1, 0, 0, 1, 0, 0]; break;
-        case "translate": t = [1, 0, 0, 1, a[0] || 0, a[1] || 0]; break;
-        case "scale": t = [a[0], 0, 0, a.length > 1 ? a[1] : a[0], 0, 0]; break;
-        case "rotate": {
-          const r = ((a[0] || 0) * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
-          t = [c, s, -s, c, 0, 0];
-          if (a.length === 3) t = mul(mul([1, 0, 0, 1, a[1], a[2]], t), [1, 0, 0, 1, -a[1], -a[2]]);
-          break;
-        }
-        case "skewX": t = [1, 0, Math.tan(((a[0] || 0) * Math.PI) / 180), 1, 0, 0]; break;
-        case "skewY": t = [1, Math.tan(((a[0] || 0) * Math.PI) / 180), 0, 1, 0, 0]; break;
-      }
-      m = mul(m, t);
-    }
-    return m;
-  }
-
-  function pathPoints(d) {
-    const pts = [];
-    const tokens = String(d || "").match(/[a-zA-Z]|-?\d*\.?\d+(?:e[-+]?\d+)?/gi) || [];
-    let i = 0, cmd = "", x = 0, y = 0, sx = 0, sy = 0;
-    const n = () => parseFloat(tokens[i++]);
-    while (i < tokens.length) {
-      if (/[a-zA-Z]/.test(tokens[i])) cmd = tokens[i++];
-      const rel = cmd === cmd.toLowerCase();
-      const C = cmd.toUpperCase();
-      if (C === "Z") { x = sx; y = sy; pts.push([x, y]); continue; }
-      const take = { M: 2, L: 2, T: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, A: 7 }[C];
-      if (!take || i + take > tokens.length) break;
-      const a = [];
-      for (let k = 0; k < take; k++) a.push(n());
-      if (C === "H") { x = rel ? x + a[0] : a[0]; }
-      else if (C === "V") { y = rel ? y + a[0] : a[0]; }
-      else if (C === "A") { x = rel ? x + a[5] : a[5]; y = rel ? y + a[6] : a[6]; }
-      else {
-        for (let k = 0; k + 1 < take - 2; k += 2) pts.push([rel ? x + a[k] : a[k], rel ? y + a[k + 1] : a[k + 1]]);
-        x = rel ? x + a[take - 2] : a[take - 2];
-        y = rel ? y + a[take - 1] : a[take - 1];
-      }
-      pts.push([x, y]);
-      if (C === "M") { sx = x; sy = y; cmd = rel ? "l" : "L"; }
-    }
-    return pts;
-  }
-  function pathLength(el) {
-    const tag = el.localName;
-    if (tag === "line") return Math.hypot(num(el, "x2") - num(el, "x1"), num(el, "y2") - num(el, "y1"));
-    const pts = tag === "path" ? pathPoints(el.getAttribute("d")) : [];
-    let len = 0;
-    for (let k = 1; k < pts.length; k++) len += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
-    return len;
-  }
-  function pointAtLength(el, d) {
-    const pts = pathPoints(el.getAttribute("d"));
-    let left = d;
-    for (let k = 1; k < pts.length; k++) {
-      const seg = Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
-      if (left <= seg && seg > 0) {
-        const t = left / seg;
-        return new DOMPoint(pts[k - 1][0] + (pts[k][0] - pts[k - 1][0]) * t, pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * t);
-      }
-      left -= seg;
-    }
-    const last = pts[pts.length - 1] || [0, 0];
-    return new DOMPoint(last[0], last[1]);
-  }
-
-  // Bounding box in the element's own user space.
-  function svgBBox(el) {
-    const tag = el.localName;
-    let box = null;
-    const fromPoints = (pts) => {
-      if (!pts.length) return new DOMRect(0, 0, 0, 0);
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-      return new DOMRect(x0, y0, x1 - x0, y1 - y0);
-    };
-    switch (tag) {
-      case "rect": case "image": case "foreignObject": case "use":
-        box = new DOMRect(num(el, "x"), num(el, "y"), num(el, "width"), num(el, "height"));
-        break;
-      case "svg":
-        if (el.parentElement && !(el.parentElement instanceof SVGElement)) {
-          const vb = el.viewBox.baseVal;
-          box = unionChildren(el) || (vb ? new DOMRect(vb.x, vb.y, vb.width, vb.height) : new DOMRect(0, 0, num(el, "width"), num(el, "height")));
-        } else box = new DOMRect(num(el, "x"), num(el, "y"), num(el, "width"), num(el, "height"));
-        break;
-      case "circle": { const r = num(el, "r"); box = new DOMRect(num(el, "cx") - r, num(el, "cy") - r, 2 * r, 2 * r); break; }
-      case "ellipse": { const rx = num(el, "rx"), ry = num(el, "ry"); box = new DOMRect(num(el, "cx") - rx, num(el, "cy") - ry, 2 * rx, 2 * ry); break; }
-      case "line": box = fromPoints([[num(el, "x1"), num(el, "y1")], [num(el, "x2"), num(el, "y2")]]); break;
-      case "polygon": case "polyline": {
-        const n = (el.getAttribute("points") || "").split(/[\s,]+/).filter(Boolean).map(Number);
-        const pts = [];
-        for (let k = 0; k + 1 < n.length; k += 2) pts.push([n[k], n[k + 1]]);
-        box = fromPoints(pts);
-        break;
-      }
-      case "path": box = fromPoints(pathPoints(el.getAttribute("d"))); break;
-      case "text": case "tspan": case "textPath": {
-        const size = fontSizeOf(el);
-        const m = H.measure(svgFont(el, size), el.textContent);
-        let x = num(el, "x"), y = num(el, "y");
-        const anchor = cssAttr(el, "text-anchor");
-        if (anchor === "middle") x -= m[0] / 2;
-        else if (anchor === "end") x -= m[0];
-        const dy = parseFloat(el.getAttribute("dy")) || 0;
-        const em = /em$/.test(el.getAttribute("dy") || "") ? dy * size : dy;
-        const baseline = cssAttr(el, "dominant-baseline") || cssAttr(el, "alignment-baseline");
-        let top = y + em - m[3];
-        if (baseline === "middle" || baseline === "central") top = y + em - (m[3] + m[4]) / 2;
-        else if (baseline === "hanging" || baseline === "text-before-edge") top = y + em;
-        box = new DOMRect(x, top, m[0], m[3] + m[4]);
-        break;
-      }
-      default:
-        box = unionChildren(el) || new DOMRect(0, 0, 0, 0);
-    }
-    return box;
-  }
-  function cssAttr(el, name) {
-    for (let e = el; e && e instanceof SVGElement; e = e.parentElement) {
-      const v = styleOf(e).getPropertyValue(name) || e.getAttribute(name);
-      if (v) return v.trim();
-    }
-    return "";
-  }
-  function unionChildren(el) {
-    let out = null;
-    for (const c of el.children) {
-      if (!(c instanceof SVGElement) || c.localName === "defs" || c.localName === "style" || c.localName === "title" || c.localName === "marker" || c.localName === "clipPath") continue;
-      if (c.getAttribute("display") === "none") continue;
-      const b = svgBBox(c);
-      if (!b || (b.width === 0 && b.height === 0 && c.localName !== "text")) continue;
-      const m = svgTransform(c.getAttribute("transform"));
-      const corners = [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
-      const xs = corners.map((p) => p[0]), ys = corners.map((p) => p[1]);
-      const r = new DOMRect(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
-      if (!out) out = r;
-      else {
-        const x0 = Math.min(out.x, r.x), y0 = Math.min(out.y, r.y);
-        out = new DOMRect(x0, y0, Math.max(out.right, r.right) - x0, Math.max(out.bottom, r.bottom) - y0);
-      }
-    }
-    return out;
-  }
-  function svgClientRect(el) {
-    const b = svgBBox(el);
-    const m = el.getScreenCTM ? el.getScreenCTM() : new DOMMatrix();
-    const pts = [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]].map(([x, y]) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]);
-    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-    return new DOMRect(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
-  }
-  // HTML inside foreignObject: lines of shrink-to-fit text in the shared font,
-  // wrapped at `max-width` when one is set.
-  function foreignClientRect(el) {
-    const size = fontSizeOf(el);
-    const lh = cssNumber(el, "line-height");
-    const lineHeight = isFinite(lh) ? (lh < 4 ? lh * size : lh) : size * 1.5;
-    const maxWidth = cssNumber(el, "max-width");
-    const lines = foreignLines(el, size, isFinite(maxWidth) ? maxWidth : Infinity);
-    let width = 0;
-    for (const l of lines) width = Math.max(width, l.width);
-    let x = 0, y = 0;
-    for (let p = el.parentElement; p; p = p.parentElement) {
-      if (p.localName === "foreignObject") {
-        const r = svgClientRect(p);
-        x = r.left; y = r.top;
-        break;
-      }
-    }
-    return new DOMRect(x, y, width, lines.length * lineHeight);
-  }
-  function foreignLines(el, size, maxWidth) {
-    const text = [];
-    const walk = (n) => {
-      for (const c of n.childNodes) {
-        if (c.nodeType === 3) text.push(c.data);
-        else if (c.nodeType === 1) {
-          if (c.localName === "br") text.push("\n");
-          else { walk(c); if (/^(div|p|li|tr)$/.test(c.localName)) text.push("\n"); }
-        }
-      }
-    };
-    walk(el);
-    let host = el;
-    while (host && !(host instanceof SVGElement)) host = host.parentElement;
-    // HTML in a foreignObject: the font the surrounding SVG gives it.
-    const font = host ? svgFont(host, size) : size + "px serif";
-    const out = [];
-    for (const raw of text.join("").split("\n")) {
-      const words = raw.replace(/\s+/g, " ").trim();
-      if (!words) continue;
-      if (!isFinite(maxWidth)) { out.push({ text: words, width: H.measure(font, words)[0] }); continue; }
-      let line = "";
-      for (const w of words.split(" ")) {
-        const next = line ? line + " " + w : w;
-        if (line && H.measure(font, next)[0] > maxWidth) { out.push({ text: line, width: H.measure(font, line)[0] }); line = w; }
-        else line = next;
-      }
-      if (line) out.push({ text: line, width: H.measure(font, line)[0] });
-    }
-    return out.length ? out : [{ text: "", width: 0 }];
-  }
-
+  let svgModule = null;
+  const svg = () => svgModule || (svgModule = H.module("svg")(H, { ID, styleOf, splitDeclarations, DOMRect, DOMPoint, DOMMatrix, SVGElement }));
   class DOMPoint {
     constructor(x, y, z, w) { this.x = x || 0; this.y = y || 0; this.z = z || 0; this.w = w === undefined ? 1 : w; }
     matrixTransform(m) { return new DOMPoint(m.a * this.x + m.c * this.y + m.e, m.b * this.x + m.d * this.y + m.f); }
@@ -4535,6 +3948,7 @@
   let traversalModule = null;
   const traversal = () => traversalModule || (traversalModule = H.module("traversal")(H, { ID, Node, wrap, DOMException }));
   for (const name of ["NodeFilter", "NodeIterator", "TreeWalker"]) lazyGlobal(name, () => traversal()[name]);
+  for (const name of ["CanvasRenderingContext2D", "CanvasGradient", "CanvasPattern", "Path2D"]) lazyGlobal(name, () => canvas()[name]);
   let documentsModule = null;
   const documents = () => documentsModule || (documentsModule = H.module("documents")(H, {
     ID, XHTML, Node, Document, DocumentType, DOMException, wrap, trusted, contentsOf,
@@ -4790,177 +4204,7 @@
   // ---------- Intl subset (the engine has no Intl) ----------
   // Only engines without Intl build the subset. An `in` test, not a read: an engine that
   // creates `Intl` on first access (bmux_js) keeps it uncreated on pages that never use it.
-  if (!("Intl" in G)) {
-    function groupDigits(int, sep) { return int.replace(/\B(?=(\d{3})+(?!\d))/g, sep); }
-    class NumberFormat {
-      constructor(locales, options) {
-        const o = Object.assign({}, options || {});
-        this._style = o.style || "decimal";
-        this._currency = o.currency || "USD";
-        this._grouping = o.useGrouping !== false && o.useGrouping !== "false";
-        this._notation = o.notation || "standard";
-        this._sign = o.signDisplay || "auto";
-        const percent = this._style === "percent";
-        const currency = this._style === "currency";
-        this._min = o.minimumFractionDigits !== undefined ? +o.minimumFractionDigits : currency ? 2 : 0;
-        this._max = o.maximumFractionDigits !== undefined ? Math.max(+o.maximumFractionDigits, this._min) : Math.max(this._min, currency ? 2 : percent ? 0 : 3);
-        this._minInt = o.minimumIntegerDigits || 1;
-        this._sig = o.maximumSignificantDigits;
-        this._minSig = o.minimumSignificantDigits;
-        this._locale = Array.isArray(locales) ? locales[0] || "en-US" : locales || "en-US";
-        this._options = o;
-      }
-      format(n) {
-        n = Number(n);
-        if (isNaN(n)) return "NaN";
-        if (!isFinite(n)) return (n < 0 ? "-" : "") + "∞";
-        let value = this._style === "percent" ? n * 100 : n;
-        let suffix = "";
-        if (this._notation === "compact") {
-          const abs = Math.abs(value);
-          for (const [limit, s] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]]) if (abs >= limit) { value /= limit; suffix = s; break; }
-        }
-        const neg = value < 0 || Object.is(value, -0);
-        let abs = Math.abs(value);
-        let text;
-        if (this._sig !== undefined) {
-          text = abs === 0 ? "0" : String(Number(abs.toPrecision(Math.min(21, Math.max(1, this._sig)))));
-          if (this._minSig && text.replace(/\D/g, "").length < this._minSig) text = abs.toPrecision(this._minSig);
-        } else {
-          const max = this._notation === "compact" && suffix && this._options.maximumFractionDigits === undefined ? (abs < 10 ? 1 : 0) : this._max;
-          text = abs.toFixed(Math.min(20, max));
-          if (text.includes(".")) {
-            let [i, f] = text.split(".");
-            while (f.length > this._min && f.endsWith("0")) f = f.slice(0, -1);
-            text = f ? i + "." + f : i;
-          }
-        }
-        let [int, frac] = text.split(".");
-        while (int.length < this._minInt) int = "0" + int;
-        if (this._grouping) int = groupDigits(int, ",");
-        let out = frac ? int + "." + frac : int;
-        out += suffix;
-        if (this._style === "percent") out += "%";
-        if (this._style === "currency") out = ({ USD: "$", EUR: "€", GBP: "£", JPY: "¥" }[this._currency] || this._currency + " ") + out;
-        const zero = Number(out.replace(/[^\d.]/g, "")) === 0;
-        if (neg && !(zero && this._sign === "auto")) out = "-" + out;
-        else if ((this._sign === "always" || (this._sign === "exceptZero" && !zero)) && !neg) out = "+" + out;
-        return out;
-      }
-      formatToParts(n) { return [{ type: "literal", value: this.format(n) }]; }
-      resolvedOptions() {
-        return Object.assign({ locale: this._locale, numberingSystem: "latn", style: this._style, minimumIntegerDigits: this._minInt, minimumFractionDigits: this._min, maximumFractionDigits: this._max, useGrouping: this._grouping, notation: this._notation, signDisplay: this._sign }, this._options);
-      }
-      static supportedLocalesOf(l) { return Array.isArray(l) ? l : l ? [l] : []; }
-    }
-    const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    class DateTimeFormat {
-      constructor(locales, options) { this._o = Object.assign({}, options || {}); this._locale = Array.isArray(locales) ? locales[0] || "en-US" : locales || "en-US"; }
-      format(d) {
-        d = d === undefined ? new Date() : new Date(d);
-        const o = this._o;
-        const utc = o.timeZone === "UTC";
-        const get = (f) => (utc ? d["getUTC" + f]() : d["get" + f]());
-        const pad = (n) => String(n).padStart(2, "0");
-        const parts = [];
-        const anyDate = o.year || o.month || o.day || o.weekday;
-        const anyTime = o.hour || o.minute || o.second;
-        if (o.dateStyle || o.timeStyle) {
-          if (o.dateStyle) parts.push(o.dateStyle === "short" ? `${get("Month") + 1}/${get("Date")}/${String(get("FullYear")).slice(-2)}` : `${MONTHS[get("Month")]} ${get("Date")}, ${get("FullYear")}`);
-          if (o.timeStyle) parts.push(`${(get("Hours") % 12) || 12}:${pad(get("Minutes"))} ${get("Hours") < 12 ? "AM" : "PM"}`);
-          return parts.join(", ");
-        }
-        if (!anyDate && !anyTime) return `${get("Month") + 1}/${get("Date")}/${get("FullYear")}`;
-        const date = [];
-        if (o.weekday) date.push(o.weekday === "long" ? DAYS[get("Day")] : DAYS[get("Day")].slice(0, 3));
-        if (o.month === "long" || o.month === "short") {
-          const m = o.month === "long" ? MONTHS[get("Month")] : MONTHS[get("Month")].slice(0, 3);
-          date.push(o.day ? `${m} ${get("Date")}` : m);
-          if (o.year) date.push(String(o.year === "2-digit" ? String(get("FullYear")).slice(-2) : get("FullYear")));
-          parts.push(date.join(", ").replace(/, (\d{4})$/, ", $1"));
-        } else if (anyDate) {
-          const nums = [];
-          if (o.month) nums.push(o.month === "2-digit" ? pad(get("Month") + 1) : get("Month") + 1);
-          if (o.day) nums.push(o.day === "2-digit" ? pad(get("Date")) : get("Date"));
-          if (o.year) nums.push(o.year === "2-digit" ? String(get("FullYear")).slice(-2) : get("FullYear"));
-          if (date.length) parts.push(date.join(" "));
-          parts.push(nums.join("/"));
-        }
-        if (anyTime) {
-          const h12 = o.hour12 !== false && o.hourCycle !== "h23";
-          const h = get("Hours");
-          let t = o.hour ? String(h12 ? (h % 12) || 12 : o.hour === "2-digit" ? pad(h) : h) : "";
-          if (o.minute) t += (t ? ":" : "") + pad(get("Minutes"));
-          if (o.second) t += ":" + pad(get("Seconds"));
-          if (o.hour && h12) t += h < 12 ? " AM" : " PM";
-          parts.push(t);
-        }
-        return parts.join(", ");
-      }
-      formatToParts(d) { return [{ type: "literal", value: this.format(d) }]; }
-      formatRange(a, b) { return this.format(a) + " – " + this.format(b); }
-      resolvedOptions() { return Object.assign({ locale: this._locale, calendar: "gregory", numberingSystem: "latn", timeZone: this._o.timeZone || "UTC" }, this._o); }
-      static supportedLocalesOf(l) { return Array.isArray(l) ? l : l ? [l] : []; }
-    }
-    class Collator {
-      constructor(l, o) { this._o = o || {}; }
-      compare(a, b) {
-        a = String(a); b = String(b);
-        if (this._o.sensitivity === "base" || this._o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
-        if (this._o.numeric) {
-          const re = /(\d+)|(\D+)/g;
-          const pa = a.match(re) || [], pb = b.match(re) || [];
-          for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
-            const x = pa[i], y = pb[i];
-            if (/^\d/.test(x) && /^\d/.test(y)) { const d = Number(x) - Number(y); if (d) return d < 0 ? -1 : 1; }
-            else if (x !== y) return x < y ? -1 : 1;
-          }
-          return pa.length - pb.length;
-        }
-        return a < b ? -1 : a > b ? 1 : 0;
-      }
-      resolvedOptions() { return Object.assign({ locale: "en-US", usage: "sort", sensitivity: "variant" }, this._o); }
-    }
-    class PluralRules {
-      constructor(l, o) { this._o = o || {}; }
-      select(n) {
-        if (this._o.type === "ordinal") {
-          const m10 = n % 10, m100 = n % 100;
-          if (m10 === 1 && m100 !== 11) return "one";
-          if (m10 === 2 && m100 !== 12) return "two";
-          if (m10 === 3 && m100 !== 13) return "few";
-          return "other";
-        }
-        return n === 1 ? "one" : "other";
-      }
-      resolvedOptions() { return { locale: "en-US", type: this._o.type || "cardinal", pluralCategories: ["one", "other"] }; }
-    }
-    class RelativeTimeFormat {
-      constructor(l, o) { this._o = o || {}; }
-      format(v, unit) { unit = String(unit).replace(/s$/, ""); const n = Math.abs(v); const u = n === 1 ? unit : unit + "s"; return v < 0 ? `${n} ${u} ago` : `in ${n} ${u}`; }
-    }
-    class ListFormat {
-      constructor(l, o) { this._o = o || {}; }
-      format(list) { const a = Array.from(list, String); const w = this._o.type === "disjunction" ? "or" : "and"; if (a.length < 3) return a.join(` ${w} `); return a.slice(0, -1).join(", ") + `, ${w} ` + a[a.length - 1]; }
-    }
-    class Segmenter {
-      segment(s) { const out = Array.from(String(s), (segment, index) => ({ segment, index, input: s })); return { [Symbol.iterator]: () => out[Symbol.iterator](), containing: (i) => out[i] }; }
-    }
-    G.Intl = {
-      NumberFormat, DateTimeFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter,
-      getCanonicalLocales: (l) => (Array.isArray(l) ? l : l ? [l] : []),
-      supportedValuesOf: () => [],
-    };
-    const nf = new NumberFormat();
-    const toLocale = Number.prototype.toLocaleString;
-    Number.prototype.toLocaleString = function (l, o) { return o || l ? new NumberFormat(l, o).format(this) : nf.format(this); };
-    void toLocale;
-    Date.prototype.toLocaleDateString = function (l, o) { return new DateTimeFormat(l, Object.assign({ year: "numeric", month: "numeric", day: "numeric" }, o)).format(this); };
-    Date.prototype.toLocaleTimeString = function (l, o) { return new DateTimeFormat(l, Object.assign({ hour: "numeric", minute: "2-digit", second: "2-digit" }, o)).format(this); };
-    Date.prototype.toLocaleString = function (l, o) { return new DateTimeFormat(l, o || { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" }).format(this); };
-    String.prototype.localeCompare = function (other, l, o) { return new Collator(l, o).compare(this, other); };
-  }
+  if (!("Intl" in G)) H.module("intl")(G);
 
   // ---------- misc globals ----------
   G.CSS = {
@@ -5119,7 +4363,7 @@
     SVGTextContentElement, SVGForeignObjectElement, Document, HTMLDocument: Document, DocumentFragment, Range,
     ShadowRoot, CSSStyleSheet,
     CSSStyleDeclaration, DOMTokenList, DOMRect, DOMRectReadOnly, DOMPoint, DOMMatrix, SVGMatrix: DOMMatrix,
-    WebKitCSSMatrix: DOMMatrix, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData,
+    WebKitCSSMatrix: DOMMatrix, ImageData,
     MutationObserver, ResizeObserver, IntersectionObserver, TextEncoder, TextDecoder, URL, URLSearchParams,
     Headers, Request, Response, MessageChannel, MessagePort, Window: function Window() {},
     PromiseRejectionEvent, ContentVisibilityAutoStateChangeEvent, Blob, File, FileReader, FormData, Performance, PerformanceEntry, PerformanceMark,

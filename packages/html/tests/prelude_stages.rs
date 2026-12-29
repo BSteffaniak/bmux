@@ -29,6 +29,8 @@ const DEFINITION_NATIVES: &[&str] = &[
     "htmlClass",
     "install",
     "classes",
+    // A part of the prelude in a file of its own (`Intl`, where the engine has none).
+    "module",
     // The names of the classes of the web's streams.
     "streams",
 ];

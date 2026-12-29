@@ -32,6 +32,12 @@ pub const REQUESTS: &str = include_str!("requests.js");
 
 /// `EventSource`, which the prelude compiles the first time a page uses it.
 pub const EVENT_SOURCE: &str = include_str!("event_source.js");
+/// The 2D context of canvases and `Path2D`, compiled on first use.
+pub const CANVAS: &str = include_str!("canvas.js");
+/// The measures of SVG elements that scripts ask for, compiled on first use.
+pub const SVG: &str = include_str!("svg.js");
+/// `Intl` for engines that have none.
+pub const INTL: &str = include_str!("intl.js");
 /// `DOMParser`, `XMLSerializer` and `document.implementation`, compiled on first use.
 pub const DOCUMENTS: &str = include_str!("documents.js");
 /// `TreeWalker`, `NodeIterator` and `NodeFilter`, compiled on first use.
@@ -49,7 +55,10 @@ pub fn module_source(name: &str) -> Option<&'static str> {
         "requests" => REQUESTS,
         "streaming" => STREAMING,
         "streams" => bmux_web_scripts::STREAMS,
+        "canvas" => CANVAS,
         "documents" => DOCUMENTS,
+        "intl" => INTL,
+        "svg" => SVG,
         "traversal" => TRAVERSAL,
         "trusted_types" => TRUSTED_TYPES,
         "web_socket" => WEB_SOCKET,
