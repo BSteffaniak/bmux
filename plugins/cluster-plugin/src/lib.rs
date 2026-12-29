@@ -24,6 +24,7 @@ pub mod consensus_membership;
 pub mod consensus_model;
 pub mod consensus_network;
 pub mod consensus_runtime;
+mod consensus_split;
 pub mod consensus_storage;
 pub mod consensus_wire;
 pub mod control_codec;

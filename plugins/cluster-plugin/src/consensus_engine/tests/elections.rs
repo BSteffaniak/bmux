@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::consensus_campaign::RoundTrips;
+use crate::consensus_split::SplitVote;
 
 type Range = (Duration, Duration);
 
@@ -23,6 +24,8 @@ fn millis((min, max): (u64, u64)) -> Range {
 
 /// How long a message travels between machines that answer at once.
 const QUICK: (u64, u64) = (5, 30);
+/// The same between busy ones: a vote is asked for in two rounds, which took up to 0.4 s there.
+const BUSY: (u64, u64) = (80, 300);
 /// The same if an answer takes longer than the shortest election deadline.
 const FAR: (u64, u64) = (600, 700);
 
@@ -54,6 +57,12 @@ struct Timed {
     round_trips: BTreeMap<NodeId, RoundTrips>,
     /// These wait for their election deadline whomever they refuse.
     patient: BTreeSet<NodeId>,
+    /// When each node stood last, and what it learned about that term.
+    stood: BTreeMap<NodeId, (Duration, SplitVote)>,
+    /// These run a version that knows nothing of split votes.
+    old: BTreeSet<NodeId>,
+    /// Pairs that do not reach each other.
+    cut: BTreeSet<(NodeId, NodeId)>,
     /// These neither get nor send anything, and their time stands still.
     asleep: BTreeSet<NodeId>,
 }
@@ -73,6 +82,9 @@ impl Timed {
             called: BTreeMap::new(),
             round_trips: BTreeMap::new(),
             patient: BTreeSet::new(),
+            stood: BTreeMap::new(),
+            old: BTreeSet::new(),
+            cut: BTreeSet::new(),
             asleep: BTreeSet::new(),
         };
         for id in &voters {
@@ -167,7 +179,8 @@ impl Timed {
         self.now = self.now.max(at);
         match event {
             Event::Message(from, to, message) => {
-                if !self.asleep.contains(&to) {
+                let reach = !self.cut.contains(&(from, to)) && !self.cut.contains(&(to, from));
+                if reach && !self.asleep.contains(&to) {
                     self.message(from, to, message);
                 }
             }
@@ -184,8 +197,15 @@ impl Timed {
                     };
                     self.set_deadline(id, deadline);
                 } else {
+                    let term = self.engines[&id].term();
                     let kind = TimerKind::Election;
                     self.input(id, Input::Timer { kind, generation });
+                    let stands = self.engines[&id].term();
+                    if stands > term {
+                        let (stood, split) = self.stood.entry(id).or_default();
+                        *stood = self.now;
+                        split.stands(stands);
+                    }
                 }
             }
             Event::Timer(id, ..) | Event::Durable(id, _) if self.asleep.contains(&id) => {
@@ -208,12 +228,20 @@ impl Timed {
         if answer && let Some(at) = self.called.remove(&(to, from)) {
             trips.answered(from, self.now.saturating_sub(at));
         }
+        let engine = &self.engines[&to];
+        let split = match self.stood.get_mut(&to) {
+            Some((stood, split)) if !self.old.contains(&to) => {
+                split.hears(engine, from, &message, self.now.saturating_sub(*stood))
+            }
+            _ => None,
+        };
         let asked = message.clone();
         self.input(to, Input::Message { from, message });
-        let engine = &self.engines[&to];
-        if !self.patient.contains(&to)
-            && let Some(wait) = self.round_trips[&to].after_refusing(engine, from, &asked)
-        {
+        let wait = split.or_else(|| {
+            let trips = (!self.patient.contains(&to)).then(|| &self.round_trips[&to])?;
+            trips.after_refusing(&self.engines[&to], from, &asked)
+        });
+        if let Some(wait) = wait {
             let set = self.deadlines[&to];
             let at = (self.now + self.draw(wait)).min(set.latest);
             self.set_deadline(to, Deadline { at, ..set });
@@ -270,6 +298,29 @@ impl Timed {
     fn term(&self) -> u64 {
         let terms = self.engines.values().map(|engine| engine.term().0);
         terms.max().unwrap()
+    }
+
+    fn old(mut self, old: impl Fn(u64) -> bool) -> Self {
+        self.old = (1..=5).filter(|id| old(*id)).map(node).collect();
+        self
+    }
+
+    /// The nodes that stand in the newest term, if they are two or more.
+    fn rivals(&self) -> Option<Vec<NodeId>> {
+        let term = self.term();
+        let stands = |engine: &&Engine| {
+            engine.term().0 == term
+                && engine.hard_state().voted_for == Some(engine.id())
+                && engine.leader_hint().is_none()
+                && !self.asleep.contains(&engine.id())
+        };
+        let rivals: Vec<_> = self
+            .engines
+            .values()
+            .filter(stands)
+            .map(Engine::id)
+            .collect();
+        (rivals.len() > 1).then_some(rivals)
     }
 }
 
@@ -362,5 +413,271 @@ fn a_cluster_whose_machines_are_far_apart_keeps_its_leader() {
             later += cluster.term() - settled;
         }
         assert_eq!(later, 0, "elections of {nodes} nodes that had settled");
+    }
+}
+
+/// `clusters` clusters of `nodes`, led for a minute. With `restless`, leaders fell asleep and woke
+/// just before, so that one may lack the last entries and deadlines are longer.
+fn led(
+    clusters: u64,
+    nodes: u64,
+    travel: (u64, u64),
+    restless: bool,
+    old: impl Fn(u64) -> bool + Copy,
+) -> impl Iterator<Item = Timed> {
+    (1..=clusters).map(move |seed| {
+        let mut cluster = Timed::new(nodes, seed, travel).old(old);
+        cluster.until_led();
+        if !restless {
+            cluster.run(Duration::from_mins(1));
+            cluster.until_led();
+            return cluster;
+        }
+        for _ in 0..3 {
+            let slept = cluster.leader_falls_asleep();
+            cluster.until_led();
+            cluster.asleep.remove(&slept);
+            cluster.until("known to the one that woke", |cluster| {
+                let led = cluster.leader();
+                led.is_some() && cluster.engines[&slept].leader_hint() == led
+            });
+        }
+        cluster
+    })
+}
+
+fn longer_than(times: &[Duration], seconds: u64) -> usize {
+    let limit = Duration::from_secs(seconds);
+    times.iter().filter(|time| **time > limit).count()
+}
+
+const fn none(_: u64) -> bool {
+    false
+}
+
+const fn all(_: u64) -> bool {
+    true
+}
+
+/// Typed input is refused after eight seconds without anybody to take it.
+#[test]
+fn a_leader_that_falls_asleep_is_soon_replaced() {
+    for travel in [QUICK, BUSY] {
+        let (mut now, mut before) = (Vec::new(), Vec::new());
+        for nodes in [3, 4, 5] {
+            for restless in [false, true] {
+                let gap = |mut cluster: Timed| {
+                    cluster.leader_falls_asleep();
+                    cluster.until_led()
+                };
+                now.extend(led(80, nodes, travel, restless, none).map(gap));
+                before.extend(led(80, nodes, travel, restless, all).map(gap));
+            }
+        }
+        let long = (longer_than(&now, 7), longer_than(&before, 7));
+        let worst = (now.iter().max().unwrap(), before.iter().max().unwrap());
+        println!("{travel:?} ms: longer than 7 s {long:?}, worst {worst:?}, now and before");
+        assert!(long.0 * 3 <= long.1, "{travel:?}: {long:?}");
+        assert!(long.1 > 0 && worst.0 < worst.1, "{travel:?}: {worst:?}");
+    }
+}
+
+/// Clusters whose leader fell asleep, at the moment when two nodes stand in the same term.
+fn split(
+    nodes: u64,
+    travel: (u64, u64),
+    old: impl Fn(u64) -> bool + Copy,
+) -> impl Iterator<Item = (Timed, NodeId)> {
+    led(200, nodes, travel, false, old).filter_map(|mut cluster| {
+        cluster.leader_falls_asleep();
+        while cluster.leader().is_none() {
+            if let Some(rivals) = cluster.rivals() {
+                // All have the same log, so the highest id ranks first.
+                return Some((cluster, *rivals.last().unwrap()));
+            }
+            cluster.step();
+        }
+        None
+    })
+}
+
+fn sum(times: &[Duration]) -> Duration {
+    times.iter().sum()
+}
+
+/// The others keep their deadlines, so nothing is lost if the one that ranks first drops out.
+#[test]
+fn a_split_vote_does_not_wait_for_the_node_that_ranks_first() {
+    for travel in [QUICK, BUSY] {
+        for only_one in [false, true] {
+            let gap = |(mut cluster, first): (Timed, NodeId)| {
+                if only_one {
+                    // It still reaches one of the others.
+                    let others: Vec<_> = cluster.engines.keys().copied().collect();
+                    let awake = others
+                        .iter()
+                        .filter(|id| **id != first && !cluster.asleep.contains(id));
+                    let cut: Vec<_> = awake.skip(1).map(|id| (first, *id)).collect();
+                    cluster.cut.extend(cut);
+                } else {
+                    cluster.asleep.insert(first);
+                }
+                cluster.until_led()
+            };
+            let now: Vec<_> = split(5, travel, none).map(gap).collect();
+            let before: Vec<_> = split(5, travel, all).map(gap).collect();
+            println!(
+                "{travel:?} ms, reaches one: {only_one}: {} and {} splits, {:?} and {:?} on average",
+                now.len(),
+                before.len(),
+                sum(&now) / u32::try_from(now.len()).unwrap(),
+                sum(&before) / u32::try_from(before.len()).unwrap(),
+            );
+            assert!(now.len() > 20, "too few to tell");
+            assert!(sum(&now) * 10 <= sum(&before) * 11);
+        }
+    }
+}
+
+/// While a cluster is updated, some of its nodes run the version before.
+#[test]
+fn old_nodes_beside_new_ones_elect_no_later() {
+    for travel in [QUICK, BUSY] {
+        let gaps = |old: fn(u64) -> bool| -> Vec<Duration> {
+            [3, 5]
+                .into_iter()
+                .flat_map(|nodes| led(120, nodes, travel, false, old))
+                .map(|mut cluster| {
+                    cluster.leader_falls_asleep();
+                    cluster.until_led()
+                })
+                .collect()
+        };
+        let before = gaps(all);
+        for (which, old) in [
+            ("one old", (|id| id == 1) as fn(u64) -> bool),
+            ("the highest old", |id| id == 3 || id == 5),
+            ("the highest new", |id| id != 3 && id != 5),
+        ] {
+            let now = gaps(old);
+            println!(
+                "{travel:?} ms, {which}: {:?} against {:?}, longer than 4 s {} against {}",
+                sum(&now),
+                sum(&before),
+                longer_than(&now, 4),
+                longer_than(&before, 4)
+            );
+            assert!(
+                sum(&now) * 50 <= sum(&before) * 51,
+                "{travel:?} ms, {which}"
+            );
+        }
+    }
+}
+
+/// Without a rival that stands in the same term nothing changes, so a node that nobody hears, or
+/// that is refused for its old log, raises its term no faster than ever.
+#[test]
+fn a_node_that_is_cut_off_stands_no_more_often() {
+    for reaches in [None, Some(2)] {
+        let terms = |old: fn(u64) -> bool| -> Vec<u64> {
+            (1..=20)
+                .map(|seed| {
+                    let mut cluster = Timed::new(5, seed, QUICK).old(all);
+                    cluster.until_led();
+                    cluster = cluster.old(old);
+                    let away = cluster
+                        .engines
+                        .keys()
+                        .copied()
+                        .find(|id| Some(*id) != cluster.leader());
+                    let away = away.unwrap();
+                    let others: Vec<_> = cluster.engines.keys().copied().collect();
+                    for other in others {
+                        if reaches.is_none_or(|one| other != node(one)) {
+                            cluster.cut.insert((away, other));
+                        }
+                    }
+                    cluster.run(Duration::from_mins(10));
+                    cluster.engines[&away].term().0
+                })
+                .collect()
+        };
+        let (now, before) = (terms(none), terms(all));
+        println!("reaches {reaches:?}: terms {now:?}, before {before:?}");
+        if reaches.is_none() {
+            assert_eq!(now, before);
+        } else {
+            assert!(now.iter().sum::<u64>() * 10 <= before.iter().sum::<u64>() * 11);
+        }
+    }
+}
+
+/// An election nobody needed interrupts everybody, so healthy clusters keep their leader however
+/// busy or far apart they are, and settle on one as fast as ever.
+#[test]
+fn a_busy_or_distant_cluster_elects_no_more_often() {
+    let elections = |nodes, travel, write, old: fn(u64) -> bool| {
+        let (mut settling, mut later) = (0, 0);
+        for seed in 1..=30 {
+            let mut cluster = Timed::new(nodes, seed, travel).old(old);
+            cluster.write = millis(write);
+            cluster.run(Duration::from_mins(2));
+            let settled = cluster.term();
+            settling += settled;
+            cluster.run(Duration::from_mins(5));
+            later += cluster.term() - settled;
+        }
+        (settling, later)
+    };
+    for nodes in [3, 5] {
+        for (kind, travel, write) in [
+            ("busy", (1, 400), (1, 300)),
+            ("300 ms away", (300, 400), (1, 300)),
+            ("600 ms away", (600, 700), (1, 300)),
+        ] {
+            let now = elections(nodes, travel, write, none);
+            let before = elections(nodes, travel, write, all);
+            println!("{nodes} nodes, {kind}: elections {now:?}, before {before:?}");
+            assert_eq!((now.1, before.1), (0, 0), "{nodes} nodes, {kind}");
+            assert!(now.0 * 10 <= before.0 * 12, "{nodes} nodes, {kind}");
+        }
+    }
+}
+
+/// A time that was measured before the machine slept, or on another link, goes with its term.
+#[test]
+fn the_time_that_votes_take_is_measured_in_each_term_anew() {
+    let voters = [1, 2, 3];
+    let (mut engine, effects) = Engine::recover(node(3), config(), founded(&voters, &[])).unwrap();
+    let mut generation = effects.iter().find_map(|effect| match effect {
+        Effect::SetTimer { generation, .. } => Some(*generation),
+        _ => None,
+    });
+    let mut split = SplitVote::default();
+    let (second, millisecond) = (Duration::from_secs(1), Duration::from_millis(1));
+    for (took, shortest) in [
+        (millisecond, millisecond * 50),
+        (second * 20, second * 20),
+        (millisecond, millisecond * 50),
+    ] {
+        let kind = TimerKind::Election;
+        let effects = engine.handle(Input::Timer {
+            kind,
+            generation: generation.unwrap(),
+        });
+        generation = effects.iter().find_map(|effect| match effect {
+            Effect::SetTimer { generation, .. } => Some(*generation),
+            _ => None,
+        });
+        let (term, last_log) = (engine.term(), engine.last_log());
+        split.stands(term);
+        let mut hears = |message, took| split.hears(&engine, node(1), &message, took);
+        let granted = false;
+        assert_eq!(hears(Message::VoteReply { term, granted }, took), None);
+        // What the driver draws from this never exceeds the election deadline.
+        let wait = hears(Message::Vote { term, last_log }, took * 2);
+        assert_eq!(wait, Some((shortest, shortest * 3)));
+        assert_eq!(hears(Message::Vote { term, last_log }, took * 3), None);
     }
 }

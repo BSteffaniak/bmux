@@ -12,6 +12,7 @@ use crate::consensus_engine::{
     Effect, Engine, Input, Message, NodeId, Rejection, StopReason, TimerKind, Write,
 };
 use crate::consensus_model::{LogIdentity, LogIndex, Membership, StoredMembership, Term};
+use crate::consensus_split::SplitVote;
 use bmux_plugin_sdk::rt::time::Instant;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -394,8 +395,12 @@ struct Loop<V> {
     /// When the election deadline passes unless this node campaigns sooner.
     election_deadline: Instant,
     round_trips: RoundTrips,
-    /// When this node campaigns, as it just refused a candidate that cannot win its vote.
+    /// When this node campaigns, as it just refused a candidate that cannot win its vote, or heard
+    /// that the vote was split.
     campaign_in: Option<Wait>,
+    /// When this node stood last, and what it learned about that term since.
+    stood: Instant,
+    split: SplitVote,
     /// How long the election deadline that is set was drawn to be.
     election_wait: Duration,
     heartbeat: Option<(u64, Instant)>,
@@ -451,6 +456,8 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
         election_deadline: Instant::now(),
         round_trips: RoundTrips::default(),
         campaign_in: None,
+        stood: Instant::now(),
+        split: SplitVote::default(),
         election_wait: Duration::ZERO,
         heartbeat: None,
         replies: BTreeMap::new(),
@@ -481,6 +488,12 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
             let now = Instant::now();
             *at = (now + jitter(min, max)).min(state.election_deadline);
             state.election_wait = at.saturating_duration_since(now);
+            switchy_log::debug!(
+                node_id = %engine.id(),
+                term = engine.term().0,
+                wait_ms = state.election_wait.as_millis(),
+                "consensus election deadline brought forward"
+            );
         }
         let _ = status.send(self::status(&engine, state.failure.clone()));
         if stopped {
@@ -544,8 +557,13 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
                         fired.push(Input::Timer { kind, generation });
                     }
                 }
+                let term = engine.term();
                 for input in fired {
                     effects.extend(engine.handle(input));
+                }
+                if engine.term() > term {
+                    state.stood = now;
+                    state.split.stands(engine.term());
                 }
             }
         }
@@ -639,9 +657,13 @@ fn on_command<V>(
             }
             log_vote_message(engine, from, &message);
             let asked = matches!(message, Message::Vote { .. }).then(|| message.clone());
+            let split = state
+                .split
+                .hears(engine, from, &message, state.stood.elapsed());
             let effects = engine.handle(Input::Message { from, message });
-            state.campaign_in =
-                asked.and_then(|asked| state.round_trips.after_refusing(engine, from, &asked));
+            state.campaign_in = split.or_else(|| {
+                asked.and_then(|asked| state.round_trips.after_refusing(engine, from, &asked))
+            });
             effects
         }
         Command::Propose { payload, respond } => {
