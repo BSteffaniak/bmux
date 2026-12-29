@@ -11,6 +11,7 @@
 //! behavior or build time.
 
 mod events;
+mod iterators;
 mod parse;
 mod select;
 
@@ -181,6 +182,7 @@ pub struct SimulatorPage {
     rects: Vec<(NodeId, CellRect)>,
     islands: BTreeMap<IslandId, IslandContent>,
     events: events::Events,
+    iterators: iterators::Iterators,
     /// The elements whose contents are still to be added, the innermost last.
     parsing: Vec<Open>,
     /// The script that the parse stopped at first, until it is asked for.
@@ -221,6 +223,7 @@ impl SimulatorPage {
             rects: Vec::new(),
             islands: BTreeMap::new(),
             events: events::Events::default(),
+            iterators: iterators::Iterators::default(),
             parsing: vec![Open {
                 parent: DOCUMENT,
                 namespace: None,
@@ -290,7 +293,7 @@ impl SimulatorPage {
     fn add_contents(&mut self, id: u64) {
         let is_template = |node: &SimNode| node.tag == "template" && node.namespace.is_none();
         if self.nodes.get(&id).is_some_and(is_template) {
-            let contents = self.alloc(NodeKind::Other);
+            let contents = self.alloc(NodeKind::Fragment);
             if let Some(node) = self.nodes.get_mut(&contents) {
                 node.host = Some(id);
             }
@@ -374,6 +377,9 @@ impl SimulatorPage {
 
     fn detach(&mut self, child: u64) {
         let parent = self.nodes.get(&child).and_then(|node| node.parent);
+        if parent.is_some() {
+            self.iterators_before_removal(NodeId(child));
+        }
         if let Some(parent) = parent
             && let Some(node) = self.nodes.get_mut(&parent)
         {
@@ -438,12 +444,12 @@ impl SimulatorPage {
         };
         match node.kind {
             NodeKind::Text => out.push_str(&node.text),
-            NodeKind::Element | NodeKind::Document | NodeKind::Other => {
+            NodeKind::Element | NodeKind::Document | NodeKind::Fragment => {
                 for &child in &node.children {
                     self.text_of(child, out);
                 }
             }
-            NodeKind::Comment => {}
+            _ => {}
         }
     }
 
@@ -671,6 +677,22 @@ impl Dom for SimulatorPage {
             .map_or_default(|node| node.children.iter().copied().map(NodeId).collect())
     }
 
+    fn node_iterator(&mut self, root: NodeId) -> u64 {
+        self.iterators.add(root)
+    }
+
+    fn node_iterator_at(&self, iterator: u64) -> Option<(NodeId, bool)> {
+        self.iterators.at(iterator)
+    }
+
+    fn move_node_iterator(&mut self, iterator: u64, node: NodeId, before: bool) {
+        self.iterators.move_to(iterator, node, before);
+    }
+
+    fn drop_node_iterator(&mut self, iterator: u64) {
+        self.iterators.remove(iterator);
+    }
+
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {
         self.contents(node.0).map(NodeId)
     }
@@ -700,6 +722,9 @@ impl Dom for SimulatorPage {
     }
 
     fn text_content(&self, node: NodeId) -> String {
+        if self.kind(node) == Some(NodeKind::Comment) {
+            return self.nodes[&node.0].text.clone();
+        }
         let mut out = String::new();
         self.text_of(node.0, &mut out);
         out
@@ -903,7 +928,7 @@ impl Dom for SimulatorPage {
         let kind = self
             .kind(node)
             .ok_or_else(|| HtmlError::new(ErrorKind::NotFound, format!("no node {node}")))?;
-        if kind == NodeKind::Text {
+        if matches!(kind, NodeKind::Text | NodeKind::Comment) {
             if let Some(entry) = self.nodes.get_mut(&node.0) {
                 entry.text = text.to_string();
             }

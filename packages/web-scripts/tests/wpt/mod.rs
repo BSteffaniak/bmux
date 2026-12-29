@@ -19,8 +19,25 @@ pub const STREAMS: &[&str] = &["compression", "encoding", "streams"];
 #[allow(dead_code)]
 pub const FETCH: &[&str] = &["FileAPI", "fetch", "xhr"];
 
+/// Where the tests of documents are.
+#[allow(dead_code)]
+pub const DOCUMENTS: &[&str] = &["dom"];
+
 /// The files with tests in these `directories`, as paths from here with `/`.
+#[allow(dead_code)]
 pub fn files(directories: &[&str]) -> Vec<String> {
+    all(directories, &[".any.js"])
+}
+
+/// Those that are documents, or run in one.
+#[allow(dead_code)]
+pub fn documents(directories: &[&str]) -> Vec<String> {
+    let mut files = all(directories, &[".html", ".xhtml", ".window.js"]);
+    files.retain(|file| !file.contains("/support/"));
+    files
+}
+
+fn all(directories: &[&str], endings: &[&str]) -> Vec<String> {
     let root = root();
     let mut files = Vec::new();
     let mut directories: Vec<_> = directories.iter().map(|name| root.join(name)).collect();
@@ -29,7 +46,9 @@ pub fn files(directories: &[&str]) -> Vec<String> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 directories.push(path);
-            } else if path.to_string_lossy().ends_with(".any.js") {
+            } else if let name = path.to_string_lossy()
+                && endings.iter().any(|ending| name.ends_with(ending))
+            {
                 let name = path.strip_prefix(&root).unwrap().to_string_lossy();
                 files.push(name.replace('\\', "/"));
             }
@@ -55,6 +74,7 @@ fn literal(text: &str) -> String {
 
 /// A script that runs the tests of `file`: `report` is an expression, the function that gets a
 /// line for each, `done` one that is called at the end.
+#[allow(dead_code)]
 pub fn script(file: &str, report: &str, done: &str) -> String {
     let path = root().join(file);
     let test = read(&path);
@@ -75,6 +95,63 @@ pub fn script(file: &str, report: &str, done: &str) -> String {
         literal(&read(&root().join("harness.js"))),
         literal(file),
         literal(&text),
+    )
+}
+
+/// A script in a document.
+fn element(script: &str) -> String {
+    format!(
+        "<script>{}</script>",
+        script.replace("</script", "<\\/script")
+    )
+}
+
+/// The document `file` with its scripts in it: `report` and `done` as for [`script`].
+#[allow(dead_code)]
+pub fn document(file: &str, report: &str, done: &str) -> String {
+    let path = root().join(file);
+    let source = read(&path);
+    let harness = element(&read(&root().join("harness.js")));
+    let mut text = String::new();
+    let mut rest = source.as_str();
+    if file.ends_with(".js") {
+        text = format!("<!DOCTYPE html><body>{harness}{}", element(rest));
+        rest = "";
+    }
+    while let Some(at) = rest.find("<script") {
+        let (before, tag) = rest.split_at(at);
+        let end = tag.find('>').unwrap();
+        text += before;
+        let Some((_, src)) = tag[..end].split_once("src=") else {
+            text += &tag[..=end];
+            rest = &tag[end + 1..];
+            continue;
+        };
+        let src = src
+            .trim_start_matches(['"', '\''])
+            .split(['"', '\'', ' '])
+            .next()
+            .unwrap();
+        text += &match src {
+            "/resources/testharness.js" => harness.clone(),
+            "/resources/testharnessreport.js" => String::new(),
+            _ => element(&read(&src.strip_prefix('/').map_or_else(
+                || path.parent().unwrap().join(src),
+                |src| root().join(src),
+            ))),
+        };
+        rest = &tag[tag.find("</script>").unwrap() + "</script>".len()..];
+    }
+    text += rest;
+    // (An error outside of the tests is one of the file.)
+    text.replacen(
+        &harness,
+        &format!(
+            "<script>var broken; addEventListener('error', (event) => {{ broken ??= event.message; }});\
+             addEventListener('load', () => finishTests({}, {report}, broken).then({done}));</script>{harness}",
+            literal(file)
+        ),
+        1,
     )
 }
 

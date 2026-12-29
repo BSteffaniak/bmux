@@ -43,8 +43,9 @@ mod requests;
 mod runtime;
 
 pub use host::{
-    COMMENT_NODE, DOCUMENT_FRAGMENT_NODE, DOCUMENT_NODE, ELEMENT_NODE, FetchRequest, FetchResponse,
-    FrameDocument, LoadedImage, TEXT_NODE, TextMetrics, UrlChange, WebHost,
+    COMMENT_NODE, DOCUMENT_FRAGMENT_NODE, DOCUMENT_NODE, DOCUMENT_TYPE_NODE, ELEMENT_NODE,
+    FetchRequest, FetchResponse, FrameDocument, LoadedImage, PROCESSING_INSTRUCTION_NODE,
+    TEXT_NODE, TextMetrics, UrlChange, WebHost,
 };
 pub use natives::{content_type, key_code};
 pub use platform::{Stopped, WebPlatform, display, exception_text, value_text};

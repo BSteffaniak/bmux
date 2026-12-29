@@ -2424,6 +2424,38 @@ impl Dom for NativePage {
         self.native.set_inner_html(node, html)
     }
 
+    fn first_child(&self, node: NodeId) -> Option<NodeId> {
+        self.native.first_child(node)
+    }
+
+    fn last_child(&self, node: NodeId) -> Option<NodeId> {
+        self.native.last_child(node)
+    }
+
+    fn next_sibling(&self, node: NodeId) -> Option<NodeId> {
+        self.native.next_sibling(node)
+    }
+
+    fn previous_sibling(&self, node: NodeId) -> Option<NodeId> {
+        self.native.previous_sibling(node)
+    }
+
+    fn node_iterator_at(&self, iterator: u64) -> Option<(NodeId, bool)> {
+        self.native.node_iterator_at(iterator)
+    }
+
+    fn node_iterator(&mut self, root: NodeId) -> u64 {
+        self.native.node_iterator(root)
+    }
+
+    fn move_node_iterator(&mut self, iterator: u64, node: NodeId, before: bool) {
+        self.native.move_node_iterator(iterator, node, before);
+    }
+
+    fn drop_node_iterator(&mut self, iterator: u64) {
+        self.native.drop_node_iterator(iterator);
+    }
+
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {
         self.native.template_contents(node)
     }

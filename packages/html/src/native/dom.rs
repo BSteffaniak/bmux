@@ -5,7 +5,7 @@
 
 use crate::models::{ErrorKind, HtmlError, NodeId};
 use crate::seams::{Dom, HTML_NAMESPACE, NodeKind};
-use bmux_dom::{Dom as Arena, DomError, NodeData, NodeId as Id};
+use bmux_dom::{Dom as Arena, DomError, IteratorId, NodeData, NodeId as Id};
 
 /// The native engine's document behind the `bmux_html::Dom` seam.
 #[derive(Debug, Default)]
@@ -55,6 +55,45 @@ impl Dom for NativeDom {
             .map_or_default(|id| self.dom.children(id).map(ext).collect())
     }
 
+    fn first_child(&self, node: NodeId) -> Option<NodeId> {
+        self.dom.first_child(self.id(node)?).map(ext)
+    }
+
+    fn last_child(&self, node: NodeId) -> Option<NodeId> {
+        self.dom.last_child(self.id(node)?).map(ext)
+    }
+
+    fn next_sibling(&self, node: NodeId) -> Option<NodeId> {
+        self.dom.next_sibling(self.id(node)?).map(ext)
+    }
+
+    fn previous_sibling(&self, node: NodeId) -> Option<NodeId> {
+        self.dom.previous_sibling(self.id(node)?).map(ext)
+    }
+
+    fn node_iterator(&mut self, root: NodeId) -> u64 {
+        // (The filter and what is shown are the scripts'.)
+        self.id(root)
+            .map_or(0, |root| self.dom.create_node_iterator(root, u32::MAX).0)
+    }
+
+    fn node_iterator_at(&self, iterator: u64) -> Option<(NodeId, bool)> {
+        self.dom
+            .node_iterator_reference(IteratorId(iterator))
+            .map(|(node, before)| (ext(node), before))
+    }
+
+    fn move_node_iterator(&mut self, iterator: u64, node: NodeId, before: bool) {
+        if let Some(node) = self.id(node) {
+            self.dom
+                .move_node_iterator(IteratorId(iterator), node, before);
+        }
+    }
+
+    fn drop_node_iterator(&mut self, iterator: u64) {
+        self.dom.release_node_iterator(IteratorId(iterator));
+    }
+
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {
         self.dom
             .node(self.id(node)?)
@@ -77,7 +116,9 @@ impl Dom for NativeDom {
             NodeData::Element(_) => NodeKind::Element,
             NodeData::Text(_) | NodeData::CData(_) => NodeKind::Text,
             NodeData::Comment(_) => NodeKind::Comment,
-            _ => NodeKind::Other,
+            NodeData::Doctype(_) => NodeKind::Doctype,
+            NodeData::ProcessingInstruction { .. } => NodeKind::ProcessingInstruction,
+            NodeData::Fragment { .. } | NodeData::ShadowRoot(_) => NodeKind::Fragment,
         })
     }
 

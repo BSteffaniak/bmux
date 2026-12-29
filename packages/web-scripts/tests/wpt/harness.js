@@ -118,8 +118,23 @@
       };
       check(value, expected);
     },
+    assert_in_array(value, list, message) { claim(list.includes(value), message, `${shown(value)} is none of ${shown(list)}`); },
+    assert_readonly(object, name, message) {
+      const before = object[name];
+      try { object[name] = `${before}a`; } catch {}
+      claim(same(object[name], before), message, `${name} can be changed`);
+    },
+    generate_tests(callback, all) { for (const [name, ...args] of all) self.test(() => callback(...args), name); },
     assert_unreached(message) { claim(false, message, "this must not happen"); },
     assert_throws_js(Class, callback, message) { check(thrown(callback, message), Class, message); },
+    // (There may be the class of the exception, of a frame, before the callback.)
+    assert_throws_dom(name, ...rest) {
+      const Class = rest.length > 1 && typeof rest[1] === "function" ? rest.shift() : DOMException;
+      const [callback, message] = rest;
+      name = LEGACY[name] ?? name;
+      const error = thrown(callback, message);
+      claim(error instanceof Class && error.name === name, message, `expected ${name}, got ${shown(error)}`);
+    },
     assert_throws_exactly(expected, callback, message) {
       const error = thrown(callback, message);
       claim(same(error, expected), message, `expected ${shown(expected)}, got ${shown(error)}`);
@@ -132,6 +147,12 @@
       return rejected(promise, message).then((error) => claim(same(error, expected), message, `expected ${shown(expected)}, got ${shown(error)}`));
     },
   });
+  const LEGACY = {
+    INDEX_SIZE_ERR: "IndexSizeError", HIERARCHY_REQUEST_ERR: "HierarchyRequestError", WRONG_DOCUMENT_ERR: "WrongDocumentError",
+    INVALID_CHARACTER_ERR: "InvalidCharacterError", NOT_FOUND_ERR: "NotFoundError", NOT_SUPPORTED_ERR: "NotSupportedError",
+    INVALID_STATE_ERR: "InvalidStateError", SYNTAX_ERR: "SyntaxError", INVALID_NODE_TYPE_ERR: "InvalidNodeTypeError",
+    NO_MODIFICATION_ALLOWED_ERR: "NoModificationAllowedError", NAMESPACE_ERR: "NamespaceError",
+  };
   function thrown(callback, message) {
     try { callback(); } catch (error) { return error; }
     throw new AssertionError(`${message ?? ""}: did not throw`);
@@ -160,12 +181,16 @@
     };
   }
 
-  self.runTests = async (file, run, report) => {
+  self.runTests = (file, run, report) => {
     tests = [];
     waiting = [];
     unhandled = [];
     let broken;
     try { run(); } catch (error) { broken = error; }
+    return finishTests(file, report, broken);
+  };
+  // The end of a document, whose scripts have made the tests.
+  self.finishTests = async (file, report, broken) => {
     const now = tests;
     for (const { callback, name } of waiting) {
       const test = new Test(name);

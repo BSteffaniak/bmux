@@ -2998,6 +2998,8 @@
       return new cls("");
     }
     createRange() { return new Range(); }
+    createTreeWalker(root, whatToShow, filter) { return traversal().createTreeWalker(arguments.length, root, whatToShow, filter); }
+    createNodeIterator(root, whatToShow, filter) { return traversal().createNodeIterator(arguments.length, root, whatToShow, filter); }
     importNode(n, deep) { return n.cloneNode(!!deep); }
     adoptNode(n) { if (n.parentNode) removeNode(n); return n; }
     getElementById(id) { return wrap(H.byId(String(id))); }
@@ -4377,6 +4379,9 @@
     EventTarget, Event, MessageEvent, DOMException, URL, Blob, BYTES, TOKEN, fire, defineHandlers, baseHref, later, viewBytes, makeBlob, network,
   }));
   lazyGlobal("WebSocket", () => sockets().WebSocket);
+  let traversalModule = null;
+  const traversal = () => traversalModule || (traversalModule = H.module("traversal")(H, { ID, Node, wrap, DOMException }));
+  for (const name of ["NodeFilter", "NodeIterator", "TreeWalker"]) lazyGlobal(name, () => traversal()[name]);
   lazyGlobal("CloseEvent", () => sockets().CloseEvent);
   const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
   class Headers {
@@ -4821,7 +4826,6 @@
     },
     subtle: {},
   };
-  G.NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
   // ---------- custom elements ----------
   function customIn(rootId) {
     const out = [];

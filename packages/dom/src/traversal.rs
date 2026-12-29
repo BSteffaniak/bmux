@@ -104,6 +104,14 @@ impl Dom {
             .map(|it| (it.reference, it.pointer_before_reference))
     }
 
+    /// Move a node iterator to `node` (a host that runs the filters itself).
+    pub fn move_node_iterator(&mut self, iterator: IteratorId, node: NodeId, before: bool) {
+        if let Some(it) = self.iterators.get_mut(&iterator) {
+            it.reference = node;
+            it.pointer_before_reference = before;
+        }
+    }
+
     /// `nextNode()`.
     pub fn node_iterator_next(
         &mut self,
@@ -166,7 +174,9 @@ impl Dom {
         let ids: Vec<IteratorId> = self.iterators.keys().copied().collect();
         for id in ids {
             let mut it = self.iterators[&id];
-            if !self.is_inclusive_ancestor(removed, it.reference) || removed == it.root {
+            if !self.is_inclusive_ancestor(removed, it.reference)
+                || self.is_inclusive_ancestor(removed, it.root)
+            {
                 continue;
             }
             if self.root(removed) != self.root(it.root) {

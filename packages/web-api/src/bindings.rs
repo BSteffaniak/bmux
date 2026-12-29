@@ -456,18 +456,16 @@ fn make_wrapper<'js, R: JsRuntime<'js>>(
     Ok(wrapper)
 }
 
-/// The sibling `step` places from `node` that `keep` accepts.
-fn sibling(s: &State, node: NodeId, step: isize, keep: impl Fn(NodeId) -> bool) -> Option<NodeId> {
-    let children = s.host.children(s.host.parent(node)?);
-    let at = children.iter().position(|&c| c == node)?;
-    let mut i = at.checked_add_signed(step)?;
-    while let Some(&c) = children.get(i) {
-        if keep(c) {
-            return Some(c);
+/// The first element after `node`, or before it.
+fn element_beside(s: &State, node: NodeId, is_next: bool) -> Option<NodeId> {
+    let beside = |node| {
+        if is_next {
+            s.host.next_sibling(node)
+        } else {
+            s.host.previous_sibling(node)
         }
-        i = i.checked_add_signed(step)?;
-    }
-    None
+    };
+    std::iter::successors(beside(node), |&node| beside(node)).find(|&node| is_element(s, node))
 }
 
 /// `text` as a script string, `null` for none.
@@ -1693,22 +1691,22 @@ pub fn install<'js, R: JsRuntime<'js>>(
         wrap(rt, s, s.host.parent(node).filter(|&p| is_element(s, p)))
     });
     bound!("firstChild.get", slow: false, |s, rt, call, node| {
-        wrap(rt, s, s.host.children(node).first().copied())
+        wrap(rt, s, s.host.first_child(node))
     });
     bound!("lastChild.get", slow: false, |s, rt, call, node| {
-        wrap(rt, s, s.host.children(node).last().copied())
+        wrap(rt, s, s.host.last_child(node))
     });
     bound!("nextSibling.get", slow: false, |s, rt, call, node| {
-        wrap(rt, s, sibling(s, node, 1, |_| true))
+        wrap(rt, s, s.host.next_sibling(node))
     });
     bound!("previousSibling.get", slow: false, |s, rt, call, node| {
-        wrap(rt, s, sibling(s, node, -1, |_| true))
+        wrap(rt, s, s.host.previous_sibling(node))
     });
     bound!("nextElementSibling.get", slow: false, |s, rt, call, node| {
-        wrap(rt, s, sibling(s, node, 1, |c| is_element(s, c)))
+        wrap(rt, s, element_beside(s, node, true))
     });
     bound!("previousElementSibling.get", slow: false, |s, rt, call, node| {
-        wrap(rt, s, sibling(s, node, -1, |c| is_element(s, c)))
+        wrap(rt, s, element_beside(s, node, false))
     });
     bound!("firstElementChild.get", slow: false, |s, rt, call, node| {
         let first = s.host.children(node).into_iter().find(|&c| is_element(s, c));

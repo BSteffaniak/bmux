@@ -39,7 +39,13 @@ pub enum NodeKind {
     Text,
     /// A comment.
     Comment,
-    /// Any other node (doctype, processing instruction, internal nodes).
+    /// A document type.
+    Doctype,
+    /// A processing instruction.
+    ProcessingInstruction,
+    /// The contents of a template, or a shadow root.
+    Fragment,
+    /// Any other node.
     Other,
 }
 
@@ -57,6 +63,53 @@ pub trait Dom {
 
     /// A node's children in document order.
     fn children(&self, node: NodeId) -> Vec<NodeId>;
+
+    /// A node's first child.
+    fn first_child(&self, node: NodeId) -> Option<NodeId> {
+        self.children(node).first().copied()
+    }
+
+    /// A node's last child.
+    fn last_child(&self, node: NodeId) -> Option<NodeId> {
+        self.children(node).last().copied()
+    }
+
+    /// The sibling after a node.
+    fn next_sibling(&self, node: NodeId) -> Option<NodeId> {
+        let siblings = self.children(self.parent(node)?);
+        let at = siblings.iter().position(|&sibling| sibling == node)?;
+        siblings.get(at.checked_add(1)?).copied()
+    }
+
+    /// The sibling before a node.
+    fn previous_sibling(&self, node: NodeId) -> Option<NodeId> {
+        let siblings = self.children(self.parent(node)?);
+        let at = siblings.iter().position(|&sibling| sibling == node)?;
+        siblings.get(at.checked_sub(1)?).copied()
+    }
+
+    /// A place for a `NodeIterator` below `root`, at first before it. It moves as the DOM
+    /// standard says when nodes are removed.
+    fn node_iterator(&mut self, root: NodeId) -> u64 {
+        let _ = root;
+        0
+    }
+
+    /// The node a place is at, and whether it is before it; `None` when it is gone.
+    fn node_iterator_at(&self, iterator: u64) -> Option<(NodeId, bool)> {
+        let _ = iterator;
+        None
+    }
+
+    /// Move a place.
+    fn move_node_iterator(&mut self, iterator: u64, node: NodeId, before: bool) {
+        let _ = (iterator, node, before);
+    }
+
+    /// Forget a place.
+    fn drop_node_iterator(&mut self, iterator: u64) {
+        let _ = iterator;
+    }
 
     /// The fragment that holds the contents of a `template` element. They are not its
     /// children, and not in the document.

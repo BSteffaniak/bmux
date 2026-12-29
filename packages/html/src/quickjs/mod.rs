@@ -444,9 +444,9 @@ impl WebHost for PageHost {
             NodeKind::Text => bmux_web_api::TEXT_NODE,
             NodeKind::Comment => bmux_web_api::COMMENT_NODE,
             NodeKind::Document => bmux_web_api::DOCUMENT_NODE,
-            NodeKind::Other if self.template_host(node).is_some() => {
-                bmux_web_api::DOCUMENT_FRAGMENT_NODE
-            }
+            NodeKind::Fragment => bmux_web_api::DOCUMENT_FRAGMENT_NODE,
+            NodeKind::Doctype => bmux_web_api::DOCUMENT_TYPE_NODE,
+            NodeKind::ProcessingInstruction => bmux_web_api::PROCESSING_INSTRUCTION_NODE,
             NodeKind::Other => 0,
         })
     }
@@ -465,6 +465,40 @@ impl WebHost for PageHost {
 
     fn children(&self, node: NodeId) -> Vec<NodeId> {
         self.page.borrow().children(node)
+    }
+
+    fn first_child(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().first_child(node)
+    }
+
+    fn last_child(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().last_child(node)
+    }
+
+    fn next_sibling(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().next_sibling(node)
+    }
+
+    fn previous_sibling(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().previous_sibling(node)
+    }
+
+    fn node_iterator_at(&self, iterator: u64) -> Option<(NodeId, bool)> {
+        self.page.borrow().node_iterator_at(iterator)
+    }
+
+    fn node_iterator(&self, root: NodeId) -> u64 {
+        self.page.borrow_mut().node_iterator(root)
+    }
+
+    fn move_node_iterator(&self, iterator: u64, node: NodeId, before: bool) {
+        self.page
+            .borrow_mut()
+            .move_node_iterator(iterator, node, before);
+    }
+
+    fn drop_node_iterator(&self, iterator: u64) {
+        self.page.borrow_mut().drop_node_iterator(iterator);
     }
 
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {

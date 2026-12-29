@@ -691,6 +691,51 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             .and_then(|n| s.host.owner(n))
             .map_or(-1.0, number)
     ));
+    native!("first", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.first_child(n))
+            .map_or(-1.0, number)
+    ));
+    native!("last", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.last_child(n))
+            .map_or(-1.0, number)
+    ));
+    native!("next", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.next_sibling(n))
+            .map_or(-1.0, number)
+    ));
+    native!("previous", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.previous_sibling(n))
+            .map_or(-1.0, number)
+    ));
+    // The places of `NodeIterator`s: iterator(root) -> a number, iteratorAt(number) -> the node
+    // and whether the place is before it, moveIterator(number, node, is before), dropIterator(number)
+    native!("iterator", |s, rt, a| {
+        #[allow(clippy::cast_precision_loss)] // Counts up from 1.
+        JsResult::Ok(
+            a.node(0)?
+                .map_or(-1.0, |root| s.host.node_iterator(root) as f64),
+        )
+    });
+    native!("iteratorAt", |s, rt, a| {
+        let place = a.node(0)?.and_then(|at| s.host.node_iterator_at(at.0));
+        JsResult::Ok(place.map_or_default(|(node, before)| vec![number(node), f64::from(before)]))
+    });
+    native!("moveIterator", |s, rt, a| {
+        if let (Some(at), Some(node)) = (a.node(0)?, a.node(1)?) {
+            s.host.move_node_iterator(at.0, node, a.boolean(2));
+        }
+        JsResult::Ok(())
+    });
+    native!("dropIterator", |s, rt, a| {
+        if let Some(at) = a.node(0)? {
+            s.host.drop_node_iterator(at.0);
+        }
+        JsResult::Ok(())
+    });
     // subtree(id, all) -> the nodes below, with the contents of templates when `all`
     native!("subtree", |s, rt, a| {
         let all = a.boolean(1);

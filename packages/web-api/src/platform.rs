@@ -32,6 +32,8 @@ pub const REQUESTS: &str = include_str!("requests.js");
 
 /// `EventSource`, which the prelude compiles the first time a page uses it.
 pub const EVENT_SOURCE: &str = include_str!("event_source.js");
+/// `TreeWalker`, `NodeIterator` and `NodeFilter`, compiled on first use.
+pub const TRAVERSAL: &str = include_str!("traversal.js");
 
 /// `WebSocket` and `CloseEvent`, which the prelude compiles the first time a page uses one.
 pub const WEB_SOCKET: &str = include_str!("web_socket.js");
@@ -45,6 +47,7 @@ pub fn module_source(name: &str) -> Option<&'static str> {
         "requests" => REQUESTS,
         "streaming" => STREAMING,
         "streams" => bmux_web_scripts::STREAMS,
+        "traversal" => TRAVERSAL,
         "trusted_types" => TRUSTED_TYPES,
         "web_socket" => WEB_SOCKET,
         "windows" => WINDOWS,
