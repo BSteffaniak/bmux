@@ -13,6 +13,7 @@ mod char_ref;
 mod entities;
 mod errors;
 
+use std::collections::BTreeSet;
 use std::mem;
 
 use crate::types::{AttrName, Attribute, ParseError, Position};
@@ -331,6 +332,8 @@ pub struct Tokenizer<S> {
     attr_value: String,
     has_attr: bool,
     attr_duplicate: bool,
+    /// The names of the first `attrs`, once a tag has many.
+    attr_names: BTreeSet<String>,
     last_start_tag: String,
     comment: String,
     doctype: Doctype,
@@ -375,6 +378,7 @@ impl<S: TokenSink> Tokenizer<S> {
             attr_value: String::new(),
             has_attr: false,
             attr_duplicate: false,
+            attr_names: BTreeSet::new(),
             last_start_tag: opts.last_start_tag.unwrap_or_default(),
             comment: String::new(),
             doctype: Doctype::default(),
@@ -660,6 +664,7 @@ impl<S: TokenSink> Tokenizer<S> {
         self.tag_name.clear();
         self.self_closing = false;
         self.attrs.clear();
+        self.attr_names.clear();
         self.has_attr = false;
     }
 
@@ -673,11 +678,18 @@ impl<S: TokenSink> Tokenizer<S> {
 
     /// Called when leaving the attribute name state.
     fn check_duplicate_attribute(&mut self) {
-        if self
-            .attrs
-            .iter()
-            .any(|attr| attr.name.local == self.attr_name)
-        {
+        const FEW: usize = 32;
+        let is_duplicate = if self.attrs.len() <= FEW {
+            self.attrs
+                .iter()
+                .any(|attr| attr.name.local == self.attr_name)
+        } else {
+            let new = self.attrs[self.attr_names.len()..].iter();
+            self.attr_names
+                .extend(new.map(|attr| attr.name.local.clone()));
+            self.attr_names.contains(&self.attr_name)
+        };
+        if is_duplicate {
             self.error("duplicate-attribute");
             self.attr_duplicate = true;
         }

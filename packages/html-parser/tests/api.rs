@@ -309,3 +309,17 @@ fn what_follows_a_deep_element_is_beside_it() {
     assert!(html.contains("<div>inside</div>"));
     assert!(html.ends_with("</div></main><p>after</p></body></html>"));
 }
+
+#[test]
+fn the_first_of_many_attributes_with_a_name_counts() {
+    let mut tag = "<p".to_string();
+    for i in 0..100 {
+        tag += &format!(" a{i}=1");
+    }
+    // Repeats of early and of late ones, then a new one and its repeat.
+    tag += " a3=2 A50=2 a99=2 b=1 b=2></p><i a3=1></i>";
+    let dom = parse_document_str(Dom::new(), &tag, ParseOpts::default());
+    let html = inner(&dom);
+    assert_eq!(html.matches("=\"1\"").count(), 102);
+    assert_eq!(html.matches("=\"2\"").count(), 0);
+}

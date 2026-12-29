@@ -152,12 +152,13 @@
     const outside = () => open.length === 0 && !isContent;
 
     const element = (name) => {
-      const attributes = [];
+      const attributes = [], keys = new Set();
       let declared = null;
       for (let found; (found = take(ATTRIBUTE)) !== null;) {
         const value = decode((found[2] ?? found[3]).replace(/[\t\n]/g, " "));
         const key = found[1];
-        if (attributes.some((other) => other.key === key)) fail(`Attribute ${key} redefined`);
+        if (keys.has(key)) fail(`Attribute ${key} redefined`);
+        keys.add(key);
         attributes.push({ key, value });
         if (key === "xmlns:") fail("'xmlns:' without a prefix");
         const prefix = key === "xmlns" ? "" : key.startsWith("xmlns:") ? key.slice(6) : null;

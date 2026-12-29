@@ -96,15 +96,18 @@ fn web_platform_tests_pass_on_the_simulator() {
     web_platform_tests(&HtmlEngine::simulator(), &known, 254);
 }
 
-/// Runs `script` in a page with some elements, on every backend.
-fn each(script: &str, expected: &str) {
-    let engines = [
+fn engines() -> Vec<HtmlEngine> {
+    vec![
         #[cfg(feature = "native")]
         HtmlEngine::native(),
         #[cfg(feature = "simulator")]
         HtmlEngine::simulator(),
-    ];
-    for engine in engines {
+    ]
+}
+
+/// Runs `script` in a page with some elements, on every backend.
+fn each(script: &str, expected: &str) {
+    for engine in engines() {
         let document = load(
             &engine,
             "<body><div id=a><b>1</b><i>2</i><u>3</u></div></body>",
@@ -214,13 +217,7 @@ fn hostile_xml_is_an_error_or_a_tree() {
 
 #[test]
 fn parsed_documents_are_released() {
-    let engines = [
-        #[cfg(feature = "native")]
-        HtmlEngine::native(),
-        #[cfg(feature = "simulator")]
-        HtmlEngine::simulator(),
-    ];
-    for engine in engines {
+    for engine in engines() {
         let document = load(&engine, "<body></body>");
         let nodes = || {
             document
@@ -247,5 +244,24 @@ fn parsed_documents_are_released() {
         // The node that is kept keeps its document.
         let script = "[kept.textContent, kept.ownerDocument.body.childNodes.length].join()";
         assert_eq!(document.evaluate(script).unwrap(), "text,1000");
+    }
+}
+
+#[test]
+fn a_tag_may_have_many_attributes() {
+    for engine in engines() {
+        let document = load(&engine, "<body></body>");
+        for (kind, root) in [
+            ("text/xml", "documentElement"),
+            ("text/html", "body.firstChild"),
+        ] {
+            let count = document.evaluate(&format!(
+                "(() => {{ let tag = '<p';
+                   for (let i = 0; i < 2000; i++) tag += ` a${{i}}=\"${{i}}\"`;
+                   const parsed = new DOMParser().parseFromString(tag + '></p>', '{kind}');
+                   return parsed.{root}.getAttributeNames().length; }})()"
+            ));
+            assert_eq!(count.unwrap(), "2000");
+        }
     }
 }
