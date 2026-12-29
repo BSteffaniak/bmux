@@ -696,6 +696,19 @@ impl Document {
         })
     }
 
+    /// Whether the document itself is not all there yet: some of its scripts did not run, or
+    /// stylesheets are on their way. It says nothing of what scripts ask for
+    /// ([`Self::is_loading`]), which may never end.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn is_unfinished(&self) -> Result<bool, HtmlError> {
+        self.with_page(|hosted| {
+            hosted.loading.scripts_unfinished || hosted.assets.outstanding(Destination::Style) > 0
+        })
+    }
+
     /// Whether scripts or the page's stylesheets wait for the network, for hosts that want a page to settle. A response
     /// that is read in pieces as it comes does not count, as it may have no end. Only requests
     /// through [`crate::NetworkHooks::streaming`] can be open when the document is asked.
