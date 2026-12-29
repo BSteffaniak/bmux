@@ -54,6 +54,9 @@ const OWN_TERMINAL: [&str; 24] = [
 ];
 /// How often what only polling tells is looked at.
 const POLL: Duration = Duration::from_millis(10);
+/// How long a program gets to notice a size before the one it had before follows:
+/// a program that finds the size unchanged has nothing to draw.
+const NOTICE: Duration = Duration::from_millis(50);
 /// How long the host's list of terminal kinds may take to answer.
 const LOOKUP: Duration = Duration::from_secs(2);
 
@@ -113,11 +116,21 @@ pub(super) async fn spawn(
     command.spawn(pty_size(terminal.size))
 }
 
+/// The size a device wants its terminal to have.
+#[derive(Clone, Copy)]
+struct Wanted {
+    size: PtySize,
+    /// Another one it wanted before that, and how often it changed its mind:
+    /// going back to the first size asks the program to draw itself again.
+    before: PtySize,
+    changes: u64,
+}
+
 /// What a device does to a command's terminal, besides typing.
 pub(super) struct Screen {
     /// Output the device takes more of. Closed once it takes none ever.
     room: Arc<Semaphore>,
-    size: watch::Sender<Size>,
+    size: watch::Sender<Wanted>,
     /// Answers whether this host is there.
     frames: mpsc::BoundedSender<Frame>,
 }
@@ -125,13 +138,20 @@ pub(super) struct Screen {
 /// The other end of a [`Screen`].
 pub(super) struct Shown {
     room: Arc<Semaphore>,
-    size: watch::Receiver<Size>,
+    /// What the terminal began with.
+    began: PtySize,
+    size: watch::Receiver<Wanted>,
 }
 
 impl Screen {
-    pub(super) fn new(frames: mpsc::BoundedSender<Frame>) -> (Self, Shown) {
+    /// Of a terminal that has `size`.
+    pub(super) fn new(frames: mpsc::BoundedSender<Frame>, size: PtySize) -> (Self, Shown) {
         let room = Arc::new(Semaphore::new(super::OUTPUT_WINDOW));
-        let (sender, receiver) = watch::channel(Size::default());
+        let (sender, receiver) = watch::channel(Wanted {
+            size,
+            before: size,
+            changes: 0,
+        });
         (
             Self {
                 room: Arc::clone(&room),
@@ -140,6 +160,7 @@ impl Screen {
             },
             Shown {
                 room,
+                began: size,
                 size: receiver,
             },
         )
@@ -151,7 +172,18 @@ impl Screen {
             // Also one for a command that just ended: the device can't know yet, and
             // what follows still has to be read, or its end is lost.
             Kind::Resize => frame.resized().is_ok_and(|size| {
-                self.size.send_replace(size);
+                let size = pty_size(size);
+                self.size.send_if_modified(|wanted| {
+                    let changed = wanted.size != size;
+                    if changed {
+                        *wanted = Wanted {
+                            size,
+                            before: wanted.size,
+                            changes: wanted.changes + 1,
+                        };
+                    }
+                    changed
+                });
                 true
             }),
             Kind::Credit => frame.credited().is_ok_and(|credit| {
@@ -243,10 +275,17 @@ pub(super) async fn serve(
         control: control.clone(),
         ended: false,
     };
-    let Shown { room, size } = shown;
+    let Shown { room, began, size } = shown;
     let events = events(process);
     let mut around = pin!(async {
-        switchy_async::join!(feed(&control, chunks, frames), resize(&control, size));
+        switchy_async::join!(
+            feed(&control, chunks, frames),
+            resize(began, size, |size| {
+                if let Err(error) = control.resize(size) {
+                    switchy_log::debug!(error = %error, "remote.command.not_resized");
+                }
+            })
+        );
         std::future::pending::<()>().await;
     });
     switchy_async::select! {
@@ -324,12 +363,102 @@ async fn feed(
     }
 }
 
-/// Only the newest size counts.
-async fn resize(control: &PtyControl, mut size: watch::Receiver<Size>) {
-    while size.changed().await.is_ok() {
-        let size = *size.borrow_and_update();
-        if let Err(error) = control.resize(pty_size(size)) {
-            switchy_log::debug!(error = %error, "remote.command.not_resized");
+/// Only the newest size counts. When that is the one the program has, because it
+/// was another only for a moment, the program is given that moment: its device asks
+/// for a redraw that way, and both sizes can arrive at once after an outage.
+async fn resize(
+    began: PtySize,
+    mut wanted: watch::Receiver<Wanted>,
+    mut apply: impl FnMut(PtySize),
+) {
+    let mut has = began;
+    // What it had before that, for as long as it may not have noticed.
+    let mut had: Option<(PtySize, time::Instant)> = None;
+    let mut heeded = 0;
+    while wanted.changed().await.is_ok() {
+        let Wanted {
+            size,
+            before,
+            changes,
+        } = *wanted.borrow_and_update();
+        if changes == heeded {
+            continue;
         }
+        if size == has {
+            apply(before);
+            time::sleep(NOTICE).await;
+        } else if let Some((_, since)) = had.filter(|(had, _)| *had == size) {
+            time::sleep(NOTICE.saturating_sub(since.elapsed())).await;
+        }
+        // It may be yet another one by now.
+        let now = *wanted.borrow_and_update();
+        heeded = now.changes;
+        apply(now.size);
+        had = Some((has, time::Instant::now()));
+        has = now.size;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn size(columns: u16, rows: u16) -> Size {
+        Size { columns, rows }
+    }
+
+    /// The sizes a program that had 100x30 is given, with when, for what a device
+    /// sends: sizes, each after a pause.
+    async fn given(sent: &[(u64, Size)]) -> Vec<(u16, u16, u64)> {
+        let (frames, _answers) = mpsc::channel(1);
+        let (screen, shown) = Screen::new(frames, PtySize::new(100, 30));
+        let began = time::Instant::now();
+        let mut given = Vec::new();
+        {
+            let apply = |size: PtySize| {
+                let at = u64::try_from(began.elapsed().as_millis()).unwrap();
+                given.push((size.cols, size.rows, at));
+            };
+            let sending = async {
+                for (pause, size) in sent {
+                    if *pause > 0 {
+                        time::sleep(Duration::from_millis(*pause)).await;
+                    }
+                    assert!(screen.take(&Frame::resize(*size)));
+                }
+                time::sleep(Duration::from_secs(1)).await;
+                drop(screen);
+            };
+            switchy_async::join!(sending, resize(shown.began, shown.size, apply));
+        }
+        given
+    }
+
+    /// The device asks for a redraw with another size for a moment. After an outage
+    /// both arrive at once, and a program there would have heard of neither.
+    #[switchy_async::test(start_paused = true)]
+    async fn a_moment_of_another_size_is_one_for_the_program_too() {
+        let (other, own) = (size(100, 29), size(100, 30));
+        let noticed = vec![(100, 29, 0), (100, 30, 50)];
+        assert_eq!(given(&[(0, other), (0, own)]).await, noticed);
+        // Not quite at once.
+        assert_eq!(given(&[(0, other), (1, own)]).await, noticed);
+        // As they were sent.
+        let sent = given(&[(0, other), (50, own)]).await;
+        assert_eq!(sent, noticed);
+    }
+
+    #[switchy_async::test(start_paused = true)]
+    async fn only_the_newest_size_counts() {
+        let many: Vec<_> = (10..200).map(|columns| (0, size(columns, 9))).collect();
+        assert_eq!(given(&many).await, [(199, 9, 0)]);
+        // The one it has is no news.
+        assert_eq!(given(&[(0, size(100, 30))]).await, []);
+        // One that changes while the program is given its moment.
+        let sizes = [(0, size(100, 29)), (0, size(100, 30)), (20, size(7, 5))];
+        assert_eq!(given(&sizes).await, [(100, 29, 0), (7, 5, 50)]);
+        // Any other follows at once.
+        let sizes = [(0, size(90, 30)), (10, size(80, 30))];
+        assert_eq!(given(&sizes).await, [(90, 30, 0), (80, 30, 10)]);
     }
 }

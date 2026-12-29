@@ -434,16 +434,21 @@ async fn keyboard(mut input: Input, line: Arc<Line>, leave: mpsc::BoundedSender<
     switchy_async::join!(sending, reading);
 }
 
+/// Look at the size here, which is `known` then; whether it is another. Only one
+/// looks at a time: a size read before another's is not kept after it.
+fn look(known: &Mutex<Size>) -> Option<Size> {
+    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = size();
+    (std::mem::replace(&mut *known, now) != now).then_some(now)
+}
+
 /// Tell the terminal there of every size this one gets after it was `known`.
 async fn sizes(screen: Screen, known: Arc<Mutex<Size>>) {
     let mut signal = Signal::new(SignalKind::WindowChange).ok();
     loop {
-        let now = size();
-        let changed = {
-            let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
-            std::mem::replace(&mut *known, now) != now
-        };
-        if changed && screen.resize(now).await.is_err() {
+        if let Some(now) = look(&known)
+            && screen.resize(now).await.is_err()
+        {
             return;
         }
         let told = match &mut signal {
@@ -634,7 +639,7 @@ impl Relay<'_> {
     /// size may have changed without a word.
     fn go_on(&self) {
         raw_again();
-        *self.known.lock().unwrap_or_else(PoisonError::into_inner) = size();
+        look(&self.known);
         self.redraw();
     }
 

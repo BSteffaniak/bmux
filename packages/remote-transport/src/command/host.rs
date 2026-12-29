@@ -248,8 +248,8 @@ impl Host {
         let lost = stop.clone();
         let (screen, shown) = match &running {
             Running::Pipes(_) => (None, None),
-            Running::Terminal(_) => {
-                let (screen, shown) = Screen::new(frames.clone());
+            Running::Terminal(process) => {
+                let (screen, shown) = Screen::new(frames.clone(), process.control().size());
                 (Some(screen), Some(shown))
             }
         };
