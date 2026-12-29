@@ -111,6 +111,10 @@ pub trait AttachTerminal: Write {
     fn observation_only(&self) -> bool {
         false
     }
+    /// Whether the input ended because the process was asked to end.
+    fn asked_to_end(&self) -> bool {
+        false
+    }
     /// A read-only attachment: its user scrolls, opens help and detaches,
     /// and nothing else (see [`read_only_terminal_event`]).
     fn read_only(&self) -> bool {
@@ -277,6 +281,10 @@ trait AttachHost {
     fn observation_only(&self) -> bool {
         false
     }
+    /// See [`AttachTerminal::asked_to_end`].
+    fn asked_to_end(&self) -> bool {
+        false
+    }
     /// See [`AttachTerminal::read_only`].
     fn read_only(&self) -> bool {
         false
@@ -374,6 +382,9 @@ struct TerminalAttachHost<'a, T: AttachTerminal + ?Sized>(&'a mut T);
 impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     fn observation_only(&self) -> bool {
         self.0.observation_only()
+    }
+    fn asked_to_end(&self) -> bool {
+        self.0.asked_to_end()
     }
     fn read_only(&self) -> bool {
         self.0.read_only()
@@ -1860,6 +1871,8 @@ pub struct RealAttachTerminal {
     read_only: bool,
     /// The user's terminal may be a slow round trip away.
     over_ssh: bool,
+    /// Whether a signal asked the process to end, which ends the input.
+    asked: Arc<super::ending::Asked>,
 }
 
 impl RealAttachTerminal {
@@ -1889,6 +1902,7 @@ impl RealAttachTerminal {
             embedder_frontend: None,
             read_only: false,
             over_ssh: super::terminal_copy::CopyPlace::detect().ssh,
+            asked: super::ending::asked(),
         })
     }
 
@@ -2402,6 +2416,10 @@ impl AttachTerminal for RealAttachTerminal {
         self.embedder_frontend.take()
     }
 
+    fn asked_to_end(&self) -> bool {
+        self.asked.status().is_some()
+    }
+
     fn read_only(&self) -> bool {
         self.read_only
     }
@@ -2501,11 +2519,15 @@ impl AttachTerminal for RealAttachTerminal {
     }
 
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
+        let asked = Arc::clone(&self.asked);
         Box::pin(async move {
-            self.terminal
-                .next_event()
-                .await
-                .context("failed reading terminal event")
+            switchy_async::select! {
+                biased;
+                () = asked.wait() => Ok(None),
+                event = self.terminal.next_event() => {
+                    event.context("failed reading terminal event")
+                }
+            }
         })
     }
 
@@ -5932,18 +5954,22 @@ pub async fn run_session_attach_with_client_observer(
     match session.backend {
         AttachProviderBackend::Legacy(client) => {
             let mut terminal = RealAttachTerminal::new()?;
-            Box::pin(run_session_attach_with_terminal_reconnecting(
-                client,
-                effective_target,
-                follow,
-                global,
-                kernel_client_factory,
-                &mut terminal,
-                None,
-                None,
-                Some(observer),
-                reconnect,
-            ))
+            let asked = Arc::clone(&terminal.asked);
+            super::ending::until_asked(
+                &asked,
+                Box::pin(run_session_attach_with_terminal_reconnecting(
+                    client,
+                    effective_target,
+                    follow,
+                    global,
+                    kernel_client_factory,
+                    &mut terminal,
+                    None,
+                    None,
+                    Some(observer),
+                    reconnect,
+                )),
+            )
             .await
         }
         AttachProviderBackend::Session(_) => bmux_error::bail!(
@@ -6034,18 +6060,22 @@ async fn run_provider_session(
             let mut terminal = RealAttachTerminal::new()?
                 .with_embedder_frontend(frontend)
                 .with_read_only(read_only);
-            Box::pin(run_session_attach_with_terminal_reconnecting(
-                client,
-                effective_target,
-                follow,
-                global,
-                kernel_client_factory,
-                &mut terminal,
-                config,
-                command_state,
-                None,
-                reconnect,
-            ))
+            let asked = Arc::clone(&terminal.asked);
+            super::ending::until_asked(
+                &asked,
+                Box::pin(run_session_attach_with_terminal_reconnecting(
+                    client,
+                    effective_target,
+                    follow,
+                    global,
+                    kernel_client_factory,
+                    &mut terminal,
+                    config,
+                    command_state,
+                    None,
+                    reconnect,
+                )),
+            )
             .await
         }
         AttachProviderBackend::Session(_) if read_only => {
@@ -6055,8 +6085,15 @@ async fn run_provider_session(
             // The provider loop reads its config through its attach scope's
             // loader; a selected config replaces it for this run.
             let mut terminal = RealAttachTerminal::new()?.with_embedder_frontend(frontend);
-            let run =
-                run_native_attach_session_with_terminal(provider_session, &mut terminal, reopen);
+            let asked = Arc::clone(&terminal.asked);
+            let run = super::ending::until_asked(
+                &asked,
+                Box::pin(run_native_attach_session_with_terminal(
+                    provider_session,
+                    &mut terminal,
+                    reopen,
+                )),
+            );
             match config {
                 Some(config) => {
                     let mut scope = NATIVE_ATTACH.try_with(Clone::clone).unwrap_or_default();
@@ -11158,6 +11195,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             &mut perf_window,
         )
         .await;
+    }
+    if exit_reason == AttachExitReason::StreamClosed && terminal.asked_to_end() {
+        exit_reason = AttachExitReason::Detached;
     }
     if exit_reason == AttachExitReason::StreamClosed && std::mem::take(&mut view_state.stream_gone) {
         exit_reason =

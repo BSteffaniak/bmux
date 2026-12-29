@@ -13,6 +13,9 @@
 //! The signals are waited for on a thread and a runtime of their own: neither
 //! a busy server nor its runtime's own shutdown keeps the second signal from
 //! ending the process.
+//!
+//! An attached client gives its terminal back in the same way, within a limit
+//! of its own ([`watch_client`]).
 
 use super::plugin_runtime::STOP_EVENTS_LIMIT;
 use std::future::poll_fn;
@@ -35,40 +38,41 @@ enum Asks {
 /// Polls for the next delivery of one signal.
 type Signal = Box<dyn FnMut(&mut Context<'_>) -> Poll<Option<()>>>;
 
-/// Listen for every signal that asks the process to end; must run inside the
-/// runtime that then polls them.
-fn listen() -> std::io::Result<Vec<(Asks, Signal)>> {
+/// Listen for every `wanted` signal that asks the process to end; must run
+/// inside the runtime that then polls them.
+fn listen(wanted: impl Fn(Asks) -> bool) -> std::io::Result<Vec<(Asks, Signal)>> {
+    let mut signals = Vec::new();
     macro_rules! polled {
-        ($asks:ident, $signal:expr) => {{
-            let mut signal = $signal?;
-            let poll: Signal = Box::new(move |cx| signal.poll_recv(cx));
-            (Asks::$asks, poll)
-        }};
+        ($asks:ident, $signal:expr) => {
+            if wanted(Asks::$asks) {
+                let mut signal = $signal?;
+                let poll: Signal = Box::new(move |cx| signal.poll_recv(cx));
+                signals.push((Asks::$asks, poll));
+            }
+        };
     }
     #[cfg(unix)]
     {
         use bmux_plugin_runtime::rt::signal::{SignalKind as Kind, ignored};
         use switchy_async::signal::unix::{SignalKind, signal};
-        let mut signals = vec![polled!(Terminate, signal(SignalKind::terminate()))];
+        polled!(Terminate, signal(SignalKind::terminate()));
         if !ignored(Kind::Interrupt)? {
-            signals.push(polled!(Interrupt, signal(SignalKind::interrupt())));
+            polled!(Interrupt, signal(SignalKind::interrupt()));
         }
         if !ignored(Kind::Hangup)? {
-            signals.push(polled!(Hangup, signal(SignalKind::hangup())));
+            polled!(Hangup, signal(SignalKind::hangup()));
         }
-        Ok(signals)
     }
     #[cfg(windows)]
     {
         use switchy_async::signal::windows;
-        Ok(vec![
-            polled!(Interrupt, windows::ctrl_c()),
-            polled!(Terminate, windows::ctrl_break()),
-            polled!(Terminate, windows::ctrl_close()),
-            polled!(Terminate, windows::ctrl_logoff()),
-            polled!(Terminate, windows::ctrl_shutdown()),
-        ])
+        polled!(Interrupt, windows::ctrl_c());
+        polled!(Terminate, windows::ctrl_break());
+        polled!(Terminate, windows::ctrl_close());
+        polled!(Terminate, windows::ctrl_logoff());
+        polled!(Terminate, windows::ctrl_shutdown());
     }
+    Ok(signals)
 }
 
 /// Beyond the bounds a shutdown keeps itself.
@@ -91,7 +95,7 @@ enum Forced {
 }
 
 /// What a process ended by the signal exits with.
-const fn exit_code(kind: Asks) -> i32 {
+const fn exit_code(kind: Asks) -> u8 {
     match kind {
         Asks::Interrupt => 128 + 2,
         Asks::Terminate => 128 + 15,
@@ -144,6 +148,55 @@ fn poll_any(signals: &mut [(Asks, Signal)], cx: &mut Context<'_>) -> Poll<Asks> 
 /// The thread, its runtime or a signal's listener could not be had: signals do
 /// what they do to any process.
 pub(super) fn watch(request_shutdown: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    let request = move |kind| {
+        switchy_log::info!(signal = ?kind, "a signal asks the server to stop");
+        request_shutdown();
+    };
+    watch_for(
+        |_| true,
+        request,
+        limit(),
+        |forced| {
+            let why = match forced {
+                Forced::SecondSignal(_) => {
+                    "a second signal ends the server before its shutdown completed".to_owned()
+                }
+                Forced::TimedOut(_) => format!(
+                    "the server did not stop within {}s of a signal and ends now",
+                    limit().as_secs()
+                ),
+            };
+            // Not `eprintln`, which panics when the terminal is gone.
+            let _ = writeln!(switchy_process::stderr(), "bmux: {why}");
+        },
+    )
+}
+
+/// Call `request_end` with the status to end with at the first signal that asks an attached
+/// client to end, and end the process anyway at the second or after `limit`. An interrupt is not
+/// one of them: a terminal that is attached to delivers Ctrl-C as a key.
+///
+/// # Errors
+/// As [`watch`].
+pub(super) fn watch_client(
+    request_end: impl FnOnce(u8) + Send + 'static,
+    limit: Duration,
+) -> std::io::Result<()> {
+    watch_for(
+        |kind| kind != Asks::Interrupt,
+        move |kind| request_end(exit_code(kind)),
+        limit,
+        // Says nothing: writing to a terminal that takes no output would wait for ever.
+        |_| {},
+    )
+}
+
+fn watch_for(
+    wanted: impl Fn(Asks) -> bool + Send + 'static,
+    request: impl FnOnce(Asks) + Send + 'static,
+    limit: Duration,
+    say: impl FnOnce(&Forced) + Send + 'static,
+) -> std::io::Result<()> {
     let (listening, is_listening) = switchy_thread::sync::mpsc::channel();
     let wait = move || {
         let started = switchy_async::runtime::Builder::new_current_thread()
@@ -151,7 +204,7 @@ pub(super) fn watch(request_shutdown: impl FnOnce() + Send + 'static) -> std::io
             .build()
             .map_err(std::io::Error::other)
             .and_then(|runtime| {
-                let signals = runtime.block_on(async { listen() })?;
+                let signals = runtime.block_on(async { listen(wanted) })?;
                 Ok((runtime, signals))
             });
         let (runtime, mut signals) = match started {
@@ -162,30 +215,10 @@ pub(super) fn watch(request_shutdown: impl FnOnce() + Send + 'static) -> std::io
             }
         };
         let _ = listening.send(Ok(()));
-        let forced = runtime.block_on(force_after(
-            |cx| poll_any(&mut signals, cx),
-            |kind| {
-                switchy_log::info!(signal = ?kind, "a signal asks the server to stop");
-                request_shutdown();
-            },
-            limit(),
-        ));
-        let (kind, why) = match forced {
-            Forced::SecondSignal(kind) => (
-                kind,
-                "a second signal ends the server before its shutdown completed".to_owned(),
-            ),
-            Forced::TimedOut(kind) => (
-                kind,
-                format!(
-                    "the server did not stop within {}s of a signal and ends now",
-                    limit().as_secs()
-                ),
-            ),
-        };
-        // Not `eprintln`, which panics when the terminal is gone.
-        let _ = writeln!(switchy_process::stderr(), "bmux: {why}");
-        switchy_process::exit(exit_code(kind));
+        let forced = runtime.block_on(force_after(|cx| poll_any(&mut signals, cx), request, limit));
+        say(&forced);
+        let (Forced::SecondSignal(kind) | Forced::TimedOut(kind)) = forced;
+        switchy_process::exit(i32::from(exit_code(kind)));
     };
     switchy_thread::thread::Builder::new()
         .name("bmux-signals".into())

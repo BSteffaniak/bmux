@@ -7,6 +7,7 @@ mod described_uis;
 mod device_seal;
 mod display_capture;
 mod embeds;
+mod ending;
 pub mod events;
 pub mod frontend_bindings;
 pub mod headless;
