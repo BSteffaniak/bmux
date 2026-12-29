@@ -587,7 +587,7 @@ impl Default for ImageTextures {
 /// Of images' own textures, whatever the window's.
 const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Bytes of image textures held at once.
-const MAX_IMAGE_TEXTURE_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_TEXTURE_BYTES: u64 = 256 * 1024 * 1024;
 /// How long an image's texture is kept after it was last shown, and those that moved rows and
 /// RGB pixels pass through after they were last used. Time, not frames: a window that stops
 /// changing draws no more of those.

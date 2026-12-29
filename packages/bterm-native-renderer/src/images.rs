@@ -481,6 +481,49 @@ pub(crate) struct ImageStore {
     /// What each image of the frame last showed: drawn until its new content is decoded.
     shown: BTreeMap<Place, ImagePayload>,
     on_screen: OnScreen,
+    /// The contents the frame shows but there is no room to draw.
+    left_out: BTreeSet<(usize, [u32; 2])>,
+    room: Room,
+}
+
+/// What the images of a frame may take together, decoded. One that goes over it would be decoded
+/// again for every frame, so it is left out: the lowest first.
+#[derive(Clone, Copy)]
+struct Room {
+    /// Bytes of textures of their own.
+    textures: u64,
+    /// Bytes held for the atlas, for those that find no texture.
+    atlas: usize,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            textures: crate::gpu::MAX_IMAGE_TEXTURE_BYTES,
+            atlas: MAX_RETAINED_BYTES,
+        }
+    }
+}
+
+impl Room {
+    /// Take room for an image, if there is any.
+    fn take(&mut self, payload: &ImagePayload) -> bool {
+        let Ok((_, _, bytes)) = validate(payload) else {
+            // Shown as missing, which takes none.
+            return true;
+        };
+        // Shown smaller it has smaller levels too.
+        let texture = bytes as u64 + bytes as u64 / 3;
+        if let Some(left) = self.textures.checked_sub(texture) {
+            self.textures = left;
+            return true;
+        }
+        let kept = bytes + payload_bytes(payload).len();
+        self.atlas
+            .checked_sub(kept)
+            .map(|left| self.atlas = left)
+            .is_some()
+    }
 }
 
 /// The contents the current frame shows, or shows until their successors are decoded.
@@ -581,24 +624,71 @@ impl ImageStore {
     /// Before anything of `frame` is drawn: forget the images it no longer has, and take in
     /// those that were decoded. Returns what to repaint for them.
     pub(crate) fn begin(&mut self, frame: &PreparedPresentation) -> Arrivals {
-        let arrivals = self.take_in(frame);
+        let mut arrivals = self.take_in(frame);
         let mut payloads: Vec<ImagePayload> = Vec::new();
-        for (grid, image) in placements(frame) {
-            payloads.push(image.payload.clone());
-            // What pixels at hand replace is not shown again.
+        let mut allocations = BTreeSet::new();
+        let mut left_out = BTreeSet::new();
+        let mut room = self.room;
+        let images: Vec<_> = placements(frame).collect();
+        for (_, image) in images.iter().rev() {
+            let content = allocation(&image.payload);
+            if allocations.contains(&content) || left_out.contains(&content) {
+                continue;
+            }
+            if room.take(&image.payload) {
+                allocations.insert(content);
+                payloads.push(image.payload.clone());
+            } else {
+                left_out.insert(content);
+            }
+        }
+        for (grid, image) in &images {
+            // What pixels at hand replace is not shown again. Of the others, what leaves the
+            // frame's own images no room is not kept for the time they take.
             if !at_hand(&image.payload)
                 && !self.shown.is_empty()
-                && let Some(last) = self.shown.get(&(grid.to_owned(), image.key.clone()))
+                && let Some(last) = self.shown.get(&((*grid).to_owned(), image.key.clone()))
                 && *last != image.payload
+                && !allocations.contains(&allocation(last))
+                && room.take(last)
             {
+                allocations.insert(allocation(last));
                 payloads.push(last.clone());
             }
         }
+        if left_out != self.left_out {
+            // One that comes or goes changes more than what made or took its room.
+            for (grid, image) in &images {
+                let content = allocation(&image.payload);
+                if left_out.contains(&content) == self.left_out.contains(&content) {
+                    continue;
+                }
+                if grid.is_empty() {
+                    let cells = image.clip.intersection(image.destination);
+                    arrivals.cells.push(cells);
+                } else {
+                    arrivals.in_grid = true;
+                }
+            }
+            self.missed
+                .retain(|missed| !left_out.contains(&allocation(&missed.source.payload)));
+            self.left_out = left_out;
+        }
         self.on_screen = OnScreen {
-            allocations: payloads.iter().map(allocation).collect(),
             payloads,
+            allocations,
         };
         arrivals
+    }
+
+    /// Whether the current frame has no room for `payload` and does without it.
+    pub(crate) fn left_out(&self, payload: &ImagePayload) -> bool {
+        !self.left_out.is_empty() && self.left_out.contains(&allocation(payload))
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn limit_room(&mut self, textures: u64, atlas: usize) {
+        self.room = Room { textures, atlas };
     }
 
     /// Whether the current frame shows `payload`, be it only until its successor is decoded.

@@ -869,6 +869,9 @@ impl NativeRenderer {
         geometry: ([f32; 4], [f32; 4]),
         measurement: &mut Measurement,
     ) -> Result<(), RenderError> {
+        if self.images.left_out(payload) {
+            return Ok(());
+        }
         match self.draw_payload(Some(&place), payload, geometry, measurement)? {
             Pixels::Ready(()) => {
                 self.images.drawn(place, payload);

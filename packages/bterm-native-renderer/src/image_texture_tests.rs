@@ -539,3 +539,61 @@ fn a_grown_atlas_is_given_back_when_idle() {
     assert_eq!(renderer.gpu.atlas_sides(), small);
     assert!(renderer.readback().unwrap() == shown);
 }
+
+/// More see-through pictures in one place than there is room for: the lowest are left out, and
+/// no frame beside them decodes, reads or uploads any again.
+#[test]
+fn pictures_without_room_are_left_out_not_decoded_again() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let side = 64_u32;
+    let bytes = u64::from(side * side * 4);
+    renderer.images.limit_room(3 * (bytes + bytes / 3), 0);
+    draw_background(&mut renderer);
+    // Each hides none of the others: they lie in one row, and all under one line of text.
+    let places = [0, 10, 20, 30, 40].map(|x| Rect::new(x, 2, 8, 4));
+    let pictures: Vec<_> = (1..=5)
+        .map(|n| solid([n * 50, 0, 0, 255], side, side))
+        .collect();
+    let frame = |count: usize, text: &str| {
+        prepare(area, PictureCapabilities::default(), |cx| {
+            cx.write_line(LocalRect::new(0, 0, 20, 1), &Line::from(text.to_owned()));
+            for (index, payload) in pictures[..count].iter().enumerate() {
+                show(cx, &index.to_string(), payload, places[index]);
+            }
+        })
+    };
+    let shown = |renderer: &NativeRenderer| {
+        let shows = |index: &usize| middle(renderer, places[*index])[0] == (*index as u8 + 1) * 50;
+        (0..5).filter(shows).collect::<Vec<_>>()
+    };
+    draw(&mut renderer, &frame(3, "text"));
+    assert_eq!(shown(&renderer), [0, 1, 2]);
+    // The lowest make room for the new ones.
+    draw(&mut renderer, &frame(5, "text"));
+    assert_eq!(shown(&renderer), [2, 3, 4]);
+    // The letters are drawn once first, so that only pictures could be uploaded.
+    for (step, text) in ["texts", "text", "texts", "text", "texts", "text"]
+        .iter()
+        .enumerate()
+    {
+        let next = frame(5, text);
+        if step % 2 == 1 {
+            renderer.damage.invalidate();
+        }
+        let sample = draw(&mut renderer, &next);
+        if step > 1 {
+            let work = (sample.image_decode_count, sample.atlas_upload_bytes);
+            assert_eq!(work, (0, 0), "{step}");
+        }
+        assert_eq!(shown(&renderer), [2, 3, 4], "{step}");
+        renderer.verify_retained_output(&next).unwrap();
+    }
+    // And come back when it is free again.
+    let next = frame(4, "text");
+    draw(&mut renderer, &next);
+    assert_eq!(shown(&renderer), [1, 2, 3]);
+    renderer.verify_retained_output(&next).unwrap();
+}
