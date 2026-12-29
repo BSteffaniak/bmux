@@ -221,7 +221,7 @@
     };
     // Whether there is room for more.
     function write(message, callback) {
-      let bytes = messages.write(message);
+      let bytes = messages.write(message), isWaiting = true;
       if (next === queue.length) {
         const written = host.writeNow(writer, bytes);
         if (written === bytes.length) {
@@ -229,14 +229,15 @@
           return true;
         }
         if (written > 0) bytes = bytes.subarray(written);
+        else isWaiting = false;
       }
-      queue.push({ bytes, callback });
+      queue.push({ bytes, callback, isWaiting });
       waiting += bytes.length;
       if (queue.length - next === 1) writeNext();
       return waiting < FULL;
     }
     function writeNext() {
-      const { bytes, callback } = queue[next];
+      const { bytes, callback, isWaiting } = queue[next];
       later.write((error, result) => {
         // (What was closed told all of them.)
         if (!isOpen) return;
@@ -247,7 +248,8 @@
           next = 0;
         } else writeNext();
         if (typeof result === "number") error = systemError(result, "write");
-        if (error) failed(error, callback);
+        // As in Node, what had to wait is not told that the other end is gone by now.
+        if (error && !isWaiting) failed(error, callback);
         else callback?.(null);
       }, writer, bytes);
     }

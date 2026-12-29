@@ -137,6 +137,32 @@ else {
     assert_eq!(printed(&output), "after\n");
 }
 
+/// The end of a program that did not read is no error of the messages that wait for it. (Node 24
+/// prints the same.)
+#[test]
+fn messages_that_wait_may_be_lost() {
+    let directory = Directory::new("fork-lost");
+    let code = r#"
+if (process.argv[2] === "deaf") {
+  process.send("up");
+  for (;;) ;
+}
+const told = new Set(), deaf = fork(__filename, ["deaf"]);
+deaf.on("error", (error) => log("error", error.code));
+deaf.on("message", () => {
+  for (let i = 0; i < 10; i++) deaf.send("x".repeat(1 << 20), (error) => told.add(error));
+  deaf.send(1);
+  deaf.kill("SIGKILL");
+  // It is over before the next round, in which its end is heard.
+  const start = performance.now();
+  while (performance.now() < start + 100) ;
+});
+deaf.on("close", (...a) => setTimeout(() => log(...a, ...told)));
+"#;
+    let output = own(&directory.file("lost.js", code)).output().unwrap();
+    assert_eq!(printed(&output), "null SIGKILL null\n");
+}
+
 /// Neither end waits for the other, nor keeps without a bound what that does not take.
 #[test]
 fn who_does_not_read_is_waited_for() {
@@ -163,7 +189,7 @@ if (process.argv[2] === "deaf") {
   });
   deaf.on("close", (...a) => {
     setTimeout(() => {
-      log("deaf", ...a, told.length, told.every((error) => error === null || error.code === "EPIPE"));
+      log("deaf", ...a, told.length, told.every((error) => error === null));
       const file = __filename + ".sent", before = mb();
       const loud = fork(__filename, ["loud", file]);
       // Nobody listens. After a while, nothing more is sent.
