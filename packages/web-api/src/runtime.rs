@@ -577,6 +577,22 @@ pub trait JsRuntime<'js>: Sized + 'js {
         self.call(&get, reflect, vec![object.clone(), key.clone()])
     }
 
+    /// A copy of an object as `structuredClone` makes it, for a native function. Of an object of a
+    /// class that is not the engine's, `own(object)` gives a copy or nothing, and `refuse()` makes
+    /// the error for what cannot be copied. `None` if the engine does not copy.
+    ///
+    /// # Errors
+    ///
+    /// * Something in it cannot be copied, or a getter throws.
+    fn copy(
+        &self,
+        _object: &Self::Value,
+        _own: &Self::Value,
+        _refuse: &Self::Value,
+    ) -> JsResult<Option<Self::Value>> {
+        Ok(None)
+    }
+
     /// Defines `object[key]` (a script value key) as a hidden data property: writable and
     /// configurable, not enumerable.
     ///

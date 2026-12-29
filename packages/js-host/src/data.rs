@@ -233,7 +233,7 @@ pub fn install(rt: &mut Runtime, natives: Gc) {
         Ok(Value::Object(rt.new_array(vec![text, pending])))
     });
     rt.define_function(natives, "copy", 3, |rt, _, args| {
-        crate::copies::copy(rt, args)
+        bmux_js::wire::copy(rt, args)
     });
     for (name, class) in [
         ("isArrayBuffer", "ArrayBuffer"),

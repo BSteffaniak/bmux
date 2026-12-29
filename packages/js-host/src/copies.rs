@@ -1,4 +1,4 @@
-//! Copies of values: for `structuredClone`, for messages to other threads, and for the classes of
+//! Copies of values: for messages to other threads, and for the classes of
 //! Node's `v8` that write values down.
 //!
 //! The engine writes and reads them ([`bmux_js::wire`]). What it asks for objects of ours is
@@ -6,228 +6,24 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use bmux_js::host::Rooted;
 use bmux_js::object::TaKind;
-use bmux_js::shared::SharedBytes;
-use bmux_js::wire::{Asks, Reader, Receiver, Refused, Sender, View, Writer};
+use bmux_js::wire::{
+    Arriving, Asks, Beside, Reader, Receiver, Refused, Sender, View, Writer, damaged, refused,
+    take_buffers,
+};
 use bmux_js::{JsResult, Runtime, Throw, Value};
 
 use crate::builtins::files::{Define, flag, given, number_of};
 use crate::host::State;
-use crate::machine::threads::{Buffer, Parcel};
-
-/// From so many bytes on, a buffer goes beside what is written, and is copied only once.
-const APART: usize = 256;
+use crate::machine::threads::Parcel;
 
 /// What is written of a port instead of a value: that it is one, and which.
 const PORT: u32 = 0;
 
 fn error_of(result: JsResult<Value>) -> Throw {
     result.map_or_else(|throw| throw, Throw::Value)
-}
-
-fn refused(rt: &mut Runtime, refuse: &Value, this: &Value, why: Refused) -> Throw {
-    let args = match why {
-        Refused::Value(value) => [value, Value::Bool(false)],
-        Refused::Text(text) => [rt.string_value(text), Value::Bool(true)],
-    };
-    error_of(rt.call(refuse, this, &args))
-}
-
-fn damaged(rt: &mut Runtime) -> Throw {
-    Throw::Value(rt.new_error("Error", "Unable to deserialize cloned data."))
-}
-
-/// Buffers and shared memory that go beside what is written.
-#[derive(Default)]
-struct Beside {
-    /// How many buffers move, whose numbers come first.
-    moved: usize,
-    /// None goes beside: each who hears gets the same bytes.
-    is_for_many: bool,
-    buffers: Vec<Buffer>,
-    shared: Vec<Arc<SharedBytes>>,
-    /// Whose memory `shared` is.
-    known: Vec<Value>,
-}
-
-impl Beside {
-    fn give(&mut self, rt: &mut Runtime, value: &Value) -> JsResult<Option<u32>> {
-        let length = rt.count_bytes_of(value);
-        if self.is_for_many || length < APART {
-            return Ok(None);
-        }
-        rt.want_room(length)?;
-        let (Some(bytes), max) = (rt.view_bytes(value), rt.most_of_buffer(value)) else {
-            return Ok(None);
-        };
-        self.buffers.push(Buffer { bytes, max });
-        let id = self.moved + self.buffers.len() - 1;
-        Ok(u32::try_from(id).ok())
-    }
-
-    fn share(&mut self, rt: &Runtime, value: &Value) -> Option<u32> {
-        let at = self.known.iter().position(|one| rt.same_value(one, value));
-        let at = if let Some(at) = at {
-            at
-        } else {
-            self.shared.push(rt.shared_bytes_of(value)?);
-            self.known.push(value.clone());
-            self.known.len() - 1
-        };
-        u32::try_from(at).ok()
-    }
-}
-
-/// Buffers and memory that arrive, which become objects when a value has them.
-struct Arriving {
-    buffers: Vec<Option<Buffer>>,
-    made: Vec<Option<Value>>,
-    shared: Vec<Arc<SharedBytes>>,
-}
-
-impl Arriving {
-    fn new(buffers: Vec<Buffer>, shared: Vec<Arc<SharedBytes>>) -> Self {
-        Self {
-            made: vec![None; buffers.len()],
-            buffers: buffers.into_iter().map(Some).collect(),
-            shared,
-        }
-    }
-
-    fn buffer(&mut self, rt: &mut Runtime, id: u32) -> JsResult<Option<Value>> {
-        let id = id as usize;
-        if let Some(Buffer { bytes, max }) = self.buffers.get_mut(id).and_then(Option::take) {
-            self.made[id] = Some(rt.new_array_buffer_of(bytes, max)?);
-        }
-        Ok(self.made.get(id).cloned().flatten())
-    }
-
-    fn shared(&self, rt: &mut Runtime, id: u32) -> JsResult<Option<Value>> {
-        let shared = self.shared.get(id as usize).cloned();
-        shared
-            .map(|shared| rt.new_shared_array_buffer(shared))
-            .transpose()
-    }
-}
-
-// ----- structuredClone -----
-
-/// Copies a value in the same thread. Of an object of ours, `own` gives a copy.
-struct Copying<'a> {
-    own: &'a Value,
-    refuse: &'a Value,
-    beside: Beside,
-    copies: Vec<Value>,
-}
-
-impl Sender for Copying<'_> {
-    fn asks(&self) -> Asks {
-        Asks::Named
-    }
-
-    fn is_own(&mut self, rt: &mut Runtime, _: &mut Writer, value: &Value) -> JsResult<bool> {
-        let copy = rt.call(self.own, &Value::Undefined, std::slice::from_ref(value))?;
-        let is_own = !matches!(copy, Value::Undefined);
-        if is_own {
-            self.copies.push(copy);
-        }
-        Ok(is_own)
-    }
-
-    fn write(&mut self, _: &mut Runtime, writer: &mut Writer, _: &Value) -> JsResult<()> {
-        writer.varint(u32::try_from(self.copies.len() - 1).unwrap_or(u32::MAX));
-        Ok(())
-    }
-
-    fn give(&mut self, rt: &mut Runtime, _: &Writer, value: &Value) -> JsResult<Option<u32>> {
-        self.beside.give(rt, value)
-    }
-
-    fn share(&mut self, rt: &mut Runtime, _: &mut Writer, value: &Value) -> JsResult<u32> {
-        let id = self.beside.share(rt, value);
-        id.ok_or_else(|| self.refuse(rt, Refused::Value(value.clone())))
-    }
-
-    fn refuse(&mut self, rt: &mut Runtime, why: Refused) -> Throw {
-        refused(rt, self.refuse, &Value::Undefined, why)
-    }
-}
-
-struct Copied {
-    copies: Vec<Value>,
-    arriving: Arriving,
-}
-
-impl Receiver for Copied {
-    fn read(&mut self, rt: &mut Runtime, reader: &mut Reader) -> JsResult<Value> {
-        let id = reader.varint().unwrap_or(u32::MAX);
-        let copy = self.copies.get(id as usize).cloned();
-        copy.ok_or_else(|| damaged(rt))
-    }
-
-    fn given(&mut self, rt: &mut Runtime, id: u32) -> JsResult<Option<Value>> {
-        self.arriving.buffer(rt, id)
-    }
-
-    fn shared(&mut self, rt: &mut Runtime, _: &mut Reader, id: u32) -> JsResult<Option<Value>> {
-        self.arriving.shared(rt, id)
-    }
-}
-
-/// `(value, own, refuse, ...buffers)`: a copy of `value`; of an object of ours `own(object)` gives
-/// one. `refuse(what, isText)` makes the error for what cannot be copied. With `buffers`, which
-/// move if nothing failed, a list of the copy and of what became of them.
-pub fn copy(rt: &mut Runtime, args: &[Value]) -> JsResult<Value> {
-    let (value, own, refuse) = (given(args, 0), given(args, 1), given(args, 2));
-    let moved = args.get(3..).unwrap_or_default();
-    match &value {
-        // These are their own copies.
-        Value::Object(_) | Value::Symbol(_) => {}
-        _ if moved.is_empty() => return Ok(value),
-        _ => {}
-    }
-    let mut writer = Writer::new();
-    for (id, buffer) in (0..).zip(moved) {
-        writer.give(buffer, id);
-    }
-    let mut copying = Copying {
-        own: &own,
-        refuse: &refuse,
-        beside: Beside {
-            moved: moved.len(),
-            ..Beside::default()
-        },
-        copies: Vec::new(),
-    };
-    writer.value(rt, &mut copying, &value)?;
-    let Copying { beside, copies, .. } = copying;
-    let mut buffers = take_buffers(rt, moved);
-    buffers.extend(beside.buffers);
-    let mut copied = Copied {
-        copies,
-        arriving: Arriving::new(buffers, beside.shared),
-    };
-    let mut reader = Reader::of(writer.take());
-    let copy = reader.value(rt, &mut copied)?;
-    if moved.is_empty() {
-        return Ok(copy);
-    }
-    let mut all = vec![copy];
-    for id in (0..).take(moved.len()) {
-        all.push(copied.arriving.buffer(rt, id)?.unwrap_or_default());
-    }
-    Ok(Value::Object(rt.new_array(all)))
-}
-
-fn take_buffers(rt: &mut Runtime, moved: &[Value]) -> Vec<Buffer> {
-    let take = |buffer| {
-        let (bytes, max) = rt.take_array_buffer(buffer).unwrap_or_default();
-        Buffer { bytes, max }
-    };
-    moved.iter().map(take).collect()
 }
 
 // ----- Messages to other threads -----
@@ -285,7 +81,7 @@ impl Sender for Leaving<'_> {
     }
 
     fn refuse(&mut self, rt: &mut Runtime, why: Refused) -> Throw {
-        refused(rt, &self.crossing.refuse.value(), &Value::Undefined, why)
+        refused(rt, &self.crossing.refuse.value(), why)
     }
 }
 
@@ -341,11 +137,7 @@ impl Crossing {
             crossing: self,
             ports,
             asks: if asks_all { Asks::All } else { Asks::Named },
-            beside: Beside {
-                moved: moved.len(),
-                is_for_many,
-                ..Beside::default()
-            },
+            beside: Beside::new(moved.len(), is_for_many),
             parts: Value::Undefined,
         };
         writer.value(rt, &mut leaving, value)?;

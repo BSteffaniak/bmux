@@ -7,14 +7,21 @@
 //! of any depth without recursion. What the engine knows nothing of (objects of the host, what
 //! moves instead of being copied, errors) they ask a [`Sender`] or a [`Receiver`] for.
 
+mod copy;
 mod read;
 mod write;
 
+pub use copy::{Arriving, Beside, Buffer, copy, refused, take_buffers};
 pub use read::{Reader, Receiver, View};
 pub use write::{Asks, Refused, Sender, Writer};
 
 /// The version of the format.
 pub const VERSION: u32 = 15;
+
+/// The error for bytes that are no value.
+pub fn damaged(rt: &mut crate::runtime::Runtime) -> crate::value::Throw {
+    crate::value::Throw::Value(rt.new_error("Error", "Unable to deserialize cloned data."))
+}
 
 /// The tags of values, and of parts of them.
 mod tag {

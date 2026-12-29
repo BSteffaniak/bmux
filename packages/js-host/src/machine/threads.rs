@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bmux_js::shared::SharedBytes;
+use bmux_js::wire::Buffer;
 
 use super::Machine;
 use super::tasks::Signal;
@@ -24,12 +25,6 @@ const LETTER: usize = 128;
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Nothing panics while it holds one of these.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The memory of an `ArrayBuffer`, and up to where it can be resized if it can.
-pub struct Buffer {
-    pub bytes: Vec<u8>,
-    pub max: Option<usize>,
 }
 
 /// A value on its way to another thread.

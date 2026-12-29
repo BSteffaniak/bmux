@@ -29,7 +29,8 @@ pub enum Refused {
 pub enum Asks {
     /// None: it has no objects of its own.
     Nothing,
-    /// Those with a class that names itself (`Symbol.toStringTag`), and is none of the engine's.
+    /// Those of the host, and those with a class that names itself (`Symbol.toStringTag`), and is
+    /// none of the engine's.
     Named,
     /// All.
     All,
@@ -175,6 +176,8 @@ enum Open {
 /// What an object is written as.
 enum Form {
     Plain,
+    /// Of a class of the host.
+    Host,
     Array(u32),
     Error,
     Date(f64),
@@ -557,7 +560,10 @@ impl Writer {
         }
         let is_asked = match host.asks() {
             Asks::Nothing => false,
-            Asks::Named => matches!(form, Form::Plain | Form::Error) && self.has_name(rt, object),
+            Asks::Named => {
+                matches!(form, Form::Host)
+                    || matches!(form, Form::Plain | Form::Error) && self.has_name(rt, object)
+            }
             Asks::All => true,
         };
         if is_asked && host.is_own(rt, self, &value)? {
@@ -565,7 +571,7 @@ impl Writer {
             return host.write(rt, self, &value);
         }
         match form {
-            Form::Plain => {
+            Form::Plain | Form::Host => {
                 self.bytes.push(tag::OBJECT);
                 let names = hold_names(rt, object, false)?;
                 open.push(Open::Properties {
@@ -805,7 +811,8 @@ const fn low(number: u64) -> u8 {
 
 fn form_of(rt: &Runtime, object: Gc) -> Form {
     match &rt.heap.obj(object).kind {
-        ObjectKind::Ordinary | ObjectKind::Host { .. } | ObjectKind::Context(_) => Form::Plain,
+        ObjectKind::Ordinary | ObjectKind::Context(_) => Form::Plain,
+        ObjectKind::Host { .. } => Form::Host,
         ObjectKind::Array { length, .. } => Form::Array(*length),
         ObjectKind::Error(_) => Form::Error,
         ObjectKind::Date(time) => Form::Date(*time),

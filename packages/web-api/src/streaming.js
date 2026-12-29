@@ -13,7 +13,7 @@
       signal.addEventListener("abort", listener);
       return () => signal.removeEventListener("abort", listener);
     },
-    clone: (v) => clone(v, new Map()),
+    clone,
     compression: compression(),
   }));
   function compression() {
@@ -47,7 +47,7 @@
       if (isStream(item)) throw new DOMException(objectTag(item) + " object could not be transferred", "DataCloneError");
       if (objectTag(item) === "ArrayBuffer" && item.detached) throw new DOMException("ArrayBuffer at index " + list.indexOf(item) + " is already detached.", "DataCloneError");
     }
-    const out = clone(value, new Map());
+    const out = clone(value);
     // Cloned first, so that a failure transfers nothing.
     for (const item of list) if (objectTag(item) === "ArrayBuffer" && !item.detached) ArrayBuffer.prototype.transfer.call(item);
     return out;

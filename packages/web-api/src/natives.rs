@@ -1591,6 +1591,11 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
         JsResult::Ok(String::from_utf8_lossy(bytes).into_owned())
     });
+    // copy(object, own, refuse): see `JsRuntime::copy`.
+    native!("copy", |s, rt, a| {
+        let copy = rt.copy(&a.value(0), &a.value(1), &a.value(2))?;
+        JsResult::Ok(copy.map(Js))
+    });
     // blobRegister(url, bytes, type) / blobRevoke(url): the document's blob URL store.
     native!("blobRegister", |s, rt, a| {
         s.host

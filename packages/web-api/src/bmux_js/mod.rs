@@ -1219,6 +1219,17 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         self.lift(r)
     }
 
+    fn copy(
+        &self,
+        object: &BmuxJsValue,
+        own: &BmuxJsValue,
+        refuse: &BmuxJsValue,
+    ) -> JsResult<Option<BmuxJsValue>> {
+        let args = [object, own, refuse].map(BmuxJsValue::value);
+        let copy = self.with(|rt| bmux_js::wire::copy(rt, &args));
+        Ok(Some(self.wrap(self.lift(copy)?)))
+    }
+
     fn same_value(&self, a: &BmuxJsValue, b: &BmuxJsValue) -> bool {
         let (a, b) = (a.value(), b.value());
         self.with(|rt| rt.same_value(&a, &b))

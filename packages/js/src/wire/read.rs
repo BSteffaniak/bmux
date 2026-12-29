@@ -1,6 +1,6 @@
 //! Reading values.
 
-use super::{DATA_VIEW, FLAGS, IS_RESIZABLE, TRACKS_LENGTH, VERSION, VIEWS, tag};
+use super::{DATA_VIEW, FLAGS, IS_RESIZABLE, TRACKS_LENGTH, VERSION, VIEWS, damaged, tag};
 use crate::atoms::names;
 use crate::bigint::BigInt;
 use crate::heap::Elements;
@@ -8,7 +8,7 @@ use crate::object::{MapKey, ObjectKind, Slot, TaKind, TypedArrayData, ViewData};
 use crate::runtime::Runtime;
 use crate::shape::{CONFIGURABLE, ROOT, ShapeId, WEC, WRITABLE};
 use crate::string::JsBigInt;
-use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Val, Value};
+use crate::value::{Atom, Gc, JsResult, PropertyKey, Val, Value};
 
 /// What a [`Reader`] asks its host.
 pub trait Receiver {
@@ -173,11 +173,6 @@ pub struct Reader {
     first: Option<(Atom, ShapeId)>,
     /// How many bytes were held when the bound of the memory was looked at.
     checked: usize,
-}
-
-fn damaged(rt: &mut Runtime) -> Throw {
-    let message = "Unable to deserialize cloned data.";
-    Throw::Value(rt.new_error("Error", message))
 }
 
 /// Something that is not as it must be.

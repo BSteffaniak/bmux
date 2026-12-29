@@ -948,6 +948,7 @@
       this.name = name || "Error";
       this.code = { IndexSizeError: 1, HierarchyRequestError: 3, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, QuotaExceededError: 22, AbortError: 20, TimeoutError: 23, DataCloneError: 25 }[this.name] || 0;
     }
+    get [Symbol.toStringTag]() { return "DOMException"; }
   }
 
   // ---------- nodes ----------
@@ -3458,10 +3459,19 @@
   // The structured clone of `value` into this realm. Built-in types are recognized by their
   // internal slots (class tags), so a value from another frame's realm clones too.
   const objectTag = (v) => Object.prototype.toString.call(v).slice(8, -1);
+  // What the engine does not know of what it copies.
+  const copyOwn = (v) => {
+    if (v instanceof Node || (typeof v.nodeType === "number" && typeof v.cloneNode === "function") || v instanceof FormData || isStream(v)) throw refuseCopy();
+    return v instanceof Blob ? cloneBlob(v) : v instanceof DOMException ? new DOMException(v.message, v.name) : undefined;
+  };
+  const refuseCopy = () => new DOMException("value could not be cloned", "DataCloneError");
+  const cloneBlob = (v) => (v instanceof File ? Object.assign(makeBlob(File, v[BYTES], v.type), { _name: v.name, _lastModified: v.lastModified }) : makeBlob(Blob, v[BYTES], v.type));
+  // (Not every engine copies.)
+  const clone = (value) => (typeof value === "object" && value !== null && H.copy(value, copyOwn, refuseCopy)) || cloneWith(value, new Map());
   const isError = Error.isError || ((v) => v instanceof Error);
-  function clone(value, seen) {
+  function cloneWith(value, seen) {
     if (value === null || typeof value !== "object") {
-      if (typeof value === "function" || typeof value === "symbol") throw new DOMException("value could not be cloned", "DataCloneError");
+      if (typeof value === "function" || typeof value === "symbol") throw refuseCopy();
       return value;
     }
     if (seen.has(value)) return seen.get(value);
@@ -3469,21 +3479,21 @@
     const tag = objectTag(value);
     if (tag === "Date") out = new Date(Date.prototype.getTime.call(value));
     else if (tag === "RegExp") out = new RegExp(value.source, value.flags);
-    else if (tag === "Map") { out = new Map(); seen.set(value, out); Map.prototype.forEach.call(value, (v, k) => out.set(clone(k, seen), clone(v, seen))); return out; }
-    else if (tag === "Set") { out = new Set(); seen.set(value, out); Set.prototype.forEach.call(value, (v) => out.add(clone(v, seen))); return out; }
-    else if (ArrayBuffer.isView(value)) out = tag === "DataView" ? new DataView(clone(value.buffer, seen), value.byteOffset, value.byteLength) : new G[tag](value);
+    else if (tag === "Map") { out = new Map(); seen.set(value, out); Map.prototype.forEach.call(value, (v, k) => out.set(cloneWith(k, seen), cloneWith(v, seen))); return out; }
+    else if (tag === "Set") { out = new Set(); seen.set(value, out); Set.prototype.forEach.call(value, (v) => out.add(cloneWith(v, seen))); return out; }
+    else if (ArrayBuffer.isView(value)) out = tag === "DataView" ? new DataView(cloneWith(value.buffer, seen), value.byteOffset, value.byteLength) : new G[tag](value);
     else if (tag === "ArrayBuffer") out = ArrayBuffer.prototype.slice.call(value, 0);
     else if (isError(value)) { const C = typeof G[value.name] === "function" && G[value.name].prototype instanceof Error ? G[value.name] : Error; out = new C(value.message); out.name = value.name; }
     else if (value instanceof Node || (typeof value.nodeType === "number" && typeof value.cloneNode === "function")) throw new DOMException("value could not be cloned", "DataCloneError");
-    else if (value instanceof Blob) out = value instanceof File ? Object.assign(makeBlob(File, value[BYTES], value.type), { _name: value.name, _lastModified: value.lastModified }) : makeBlob(Blob, value[BYTES], value.type);
+    else if (value instanceof Blob) out = cloneBlob(value);
     else if (value instanceof FormData) throw new DOMException("FormData object could not be cloned", "DataCloneError");
     else if (isStream(value)) throw new DOMException(tag + " object could not be cloned", "DataCloneError");
-    else if (Array.isArray(value)) { out = []; seen.set(value, out); for (let i = 0; i < value.length; i++) out[i] = clone(value[i], seen); return out; }
-    else { out = {}; seen.set(value, out); for (const k of Object.keys(value)) out[k] = clone(value[k], seen); return out; }
+    else if (Array.isArray(value)) { out = []; seen.set(value, out); for (let i = 0; i < value.length; i++) out[i] = cloneWith(value[i], seen); return out; }
+    else { out = {}; seen.set(value, out); for (const k of Object.keys(value)) out[k] = cloneWith(value[k], seen); return out; }
     seen.set(value, out);
     return out;
   }
-  const cloneAndTransfer = (v, options) => (options === undefined || options === null ? clone(v, new Map()) : streaming().transfer(v, options));
+  const cloneAndTransfer = (v, options) => (options === undefined || options === null ? clone(v) : streaming().transfer(v, options));
   G.structuredClone = (v, options) => cloneAndTransfer(v, options);
 
   const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -4649,7 +4659,7 @@
     // `postMessage` to this window: the message is cloned into this realm now and delivered
     // in a task (frames.rs checked the target origin).
     receiveMessage(message, origin, source) {
-      const data = clone(message, new Map());
+      const data = clone(message);
       later(() => fire(G, new MessageEvent("message", { data, origin, source })), 0);
     },
     remoteWindow(id) { return W().remoteWindow(id); },

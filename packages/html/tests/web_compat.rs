@@ -370,6 +370,64 @@ fn blobs_files_readers_and_form_data_follow_the_file_api() {
     }
 }
 
+/// QuickJS keeps a simpler copy, which knows neither of these errors nor of holes.
+#[cfg(feature = "bmux_js")]
+#[test]
+fn values_are_copied_as_browsers_do_it() {
+    const CASES: &str = r#"
+         () => { const c = structuredClone(new RangeError("m", { cause: { a: 1 } })); return [c instanceof RangeError, c.message, c.cause.a, Object.keys(c)]; },
+         () => { const c = structuredClone(new DOMException("m", "AbortError")); return [c instanceof DOMException, c.name, c.message, c.code]; },
+         () => { const c = structuredClone([1, , 3]); return [c.length, 1 in c]; },
+         () => { const c = structuredClone(Object.assign([1], { x: 2 })); return c.x; },
+         () => { const b = new ArrayBuffer(8); const c = structuredClone([new Uint8Array(b, 2, 3), new Uint16Array(b)]); return [c[0].buffer === c[1].buffer, c[0].byteOffset, c[0].length]; },
+         () => { const c = structuredClone([Object("s"), Object(1), Object(true), Object(2n)]); return c.map((x) => typeof x + typeof x.valueOf()); },
+         () => { const r = /a/gi; r.lastIndex = 3; const c = structuredClone(r); return [c, c.lastIndex]; },
+         () => structuredClone({ a: Symbol() }),
+         () => structuredClone(Symbol()),
+         () => structuredClone({ get a() { throw new RangeError("x"); } }),
+         () => structuredClone(new WeakMap()),
+         () => structuredClone(Promise.resolve()),
+         () => structuredClone(new Proxy({}, {})),
+         () => { let v = null; for (let i = 0; i < 50000; i++) v = [v]; let n = 0; for (let c = structuredClone(v); c; c = c[0]) n++; return n; },
+         () => { const c = structuredClone(Object.create({ p: 1 }, { q: { value: 2, enumerable: true }, h: { value: 3 } })); return Object.getOwnPropertyNames(c); },
+         () => { const c = structuredClone({ ["__proto__"]: 1 }); return Object.keys(c); },
+         () => { const s = new Set(); s.add(s); const c = structuredClone(s); return c.has(c); },
+    "#;
+    for engine in engines() {
+        let document = load(engine, "<body></body>");
+        let found = eval(
+            &document,
+            &format!(
+                "[{CASES}].map((make) => {{ try {{ return String(make()); }}
+                    catch (error) {{ return `${{error.name}}:${{error instanceof DOMException}}`; }} }}).join('\\n')"
+            ),
+        );
+        // What Node says, but for the value that is too deep for it.
+        assert_eq!(
+            found.lines().collect::<Vec<_>>(),
+            [
+                "true,m,1,",
+                "true,AbortError,m,20",
+                "3,false",
+                "2",
+                "true,2,3",
+                "objectstring,objectnumber,objectboolean,objectbigint",
+                "/a/gi,0",
+                "DataCloneError:true",
+                "DataCloneError:true",
+                "RangeError:false",
+                "DataCloneError:true",
+                "DataCloneError:true",
+                "DataCloneError:true",
+                "50000",
+                "q",
+                "__proto__",
+                "true",
+            ]
+        );
+    }
+}
+
 #[test]
 fn blob_urls_are_fetched_from_the_document_store_and_revoked() {
     for engine in engines() {
