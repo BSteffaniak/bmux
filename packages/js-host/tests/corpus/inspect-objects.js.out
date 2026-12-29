@@ -60,3 +60,4 @@ Old { a: 1 } Foo(1) [Map] { 1 => 2 } Bar(3) [ <3 empty items> ]
 { x: { y: { z: [] } } } { x: { y: { z: [Array] } } } { x: { y: { z: Set(0) {} } } } { x: { y: { z: [Function: z] } } }
 { a: 'x\ny', 'k\n': 1, "it's": 2 } [ '\x1B[31mred\x1B[0m\x7F\x9B' ]
 [ `a "b" 'c'`, "a 'b'", 'a \'b\' "c" `d`', '\ud800', '😀', 'tab\t' ]
+/a\/b[/]\n/ [ /(?:)/ ]

@@ -40,3 +40,4 @@ console.log(new Old());
 console.log({ x: { y: { z: [] } } }, { x: { y: { z: [1] } } }, { x: { y: { z: new Set() } } }, { x: { y: { z: () => {} } } });
 console.log({ a: 'x\ny', 'k\n': 1, 'it\'s': 2 }, ['\x1b[31mred\x1b[0m\x7f\x9b']);
 console.log(['a "b" \'c\'', "a 'b'", 'a \'b\' "c" `d`', '\ud800', '\u{1f600}', 'tab\t']);
+console.log(new RegExp('a/b[/]\n'), [new RegExp('')]);

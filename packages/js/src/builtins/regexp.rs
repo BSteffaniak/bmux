@@ -972,13 +972,18 @@ fn get_flags(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> 
     Ok(Value::string_in(&out, &mut rt.heap))
 }
 
-fn escape_source(s: JsStr, heap: &mut crate::heap::Heap) -> JsStr {
-    if s.is_empty(heap) {
-        return JsStr::from_text("(?:)", heap);
+pub fn escape_source(s: JsStr, heap: &mut crate::heap::Heap) -> JsStr {
+    let escaped = escape_units(s.units(heap));
+    JsStr::from_units(escaped, heap)
+}
+
+/// The same for the units of a string.
+pub fn escape_units(u: &[u16]) -> Vec<u16> {
+    if u.is_empty() {
+        return "(?:)".encode_utf16().collect();
     }
     let mut out = Vec::new();
     let mut in_class = false;
-    let u = s.units(heap);
     let mut i = 0;
     while i < u.len() {
         let c = u[i];
@@ -1007,7 +1012,7 @@ fn escape_source(s: JsStr, heap: &mut crate::heap::Heap) -> JsStr {
         }
         i += 1;
     }
-    JsStr::from_units(out, heap)
+    out
 }
 
 fn get_source(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) -> JsResult<Value> {

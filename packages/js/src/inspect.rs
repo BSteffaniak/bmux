@@ -37,7 +37,7 @@ pub enum ObjectView {
     Date(f64),
     /// A regular expression.
     RegExp {
-        /// The pattern as written.
+        /// The pattern, as `source` gives it.
         source: String,
         /// The flags.
         flags: String,
@@ -186,7 +186,9 @@ impl Runtime {
             ObjectKind::BigInt(b) => ObjectView::Boxed(Value::from(*b)),
             ObjectKind::Date(t) => ObjectView::Date(*t),
             ObjectKind::RegExp(r) => ObjectView::RegExp {
-                source: self.string_text(r.source),
+                source: String::from_utf16_lossy(&crate::builtins::regexp::escape_units(
+                    r.source.units(&self.heap),
+                )),
                 flags: self.string_text(r.flags),
             },
             ObjectKind::Map(data) => {
