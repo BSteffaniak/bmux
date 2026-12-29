@@ -187,3 +187,19 @@ fn getters_run_in_the_realm_they_are_from() {
         "right",
     );
 }
+
+/// What a native function holds when a callback of it makes a realm stays alive.
+#[test]
+fn a_new_realm_leaves_the_natives_under_way_alone() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.install_test262_host();
+    let script = "const step = (i) => { $262.createRealm(); $262.gc(); return { i, junk: [i] }; };
+        const list = [0, 1, 2, 3];
+        const made = [
+            list.map(step), Array.from(list, step), list.flatMap(step),
+            JSON.parse('[0, 1, 2, 3]', (key, value) => (key === '' ? value : step(value))),
+        ];
+        made.map((all) => all.map(({ i, junk }) => i + junk[0]).join('')).join()";
+    let value = rt.eval_script(script, "test.js").unwrap();
+    assert_eq!(rt.display_value(&value), "0246,0246,0246,0246");
+}

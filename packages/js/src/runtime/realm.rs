@@ -277,9 +277,7 @@ impl Runtime {
         self.with_realm(realm, |rt| {
             let saved = rt.in_native;
             rt.in_native = true;
-            let mark = rt.scratch.len();
             init(rt);
-            rt.scratch.truncate(mark);
             rt.in_native = saved;
         });
         realm
@@ -391,6 +389,8 @@ const GLOBALS: usize = 72;
 
 /// Creates all intrinsics and the global object.
 pub fn init(rt: &mut Runtime) {
+    // Below are what native functions hold that make a realm on the way.
+    let held = rt.scratch.len();
     // The two roots everything else hangs off.
     let op = rt.heap.alloc(Object::new(None, ObjectKind::Ordinary));
     rt.intrinsics.object_prototype = op;
@@ -412,7 +412,7 @@ pub fn init(rt: &mut Runtime) {
     rt.intrinsics.global = global;
     rt.global = global;
     crate::builtins::install(rt);
-    rt.scratch.clear();
+    rt.scratch.truncate(held);
 }
 
 #[cfg(test)]
