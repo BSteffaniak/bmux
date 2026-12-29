@@ -12,6 +12,13 @@ Windows, and Wayland or X11 on supported Unix desktops.
 - X11 and Wayland ask a selection's owner for the text on every paste. An executable that calls `run_or_register_keeper` first thing in `main` (as `bmux` does) hands text copied with `copy_text` to a small process of its own, which ends when another program takes the clipboard. The text reaches it through a pipe, never through a file, an argument or the environment. There is no keeper inside an SSH session: a forwarded display ends with the connection, which would wait for it.
 - Without a keeper (other executables, images, `native_text`), X11 persistence after normal writer exit depends on a clipboard manager. Handoff is bounded and is not guaranteed after abort or SIGKILL.
 
+## Simulation
+
+With the `simulator` feature every simulated machine has a clipboard of its own
+(`src/simulator.rs`) in the place of the native backend. It is found through `DISPLAY`, as on
+Linux: a machine without that has none. All else here, the choice of a backend and the
+clipboard commands too, is what runs natively.
+
 ## Testing
 
 For isolated desktops, `BMUX_CLIPBOARD_BACKEND=command` makes application-level

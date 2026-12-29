@@ -1,6 +1,6 @@
 //! Simulated machines with `bmux` installed, and the commands people run on them.
 
-use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, io, ops::Not as _, path::PathBuf, time::Duration};
 
 use switchy_async::io::AsyncReadExt as _;
 use switchy_async::process::Command;
@@ -125,6 +125,8 @@ impl System {
 pub struct Machine {
     name: &'static str,
     disk: Arc<Filesystem>,
+    /// Whether it has a desktop, and so a clipboard.
+    desktop: bool,
 }
 
 impl Machine {
@@ -138,7 +140,11 @@ impl Machine {
             home: Some(home),
         }));
         with_filesystem(&disk, || fill(name))?;
-        Ok(Self { name, disk })
+        Ok(Self {
+            name,
+            disk,
+            desktop: crate::clipboard::one_in(3).not(),
+        })
     }
 
     /// Its name.
@@ -146,8 +152,20 @@ impl Machine {
         self.name
     }
 
+    /// Whether it has a desktop, and so a clipboard.
+    pub const fn desktop(&self) -> bool {
+        self.desktop
+    }
+
+    /// The environment of a login on it.
+    fn login(&self) -> impl Iterator<Item = (&'static str, &'static str)> + use<> {
+        LOGIN
+            .into_iter()
+            .chain(self.desktop.then_some(("DISPLAY", ":0")))
+    }
+
     /// Do `work` on this machine, which what it starts is then on too.
-    fn on<T>(&self, work: impl FnOnce() -> T) -> T {
+    pub fn on<T>(&self, work: impl FnOnce() -> T) -> T {
         switchy_network::with_node(self.name, || with_filesystem(&self.disk, work))
     }
 
@@ -157,7 +175,7 @@ impl Machine {
         command
             .args(args)
             .env_clear()
-            .envs(LOGIN)
+            .envs(self.login())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -181,7 +199,7 @@ impl Machine {
     pub fn window(&self, args: &[&str], size: PtySize) -> io::Result<Window> {
         let mut command = SpawnCommand::new(BMUX);
         command.args(args).env_clear().cwd(HOME);
-        for (name, value) in LOGIN {
+        for (name, value) in self.login() {
             command.env(name, value);
         }
         self.on(|| Window::open(&command, size))
@@ -211,6 +229,8 @@ impl Machine {
             }
             Ok::<_, io::Error>(())
         })?;
+        self.on(bmux_clipboard::restart_desktop)
+            .map_err(io::Error::other)?;
         switchy_network::node_up(self.name);
         Ok(())
     }

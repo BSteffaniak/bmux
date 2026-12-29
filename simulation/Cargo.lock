@@ -294,9 +294,11 @@ name = "bmux"
 version = "0.0.0"
 dependencies = [
  "bmux_cli",
+ "bmux_clipboard",
  "bmux_simvar_tui",
  "bmux_terminal_grid",
  "bmux_terminal_protocol",
+ "bmux_tui",
  "futures",
  "serde_json",
  "sim_support",
@@ -474,6 +476,7 @@ dependencies = [
  "bmux_clients_plugin",
  "bmux_clients_plugin_api",
  "bmux_clipboard",
+ "bmux_clipboard_plugin",
  "bmux_cluster_plugin",
  "bmux_cluster_plugin_client",
  "bmux_codec",
@@ -659,12 +662,34 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_raster",
  "libc",
+ "switchy_env",
  "switchy_error_derive",
+ "switchy_fs",
  "switchy_log",
+ "switchy_network",
+ "switchy_process",
+ "switchy_simulation",
+ "switchy_thread",
+ "switchy_time",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
  "x11rb",
+]
+
+[[package]]
+name = "bmux_clipboard_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_clipboard",
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "switchy_fs",
+ "switchy_log",
+ "switchy_thread",
 ]
 
 [[package]]

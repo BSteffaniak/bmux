@@ -10,9 +10,7 @@ pub mod declaration {
     }
 }
 
-use std::fs;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
 
 use bmux_clipboard::{ClipboardError, ClipboardPayload as OsClipboardPayload};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
@@ -21,6 +19,7 @@ use declaration::clipboard_types::{ClipboardPayload, Materialized, MaterializedV
 use declaration::provides::{
     clipboard_read, clipboard_remote_sync_v1, clipboard_remote_sync_v2, clipboard_write,
 };
+use switchy_thread::sync::{Mutex, PoisonError};
 
 /// The clipboard provider. Its bodies are short synchronous clipboard and
 /// file steps, run inline as the hand-routed bodies they replace were.
@@ -223,9 +222,9 @@ fn materialize_payload(payload: &PayloadV2, state_dir: &str) -> Result<Materiali
         "image/png" => {
             let hash = stable_hash_hex(&payload.bytes);
             let dir = Path::new(state_dir).join("clipboard");
-            fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+            switchy_fs::sync::create_dir_all(&dir).map_err(|error| error.to_string())?;
             let path = dir.join(format!("{hash}.png"));
-            fs::write(&path, &payload.bytes).map_err(|error| error.to_string())?;
+            switchy_fs::sync::write(&path, &payload.bytes).map_err(|error| error.to_string())?;
             let (clipboard_written, warning) = match bmux_clipboard::copy_png_image(&payload.bytes)
             {
                 Ok(()) => {

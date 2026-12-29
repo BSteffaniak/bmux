@@ -20,7 +20,9 @@ simulated shell.
 They also attach, in a window of their own: a simulated terminal emulator
 (`src/window.rs`) that shows what the real `bmux attach` draws and answers what it
 asks. They type commands, read the answers from the screen, resize the window, and
-detach or close it.
+detach or close it. They copy an answer now and then (`src/clipboard.rs`): two in three
+machines have a desktop, with a clipboard its programs share; at the others `bmux` copies
+through the terminal.
 
 Where there are several machines, one of them then lets someone at another use its
 `bmux` (`src/visit.rs`): they pair as people do, looking at both screens, and the
@@ -37,6 +39,9 @@ attach to them at any member, through trouble too, and leave the cluster.
 
 `SIMULATOR_BMUX_LOGS=1` prints the machine's logs, and the threads left, at the end
 of a run.
+
+On macOS `cargo sim` makes at most six runs at once, as more pass the threads the system
+allows a process; `SIMULATOR_MAX_PARALLEL` changes that.
 
 `SIMULATOR_BMUX_MACHINES=N` gives every run N machines.
 
@@ -60,3 +65,5 @@ Invariants checked:
 10. Machines that joined are one cluster: each lists the same members and workspaces, and what
     someone types into a workspace at any of them reaches its shell, on whichever it runs.
 11. Every simulated thread ends with the run.
+12. What someone copies from a session is on the clipboard of the machine they sit at, or given
+    to their terminal if that machine has none.

@@ -27,10 +27,13 @@
 //! 10. Machines that joined are one cluster: each lists the same members and workspaces, and what
 //!     someone types into a workspace at any of them reaches its shell, on whichever it runs.
 //! 11. Every simulated thread ends with the run.
+//! 12. What someone copies from a session is on the clipboard of the machine they sit at, or given
+//!     to their terminal if that machine has none.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
+mod clipboard;
 mod gathering;
 mod machine;
 mod person;
@@ -72,6 +75,8 @@ pub enum Invariant {
     Gathers,
     /// 11.
     ThreadsEnd,
+    /// 12.
+    Copies,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -87,6 +92,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Holds,
         Self::Gathers,
         Self::ThreadsEnd,
+        Self::Copies,
     ];
 
     fn statement(self) -> &'static str {
@@ -102,6 +108,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Holds => "someone attached from another machine goes on after trouble",
             Self::Gathers => "machines that joined are one cluster",
             Self::ThreadsEnd => "every simulated thread ends with the run",
+            Self::Copies => "what someone copies is on their clipboard",
         }
     }
 

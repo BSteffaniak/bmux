@@ -294,6 +294,8 @@ simulator = [
     "bmux_attach_pipeline/simulator",
     "bmux_cli_args/simulator",
     "bmux_client/simulator",
+    "bmux_clipboard/simulator",
+    "bmux_clipboard_plugin?/simulator",
     "bmux_clients_plugin?/simulator",
     "bmux_cluster_plugin?/simulator",
     "bmux_config/simulator",

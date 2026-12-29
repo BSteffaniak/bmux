@@ -20762,7 +20762,6 @@ fn schedule_remote_clipboard_sync(
 }
 
 /// What this machine's clipboard holds.
-#[cfg(not(feature = "simulator"))]
 fn read_local_clipboard(prefer_image: bool) -> std::result::Result<ClipboardReadPayload, String> {
     let read_result =
         bmux_clipboard::read_payload_detailed(prefer_image).map_err(|error| error.to_string())?;
@@ -20781,12 +20780,6 @@ fn read_local_clipboard(prefer_image: bool) -> std::result::Result<ClipboardRead
         source,
         attempts,
     })
-}
-
-/// A simulated machine has no clipboard: never read that of the machine the simulation runs on.
-#[cfg(feature = "simulator")]
-fn read_local_clipboard(_prefer_image: bool) -> std::result::Result<ClipboardReadPayload, String> {
-    Err("a simulated machine has no clipboard".to_owned())
 }
 
 async fn complete_remote_clipboard_sync(

@@ -2,9 +2,13 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::env;
-
+#[cfg(not(feature = "simulator"))]
 mod native;
+#[cfg(feature = "simulator")]
+#[path = "simulator.rs"]
+mod native;
+#[cfg(not(feature = "simulator"))]
+mod wayland_display;
 
 /// Direct desktop clipboard operations. Unlike the application-level helpers,
 /// these never start a clipboard command or redirect to a different desktop.
@@ -36,10 +40,21 @@ pub mod native_text {
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use switchy_env::var_os;
+use switchy_process::{Command, Stdio};
+use switchy_thread::{sync::mpsc, thread};
+use switchy_time::Instant;
+#[cfg(not(feature = "simulator"))]
+use wayland_display::unique_wayland_display;
+
+/// The system whose clipboard this is.
+#[cfg(not(feature = "simulator"))]
+const SYSTEM: &str = std::env::consts::OS;
+/// Simulated machines find their desktop, if they have one, as Linux does, on every host.
+#[cfg(feature = "simulator")]
+const SYSTEM: &str = "linux";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ClipboardCommand {
@@ -90,7 +105,7 @@ impl Clipboard {
     /// Returns [`ClipboardError::BackendUnavailable`] if no supported clipboard
     /// command is found on the current platform.
     pub fn new() -> Result<Self, ClipboardError> {
-        Self::for_os(env::consts::OS, command_exists)
+        Self::for_os(SYSTEM, command_exists)
     }
 
     fn for_os<F>(os: &str, mut exists: F) -> Result<Self, ClipboardError>
@@ -120,14 +135,14 @@ impl Clipboard {
         copy_with_commands(
             std::iter::once(self.command)
                 .chain(
-                    clipboard_commands(env::consts::OS)
+                    clipboard_commands(SYSTEM)
                         .iter()
                         .copied()
                         .filter(|command| {
                             *command != self.command && command_exists(command.program)
                         }),
                 )
-                .filter(|command| displays.supports(env::consts::OS, command.program)),
+                .filter(|command| displays.supports(SYSTEM, command.program)),
             Vec::new(),
             |command| run_copy_command(command, text),
         )
@@ -156,7 +171,7 @@ fn run_copy_command_within(
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    if command.program == "wl-copy" && env::var_os("WAYLAND_DISPLAY").is_none() {
+    if command.program == "wl-copy" && var_os("WAYLAND_DISPLAY").is_none() {
         // Do not mutate the process environment: plugins and other threads share it. Without a
         // display to name, an empty one keeps the real `wl-copy` from trying `wayland-0`, which
         // may be somebody's desktop on the far side of an SSH session.
@@ -237,7 +252,7 @@ fn copy_with_commands(
     }
     if errors.is_empty() {
         Err(ClipboardError::BackendUnavailable {
-            os: env::consts::OS.to_string(),
+            os: SYSTEM.to_string(),
         })
     } else {
         Err(ClipboardError::BackendFailed {
@@ -258,10 +273,10 @@ struct ClipboardDisplays {
 impl ClipboardDisplays {
     fn detect() -> Self {
         Self {
-            wayland: env::var_os("WAYLAND_DISPLAY")
+            wayland: var_os("WAYLAND_DISPLAY")
                 .filter(|display| !display.is_empty())
                 .or_else(recovered_wayland_display),
-            x11: env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()),
+            x11: var_os("DISPLAY").is_some_and(|display| !display.is_empty()),
         }
     }
 
@@ -286,44 +301,18 @@ impl ClipboardDisplays {
 fn ssh_session() -> bool {
     ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
-        .any(|name| env::var_os(name).is_some())
+        .any(|name| var_os(name).is_some())
 }
 
 fn recovered_wayland_display() -> Option<OsString> {
-    if env::var_os("WAYLAND_DISPLAY").is_some() || ssh_session() {
+    if var_os("WAYLAND_DISPLAY").is_some() || ssh_session() {
         return None;
     }
-    unique_wayland_display(Path::new(&env::var_os("XDG_RUNTIME_DIR")?))
+    unique_wayland_display(Path::new(&var_os("XDG_RUNTIME_DIR")?))
 }
 
-#[cfg(unix)]
-fn unique_wayland_display(runtime_dir: &Path) -> Option<OsString> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-
-    let owner = std::fs::metadata(runtime_dir).ok()?.uid();
-    let mut display = None;
-    for entry in std::fs::read_dir(runtime_dir).ok()? {
-        let entry = entry.ok()?;
-        let name = entry.file_name();
-        let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix("wayland-")) else {
-            continue;
-        };
-        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
-            continue;
-        }
-        let metadata = std::fs::symlink_metadata(entry.path()).ok()?;
-        if metadata.file_type().is_socket() && metadata.uid() == owner {
-            // Ambiguity must not silently send clipboard contents to another desktop.
-            if display.is_some() {
-                return None;
-            }
-            display = Some(name);
-        }
-    }
-    display
-}
-
-#[cfg(not(unix))]
+/// Simulated desktops are X11's.
+#[cfg(feature = "simulator")]
 const fn unique_wayland_display(_runtime_dir: &Path) -> Option<OsString> {
     None
 }
@@ -341,7 +330,7 @@ pub const BACKEND_ENV: &str = "BMUX_CLIPBOARD_BACKEND";
 pub const COMMAND_BACKEND: &str = "command";
 
 fn command_chosen() -> bool {
-    env::var_os(BACKEND_ENV).is_some_and(|backend| backend == COMMAND_BACKEND)
+    var_os(BACKEND_ENV).is_some_and(|backend| backend == COMMAND_BACKEND)
 }
 
 /// Lets [`copy_text`] leave text on the clipboard that outlives this process on X11 and Wayland,
@@ -353,6 +342,10 @@ fn command_chosen() -> bool {
 /// it own copied text themselves, and hand it to a clipboard manager, if there is one, when they
 /// exit.
 pub use native::run_or_register_keeper;
+
+/// Forget what was copied on the simulated machine this runs on, as when it loses power.
+#[cfg(feature = "simulator")]
+pub use native::restart_desktop;
 
 /// Copy text to the system clipboard using a one-shot clipboard handle.
 ///
@@ -372,17 +365,17 @@ pub fn copy_text(text: &str) -> Result<(), ClipboardError> {
             "native clipboard disabled by {BACKEND_ENV}={COMMAND_BACKEND}"
         ))
     } else {
-        displays.check_read_available(env::consts::OS)?;
+        displays.check_read_available(SYSTEM)?;
         native::copy_lasting_text(text).map_err(|error| error.to_string())
     };
     match native {
         Ok(()) => Ok(()),
         Err(error) => copy_with_commands(
-            clipboard_commands(env::consts::OS)
+            clipboard_commands(SYSTEM)
                 .iter()
                 .copied()
                 .filter(|command| {
-                    (command_chosen || displays.supports(env::consts::OS, command.program))
+                    (command_chosen || displays.supports(SYSTEM, command.program))
                         && command_exists(command.program)
                 }),
             vec![error],
@@ -430,11 +423,11 @@ fn clipboard_commands(os: &str) -> &'static [ClipboardCommand] {
 }
 
 fn command_exists(program: &str) -> bool {
-    let Some(path) = env::var_os("PATH") else {
+    let Some(path) = var_os("PATH") else {
         return false;
     };
     let pathext = windows_path_exts();
-    env::split_paths(&path).any(|dir| executable_exists_in_dir(&dir, program, &pathext))
+    std::env::split_paths(&path).any(|dir| executable_exists_in_dir(&dir, program, &pathext))
 }
 
 fn executable_exists_in_dir(dir: &Path, program: &str, pathext: &[OsString]) -> bool {
@@ -464,7 +457,7 @@ fn windows_path_exts() -> Vec<OsString> {
     if !cfg!(windows) {
         return Vec::new();
     }
-    env::var_os("PATHEXT").map_or_else(
+    var_os("PATHEXT").map_or_else(
         || {
             [".COM", ".EXE", ".BAT", ".CMD"]
                 .iter()
@@ -482,7 +475,7 @@ fn windows_path_exts() -> Vec<OsString> {
 }
 
 fn is_file(path: &Path) -> bool {
-    path.metadata().is_ok_and(|metadata| metadata.is_file())
+    switchy_fs::sync::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -602,7 +595,7 @@ pub fn read_payload(prefer_image: bool) -> Result<ClipboardPayload, ClipboardErr
 /// the backend command fails.
 #[allow(clippy::too_many_lines)]
 pub fn read_payload_detailed(prefer_image: bool) -> Result<ClipboardReadResult, ClipboardError> {
-    ClipboardDisplays::detect().check_read_available(env::consts::OS)?;
+    ClipboardDisplays::detect().check_read_available(SYSTEM)?;
     let mut report = ClipboardReadReport {
         prefer_image,
         attempts: Vec::new(),
@@ -769,7 +762,7 @@ fn clipboard_read_result(
 /// Returns [`ClipboardError`] if no supported read backend is available or the
 /// backend command fails.
 pub fn read_text() -> Result<String, ClipboardError> {
-    ClipboardDisplays::detect().check_read_available(env::consts::OS)?;
+    ClipboardDisplays::detect().check_read_available(SYSTEM)?;
     match native::read_text() {
         Ok(Some(text)) => Ok(text),
         Ok(None) => Err(ClipboardError::BackendFailed {
@@ -793,13 +786,9 @@ fn read_text_fallback(native_error: ClipboardError) -> Result<String, ClipboardE
 fn read_text_command() -> Result<String, ClipboardError> {
     let displays = ClipboardDisplays::detect();
     read_with_commands(
-        read_commands(env::consts::OS)
-            .iter()
-            .copied()
-            .filter(|command| {
-                displays.supports(env::consts::OS, command.program)
-                    && command_exists(command.program)
-            }),
+        read_commands(SYSTEM).iter().copied().filter(|command| {
+            displays.supports(SYSTEM, command.program) && command_exists(command.program)
+        }),
         |command| run_read_command(command, &displays),
     )
 }
@@ -843,7 +832,7 @@ fn read_with_commands(
     }
     Err(
         failure.unwrap_or_else(|| ClipboardError::BackendUnavailable {
-            os: env::consts::OS.to_string(),
+            os: SYSTEM.to_string(),
         }),
     )
 }
@@ -984,7 +973,7 @@ fn image_path_from_text(text: &str) -> Option<PathBuf> {
         return Some(path);
     }
     let path = PathBuf::from(trimmed);
-    if path.is_absolute() && path.is_file() {
+    if switchy_fs::is_absolute(&path) && is_file(&path) {
         switchy_log::debug!(
             bmux.component = "clipboard.remote_sync",
             stage = "file_reference_text",
@@ -1003,7 +992,7 @@ fn read_image_file_payload(path: &Path) -> Result<Option<ClipboardPayload>, Clip
         path = %path.display(),
         "clipboard image file read attempted"
     );
-    let bytes = std::fs::read(path).map_err(|error| ClipboardError::BackendFailed {
+    let bytes = switchy_fs::sync::read(path).map_err(|error| ClipboardError::BackendFailed {
         backend: "file".to_string(),
         message: error.to_string(),
     })?;

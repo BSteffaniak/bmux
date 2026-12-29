@@ -7,7 +7,7 @@ use sim_support::invariants::checked;
 use switchy_pty::PtySize;
 
 use crate::{
-    Invariant, Violations, draw,
+    Invariant, Violations, clipboard, draw,
     machine::{Machine, PROMPT, Ran},
     one_in,
     trouble::{self, Relays, Trouble},
@@ -180,7 +180,7 @@ impl<'a> Person<'a> {
             return Some(());
         };
         let window = self.window(&["attach", &target], drawn_size())?;
-        self.uses(id, window).await?;
+        self.uses(self.machine, id, window).await?;
         Some(())
     }
 
@@ -190,7 +190,7 @@ impl<'a> Person<'a> {
             return Some(Left::Detached);
         };
         let window = guest.window(&["connect", self.name(), &target], drawn_size())?;
-        self.uses(id, window).await
+        self.uses(guest.machine, id, window).await
     }
 
     /// Have `guest`, at another machine, attach to a session here and go on using it through
@@ -290,8 +290,9 @@ impl<'a> Person<'a> {
             .ok()
     }
 
-    /// Use the session `id` in `window`, which is attached to it, and leave it.
-    async fn uses(&mut self, id: String, mut window: Window) -> Option<Left> {
+    /// Use the session `id` in `window`, which is attached to it and at the machine `at`, and
+    /// leave it.
+    async fn uses(&mut self, at: &Machine, id: String, mut window: Window) -> Option<Left> {
         checked(Invariant::Shows);
         let there = self
             .typed
@@ -311,6 +312,9 @@ impl<'a> Person<'a> {
             sim_support::event("type", line.clone(), Tone::Info);
             self.does(Invariant::Shows, window.press(&format!("{line}\r")))?;
             self.sees(&mut window, &answer(&line)).await?;
+            if clipboard::one_in(3) {
+                clipboard::copy(self, at, &mut window, &answer(&line)).await?;
+            }
             self.typed.insert(id.clone(), line);
         }
         self.leave(window).await

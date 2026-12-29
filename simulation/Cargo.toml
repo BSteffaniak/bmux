@@ -63,6 +63,7 @@ bmux_sessions_plugin = { path = "../plugins/sessions-plugin", default-features =
 bmux_sessions_plugin_api = { path = "../plugins/sessions-plugin-api", default-features = false }
 bmux_toml = { path = "../packages/toml", default-features = false }
 bmux_simvar_tui     = { path = "../packages/simvar-tui", default-features = false }
+bmux_clipboard      = { path = "../packages/clipboard", default-features = false }
 bmux_tui            = { path = "../packages/tui", default-features = false }
 bmux_tui_components = { path = "../packages/tui-components", default-features = false }
 switchy_async       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

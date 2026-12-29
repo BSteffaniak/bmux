@@ -12,8 +12,15 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_raster          = { workspace = true, features = ["formats"] }
+switchy_env          = { workspace = true, features = ["std"] }
 switchy_error_derive = { workspace = true }
+switchy_fs           = { workspace = true, features = ["std", "sync"] }
 switchy_log          = { workspace = true }
+switchy_network      = { workspace = true, optional = true }
+switchy_process      = { workspace = true }
+switchy_simulation   = { workspace = true, optional = true }
+switchy_thread       = { workspace = true, features = ["std"] }
+switchy_time         = { workspace = true, features = ["std"] }
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))'.dependencies]
 libc                  = { workspace = true }
@@ -32,7 +39,27 @@ switchy_fs        = { workspace = true, features = ["std"] }
 default          = []
 fail-on-warnings = ["bmux_raster/fail-on-warnings"]
 
-# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+# Deterministic simulation (see simulation/): each simulated machine has a clipboard of its own.
+simulator = [
+    "dep:switchy_network",
+    "dep:switchy_simulation",
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_process/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+]
+
 [package.metadata.switchy.simulation]
-reason = "The clipboard of the machine the simulation runs on. Simulated machines have none: the attach client's reader is compiled out of simulation builds, and simulation/determinism.toml forbids the entry points."
-runs   = false
+# The desktop's clipboard, and finding a desktop: `simulator.rs` is there instead.
+native = [
+    "native/mod.rs",
+    "native/macos.rs",
+    "native/unix.rs",
+    "native/unix/keeper.rs",
+    "native/unix/wake.rs",
+    "native/unix/wayland.rs",
+    "native/unix/x11.rs",
+    "native/windows.rs",
+    "wayland_display.rs",
+]

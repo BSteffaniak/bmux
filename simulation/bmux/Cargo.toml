@@ -17,6 +17,7 @@ path = "src/main.rs"
 bmux_cli = { workspace = true, features = [
     "bundled-plugin-cli",
     "bundled-plugin-clients",
+    "bundled-plugin-clipboard",
     "bundled-plugin-cluster",
     "bundled-plugin-connections",
     "bundled-plugin-contexts",
@@ -30,9 +31,11 @@ bmux_cli = { workspace = true, features = [
     "bundled-plugin-workspaces",
     "simulator",
 ] }
+bmux_clipboard = { workspace = true, features = ["simulator"] }
 bmux_simvar_tui = { workspace = true }
 bmux_terminal_grid = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
+bmux_tui = { workspace = true }
 futures = { workspace = true }
 serde_json = { workspace = true }
 sim_support = { workspace = true }

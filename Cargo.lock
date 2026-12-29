@@ -5696,9 +5696,15 @@ dependencies = [
  "bmux_socket_path",
  "bmux_test_support",
  "libc",
+ "switchy_env",
  "switchy_error_derive",
  "switchy_fs 0.6.0",
  "switchy_log",
+ "switchy_network",
+ "switchy_process",
+ "switchy_simulation",
+ "switchy_thread",
+ "switchy_time",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
@@ -5715,7 +5721,9 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "serde",
+ "switchy_fs 0.6.0",
  "switchy_log",
+ "switchy_thread",
 ]
 
 [[package]]

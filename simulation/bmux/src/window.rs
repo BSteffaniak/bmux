@@ -39,6 +39,8 @@ struct Screen {
 struct Answers {
     engine: TerminalProtocolEngine,
     replies: Vec<u8>,
+    /// What its program copied through it last, as it was sent (OSC 52).
+    copied: Option<Vec<u8>>,
 }
 
 impl Window {
@@ -57,6 +59,7 @@ impl Window {
             answers: Answers {
                 engine: TerminalProtocolEngine::new(ProtocolProfile::Xterm),
                 replies: Vec::new(),
+                copied: None,
             },
             closed: false,
             complete: false,
@@ -149,6 +152,15 @@ impl Window {
         }
     }
 
+    /// Whether `text` is what its program copied through the window last.
+    pub fn copied(&self, text: &str) -> bool {
+        let sent = bmux_tui::clipboard::osc52_copy(text);
+        let copied = lock(&self.screen).answers.copied.clone();
+        copied.is_some_and(|copied| {
+            sent.is_some_and(|sent| sent == [b"\x1b]52;c;", copied.as_slice(), b"\x07"].concat())
+        })
+    }
+
     /// What a program that is done has left changed about the terminal.
     pub fn left_changed(&self) -> Option<String> {
         let screen = lock(&self.screen);
@@ -193,6 +205,9 @@ impl SequenceObserver for Answers {
     }
 
     fn osc(&mut self, _grid: &TerminalGrid, params: &[&[u8]], _bell_terminated: bool) {
+        if let [b"52", _, text] = params {
+            self.copied = Some(text.to_vec());
+        }
         self.engine.answer_osc(params, &mut self.replies);
     }
 
