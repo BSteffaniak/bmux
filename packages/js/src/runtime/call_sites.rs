@@ -224,8 +224,29 @@ impl Runtime {
         Some(slots)
     }
 
-    /// The slots of `Error.stackTraceLimit` and `Error.prepareStackTrace`.
+    /// The slots of `Error.stackTraceLimit` and `Error.prepareStackTrace`. A context without a
+    /// function of its own for the latter has that of the first realm, as in Node.
     pub(crate) fn error_settings(&self) -> (Option<Slot>, Option<Slot>) {
+        let (limit, prepare) = self.own_error_settings();
+        if self.wants_call_sites(prepare.as_ref()) {
+            return (limit, prepare);
+        }
+        let main = self.main_error().and_then(|error| {
+            let prepare = self.atoms.known(PREPARE)?;
+            let (_, p) = self.heap.obj(error).get_named(&self.shapes, prepare)?;
+            Some(p.slot)
+        });
+        (limit, main.or(prepare))
+    }
+
+    /// In a context, the `Error` of the first realm.
+    fn main_error(&self) -> Option<Gc> {
+        self.sandbox_of(self.global)?;
+        let main = self.realms.first()?.as_ref()?;
+        Some(main.intrinsics.error)
+    }
+
+    fn own_error_settings(&self) -> (Option<Slot>, Option<Slot>) {
         let error = self.heap.obj(self.intrinsics.error);
         if let Some(slots) = self.error_slots() {
             let at = |slot: Option<u32>| slot.and_then(|slot| error.slot_at(slot));
@@ -266,10 +287,15 @@ impl Runtime {
         if self.traces.preparing || self.error_settings().1.is_none() {
             return Ok(None);
         }
-        let holder = self.intrinsics.error;
         let key = self.key(PREPARE);
-        let prepare = self.get(holder, key)?;
-        Ok(Some(prepare).filter(|prepare| self.is_prepare(prepare)))
+        for holder in [Some(self.intrinsics.error), self.main_error()] {
+            let Some(holder) = holder else { continue };
+            let prepare = self.get(holder, key)?;
+            if self.is_prepare(&prepare) {
+                return Ok(Some(prepare));
+            }
+        }
+        Ok(None)
     }
 
     /// What `prepare` makes of `sites` as the `stack` of `error`.

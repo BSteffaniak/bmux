@@ -488,11 +488,24 @@ impl<'a, 's> Compiler<'a, 's> {
         source: std::sync::Arc<str>,
         script_name: Arc<str>,
     ) -> Self {
+        Self::placed(atoms, arena, src, source, script_name, None)
+    }
+
+    /// Creates a compiler for `source`, which is from `placement`.
+    pub fn placed(
+        atoms: &'a mut Atoms,
+        arena: &'s crate::arena::Arena,
+        src: &'s str,
+        source: std::sync::Arc<str>,
+        script_name: Arc<str>,
+        placement: Option<Arc<crate::bytecode::Placement>>,
+    ) -> Self {
         let script = Arc::new(crate::bytecode::Script {
             source: Some(source.clone()),
             name: script_name,
             from_cache: false,
             checked: std::sync::OnceLock::new(),
+            placement,
         });
         Self::in_script(atoms, arena, src, source, script)
     }

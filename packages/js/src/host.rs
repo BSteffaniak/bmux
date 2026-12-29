@@ -655,6 +655,7 @@ impl Runtime {
 
     pub fn new_error(&mut self, name: &str, message: &str) -> Value {
         let proto = match name {
+            "EvalError" => self.intrinsics.eval_error_prototype,
             "TypeError" => self.intrinsics.type_error_prototype,
             "RangeError" => self.intrinsics.range_error_prototype,
             "SyntaxError" => self.intrinsics.syntax_error_prototype,

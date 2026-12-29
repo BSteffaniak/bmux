@@ -2930,6 +2930,30 @@ pub struct Script {
     /// For a script or module loaded from shared code-cache bytes: what its own body (the
     /// top level) was checked to be, so writing it again carries that over.
     pub checked: OnceLock<std::sync::Arc<crate::code_cache::Checked>>,
+    /// Where the text is from, if the host said more than the name.
+    pub placement: Option<Arc<Placement>>,
+}
+
+/// Where the text of a script is from, besides its name.
+#[derive(Debug, Clone, Default)]
+pub struct Placement {
+    /// The lines before the text, for stack traces.
+    pub lines: i32,
+    /// The columns before its first line.
+    pub columns: i32,
+    /// What the module loader gets as the referrer of `import()`, in place of the name.
+    pub referrer: Option<Arc<str>>,
+}
+
+impl Placement {
+    /// Where a line and column of the text (counted from 1) are.
+    pub(crate) fn position(&self, (line, column): (u32, u32)) -> (u32, u32) {
+        let columns = if line == 1 { self.columns } else { 0 };
+        (
+            line.saturating_add_signed(self.lines).max(1),
+            column.saturating_add_signed(columns).max(1),
+        )
+    }
 }
 
 impl Code {

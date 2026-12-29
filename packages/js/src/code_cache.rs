@@ -30,12 +30,12 @@ use std::sync::{Arc, Mutex};
 use crate::ast::FunctionKind;
 use crate::atoms::Atoms;
 use crate::bigint::BigInt;
-use crate::bytecode::TemplateStrings;
 use crate::bytecode::{ARC, allocated};
 use crate::bytecode::{
     ClassDesc, Code, Const, FunctionCode, GlobalDecls, Handler, LazyCode, OuterNames, OuterRef,
     Reader, ScopeDesc, ThisMode,
 };
+use crate::bytecode::{Placement, TemplateStrings};
 use crate::compiler::BindKind;
 use crate::module::ModuleInfo;
 use crate::string::ConstStr;
@@ -1471,7 +1471,7 @@ fn load(
     source: &Arc<str>,
     share: bool,
 ) -> Option<(Rc<FunctionCode>, Option<ModuleInfo>)> {
-    let (code, info) = load_code(blob, atoms, source, share)?;
+    let (code, info) = load_code(blob, atoms, source, share, None)?;
     Some((FunctionCode::new(code), info))
 }
 
@@ -1482,6 +1482,7 @@ fn load_code(
     atoms: &mut Atoms,
     source: &Arc<str>,
     share: bool,
+    placement: Option<&Arc<Placement>>,
 ) -> Option<(Arc<Code>, Option<ModuleInfo>)> {
     let bytes: &[u8] = blob;
     let table_at = bytes.len().checked_sub(4)?;
@@ -1526,12 +1527,14 @@ fn load_code(
                 name: name.clone(),
                 from_cache: true,
                 checked: std::sync::OnceLock::new(),
+                placement: placement.cloned(),
             }),
             bare: Arc::new(crate::bytecode::Script {
                 source: None,
                 name,
                 from_cache: true,
                 checked: std::sync::OnceLock::new(),
+                placement: placement.cloned(),
             }),
             bodies,
             decoded: std::sync::atomic::AtomicUsize::new(
@@ -1586,6 +1589,20 @@ fn load_code(
 pub fn deserialize(bytes: &[u8], atoms: &mut Atoms, source: &str) -> Option<Rc<FunctionCode>> {
     match load(&Arc::from(bytes), atoms, &Arc::from(source), false)? {
         (code, None) => Some(code),
+        (_, Some(_)) => None,
+    }
+}
+
+/// [`deserialize`] of a script whose text is from `placement`.
+#[must_use]
+pub fn deserialize_placed(
+    bytes: &Arc<[u8]>,
+    atoms: &mut Atoms,
+    source: &Arc<str>,
+    placement: Option<&Arc<Placement>>,
+) -> Option<Rc<FunctionCode>> {
+    match load_code(bytes, atoms, source, false, placement)? {
+        (code, None) => Some(FunctionCode::new(code)),
         (_, Some(_)) => None,
     }
 }

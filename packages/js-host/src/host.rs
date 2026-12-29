@@ -1242,15 +1242,14 @@ pub fn position(error: &SyntaxError, source: &str) -> (usize, usize) {
 
 const BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
-/// `file:line:column`, the source line with a caret under the error, and the message.
-pub fn syntax_report(error: &SyntaxError, name: &str, source: &str) -> String {
+/// The source line of an error, and one with a caret under it.
+pub fn excerpt(error: &SyntaxError, source: &str) -> String {
     /// Characters of a long line shown on each side of the error.
     const AROUND: usize = 60;
     let mut offset = (error.offset as usize).min(source.len());
     while !source.is_char_boundary(offset) {
         offset -= 1;
     }
-    let (line, column) = position(error, source);
     let before = &source[..offset];
     let before = before.rsplit(BREAKS).next().unwrap_or(before);
     let after = &source[offset..];
@@ -1261,13 +1260,20 @@ pub fn syntax_report(error: &SyntaxError, name: &str, source: &str) -> String {
     let clean = |text: &str| escape_controls(&text.replace('\t', " "), false);
     let (before, after) = (clean(&before), clean(&after));
     let caret = " ".repeat(crate::inspect::width(&before));
+    format!("{before}{after}\n{caret}^")
+}
+
+/// `file:line:column`, the source line with a caret under the error, and the message.
+pub fn syntax_report(error: &SyntaxError, name: &str, source: &str) -> String {
+    let (line, column) = position(error, source);
+    let excerpt = excerpt(error, source);
     let kind = if error.too_deep {
         "RangeError"
     } else {
         "SyntaxError"
     };
     format!(
-        "{}:{line}:{column}\n{before}{after}\n{caret}^\nUncaught {kind}: {}",
+        "{}:{line}:{column}\n{excerpt}\nUncaught {kind}: {}",
         escape_controls(name, false),
         escape_controls(&error.message, false)
     )

@@ -50,10 +50,22 @@ impl Runtime {
     /// current realm stays current. The context lives as long as anything uses it: the sandbox,
     /// or a function made in it.
     pub fn create_context(&mut self, sandbox: &Value) -> Option<Realm> {
-        let sandbox = sandbox.as_object()?;
         let rooted = self.scratch.len();
-        self.scratch.push(Value::Object(sandbox));
+        self.scratch.push(Value::Object(sandbox.as_object()?));
         let realm = self.create_realm();
+        self.show_in_realm(realm, sandbox);
+        // From here on its realm holds it.
+        self.scratch.truncate(rooted);
+        Some(realm)
+    }
+
+    /// Makes `realm`, which no script ran in yet, the context of `sandbox`, if that is an object:
+    /// see [`Runtime::create_context`]. What is defined in the realm before is only seen where the
+    /// sandbox has nothing of that name, like the globals of the language.
+    pub fn show_in_realm(&mut self, realm: Realm, sandbox: &Value) {
+        let Some(sandbox) = sandbox.as_object() else {
+            return;
+        };
         let global = self.realm_global(realm);
         self.heap
             .obj_mut_storing(global, &Val::object(sandbox))
@@ -62,9 +74,6 @@ impl Runtime {
         // it does not have compare.
         self.heap.mark_proto(sandbox);
         self.contexts.insert(sandbox, realm.index());
-        // From here on its realm holds it.
-        self.scratch.truncate(rooted);
-        Some(realm)
     }
 
     /// The context that shows `sandbox`.

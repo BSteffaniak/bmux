@@ -1,0 +1,330 @@
+### functions of vm
+const vm = require("vm");
+console.log(Object.keys(vm).sort().join());
+console.log(Object.getOwnPropertyNames(vm.Script.prototype).sort().join());
+console.log(Reflect.ownKeys(vm.constants).join(), Object.isFrozen(vm.constants), vm.SyntheticModule, vm.SourceTextModule);
+---
+Script,compileFunction,constants,createContext,createScript,isContext,measureMemory,runInContext,runInNewContext,runInThisContext
+constructor,runInContext,runInNewContext,runInThisContext
+USE_MAIN_CONTEXT_DEFAULT_LOADER,DONT_CONTEXTIFY true undefined undefined
+### what vm takes
+const vm = require("vm");
+const attempt = (name, act) => { try { console.log(name, "=>", act()); } catch (e) { console.log(name, "!", e.name, e.code, e.message, e instanceof Error); } };
+for (const v of [undefined, null, 1, "s", {}, () => 1]) attempt("isContext " + typeof v, () => vm.isContext(v));
+for (const v of [null, 1, "s", () => 1, []]) attempt("createContext " + typeof v, () => typeof vm.createContext(v));
+for (const o of [1, null, "x", { name: 1 }, { origin: 1 }, { codeGeneration: 1 }, { codeGeneration: { strings: 1 } }, { codeGeneration: { wasm: 1 } }, { microtaskMode: "x" }, { importModuleDynamically: 1 }, { name: "n", origin: "http://x" }]) attempt("createContext options " + JSON.stringify(o), () => typeof vm.createContext({}, o));
+for (const v of [undefined, null, 1, {}]) attempt("runInContext " + typeof v, () => vm.runInContext("1", v));
+for (const v of [undefined, null, 1, "2"]) attempt("code " + typeof v, () => vm.runInThisContext(v));
+attempt("code symbol", () => vm.runInThisContext(Symbol()));
+for (const v of [undefined, null, 1, "a"]) attempt("runInNewContext " + typeof v, () => vm.runInNewContext("typeof Array", v));
+for (const o of [1, null, "file.js", { filename: 1 }, { lineOffset: "1" }, { lineOffset: 1.5 }, { columnOffset: 2 ** 40 }, { cachedData: 1 }, { produceCachedData: 1 }, { importModuleDynamically: 1 }, { timeout: 0 }, { timeout: "1" }, { timeout: -1 }, { timeout: 1.5 }, { displayErrors: 1 }, { breakOnSigint: 1 }]) attempt("runInThisContext options " + JSON.stringify(o), () => vm.runInThisContext("1", o));
+attempt("runInContext on a plain object", () => new vm.Script("1").runInContext({}));
+attempt("Script options", () => new vm.Script("1", { filename: 5 }));
+---
+isContext undefined ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received undefined true
+isContext object ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null true
+isContext number ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1) true
+isContext string ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('s') true
+isContext object => false
+isContext function ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function  true
+createContext object ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null true
+createContext number ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1) true
+createContext string ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('s') true
+createContext function ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function  true
+createContext object => object
+createContext options 1 ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) true
+createContext options null ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null true
+createContext options "x" ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x') true
+createContext options {"name":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (1) true
+createContext options {"origin":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type number (1) true
+createContext options {"codeGeneration":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type number (1) true
+createContext options {"codeGeneration":{"strings":1}} ! TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type number (1) true
+createContext options {"codeGeneration":{"wasm":1}} ! TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received type number (1) true
+createContext options {"microtaskMode":"x"} ! TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x' true
+createContext options {"importModuleDynamically":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1) true
+createContext options {"name":"n","origin":"http://x"} => object
+runInContext undefined ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received undefined true
+runInContext object ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null true
+runInContext number ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1) true
+runInContext object ! TypeError ERR_INVALID_ARG_TYPE The "contextifiedObject" argument must be an vm.Context. Received an instance of Object true
+code undefined => undefined
+code object => null
+code number => 1
+code string => 2
+code symbol ! TypeError undefined Cannot convert a Symbol value to a string true
+runInNewContext undefined => function
+runInNewContext object ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null true
+runInNewContext number ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1) true
+runInNewContext string ! TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('a') true
+runInThisContext options 1 ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) true
+runInThisContext options null ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null true
+runInThisContext options "file.js" => 1
+runInThisContext options {"filename":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (1) true
+runInThisContext options {"lineOffset":"1"} ! TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('1') true
+runInThisContext options {"lineOffset":1.5} ! RangeError ERR_OUT_OF_RANGE The value of "options.lineOffset" is out of range. It must be an integer. Received 1.5 true
+runInThisContext options {"columnOffset":1099511627776} ! RangeError ERR_OUT_OF_RANGE The value of "options.columnOffset" is out of range. It must be >= -2147483648 && <= 2147483647. Received 1_099_511_627_776 true
+runInThisContext options {"cachedData":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (1) true
+runInThisContext options {"produceCachedData":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1) true
+runInThisContext options {"importModuleDynamically":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1) true
+runInThisContext options {"timeout":0} ! RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received 0 true
+runInThisContext options {"timeout":"1"} ! TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('1') true
+runInThisContext options {"timeout":-1} ! RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received -1 true
+runInThisContext options {"timeout":1.5} ! RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be an integer. Received 1.5 true
+runInThisContext options {"displayErrors":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (1) true
+runInThisContext options {"breakOnSigint":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (1) true
+runInContext on a plain object ! TypeError ERR_INVALID_ARG_TYPE The "contextifiedObject" argument must be an vm.Context. Received an instance of Object true
+Script options ! TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (5) true
+### compileFunction
+const vm = require("vm");
+const context = vm.createContext({ mine: 1 });
+const attempt = (name, act) => { try { console.log(name, "=>", ...act()); } catch (e) { console.log(name, "!", e.name, e.code, e.name === "SyntaxError" || e.message, e instanceof Error); } };
+for (const [code, params, options] of [["return a + b", ["a", "b"]], ["return x", [], { contextExtensions: [{ x: 3 }] }], ["return [x, y, z].join() // end", ["z"], { contextExtensions: [{ x: 3, y: 1 }, { y: 4, arguments: 7 }] }], ["return typeof Array + [].constructor.name + mine + (this === globalThis)", undefined, { parsingContext: context }], ["return mine + x", [], { parsingContext: context, contextExtensions: [{ x: 3 }] }], ["syntax error here", []], ["1", [1]], ["1", "a"], [1], ["1", [], { parsingContext: 1 }], ["1", [], { parsingContext: {} }], ["1", [], { contextExtensions: 1 }], ["1", [], { contextExtensions: [1] }], ["return this === undefined", []], ["return new.target", []], ["1", [], { filename: 1 }], ["1", [], { lineOffset: "1" }], ["1", [], 5], ["return}+{", []], ["return}+{", [], { contextExtensions: [{}] }], ["1", [], { cachedData: Buffer.from("x") }]]) {
+  attempt(`${code} ${JSON.stringify(params)} ${JSON.stringify(options)}`, () => { const f = vm.compileFunction(code, params, options); return [typeof f, `'${f.name}'`, f.length, f.cachedDataRejected, f.call(1, 2, 3)]; });
+}
+const inner = vm.compileFunction("return (() => { throw new TypeError('x'); })()", [], { parsingContext: context });
+try { inner(); } catch (e) { console.log(e instanceof TypeError, e instanceof vm.runInContext("TypeError", context)); }
+---
+return a + b ["a","b"] undefined => function '' 2 undefined 5
+return x [] {"contextExtensions":[{"x":3}]} => function '' 0 undefined 3
+return [x, y, z].join() // end ["z"] {"contextExtensions":[{"x":3,"y":1},{"y":4,"arguments":7}]} => function '' 1 undefined 3,4,2
+return typeof Array + [].constructor.name + mine + (this === globalThis) undefined {"parsingContext":{"mine":1}} => function '' 0 undefined functionArray1false
+return mine + x [] {"parsingContext":{"mine":1},"contextExtensions":[{"x":3}]} => function '' 0 undefined 4
+syntax error here [] undefined ! SyntaxError undefined true true
+1 [1] undefined ! TypeError ERR_INVALID_ARG_TYPE The "params[0]" argument must be of type string. Received type number (1) true
+1 "a" undefined ! TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type string ('a') true
+1 undefined undefined ! TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (1) true
+1 [] {"parsingContext":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type number (1) true
+1 [] {"parsingContext":{}} ! TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received an instance of Object true
+1 [] {"contextExtensions":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type number (1) true
+1 [] {"contextExtensions":[1]} ! TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type number (1) true
+return this === undefined [] undefined => function '' 0 undefined false
+return new.target [] undefined => function '' 0 undefined undefined
+1 [] {"filename":1} ! TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (1) true
+1 [] {"lineOffset":"1"} ! TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('1') true
+1 [] 5 ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) true
+return}+{ [] undefined ! SyntaxError undefined true true
+return}+{ [] {"contextExtensions":[{}]} ! SyntaxError undefined true true
+1 [] {"cachedData":{"type":"Buffer","data":[120]}} => function '' 0 true undefined
+false true
+### scripts that run more than once
+const vm = require("vm");
+const script = new vm.Script("globalThis.n = (globalThis.n ?? 0) + 1; let own = n; (() => own)", { filename: "n.js" });
+const a = vm.createContext({}), b = vm.createContext({ n: 10 });
+const [first, second] = [script.runInContext(a), script.runInContext(b)];
+console.log(first(), second(), a, b);
+try { script.runInContext(a); } catch (e) { console.log(e.name, e instanceof SyntaxError, a.n); }
+console.log(script.runInNewContext({ n: 5 })(), script.runInThisContext()(), n, typeof own, delete globalThis.n);
+const count = new vm.Script("typeof counted === 'undefined' ? 0 : ++counted");
+const c = vm.createContext({ counted: 0 });
+for (let i = 0; i < 20; i++) count.runInContext(c);
+console.log(c.counted, count.runInThisContext());
+const tag = new vm.Script("(() => ((s) => s)`a`)");
+const [x, y] = [tag.runInContext(a), tag.runInContext(b)];
+console.log(x() === x(), x() === y(), x() instanceof Array);
+---
+1 11 { n: 1 } { n: 11 }
+SyntaxError false 1
+6 1 1 number true
+20 0
+true false false
+### time limits
+const vm = require("vm");
+const attempt = (name, act) => { try { console.log(name, "=>", act()); } catch (e) { console.log(name, "!", e.name, e.code, e.message, e instanceof Error); } };
+attempt("this", () => vm.runInThisContext("for (;;);", { timeout: 20 }));
+attempt("new", () => vm.runInNewContext("for (;;);", {}, { timeout: 20 }));
+const box = {};
+attempt("finally", () => vm.runInNewContext("try { for (;;); } catch { x = 1; } finally { x = 2; }", box, { timeout: 20 }));
+console.log(box);
+attempt("nested", () => vm.runInNewContext("try { f(); } catch (e) { e.code; }", { f: () => vm.runInThisContext("for (;;);", { timeout: 10 }) }, { timeout: 30000 }));
+attempt("in time", () => vm.runInNewContext("1 + 1", {}, { timeout: 30000 }));
+let i = 0; while (i < 1e6) i++;
+attempt("later", () => vm.runInNewContext("typeof x", {}, { timeout: 30000, breakOnSigint: true }));
+---
+this ! Error ERR_SCRIPT_EXECUTION_TIMEOUT Script execution timed out after 20ms true
+new ! Error ERR_SCRIPT_EXECUTION_TIMEOUT Script execution timed out after 20ms false
+finally ! Error ERR_SCRIPT_EXECUTION_TIMEOUT Script execution timed out after 20ms false
+{}
+nested => ERR_SCRIPT_EXECUTION_TIMEOUT
+in time => 2
+later => undefined
+### where errors are
+const vm = require("vm");
+const context = vm.createContext({});
+const at = (e) => e.stack.split("\n").filter((line) => /^ +at .*(\.js|anonymous>):\d+:\d+\)?$/.test(line)).filter((line) => /[a-z]\.js:|evalm|at <anon/.test(line) && !/vm|case|eval\]/.test(line.replace("evalm", ""))).slice(0, 2).join("|");
+for (const act of [
+  () => vm.runInThisContext("\nnull.x", { filename: "f.js", lineOffset: 10, columnOffset: 5 }),
+  () => vm.runInThisContext("null.x", { filename: "f.js", lineOffset: 10, columnOffset: 5 }),
+  () => vm.runInContext("function g() { null.x }\ng()", context, { filename: "/a/g.js", lineOffset: 1, columnOffset: 2 }),
+  () => vm.runInThisContext("null.x", "g.js"),
+  () => vm.runInThisContext("null.x"),
+  () => vm.runInContext("null.x", context, "h.js"),
+  () => vm.compileFunction("null.x", [], { filename: "h.js", lineOffset: 2, columnOffset: 3 })(),
+  () => vm.compileFunction("x();\n\n y.z.a", ["x"], { filename: "e.js", lineOffset: 2, columnOffset: 3, contextExtensions: [{ y: {} }] })(() => 1),
+  () => vm.compileFunction("x.y.z;", ["x"], { filename: "e.js", lineOffset: 2, columnOffset: 3, contextExtensions: [{ y: {} }] })({}),
+  () => vm.compileFunction("null.x", [])(),
+]) { try { act(); } catch (e) { console.log(at(e)); } }
+for (const act of [
+  () => vm.runInThisContext("let = =", { filename: "f.js", lineOffset: 3, columnOffset: 7 }),
+  () => vm.runInThisContext("let a;\n  let = =", { filename: "f.js", lineOffset: 3, columnOffset: 7 }),
+  () => vm.runInContext("a b", context),
+  () => vm.runInContext("a b", context, { displayErrors: false }),
+  () => new vm.Script("a b", { filename: "s.js" }),
+  () => vm.compileFunction("a b", [], { filename: "h.js" }),
+]) { try { act(); } catch (e) { console.log(e.stack.split("\n").slice(0, 4).join("|"), e.stack.split("\n")[4].split(":")[0], e.name, e instanceof SyntaxError, Object.keys(e)); } }
+---
+    at f.js:12:6
+    at f.js:11:11
+    at g (/a/g.js:2:23)|    at /a/g.js:3:1
+    at g.js:1:6
+    at evalmachine.<anonymous>:1:6
+    at h.js:1:6
+    at h.js:3:9
+    at e.js:5:6
+    at e.js:3:8
+    at <anonymous>:1:6
+f.js:4|let = =|      ^| SyntaxError SyntaxError true []
+f.js:5|  let = =|        ^| SyntaxError SyntaxError true []
+evalmachine.<anonymous>:1|a b|  ^| SyntaxError SyntaxError false []
+evalmachine.<anonymous>:1|a b|  ^| SyntaxError SyntaxError false []
+s.js:1|a b|  ^| SyntaxError SyntaxError true []
+h.js:1|a b|  ^| SyntaxError SyntaxError true []
+### code from strings
+const vm = require("vm");
+const attempt = "const said = []; for (const act of [() => eval('1'), () => (0, eval)('2'), () => Function('return 3')(), () => new Function('return 4')(), () => eval(5)]) try { said.push(act()); } catch (e) { said.push(e.name + (e instanceof EvalError) + e.message); } said.join('|')";
+console.log(vm.runInNewContext(attempt, {}, { contextCodeGeneration: { strings: false } }));
+console.log(vm.runInContext(attempt, vm.createContext({}, { codeGeneration: { strings: false, wasm: false } })));
+console.log(vm.runInContext(attempt, vm.createContext({}, { codeGeneration: { strings: true } })));
+console.log(eval("6"));
+---
+EvalErrortrueCode generation from strings disallowed for this context|EvalErrortrueCode generation from strings disallowed for this context|EvalErrortrueCode generation from strings disallowed for this context|EvalErrortrueCode generation from strings disallowed for this context|EvalErrortrueCode generation from strings disallowed for this context
+EvalErrortrueCode generation from strings disallowed for this context|EvalErrortrueCode generation from strings disallowed for this context|EvalErrortrueCode generation from strings disallowed for this context|EvalErrortrueCode generation from strings disallowed for this context|EvalErrortrueCode generation from strings disallowed for this context
+1|2|3|4|5
+6
+### contexts and their objects
+const vm = require("vm"), util = require("util");
+const box = { a: 1 }, context = vm.createContext(box);
+console.log(context === box, vm.createContext(box) === box, vm.isContext(box), vm.isContext({}), vm.isContext(globalThis));
+vm.runInContext("var v = 1; let l = 2; function f() {} g = [3]; this.h = new Map([[1, { k: new Error('m').message }]])", context);
+console.log(Object.keys(box), box, box.g instanceof Array, Array.isArray(box.g), util.types.isMap(box.h), util.isDeepStrictEqual(box.g, [3]));
+console.log(vm.runInContext("[typeof console.log, console.log('nothing'), Object.keys(console).length, typeof setTimeout, typeof process, typeof require, typeof URL, typeof Buffer].join()", context));
+box.console = console; vm.runInContext("console.log('from inside', this.a, typeof globalThis)", context);
+delete box.console; console.log(vm.runInContext("typeof console.log", context), "console" in box);
+const plain = vm.createContext(vm.constants.DONT_CONTEXTIFY);
+console.log(vm.isContext(plain), vm.runInContext("this", plain) === plain, vm.runInContext("var a = 1; this.a", plain), plain.a, plain.Array === Array, vm.runInNewContext("typeof this.Array", vm.constants.DONT_CONTEXTIFY));
+vm.runInContext("var late = 0; Promise.resolve().then(() => { late = 1; })", context);
+console.log(box.late); setTimeout(() => console.log(box.late), 1);
+const { strictEqual, deepStrictEqual } = require("assert");
+try { deepStrictEqual(vm.runInContext("({ a: 1 })", context), { a: 1 }); } catch (e) { console.log(e.code); }
+console.log(util.inspect(vm.runInContext("[new (class Q { x = 1 })(), /r/g, new Date(0), Symbol('s'), 5n, new Set(['a'])]", context)));
+console.log(structuredClone(vm.runInContext("({ d: [1, 2] })", context)), JSON.stringify(vm.runInContext("[1, { a: 2 }]", context)));
+---
+true true true false false
+[ 'a', 'f', 'v', 'g', 'h' ] {
+  a: 1,
+  f: [Function: f],
+  v: 1,
+  g: [ 3 ],
+  h: Map(1) { 1 => { k: 'm' } }
+} false true true false
+function,,24,undefined,undefined,undefined,undefined,undefined
+from inside 1 object
+function false
+true true 1 1 false function
+0
+ERR_ASSERTION
+[
+  Q { x: 1 },
+  /r/g,
+  1970-01-01T00:00:00.000Z,
+  Symbol(s),
+  5n,
+  Set(1) { 'a' }
+]
+{ d: [ 1, 2 ] } [1,{"a":2}]
+1
+### import in scripts
+const vm = require("vm");
+const { USE_MAIN_CONTEXT_DEFAULT_LOADER: main } = vm.constants;
+process.removeAllListeners("warning");
+const context = vm.createContext({});
+const tell = (name, promise) => promise.then((v) => console.log(name, "=>", v), (e) => console.log(name, "!", e.name, e.code, e.message, e instanceof Error));
+(async () => {
+  await tell("none", vm.runInThisContext("import('fs')"));
+  await tell("function", vm.runInThisContext("import('fs')", { importModuleDynamically() { return 1; } }));
+  await tell("context", vm.runInContext("import('fs')", context).then(undefined, (e) => e.code));
+  await tell("compileFunction", vm.compileFunction("return import('fs')")());
+  await tell("later", vm.runInThisContext("() => import('fs')")());
+})();
+---
+none ! TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING A dynamic import callback was not specified. true
+function ! TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG A dynamic import callback was invoked without --experimental-vm-modules true
+context => ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING
+compileFunction ! TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING A dynamic import callback was not specified. true
+later ! TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING A dynamic import callback was not specified. true
+### the comments of scripts
+const vm = require("vm");
+const of = (code) => { const s = new vm.Script(code); return [s.sourceURL, s.sourceMapURL]; };
+console.log(of("1"), of("1\n//# sourceMappingURL=a.map"), of("1\n//# sourceMappingURL=data:a;b,c==  \n2"), of("//# sourceMappingURL=a\n//# sourceMappingURL=b\n"));
+const s = new vm.Script("1", { cachedData: Buffer.from("no code") });
+console.log(Buffer.isBuffer(s.createCachedData()), new vm.Script("1"));
+---
+[ undefined, undefined ] [ undefined, 'a.map' ] [ undefined, 'data:a;b,c==' ] [ undefined, 'b' ]
+true Script { sourceURL: undefined, sourceMapURL: undefined }
+### contexts for each file, as test runners make
+const vm = require("vm");
+let sum = 0;
+for (let i = 0; i < 60; i++) {
+  const context = vm.createContext(); context.global = vm.runInContext("this", context);
+  for (const key of ["Buffer", "setTimeout", "URL"]) Object.defineProperty(context.global, key, { value: globalThis[key], writable: true, configurable: true });
+  const run = new vm.Script("({ 'Object.<anonymous>': function (module, exports, require) { class A { m() { return Buffer.from('a').length + [1, 2].map((x) => x * 2).length; } } module.exports = new A().m() + global.i; } })", { filename: `f${i}.js` }).runInContext(context)["Object.<anonymous>"];
+  context.i = i; const module = { exports: {} }; run.call(module.exports, module, module.exports, require); sum += module.exports;
+}
+console.log(sum);
+---
+1950
+### a copy of process, as test runners make
+const made = Object.create(Object.getPrototypeOf(process));
+let up = process; const names = [];
+while ((up = Object.getPrototypeOf(up))) if (typeof up.constructor === "function") { names.push(up.constructor.name); up.constructor.call(made); }
+console.log([...new Set(names)].join(), typeof made.on, new process.constructor() instanceof process.constructor);
+const { get, ...rest } = Object.getOwnPropertyDescriptor((process.memoryUsage, process), "stdout");
+console.log(get.call() === process.stdout, rest);
+---
+process,EventEmitter,Object function true
+true { set: undefined, enumerable: true, configurable: true }
+### one script in several contexts, with its lexical names in another order
+const vm = require("vm");
+globalThis.a = "main"; globalThis.b = 0;
+const script = new vm.Script(`(() => {
+  const tag = (parts) => parts;
+  const read = () => [a, b, typeof a, typeof c].join(), write = (v) => { a = v; b += 1; }, parts = () => tag\`x\${1}y\`;
+  for (let i = 0; i < 100; i++) { read(); write(a); parts(); }
+  return { read, write, parts };
+})()`);
+const contexts = ["let a = 'one', b = 0", "let z1 = 'wrong', b = 0, z2 = 'wrong', a = 'two', c = 1", "var a = 'three', b = 0"].map((text) => { const c = vm.createContext(); vm.runInContext(text, c); return c; });
+const [one, two, three] = contexts;
+const runs = [script.runInContext(one), script.runInThisContext(), script.runInContext(two), script.runInContext(three), script.runInThisContext(), script.runInContext(one)];
+runs.forEach((r, i) => r.write("w" + i));
+for (const r of runs) console.log(r.read());
+console.log(new Set(runs.slice(0, 4).map((r) => r.parts())).size, runs.every((r) => r.parts() === r.parts()), vm.runInContext("[z1, z2, a].join()", two), three.a, a);
+const f = script.runInContext(two).read; script.runInContext(one).write("later"); console.log(f(), vm.runInContext("a", one));
+---
+w5,202,string,undefined
+w4,202,string,undefined
+w2,101,string,number
+w3,101,string,undefined
+w4,202,string,undefined
+w5,202,string,undefined
+4 true wrong,wrong,w2 w3 w4
+w2,201,string,number later
+### the stack traces that the program prepares, in contexts
+const vm = require("vm");
+const one = vm.createContext(), two = vm.createContext(), text = "new Error('x').stack.split('\\n')[0]";
+Error.prepareStackTrace = (error, sites) => `main ${error.message} ${Array.isArray(sites)} ${typeof sites[0].getFileName()}`;
+vm.runInContext("Error.prepareStackTrace = (error) => 'own ' + error.message", two);
+console.log(vm.runInContext(text, one), "|", vm.runInContext(text, two), "|", new Error("y").stack);
+Error.prepareStackTrace = undefined;
+console.log(vm.runInContext(text, one), "|", vm.runInContext(text, two), "|", vm.runInContext("typeof Error.prepareStackTrace", one));
+---
+main x true string | own x | main y true string
+Error: x | own x | undefined

@@ -7,6 +7,7 @@
 
 mod buffer;
 mod children;
+pub mod contexts;
 mod crypto;
 mod files;
 mod natives;
@@ -188,6 +189,8 @@ pub struct Builtins {
     network: Option<Rooted>,
     /// The functions under `child_process`.
     children: Option<Rooted>,
+    /// The functions under `vm`.
+    contexts: Option<Rooted>,
     /// The functions under `net`.
     sockets: Option<Rooted>,
     /// The functions under `zlib` and the compression streams.
@@ -400,6 +403,9 @@ impl State {
             });
             self.define_kept(rt, object, "children", children::functions, |all| {
                 &mut all.children
+            });
+            self.define_kept(rt, object, "vm", contexts::functions, |all| {
+                &mut all.contexts
             });
             self.define_kept(rt, object, "sockets", sockets::functions, |all| {
                 &mut all.sockets

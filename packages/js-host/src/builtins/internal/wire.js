@@ -355,7 +355,6 @@
       const at = this.#skip(length);
       return this.#bytes.toString(encoding, at, at + length);
     }
-    // The next tag. Zeros are there to fill.
     // The next tag, after what V8 only pads with or has for checks of its own.
     #peek() {
       for (;; this.#at++) {

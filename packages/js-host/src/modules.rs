@@ -149,12 +149,15 @@ pub struct Modules(pub Rc<State>);
 impl ModuleHost for Modules {
     fn resolve(
         &mut self,
-        _: Realm,
+        realm: Realm,
         specifier: &str,
         referrer: &str,
     ) -> Result<String, ModuleFailure> {
         if referrer.starts_with(REQUIRED) {
             return Ok(specifier.to_string());
+        }
+        if let Some(failure) = builtins::contexts::import_failure(realm, referrer) {
+            return Err(failure);
         }
         match self.0.resolve(specifier, referrer).map_err(failure)? {
             Resolved::File { url, .. } => Ok(url.into_string()),

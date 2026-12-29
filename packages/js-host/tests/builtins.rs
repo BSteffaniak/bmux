@@ -93,8 +93,6 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => dns.reverse("127.0.0.1", () => {}));
         attempt(() => new dns.Resolver().resolve4("localhost", () => {}));
         attempt(() => new (class extends require("worker_threads").Worker {})("file"));
-        attempt(() => new (require("vm").Script)("1"));
-        attempt(() => require("vm").runInNewContext("1"));
         attempt(() => require("readline").createInterface({}));
         attempt(() => createHook({}).enable());
         const socket = new net.Socket();
@@ -111,8 +109,6 @@ fn what_cannot_act_yet_says_so() {
         "dns.reverse",
         "dns.Resolver.resolve4",
         "worker_threads.Worker",
-        "vm.Script",
-        "vm.runInNewContext",
         "readline.createInterface",
         "async_hooks.AsyncHook.enable",
     ];

@@ -965,9 +965,12 @@ impl Runtime {
             }
             Err(_) => return Value::Object(p),
         };
-        let referrer = match self.current_module() {
-            Some(m) => self.modules.records[m].name.clone(),
-            None => Rc::from(&**code.script_name()),
+        let referrer = if let Some(m) = self.current_module() {
+            self.modules.records[m].name.clone()
+        } else {
+            let placement = code.script.placement.as_ref();
+            let referrer = placement.and_then(|placement| placement.referrer.as_deref());
+            Rc::from(referrer.unwrap_or_else(|| code.script_name()))
         };
         let string_value = Value::string_in(&referrer, &mut self.heap);
         let job = self.native_fn_with(

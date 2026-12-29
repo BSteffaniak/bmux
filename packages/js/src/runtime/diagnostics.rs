@@ -447,7 +447,10 @@ impl Runtime {
     }
 
     fn source_position(&mut self, code: &FunctionCode, offset: u32) -> Option<(u32, u32)> {
+        // A script that the host placed itself is no text it made.
+        let placement = code.script.placement.as_deref();
         let origin = self.traces.origin.0.as_ref();
+        let origin = origin.filter(|_| placement.is_none());
         let origin = origin.and_then(|origin| origin(code.script_name(), offset));
         let (source, offset) = match &origin {
             Some((source, offset)) => (source, *offset),
@@ -464,7 +467,8 @@ impl Runtime {
                 cache.push(SourceIndex::new(source.clone()));
                 cache.len() - 1
             });
-        Some(cache[i].position(offset))
+        let position = cache[i].position(offset);
+        Some(placement.map_or(position, |placement| placement.position(position)))
     }
 
     /// `Error.captureStackTrace(target, constructorOpt)`: gives `target` a `stack`.

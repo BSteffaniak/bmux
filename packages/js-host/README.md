@@ -79,7 +79,7 @@ There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
 `diagnostics_channel`, `events`, `fs`, `module`, `os`, `path`, `process`,
 `punycode`, `querystring`, `stream`, `stream/consumers`, `stream/promises`,
 `stream/web`, `string_decoder`, `sys`, `timers`, `timers/promises`, `tty`,
-`url`, `util` and
+`url`, `util`, `vm` and
 `zlib`, with and without `node:`, for `require`, `import` and
 `process.getBuiltinModule`. Each is a file in `src/builtins/`, compiled when a
 script first asks for it, so scripts that use none pay for none.
@@ -90,7 +90,7 @@ output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
 act yet: `dns`, `dns/promises`, `http2`, `perf_hooks`,
-`readline`, `readline/promises`, `v8`, `vm` and `worker_threads`.
+`readline`, `readline/promises`, `v8` and `worker_threads`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
 The rest cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'cluster'
@@ -274,7 +274,8 @@ What else differs from Node:
 **`process`**
 
 - It gets most of its properties when a script first asks for one that is not
-  there yet, so `Object.keys(process)` is short before that.
+  there yet, so `Object.keys(process)` is short before that. What
+  finds them is one more object in its chain of prototypes.
 - Its events are `exit`, `beforeExit`, `uncaughtException`,
   `uncaughtExceptionMonitor`, `unhandledRejection`, `warning` and signals.
 - Ctrl-C while the script computes calls its listeners later, as in Node. If they
@@ -297,6 +298,8 @@ What else differs from Node:
 - `stdout` and `stderr` write at once, to pipes too, and end the program when
   nobody reads `stdout` any longer, as `SIGPIPE` does others. Both get most
   properties when a script first asks for one that is not there yet.
+- `stdout` and `stderr` are accessors, as in Node, once it has its other properties; before that
+  they are data properties.
 - `stdin` is a `Readable` for files and pipes alike, not a `Socket`. While one
   waits for input, the program can take 50 ms longer to end. On Windows, what is
   typed after `pause()` or `unref()` can be lost.
@@ -447,6 +450,29 @@ What else differs from Node:
 - Colors of `inspect` do not follow changes of `inspect.styles`.
 - What `parseEnv` reads after `NAME=` is empty, not the next line.
 
+**`vm`**
+
+`vm` is no protection against hostile code, in Node as here: what a context gets from outside leads
+out of it, to everything the program may do. To hold a script back, restrict the whole run
+([Access](#access)).
+
+- The engine's [README](../js/README.md) says how contexts themselves differ from Node's.
+- `import()` with `USE_MAIN_CONTEXT_DEFAULT_LOADER` works in scripts of the program's own globals. In
+  other contexts it is refused like one without `importModuleDynamically`.
+- There is no `microtaskMode` and no `measureMemory`: both say so. Microtasks of a context run with
+  those of the program.
+- Compiled code is not given away or taken: `createCachedData` returns an empty `Buffer`,
+  `cachedData` is always rejected (`cachedDataRejected`), and `cachedDataProduced` is false.
+- The stack of a syntax error begins with the line it is in, as in Node; that of an error when the
+  script runs does not. Messages of syntax errors are the engine's own.
+- `breakOnSigint` changes nothing: Ctrl-C ends the program.
+- `filename` names the script, whatever its `//# sourceURL` says.
+- `compileFunction` refuses two parameters of the same name.
+- `SourceTextModule` and `SyntheticModule` are missing, as in Node without its option for them.
+- What `DONT_CONTEXTIFY` makes is never freed. Other contexts are once nothing refers to them.
+- Each run of a `Script` has template objects of its own (what a tag gets first), also a second run in
+  the same context.
+
 **`zlib`**
 
 - There is DEFLATE (also as gzip, zlib and raw) and Brotli, by the crates
@@ -483,7 +509,6 @@ reject with it. This works:
 - **`readline`**: `cursorTo`, `moveCursor`, `clearLine` and `clearScreenDown`.
 - **`v8`**: `serialize`, `deserialize` and their four classes, with the same bytes as Node, and
   `startupSnapshot.isBuildingSnapshot`.
-- **`vm`**: `isContext`.
 - **`worker_threads`**: what the main thread is told of itself,
   `MessageChannel`, `receiveMessageOnPort` and `setEnvironmentData`. `structuredClone` does not mind what was marked with
   `markAsUncloneable` or `markAsUntransferable`.

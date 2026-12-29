@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{Frame, JsError, Ret, Runtime};
 use crate::atoms::names;
-use crate::bytecode::{FunctionCode, ScopeDesc};
+use crate::bytecode::{FunctionCode, Placement, ScopeDesc};
 use crate::compiler::{Compiler, EvalEnv};
 use crate::parser::{ParseOptions, parse, parse_function_body, parse_with_private_names};
 use crate::string::JsStr;
@@ -352,7 +352,19 @@ impl Runtime {
         bytes: &[u8],
         source: &str,
     ) -> Option<Result<Value, JsError>> {
-        let code = crate::code_cache::deserialize(bytes, &mut self.atoms, source)?;
+        self.eval_placed_script(&Arc::from(bytes), &Arc::from(source), None)
+    }
+
+    /// [`Runtime::eval_script_bytes`] of a script whose text is from `placement`.
+    pub fn eval_placed_script(
+        &mut self,
+        bytes: &Arc<[u8]>,
+        source: &Arc<str>,
+        placement: Option<&Arc<Placement>>,
+    ) -> Option<Result<Value, JsError>> {
+        let code =
+            crate::code_cache::deserialize_placed(bytes, &mut self.atoms, source, placement)?;
+        self.note_code(&code);
         self.enter_host_call();
         let this = Value::Object(self.intrinsics.global);
         let r = self
@@ -380,16 +392,32 @@ impl Runtime {
         parameters: &[&str],
         name: &str,
     ) -> Result<Value, JsError> {
+        self.compile_placed_function(source, parameters, name, None)
+    }
+
+    /// [`Runtime::compile_function`] of a body that is from `placement`.
+    ///
+    /// # Errors
+    ///
+    /// * The source has a syntax error.
+    pub fn compile_placed_function(
+        &mut self,
+        source: &str,
+        parameters: &[&str],
+        name: &str,
+        placement: Option<Arc<Placement>>,
+    ) -> Result<Value, JsError> {
         self.enter_host_call();
         let _compiling = crate::probe::phase(crate::probe::Phase::Compile);
         let arena = self.take_arena();
         let compiled = parse_function_body(source, &arena, parameters).and_then(|function| {
-            Compiler::new(
+            Compiler::placed(
                 &mut self.atoms,
                 &arena,
                 source,
                 Arc::from(source),
                 Arc::from(name),
+                placement,
             )
             .compile_function(arena.alloc(function), None)
             .map(FunctionCode::new)

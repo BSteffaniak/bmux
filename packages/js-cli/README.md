@@ -18,6 +18,19 @@ What scripts can use is described in [`bmux_js_host`](../js-host/README.md), as
 is how TypeScript and imports are read. Code for `-e` and `-p`, standard input
 and the prompt may be TypeScript as well.
 
+## Test runners
+
+`bmux js` does not run the scripts of a `package.json`: `bmux js run test` looks for a file `test`.
+Name the program instead, as in `bmux js node_modules/.bin/jest`.
+
+- jest 29 works, with its workers, coverage, snapshots and the environment `jsdom`. Stacks name
+  functions as this engine does, without the class (`toEqual`, not `Object.toEqual`).
+- jest 30 does not start as npm installs it: it finds modules with `unrs-resolver`, a native module
+  (`.node`), and these cannot be loaded. With a stand-in for that package, written for the test, our
+  test files gave the results that they give in Node; this was only tried without workers (`-i`).
+- mocha works. Its stacks show the whole path of a file where a function has no name.
+- vitest 5 does not start: it bundles with `rolldown`, a native module as well.
+
 ## The prompt
 
 Each input runs when Enter finds it whole; otherwise Enter starts another line.

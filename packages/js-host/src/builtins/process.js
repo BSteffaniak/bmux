@@ -12,7 +12,7 @@
   const NODE = "24.18.0";
 
   const prototype = Object.create(EventEmitter.prototype, {
-    constructor: { value: { process: function () { throw new TypeError("Illegal constructor"); } }.process, writable: true, configurable: true },
+    constructor: { value: { process: function () {} }.process, writable: true, configurable: true },
   });
   Object.setPrototypeOf(process, prototype);
   EventEmitter.call(process);
@@ -307,6 +307,12 @@
       return uncaught(error, "unhandledRejection");
     },
   });
+
+  // Accessors: a copy of `process` has the same streams, not copies of them.
+  for (const name of ["stdout", "stderr"]) {
+    const stream = process[name];
+    defineProperty(process, name, { get: () => stream, set: undefined, enumerable: true, configurable: true });
+  }
 
   return process;
 })
