@@ -78,7 +78,7 @@ impl Pane {
             modes: Default::default(),
             engine: TerminalProtocolEngine::new(ProtocolProfile::Bmux),
             #[cfg(feature = "image-registry")]
-            registry: bmux_image::ImageRegistry::default(),
+            registry: bmux_image::ImageRegistry::default().with_deferred_work(),
             #[cfg(feature = "image-registry")]
             collector: bmux_image::ImageCollector::with_max_encoded_bytes(16 * 1024 * 1024),
             replies: Vec::new(),
@@ -138,6 +138,20 @@ impl Pane {
         self.output
             .push_parsed(&self.reader.visible, super::ChunkBoundary::of(&self.grid));
         self.replies.extend_from_slice(&self.reader.pointer_replies);
+        // Images are decoded, cut and encoded after the read, as the pane reader has it done.
+        #[cfg(feature = "image-registry")]
+        loop {
+            let work = self.registry.work();
+            if work.is_empty() {
+                break;
+            }
+            let finished = work
+                .into_iter()
+                .map(bmux_image::registry::ImageWork::run)
+                .collect();
+            let errors = self.registry.finish(finished);
+            assert!(errors.is_empty(), "{errors:?}");
+        }
     }
 }
 
