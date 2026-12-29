@@ -30,6 +30,10 @@ pub enum SignalKind {
     Hangup,
     /// `SIGTSTP` (terminal stop). Unix only.
     Suspend,
+    /// `SIGCONT`: the process goes on after it was stopped. Unix only.
+    Continue,
+    /// `SIGQUIT`. Unix only.
+    Quit,
     /// `SIGWINCH`: the terminal has another size. Unix only.
     WindowChange,
     /// The user logging off. Windows only.
@@ -55,6 +59,18 @@ const SIGTSTP: i32 = if cfg!(any(
     20
 } else {
     18
+};
+
+/// `SIGCONT`, likewise.
+#[cfg(unix)]
+const SIGCONT: i32 = if cfg!(any(
+    feature = "simulator",
+    target_os = "linux",
+    target_os = "android"
+)) {
+    18
+} else {
+    19
 };
 
 /// A listener registered with this process's runtime (the bundled facade
@@ -85,6 +101,8 @@ impl NativeSignal {
                 SignalKind::Terminate => Unix::terminate(),
                 SignalKind::Hangup => Unix::hangup(),
                 SignalKind::Suspend => Unix::from_raw(SIGTSTP),
+                SignalKind::Continue => Unix::from_raw(SIGCONT),
+                SignalKind::Quit => Unix::quit(),
                 SignalKind::WindowChange => Unix::window_change(),
                 SignalKind::Logoff | SignalKind::Shutdown => return Err(unsupported(kind)),
             };
@@ -99,7 +117,10 @@ impl NativeSignal {
                 SignalKind::Hangup => Self::CtrlClose(windows::ctrl_close()?),
                 SignalKind::Logoff => Self::CtrlLogoff(windows::ctrl_logoff()?),
                 SignalKind::Shutdown => Self::CtrlShutdown(windows::ctrl_shutdown()?),
-                SignalKind::Suspend | SignalKind::WindowChange => {
+                SignalKind::Suspend
+                | SignalKind::Continue
+                | SignalKind::Quit
+                | SignalKind::WindowChange => {
                     return Err(unsupported(kind));
                 }
             })
