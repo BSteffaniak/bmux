@@ -27,6 +27,8 @@ pub struct Call {
     pub flags: Vec<&'static str>,
     /// The least that the bound for memory has to be, in megabytes.
     pub heap_mb: u32,
+    /// Options for tests, whichever file runs: names and values in turn.
+    pub tests: Vec<String>,
     /// `--permission` and what belongs to it, which `bmux js` understands as they are.
     pub access: Vec<OsString>,
 }
@@ -73,6 +75,10 @@ enum Flag {
     Set(&'static str),
     /// Of `bmux js`, too.
     Access,
+    /// Runs files of tests.
+    Tests,
+    /// It is about tests.
+    Test,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,10 +92,12 @@ enum Valued {
     Rejections,
     /// Of `bmux js`, too.
     Access,
+    /// It is about tests.
+    Test,
 }
 
 const NO_DEBUGGER: &str = "it has no debugger";
-const NO_TESTS: &str = "it has no test runner";
+const NO_COVERAGE: &str = "nothing measures which code runs";
 const NO_WATCH: &str = "it does not watch files";
 const NO_PROFILER: &str = "it has no profiler of V8";
 const NO_HOOKS: &str = "it has no loader hooks";
@@ -120,6 +128,26 @@ fn kind(name: &str) -> Kind {
             Kind::Flag(Flag::Access)
         }
         "--allow-fs-read" | "--allow-fs-write" => Kind::Value(Valued::Access),
+
+        "--test" => Kind::Flag(Flag::Tests),
+        "--test-only"
+        | "--test-force-exit"
+        | "--test-update-snapshots"
+        | "--experimental-test-module-mocks" => Kind::Flag(Flag::Test),
+        "--test-name-pattern"
+        | "--test-skip-pattern"
+        | "--test-reporter"
+        | "--test-reporter-destination"
+        | "--test-timeout"
+        | "--test-concurrency"
+        | "--test-isolation"
+        | "--experimental-test-isolation"
+        | "--test-global-setup"
+        | "--test-shard" => Kind::Value(Valued::Test),
+        "--test-randomize" | "--test-random-seed" => {
+            Kind::Refused("it runs tests in the order they have")
+        }
+        "--test-rerun-failures" => Kind::Refused("it does not keep which tests failed"),
 
         "-c" | "--check" => Kind::Refused("it does not check a file without running it"),
         "--run" => Kind::Refused("`bmux js run NAME` runs scripts of a package.json"),
@@ -229,8 +257,8 @@ fn kind_by_start(name: &str) -> Kind {
     if starts(&["--inspect"]) {
         return Kind::Refused(NO_DEBUGGER);
     }
-    if starts(&["--test", "--experimental-test"]) {
-        return Kind::Refused(NO_TESTS);
+    if starts(&["--test-coverage", "--experimental-test-coverage"]) {
+        return Kind::Refused(NO_COVERAGE);
     }
     if starts(&["--watch"]) {
         return Kind::Refused(NO_WATCH);
@@ -282,6 +310,8 @@ struct Reader {
     imports: Vec<Preload>,
     flags: Vec<&'static str>,
     heap_mb: u32,
+    is_tests: bool,
+    tests: Vec<String>,
     access: Vec<OsString>,
 }
 
@@ -326,6 +356,7 @@ impl Reader {
                             | Flag::Version
                             | Flag::Help
                             | Flag::Interactive
+                            | Flag::Tests
                     )
             )
         {
@@ -384,6 +415,8 @@ impl Reader {
                 Flag::Interactive => self.interactive = true,
                 Flag::Set(name) => self.flags.push(name),
                 Flag::Access => self.access.push(name.into()),
+                Flag::Tests => self.is_tests = true,
+                Flag::Test => self.tests.extend([name, String::new()]),
             },
             Kind::Value(kind) => {
                 let value = if kind == Valued::Heap && value.is_none() {
@@ -426,6 +459,13 @@ impl Reader {
                 _ => return Err(format!("invalid value for {name}")),
             },
             Valued::Access => self.access.push(format!("{name}={value}").into()),
+            Valued::Test => {
+                let name = name.replace("--experimental-test-isolation", "--test-isolation");
+                if name == "--test-isolation" && !matches!(value.as_str(), "process" | "none") {
+                    return Err(format!("invalid value for {name}"));
+                }
+                self.tests.extend([name, value]);
+            }
         }
         Ok(())
     }
@@ -458,6 +498,11 @@ pub fn parse(arguments: &[OsString], variable: Option<&str>) -> Result<Call, Str
         What::Version
     } else if reader.help {
         What::Help
+    } else if reader.is_tests {
+        if reader.code.is_some() || reader.print {
+            return Err("either --test or --eval can be used, not both".to_string());
+        }
+        What::Run(Program::Tests(arguments))
     } else if let Some(code) = reader.code {
         What::Run(Program::Code {
             code,
@@ -488,6 +533,7 @@ pub fn parse(arguments: &[OsString], variable: Option<&str>) -> Result<Call, Str
         preload: preload.concat(),
         flags: reader.flags,
         heap_mb: reader.heap_mb,
+        tests: reader.tests,
         access: reader.access,
     })
 }
@@ -763,8 +809,9 @@ mod tests {
     #[test]
     fn what_cannot_be_done_is_named() {
         for option in [
-            "--test",
-            "--test-only",
+            "--experimental-test-coverage",
+            "--test-coverage-lines=80",
+            "--test-randomize",
             "--inspect",
             "--inspect-brk=9229",
             "--watch",

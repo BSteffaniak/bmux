@@ -1,0 +1,402 @@
+### hooks that fail
+--test-reporter=spec h.js
+=== h.js
+const {it,describe,before,after,beforeEach,afterEach}=require('node:test');
+describe('before fails',()=>{before(()=>{throw new Error('B')});it('x',()=>{});it('y',()=>{})});
+describe('beforeEach fails',()=>{beforeEach(()=>{throw new Error('BE')});it('x',()=>{});it('y',()=>{})});
+describe('afterEach fails',()=>{afterEach(()=>{throw new Error('AE')});it('x',()=>{});it('y',()=>{throw 2})});
+describe('after fails',()=>{after(()=>{throw new Error('A')});it('x',()=>{});});
+describe('body throws',()=>{it('x',()=>{});throw new Error('D')});
+describe('async body',async()=>{await 1;it('x',()=>{});});
+### hooks that fail, as tap
+--test-reporter=tap h.js
+=== h.js
+const {it,describe,before,after,beforeEach,afterEach}=require('node:test');
+describe('before fails',()=>{before(()=>{throw new Error('B')});it('x',()=>{});it('y',()=>{})});
+describe('beforeEach fails',()=>{beforeEach(()=>{throw new Error('BE')});it('x',()=>{});});
+describe('after fails',()=>{after(()=>{throw new Error('A')});it('x',()=>{});});
+describe('body throws',()=>{it('x',()=>{});throw new Error('D')});
+### hooks at the root
+h.js
+=== h.js
+const {test,before,after,beforeEach,afterEach,describe}=require('node:test');
+before(()=>console.log('before'));after(()=>{process.exitCode=3});beforeEach((t)=>console.log('be',t.name));afterEach((t)=>console.log('ae',t.name));
+test('a',async(t)=>{console.log('a');await t.test('b',()=>console.log('b'))});
+describe('s',()=>{before((s)=>console.log('sb',s.name));beforeEach((t)=>console.log('sbe',t.name));test('c',()=>console.log('c'))});
+### a hook at the root that fails
+a.js
+=== a.js
+const {test,before}=require('node:test');before(()=>{throw new Error('B')});test('a',()=>{});test('b',()=>{});
+### errors after tests
+u.js
+=== u.js
+const {test}=require('node:test');
+test('uncaught later',()=>{setTimeout(()=>{throw new Error('later')},1);return new Promise(r=>setTimeout(r,20))});
+test('rejected later',()=>{Promise.reject(new Error('rej'));return new Promise(r=>setTimeout(r,20))});
+test('after end',()=>{setTimeout(()=>{throw new Error('after end')},5)});
+test('reject after end',()=>{setTimeout(()=>{Promise.reject(new Error('reject after end'))},5)});
+test('waits',()=>new Promise(r=>setTimeout(r,60)));
+### a subtest that is not waited for
+l.js
+=== l.js
+const {test}=require('node:test');
+test('early',(t)=>{t.test('one',()=>{});t.test('two',async()=>{await new Promise((r)=>setTimeout(r,30))});});
+test('throws',async(t)=>{t.test('three',()=>new Promise((r)=>setTimeout(r,30)));throw new Error('x')});
+### only
+o.js
+--test-only o.js
+=== o.js
+const {test,describe,it}=require('node:test');
+test('a',()=>{});test('b',{only:true},()=>{});test.only('c',()=>{});
+describe('d',()=>{it('e',()=>{});it.only('f',()=>{})});
+describe.only('g',()=>{it('h',()=>{});it('i',()=>{})});
+describe.only('j',()=>{it.only('k',()=>{});it('l',()=>{})});
+test('r',{only:true},async(t)=>{await t.test('s',()=>{});t.runOnly(true);await t.test('t',()=>{});await t.test('u',{only:true},()=>{})});
+### patterns
+--test-name-pattern=one p.js
+--test-name-pattern=/ONE/i p.js
+--test-name-pattern=one --test-name-pattern=three p.js
+--test-name-pattern=su p.js
+--test-skip-pattern=one p.js
+--test-name-pattern=su --test-skip-pattern=two p.js
+--test-name-pattern=su.two p.js
+--test-name-pattern=nothing p.js
+=== p.js
+const {test,describe,it}=require('node:test');
+test('one',()=>{});test('two',async(t)=>{await t.test('one in two',()=>{})});
+describe('su',()=>{it('one',()=>{});it('two',()=>{});describe('in',()=>{it('three',()=>{})})});
+describe('other',()=>{it('four',()=>{})});
+### timeouts
+t.js
+--test-timeout=30 g.js
+=== t.js
+const {test,describe,it}=require('node:test');const wait=(n)=>new Promise((r)=>setTimeout(r,n));
+test('own',{timeout:10},()=>wait(50));
+describe('suite',{timeout:20},()=>{it('a',()=>wait(60));it('b',()=>{})});
+test('parent',{timeout:20},async(t)=>{await t.test('child',()=>wait(60));});
+test('signal',{timeout:10},async(t)=>{t.signal.addEventListener('abort',()=>console.log('aborted',t.signal.reason.name));await wait(30)});
+test('aborted',{signal:AbortSignal.timeout(5)},()=>wait(50));
+test('aborted before',{signal:AbortSignal.abort()},()=>console.log('no'));
+test('aborted with',{signal:AbortSignal.abort(new Error('mine'))},()=>console.log('no'));
+=== g.js
+const {test}=require('node:test');test('a',()=>new Promise((r)=>setTimeout(r,100)));test('b',()=>{});
+### plans
+p.js
+=== p.js
+const {test}=require('node:test');
+test('enough',(t)=>{t.plan(1);t.assert.ok(1)});
+test('too many',(t)=>{t.plan(1);t.assert.ok(1);t.assert.equal(1,1)});
+test('none',(t)=>{t.plan(1)});
+test('subtests count',async(t)=>{t.plan(2);await t.test('a',()=>{});t.assert.ok(1)});
+test('waits',(t)=>{t.plan(1,{wait:true});setTimeout(()=>t.assert.ok(1),10)});
+test('waits so long',(t)=>{t.plan(1,{wait:20})});
+test('option',{plan:1},(t)=>{t.assert.ok(1)});
+test('wrong',(t)=>{t.plan('x')});
+### concurrency
+c.js
+=== c.js
+const {test,describe,it}=require('node:test');const wait=(n)=>new Promise((r)=>setTimeout(r,n));
+const one=(name,n)=>async()=>{console.log('start',name);await wait(n);console.log('end',name)};
+describe('all',{concurrency:true},()=>{it('a',one('a',60));it('b',one('b',20));it('c',one('c',40))});
+describe('two',{concurrency:2},()=>{it('a',one('a',40));it('b',one('b',20));it('c',one('c',5))});
+describe('one after another',()=>{it('a',one('a',20));it('b',one('b',5))});
+test('sub',{concurrency:3},async(t)=>{await Promise.all([t.test('x',one('x',40)),t.test('y',one('y',10))])});
+### a context
+x.js
+=== x.js
+const {test,describe,it,suite}=require('node:test');
+test('outer',{},async(t)=>{console.log(t.name,t.fullName,t.filePath===__filename,t.constructor.name,t.signal.aborted,t.attempt,t.passed,t.error);
+await t.test('inner',(u)=>{console.log(u.name,u.fullName);console.log(Object.getOwnPropertyNames(Object.getPrototypeOf(u)).join());console.log(typeof u.assert.strictEqual,Object.keys(u.assert).length)});
+t.after((x)=>console.log(x===t,x.passed));
+t.diagnostic('d1');t.diagnostic('d2');});
+describe('s',(s)=>{console.log(s.constructor.name,s.name,s.fullName,s.filePath===__filename,Object.getOwnPropertyNames(Object.getPrototypeOf(s)).join())});
+suite('s2',function(){console.log(this===undefined,this?.constructor?.name)});
+test('this',function(t){console.log(this===t,arguments.length)});
+test('waitFor',async(t)=>{let n=0;console.log(await t.waitFor(()=>{if(++n<3)throw new Error('no');return n},{interval:5}));await t.waitFor(()=>{throw new Error('never')},{interval:5,timeout:20})});
+console.log(test('r',()=>{}) instanceof Promise);
+test('v',()=>5).then((v)=>console.log(v));
+### wrong arguments
+w.js
+=== w.js
+const {test,describe,mock}=require('node:test');
+for(const f of [()=>test('a',{timeout:'x'}),()=>test('a',{timeout:-1}),()=>test('a',{concurrency:'x'}),()=>test('a',{concurrency:0}),()=>test('a',{signal:1}),()=>mock.fn(1),()=>mock.fn(()=>{},1),()=>mock.method(1,'a'),()=>mock.method({},'a'),()=>mock.method({a:1},'a'),()=>mock.timers.tick(1),()=>mock.timers.enable({apis:['x']}),()=>mock.timers.enable({apis:1}),()=>mock.fn(()=>{},()=>{},{times:0}),()=>mock.timers.reset()]){try{f();console.log('fine')}catch(e){console.log(e.name,e.code,e.message)}}
+### mocks of functions
+m.js
+=== m.js
+const {test,mock}=require('node:test');const assert=require('assert');
+test('fn',(t)=>{const f=t.mock.fn((a,b)=>a+b);console.log(f(1,2),f.call({x:1},3,4));console.log(f.mock.callCount(),f.mock.calls.length);const c=f.mock.calls[1];console.log(Object.keys(c),c.arguments,c.result,c.error,c.target,c.this,c.stack instanceof Error);f.mock.resetCalls();console.log(f.mock.callCount());
+f.mock.mockImplementation(()=>9);console.log(f());f.mock.mockImplementationOnce(()=>1);console.log(f(),f());f.mock.mockImplementationOnce(()=>7,5);console.log(f(),f(),f());f.mock.restore();console.log(f(1,1));
+const n=mock.fn();console.log(n(),n.name,n.length);const g=mock.fn(function named(a,b){},(a)=>'i',{times:2});console.log(g(),g(),g(),g.name,g.length)});
+test('throws',()=>{const f=mock.fn(()=>{throw new TypeError('t')});assert.throws(f);console.log(f.mock.calls[0].error.message,f.mock.calls[0].result)});
+test('class',()=>{class A{constructor(x){this.x=x}}const M=mock.fn(A);const a=new M(4);console.log(a.x,a instanceof A,M.mock.calls[0].target===M,M.mock.calls[0].result===a,M.mock.calls[0].this===a)});
+test('method',(t)=>{const o={v:2,m(x){return this.v*x}};const m=t.mock.method(o,'m');console.log(o.m(4),o.m.mock===m.mock,m.mock.calls[0].this===o);t.mock.method(o,'m',()=>'n');console.log(o.m());t.mock.restoreAll();console.log(o.m(3))});
+test('proto',()=>{class P{m(){return 'p'}static s(){return 's'}get g(){return 'g'}set g(v){this._g=v}}class C extends P{}const c=new C();mock.method(c,'m',()=>'mocked');console.log(c.m(),Object.hasOwn(c,'m'));mock.method(P,'s',()=>'ms');console.log(P.s());const g=mock.getter(P.prototype,'g',()=>'mg');console.log(c.g,g.mock.callCount());mock.reset();console.log(c.m(),Object.hasOwn(c,'m'),P.s(),c.g);const s=mock.setter(P.prototype,'g',function(v){this.z=v});c.g=5;console.log(c.z,s.mock.calls[0].arguments);mock.restoreAll()});
+test('restored after',(t)=>{t.mock.method(console,'warn',()=>{})});test('is it',()=>{console.log(console.warn.mock)});
+test('property',(t)=>{const o={a:1};const p=t.mock.property(o,'a',5);console.log(o.a);o.a=7;console.log(o.a,p.mock.accessCount(),p.mock.accesses.map((x)=>[x.type,x.value]));p.mock.restore();console.log(o.a)});
+test('names',()=>{const f=mock.fn(()=>1);console.log(Object.getOwnPropertyNames(f.mock.__proto__).join(),f.mock.constructor.name,require('util').inspect(f),mock.constructor.name)});
+### mocked timers
+m.js
+=== m.js
+const {test,mock}=require('node:test');
+test('timers',(t)=>{t.mock.timers.enable({apis:['setTimeout','setInterval','setImmediate','Date']});const log=(...a)=>console.log(...a);
+setTimeout((a)=>log('t1',a,Date.now()),100,'x');setTimeout(()=>log('t0'),0);const i=setInterval(()=>log('i',Date.now()),40);setImmediate(()=>log('imm'));const c=setTimeout(()=>log('no'),50);clearTimeout(c);
+console.log(Date.now(),new Date().toISOString());t.mock.timers.tick(39);console.log('-');t.mock.timers.tick(1);console.log('-');t.mock.timers.tick(100);clearInterval(i);t.mock.timers.setTime(1000);console.log(Date.now());setTimeout(()=>log('all'),5000);t.mock.timers.runAll();console.log(Date.now());});
+test('now',(t)=>{t.mock.timers.enable({apis:['Date'],now:new Date(5000)});console.log(Date.now(),new Date(3).getTime(),new Date(2020,1,1).getFullYear(),Date.name,Date().slice(0,15),new Date() instanceof Date);t.mock.timers.reset();console.log(Date.now()>1e12)});
+test('all',async(t)=>{t.mock.timers.enable();const p=require('timers/promises').setTimeout(20,'v');t.mock.timers.tick(20);console.log(await p);const {setTimeout:s}=require('timers');s(()=>console.log('module'),3);t.mock.timers.tick(3);let n=0;const it=require('timers/promises').setInterval(10,'k');const a=it.next();t.mock.timers.tick(10);console.log(await a);
+const x=setTimeout(()=>{},9);console.log(typeof x,typeof x.ref,typeof x.unref,x.hasRef?.());setTimeout(()=>{setTimeout(()=>console.log('nested',Date.now()),5)},5);t.mock.timers.tick(10)});
+test('twice',(t)=>{t.mock.timers.enable();t.mock.timers.enable()});
+test('abort',async(t)=>{t.mock.timers.enable({apis:['AbortSignal.timeout']});const s=AbortSignal.timeout(50);console.log(s.aborted);t.mock.timers.tick(50);console.log(s.aborted,s.reason.name)});
+### all reporters
+--test-reporter=tap r.js
+--test-reporter=dot r.js
+--test-reporter=junit r.js
+--test-reporter=./mine.mjs r.js
+--test-reporter=./gen.cjs r.js
+--test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=out.tap r.js
+-p require('fs').readFileSync('out.tap','utf8')
+--test-reporter=spec --test-reporter-destination=stderr r.js
+=== r.js
+const {test,describe,it}=require('node:test');const assert=require('assert');
+test('ok <a> & "b"\\#',()=>{});test("it's",{skip:"it's"},()=>{});test('todo',{todo:'later # x'},()=>{});test('fail',()=>{assert.deepStrictEqual({a:1,b:[1,2]},{a:1,b:[1,3]},undefined)});test('multi\nline',()=>{throw new Error('two\nlines')});
+test('cause',()=>{throw new Error('out',{cause:new Error('in')})});
+describe('d',()=>{it('p',()=>{});it('f',()=>{assert.ok(false,'mess')})});test('dia',(t)=>{t.diagnostic('one\ntwo')});
+=== mine.mjs
+import {Transform} from 'stream';export default new Transform({writableObjectMode:true,transform(e,_,cb){cb(null,e.type==='test:pass'||e.type==='test:fail'?`${e.type} ${e.data.name} ${e.data.nesting}\n`:null)}});
+=== gen.cjs
+module.exports=async function*(s){let n=0;for await(const e of s)n++;yield `${n>10}\n`};
+### files that are run
+--test
+--test --test-reporter=tap
+--test plain.js sub/*
+--test nothere.js
+--test none*.js
+--test --test-isolation=none
+--test --test-concurrency=1 plain.js test.js
+=== a.test.js
+console.log('ran a.test.js')
+=== b-test.mjs
+console.log('ran b-test.mjs')
+=== c_test.cjs
+console.log('ran c_test.cjs')
+=== test-d.js
+console.log('ran test-d.js')
+=== test.js
+console.log('ran test.js')
+=== test/any.js
+console.log('ran test/any.js')
+=== test/deep.txt
+no
+=== node_modules/x/y.test.js
+console.log('no')
+=== plain.js
+console.log('ran plain.js')
+=== sub/e.test.ts
+const a: number = 1; console.log('ran sub/e.test.ts')
+=== tests.js
+console.log('no')
+=== sub/test.mjs
+console.log('ran sub/test.mjs')
+### what files report
+--test a.js
+--test --test-reporter=tap a.js b.js
+--test --test-isolation=none a.js b.js
+--test --test-reporter=dot a.js b.js
+--test --test-name-pattern=bad a.js b.js
+--test --test-only a.js b.js
+--test --test-timeout=50 slow.js
+--test exit.js kills.js b.js
+--test --test-isolation=none throws.js b.js
+--test --test-reporter=junit a.js b.js
+=== a.js
+const {test,describe,it}=require('node:test');test('ok one',(t)=>{console.log('out');t.diagnostic('dia')});test('bad one',()=>{require('assert').strictEqual('a','b')});describe('su',()=>{it('in su',()=>{});it('sk',{skip:'s'},()=>{})});
+=== b.js
+require('node:test')('b',{only:true},async(t)=>{await t.test('c',()=>{})});
+=== slow.js
+require('node:test')('b',()=>new Promise((r)=>setTimeout(r,2000)));
+=== exit.js
+process.exit(3)
+=== throws.js
+throw new Error('top')
+=== kills.js
+console.error('to err');process.kill(process.pid)
+### run()
+r.mjs
+=== r.mjs
+import {run} from 'node:test';import {tap,spec,dot} from 'node:test/reporters';import {fileURLToPath} from 'url';
+const file=fileURLToPath(new URL('./t.mjs',import.meta.url));
+const s=run({files:[file]});console.log(s.constructor.name);const types={};s.on('test:pass',(d)=>console.log('pass',d.name,d.nesting)).on('test:fail',(d)=>console.log('fail',d.name,d.details.error.message,d.details.error.cause?.message));
+for await(const e of s)types[e.type]=(types[e.type]??0)+1;delete types['test:stdout'];console.log(types,process.exitCode);
+let out='';for await(const x of run({files:[file],testNamePatterns:'ok'}).compose(tap))out+=x;console.log(out);
+for await(const e of run({files:[file],isolation:'none'}))if(e.type==='test:summary')console.log(e.data.counts);
+for(const o of [{files:1},{watch:1},{concurrency:'x'},{isolation:'x'},{files:[],globPatterns:['a']},{only:1},{shard:{index:3,total:2}}])try{run(o);console.log('fine')}catch(e){console.log(e.code,e.message)}
+=== t.mjs
+import test from 'node:test';test('ok a',()=>{});test('bad',()=>{throw new Error('b')});
+### shards
+--test --test-shard=1/2
+--test --test-shard=2/2
+=== a.test.js
+=== b.test.js
+=== c.test.js
+### snapshots
+--test-update-snapshots s.js
+-p require('fs').readFileSync('s.js.snapshot','utf8')
+s.js
+=== s.js
+const {test,snapshot}=require('node:test');test('a',async(t)=>{t.assert.snapshot({a:1,b:['x','`${y}\\']});t.assert.snapshot(5);await t.test('b',(u)=>{u.assert.snapshot('text',{serializers:[(v)=>v+'!',(v)=>`<${v}>`]})})});
+test('file',(t)=>{t.assert.fileSnapshot({z:1},__dirname+'/f.snap')});
+=== wrong.js
+const {test,snapshot}=require('node:test');test('new',(t)=>{t.assert.snapshot(1)});test('fileless',(t)=>{t.assert.fileSnapshot(1,__dirname+'/none.snap')});
+### snapshots that differ
+s.js
+=== s.js
+const {test}=require('node:test');test('a',(t)=>{t.assert.snapshot({a:2})});test('missing',(t)=>{t.assert.snapshot(1)});
+=== s.js.snapshot
+exports[`a 1`] = `
+{
+  "a": 1
+}
+`;
+### assertions of ones own
+a.js
+=== a.js
+const {test,assert}=require('node:test');assert.register('odd',function(n){this.assert?.ok(1);if(n%2===0)throw new Error('even')});test('a',(t)=>{t.plan(1);t.assert.odd(3)});test('b',(t)=>{t.assert.odd(2)});
+### failure that is expected
+f.js
+=== f.js
+const {test,it}=require('node:test');test('a',{expectFailure:true},()=>{throw new Error('x')});test('b',{expectFailure:true},()=>{});it.expectFailure('c',()=>{throw 1});test('d',{expectFailure:/yes/},()=>{throw new Error('yes')});test('e',{expectFailure:/yes/},()=>{throw new Error('no')});test('f',{expectFailure:'why'},()=>{throw new Error('no')});
+### the exit code
+x.js
+y.js
+=== x.js
+process.exitCode=0;require('node:test')('a',()=>{throw 1});
+=== y.js
+process.exitCode=7;require('node:test')('a',()=>{});process.on('exit',(c)=>console.log('exit',c));
+### a module
+m.mjs
+=== m.mjs
+import test,{describe,it,mock,before} from 'node:test';import * as all from 'node:test';import * as reporters from 'node:test/reporters';console.log(Object.keys(all),Object.keys(reporters));
+await test('waited',async()=>{console.log('w')});console.log('after');describe('d',async()=>{it('e',()=>{})});
+### when tests start
+a.mjs
+=== a.mjs
+import test,{describe,before} from 'node:test';
+test('a',()=>console.log('a'));console.log('b');await null;console.log('c');await new Promise((r)=>setImmediate(r));test('d',()=>console.log('d'));console.log('e');describe('s',()=>{console.log('s')});test('f',async(t)=>{t.test('g',()=>console.log('g'));console.log('h');t.test('i',()=>console.log('i'));console.log('j')});
+### hooks of a test
+h.js
+=== h.js
+const {test,beforeEach,afterEach,before,after,describe,it}=require('node:test');
+beforeEach(()=>console.log('rbe'));afterEach(()=>console.log('rae'));
+test('no subtests',(t)=>{t.before(()=>console.log('tb'));t.after(()=>console.log('ta1'));t.after(()=>console.log('ta2'));console.log('body')});
+test('after throws',(t)=>{t.after(()=>{throw new Error('A')})});
+test('both throw',(t)=>{t.after(()=>{throw new Error('A')});throw new Error('T')});
+test('late before',async(t)=>{await t.test('a',()=>console.log('a'));t.before(()=>console.log('late before'));t.beforeEach(()=>console.log('late be'));await t.test('b',()=>console.log('b'))});
+describe('two',()=>{before(()=>console.log('b1'));before(()=>console.log('b2'));after(()=>console.log('a1'));after(()=>console.log('a2'));beforeEach(()=>console.log('be1'));afterEach(()=>console.log('ae1'));it('x',()=>{});it('sk',{skip:true},()=>{});describe('in',()=>{beforeEach(()=>console.log('be2'));afterEach(()=>console.log('ae2'));before(()=>console.log('ib'));it('y',()=>{})})});
+describe('hook options',()=>{before(()=>new Promise((r)=>setTimeout(r,100)),{timeout:10});it('x',()=>{})});
+describe('empty',()=>{before(()=>console.log('empty before'));after(()=>console.log('empty after'))});
+describe('skipped',{skip:true},()=>{console.log('body of skipped');it('x',()=>{})});
+describe('todo',{todo:'t'},()=>{it('x',()=>{throw 1})});
+it('with done',(t,done)=>{setTimeout(done,2)});it('done twice',(t,done)=>{done();done()});it('done and promise',async(t,done)=>{done()});
+describe('hook done',()=>{before((s,done)=>{console.log(s.name);done()});it('z',()=>{})});
+### a failing root hook with --test
+--test b.js
+=== b.js
+const {test,after}=require('node:test');after(()=>{throw new Error('A')});test('a',()=>{});
+### skipping more
+--test-skip-pattern=x p.js
+--test-skip-pattern=su p.js
+--test-name-pattern=^su$ p.js
+--test-name-pattern=in.two p.js
+=== p.js
+const {test,describe,it}=require('node:test');
+describe('su',()=>{it('x',()=>{});it('x2',()=>{})});describe('q',()=>{it('y',()=>{});it('x',()=>{})});test('in',async(t)=>{await t.test('two',()=>{});await t.test('x',()=>{})});
+### odd names and options
+n.js
+=== n.js
+const {test,describe,it}=require('node:test');
+test(function named(){});test();test('only name');test({name:'in options'},()=>{});test({skip:true,name:'o'});test('',()=>{});test(5);test('x',null,()=>{});test('fnopt',{},undefined);describe();describe('d');it.todo('todo without');it.skip('skip',()=>{throw 1});test.todo('todo with',()=>{});test('both',{skip:'s',todo:'t'},()=>{});test('skip empty',{skip:''},()=>{});test('t.skip',(t)=>{t.skip();t.todo()});test('t.skip then throws',(t)=>{t.skip('s');throw 1});test('t.todo then throws',(t)=>{t.todo('s');throw 1});test('tags',{tags:['a']},()=>{});describe.skip('ds',()=>{it('q',()=>{})});describe.todo('dt',()=>{it('q',()=>{})});
+### more of run()
+r.mjs
+=== r.mjs
+import {run,test} from 'node:test';import {fileURLToPath} from 'url';const f=(n)=>fileURLToPath(new URL(n,import.meta.url));
+const s=run({files:[f('./e.mjs')],argv:['--x','y'],execArgv:['--no-warnings'],setup(q){console.log('setup',q===s||typeof q)},concurrency:1,timeout:5000});for await(const e of s)if(/std/.test(e.type))console.log(e.type,JSON.stringify(e.data.message),e.data.file===f('./e.mjs'));
+const t=run({globPatterns:['*.x.mjs'],cwd:f('.')});for await(const e of t)if(/pass/.test(e.type))console.log(e.data.name);
+const c=new AbortController();setTimeout(()=>c.abort(),300);for await(const e of run({files:[f('./slow.mjs')],signal:c.signal}))if(/fail/.test(e.type))console.log(e.data.name,e.data.details.error.message,e.data.details.error.failureType);
+for await(const e of run({files:[f('./slow.mjs')],timeout:200}))if(/fail|summary/.test(e.type))console.log(e.data.name,e.data.details?.error?.message,e.data.details?.error?.failureType,e.data.counts);
+=== e.mjs
+console.log(process.argv.slice(2),process.execArgv.includes('--no-warnings'));
+=== q.x.mjs
+import {test} from 'node:test';test('found',()=>{});
+=== slow.mjs
+import {test} from 'node:test';test('quick',()=>{});test('slow',()=>new Promise((r)=>setTimeout(r,3000)));
+### values from a file
+--test --test-reporter=./rep.mjs v.js
+=== rep.mjs
+import {inspect} from 'util';export default async function*(s){for await(const e of s)if(/fail/.test(e.type)){const x=e.data.details.error;yield `${e.data.name}: ${x.constructor.name} ${x.message} | ${inspect(x.cause).split('\n')[0]} | ${x.cause?.constructor?.name} ${x.cause?.code} ${inspect(x.cause?.expected)}\n`}}
+=== v.js
+const {test}=require('node:test');const assert=require('assert');class Mine extends Error{constructor(){super('mine');this.name='Mine';this.f=()=>{};this.x=1}}
+test('a',()=>assert.strictEqual(1,2));test('m',()=>{throw new Mine()});test('s',()=>{throw 'str'});test('o',()=>{throw {a:1}});test('f',()=>{throw ()=>{}});test('sy',()=>{throw Symbol('x')});test('fnexp',()=>assert.strictEqual(()=>{},5));test('u',()=>{throw undefined});
+### a mock through its options
+m.js
+=== m.js
+const {test,mock}=require('node:test');
+const o={get a(){return 1},set a(v){this._a=v},m(){}};const g=mock.method(o,'a',{getter:true});console.log(o.a,g.mock.callCount(),Object.getOwnPropertyDescriptor(o,'a').get===g);const s=mock.method(o,'a',function(v){this.b=v},{setter:true});o.a=3;console.log(o.b,s.mock.callCount());
+const f=mock.fn();console.log(f.mock.calls,Object.isFrozen(f.mock.calls));f(1);console.log(f.mock.calls[0].stack.stack.split('\n').length>1);
+for(const x of [()=>mock.method(o,'a',{getter:true,setter:true}),()=>mock.getter(o,'a',{getter:false}),()=>mock.setter(o,'a',{setter:false}),()=>f.mock.mockImplementationOnce(1),()=>f.mock.mockImplementationOnce(()=>1,0),()=>mock.method(o),()=>mock.method(o,Symbol('x')),()=>mock.property(o,'none'),()=>mock.fn(null),()=>mock.fn({times:1})])try{const r=x();console.log('fine',typeof r)}catch(e){console.log(e.name,e.code,e.message)}
+class C{static #p=1;m(){return this.n}n=5};mock.method(C.prototype,'m');console.log(new C().m(),C.prototype.m.mock.callCount());const p=mock.fn(async()=>{throw new Error('r')});p().catch(()=>console.log(p.mock.calls[0].error,p.mock.calls[0].result instanceof Promise));
+const once=mock.fn(()=>'o',()=>'i',{times:1});console.log(once(),once(),once.mock.calls.map((c)=>c.result));const pr=mock.property(o,'z0',1);
+### the scheduler
+m.js
+=== m.js
+const {test,mock}=require('node:test');
+test('scheduler',async(t)=>{t.mock.timers.enable({apis:['scheduler.wait']});const p=require('timers/promises').scheduler.wait(40);t.mock.timers.tick(40);console.log(await p)});
+### timers left mocked
+m.js
+=== m.js
+const {test,mock}=require('node:test');test('x',()=>{mock.timers.enable()});test('y',()=>{console.log(Date.now())});test('z',{timeout:30},()=>new Promise((r)=>setTimeout(r,5)));
+### wrong numbers
+m.js
+=== m.js
+const {mock}=require('node:test');const T=mock.timers;for(const f of [()=>T.enable({now:-1}),()=>T.enable({now:'x'}),()=>T.enable({now:1.5}),()=>T.enable({apis:['Date'],now:4}),()=>T.tick(-1),()=>T.setTime(-1),()=>T.setTime('a'),()=>T.enable([]),()=>T.runAll()])try{f();console.log('fine',Date.now()<100);T.reset()}catch(e){console.log(e.name,e.code,e.message)}
+### symbols of mocks
+m.js
+=== m.js
+const {test,mock}=require('node:test');{using f=mock.fn();console.log(typeof f[Symbol.dispose],typeof mock.timers[Symbol.dispose],Object.getOwnPropertyNames(Object.getPrototypeOf(mock)).join())}
+const o={f(){return 1}};const a=mock.method(o,'f',()=>2);const b=mock.method(o,'f',()=>3);console.log(o.f());b.mock.restore();console.log(o.f());a.mock.restore();console.log(o.f());const c=mock.method(o,'f');c.mock.mockImplementation(()=>8);console.log(o.f());mock.restoreAll();console.log(o.f());const g=mock.fn(()=>1,()=>2);mock.restoreAll();console.log(g());g.mock.mockImplementation(()=>4);mock.reset();console.log(g(),g.mock.callCount());console.log(Object.getOwnPropertyDescriptor(o,'f').enumerable);const f2=mock.fn(function(){},{times:1});f2.extra=1;console.log(f2.extra,f2.toString().slice(0,8));class D{static x(){return this}};const mm=mock.method(D,'x');console.log(D.x()===D);
+### a rejected test promise and results
+r.js
+=== r.js
+const {test,describe,it}=require('node:test');test('a',async(t)=>{const r=await t.test('b',()=>{throw 1});console.log(r);console.log(await t.test('c',{skip:true}));});(async()=>{console.log(await test('d',()=>{throw 1}));console.log(await describe('s',()=>{it('i',()=>{throw 2})}))})();
+### assertions on t
+t.js
+=== t.js
+const {test}=require('node:test');test('a',(t)=>{console.log(Object.keys(t.assert).join());t.assert.throws(()=>{throw 1});t.assert(1)});test('b',(t)=>{t.assert.equal(1,2,'msg')});test('c',(t)=>{const {ok}=t.assert;ok(1);t.assert.ok(0)});test('d',(t)=>{t.assert.strictEqual('1',1)});
+### after the end
+a.js
+s.js
+cb.js
+=== a.js
+const {test}=require('node:test');let s;test('a',(t)=>{s=t.signal;setTimeout(()=>{throw new Error('late')},5)});test('w',()=>new Promise((r)=>setTimeout(()=>{console.log(s.aborted);r()},30)));
+=== s.js
+const {test,describe,it}=require('node:test');test('outer',async()=>{await test('global in test',()=>{});await describe('suite in test',()=>{it('x',()=>{})})});describe('d',()=>{test('t',()=>{})});test.describe?.('q');console.log(typeof test.describe,typeof test.it,typeof test.before,typeof test.mock);
+=== cb.js
+const {test}=require('node:test');test('cb',(t,done)=>{setTimeout(()=>{throw new Error('in timer')},5)});test('p',()=>new Promise(()=>{setTimeout(()=>{throw new Error('in p')},5)}));test('z',()=>{});test('done err',(t,done)=>done(new Error('d')));test('done val',(t,done)=>done('v'));
+### an assertion in a file
+--test o.js
+=== o.js
+const {test}=require('node:test');const assert=require('assert');test('deep',()=>{assert.deepStrictEqual({a:1,b:[1,2]},{a:1,b:[1,3]})});test('long',()=>{assert.strictEqual('x'.repeat(600),'y')});test('own',()=>{const e=new RangeError('r');e.more={a:{b:{c:{}}}};e.m=new Map([[1,{a:1}]]);throw e});test('cause',()=>{throw new Error('o',{cause:new TypeError('i')})});
+### composed
+r.mjs
+=== r.mjs
+import {run} from 'node:test';import {spec,tap} from 'node:test/reporters';for(const r of [spec,new spec(),tap]){run({files:['./q.mjs']}).compose(r).pipe(process.stdout,{end:false});await new Promise((r)=>setTimeout(r,400))}const s=run({files:['./q.mjs']});s.on('test:fail',()=>{process.exitCode=3});s.pipe(new spec()).pipe(process.stdout);
+=== q.mjs
+import {test} from 'node:test';test('x',()=>{});test('y',()=>{throw 1});
+### hooks fail in more ways
+--test-reporter=tap h.js
+=== h.js
+const {test,describe,it,before,after,beforeEach,afterEach}=require('node:test');
+describe('a',()=>{before(()=>{throw new Error('B')});after(()=>console.log('after a'));it('x',()=>{})});
+describe('b',()=>{beforeEach(()=>{throw new Error('BE')});afterEach(()=>console.log('ae'));it('x',(t)=>{console.log('no')})});
+test('c',async(t)=>{t.beforeEach(()=>{throw new Error('TBE')});await t.test('s',()=>{})});
+test('d',async(t)=>{t.before(()=>{throw new Error('TB')});await t.test('s',()=>{console.log('d s')})});
+test('e',{timeout:20},async(t)=>{t.after(()=>console.log('after e'));await new Promise(()=>{})});
+describe('f',()=>{it('ok',()=>{});after(()=>new Promise(()=>{}),{timeout:10})});

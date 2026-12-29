@@ -317,7 +317,7 @@ fn every_module_has_the_names_of_nodes() {
         (async () => {
             for (const name of builtinModules) {
                 let values;
-                try { values = await import(`node:${name}`); } catch { continue; }
+                try { values = await import(`node:${name.replace("node:", "")}`); } catch { continue; }
                 const own = require(name);
                 for (const key of Object.keys(values)) {
                     if (key !== "default" && !(key in own)) missing.push(`${name}.${key}`);

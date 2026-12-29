@@ -148,6 +148,43 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/web-streams",
         include_str!("internal/web-streams.js"),
     ),
+    (
+        "internal/test/contexts",
+        include_str!("internal/test/contexts.js"),
+    ),
+    (
+        "internal/test/failure",
+        include_str!("internal/test/failure.js"),
+    ),
+    (
+        "internal/test/files",
+        include_str!("internal/test/files.js"),
+    ),
+    (
+        "internal/test/mocks",
+        include_str!("internal/test/mocks.js"),
+    ),
+    (
+        "internal/test/options",
+        include_str!("internal/test/options.js"),
+    ),
+    (
+        "internal/test/report",
+        include_str!("internal/test/report.js"),
+    ),
+    (
+        "internal/test/runner",
+        include_str!("internal/test/runner.js"),
+    ),
+    (
+        "internal/test/snapshots",
+        include_str!("internal/test/snapshots.js"),
+    ),
+    (
+        "internal/test/timers",
+        include_str!("internal/test/timers.js"),
+    ),
+    ("internal/test/wire", include_str!("internal/test/wire.js")),
     ("module", include_str!("module.js")),
     ("net", include_str!("net.js")),
     ("os", include_str!("os.js")),
@@ -163,6 +200,8 @@ const SOURCES: &[(&str, &str)] = &[
     ("stream/promises", include_str!("stream-promises.js")),
     ("stream/web", include_str!("stream-web.js")),
     ("string_decoder", include_str!("string_decoder.js")),
+    ("test", include_str!("test.js")),
+    ("test/reporters", include_str!("test-reporters.js")),
     ("timers", include_str!("timers.js")),
     ("timers/promises", include_str!("timers-promises.js")),
     ("tls", include_str!("tls.js")),
@@ -283,6 +322,7 @@ pub fn costly(name: &str) -> &'static [&'static str] {
         "http2" => &["Http2ServerRequest", "Http2ServerResponse", "constants"],
         "https" => &["Agent", "Server", "globalAgent"],
         "net" => &["Server", "Socket", "Stream"],
+        "test" => &["mock", "snapshot"],
         "tls" => &["SecureContext", "Server", "TLSSocket"],
         "tty" => &["ReadStream", "WriteStream"],
         "worker_threads" => &[

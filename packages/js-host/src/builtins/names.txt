@@ -33,6 +33,8 @@ stream/promises: finished() pipeline()
 stream/web: ByteLengthQueuingStrategy() CompressionStream() CountQueuingStrategy() DecompressionStream() ReadableByteStreamController() ReadableStream() ReadableStreamBYOBReader() ReadableStreamBYOBRequest() ReadableStreamDefaultController() ReadableStreamDefaultReader() TextDecoderStream() TextEncoderStream() TransformStream() TransformStreamDefaultController() WritableStream() WritableStreamDefaultController() WritableStreamDefaultWriter()
 string_decoder: StringDecoder()
 sys: MIMEParams() MIMEType() TextDecoder() TextEncoder() _errnoException() _exceptionWithHostPort() _extend() aborted() callbackify() convertProcessSignalToExitCode() debug() debuglog() deprecate() diff() format() formatWithOptions() getCallSites() getSystemErrorMap() getSystemErrorMessage() getSystemErrorName() inherits() inspect() isArray() isDeepStrictEqual() parseArgs() parseEnv() promisify() setTraceSigInt() stripVTControlCharacters() styleText() toUSVString() transferableAbortController() transferableAbortSignal() types
+test: after() afterEach() assert before() beforeEach() describe() expectFailure() it() mock only() run() skip() snapshot suite() test() todo()
+test/reporters: dot() junit() lcov() spec() tap()
 timers: clearImmediate() clearInterval() clearTimeout() promises setImmediate() setInterval() setTimeout()
 timers/promises: scheduler setImmediate() setInterval() setTimeout()
 tls: CLIENT_RENEG_LIMIT CLIENT_RENEG_WINDOW DEFAULT_CIPHERS DEFAULT_ECDH_CURVE DEFAULT_MAX_VERSION DEFAULT_MIN_VERSION SecureContext() Server() TLSSocket() checkServerIdentity() connect() convertALPNProtocols() createSecureContext() createServer() getCACertificates() getCiphers() rootCertificates setDefaultCACertificates()

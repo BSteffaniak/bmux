@@ -30,7 +30,7 @@ use bmux_cli_output::printable;
 use bmux_config_composition::{AppDirs, Platform};
 use bmux_js_host::{
     Access, Channel, Host, HostOptions, Limits, NativeSystem, Preload, Runner, Stop,
-    on_script_thread, usual_path,
+    inherited_test_options, on_script_thread, usual_path,
 };
 use manager::Manager;
 use settings::Around;
@@ -224,6 +224,7 @@ fn as_node(
         node: Some(AsNode {
             preload: call.preload,
             flags: call.flags,
+            tests: call.tests,
         }),
     };
     on_script_thread(|| run(start, watch))
@@ -282,6 +283,8 @@ struct Start<'a> {
 struct AsNode {
     preload: Vec<Preload>,
     flags: Vec<&'static str>,
+    /// Options for tests: names and values in turn.
+    tests: Vec<String>,
 }
 
 fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
@@ -294,13 +297,14 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         data,
         node,
     } = start;
-    let mut env = std::env::vars_os()
+    let mut env: Vec<_> = std::env::vars_os()
         .map(|(name, value)| (lossy(name), lossy(value)))
         .collect();
     let channel = Channel::inherited(&mut env).unwrap_or_else(|why| {
         eprintln!("bmux js: {why}");
         None
     });
+    let mut tests = inherited_test_options(&mut env);
     let system = Rc::new(NativeSystem::new());
     let options = HostOptions {
         argv: script_arguments(program),
@@ -320,7 +324,10 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     let node = node.unwrap_or(AsNode {
         preload: Vec::new(),
         flags: Vec::new(),
+        tests: Vec::new(),
     });
+    tests.extend(node.tests);
+    host.set_test_options(tests);
     for flag in node.flags {
         host.set_process_flag(flag);
     }
@@ -344,6 +351,10 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
             } else {
                 host.run_code(&code)
             }
+        }
+        Program::Tests(patterns) => {
+            let patterns: Vec<_> = patterns.iter().cloned().map(lossy).collect();
+            host.run_tests(&patterns)
         }
         Program::Inputs => {
             watch(host.interrupt_handle(), host.signals(end_prompt));
@@ -386,6 +397,7 @@ fn script_arguments(program: &Program) -> Vec<String> {
             arguments
         }
         Program::Code { arguments, .. } | Program::Stdin { arguments, .. } => arguments,
+        Program::Tests(patterns) => patterns,
         Program::Inputs => return argv,
     };
     argv.extend(arguments.iter().cloned().map(lossy));

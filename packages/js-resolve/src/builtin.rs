@@ -73,7 +73,7 @@ pub const NAMES: &[&str] = &[
 ];
 
 /// Those that need `node:`, since packages have these names too.
-const WITH_SCHEME: &[&str] = &["sea", "sqlite", "test", "test/reporters"];
+pub const WITH_SCHEME: &[&str] = &["sea", "sqlite", "test", "test/reporters"];
 
 /// Whether `name` alone is one of Node's modules.
 pub fn is_builtin(name: &str) -> bool {

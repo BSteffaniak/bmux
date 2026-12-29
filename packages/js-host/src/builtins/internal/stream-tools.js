@@ -403,6 +403,8 @@
         yield chunk;
       }
     })(), { signal });
+    // It made one that is written to itself.
+    if (isDuplexStream(value)) return value;
     const write = (chunk, encoding, callback) => {
       const give = resolve;
       resolve = null;

@@ -78,9 +78,9 @@ A module that cannot be parsed is an error whose message says where.
 There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
 `diagnostics_channel`, `events`, `fs`, `module`, `os`, `path`, `process`,
 `punycode`, `querystring`, `readline`, `readline/promises`, `stream`, `stream/consumers`, `stream/promises`,
-`stream/web`, `string_decoder`, `sys`, `timers`, `timers/promises`, `tty`,
+`stream/web`, `string_decoder`, `sys`, `test`, `test/reporters`, `timers`, `timers/promises`, `tty`,
 `url`, `util`, `vm`, `worker_threads` and
-`zlib`, with and without `node:`, for `require`, `import` and
+`zlib`, with and without `node:` (`test` and `test/reporters` only with it, as in Node), for `require`, `import` and
 `process.getBuiltinModule`. Each is a file in `src/builtins/`, compiled when a
 script first asks for it, so scripts that use none pay for none.
 

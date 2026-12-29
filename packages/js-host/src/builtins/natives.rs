@@ -5,11 +5,12 @@ use std::rc::Rc;
 
 use bmux_js::host::Rooted;
 use bmux_js::{Gc, JsResult, Runtime, Value};
-use bmux_js_resolve::{FileKind, NAMES, Resolved, shown, url_to_path};
+use bmux_js_resolve::{FileKind, NAMES, Resolved, WITH_SCHEME, shown, url_to_path};
 use switchy_url::Url;
 
 use super::text;
 use crate::access::Need;
+use crate::commonjs::quoted;
 use crate::host::State;
 use crate::machine::{self, Failure};
 use crate::modules::denied;
@@ -329,7 +330,12 @@ fn define_modules(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         own.loader(rt, "parts", &[])
     });
     rt.define_function(natives, "moduleNames", 0, |rt, _, _| {
-        let names = NAMES.iter().map(|name| rt.string_value(name)).collect();
+        let bare = NAMES.iter().map(|name| (*name).to_string());
+        let others = WITH_SCHEME.iter().map(|name| format!("node:{name}"));
+        let names = bare
+            .chain(others)
+            .map(|name| rt.string_value(&name))
+            .collect();
         Ok(list(rt, names))
     });
     let own = Rc::clone(state);
@@ -365,6 +371,20 @@ fn define_modules(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
             source??.lines().nth(line).map(str::to_string)
         });
         Ok(optional(rt, found.as_deref()))
+    });
+    // `(name)`: a promise of the module that this names in the working directory.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "importModule", 1, move |rt, _, args| {
+        let name = quoted(&text(rt, args, 0)?);
+        let started = rt.eval_script(&format!("import({name})"), "[test]");
+        started.map_err(|error| own.thrown(rt, error))
+    });
+    // The names and values of the options for tests.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "testOptions", 0, move |rt, _, _| {
+        let options = own.test_options.borrow();
+        let words = options.iter().map(|word| rt.string_value(word)).collect();
+        Ok(list(rt, words))
     });
     // The path that a `file:` URL names.
     rt.define_function(natives, "urlToPath", 1, |rt, _, args| {

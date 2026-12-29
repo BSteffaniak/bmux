@@ -150,6 +150,8 @@ pub struct State {
     pub channel: RefCell<Option<Channel>>,
     /// The code from the command line.
     pub evaluated_code: RefCell<Option<String>>,
+    /// The options for `node:test`: names and values in turn.
+    pub test_options: RefCell<Vec<String>>,
     /// The most that scripts may hold.
     pub heap_bytes: Option<usize>,
     /// The working directory at the start.
@@ -413,6 +415,7 @@ impl Host {
             ),
             channel: RefCell::default(),
             evaluated_code: RefCell::default(),
+            test_options: RefCell::default(),
             heap_bytes: options.limits.heap_bytes,
             threads,
             directory: options.directory.clone(),

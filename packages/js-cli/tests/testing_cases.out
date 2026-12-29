@@ -1,0 +1,2776 @@
+### hooks that fail
+$ --test-reporter=spec h.js
+▶ before fails
+  ✖ x
+  ✖ y
+✖ before fails (Nms)
+▶ beforeEach fails
+  ✖ x (Nms)
+  ✖ y (Nms)
+✖ beforeEach fails (Nms)
+▶ afterEach fails
+  ✖ x (Nms)
+  ✖ y (Nms)
+✖ afterEach fails (Nms)
+▶ after fails
+  ✔ x (Nms)
+✖ after fails (Nms)
+▶ body throws
+  ✖ x
+✖ body throws (Nms)
+▶ async body
+  ✔ x (Nms)
+✔ async body (Nms)
+ℹ tests 9
+ℹ suites 6
+ℹ pass 2
+ℹ fail 4
+ℹ cancelled 3
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at h.js:2:65
+✖ x
+  'test did not finish before its parent and was cancelled'
+test at h.js:2:80
+✖ y
+  'test did not finish before its parent and was cancelled'
+test at h.js:2:1
+✖ before fails (Nms)
+  Error: B
+      at DIR/h.js:2:48
+test at h.js:3:74
+✖ x (Nms)
+  Error: BE
+      at DIR/h.js:3:56
+test at h.js:3:89
+✖ y (Nms)
+  Error: BE
+      at DIR/h.js:3:56
+test at h.js:4:72
+✖ x (Nms)
+  Error: AE
+      at DIR/h.js:4:54
+test at h.js:4:87
+✖ y (Nms)
+  2
+test at h.js:5:1
+✖ after fails (Nms)
+  Error: A
+      at DIR/h.js:5:46
+test at h.js:6:29
+✖ x
+  'test did not finish before its parent and was cancelled'
+test at h.js:6:1
+✖ body throws (Nms)
+  Error: D
+      at DIR/h.js:6:50
+[1]
+### hooks that fail, as tap
+$ --test-reporter=tap h.js
+TAP version 13
+# Subtest: before fails
+    # Subtest: x
+    not ok 1 - x
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/h.js:2:65'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: y
+    not ok 2 - y
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/h.js:2:80'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    1..2
+not ok 1 - before fails
+  ---
+  duration_ms: N
+  type: 'suite'
+  location: 'DIR/h.js:2:1'
+  failureType: 'hookFailed'
+  error: 'B'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    at DIR/h.js:2:48
+  ...
+# Subtest: beforeEach fails
+    # Subtest: x
+    not ok 1 - x
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/h.js:3:74'
+      failureType: 'hookFailed'
+      error: 'BE'
+      code: 'ERR_TEST_FAILURE'
+      stack: |-
+        at DIR/h.js:3:56
+      ...
+    1..1
+not ok 2 - beforeEach fails
+  ---
+  duration_ms: N
+  type: 'suite'
+  location: 'DIR/h.js:3:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: after fails
+    # Subtest: x
+    ok 1 - x
+      ---
+      duration_ms: N
+      type: 'test'
+      ...
+    1..1
+not ok 3 - after fails
+  ---
+  duration_ms: N
+  type: 'suite'
+  location: 'DIR/h.js:4:1'
+  failureType: 'hookFailed'
+  error: 'A'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    at DIR/h.js:4:46
+  ...
+# Subtest: body throws
+    # Subtest: x
+    not ok 1 - x
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/h.js:5:29'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    1..1
+not ok 4 - body throws
+  ---
+  duration_ms: N
+  type: 'suite'
+  location: 'DIR/h.js:5:1'
+  failureType: 'testCodeFailure'
+  error: 'D'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    at DIR/h.js:5:50
+  ...
+1..4
+# tests 5
+# suites 4
+# pass 1
+# fail 1
+# cancelled 3
+# skipped 0
+# todo 0
+# duration_ms N
+[1]
+### hooks at the root
+$ h.js
+before
+be a
+a
+be b
+b
+ae b
+ae a
+sb s
+be c
+sbe c
+c
+ae c
+▶ a
+  ✔ b (Nms)
+✔ a (Nms)
+▶ s
+  ✔ c (Nms)
+✔ s (Nms)
+ℹ tests 3
+ℹ suites 1
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[3]
+### a hook at the root that fails
+$ a.js
+✖ a (Nms)
+✖ b (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 0
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at a.js:1:77
+✖ a (Nms)
+  Error: B
+      at DIR/a.js:1:60
+test at a.js:1:94
+✖ b (Nms)
+  Error: B
+      at DIR/a.js:1:60
+[1]
+### errors after tests
+$ u.js
+✖ uncaught later (Nms)
+✖ rejected later (Nms)
+✔ after end (Nms)
+✔ reject after end (Nms)
+✔ waits (Nms)
+ℹ Error: Test "after end" at u.js:4:1 generated asynchronous activity after the test ended. This activity created the error "Error: after end" and would have caused the test to fail, but instead triggered an uncaughtException event.
+ℹ Error: Test "reject after end" at u.js:5:1 generated asynchronous activity after the test ended. This activity created the error "Error: reject after end" and would have caused the test to fail, but instead triggered an unhandledRejection event.
+ℹ tests 5
+ℹ suites 0
+ℹ pass 3
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at u.js:2:1
+✖ uncaught later (Nms)
+  Error: later
+      at DIR/u.js:2:50
+test at u.js:3:1
+✖ rejected later (Nms)
+  Error: rej
+      at DIR/u.js:3:43
+[1]
+### a subtest that is not waited for
+$ l.js
+▶ early
+  ✔ one (Nms)
+  ✔ two (Nms)
+✔ early (Nms)
+▶ throws
+  ✖ three (Nms)
+✖ throws (Nms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 3
+ℹ fail 1
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at l.js:3:28
+✖ three (Nms)
+  'test did not finish before its parent and was cancelled'
+test at l.js:3:1
+✖ throws (Nms)
+  Error: x
+      at DIR/l.js:3:87
+[1]
+### only
+$ o.js
+✔ b (Nms)
+✔ c (Nms)
+▶ d
+  ✔ f (Nms)
+✔ d (Nms)
+▶ g
+  ✔ h (Nms)
+  ✔ i (Nms)
+✔ g (Nms)
+▶ j
+  ✔ k (Nms)
+✔ j (Nms)
+▶ r
+  ✔ s (Nms)
+  ✔ u (Nms)
+✔ r (Nms)
+ℹ tests 9
+ℹ suites 3
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-only o.js
+✔ b (Nms)
+✔ c (Nms)
+▶ d
+  ✔ f (Nms)
+✔ d (Nms)
+▶ g
+  ✔ h (Nms)
+  ✔ i (Nms)
+✔ g (Nms)
+▶ j
+  ✔ k (Nms)
+✔ j (Nms)
+▶ r
+  ✔ s (Nms)
+  ✔ u (Nms)
+✔ r (Nms)
+ℹ tests 9
+ℹ suites 3
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### patterns
+$ --test-name-pattern=one p.js
+✔ one (Nms)
+▶ su
+  ✔ one (Nms)
+✔ su (Nms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-name-pattern=/ONE/i p.js
+✔ one (Nms)
+▶ su
+  ✔ one (Nms)
+✔ su (Nms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-name-pattern=one --test-name-pattern=three p.js
+✔ one (Nms)
+▶ su
+  ✔ one (Nms)
+  ▶ in
+    ✔ three (Nms)
+  ✔ in (Nms)
+✔ su (Nms)
+ℹ tests 3
+ℹ suites 2
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-name-pattern=su p.js
+▶ su
+  ✔ one (Nms)
+  ✔ two (Nms)
+  ▶ in
+    ✔ three (Nms)
+  ✔ in (Nms)
+✔ su (Nms)
+ℹ tests 3
+ℹ suites 2
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-skip-pattern=one p.js
+✔ two (Nms)
+▶ su
+  ✔ two (Nms)
+  ▶ in
+    ✔ three (Nms)
+  ✔ in (Nms)
+✔ su (Nms)
+▶ other
+  ✔ four (Nms)
+✔ other (Nms)
+ℹ tests 4
+ℹ suites 3
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-name-pattern=su --test-skip-pattern=two p.js
+▶ su
+  ✔ one (Nms)
+  ▶ in
+    ✔ three (Nms)
+  ✔ in (Nms)
+✔ su (Nms)
+ℹ tests 2
+ℹ suites 2
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-name-pattern=su.two p.js
+▶ su
+  ✔ two (Nms)
+✔ su (Nms)
+ℹ tests 1
+ℹ suites 1
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-name-pattern=nothing p.js
+ℹ tests 0
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### timeouts
+$ t.js
+✖ own (Nms)
+▶ suite
+  ✖ a (Nms)
+  ✖ b
+✖ suite (Nms)
+▶ parent
+  ✖ child (Nms)
+✖ parent (Nms)
+aborted AbortError
+✖ signal (Nms)
+✖ aborted (Nms)
+✖ aborted before (Nms)
+✖ aborted with (Nms)
+ℹ tests 9
+ℹ suites 1
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 9
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at t.js:2:1
+✖ own (Nms)
+  'test timed out after 10ms'
+test at t.js:3:36
+✖ a (Nms)
+  'test did not finish before its parent and was cancelled'
+test at t.js:3:57
+✖ b
+  'test did not finish before its parent and was cancelled'
+test at t.js:3:1
+✖ suite (Nms)
+  'test timed out after 20ms'
+test at t.js:4:47
+✖ child (Nms)
+  'test did not finish before its parent and was cancelled'
+test at t.js:4:1
+✖ parent (Nms)
+  'test timed out after 20ms'
+test at t.js:5:1
+✖ signal (Nms)
+  'test timed out after 10ms'
+test at t.js:6:1
+✖ aborted (Nms)
+  DOMException [TimeoutError]: The operation was aborted due to timeout
+    failureType: 'testAborted'
+  }
+test at t.js:7:1
+✖ aborted before (Nms)
+  DOMException [AbortError]: This operation was aborted
+      at DIR/t.js:7:43
+    failureType: 'testAborted'
+  }
+test at t.js:8:1
+✖ aborted with (Nms)
+  Error: mine
+      at DIR/t.js:8:47
+    failureType: 'testAborted'
+  }
+[1]
+$ --test-timeout=30 g.js
+✖ a (Nms)
+✔ b (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at g.js:1:35
+✖ a (Nms)
+  'test timed out after 30ms'
+[1]
+### plans
+$ p.js
+✔ enough (Nms)
+✖ too many (Nms)
+✖ none (Nms)
+▶ subtests count
+  ✔ a (Nms)
+✔ subtests count (Nms)
+✔ waits (Nms)
+✖ waits so long (Nms)
+✔ option (Nms)
+✖ wrong (Nms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 5
+ℹ fail 3
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at p.js:3:1
+✖ too many (Nms)
+  'plan expected 1 assertions but received 2'
+test at p.js:4:1
+✖ none (Nms)
+  'plan expected 1 assertions but received 0'
+test at p.js:7:1
+✖ waits so long (Nms)
+  'plan timed out after 20ms with 0 assertions when expecting 1'
+test at p.js:9:1
+✖ wrong (Nms)
+  TypeError: The "count" argument must be of type number. Received type string ('x')
+      at DIR/p.js:9:22
+    code: 'ERR_INVALID_ARG_TYPE'
+  }
+[1]
+### concurrency
+$ c.js
+start a
+start b
+start c
+end b
+end c
+end a
+▶ all
+  ✔ a (Nms)
+  ✔ b (Nms)
+  ✔ c (Nms)
+✔ all (Nms)
+start a
+start b
+end b
+start c
+end c
+end a
+▶ two
+  ✔ a (Nms)
+  ✔ b (Nms)
+  ✔ c (Nms)
+✔ two (Nms)
+start a
+end a
+▶ one after another
+  ✔ a (Nms)
+start b
+end b
+  ✔ b (Nms)
+✔ one after another (Nms)
+start x
+start y
+end y
+end x
+▶ sub
+  ✔ x (Nms)
+  ✔ y (Nms)
+✔ sub (Nms)
+ℹ tests 11
+ℹ suites 3
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### a context
+$ x.js
+SuiteContext s s true constructor,signal,name,filePath,fullName,passed,attempt,diagnostic
+false SuiteContext
+true
+outer outer true TestContext false 0 false null
+inner outer > inner
+constructor,signal,name,filePath,fullName,error,passed,attempt,workerId,diagnostic,plan,assert,mock,runOnly,skip,todo,test,before,after,beforeEach,afterEach,waitFor
+function 20
+true true
+true 1
+▶ outer
+  ✔ inner (Nms)
+✔ outer (Nms)
+ℹ d1
+ℹ d2
+✔ s (Nms)
+✔ s2 (Nms)
+✔ this (Nms)
+3
+✖ waitFor (Nms)
+✔ r (Nms)
+✔ v (Nms)
+undefined
+ℹ tests 6
+ℹ suites 2
+ℹ pass 5
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at x.js:9:1
+✖ waitFor (Nms)
+  Error: waitFor() timed out
+    cause: Error: never
+        at DIR/x.js:9:151
+  }
+[1]
+### wrong arguments
+$ w.js
+TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('x')
+RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 0 && <= 2147483647. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received type string ('x')
+RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 4294967295. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "implementation" argument must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The argument 'methodName' must be a method. Received undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'methodName' must be a method. Received 1
+Error ERR_INVALID_STATE Invalid state: You should enable MockTimers first by calling the .enable function
+TypeError ERR_INVALID_ARG_VALUE The property 'options.apis' option x is not supported. Received 'x'
+TypeError ERR_INVALID_ARG_TYPE The "options.apis" property must be an instance of Array. Received type number (1)
+RangeError ERR_OUT_OF_RANGE The value of "options.times" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+fine
+ℹ tests 0
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### mocks of functions
+$ m.js
+3 7
+2 2
+[ 'arguments', 'error', 'result', 'stack', 'target', 'this' ] [ 3, 4 ] 7 undefined undefined { x: 1 } true
+0
+9
+1 9
+9 9 7
+2
+undefined original 0
+i i undefined named 2
+t undefined
+4 true false true true
+8 true true
+n
+6
+mocked true
+ms
+mg 1
+p true s g
+5 [ 5 ]
+undefined
+5
+7 3 [ [ 'get', 5 ], [ 'set', 7 ], [ 'get', 7 ] ]
+1
+constructor,calls,callCount,mockImplementation,mockImplementationOnce,restore,resetCalls MockFunctionContext [Function (anonymous)] MockTracker
+✔ fn (Nms)
+✔ throws (Nms)
+✔ class (Nms)
+✔ method (Nms)
+✔ proto (Nms)
+✔ restored after (Nms)
+✔ is it (Nms)
+✔ property (Nms)
+✔ names (Nms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### mocked timers
+$ m.js
+0 1970-01-01T00:00:00.000Z
+imm
+t0
+-
+i 40
+-
+i 140
+t1 x 140
+i 140
+1000
+all
+6000
+5000 3 2020 Date Wed Dec 31 1969 true
+true
+v
+module
+{ value: 'k', done: false }
+object function function true
+false
+true AbortError
+✔ timers (Nms)
+✔ now (Nms)
+✔ all (Nms)
+✖ twice (Nms)
+✔ abort (Nms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 4
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at m.js:8:1
+✖ twice (Nms)
+  Error: Invalid state: MockTimers is already enabled!
+      at DIR/m.js:8:57
+    code: 'ERR_INVALID_STATE'
+  }
+[1]
+### all reporters
+$ --test-reporter=tap r.js
+TAP version 13
+# Subtest: ok <a> & "b"\\\#
+ok 1 - ok <a> & "b"\\\#
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: it's
+ok 2 - it's # SKIP it's
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: todo
+ok 3 - todo # TODO later \# x
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: fail
+not ok 4 - fail
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/r.js:2:105'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+      {
+        a: 1,
+        b: [
+          1,
+    +     2
+    -     3
+        ]
+      }
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    a: 1
+    b:
+      0: 1
+      1: 3
+  actual:
+    a: 1
+    b:
+      0: 1
+      1: 2
+  operator: 'deepStrictEqual'
+  stack: |-
+    at DIR/r.js:2:129
+  ...
+# Subtest: multi\\nline
+not ok 5 - multi\\nline
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/r.js:2:186'
+  failureType: 'testCodeFailure'
+  error: |-
+    two
+    lines
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    at DIR/r.js:2:216
+  ...
+# Subtest: cause
+not ok 6 - cause
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/r.js:3:1'
+  failureType: 'testCodeFailure'
+  error: 'out'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    at DIR/r.js:3:25
+  ...
+# Subtest: d
+    # Subtest: p
+    ok 1 - p
+      ---
+      duration_ms: N
+      type: 'test'
+      ...
+    # Subtest: f
+    not ok 2 - f
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/r.js:4:34'
+      failureType: 'testCodeFailure'
+      error: 'mess'
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: true
+      actual: false
+      operator: '=='
+      stack: |-
+        at DIR/r.js:4:53
+      ...
+    1..2
+not ok 7 - d
+  ---
+  duration_ms: N
+  type: 'suite'
+  location: 'DIR/r.js:4:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: dia
+ok 8 - dia
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# one\\ntwo
+1..8
+# tests 9
+# suites 1
+# pass 3
+# fail 4
+# cancelled 0
+# skipped 1
+# todo 1
+# duration_ms N
+[1]
+$ --test-reporter=dot r.js
+...XXX.XX.
+Failed tests:
+✖ fail (Nms)
+  AssertionError: Expected values to be strictly deep-equal:
+  + actual - expected
+    {
+      a: 1,
+      b: [
+        1,
+  +     2
+  -     3
+      ]
+    }
+      at DIR/r.js:2:129
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [Object],
+    expected: [Object],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+✖ multi
+line (Nms)
+  Error: two
+  lines
+      at DIR/r.js:2:216
+✖ cause (Nms)
+  Error: out
+      at DIR/r.js:3:25
+    cause]: Error: in
+        at DIR/r.js:3:48
+  }
+✖ f (Nms)
+  AssertionError: mess
+      at DIR/r.js:4:53
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+✖ d (Nms)
+  '1 subtest failed'
+[1]
+$ --test-reporter=junit r.js
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="ok &lt;a> &amp; &amp;quot;b&amp;quot;\#" time="N" classname="test" file="DIR/r.js"/>
+	<testcase name="it's" time="N" classname="test" file="DIR/r.js">
+		<skipped type="skipped" message="it's"/>
+	</testcase>
+	<testcase name="todo" time="N" classname="test" file="DIR/r.js">
+		<skipped type="todo" message="later # x"/>
+	</testcase>
+	<testcase name="fail" time="N" classname="test" file="DIR/r.js" failure="Expected values to be strictly deep-equal:&#10;+ actual - expected&#10;&#10;  {&#10;    a: 1,&#10;    b: [&#10;      1,&#10;+     2&#10;-     3&#10;    ]&#10;  }&#10;">
+		<failure type="testCodeFailure" message="Expected values to be strictly deep-equal:&#10;+ actual - expected&#10;&#10;  {&#10;    a: 1,&#10;    b: [&#10;      1,&#10;+     2&#10;-     3&#10;    ]&#10;  }">
+Error: Expected values to be strictly deep-equal:
++ actual - expected
+  {
+    a: 1,
+    b: [
+      1,
++     2
+-     3
+    ]
+  }
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError: Expected values to be strictly deep-equal:
+  + actual - expected
+    {
+      a: 1,
+      b: [
+        1,
+  +     2
+  -     3
+      ]
+    }
+      at DIR/r.js:2:129
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [Object],
+    expected: [Object],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="multi&#10;line" time="N" classname="test" file="DIR/r.js" failure="two&#10;lines">
+		<failure type="testCodeFailure" message="two&#10;lines">
+Error: two
+lines
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: Error: two
+  lines
+      at DIR/r.js:2:216
+}
+		</failure>
+	</testcase>
+	<testcase name="cause" time="N" classname="test" file="DIR/r.js" failure="out">
+		<failure type="testCodeFailure" message="out">
+Error: out
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: Error: out
+      at DIR/r.js:3:25
+    cause]: Error: in
+        at DIR/r.js:3:48
+  }
+}
+		</failure>
+	</testcase>
+	<testsuite name="d" time="N" disabled="0" errors="0" tests="2" failures="1" skipped="0" hostname="">
+		<testcase name="p" time="N" classname="test" file="DIR/r.js"/>
+		<testcase name="f" time="N" classname="test" file="DIR/r.js" failure="mess">
+			<failure type="testCodeFailure" message="mess">
+Error: mess
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError: mess
+      at DIR/r.js:4:53
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+}
+			</failure>
+		</testcase>
+	</testsuite>
+	<testcase name="dia" time="N" classname="test" file="DIR/r.js"/>
+	<!-- one
+two -->
+	<!-- tests 9 -->
+	<!-- suites 1 -->
+	<!-- pass 3 -->
+	<!-- fail 4 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 1 -->
+	<!-- duration_ms N -->
+</testsuites>
+[1]
+$ --test-reporter=./mine.mjs r.js
+test:pass ok <a> & "b"\# 0
+test:pass it's 0
+test:pass todo 0
+test:fail fail 0
+test:fail multi
+line 0
+test:fail cause 0
+test:pass p 1
+test:fail f 1
+test:fail d 0
+test:pass dia 0
+[1]
+$ --test-reporter=./gen.cjs r.js
+true
+[1]
+$ --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=out.tap r.js
+✔ ok <a> & "b"\# (Nms)
+﹣ it's (Nms) # it's
+✔ todo (Nms) # later # x
+✖ fail (Nms)
+✖ multi
+line (Nms)
+✖ cause (Nms)
+▶ d
+  ✔ p (Nms)
+  ✖ f (Nms)
+✖ d (Nms)
+✔ dia (Nms)
+ℹ one
+two
+ℹ tests 9
+ℹ suites 1
+ℹ pass 3
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 1
+ℹ duration_ms N
+✖ failing tests:
+test at r.js:2:105
+✖ fail (Nms)
+  AssertionError: Expected values to be strictly deep-equal:
+  + actual - expected
+    {
+      a: 1,
+      b: [
+        1,
+  +     2
+  -     3
+      ]
+    }
+      at DIR/r.js:2:129
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [Object],
+    expected: [Object],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+test at r.js:2:186
+✖ multi
+line (Nms)
+  Error: two
+  lines
+      at DIR/r.js:2:216
+test at r.js:3:1
+✖ cause (Nms)
+  Error: out
+      at DIR/r.js:3:25
+    cause]: Error: in
+        at DIR/r.js:3:48
+  }
+test at r.js:4:34
+✖ f (Nms)
+  AssertionError: mess
+      at DIR/r.js:4:53
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+[1]
+$ -p require('fs').readFileSync('out.tap','utf8')
+TAP version 13
+# Subtest: ok <a> & "b"\\\#
+ok 1 - ok <a> & "b"\\\#
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: it's
+ok 2 - it's # SKIP it's
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: todo
+ok 3 - todo # TODO later \# x
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: fail
+not ok 4 - fail
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/r.js:2:105'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+      {
+        a: 1,
+        b: [
+          1,
+    +     2
+    -     3
+        ]
+      }
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    a: 1
+    b:
+      0: 1
+      1: 3
+  actual:
+    a: 1
+    b:
+      0: 1
+      1: 2
+  operator: 'deepStrictEqual'
+  stack: |-
+    at DIR/r.js:2:129
+  ...
+# Subtest: multi\\nline
+not ok 5 - multi\\nline
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/r.js:2:186'
+  failureType: 'testCodeFailure'
+  error: |-
+    two
+    lines
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    at DIR/r.js:2:216
+  ...
+# Subtest: cause
+not ok 6 - cause
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/r.js:3:1'
+  failureType: 'testCodeFailure'
+  error: 'out'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    at DIR/r.js:3:25
+  ...
+# Subtest: d
+    # Subtest: p
+    ok 1 - p
+      ---
+      duration_ms: N
+      type: 'test'
+      ...
+    # Subtest: f
+    not ok 2 - f
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/r.js:4:34'
+      failureType: 'testCodeFailure'
+      error: 'mess'
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: true
+      actual: false
+      operator: '=='
+      stack: |-
+        at DIR/r.js:4:53
+      ...
+    1..2
+not ok 7 - d
+  ---
+  duration_ms: N
+  type: 'suite'
+  location: 'DIR/r.js:4:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: dia
+ok 8 - dia
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# one\\ntwo
+1..8
+# tests 9
+# suites 1
+# pass 3
+# fail 4
+# cancelled 0
+# skipped 1
+# todo 1
+# duration_ms N
+[0]
+$ --test-reporter=spec --test-reporter-destination=stderr r.js
+[1]
+### files that are run
+$ --test
+ran a.test.js
+✔ a.test.js (Nms)
+ran b-test.mjs
+✔ b-test.mjs (Nms)
+ran c_test.cjs
+✔ c_test.cjs (Nms)
+ran sub/e.test.ts
+✔ sub/e.test.ts (Nms)
+ran sub/test.mjs
+✔ sub/test.mjs (Nms)
+ran test-d.js
+✔ test-d.js (Nms)
+ran test.js
+✔ test.js (Nms)
+ran test/any.js
+✔ test/any.js (Nms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test --test-reporter=tap
+TAP version 13
+# ran a.test.js
+# Subtest: a.test.js
+ok 1 - a.test.js
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# ran b-test.mjs
+# Subtest: b-test.mjs
+ok 2 - b-test.mjs
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# ran c_test.cjs
+# Subtest: c_test.cjs
+ok 3 - c_test.cjs
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# ran sub/e.test.ts
+# Subtest: sub/e.test.ts
+ok 4 - sub/e.test.ts
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# ran sub/test.mjs
+# Subtest: sub/test.mjs
+ok 5 - sub/test.mjs
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# ran test-d.js
+# Subtest: test-d.js
+ok 6 - test-d.js
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# ran test.js
+# Subtest: test.js
+ok 7 - test.js
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# ran test/any.js
+# Subtest: test/any.js
+ok 8 - test/any.js
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+1..8
+# tests 8
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms N
+[0]
+$ --test plain.js sub/*
+ran plain.js
+✔ plain.js (Nms)
+ran sub/e.test.ts
+✔ sub/e.test.ts (Nms)
+ran sub/test.mjs
+✔ sub/test.mjs (Nms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test nothere.js
+[1]
+Could not find 'nothere.js'
+$ --test none*.js
+ℹ tests 0
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test --test-isolation=none
+ran a.test.js
+ran b-test.mjs
+ran c_test.cjs
+ran sub/e.test.ts
+ran sub/test.mjs
+ran test-d.js
+ran test.js
+ran test/any.js
+✔ a.test.js (Nms)
+✔ b-test.mjs (Nms)
+✔ c_test.cjs (Nms)
+✔ sub/e.test.ts (Nms)
+✔ sub/test.mjs (Nms)
+✔ test-d.js (Nms)
+✔ test.js (Nms)
+✔ test/any.js (Nms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test --test-concurrency=1 plain.js test.js
+ran plain.js
+✔ plain.js (Nms)
+ran test.js
+✔ test.js (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### what files report
+$ --test a.js
+out
+✔ ok one (Nms)
+ℹ dia
+✖ bad one (Nms)
+▶ su
+  ✔ in su (Nms)
+  ﹣ sk (Nms) # s
+✔ su (Nms)
+ℹ tests 4
+ℹ suites 1
+ℹ pass 2
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at a.js:1:108
+✖ bad one (Nms)
+  AssertionError: Expected values to be strictly equal:
+  'a' !== 'b'
+      at DIR/a.js:1:146
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'a',
+    expected: 'b',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+[1]
+$ --test --test-reporter=tap a.js b.js
+TAP version 13
+# out
+# Subtest: ok one
+ok 1 - ok one
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# dia
+# Subtest: bad one
+not ok 2 - bad one
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/a.js:1:108'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    'a' !== 'b'
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'b'
+  actual: 'a'
+  operator: 'strictEqual'
+  stack: |-
+    at DIR/a.js:1:146
+  ...
+# Subtest: su
+    # Subtest: in su
+    ok 1 - in su
+      ---
+      duration_ms: N
+      type: 'test'
+      ...
+    # Subtest: sk
+    ok 2 - sk # SKIP s
+      ---
+      duration_ms: N
+      type: 'test'
+      ...
+    1..2
+ok 3 - su
+  ---
+  duration_ms: N
+  type: 'suite'
+  ...
+# Subtest: b
+    # Subtest: c
+    ok 1 - c
+      ---
+      duration_ms: N
+      type: 'test'
+      ...
+    1..1
+ok 4 - b
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# 'only' and 'runOnly' require the --test-only command-line option.
+1..4
+# tests 6
+# suites 1
+# pass 4
+# fail 1
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms N
+[1]
+$ --test --test-isolation=none a.js b.js
+▶ b
+  ✔ c (Nms)
+✔ b (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test --test-reporter=dot a.js b.js
+.X.....
+Failed tests:
+✖ bad one (Nms)
+  AssertionError: Expected values to be strictly equal:
+  'a' !== 'b'
+      at DIR/a.js:1:146
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'a',
+    expected: 'b',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+[1]
+$ --test --test-name-pattern=bad a.js b.js
+✖ bad one (Nms)
+✔ b.js (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at a.js:1:108
+✖ bad one (Nms)
+  AssertionError: Expected values to be strictly equal:
+  'a' !== 'b'
+      at DIR/a.js:1:146
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'a',
+    expected: 'b',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+[1]
+$ --test --test-only a.js b.js
+✔ a.js (Nms)
+▶ b
+  ✔ c (Nms)
+✔ b (Nms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test --test-timeout=50 slow.js
+✖ b (Nms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at slow.js:1:21
+✖ b (Nms)
+  'test timed out after 50ms'
+[1]
+$ --test exit.js kills.js b.js
+▶ b
+  ✔ c (Nms)
+✔ b (Nms)
+ℹ 'only' and 'runOnly' require the --test-only command-line option.
+✖ exit.js (Nms)
+to err
+✖ kills.js (Nms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 2
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at exit.js:1:1
+✖ exit.js (Nms)
+  'test failed'
+test at kills.js:1:1
+✖ kills.js (Nms)
+  'test failed'
+[1]
+$ --test --test-isolation=none throws.js b.js
+▶ b
+  ✔ c (Nms)
+✔ b (Nms)
+✖ throws.js (Nms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at throws.js:1:1
+✖ throws.js (Nms)
+  Error: top
+      at DIR/throws.js:1:7
+[1]
+$ --test --test-reporter=junit a.js b.js
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="ok one" time="N" classname="test" file="DIR/a.js"/>
+	<!-- dia -->
+	<testcase name="bad one" time="N" classname="test" file="DIR/a.js" failure="Expected values to be strictly equal:&#10;&#10;'a' !== 'b'&#10;">
+		<failure type="testCodeFailure" message="Expected values to be strictly equal:&#10;&#10;'a' !== 'b'">
+Error: Expected values to be strictly equal:
+'a' !== 'b'
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError: Expected values to be strictly equal:
+  'a' !== 'b'
+      at DIR/a.js:1:146
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'a',
+    expected: 'b',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testsuite name="su" time="N" disabled="0" errors="0" tests="2" failures="0" skipped="1" hostname="">
+		<testcase name="in su" time="N" classname="test" file="DIR/a.js"/>
+		<testcase name="sk" time="N" classname="test" file="DIR/a.js">
+			<skipped type="skipped" message="s"/>
+		</testcase>
+	</testsuite>
+	<testsuite name="b" time="N" disabled="0" errors="0" tests="1" failures="0" skipped="0" hostname="">
+		<testcase name="c" time="N" classname="test" file="DIR/b.js"/>
+	</testsuite>
+	<!-- 'only' and 'runOnly' require the &#45;&#45;test-only command-line option. -->
+	<!-- tests 6 -->
+	<!-- suites 1 -->
+	<!-- pass 4 -->
+	<!-- fail 1 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 1 -->
+	<!-- todo 0 -->
+	<!-- duration_ms N -->
+</testsuites>
+[1]
+### run()
+$ r.mjs
+TestsStream
+pass ok a 0
+fail bad b b
+{
+  'test:enqueue': 3,
+  'test:dequeue': 3,
+  'test:complete': 3,
+  'test:start': 2,
+  'test:pass': 1,
+  'test:fail': 1,
+  'test:summary': 2,
+  'test:plan': 1,
+  'test:diagnostic': 8
+} undefined
+TAP version 13
+# Subtest: ok a
+ok 1 - ok a
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms N
+[Object: null prototype
+  tests: 2,
+  failed: 1,
+  passed: 1,
+  cancelled: 0,
+  skipped: 0,
+  todo: 0,
+  topLevel: 2,
+  suites: 0
+}
+ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type number (1)
+ERR_INVALID_ARG_TYPE The "options.watch" property must be of type boolean. Received type number (1)
+ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received type string ('x')
+ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received 'x'
+fine
+ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type number (1)
+ERR_OUT_OF_RANGE The value of "options.shard.index" is out of range. It must be >= 1 && <= 2. Received 3
+[0]
+### shards
+$ --test --test-shard=1/2
+✔ a.test.js (Nms)
+✔ c.test.js (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test --test-shard=2/2
+✔ b.test.js (Nms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### snapshots
+$ --test-update-snapshots s.js
+▶ a
+  ✔ b (Nms)
+✔ a (Nms)
+✔ file (Nms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ -p require('fs').readFileSync('s.js.snapshot','utf8')
+exports[`a 1`] = `
+{
+  "a": 1,
+  "b": [
+    "x",
+    "\`\${y}\\\\"
+  ]
+}
+`;
+exports[`a 2`] = `
+5
+`;
+exports[`a > b 1`] = `
+<text!>
+`;
+[0]
+$ s.js
+▶ a
+  ✔ b (Nms)
+✔ a (Nms)
+✔ file (Nms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### snapshots that differ
+$ s.js
+✖ a (Nms)
+✖ missing (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 0
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at s.js:1:35
+✖ a (Nms)
+  AssertionError: Expected values to be strictly equal:
+  + actual - expected
+  + '\n{\n  "a": 2\n}\n'
+  - '\n{\n  "a": 1\n}\n'
+                 ^
+      at DIR/s.js:1:59
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '\n{\n  "a": 2\n}\n',
+    expected: '\n{\n  "a": 1\n}\n',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+test at s.js:1:77
+✖ missing (Nms)
+  Error: Invalid state: Snapshot 'missing 1' not found in 'DIR/s.js.snapshot.' Missing snapshots can be generated by rerunning the command with the --test-update-snapshots flag.
+      at DIR/s.js:1:107
+    code: 'ERR_INVALID_STATE',
+    snapshot: 'missing 1',
+    filename: 'DIR/s.js.snapshot'
+  }
+[1]
+### assertions of ones own
+$ a.js
+✖ a (Nms)
+✖ b (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 0
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at a.js:1:132
+✖ a (Nms)
+  'plan expected 1 assertions but received 2'
+test at a.js:1:175
+✖ b (Nms)
+  Error: even
+      at DIR/a.js:1:112
+[1]
+### failure that is expected
+$ f.js
+✔ a (Nms) # EXPECTED FAILURE
+✖ b (Nms) # EXPECTED FAILURE
+✔ c (Nms) # EXPECTED FAILURE
+✔ d (Nms) # EXPECTED FAILURE
+✖ e (Nms) # EXPECTED FAILURE
+✔ f (Nms) # EXPECTED FAILURE
+ℹ tests 6
+ℹ suites 0
+ℹ pass 4
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at f.js:1:96
+✖ b (Nms) # EXPECTED FAILURE
+  'test was expected to fail but passed'
+test at f.js:1:231
+✖ e (Nms) # EXPECTED FAILURE
+  AssertionError: The input did not match the regular expression /yes/. Input:
+  'Error: no'
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: Error: no
+        at DIR/f.js:1:273
+    expected: /yes/,
+    operator: 'throws',
+    diff: 'simple'
+  }
+[1]
+### the exit code
+$ x.js
+✖ a (Nms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at x.js:1:40
+✖ a (Nms)
+  1
+[1]
+$ y.js
+✔ a (Nms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+exit 7
+[7]
+### a module
+$ m.mjs
+[
+  'after',      'afterEach',
+  'assert',     'before',
+  'beforeEach', 'default',
+  'describe',   'expectFailure',
+  'it',         'mock',
+  'only',       'run',
+  'skip',       'snapshot',
+  'suite',      'test',
+  'todo'
+] [ 'default', 'dot', 'junit', 'lcov', 'spec', 'tap' ]
+w
+after
+✔ waited (Nms)
+▶ d
+  ✔ e (Nms)
+✔ d (Nms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### when tests start
+$ a.mjs
+b
+c
+a
+✔ a (Nms)
+d
+e
+s
+✔ d (Nms)
+✔ s (Nms)
+g
+h
+j
+▶ f
+  ✔ g (Nms)
+i
+  ✔ i (Nms)
+✔ f (Nms)
+ℹ tests 5
+ℹ suites 1
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### hooks of a test
+$ h.js
+rbe
+tb
+body
+rae
+ta1
+ta2
+rbe
+rae
+rbe
+rae
+rbe
+rbe
+a
+rae
+late before
+rbe
+late be
+b
+rae
+rae
+b1
+b2
+rbe
+be1
+ae1
+rae
+ib
+rbe
+be1
+be2
+ae2
+ae1
+rae
+a1
+a2
+✔ no subtests (Nms)
+✖ after throws (Nms)
+✖ both throw (Nms)
+▶ late before
+  ✔ a (Nms)
+  ✔ b (Nms)
+✔ late before (Nms)
+▶ two
+  ✔ x (Nms)
+  ﹣ sk (Nms) # SKIP
+  ▶ in
+    ✔ y (Nms)
+  ✔ in (Nms)
+✔ two (Nms)
+▶ hook options
+  ✖ x
+✖ hook options (Nms)
+empty before
+empty after
+✔ empty (Nms)
+﹣ skipped (Nms) # SKIP
+rbe
+rae
+▶ todo
+  ⚠ x (Nms) # TODO
+✔ todo (Nms) # t
+rbe
+rae
+✔ with done (Nms)
+rbe
+rae
+✖ done twice (Nms)
+rbe
+rae
+✖ done and promise (Nms)
+hook done
+rbe
+rae
+▶ hook done
+  ✔ z (Nms)
+✔ hook done (Nms)
+ℹ tests 15
+ℹ suites 7
+ℹ pass 8
+ℹ fail 4
+ℹ cancelled 1
+ℹ skipped 1
+ℹ todo 1
+ℹ duration_ms N
+✖ failing tests:
+test at h.js:4:1
+✖ after throws (Nms)
+  Error: A
+      at DIR/h.js:4:46
+test at h.js:5:1
+✖ both throw (Nms)
+  Error: T
+      at DIR/h.js:5:67
+test at h.js:8:91
+✖ x
+  'test did not finish before its parent and was cancelled'
+test at h.js:8:1
+✖ hook options (Nms)
+  'test timed out after 10ms'
+test at h.js:11:33
+⚠ x (Nms) # TODO
+  1
+test at h.js:12:48
+✖ done twice (Nms)
+  'callback invoked multiple times'
+test at h.js:12:91
+✖ done and promise (Nms)
+  'passed a callback but also returned a Promise'
+[1]
+### a failing root hook with --test
+$ --test b.js
+✔ a (Nms)
+✖ DIR/b.js (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at b.js:1:41
+✖ DIR/b.js (Nms)
+  Error: A
+      at DIR/b.js:1:58
+[1]
+### skipping more
+$ --test-skip-pattern=x p.js
+✔ su (Nms)
+▶ q
+  ✔ y (Nms)
+✔ q (Nms)
+▶ in
+  ✔ two (Nms)
+✔ in (Nms)
+ℹ tests 3
+ℹ suites 2
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-skip-pattern=su p.js
+▶ q
+  ✔ y (Nms)
+  ✔ x (Nms)
+✔ q (Nms)
+▶ in
+  ✔ two (Nms)
+  ✔ x (Nms)
+✔ in (Nms)
+ℹ tests 5
+ℹ suites 1
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-name-pattern=^su$ p.js
+▶ su
+  ✔ x (Nms)
+  ✔ x2 (Nms)
+✔ su (Nms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ --test-name-pattern=in.two p.js
+ℹ tests 0
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### odd names and options
+$ n.js
+✔ named (Nms)
+✔ <anonymous> (Nms)
+✔ only name (Nms)
+✔ in options (Nms)
+﹣ o (Nms) # SKIP
+✔ <anonymous> (Nms)
+✔ <anonymous> (Nms)
+✔ x (Nms)
+✔ fnopt (Nms)
+✔ <anonymous> (Nms)
+✔ d (Nms)
+✔ todo without (Nms) # TODO
+﹣ skip (Nms) # SKIP
+✔ todo with (Nms) # TODO
+﹣ both (Nms) # s
+﹣ skip empty (Nms) # SKIP
+﹣ t.skip (Nms) # SKIP
+﹣ t.skip then throws (Nms) # s
+⚠ t.todo then throws (Nms) # s
+✔ tags (Nms)
+﹣ ds (Nms) # SKIP
+▶ dt
+  ✔ q (Nms) # TODO
+✔ dt (Nms) # TODO
+ℹ tests 19
+ℹ suites 4
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 6
+ℹ todo 4
+ℹ duration_ms N
+✖ failing tests:
+test at n.js:2:409
+﹣ t.skip then throws (Nms) # s
+  1
+test at n.js:2:463
+⚠ t.todo then throws (Nms) # s
+  1
+[0]
+### more of run()
+$ r.mjs
+setup true
+test:stdout "[ '--x', 'y' ] true\n" true
+found
+DIR/slow.mjs This operation was aborted testAborted
+slow test timed out after 200ms testTimeoutFailure undefined
+undefined undefined undefined {
+  tests: 2,
+  failed: 0,
+  passed: 1,
+  cancelled: 1,
+  skipped: 0,
+  todo: 0,
+  topLevel: 2,
+  suites: 0
+}
+undefined undefined undefined [Object: null prototype
+  tests: 2,
+  failed: 0,
+  passed: 1,
+  cancelled: 1,
+  skipped: 0,
+  todo: 0,
+  topLevel: 2,
+  suites: 0
+}
+[0]
+### values from a file
+$ --test --test-reporter=./rep.mjs v.js
+a: Error Expected values to be strictly equal:
+1 !== 2
+ | AssertionError: Expected values to be strictly equal: | Error ERR_ASSERTION 2
+m: Error mine | Mine: mine | Error undefined undefined
+s: Error str | 'str' | String undefined undefined
+o: Error { a: 1 } | { a: 1 } | Object undefined undefined
+f: Error [Function (anonymous)] | '[Function (anonymous)]' | String undefined undefined
+sy: Error Symbol(x) | Symbol(x) | Symbol undefined undefined
+fnexp: Error Expected values to be strictly equal:
++ actual - expected
++ [Function (anonymous)]
+- 5
+ | AssertionError: Expected values to be strictly equal: | Error ERR_ASSERTION 5
+u: Error undefined | undefined | undefined undefined undefined
+[1]
+### a mock through its options
+$ m.js
+1 1 true
+3 1
+[] false
+true
+TypeError ERR_INVALID_ARG_VALUE The property 'options.setter' cannot be used with 'options.getter'. Received true
+TypeError ERR_INVALID_ARG_VALUE The property 'options.getter' cannot be false. Received false
+TypeError ERR_INVALID_ARG_VALUE The property 'options.setter' cannot be false. Received false
+TypeError ERR_INVALID_ARG_TYPE The "implementation" argument must be of type function. Received type number (1)
+RangeError ERR_OUT_OF_RANGE The value of "onCall" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "methodName" argument must be one of type string or symbol. Received undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'methodName' must be a method. Received undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'propertyName' is not a property of the object. Received 'none'
+TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received null
+fine function
+5 1
+i o [ 'i', 'o' ]
+[1]
+### the scheduler
+$ m.js
+undefined
+✔ scheduler (Nms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+### timers left mocked
+$ m.js
+0
+✔ x (Nms)
+✔ y (Nms)
+✖ z (Nms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at m.js:1:117
+✖ z (Nms)
+  'test timed out after 30ms'
+[1]
+### wrong numbers
+$ m.js
+TypeError ERR_INVALID_ARG_VALUE The argument 'time' -1. Received 'positive integer'
+TypeError ERR_INVALID_ARG_TYPE The "initialTime" argument must be of type number. Received type string ('x')
+fine true
+fine true
+Error ERR_INVALID_STATE Invalid state: You should enable MockTimers first by calling the .enable function
+TypeError ERR_INVALID_ARG_VALUE The argument 'time' -1. Received 'positive integer'
+TypeError ERR_INVALID_ARG_TYPE The "time" argument must be of type number. Received type string ('a')
+fine true
+Error ERR_INVALID_STATE Invalid state: You should enable MockTimers first by calling the .enable function
+[0]
+### symbols of mocks
+$ m.js
+[1]
+### a rejected test promise and results
+$ r.js
+undefined
+undefined
+undefined
+undefined
+▶ a
+  ✖ b (Nms)
+  ﹣ c (Nms) # SKIP
+✖ a (Nms)
+✖ d (Nms)
+▶ s
+  ✖ i (Nms)
+✖ s (Nms)
+ℹ tests 5
+ℹ suites 1
+ℹ pass 0
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at r.js:1:83
+✖ b (Nms)
+  1
+test at r.js:1:197
+✖ d (Nms)
+  1
+test at r.js:1:258
+✖ i (Nms)
+  2
+[1]
+### assertions on t
+$ t.js
+deepEqual,deepStrictEqual,doesNotMatch,doesNotReject,doesNotThrow,equal,fail,ifError,match,notDeepEqual,notDeepStrictEqual,notEqual,notStrictEqual,partialDeepStrictEqual,rejects,strictEqual,throws,snapshot,fileSnapshot,ok
+✖ a (Nms)
+✖ b (Nms)
+✖ c (Nms)
+✖ d (Nms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 0
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at t.js:1:35
+✖ a (Nms)
+  TypeError: t.assert is not a function
+      at DIR/t.js:1:125
+test at t.js:1:137
+✖ b (Nms)
+  AssertionError: msg
+      at DIR/t.js:1:161
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 2,
+    operator: '==',
+    diff: 'simple'
+  }
+test at t.js:1:180
+✖ c (Nms)
+  AssertionError: The expression evaluated to a falsy value:
+    t.assert.ok(0)
+      at DIR/t.js:1:230
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 0,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+test at t.js:1:238
+✖ d (Nms)
+  AssertionError: Expected values to be strictly equal:
+  '1' !== 1
+      at DIR/t.js:1:262
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '1',
+    expected: 1,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+[1]
+### after the end
+$ a.js
+✔ a (Nms)
+true
+✔ w (Nms)
+ℹ Error: Test "a" at a.js:1:41 generated asynchronous activity after the test ended. This activity created the error "Error: late" and would have caused the test to fail, but instead triggered an uncaughtException event.
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[1]
+$ s.js
+function function function object
+▶ outer
+  ✔ global in test (Nms)
+  ▶ suite in test
+    ✔ x (Nms)
+  ✔ suite in test (Nms)
+✔ outer (Nms)
+▶ d
+  ✔ t (Nms)
+✔ d (Nms)
+✔ q (Nms)
+ℹ tests 4
+ℹ suites 3
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+[0]
+$ cb.js
+✖ cb (Nms)
+✖ p (Nms)
+✔ z (Nms)
+✖ done err (Nms)
+✖ done val (Nms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 1
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at cb.js:1:35
+✖ cb (Nms)
+  Error: in timer
+      at DIR/cb.js:1:78
+test at cb.js:1:106
+✖ p (Nms)
+  Error: in p
+      at DIR/cb.js:1:158
+test at cb.js:1:200
+✖ done err (Nms)
+  Error: d
+      at DIR/cb.js:1:231
+test at cb.js:1:248
+✖ done val (Nms)
+  'v'
+[1]
+### an assertion in a file
+$ --test o.js
+✖ deep (Nms)
+✖ long (Nms)
+✖ own (Nms)
+✖ cause (Nms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 0
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at o.js:1:66
+✖ deep (Nms)
+  AssertionError: Expected values to be strictly deep-equal:
+  + actual - expected
+    {
+      a: 1,
+      b: [
+        1,
+  +     2
+  -     3
+      ]
+    }
+      at DIR/o.js:1:90
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { a: 1, b: [ 1, 2 ] },
+    expected: { a: 1, b: [ 1, 3 ] },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+test at o.js:1:137
+✖ long (Nms)
+  AssertionError: Expected values to be strictly equal:
+  + actual - expected
+  + 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+  - 'y'
+      at DIR/o.js:1:161
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+    expected: 'y',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+test at o.js:1:196
+✖ own (Nms)
+  RangeError: r
+      at DIR/o.js:1:220
+    more: { a: { b: [Object] } },
+    m: Map(1) { 1 => { a: 1 } }
+  }
+test at o.js:1:297
+✖ cause (Nms)
+  Error: o
+      at DIR/o.js:1:321
+    cause]: TypeError: i
+        at DIR/o.js:1:342
+  }
+[1]
+### composed
+$ r.mjs
+✔ x (Nms)
+✖ y (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at q.mjs:1:49
+✖ y (Nms)
+  1
+✔ x (Nms)
+✖ y (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at q.mjs:1:49
+✖ y (Nms)
+  1
+TAP version 13
+# Subtest: x
+ok 1 - x
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: y
+not ok 2 - y
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/q.mjs:1:49'
+  failureType: 'testCodeFailure'
+  error: '1'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms N
+✔ x (Nms)
+✖ y (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+✖ failing tests:
+test at q.mjs:1:49
+✖ y (Nms)
+  1
+[3]
+### hooks fail in more ways
+$ --test-reporter=tap h.js
+after a
+ae
+TAP version 13
+# Subtest: a
+    # Subtest: x
+    not ok 1 - x
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/h.js:2:88'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    1..1
+not ok 1 - a
+  ---
+  duration_ms: N
+  type: 'suite'
+  location: 'DIR/h.js:2:1'
+  failureType: 'hookFailed'
+  error: 'B'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    at DIR/h.js:2:37
+  ...
+# Subtest: b
+    # Subtest: x
+    not ok 1 - x
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/h.js:3:92'
+      failureType: 'hookFailed'
+      error: 'BE'
+      code: 'ERR_TEST_FAILURE'
+      stack: |-
+        at DIR/h.js:3:41
+      ...
+    1..1
+not ok 2 - b
+  ---
+  duration_ms: N
+  type: 'suite'
+  location: 'DIR/h.js:3:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: c
+    # Subtest: s
+    not ok 1 - s
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/h.js:4:72'
+      failureType: 'hookFailed'
+      error: 'TBE'
+      code: 'ERR_TEST_FAILURE'
+      stack: |-
+        at DIR/h.js:4:45
+      ...
+    1..1
+not ok 3 - c
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/h.js:4:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: d
+    # Subtest: s
+    not ok 1 - s
+      ---
+      duration_ms: N
+      type: 'test'
+      location: 'DIR/h.js:5:67'
+      failureType: 'hookFailed'
+      error: 'TB'
+      code: 'ERR_TEST_FAILURE'
+      stack: |-
+        at DIR/h.js:5:41
+      ...
+    1..1
+not ok 4 - d
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/h.js:5:1'
+  failureType: 'testCodeFailure'
+  error: 'TB'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    at DIR/h.js:5:41
+  ...
+after e
+# Subtest: e
+not ok 5 - e
+  ---
+  duration_ms: N
+  type: 'test'
+  location: 'DIR/h.js:6:1'
+  failureType: 'testTimeoutFailure'
+  error: 'test timed out after 20ms'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: f
+    # Subtest: ok
+    ok 1 - ok
+      ---
+      duration_ms: N
+      type: 'test'
+      ...
+    1..1
+not ok 6 - f
+  ---
+  duration_ms: N
+  type: 'suite'
+  location: 'DIR/h.js:7:1'
+  failureType: 'hookFailed'
+  error: 'failed running after hook'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..6
+# tests 8
+# suites 3
+# pass 1
+# fail 5
+# cancelled 2
+# skipped 0
+# todo 0
+# duration_ms N
+[1]

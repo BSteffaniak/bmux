@@ -74,6 +74,8 @@ pub enum Program {
         print: bool,
         arguments: Vec<OsString>,
     },
+    /// Files of tests: patterns for their names.
+    Tests(Vec<OsString>),
 }
 
 impl Cli {

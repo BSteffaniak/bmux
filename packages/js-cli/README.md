@@ -22,8 +22,11 @@ and the prompt may be TypeScript as well.
 
 ## Test runners
 
-`bmux js` does not run the scripts of a `package.json`: `bmux js run test` looks for a file `test`.
-Name the program instead, as in `bmux js node_modules/.bin/jest`.
+`bmux js run test` runs the script `test` of the `package.json`; a runner can be named, too, as in
+`bmux js node_modules/.bin/jest`.
+
+- Node's own, `node:test`, works, in files that are run by themselves and with `node --test` in a
+  script. What it cannot do is [below](#node---test).
 
 - jest 29 works, with its workers, coverage, snapshots and the environment `jsdom`. Stacks name
   functions as this engine does, without the class (`toEqual`, not `Object.toEqual`).
@@ -91,8 +94,24 @@ This `node` takes Node's options and `NODE_OPTIONS`:
 - Those that change nothing here are accepted, as `--enable-source-maps` or
   `--experimental-vm-modules`.
 - Those that ask for something that is not there end it with exit code 9:
-  `--test`, `--inspect`, `--watch`, `--check`, `--loader`, `--conditions`,
+  `--inspect`, `--watch`, `--check`, `--loader`, `--conditions`,
   `--expose-gc` and profiles.
+
+### `node --test`
+
+It finds, runs and reports tests as Node 24.18 does, each file in a process of its own, with
+`--test-name-pattern`, `--test-skip-pattern`, `--test-only`, `--test-concurrency`,
+`--test-timeout`, `--test-isolation`, `--test-shard`, `--test-global-setup`,
+`--test-force-exit`, `--test-update-snapshots`, and `--test-reporter` with `spec` (which is the
+default), `tap`, `dot`, `junit` or a module, also several with `--test-reporter-destination`.
+
+- There is no coverage, so no `--experimental-test-coverage` and no reporter `lcov`; no
+  `--test-randomize`, `--test-rerun-failures` or `--watch`. They end with an error that says so.
+- `mock.module()` says that it is not available. As in Node, it is only there with
+  `--experimental-test-module-mocks`.
+- If a hook `after` of the file itself fails, the exit code is 1. In Node it is 0 when the file is
+  run without `--test`.
+- What a file told before it called `process.exit()` is reported; Node loses some of it.
 
 **An installed npm, npx, yarn, pnpm or corepack runs with the installed Node**,
 as do install scripts that it starts, so that it installs the same as ever. If
