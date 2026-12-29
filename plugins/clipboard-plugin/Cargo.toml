@@ -12,6 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_clipboard            = { workspace = true }
+bmux_clipboard_plugin_api = { workspace = true }
 bmux_codec                = { workspace = true }
 bmux_ipc                  = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
@@ -33,6 +34,7 @@ dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
     "bmux_clipboard/fail-on-warnings",
+    "bmux_clipboard_plugin_api/fail-on-warnings",
     "bmux_codec/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",

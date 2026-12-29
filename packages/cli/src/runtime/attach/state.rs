@@ -1282,6 +1282,9 @@ pub struct AttachViewState {
     /// the server shares this machine. Set from the live client at attach and
     /// on every reconnect; never from config, which a reload could change.
     pub(super) local_transport: bool,
+    /// The connection requires service contracts, as bterm's do: such an attachment has never
+    /// handed over its clipboard, and does not start to unasked.
+    pub(super) keeps_clipboard: bool,
     /// A read-only attachment (see `AttachTerminal::read_only`).
     pub read_only: bool,
     pub decoration_lifetime: Uuid,
@@ -1540,8 +1543,13 @@ pub struct ClipboardSyncState {
     pub attempt_at: Option<Instant>,
     pub activity_at: Option<Instant>,
     pub payload_hash: Option<String>,
+    /// Whether this connection's server has a clipboard of its own on this machine, once it was
+    /// asked.
+    pub wanted: Option<bool>,
     pub retry_after: Option<Instant>,
     pub consecutive_failures: u32,
+    /// The failures the log already warned of.
+    pub reported: BTreeSet<String>,
 }
 
 /// Decoded local clipboard payload produced by the off-thread reader.
@@ -1560,7 +1568,7 @@ pub(super) struct PendingClipboardRead {
     pub(super) started_at: Instant,
     pub(super) sync_config: ClipboardRemoteSyncConfig,
     pub(super) task:
-        switchy_async::task::JoinHandle<std::result::Result<ClipboardReadPayload, String>>,
+        switchy_async::task::JoinHandle<std::result::Result<Option<ClipboardReadPayload>, String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2101,6 +2109,7 @@ impl AttachViewState {
             committed_source: None,
             observation_only: false,
             local_transport: false,
+            keeps_clipboard: false,
             read_only: false,
             decoration_lifetime: Uuid::new_v4(),
             decoration_layout_revision: 0,
@@ -2771,6 +2780,7 @@ impl AttachViewState {
     #[must_use]
     pub const fn clipboard_remote_sync_focus_lazy_enabled(&self) -> bool {
         self.local_transport
+            && !self.keeps_clipboard
             && self.can_write
             && !self.observation_only
             && self.clipboard_remote_sync.enabled
@@ -3404,6 +3414,9 @@ mod tests {
         assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
         assert!(!state.should_trigger_activity_clipboard_sync(t0 + Duration::from_secs(3600)));
         state.local_transport = true;
+        state.keeps_clipboard = true;
+        assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
+        state.keeps_clipboard = false;
         state.can_write = false;
         assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
         state.can_write = true;

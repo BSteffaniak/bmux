@@ -221,15 +221,41 @@ impl Drop for Allocation {
     }
 }
 
-fn png_format() -> Result<u32, ClipboardError> {
-    let name = [80_u16, 78, 71, 0];
-    // SAFETY: name is a NUL-terminated UTF-16 string.
-    let format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+fn registered_format(name: &str) -> Result<u32, ClipboardError> {
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: wide is a NUL-terminated UTF-16 string.
+    let format = unsafe { RegisterClipboardFormatW(wide.as_ptr()) };
     if format == 0 {
-        Err(system_error("RegisterClipboardFormatW(PNG)"))
+        Err(system_error(&format!("RegisterClipboardFormatW({name})")))
     } else {
         Ok(format)
     }
+}
+
+fn png_format() -> Result<u32, ClipboardError> {
+    registered_format("PNG")
+}
+
+/// Whether a program excluded the clipboard's contents from being kept or passed on: by a format
+/// that says so by being there, or by one that holds the number 0.
+pub(super) fn holds_secret() -> Result<bool, ClipboardError> {
+    let open = OpenClipboardGuard::new()?;
+    for name in [
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "Clipboard Viewer Ignore",
+    ] {
+        // SAFETY: Asking for a format takes no pointer.
+        if unsafe { IsClipboardFormatAvailable(registered_format(name)?) } != 0 {
+            return Ok(true);
+        }
+    }
+    for name in ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+        let allowed = open.read(registered_format(name)?)?;
+        if allowed.is_some_and(|value| value.iter().take(4).all(|byte| *byte == 0)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn copy_text(text: &str) -> Result<(), ClipboardError> {

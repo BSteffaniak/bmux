@@ -48,6 +48,7 @@ bmux_cli_output                 = { workspace = true }
 bmux_cli_schema                 = { workspace = true }
 bmux_client                     = { workspace = true }
 bmux_clients_plugin_api         = { workspace = true }
+bmux_clipboard_plugin_api       = { workspace = true }
 bmux_codec                      = { workspace = true }
 bmux_color                      = { workspace = true }
 bmux_config                     = { workspace = true }
@@ -411,6 +412,7 @@ fail-on-warnings = [
     "bmux_application_resurrection_plugin?/fail-on-warnings",
     "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_clients_plugin_api/fail-on-warnings",
+    "bmux_clipboard_plugin_api/fail-on-warnings",
     "bmux_clipboard/fail-on-warnings",
     "bmux_codec/fail-on-warnings",
     "bmux_context_state/fail-on-warnings",

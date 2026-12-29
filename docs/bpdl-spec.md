@@ -1125,7 +1125,7 @@ pub mod declaration {
 // Package in the plugin crate itself.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
-        source: "bpdl/clipboard-plugin.bpdl",
+        source: "bpdl/ssh-plugin.bpdl",
         manifest: true,
     }
 }

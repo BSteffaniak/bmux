@@ -180,6 +180,7 @@ members = [
     "plugins/clients-plugin",
     "plugins/clients-plugin-api",
     "plugins/clipboard-plugin",
+    "plugins/clipboard-plugin-api",
     "plugins/cluster-plugin",
     "plugins/cluster-plugin-api",
     "plugins/cluster-plugin-client",
@@ -531,6 +532,7 @@ bmux_application_resurrection_plugin_api = { version = "0.0.1-alpha.5", default-
 bmux_clients_plugin                      = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/clients-plugin" }
 bmux_clients_plugin_api                  = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/clients-plugin-api" }
 bmux_clipboard_plugin                    = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/clipboard-plugin" }
+bmux_clipboard_plugin_api                = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/clipboard-plugin-api" }
 bmux_cluster_plugin                      = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/cluster-plugin" }
 bmux_cluster_plugin_api                  = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/cluster-plugin-api" }
 bmux_cluster_plugin_client               = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/cluster-plugin-client" }

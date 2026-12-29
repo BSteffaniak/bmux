@@ -2,6 +2,8 @@
 
 use crate::ClipboardError;
 
+pub mod place;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeImage {
     pub(super) width: usize,
@@ -46,6 +48,9 @@ mod platform {
         Err(unavailable())
     }
     pub fn read_text() -> Result<Option<String>, ClipboardError> {
+        Err(unavailable())
+    }
+    pub fn holds_secret() -> Result<bool, ClipboardError> {
         Err(unavailable())
     }
     pub fn copy_image(_: &NativeImage) -> Result<(), ClipboardError> {
@@ -159,6 +164,21 @@ pub fn read_primary_text() -> Result<Option<String>, ClipboardError> {
 /// Returns the platform error if the clipboard cannot be read.
 pub fn read_text() -> Result<Option<String>, ClipboardError> {
     platform::read_text()
+}
+
+/// This start of the system, by the name the kernel gave it.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn boot_session() -> Option<String> {
+    platform::boot_session()
+}
+
+/// Whether a program marked the clipboard's contents as secret.
+///
+/// # Errors
+/// Returns the platform error if the clipboard cannot be read.
+pub fn holds_secret() -> Result<bool, ClipboardError> {
+    platform::holds_secret()
 }
 
 pub fn copy_image(image: &NativeImage) -> Result<(), ClipboardError> {

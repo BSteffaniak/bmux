@@ -106,6 +106,16 @@ pub fn read_text() -> Result<Option<String>, ClipboardError> {
         .map(|bytes| String::from_utf8(bytes).map_err(|e| failure("native-unix", e.to_string())))
         .transpose()
 }
+/// Whether the clipboard offers the format that marks secrets.
+pub fn holds_secret() -> Result<bool, ClipboardError> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        match wayland::holds_secret() {
+            Err(_) if std::env::var_os("DISPLAY").is_some() => {}
+            result => return result,
+        }
+    }
+    x11::holds_secret()
+}
 pub fn copy_image(image: &NativeImage) -> Result<(), ClipboardError> {
     let (width, height) = (u32::try_from(image.width), u32::try_from(image.height));
     let (Ok(width), Ok(height)) = (width, height) else {

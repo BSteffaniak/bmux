@@ -1396,12 +1396,18 @@ pub enum ClipboardCopyToTerminal {
     Never,
 }
 
-/// Remote clipboard sync policy and limits.
+/// Handing this machine's clipboard to the server it is attached to, so that programs in panes
+/// can paste it.
+///
+/// Only a server on this machine that uses another clipboard, such as that of another login or
+/// display, is given it, and only by an attach that may type. What a password manager marked as
+/// secret is never handed over. On Windows, which cannot tell a server on another machine, nothing
+/// is. See `docs/clipboard-sync.md`.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
 #[config_doc(reload = "live")]
 #[serde(default)]
 pub struct ClipboardRemoteSyncConfig {
-    /// Enable client-to-remote clipboard sync.
+    /// Hand over the clipboard, on attaching, on focus and on the first input after a pause.
     pub enabled: bool,
     /// Sync trigger mode.
     pub mode: ClipboardRemoteSyncMode,

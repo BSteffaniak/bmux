@@ -2918,6 +2918,7 @@ fn emit_attach_plugin_command_timing(
 }
 
 use bmux_clients_plugin_api::{clients_state, clients_state::ClientSummary};
+use bmux_clipboard_plugin_api::{clipboard_location, clipboard_read, clipboard_remote_sync_v2};
 use bmux_contexts_plugin_api::{
     contexts_state, contexts_state::ContextSummary as PluginContextSummary,
 };
@@ -8523,6 +8524,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         copy_place,
     );
     view_state.local_transport = local_transport;
+    view_state.keeps_clipboard =
+        bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(&client);
     view_state.outer_paste_capture_enabled =
         outer_paste_capture_enabled(attach_config.behavior.bracketed_paste);
     // Register the generic attach-layout state channel so any plugin
@@ -11321,7 +11324,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         // A different kind of link: nothing the old one was sent carries over.
         view_state.clipboard_sync_state = super::state::ClipboardSyncState::default();
     }
+    // Another server may have been started from another desktop.
+    view_state.clipboard_sync_state.wanted = None;
     view_state.local_transport = local_transport;
+    view_state.keeps_clipboard =
+        bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(&client);
     outage.settle_viewport(terminal)?;
     let released = std::mem::take(&mut outage.released);
     let typed_input_dropped = outage.typed_input_dropped;
@@ -20650,41 +20657,6 @@ pub fn attach_view_event_matches_target(
     event_session_id == view_state.attached_id
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ClipboardRemotePayloadV1Request {
-    mime: String,
-    #[serde(with = "bmux_codec::serde_bytes_vec")]
-    bytes: Vec<u8>,
-    text: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ClipboardRemotePayloadV2Request {
-    mime: String,
-    #[serde(with = "bmux_codec::serde_bytes_vec")]
-    bytes: Vec<u8>,
-    text: Option<String>,
-    source: String,
-    attempts: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ClipboardRemoteMaterializeV1Response {
-    mime: String,
-    bytes_len: usize,
-    path: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ClipboardRemoteMaterializeV2Response {
-    mime: String,
-    bytes_len: usize,
-    path: Option<String>,
-    clipboard_written: bool,
-    backend: Option<String>,
-    warning: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClipboardSyncTrigger {
     Connect,
@@ -20767,7 +20739,9 @@ fn schedule_remote_clipboard_sync(
     if !view_state.clipboard_remote_sync_focus_lazy_enabled() {
         return;
     }
-    if view_state.pending_clipboard_read.is_some() {
+    if view_state.pending_clipboard_read.is_some()
+        || view_state.clipboard_sync_state.wanted == Some(false)
+    {
         return;
     }
     if view_state
@@ -20809,10 +20783,15 @@ fn schedule_remote_clipboard_sync(
     });
 }
 
-/// What this machine's clipboard holds.
-fn read_local_clipboard(prefer_image: bool) -> std::result::Result<ClipboardReadPayload, String> {
-    let read_result =
-        bmux_clipboard::read_payload_detailed(prefer_image).map_err(|error| error.to_string())?;
+/// What this machine's clipboard holds, unless that is marked as secret.
+fn read_local_clipboard(
+    prefer_image: bool,
+) -> std::result::Result<Option<ClipboardReadPayload>, String> {
+    let Some(read_result) =
+        bmux_clipboard::read_payload_to_share(prefer_image).map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
     let source = read_result.source.as_str().to_string();
     let attempts = read_result.report.attempts_summary();
     let payload = read_result.payload;
@@ -20821,13 +20800,13 @@ fn read_local_clipboard(prefer_image: bool) -> std::result::Result<ClipboardRead
         bmux_clipboard::ClipboardPayload::Text(text) => (text.as_bytes().to_vec(), Some(text)),
         bmux_clipboard::ClipboardPayload::ImagePng(bytes) => (bytes, None),
     };
-    Ok(ClipboardReadPayload {
+    Ok(Some(ClipboardReadPayload {
         mime,
         bytes,
         text,
         source,
         attempts,
-    })
+    }))
 }
 
 async fn complete_remote_clipboard_sync(
@@ -20835,7 +20814,7 @@ async fn complete_remote_clipboard_sync(
     view_state: &mut AttachViewState,
     pending: PendingClipboardRead,
     task_result: std::result::Result<
-        std::result::Result<ClipboardReadPayload, String>,
+        std::result::Result<Option<ClipboardReadPayload>, String>,
         switchy_async::task::JoinError,
     >,
 ) {
@@ -20876,7 +20855,8 @@ async fn complete_remote_clipboard_sync(
             state.consecutive_failures = state.consecutive_failures.saturating_add(1);
             let retry_delay = clipboard_failure_retry_delay(state.consecutive_failures);
             state.retry_after = completed_at.checked_add(retry_delay);
-            if state.consecutive_failures == 1 {
+            // An error names what failed, never what the clipboard holds.
+            if state.reported.len() < 16 && state.reported.insert(error.to_string()) {
                 switchy_log::warn!(
                     error = %error,
                     retry_after_secs = retry_delay.as_secs(),
@@ -20902,19 +20882,29 @@ async fn complete_remote_clipboard_sync_in_span(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
     sync: &bmux_config::ClipboardRemoteSyncConfig,
-    read_result: Result<ClipboardReadPayload>,
+    read_result: Result<Option<ClipboardReadPayload>>,
 ) -> Result<()> {
-    let ClipboardReadPayload {
+    let Some(ClipboardReadPayload {
         mime,
         bytes,
         text,
         source,
         attempts,
-    } = read_result?;
+    }) = read_result?
+    else {
+        switchy_log::debug!(
+            "remote clipboard sync skipped: nothing to hand over, or marked as secret"
+        );
+        return Ok(());
+    };
     // Checked again here: the link or the attachment's role may have changed
     // while the clipboard was being read.
     if !view_state.clipboard_remote_sync_focus_lazy_enabled() || !client.is_local_transport() {
         switchy_log::debug!("remote clipboard sync skipped: not a writable local connection");
+        return Ok(());
+    }
+    let time = Duration::from_millis(sync.request_timeout_ms.max(1));
+    if !server_wants_clipboard(client, view_state, time).await? {
         return Ok(());
     }
     let bytes_len = bytes.len();
@@ -20951,7 +20941,6 @@ async fn complete_remote_clipboard_sync_in_span(
     let payload_hash = clipboard_payload_hash(&mime, &bytes);
     if view_state.clipboard_sync_state.payload_hash.as_deref() == Some(payload_hash.as_str()) {
         switchy_log::debug!(
-            hash = %payload_hash,
             mime,
             bytes_len,
             source,
@@ -20960,112 +20949,111 @@ async fn complete_remote_clipboard_sync_in_span(
         );
         return Ok(());
     }
-    let request_v2 = ClipboardRemotePayloadV2Request {
-        mime: mime.clone(),
-        bytes: bytes.clone(),
-        text: text.clone(),
-        source: source.clone(),
-        attempts: attempts.clone(),
-    };
+    // A program may offer the same contents in more formats than are handed over: the clipboard
+    // is only taken from it for something else.
+    let held = switchy_async::time::timeout(
+        time,
+        clipboard_read::client::read_payload(client, mime == "image/png"),
+    )
+    .await;
+    if held.is_ok_and(|held| held.is_ok_and(|held| held.mime == mime && held.bytes == bytes)) {
+        switchy_log::debug!(
+            mime,
+            bytes_len,
+            "remote clipboard already holds the payload"
+        );
+        view_state.clipboard_sync_state.payload_hash = Some(payload_hash);
+        return Ok(());
+    }
     switchy_log::debug!(
-        hash = %payload_hash,
-        mime = request_v2.mime.as_str(),
+        mime,
         bytes_len,
         source,
         attempts = %attempts,
         protocol = "v2",
         "remote clipboard materialization invoke started"
     );
-    let v2_payload = bmux_plugin_sdk::encode_service_message(&request_v2)
-        .context("encoding clipboard sync v2 payload")?;
-    let v2_future = client.invoke_service_raw(
-        "bmux.clipboard.remote_sync",
-        InvokeServiceKind::Command,
-        "clipboard-remote-sync/v2",
-        "materialize_payload",
-        v2_payload,
-    );
-    let v2_result = switchy_async::time::timeout(
-        Duration::from_millis(sync.request_timeout_ms.max(1)),
-        v2_future,
+    let materialized = switchy_async::time::timeout(
+        time,
+        clipboard_remote_sync_v2::client::materialize_payload(
+            client,
+            mime.clone(),
+            bytes,
+            text,
+            source.clone(),
+            attempts.clone(),
+        ),
     )
     .await
-    .context("remote clipboard sync timed out")?;
-
-    let (protocol, path, clipboard_written, warning) = match v2_result {
-        Ok(response_bytes) => {
-            let response: ClipboardRemoteMaterializeV2Response =
-                bmux_plugin_sdk::decode_service_message(&response_bytes)
-                    .context("decoding clipboard materialize v2 response")?;
-            (
-                "v2",
-                response.path,
-                Some(response.clipboard_written),
-                response.warning,
-            )
-        }
-        Err(error) if error.is_service_absent() => {
-            switchy_log::debug!(
-                error = %error,
-                protocol = "v1",
-                "remote clipboard v2 unavailable; falling back to v1"
-            );
-            let request_v1 = ClipboardRemotePayloadV1Request {
-                mime: mime.clone(),
-                bytes,
-                text,
-            };
-            let v1_payload = bmux_plugin_sdk::encode_service_message(&request_v1)
-                .context("encoding clipboard sync v1 payload")?;
-            let v1_future = client.invoke_service_raw(
-                "bmux.clipboard.remote_sync",
-                InvokeServiceKind::Command,
-                "clipboard-remote-sync/v1",
-                "materialize_payload",
-                v1_payload,
-            );
-            let response_bytes = switchy_async::time::timeout(
-                Duration::from_millis(sync.request_timeout_ms.max(1)),
-                v1_future,
-            )
-            .await
-            .context("remote clipboard sync timed out")?
-            .map_err(bmux_error::Error::new)?;
-            let response: ClipboardRemoteMaterializeV1Response =
-                bmux_plugin_sdk::decode_service_message(&response_bytes)
-                    .context("decoding clipboard materialize v1 response")?;
-            ("v1", response.path, None, None)
-        }
-        Err(error) => return Err(bmux_error::Error::new(error)),
-    };
-    view_state.clipboard_sync_state.payload_hash = Some(payload_hash.clone());
-    if clipboard_written.unwrap_or(true) {
+    .context("remote clipboard sync timed out")?
+    .map_err(bmux_error::Error::new)?;
+    view_state.clipboard_sync_state.payload_hash = Some(payload_hash);
+    if materialized.clipboard_written {
         switchy_log::info!(
-            hash = %payload_hash,
             mime,
             bytes_len,
             source,
             attempts = %attempts,
-            protocol,
-            remote_clipboard_written = clipboard_written.map_or("unknown", |written| if written { "true" } else { "false" }),
-            fallback_path = path.as_deref().unwrap_or(""),
+            protocol = "v2",
+            remote_clipboard_written = "true",
+            fallback_path = materialized.path.as_deref().unwrap_or(""),
             "remote clipboard sync completed"
         );
     } else {
         switchy_log::warn!(
-            hash = %payload_hash,
             mime,
             bytes_len,
             source,
             attempts = %attempts,
-            protocol,
+            protocol = "v2",
             remote_clipboard_written = "false",
-            fallback_path = path.as_deref().unwrap_or(""),
-            warning = warning.as_deref().unwrap_or(""),
+            fallback_path = materialized.path.as_deref().unwrap_or(""),
+            warning = materialized.warning.as_deref().unwrap_or(""),
             "remote clipboard sync completed without OS clipboard write"
         );
     }
     Ok(())
+}
+
+/// Whether `theirs` is on the machine `mine` is on, and not known to be the same clipboard. A
+/// machine that cannot be told, as on Windows, may be another one.
+fn is_another_clipboard_here(
+    mine: &clipboard_location::Location,
+    theirs: &clipboard_location::Location,
+) -> bool {
+    mine.machine.is_some()
+        && theirs.machine == mine.machine
+        && (theirs.desktop.is_none() || theirs.desktop != mine.desktop)
+}
+
+/// Whether the server is on this machine and uses another clipboard than this process does,
+/// asked once per connection. A local socket does not say so: it can be forwarded.
+async fn server_wants_clipboard(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    time: Duration,
+) -> Result<bool> {
+    if let Some(wanted) = view_state.clipboard_sync_state.wanted {
+        return Ok(wanted);
+    }
+    let theirs = switchy_async::time::timeout(time, clipboard_location::client::locate(client))
+        .await
+        .context("asking where the server's clipboard is timed out")?;
+    let wanted = match theirs {
+        Ok(theirs) => {
+            let mine = clipboard_location::Location {
+                machine: bmux_clipboard::machine(),
+                desktop: bmux_clipboard::desktop(),
+            };
+            is_another_clipboard_here(&mine, &theirs)
+        }
+        // An older server does not say where it is.
+        Err(error) if error.is_service_absent() => false,
+        Err(error) => return Err(bmux_error::Error::new(error)),
+    };
+    switchy_log::debug!(wanted, "server asked where its clipboard is");
+    view_state.clipboard_sync_state.wanted = Some(wanted);
+    Ok(wanted)
 }
 
 fn clipboard_payload_hash(mime: &str, bytes: &[u8]) -> String {
@@ -39215,6 +39203,33 @@ mod tests {
         assert!(!is_client_owned_channel(
             bmux_tabs_plugin_api::tabs_list::STATE_KIND.as_str()
         ));
+    }
+
+    #[test]
+    fn only_another_clipboard_on_this_machine_is_given_this_one() {
+        let at = |machine: Option<&str>, desktop: Option<&str>| clipboard_location::Location {
+            machine: machine.map(str::to_owned),
+            desktop: desktop.map(str::to_owned),
+        };
+        let mine = at(Some("here"), Some("one"));
+        for (theirs, given) in [
+            (at(Some("here"), Some("one")), false),
+            (at(Some("here"), Some("two")), true),
+            (at(Some("here"), None), true),
+            (at(Some("elsewhere"), Some("one")), false),
+            (at(Some("elsewhere"), Some("two")), false),
+            (at(None, None), false),
+        ] {
+            assert_eq!(
+                is_another_clipboard_here(&mine, &theirs),
+                given,
+                "{theirs:?}"
+            );
+        }
+        // Windows cannot tell its machine: two that cannot may be two machines.
+        for theirs in [at(None, None), at(Some("here"), None)] {
+            assert!(!is_another_clipboard_here(&at(None, None), &theirs));
+        }
     }
 
     #[test]

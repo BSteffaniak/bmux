@@ -216,6 +216,7 @@ impl X {
             "CLIPBOARD",
             "PRIMARY",
             "CLIPBOARD_MANAGER",
+            crate::shared::SECRET_FORMAT,
             "SAVE_TARGETS",
             "TARGETS",
             "INCR",
@@ -634,6 +635,31 @@ impl X {
             }
         }
     }
+    /// The formats `selection`'s owner offers, unless it does not say.
+    fn offered(&mut self, selection: u32) -> Result<Option<Vec<u32>>, ClipboardError> {
+        match self.fetch(self.atom("TARGETS"), selection)? {
+            Some((32, bytes)) if bytes.len().is_multiple_of(4) => Ok(Some(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|bytes| word(bytes, 0))
+                    .collect(),
+            )),
+            Some(_) => Err(native_error("invalid TARGETS property")),
+            None => Ok(None),
+        }
+    }
+    fn holds_secret(&mut self) -> Result<bool, ClipboardError> {
+        let selection = self.atom("CLIPBOARD");
+        let owner = self.owner(selection)?;
+        if owner == 0 || owner == self.window {
+            return Ok(false);
+        }
+        let secret = self.atom(crate::shared::SECRET_FORMAT);
+        let offered = self.offered(selection)?;
+        Ok(offered.is_some_and(|formats| formats.contains(&secret)))
+    }
     fn get(&mut self, image: bool, primary: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
         let selection = self.atom(if primary { "PRIMARY" } else { "CLIPBOARD" });
         let owner = self.owner(selection)?;
@@ -646,18 +672,7 @@ impl X {
             }
             return Ok(local_content(self.content.as_ref(), image));
         }
-        let offered = match self.fetch(self.atom("TARGETS"), selection)? {
-            Some((32, bytes)) if bytes.len().is_multiple_of(4) => Some(
-                bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|bytes| word(bytes, 0))
-                    .collect::<Vec<_>>(),
-            ),
-            Some(_) => return Err(native_error("invalid TARGETS property")),
-            None => None,
-        };
+        let offered = self.offered(selection)?;
         let candidates: Vec<&str> = if image {
             vec!["image/png"]
         } else {
@@ -808,14 +823,12 @@ type Reply = mpsc::SyncSender<Result<Option<Vec<u8>>, ClipboardError>>;
 enum Command {
     Set(Vec<u8>, bool, bool, Reply),
     Get(bool, bool, Reply),
+    /// Answered with something when the clipboard holds a secret.
+    HoldsSecret(Reply),
     Shutdown(Reply),
 }
 static WORKER: OnceLock<Mutex<Option<wake::CommandSender<Command>>>> = OnceLock::new();
-fn request(
-    bytes: Option<Vec<u8>>,
-    image: bool,
-    primary: bool,
-) -> Result<Option<Vec<u8>>, ClipboardError> {
+fn request(command: impl FnOnce(Reply) -> Command) -> Result<Option<Vec<u8>>, ClipboardError> {
     let mut worker = WORKER
         .get_or_init(|| Mutex::new(None))
         .lock()
@@ -843,6 +856,10 @@ fn request(
                         }
                         Ok(Command::Get(image, primary, reply)) => {
                             let _ = reply.send(x.get(image, primary));
+                        }
+                        Ok(Command::HoldsSecret(reply)) => {
+                            let secret = x.holds_secret();
+                            let _ = reply.send(secret.map(|secret| secret.then(Vec::new)));
                         }
                         Ok(Command::Shutdown(reply)) => {
                             let result = x.handoff().map(|()| None);
@@ -877,10 +894,7 @@ fn request(
         *worker = Some(sender);
     }
     let (sender, receiver) = mpsc::sync_channel(1);
-    let command = match bytes {
-        Some(bytes) => Command::Set(bytes, image, primary, sender),
-        None => Command::Get(image, primary, sender),
-    };
+    let command = command(sender);
     if worker
         .as_ref()
         .expect("initialized worker")
@@ -936,18 +950,22 @@ pub fn shutdown() -> Result<(), ClipboardError> {
     result
 }
 pub fn write(bytes: Vec<u8>, image: bool) -> Result<(), ClipboardError> {
-    request(Some(bytes), image, false).map(|_| ())
+    request(|reply| Command::Set(bytes, image, false, reply)).map(|_| ())
 }
 pub fn read(image: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
-    request(None, image, false)
+    request(|reply| Command::Get(image, false, reply))
+}
+/// Whether the clipboard offers the format that marks secrets.
+pub fn holds_secret() -> Result<bool, ClipboardError> {
+    request(Command::HoldsSecret).map(|secret| secret.is_some())
 }
 /// Own the primary selection (what middle-click pastes) with `text`.
 pub fn write_primary(text: Vec<u8>) -> Result<(), ClipboardError> {
-    request(Some(text), false, true).map(|_| ())
+    request(|reply| Command::Set(text, false, true, reply)).map(|_| ())
 }
 /// The primary selection's text.
 pub fn read_primary() -> Result<Option<Vec<u8>>, ClipboardError> {
-    request(None, false, true)
+    request(|reply| Command::Get(false, true, reply))
 }
 #[cfg(test)]
 mod tests {

@@ -48,7 +48,7 @@ pub(crate) enum Connection {
     },
     Tls(bmux_presenter_runtime::transport::Client),
     Bmux {
-        client: bmux_client::BmuxClient,
+        client: Box<bmux_client::BmuxClient>,
         host: String,
         participant: String,
     },
@@ -70,7 +70,7 @@ impl Connection {
                 host,
                 participant,
             } => {
-                let s = view::client::snapshot(client, host.clone(), participant.clone())
+                let s = view::client::snapshot(client.as_mut(), host.clone(), participant.clone())
                     .await?
                     .map_err(|e| bmux_error::err!("{e:?}"))?;
                 decode(s)
@@ -103,7 +103,7 @@ impl Connection {
                 host,
                 participant,
             } => match view::client::poll(
-                client,
+                client.as_mut(),
                 host.clone(),
                 participant.clone(),
                 Some(wire(cursor)),
@@ -183,7 +183,7 @@ impl Connection {
                     },
                 };
                 let ack = view::client::submit(
-                    client,
+                    client.as_mut(),
                     host.clone(),
                     participant.clone(),
                     action_id,
@@ -267,7 +267,7 @@ impl Connection {
                         participant,
                     } => {
                         let chunk = view::client::asset(
-                            client,
+                            client.as_mut(),
                             host.clone(),
                             participant.clone(),
                             info.id.clone(),
@@ -325,7 +325,7 @@ impl Connection {
             participant,
         } = self
         {
-            let _ = view::client::leave(client, host.clone(), participant.clone()).await;
+            let _ = view::client::leave(client.as_mut(), host.clone(), participant.clone()).await;
         }
     }
 }
@@ -380,7 +380,7 @@ pub(crate) async fn connect(
             .map_err(|e| bmux_error::err!("{e:?}"))?;
         (
             Connection::Bmux {
-                client,
+                client: Box::new(client),
                 host: host.to_owned(),
                 participant: auth.id,
             },

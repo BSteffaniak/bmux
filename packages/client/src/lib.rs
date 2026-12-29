@@ -63,7 +63,7 @@ use bmux_plugin_sdk::{
     TransportFailure as TypedTransportFailure, TypedDispatchClient, TypedDispatchClientError,
     TypedDispatchClientResult, TypedServiceClientError,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use switchy_error_derive::Error;
 use switchy_log::{debug, trace, warn};
@@ -299,6 +299,7 @@ impl ClientError {
 #[derive(Debug)]
 pub struct BmuxClient {
     checked_service_contracts: bool,
+    refused_calls: RefusedCalls,
     /// Set when a transport connector opened this client; `None` is the local
     /// socket default.
     transport_origin: Option<TransportOrigin>,
@@ -471,6 +472,7 @@ impl BmuxClient {
             principal_id,
             negotiated_protocol: None,
             checked_service_contracts: false,
+            refused_calls: RefusedCalls::default(),
             transport_origin: None,
             locality,
             transport_failure: TransportFailure::default(),
@@ -734,8 +736,13 @@ impl BmuxClient {
         result
     }
 
+    fn admit(&mut self, request: &Request) -> Result<()> {
+        self.refused_calls
+            .admit(self.checked_service_contracts, request)
+    }
+
     async fn request_raw_unobserved(&mut self, request: Request) -> Result<Response> {
-        validate_service_representation(self.checked_service_contracts, &request)?;
+        self.admit(&request)?;
         let request_id = self.take_request_id();
         let request_kind = request_kind_name(&request);
         let request_detail = request_detail(&request);
@@ -945,6 +952,49 @@ fn map_client_error(
     }
 }
 
+/// The interfaces and operations a client already said it refused.
+#[derive(Debug, Default)]
+struct RefusedCalls(Option<Box<KnownCalls>>);
+
+#[derive(Debug, Default)]
+struct KnownCalls(BTreeSet<(String, String)>);
+
+impl RefusedCalls {
+    /// Refuse a service call that this connection's contract requirement does not allow. That is a
+    /// mistake in this program, which its callers may take for an optional service that is missing:
+    /// the log names each kind of call once.
+    fn admit(&mut self, required: bool, request: &Request) -> Result<()> {
+        let result = validate_service_representation(required, request);
+        if let Err(error) = &result {
+            let calls: Vec<(&str, &str)> = match request {
+                Request::InvokeService {
+                    interface_id,
+                    operation,
+                    ..
+                } => vec![(interface_id, operation)],
+                Request::InvokeServicePipeline { pipeline } => pipeline
+                    .steps
+                    .iter()
+                    .filter(|step| validate_step(step).is_err())
+                    .map(|step| (step.interface_id.as_str(), step.operation.as_str()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (interface, operation) in calls {
+                if self
+                    .0
+                    .get_or_insert_default()
+                    .0
+                    .insert((interface.to_owned(), operation.to_owned()))
+                {
+                    warn!(interface, operation, %error, "service call not sent: it lacks its contract");
+                }
+            }
+        }
+        result
+    }
+}
+
 fn validate_service_representation(required: bool, request: &Request) -> Result<()> {
     if !required {
         return Ok(());
@@ -956,23 +1006,21 @@ fn validate_service_representation(required: bool, request: &Request) -> Result<
             ..
         } => validate_checked_payload(interface_id, payload),
         Request::InvokeServicePipeline { pipeline } => {
-            for step in &pipeline.steps {
-                match &step.payload {
-                    bmux_ipc::ServicePipelinePayload::Encoded { payload } => {
-                        validate_checked_payload(&step.interface_id, payload)?;
-                    }
-                    bmux_ipc::ServicePipelinePayload::JsonTemplate { .. } => {
-                        return Err(ClientError::ServerError {
-                            code: ErrorCode::UnsupportedRepresentation,
-                            message: "checked pipelines require invocation-bound encoded steps"
-                                .into(),
-                        });
-                    }
-                }
-            }
-            Ok(())
+            pipeline.steps.iter().try_for_each(validate_step)
         }
         _ => Ok(()),
+    }
+}
+
+fn validate_step(step: &bmux_ipc::ServicePipelineStep) -> Result<()> {
+    match &step.payload {
+        bmux_ipc::ServicePipelinePayload::Encoded { payload } => {
+            validate_checked_payload(&step.interface_id, payload)
+        }
+        bmux_ipc::ServicePipelinePayload::JsonTemplate { .. } => Err(ClientError::ServerError {
+            code: ErrorCode::UnsupportedRepresentation,
+            message: "checked pipelines require invocation-bound encoded steps".into(),
+        }),
     }
 }
 
@@ -1230,6 +1278,7 @@ fn format_stream_disconnect_reason(error: &IpcTransportError) -> String {
 #[derive(Debug)]
 pub struct StreamingBmuxClient {
     checked_service_contracts: bool,
+    refused_calls: RefusedCalls,
     transport_origin: Option<TransportOrigin>,
     locality: ConnectionLocality,
     writer: StreamingClientWriter,
@@ -1317,6 +1366,7 @@ impl StreamingBmuxClient {
             principal_id,
             negotiated_protocol,
             checked_service_contracts,
+            refused_calls,
             transport_origin,
             locality,
             transport_failure,
@@ -1368,6 +1418,7 @@ impl StreamingBmuxClient {
 
         Ok(Self {
             checked_service_contracts,
+            refused_calls,
             transport_origin,
             locality,
             writer,
@@ -1400,6 +1451,11 @@ impl StreamingBmuxClient {
     #[must_use]
     pub fn transport_failure(&self) -> TransportFailure {
         self.transport_failure.clone()
+    }
+
+    fn admit(&mut self, request: &Request) -> Result<()> {
+        self.refused_calls
+            .admit(self.checked_service_contracts, request)
     }
 
     /// Where this connection's server is.
@@ -1578,7 +1634,7 @@ impl StreamingBmuxClient {
         &mut self,
         request: Request,
     ) -> Result<impl std::future::Future<Output = Result<Response>> + Send + 'static> {
-        validate_service_representation(self.checked_service_contracts, &request)?;
+        self.admit(&request)?;
         let request_id = self.take_request_id();
         let request_kind = request_kind_name(&request);
         let request_detail = request_detail(&request);
@@ -1714,7 +1770,7 @@ impl StreamingBmuxClient {
     ///
     /// Returns an error if the frame cannot be written to the transport.
     pub async fn send_one_way(&mut self, request: Request) -> Result<()> {
-        validate_service_representation(self.checked_service_contracts, &request)?;
+        self.admit(&request)?;
         let request_id = self.take_request_id();
         let request_kind = request_kind_name(&request);
         trace!(
@@ -2388,7 +2444,8 @@ impl<T> std::future::Future for ClientTask<T> {
 mod tests {
     use super::{
         BmuxClient, ClientStream, ConnectionLocality, ConnectionPoolAcquireError,
-        ConnectionPoolLimits, EndpointConnectionPool, StreamingBmuxClient,
+        ConnectionPoolLimits, EndpointConnectionPool, InvokeServiceKind, RefusedCalls, Request,
+        StreamingBmuxClient,
     };
     use bmux_ipc::transport::ErasedIpcStream;
     use std::time::Duration;
@@ -2789,6 +2846,7 @@ mod tests {
             principal_id,
             negotiated_protocol: None,
             checked_service_contracts: false,
+            refused_calls: RefusedCalls::default(),
             transport_origin: None,
             locality: ConnectionLocality::Local,
             transport_failure: crate::TransportFailure::default(),
@@ -2827,6 +2885,7 @@ mod tests {
                         principal_id,
                         negotiated_protocol: None,
                         checked_service_contracts: false,
+                        refused_calls: RefusedCalls::default(),
                         transport_origin: None,
                         locality: ConnectionLocality::Local,
                         transport_failure: crate::TransportFailure::default(),
@@ -2856,6 +2915,35 @@ mod tests {
         assert_eq!(pool.counts(), (0, 0, 0));
     }
 
+    #[test]
+    fn each_kind_of_refused_call_is_noted_once() {
+        let call = |operation: &str, payload| Request::InvokeService {
+            capability: "example.read".into(),
+            kind: InvokeServiceKind::Query,
+            interface_id: "example/v1".into(),
+            operation: operation.into(),
+            payload,
+        };
+        let checked =
+            bmux_plugin_sdk::service_contract::encode("example/v1", &[1; 32], &[]).unwrap();
+        let mut refused = RefusedCalls::default();
+        for operation in ["get", "get", "list"] {
+            let request = call(operation, vec![1]);
+            assert!(refused.admit(true, &request).is_err());
+            assert!(refused.admit(false, &request).is_ok());
+        }
+        assert!(refused.admit(true, &call("other", checked)).is_ok());
+        let noted: Vec<_> = refused
+            .0
+            .as_ref()
+            .unwrap()
+            .0
+            .iter()
+            .map(|(_, operation)| operation.as_str())
+            .collect();
+        assert_eq!(noted, ["get", "list"]);
+    }
+
     #[switchy_async::test]
     async fn replacement_connection_requires_v2_again_and_streaming_preserves_checked_mode() {
         let make_client = |capability: &str| {
@@ -2871,6 +2959,7 @@ mod tests {
                     capabilities: vec![capability.to_string()],
                 }),
                 checked_service_contracts: false,
+                refused_calls: RefusedCalls::default(),
                 transport_origin: None,
                 locality: ConnectionLocality::Local,
                 transport_failure: crate::TransportFailure::default(),
@@ -2898,6 +2987,7 @@ mod tests {
             principal_id: Uuid::new_v4(),
             negotiated_protocol: None,
             checked_service_contracts: false,
+            refused_calls: RefusedCalls::default(),
             transport_origin: None,
             locality: ConnectionLocality::Local,
             transport_failure: crate::TransportFailure::default(),
@@ -3088,6 +3178,7 @@ mod tests {
             principal_id,
             negotiated_protocol: None,
             checked_service_contracts: false,
+            refused_calls: RefusedCalls::default(),
             transport_origin: None,
             locality: ConnectionLocality::Local,
             transport_failure: crate::TransportFailure::default(),

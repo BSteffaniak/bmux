@@ -100,6 +100,20 @@ pub fn read_image() -> Result<Option<NativeImage>, ClipboardError> {
     })
 }
 
+/// The simulated machine this runs on.
+#[must_use]
+pub fn machine() -> Option<String> {
+    switchy_network::current_node()
+}
+
+/// Nothing marks what a simulated desktop holds.
+///
+/// # Errors
+/// See [`restart_desktop`].
+pub fn holds_secret() -> Result<bool, ClipboardError> {
+    desktop(|_| false)
+}
+
 /// What is copied stays without a process that owns it.
 #[must_use]
 pub const fn run_or_register_keeper() -> Option<u8> {

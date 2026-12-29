@@ -55,6 +55,7 @@ simulator = [
 native = [
     "native/mod.rs",
     "native/macos.rs",
+    "native/place.rs",
     "native/unix.rs",
     "native/unix/keeper.rs",
     "native/unix/wake.rs",

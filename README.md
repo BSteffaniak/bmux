@@ -112,6 +112,7 @@ headless agent interaction, and explicit recovery.
 
 - [CLI workflows and advanced examples](docs/cli-workflows.md)
 - [Concepts](docs/concepts.md) and [configuration profiles](docs/config-profiles.md)
+- [Which clipboard a server is given, and turning that off](docs/clipboard-sync.md)
 - [Changing the configuration while bmux runs](docs/live-configuration.md)
 - [Plugins](docs/plugins.md) and [window presentation](docs/tab-presentations.md)
 - [Images and compression](docs/images.md)

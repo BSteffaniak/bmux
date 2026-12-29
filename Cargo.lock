@@ -5463,6 +5463,7 @@ dependencies = [
  "bmux_clients_plugin_api",
  "bmux_clipboard",
  "bmux_clipboard_plugin",
+ "bmux_clipboard_plugin_api",
  "bmux_cluster_plugin",
  "bmux_cluster_plugin_api",
  "bmux_cluster_plugin_client",
@@ -5716,6 +5717,7 @@ name = "bmux_clipboard_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_clipboard",
+ "bmux_clipboard_plugin_api",
  "bmux_codec",
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -5724,6 +5726,17 @@ dependencies = [
  "switchy_fs 0.6.0",
  "switchy_log",
  "switchy_thread",
+]
+
+[[package]]
+name = "bmux_clipboard_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
 ]
 
 [[package]]

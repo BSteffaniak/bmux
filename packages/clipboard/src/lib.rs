@@ -7,6 +7,7 @@ mod native;
 #[cfg(feature = "simulator")]
 #[path = "simulator.rs"]
 mod native;
+mod shared;
 #[cfg(not(feature = "simulator"))]
 mod wayland_display;
 
@@ -37,6 +38,8 @@ pub mod native_text {
     /// Returns the native backend error if the clipboard cannot be read.
     pub use super::native::read_text as read;
 }
+pub use shared::{desktop, machine, read_payload_to_share};
+
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -767,7 +770,7 @@ pub fn read_text() -> Result<String, ClipboardError> {
         Ok(Some(text)) => Ok(text),
         Ok(None) => Err(ClipboardError::BackendFailed {
             backend: "native".to_string(),
-            message: "clipboard has no text format".to_string(),
+            message: shared::NO_TEXT.to_string(),
         }),
         Err(error) => {
             switchy_log::debug!(error = %error, "native text read failed; trying command backend");
@@ -945,7 +948,6 @@ fn read_image_file_reference_payload() -> Result<Option<ClipboardPayload>, Clipb
         switchy_log::debug!(
             bmux.component = "clipboard.remote_sync",
             stage = "file_reference",
-            path = %path.display(),
             "clipboard image file-reference candidate found"
         );
         return read_image_file_payload(&path);
@@ -967,7 +969,6 @@ fn image_path_from_text(text: &str) -> Option<PathBuf> {
         switchy_log::debug!(
             bmux.component = "clipboard.remote_sync",
             stage = "file_reference_text",
-            path = %path.display(),
             "clipboard text contains file URL"
         );
         return Some(path);
@@ -977,7 +978,6 @@ fn image_path_from_text(text: &str) -> Option<PathBuf> {
         switchy_log::debug!(
             bmux.component = "clipboard.remote_sync",
             stage = "file_reference_text",
-            path = %path.display(),
             "clipboard text contains absolute file path"
         );
         return Some(path);
@@ -989,7 +989,6 @@ fn read_image_file_payload(path: &Path) -> Result<Option<ClipboardPayload>, Clip
     switchy_log::debug!(
         bmux.component = "clipboard.remote_sync",
         stage = "file_reference_read",
-        path = %path.display(),
         "clipboard image file read attempted"
     );
     let bytes = switchy_fs::sync::read(path).map_err(|error| ClipboardError::BackendFailed {
@@ -1000,7 +999,6 @@ fn read_image_file_payload(path: &Path) -> Result<Option<ClipboardPayload>, Clip
         switchy_log::debug!(
             bmux.component = "clipboard.remote_sync",
             stage = "file_reference_read",
-            path = %path.display(),
             bytes_len = bytes.len(),
             "clipboard image file is PNG"
         );
@@ -1012,7 +1010,6 @@ fn read_image_file_payload(path: &Path) -> Result<Option<ClipboardPayload>, Clip
             switchy_log::debug!(
                 bmux.component = "clipboard.remote_sync",
                 stage = "file_reference_read",
-                path = %path.display(),
                 bytes_len = bytes.len(),
                 "clipboard file-reference payload is not a supported image"
             );

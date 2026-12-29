@@ -666,6 +666,23 @@ impl W {
             None => false,
         }
     }
+    fn holds_secret(&mut self) -> Result<bool, ClipboardError> {
+        self.sync(Instant::now() + TOTAL_TIMEOUT)?;
+        if self.seats.is_empty() {
+            return Err(error("no active seats"));
+        }
+        Ok(self.seats.iter().any(|seat| {
+            seat.selection
+                .as_ref()
+                .and_then(|selection| self.offers.get(selection))
+                .is_some_and(|offer| {
+                    offer
+                        .mimes
+                        .iter()
+                        .any(|mime| mime == crate::shared::SECRET_FORMAT)
+                })
+        }))
+    }
     fn get(&mut self, image: bool, primary: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
         let total = Instant::now() + TOTAL_TIMEOUT;
         self.sync(total)?;
@@ -807,16 +824,11 @@ type Reply = mpsc::SyncSender<Result<Option<Vec<u8>>, ClipboardError>>;
 enum Command {
     Set(Vec<u8>, bool, bool, Reply),
     Get(bool, bool, Reply),
+    /// Answered with something when the clipboard holds a secret.
+    HoldsSecret(Reply),
 }
 static WORKER: OnceLock<Mutex<Option<wake::CommandSender<Command>>>> = OnceLock::new();
-fn request(
-    bytes: Option<Vec<u8>>,
-    image: bool,
-    primary: bool,
-) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if bytes.as_ref().is_some_and(|bytes| bytes.len() > LIMIT) {
-        return Err(error("payload exceeds limit"));
-    }
+fn request(command: impl FnOnce(Reply) -> Command) -> Result<Option<Vec<u8>>, ClipboardError> {
     let mut worker = WORKER
         .get_or_init(|| Mutex::new(None))
         .try_lock()
@@ -861,6 +873,10 @@ fn request(
                         Ok(Command::Get(image, primary, reply)) => {
                             let _ = reply.send(w.get(image, primary));
                         }
+                        Ok(Command::HoldsSecret(reply)) => {
+                            let secret = w.holds_secret();
+                            let _ = reply.send(secret.map(|secret| secret.then(Vec::new)));
+                        }
                         Err(mpsc::TryRecvError::Disconnected) => return,
                         Err(mpsc::TryRecvError::Empty) => {}
                     }
@@ -876,10 +892,7 @@ fn request(
         *worker = Some(sender);
     }
     let (sender, receiver) = mpsc::sync_channel(1);
-    let command = match bytes {
-        Some(bytes) => Command::Set(bytes, image, primary, sender),
-        None => Command::Get(image, primary, sender),
-    };
+    let command = command(sender);
     match worker
         .as_ref()
         .expect("initialized worker")
@@ -901,19 +914,29 @@ fn request(
         }
     }
 }
+fn set(bytes: Vec<u8>, image: bool, primary: bool) -> Result<(), ClipboardError> {
+    if bytes.len() > LIMIT {
+        return Err(error("payload exceeds limit"));
+    }
+    request(|reply| Command::Set(bytes, image, primary, reply)).map(|_| ())
+}
 pub fn write(bytes: Vec<u8>, image: bool) -> Result<(), ClipboardError> {
-    request(Some(bytes), image, false).map(|_| ())
+    set(bytes, image, false)
+}
+/// Whether the clipboard offers the format that marks secrets.
+pub fn holds_secret() -> Result<bool, ClipboardError> {
+    request(Command::HoldsSecret).map(|secret| secret.is_some())
 }
 pub fn read(image: bool) -> Result<Option<Vec<u8>>, ClipboardError> {
-    request(None, image, false)
+    request(|reply| Command::Get(image, false, reply))
 }
 /// Own the primary selection (what middle-click pastes) with `text`.
 pub fn write_primary(text: Vec<u8>) -> Result<(), ClipboardError> {
-    request(Some(text), false, true).map(|_| ())
+    set(text, false, true)
 }
 /// The primary selection's text.
 pub fn read_primary() -> Result<Option<Vec<u8>>, ClipboardError> {
-    request(None, false, true)
+    request(|reply| Command::Get(false, true, reply))
 }
 
 #[cfg(test)]

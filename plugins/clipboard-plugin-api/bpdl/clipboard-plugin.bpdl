@@ -57,6 +57,23 @@ interface clipboard-read {
 @capability(REMOTE_SYNC)
 @access(owner-local)
 @interface-version(1)
+interface clipboard-location {
+    /// Where a clipboard is. What cannot be told is absent.
+    record location {
+        /// This boot of the machine.
+        machine: string?,
+        /// The desktop on it.
+        desktop: string?,
+    }
+
+    /// Where the server's clipboard is. A client on another machine does not hand its own over,
+    /// and one on the same desktop has nothing to hand over.
+    query locate() -> location;
+}
+
+@capability(REMOTE_SYNC)
+@access(owner-local)
+@interface-version(1)
 interface clipboard-remote-sync {
     command materialize_payload(mime: string, bytes: list<u8>, text: string?) -> clipboard-types.materialized-v1;
 }
@@ -72,6 +89,7 @@ interface clipboard-remote-sync {
 world clipboard {
     provide clipboard-write@1;
     provide clipboard-read@1;
+    provide clipboard-location@1;
     provide clipboard-remote-sync@1;
     provide clipboard-remote-sync@2;
 

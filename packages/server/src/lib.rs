@@ -286,6 +286,8 @@ struct ServerState {
     stream_provenance: bmux_plugin::stream_admission::StreamProvenanceRegistry,
     /// BPDL access classes declared for each routed service endpoint.
     route_access: Mutex<BTreeMap<ServiceEndpoint, DeclaredAccess>>,
+    /// Interfaces and operations already logged as refused for their contract.
+    refused_calls: Mutex<BTreeSet<(String, String)>>,
     /// Access classes plugins declare for their commands, by (plugin id,
     /// command name). The CLI bridge's `run_plugin` route takes the class of
     /// the command it runs.
@@ -543,6 +545,31 @@ fn service_invocation_error_code(error: &bmux_error::Error) -> ErrorCode {
         Some(bmux_plugin_sdk::PluginError::HostTimeout { .. }) => ErrorCode::Timeout,
         Some(bmux_plugin_sdk::PluginError::HostUnavailable { .. }) => ErrorCode::Unavailable,
         _ => ErrorCode::Internal,
+    }
+}
+
+/// Kinds of refused calls the log names; their names come from clients.
+const MAX_LOGGED_REFUSALS: usize = 256;
+
+/// Log a call that was refused because it does not fit its provider's contract, once for each
+/// interface and operation. Its caller may take that for an optional service that is missing.
+fn log_refused_call(
+    state: &ServerState,
+    interface: &str,
+    operation: &str,
+    error: &bmux_error::Error,
+) {
+    if service_invocation_error_code(error) != ErrorCode::ServiceIncompatible {
+        return;
+    }
+    let Ok(mut refused) = state.refused_calls.lock() else {
+        return;
+    };
+    if refused.len() < MAX_LOGGED_REFUSALS
+        && refused.insert((interface.to_owned(), operation.to_owned()))
+    {
+        drop(refused);
+        warn!(interface, operation, error = %format!("{error:#}"), "service call refused");
     }
 }
 
@@ -2008,6 +2035,7 @@ impl BmuxServer {
                 event_push_clients: AsyncMutex::new(BTreeSet::new()),
                 retained_wire_events: Arc::new(RetainedWireEvents::default()),
                 route_access: Mutex::default(),
+                refused_calls: Mutex::default(),
                 command_access: Mutex::default(),
                 transport_admission,
                 admitted_ingress: Mutex::new(Some(ingress_rx)),
@@ -5168,10 +5196,13 @@ async fn dispatch_request(
                         Ok(output) => Response::Ok(ResponsePayload::ServiceInvoked {
                             payload: output.payload,
                         }),
-                        Err(error) => Response::Err(ErrorResponse {
-                            code: service_invocation_error_code(&error),
-                            message: format!("service invocation failed: {error:#}"),
-                        }),
+                        Err(error) => {
+                            log_refused_call(state, &interface_id, &operation, &error);
+                            Response::Err(ErrorResponse {
+                                code: service_invocation_error_code(&error),
+                                message: format!("service invocation failed: {error:#}"),
+                            })
+                        }
                     }
                 } else {
                     Response::Err(ErrorResponse {

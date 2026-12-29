@@ -59,6 +59,16 @@ unsafe extern "C" {
     fn CFRelease(value: Id);
 }
 
+unsafe extern "C" {
+    fn sysctlbyname(
+        name: *const c_char,
+        old: *mut c_void,
+        old_length: *mut usize,
+        new: *mut c_void,
+        new_length: usize,
+    ) -> i32;
+}
+
 #[link(name = "objc")]
 unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
@@ -345,6 +355,60 @@ fn read_text_on(
         // Use the explicit length, not CStr: embedded NULs are valid NSString.
         decode_text(std::slice::from_raw_parts(bytes, length)).map(Some)
     }
+}
+
+/// The UUID the kernel gave this start of the system.
+pub(super) fn boot_session() -> Option<String> {
+    let mut name = [0_u8; 64];
+    let mut length = name.len();
+    // SAFETY: The name is NUL-terminated, the buffer has `length` writable bytes, and nothing is
+    // set.
+    let failed = unsafe {
+        sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            name.as_mut_ptr().cast(),
+            &raw mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let name = CStr::from_bytes_until_nul(&name).ok()?.to_str().ok()?;
+    (failed == 0 && !name.is_empty()).then(|| name.to_owned())
+}
+
+/// How programs mark what others should not keep (<http://nspasteboard.org>).
+const SECRET_TYPES: [&str; 2] = [
+    "org.nspasteboard.ConcealedType",
+    "org.nspasteboard.TransientType",
+];
+
+/// Whether a program marked the pasteboard's contents as secret or fleeting.
+pub(super) fn holds_secret() -> Result<bool, ClipboardError> {
+    exclusive(|| holds_secret_on(pasteboard))
+}
+
+fn holds_secret_on(
+    pasteboard: impl FnOnce() -> Result<Id, ClipboardError>,
+) -> Result<bool, ClipboardError> {
+    let _pool = Pool::new();
+    let pasteboard = pasteboard()?;
+    // SAFETY: NSPasteboard -types returns an autoreleased NSArray of NSString or nil, and
+    // NSArray -containsObject: compares the live string with each and returns BOOL.
+    unsafe {
+        let types = send_id(pasteboard, c"types");
+        if types.is_null() {
+            return Ok(false);
+        }
+        let contains: unsafe extern "C" fn(Id, Sel, Id) -> i8 =
+            std::mem::transmute(objc_msgSend as *const ());
+        for name in SECRET_TYPES {
+            let name = string(name)?;
+            if contains(types, selector(c"containsObject:"), name.0) != 0 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn encode_png(image: &NativeImage) -> Result<Vec<u8>, ClipboardError> {

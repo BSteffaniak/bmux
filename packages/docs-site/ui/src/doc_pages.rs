@@ -100,6 +100,13 @@ pub static DOC_PAGES: &[DocPage] = &[
         generate: generate_cli,
     },
     docs_markdown_page! {
+        source: "docs/clipboard-sync.md",
+        route: "/docs/clipboard-sync",
+        title: "Clipboard Sync",
+        section: REFERENCE,
+        nav_label: "Clipboard Sync",
+    },
+    docs_markdown_page! {
         source: "docs/command-cookbook.md",
         route: "/docs/command-cookbook",
         title: "Command Cookbook",

@@ -4,20 +4,24 @@
 
 /// Plugin declaration generated from the BPDL package.
 pub mod declaration {
-    bmux_plugin_schema_macros::schema! {
-        source: "bpdl/clipboard-plugin.bpdl",
-        manifest: true,
+    bmux_plugin_schema_macros::plugin_manifest! {
+        package: {
+            schema: ::bmux_clipboard_plugin_api::export_schema,
+            crate_path: ::bmux_clipboard_plugin_api,
+        },
     }
 }
 
 use std::path::Path;
 
 use bmux_clipboard::{ClipboardError, ClipboardPayload as OsClipboardPayload};
+use bmux_clipboard_plugin_api::clipboard_location::Location;
+use bmux_clipboard_plugin_api::clipboard_types::{ClipboardPayload, Materialized, MaterializedV1};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
-use declaration::clipboard_types::{ClipboardPayload, Materialized, MaterializedV1};
 use declaration::provides::{
-    clipboard_read, clipboard_remote_sync_v1, clipboard_remote_sync_v2, clipboard_write,
+    clipboard_location, clipboard_read, clipboard_remote_sync_v1, clipboard_remote_sync_v2,
+    clipboard_write,
 };
 use switchy_thread::sync::{Mutex, PoisonError};
 
@@ -34,6 +38,7 @@ impl Plugin for ClipboardPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn clipboard_write::v1::ClipboardWrite>()
             .provide::<dyn clipboard_read::v1::ClipboardRead>()
+            .provide::<dyn clipboard_location::v1::ClipboardLocation>()
             .provide::<dyn clipboard_remote_sync_v1::v1::ClipboardRemoteSync>()
             .provide::<dyn clipboard_remote_sync_v2::v2::ClipboardRemoteSync>();
     }
@@ -115,6 +120,16 @@ impl clipboard_read::v1::ClipboardRead for ClipboardPlugin {
         switchy_log::debug!(prefer_image, "clipboard read_payload invoked");
         let payload = bmux_clipboard::read_payload(prefer_image).map_err(map_clipboard_error)?;
         Ok(payload_from_os(payload))
+    }
+}
+
+impl clipboard_location::v1::ClipboardLocation for ClipboardPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn locate(&self, _cx: &Call) -> author::Result<Location> {
+        Ok(Location {
+            machine: bmux_clipboard::machine(),
+            desktop: bmux_clipboard::desktop(),
+        })
     }
 }
 
@@ -273,8 +288,10 @@ fn map_clipboard_error(error: ClipboardError) -> PluginCommandError {
 /// hand-written structs are mirrored here.
 #[cfg(test)]
 mod wire_tests {
-    use super::declaration::clipboard_types::{ClipboardPayload, Materialized, MaterializedV1};
     use super::declaration::provides::{clipboard_remote_sync_v1, clipboard_remote_sync_v2};
+    use bmux_clipboard_plugin_api::clipboard_types::{
+        ClipboardPayload, Materialized, MaterializedV1,
+    };
     use bmux_plugin_sdk::{decode_service_message, encode_service_message};
     use serde::{Deserialize, Serialize};
 
@@ -425,7 +442,7 @@ mod wire_tests {
         };
         // `read_payload` is the one shape that changed: BPDL encodes
         // `list<u8>` as a byte string, the hand-routed body as a sequence. No
-        // caller exists in this repository; a decoder of the old shape fails.
+        // caller with the old shape exists in this repository; its decoder fails.
         assert_ne!(
             encode_service_message(&generated).unwrap(),
             encode_service_message(&hand).unwrap()
@@ -439,12 +456,13 @@ mod definition_tests {
     fn shared_definition_preserves_clipboard_contract_identity() {
         let definition = super::plugin_definition();
         assert_eq!(definition.metadata.plugin_id, "bmux.clipboard");
-        // write/v1, read/v1, remote-sync/v1 and remote-sync/v2.
-        assert_eq!(definition.metadata.contracts.len(), 4);
+        // write/v1, read/v1, location/v1, remote-sync/v1 and remote-sync/v2.
+        assert_eq!(definition.metadata.contracts.len(), 5);
         let services = definition.declarations().unwrap().services;
         for interface in [
             "clipboard-write/v1",
             "clipboard-read/v1",
+            "clipboard-location/v1",
             "clipboard-remote-sync/v1",
             "clipboard-remote-sync/v2",
         ] {
