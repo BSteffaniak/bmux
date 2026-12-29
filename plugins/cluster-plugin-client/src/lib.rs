@@ -471,15 +471,10 @@ impl StreamReplica {
                 frame,
             });
         }
-        // Drawing resizes the renderer's replica to the scene, which a worker's pane follows
-        // only later, or never while another viewer has it at another size. A frame that builds
-        // on the screen before does not apply to such a replica.
-        let as_drawn =
-            (self.grid.width(), self.grid.height()) == (usize::from(drawn.0), usize::from(drawn.1));
         let since = match &self.downstream {
-            Downstream::Screen(since) if as_drawn => *since,
-            // In place of a notice or a mark, too, the renderer gets the whole screen.
-            Downstream::Screen(_) | Downstream::Notice(_) | Downstream::Marked(_) => {
+            Downstream::Screen(since) => *since,
+            // In place of a notice or a mark the renderer gets the whole screen.
+            Downstream::Notice(_) | Downstream::Marked(_) => {
                 bmux_terminal_grid::ReplicaCursor::default()
             }
         };
@@ -3349,7 +3344,14 @@ mod tests {
                 payload: bmux_client::AttachInputPayload::Bytes(bytes.to_vec()),
             }
         };
-        let shown = |session: &mut ClusterAttachSession| {
+        let mut renderer = bmux_terminal_grid::TerminalGridStream::new(
+            1,
+            1,
+            bmux_terminal_grid::GridLimits::default(),
+        )
+        .unwrap();
+        let mut cursor = bmux_terminal_grid::ReplicaCursor::default();
+        let mut shown = |session: &mut ClusterAttachSession| {
             let Some(bmux_client::AttachProviderEvent::Delta(delta)) =
                 session.changes_delta().unwrap()
             else {
@@ -3359,18 +3361,11 @@ mod tests {
             else {
                 panic!("one screen changed: {:?}", delta.changes);
             };
-            assert!(frame.reset);
-            let mut grid = bmux_terminal_grid::TerminalGridStream::new(
-                1,
-                1,
-                bmux_terminal_grid::GridLimits::default(),
-            )
-            .unwrap();
-            let mut cursor = bmux_terminal_grid::ReplicaCursor::default();
-            grid.grid_mut()
+            renderer
+                .grid_mut()
                 .apply_frame(&frame.frame, &mut cursor)
                 .unwrap();
-            let grid = grid.grid();
+            let grid = renderer.grid();
             Some((
                 bmux_terminal_grid::visible_text(grid, 0, grid.height()),
                 (grid.cursor().row, grid.cursor().col),
@@ -4361,12 +4356,6 @@ mod tests {
                 .unwrap();
         }
 
-        /// The renderer draws the pane, which gives its replica the size in the scene.
-        fn draw(&mut self, columns: u16, rows: u16) {
-            let buffer = self.state.buffers_mut().get_mut(&self.pane).unwrap();
-            buffer.terminal_grid.resize(columns, rows).unwrap();
-        }
-
         /// The session relays its changed stream as one delta; the renderer applies it.
         fn deliver(&mut self) -> bmux_client::AttachStreamFrame {
             let grid = &self.replicas[&self.stream].grid;
@@ -4394,9 +4383,6 @@ mod tests {
                 },
             };
             self.state.apply_delta(&self.delta).unwrap();
-            if let Some((columns, rows)) = self.drawn {
-                self.draw(columns, rows);
-            }
             let [bmux_client::AttachProviderChange::StreamFrame(frame)] =
                 self.delta.changes.as_slice()
             else {
@@ -4474,26 +4460,38 @@ mod tests {
         assert_eq!(screen(&replica.grid), screen(relayed.worker.grid.grid()));
     }
 
-    /// The renderer draws a new scene before the worker's pane has its size, and what the pane
-    /// prints meanwhile reaches it all the same.
+    /// The renderer draws a new scene before the worker's pane has its size, or while another
+    /// viewer has it at another. What the pane prints meanwhile reaches it as what changed, with
+    /// a mark too.
     #[test]
-    fn frames_of_another_size_than_the_scene_are_whole_screens() {
+    fn frames_of_another_size_than_the_scene_are_what_changed() {
         let mut worker = WorkerPane::new(30, 20);
         worker.grid.process(b"first");
         let mut relayed = Relayed::hydrate(worker, 7);
         relayed.drawn = Some((50, 12));
-        relayed.draw(50, 12);
         for text in [" second", " third"] {
             relayed.worker.grid.process(text.as_bytes());
             relayed.push(false);
-            assert!(relayed.deliver().reset);
+            assert!(!relayed.deliver().reset);
+            relayed.assert_level();
         }
-        relayed.worker.grid.resize(50, 12).unwrap();
-        relayed.push(false);
-        assert!(relayed.deliver().reset);
+        relayed.mark = Some(" Input refused: 1 ".to_string());
+        assert!(relayed.deliver().reset, "the mark comes");
         relayed.worker.grid.process(b" fourth");
         relayed.push(false);
-        assert!(!relayed.deliver().reset, "the sizes agree again");
+        assert!(!relayed.deliver().reset);
+        relayed.mark = None;
+        assert!(relayed.deliver().reset, "the mark goes");
+        relayed.assert_level();
+        relayed.worker.grid.resize(50, 12).unwrap();
+        relayed.push(false);
+        assert!(
+            relayed.deliver().reset,
+            "the worker's pane has another size"
+        );
+        relayed.worker.grid.process(b" fifth");
+        relayed.push(false);
+        assert!(!relayed.deliver().reset);
         relayed.assert_level();
     }
 

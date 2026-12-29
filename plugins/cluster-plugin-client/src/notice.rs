@@ -162,7 +162,7 @@ impl MarkedScreen {
 
     /// The frame that brings the renderer's replica level with `screen` now, and the epoch it
     /// leaves the replica at. `None` when the replica must get the whole screen: the mark is
-    /// another, its row was written or moved, or the screen has another size than it is drawn at.
+    /// another, its row was written or moved, or the screen or what it is drawn at has another size.
     /// So it must for a style that is new: the mark's own took the number it would have here.
     pub fn follow(
         &mut self,
@@ -170,9 +170,7 @@ impl MarkedScreen {
         mark: &str,
         drawn: (u16, u16),
     ) -> Option<(Vec<u8>, u64)> {
-        let as_drawn =
-            (screen.width(), screen.height()) == (usize::from(drawn.0), usize::from(drawn.1));
-        if self.mark != mark || self.drawn != drawn || !as_drawn {
+        if self.mark != mark || self.drawn != drawn {
             return None;
         }
         let mut frame = Vec::new();
