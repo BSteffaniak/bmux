@@ -29,15 +29,34 @@ const WINDOWS: usize = 5;
 /// A bmux of its own inside a hidden terminal.
 struct Idle {
     root: PathBuf,
+    /// A server and a client, or a server alone.
+    roles: usize,
 }
 
 impl Idle {
     /// Start with the configuration `configure` makes, which may keep files in the directory
     /// it is given.
     fn start(configure: impl FnOnce(&Path) -> String) -> Self {
+        let client = ["--runtime", "default", "--target", "local"];
+        Self::run(&client, 2, &[], configure)
+    }
+
+    /// Only a server, with these variables besides, as Bterm starts its own.
+    fn server(besides: &[(&str, String)]) -> Self {
+        let server = ["server", "start", "--foreground-internal"];
+        Self::run(&server, 1, besides, |_| String::new())
+    }
+
+    fn run(
+        program: &[&str],
+        roles: usize,
+        besides: &[(&str, String)],
+        configure: impl FnOnce(&Path) -> String,
+    ) -> Self {
         let id = switchy_uuid::Uuid::new_v4().simple();
         let idle = Self {
             root: bmux_test_tmp::root().join(format!("bmi-{}", &id[..8])),
+            roles,
         };
         let bmux = support::bmux_binary();
         let mut args: Vec<String> = ["start", "--size", "80x24", "--timeout", "120"]
@@ -75,9 +94,12 @@ impl Idle {
         for (name, value) in idle.variables("inner") {
             args.extend(["--env".to_owned(), format!("{name}={value}")]);
         }
+        for (name, value) in besides {
+            args.extend(["--env".to_owned(), format!("{name}={value}")]);
+        }
         args.push("--".to_owned());
         args.push(bmux.to_str().expect("UTF-8 path").to_owned());
-        args.extend(["--runtime", "default", "--target", "local"].map(str::to_owned));
+        args.extend(program.iter().map(|&argument| argument.to_owned()));
         let started = idle.drive(&args);
         assert!(
             started.status.success(),
@@ -208,7 +230,7 @@ fn window(idle: &Idle) -> Vec<(f64, String)> {
         .values()
         .filter_map(|(name, _)| name.split(' ').next())
         .collect();
-    assert_eq!(roles.len(), 2, "a server and a client run: {after:?}");
+    assert_eq!(roles.len(), idle.roles, "all of them run: {after:?}");
     // A thread that began meanwhile is counted whole.
     let mut woke: Vec<_> = after
         .into_iter()
@@ -406,5 +428,38 @@ fn plugins_with_nothing_to_do_cost_no_wakeups() {
         many - one <= COPIES_LIMIT,
         "{COPIES} plugins with nothing to do add {:.1} wake-ups a second: {woke:#.1?}",
         many - one
+    );
+}
+
+/// How many wake-ups a second it may add that the server belongs to a window of Bterm, and ends
+/// some time after nobody uses it: a look every second alone is over it.
+const COMPANION_LIMIT: f64 = 5.0;
+
+/// A server that ends by itself does not look all the time whether it is time to.
+#[test]
+fn a_companion_wakes_no_more_than_another_server() {
+    let ordinary = {
+        let idle = Idle::server(&[]);
+        std::thread::sleep(SETTLE);
+        middle(&idle).0
+    };
+    let marker = r#"{"selected":"exact-target"}"#;
+    let idle = Idle::server(&[
+        ("BMUX_MANAGED_TARGET_ID", "a".repeat(64)),
+        ("BMUX_MANAGED_TARGET_IDENTITY", marker.to_owned()),
+        ("BMUX_MANAGED_IDLE_GRACE_SECONDS", "900".to_owned()),
+    ]);
+    std::thread::sleep(SETTLE);
+    let companion = idle.processes().into_iter().any(|process| {
+        let environ = std::fs::read(process.join("environ")).unwrap_or_default();
+        String::from_utf8_lossy(&environ).contains(marker)
+    });
+    assert!(companion, "the server was started as a companion");
+    let (woken, woke) = middle(&idle);
+    println!("wake-ups a second of a server: {ordinary:.1}, of a companion: {woken:.1}");
+    assert!(
+        woken - ordinary <= COMPANION_LIMIT,
+        "a companion adds {:.1} wake-ups a second: {woke:#.1?}",
+        woken - ordinary
     );
 }

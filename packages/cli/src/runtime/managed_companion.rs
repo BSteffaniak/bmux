@@ -16,7 +16,10 @@ use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::{
 use bmux_plugin::{ServiceCaller, ServiceCallerDispatchClient, block_on_typed_dispatch};
 
 const DEFAULT_GRACE_SECONDS: u64 = 900;
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// How soon a failed inspection is repeated, and the least time between two.
+const RETRY: Duration = Duration::from_secs(1);
+/// The most time between two inspections, each of which wakes several threads.
+const MAX_WAIT: Duration = Duration::from_mins(1);
 const MAX_MARKER_BYTES: usize = 64 * 1024;
 const MAX_CONSECUTIVE_FAILURES: u8 = 3;
 
@@ -136,6 +139,17 @@ impl ManagedIdlePolicy {
     }
 }
 
+/// How long the next inspection may wait. Whatever happens in between resets the plugin's clock,
+/// so a longer wait never ends a server early, only up to one wait later.
+fn wait(status: &ManagedIdleStatus) -> Duration {
+    let mut seconds = status.grace_seconds / 15;
+    if status.blocker.is_none() {
+        // The grace may end sooner.
+        seconds = seconds.min(status.grace_seconds.saturating_sub(status.idle_for_seconds));
+    }
+    Duration::from_secs(seconds).clamp(RETRY, MAX_WAIT)
+}
+
 /// Resolve only after the owning execution plugin atomically fences admission.
 /// `None` never invokes the caller and stays pending for ordinary servers.
 /// `Some` requires an in-process caller captured from the activated pane-runtime
@@ -187,7 +201,7 @@ where
         ensure_local_provider()?;
         // fence-managed-idle starts/advances the plugin-owned idle observation;
         // diagnostic managed-idle-status intentionally does not alter that clock.
-        match dispatch(caller, move |dispatch| {
+        let next = match dispatch(caller, move |dispatch| {
             block_on_typed_dispatch(client::fence_managed_idle(dispatch, instance))
         })
         .await
@@ -197,6 +211,7 @@ where
                 if policy.verify_status(instance, &status)? {
                     return Ok(());
                 }
+                wait(&status)
             }
             result => {
                 consecutive_failures += 1;
@@ -209,11 +224,12 @@ where
                         Ok(Ok(_)) => unreachable!("successful inspection handled above"),
                     };
                 }
+                RETRY
             }
-        }
+        };
         // Delay rather than Interval avoids catch-up bursts after a busy server.
         // Client attachment/activity is never sampled as a synthetic keepalive.
-        switchy_async::time::sleep(POLL_INTERVAL).await;
+        switchy_async::time::sleep(next).await;
     }
 }
 
@@ -391,6 +407,27 @@ mod tests {
         .unwrap();
         observed.grace_seconds = 0;
         assert!(disabled.verify_status(instance, &observed).is_err());
+    }
+
+    #[test]
+    fn inspections_are_rare_and_never_miss_the_end_of_the_grace() {
+        let mut observed = status(switchy_uuid::Uuid::nil());
+        observed.fenced = false;
+        let mut after = |grace, idle_for, blocker: Option<&str>| {
+            observed.grace_seconds = grace;
+            observed.idle_for_seconds = idle_for;
+            observed.blocker = blocker.map(str::to_owned);
+            wait(&observed).as_secs()
+        };
+        assert_eq!(after(900, 0, Some("detached shell")), 60);
+        assert_eq!(after(900, 0, None), 60);
+        assert_eq!(after(900, 895, None), 5);
+        assert_eq!(after(86_400, 0, None), 60);
+        assert_eq!(after(150, 0, None), 10);
+        // Short graces are watched as closely as they always were.
+        assert_eq!(after(2, 0, Some("detached shell")), 1);
+        assert_eq!(after(2, 1, None), 1);
+        assert_eq!(after(2, 2, None), 1);
     }
 
     #[derive(Clone)]
