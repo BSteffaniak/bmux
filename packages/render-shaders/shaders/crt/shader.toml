@@ -7,6 +7,7 @@ name        = "crt"
 version     = "1"
 
 [animation]
+fade_ms   = 1800                   # Three times the longest persistence.
 fps       = 30
 mode      = "on-change"
 settle_ms = 1500

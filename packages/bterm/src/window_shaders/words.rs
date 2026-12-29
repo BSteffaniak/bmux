@@ -38,6 +38,7 @@ fn animation_override(wire: &wire::Animation) -> AnimationOverride {
         battery_fps: narrow(wire.battery_fps),
         reduce_motion: wire.reduce_motion,
         max_flicker_hz: narrow(wire.max_flicker_hz),
+        fade_ms: None,
     }
 }
 

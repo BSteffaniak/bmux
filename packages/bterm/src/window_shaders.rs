@@ -990,6 +990,10 @@ impl WindowShaders {
     /// `frame` is how long the display shows one, which no shader outruns.
     pub fn service(&mut self, now: Instant, frame: Duration, visible: bool) -> Option<Instant> {
         self.catch_up(now);
+        if !visible {
+            // What fades is gone when somebody looks again.
+            self.motions.values_mut().for_each(Motion::hide);
+        }
         if self.repaint && visible {
             return Some(now);
         }

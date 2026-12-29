@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub const MAX_FLICKER_HZ: f32 = 3.0;
 
 const MAX_FPS: f32 = 1000.0;
+const BATTERY_FPS: f32 = 15.0;
 
 /// What makes a shader draw a new frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -42,6 +43,9 @@ pub struct AnimationOverride {
     pub reduce_motion: Option<bool>,
     /// How fast light may flicker. More than three times a second can cause seizures.
     pub max_flicker_hz: Option<f32>,
+    /// How long traces of the old picture need to fade after a change, as afterglow does. The
+    /// shader gets the time for that even where it stands still otherwise.
+    pub fade_ms: Option<u32>,
 }
 
 impl AnimationOverride {
@@ -57,6 +61,7 @@ impl AnimationOverride {
             battery_fps: above.battery_fps.or(self.battery_fps),
             reduce_motion: above.reduce_motion.or(self.reduce_motion),
             max_flicker_hz: above.max_flicker_hz.or(self.max_flicker_hz),
+            fade_ms: above.fade_ms.or(self.fade_ms),
         }
     }
 
@@ -92,9 +97,10 @@ impl AnimationOverride {
             settle_ms: self.settle_ms.unwrap_or(1_000),
             settle_after_idle_ms: self.settle_after_idle_ms.unwrap_or(0),
             pause_unfocused: self.pause_unfocused.unwrap_or(true),
-            battery_fps: rate(self.battery_fps, 15.0),
+            battery_fps: rate(self.battery_fps, BATTERY_FPS),
             reduce_motion: self.reduce_motion.unwrap_or(true),
             max_flicker_hz: rate(self.max_flicker_hz, MAX_FLICKER_HZ),
+            fade_ms: self.fade_ms.unwrap_or(0),
         }
     }
 }
@@ -110,6 +116,7 @@ pub struct Animation {
     pub battery_fps: f32,
     pub reduce_motion: bool,
     pub max_flicker_hz: f32,
+    pub fade_ms: u32,
 }
 
 /// What of the machine and the window decides whether shaders move.
@@ -144,6 +151,29 @@ impl Animation {
                 .then(|| interval(self.battery_fps).max(interval(self.fps)));
         }
         Some(interval(self.fps))
+    }
+
+    /// Milliseconds between frames while the shader stands still but for what fades: nothing may
+    /// stay half gone. `None` when [`Self::interval_ms`] has it moving, or nothing fades.
+    #[must_use]
+    pub fn fade_interval_ms(&self, state: PowerState, idle_ms: u64) -> Option<f32> {
+        if !state.visible
+            || idle_ms >= u64::from(self.fade_ms)
+            || self.interval_ms(state, idle_ms).is_some()
+        {
+            return None;
+        }
+        let interval = |fps: f32| if fps > 0.0 { 1_000.0 / fps } else { 0.0 };
+        let battery = if self.battery_fps > 0.0 {
+            self.battery_fps
+        } else {
+            BATTERY_FPS
+        };
+        Some(if state.on_battery {
+            interval(battery).max(interval(self.fps))
+        } else {
+            interval(self.fps)
+        })
     }
 
     /// How long after a change the shader moves; `None` is for ever.
@@ -229,6 +259,34 @@ mod tests {
             ..AWAKE
         };
         assert_eq!(slow.interval_ms(battery, 0), Some(200.0));
+    }
+
+    #[test]
+    fn what_fades_gets_its_time_where_the_rest_stands_still() {
+        let mut policy = animated(30.0).resolve();
+        let unfocused = PowerState {
+            focused: false,
+            ..AWAKE
+        };
+        assert_eq!(policy.fade_interval_ms(unfocused, 0), None);
+        policy.fade_ms = 400;
+        assert_eq!(policy.fade_interval_ms(AWAKE, 0), None, "it moves anyway");
+        assert_eq!(
+            policy.fade_interval_ms(unfocused, 399),
+            Some(1_000.0 / 30.0)
+        );
+        assert_eq!(policy.fade_interval_ms(unfocused, 400), None);
+        let hidden = PowerState {
+            visible: false,
+            ..unfocused
+        };
+        assert_eq!(policy.fade_interval_ms(hidden, 0), None);
+        policy.battery_fps = 0.0;
+        let battery = PowerState {
+            on_battery: true,
+            ..AWAKE
+        };
+        assert_eq!(policy.fade_interval_ms(battery, 0), Some(1_000.0 / 15.0));
     }
 
     #[test]

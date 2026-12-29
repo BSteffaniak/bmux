@@ -114,6 +114,8 @@ pub struct Motion {
     delta: f32,
     frame: i32,
     moving: bool,
+    /// The window was hidden since it last went on.
+    hidden: bool,
 }
 
 impl Default for Motion {
@@ -126,23 +128,30 @@ impl Default for Motion {
             frame: 0,
             // So that the first frame of a still one settles it.
             moving: true,
+            hidden: false,
         }
     }
 }
 
-/// How often an effect moves now; `None` while it stands still.
-fn interval(
-    policy: &Animation,
-    power: PowerState,
-    moment: &Moment,
-    now: Instant,
-) -> Option<Duration> {
+/// How an effect moves now.
+#[derive(Clone, Copy)]
+struct Pace {
+    interval: Duration,
+    /// Only what is left of the picture before fades; all else stands still.
+    fades: bool,
+}
+
+/// `None` while it stands still.
+fn pace(policy: &Animation, power: PowerState, moment: &Moment, now: Instant) -> Option<Pace> {
     let idle = moment.last().map_or(u64::MAX, |last| {
         milliseconds(now.saturating_duration_since(last))
     });
-    policy
-        .interval_ms(power, idle)
-        .map(|ms| Duration::from_secs_f64(f64::from(ms) / 1_000.0))
+    let moves = policy.interval_ms(power, idle).map(|ms| (ms, false));
+    let (ms, fades) = moves.or_else(|| Some((policy.fade_interval_ms(power, idle)?, true)))?;
+    Some(Pace {
+        interval: Duration::from_secs_f64(f64::from(ms) / 1_000.0),
+        fades,
+    })
 }
 
 fn milliseconds(duration: Duration) -> u64 {
@@ -157,6 +166,11 @@ impl Motion {
         self.time = 0.0;
     }
 
+    /// Says that the window cannot be seen. What was fading is gone when it can be seen again.
+    pub const fn hide(&mut self) {
+        self.hidden = true;
+    }
+
     /// Goes on, if it moves and its next frame is due, and tells `uniforms`.
     ///
     /// A shader that stands still sees everything as long past, which is how it looks once it
@@ -169,9 +183,12 @@ impl Motion {
         moment: &Moment,
         uniforms: &mut FrameUniforms,
     ) {
-        let interval = interval(policy, power, moment, now);
-        match interval {
-            Some(interval) => {
+        let pace = pace(policy, power, moment, now);
+        let interval = pace.map(|pace| pace.interval);
+        let hidden = std::mem::take(&mut self.hidden);
+        let fade = Duration::from_millis(policy.fade_ms.into());
+        match pace {
+            Some(Pace { interval, fades }) => {
                 let since = self
                     .stepped
                     .map(|stepped| now.saturating_duration_since(stepped));
@@ -179,15 +196,18 @@ impl Motion {
                     .beat
                     .filter(|_| self.moving)
                     .map(|beat| beat + interval);
-                if due.is_none_or(|due| now + EARLY >= due) {
+                if hidden || due.is_none_or(|due| now + EARLY >= due) {
                     // The first step after standing still is as long as any other.
-                    self.delta = since
-                        .filter(|_| self.moving)
-                        .unwrap_or(interval)
-                        .as_secs_f32()
-                        .min(0.25);
-                    self.time = timeline.seconds(now);
-                    self.frame = self.frame.wrapping_add(1).max(0);
+                    // What faded had all the time since, however few frames were drawn.
+                    let delta = since.filter(|_| self.moving).unwrap_or(interval);
+                    let delta = if hidden { delta.max(fade) } else { delta };
+                    self.delta = delta
+                        .min(fade.max(Duration::from_millis(250)))
+                        .as_secs_f32();
+                    if !fades {
+                        self.time = timeline.seconds(now);
+                        self.frame = self.frame.wrapping_add(1).max(0);
+                    }
                     self.stepped = Some(now);
                     // After a long delay it goes on from now: it does not catch up.
                     self.beat = due
@@ -195,6 +215,9 @@ impl Motion {
                         .or(Some(now));
                 }
             }
+            // The frame that shows it settled has no trace of anything before it, also if the
+            // window was hidden, or slow, while that faded.
+            None if self.moving || hidden => self.delta = fade.as_secs_f32(),
             None => self.delta = 0.0,
         }
         self.moving = interval.is_some();
@@ -212,7 +235,7 @@ impl Motion {
         uniforms.flicker_limit = policy.max_flicker_hz;
         uniforms.reduce_motion = i32::from(power.reduce_motion && policy.reduce_motion);
         let at = |then: Option<Instant>| {
-            then.filter(|_| self.moving)
+            then.filter(|_| pace.is_some_and(|pace| !pace.fades))
                 .map_or(FrameUniforms::NEVER, |then| {
                     // Held with the time: an effect sees nothing from after it.
                     timeline.seconds(then).min(self.time)
@@ -236,14 +259,18 @@ impl Motion {
         power: PowerState,
         moment: &Moment,
     ) -> Option<Instant> {
-        let Some(interval) = interval(policy, power, moment, now) else {
+        let Some(Pace { interval, fades }) = pace(policy, power, moment, now) else {
             // One last frame shows it settled. Nobody looks at a hidden window.
             return (self.moving && power.visible).then_some(now);
         };
         let next = self.beat.map_or(now, |beat| beat + interval);
         // Or when it settles, if that is sooner.
-        let settles = policy
-            .moves_for_ms()
+        let lasts = if fades {
+            Some(policy.fade_ms)
+        } else {
+            policy.moves_for_ms()
+        };
+        let settles = lasts
             .zip(moment.last())
             .map(|(ms, last)| last + Duration::from_millis(ms.into()));
         Some(settles.map_or(next, |settles| settles.min(next)))
@@ -393,5 +420,128 @@ mod tests {
         let before = later.checked_sub(Duration::from_secs(5)).unwrap();
         assert!((timeline.seconds(before) + 5.0).abs() < 1.0e-3);
         assert!(timeline.rewind(later + Duration::from_hours(5), false));
+    }
+
+    /// The afterglow of a monitor's look, as its shader works it out from the frames it gets.
+    fn glows(before: f32, uniforms: &FrameUniforms) -> f32 {
+        let left = 0.1_f32.powf(uniforms.time_delta * 1_000.0 / 600.0);
+        before.mul_add(left, -0.002).max(0.0)
+    }
+
+    fn monitor(preset: &str) -> Animation {
+        let package = bmux_render_shaders::Catalog::default()
+            .load("crt")
+            .expect("built in");
+        let preset = package.manifest.presets[preset].animation;
+        package.manifest.animation.layered(preset).resolve()
+    }
+
+    /// A fade that has begun ends, and so does that of output which comes later, also where
+    /// shaders stand still. Only then does the window rest.
+    #[test]
+    fn no_picture_stays_half_faded() {
+        let states = [
+            PowerState {
+                focused: false,
+                ..AWAKE
+            },
+            PowerState {
+                on_battery: true,
+                focused: false,
+                ..AWAKE
+            },
+            PowerState {
+                reduce_motion: true,
+                ..AWAKE
+            },
+        ];
+        for (preset, power) in ["amber", "vt220"]
+            .into_iter()
+            .flat_map(|preset| states.map(|state| (preset, state)))
+        {
+            let policy = monitor(preset);
+            let start = Instant::now();
+            let timeline = Timeline::new(start);
+            let mut moment = Moment::default();
+            let mut motion = Motion::default();
+            let mut uniforms = FrameUniforms::default();
+            let mut step = |motion: &mut Motion, now, power, moment: &Moment| {
+                motion.step((&timeline, now), &policy, power, moment, &mut uniforms);
+                uniforms.clone()
+            };
+            moment.note(Happened::Output, start);
+            step(&mut motion, start, AWAKE, &moment);
+            let mut now = start + Duration::from_millis(40);
+            moment.note(Happened::Unfocused, now);
+            let held = step(&mut motion, now, power, &moment);
+            // The second time, output comes while it stands still.
+            for round in 0..2 {
+                let mut glow = 1.0;
+                let begun = now;
+                let mut frames = 0;
+                while let Some(due) = motion.due(now, &policy, power, &moment) {
+                    now = now.max(due);
+                    let drawn = step(&mut motion, now, power, &moment);
+                    glow = glows(glow, &drawn);
+                    let same = (drawn.time.to_bits(), drawn.frame);
+                    assert_eq!(same, (held.time.to_bits(), held.frame), "noise pauses");
+                    frames += 1;
+                    assert!(frames < 200, "it never rests");
+                }
+                assert!(glow <= 0.0, "{preset}, {power:?}, {round}: {glow} is left");
+                assert!(now - begun < Duration::from_secs(2) && !motion.is_moving());
+                now += Duration::from_secs(60);
+                moment.note(Happened::Output, now);
+                step(&mut motion, now, power, &moment);
+            }
+        }
+    }
+
+    /// Nothing is drawn while the window is hidden; the first frame after shows no trace of
+    /// what was there before.
+    #[test]
+    fn a_window_that_was_hidden_shows_no_old_picture() {
+        let policy = monitor("vt220");
+        let hidden = PowerState {
+            visible: false,
+            focused: false,
+            ..AWAKE
+        };
+        for rested in [false, true] {
+            let start = Instant::now();
+            let timeline = Timeline::new(start);
+            let mut moment = Moment::default();
+            let mut motion = Motion::default();
+            let mut uniforms = FrameUniforms::default();
+            moment.note(Happened::Output, start);
+            let mut now = start;
+            motion.step((&timeline, now), &policy, AWAKE, &moment, &mut uniforms);
+            if rested {
+                now += Duration::from_secs(5);
+                motion.step((&timeline, now), &policy, AWAKE, &moment, &mut uniforms);
+                assert!(!motion.is_moving());
+            }
+            now += Duration::from_secs(1);
+            assert_eq!(motion.due(now, &policy, hidden, &moment), None);
+            motion.hide();
+            now += Duration::from_secs(20);
+            moment.note(Happened::Output, now);
+            let seen = PowerState {
+                visible: true,
+                ..hidden
+            };
+            motion.step((&timeline, now), &policy, seen, &moment, &mut uniforms);
+            assert!(glows(1.0, &uniforms) <= 0.0, "{}", uniforms.time_delta);
+            // From then on it fades as ever.
+            now += Duration::from_millis(40);
+            motion.step((&timeline, now), &policy, seen, &moment, &mut uniforms);
+            assert!((uniforms.time_delta - 0.04).abs() < 1.0e-3);
+            // Seen again long after, with nothing new: it is settled at once.
+            motion.hide();
+            now += Duration::from_secs(20);
+            motion.step((&timeline, now), &policy, seen, &moment, &mut uniforms);
+            assert!(glows(1.0, &uniforms) <= 0.0 && !motion.is_moving());
+            assert_eq!(motion.due(now, &policy, seen, &moment), None);
+        }
     }
 }

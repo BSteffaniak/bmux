@@ -165,6 +165,8 @@ A shader is drawn when the content changes. Whether it also moves by itself is i
 
 A window that nobody can see stands still. So does one without focus (`pause_unfocused`), and one
 on a system set to less motion (`reduce_motion`). On battery, shaders move at `battery_fps`.
+What is fading when a shader comes to rest, such as the afterglow of a monitor, still fades to its end:
+for `fade_ms` after the last change, only that goes on.
 
 Light that flickers more than three times a second can cause seizures. The shaders here stay below
 `max_flicker_hz`, which is 3; raise it only if you know that it is safe for you. A shader from
