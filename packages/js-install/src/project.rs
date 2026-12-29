@@ -1,5 +1,6 @@
 //! The scripts of a project's own `package.json`, and what `npm run` tells them.
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -29,24 +30,32 @@ impl Project {
     /// * Its `package.json` cannot be read.
     pub fn find(directory: &Path) -> Result<Option<Self>> {
         for directory in directory.ancestors() {
-            let file = directory.join("package.json");
-            let text = match fs::read_to_string(&file) {
-                // (Something above is no directory.)
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    continue;
-                }
-                text => text.map_err(io("read", &file))?,
-            };
-            return Self::parse(directory, &text)
-                .map(Some)
-                .map_err(|why| Error::Message(format!("Cannot read {}: {why}", file.display())));
+            let found = Self::in_directory(directory)?;
+            if found.is_some() {
+                return Ok(found);
+            }
         }
         Ok(None)
+    }
+
+    /// The project of the `package.json` in `directory` itself.
+    pub(crate) fn in_directory(directory: &Path) -> Result<Option<Self>> {
+        let file = directory.join("package.json");
+        let text = match fs::read_to_string(&file) {
+            // (Something above is no directory.)
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            text => text.map_err(io("read", &file))?,
+        };
+        Self::parse(directory, &text)
+            .map(Some)
+            .map_err(|why| Error::Message(format!("Cannot read {}: {why}", file.display())))
     }
 
     /// The directory of the nearest `package.json`, whatever is in it.
@@ -78,6 +87,37 @@ impl Project {
             package,
             scripts,
         })
+    }
+
+    pub(crate) fn field(&self, name: &str) -> &Value {
+        &self.package[name]
+    }
+
+    /// The name of its package.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        let name = self.package["name"].as_str();
+        name.filter(|name| !name.is_empty())
+    }
+
+    /// Its name, or without one, that of its directory, as npm calls a workspace.
+    #[must_use]
+    pub fn short_name(&self) -> Cow<'_, str> {
+        self.name().map_or_else(
+            || {
+                let last = self.directory.file_name();
+                last.unwrap_or_default().to_string_lossy()
+            },
+            Cow::Borrowed,
+        )
+    }
+
+    /// The names of the packages it depends on, also to be built.
+    pub(crate) fn needs(&self) -> impl Iterator<Item = &str> {
+        let lists = ["dependencies", "devDependencies", "optionalDependencies"];
+        let lists = lists.into_iter();
+        let lists = lists.filter_map(|list| self.package[list].as_object());
+        lists.flat_map(|list| list.keys().map(String::as_str))
     }
 
     /// All scripts by name.

@@ -31,6 +31,7 @@ mod tests;
 mod unpack;
 mod vouch;
 mod work;
+mod workspaces;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -49,6 +50,7 @@ pub use project::{Project, command_line};
 pub use scripts::{Approval, installed_node};
 pub use swap::{KEPT, Repaired};
 pub use switchy_url::Url;
+pub use workspaces::Workspaces;
 
 use error::{io, wrong};
 use files::Same;

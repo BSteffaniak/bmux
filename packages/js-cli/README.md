@@ -81,6 +81,20 @@ A script goes before a file of the same name. A name with a directory
 (`./NAME`), or one that ends as script files do (`NAME.js`), is the file if there
 is one.
 
+Packages that `workspaces` of a `package.json` lists run scripts, too, with the
+options of npm:
+
+- `bmux js run -w NAME SCRIPT` (`--workspace`) runs it in that workspace. NAME is
+  its name, its directory, or one that several are in. The option can be repeated.
+- `--workspaces` runs it in all, one after the other in the order of the list. In
+  the directory of a workspace, it is only that one.
+- `--include-workspace-root` adds the package with the list to either.
+- `--if-present` makes it no error if there is no such script.
+
+If a script fails, the next workspace still gets its turn, and the exit code is
+that of the last that failed. Of patterns, the list may have `*`, `**`, `?`,
+`{a,b}` and a `!` at the start.
+
 **In these scripts `node` is `bmux js`**, also for commands that start with
 `#!/usr/bin/env node`, for the programs they start, and if Node is installed. For
 that a link called `node` is first in `PATH`. It is in bmux's data directory
@@ -127,13 +141,22 @@ one, last in `PATH`. It is `bmux js`, too, and does this:
 | `npm run NAME`, `npm test`, `start`, `stop`, `restart`  | runs the script, as `bmux js run NAME`       |
 | `yarn NAME`, `pnpm NAME`, both with `run`               | the same; also a command, as the next        |
 | `npx NAME`, `npm exec NAME`, `yarn exec`, `pnpm exec`   | runs a command that is in `node_modules/.bin` |
+| `-w NAME` and `--workspaces` of `npm`                    | runs it in workspaces, as above              |
+| `yarn workspace NAME`, `yarn workspaces run`            | the same; it ends with the first that fails  |
+| `pnpm -r`, `pnpm --filter NAME`, `pnpm -w`              | the same for those in `pnpm-workspace.yaml`  |
 | `npm ci`, `npm install` without packages                | `bmux js install`, if there is a lock file   |
 
 Of the options there are `--silent`, `--if-present`, those of `npx` that say
 whether to ask, and for `npm ci` `--omit=KIND` and `--ignore-scripts`. All else,
-such as `npm publish`, `npm audit`, workspaces or a command that is not there,
-ends with exit code 1 and a line that says what is missing. Options for a script
-have to follow `--` with npm; without it, npm would drop them.
+such as `npm publish`, `npm audit` or a command that is not there, ends with exit
+code 1 and a line that says what is missing. Options for a script have to follow
+`--` with npm; without it, npm would drop them.
+
+With `pnpm -r` a package comes after those that it depends on, and packages
+without the script are left out. One runs after the other, so a script that never
+ends keeps the rest from starting; `--parallel` is refused. So are filters that are
+more than a name, such as `./packages/*` or `NAME...`, and `yarn workspaces
+foreach`.
 
 - `--permission`, its `--allow-…` options and the limits do not go with a script:
   it runs in a shell, which would not keep to them. The settings of `bmux.toml`
@@ -149,8 +172,8 @@ What differs from npm: settings in `.npmrc`, such as `script-shell`, are not
 read, and `npm_config_*` variables are not set but for `npm_config_user_agent`.
 There are no scripts `env`, `restart` and `start` without an entry. Further
 arguments arrive as they are; with npm the shell still expands `{a,b}`.
-`npm_execpath` is `bmux js`, which tools that start other scripts then use. There
-is no option for workspaces: change to their directory.
+`npm_execpath` is `bmux js`, which tools that start other scripts then use. A
+`--workspace` that means nothing is an error, also next to one that does.
 
 ## Installing packages
 

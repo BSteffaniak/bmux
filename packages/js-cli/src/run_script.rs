@@ -12,6 +12,7 @@ use bmux_js_install::{Exit, Foreground, Project, command_line, shell_in_foregrou
 
 use crate::args::Cli;
 use crate::settings::{Around, Settings, wrong};
+use crate::workspaces::{self, Which};
 use crate::{INTERRUPT, NODE_VERSION, USAGE, data_directory, installed, is_file, second_name};
 
 const OPTION: &str = "--installed-node";
@@ -36,16 +37,38 @@ pub fn instead_of_file(
     settings: &Settings,
     around: &Around,
 ) -> Instead {
+    let which = Which {
+        named: cli.workspace.clone(),
+        all: cli.workspaces,
+        with_root: cli.include_workspace_root,
+    };
     let Some(name) = cli.script.first() else {
-        return list_instead(options, around);
+        if which.is_here() {
+            return list_instead(options, around);
+        }
+        return match which.projects(around) {
+            Err(message) => failed(&message),
+            Ok(projects) => {
+                let lists: Vec<String> = projects.iter().map(listed).collect();
+                say(&lists.join("\n"));
+                Instead::Done(0)
+            }
+        };
     };
     if name.to_string_lossy().starts_with('-') {
         return Instead::File;
     }
-    let (project, script) = match choose(name, around) {
-        Ok(Choice::File) => return Instead::File,
-        Ok(Choice::Script(project, script)) => (project, script),
-        Err(message) => return failed(&message),
+    let (projects, script) = if which.is_here() && !cli.if_present {
+        match choose(name, around) {
+            Ok(Choice::File) => return Instead::File,
+            Ok(Choice::Script(project, script)) => (vec![project], script),
+            Err(message) => return failed(&message),
+        }
+    } else {
+        match which.projects(around) {
+            Ok(projects) => (projects, name.to_string_lossy().into_owned()),
+            Err(message) => return failed(&message),
+        }
     };
     let mut arguments = cli.script[1..].to_vec();
     // As npm, which takes the first for itself.
@@ -59,9 +82,20 @@ pub fn instead_of_file(
                 installed: cli.installed_node,
                 ..How::default()
             };
-            Run::new(&project, &how, settings, around).map_err(|message| (1, message))
+            Run::new(&projects[0], &how, settings, around).map_err(|message| (1, message))
         })
-        .and_then(|run| run.all(&script, &arguments).map_err(|message| (1, message)));
+        .map(|run| {
+            workspaces::in_each(&projects, "error", |project| {
+                if project.script(&script).is_none() {
+                    return if cli.if_present {
+                        Ok(0)
+                    } else {
+                        Err(missing(&script, project, ""))
+                    };
+                }
+                run.of(project)?.all(&script, &arguments)
+            })
+        });
     Instead::Done(result.unwrap_or_else(|(code, message)| {
         eprintln!("error: {}", printable(&message));
         code
@@ -195,7 +229,7 @@ pub fn say(text: &str) {
 
 /// Whether a script may run: it is started by a shell, which nothing restricts.
 pub fn check(options: &[String], settings: &Settings, around: &Around) -> Result<(), String> {
-    if let Some(option) = options.iter().find(|option| *option != OPTION) {
+    if let Some(option) = foreign(options) {
         let option = option.split('=').next().unwrap_or(option);
         let mut why = format!(
             "{option} cannot be used with a script of package.json, which runs in a shell that \
@@ -216,6 +250,22 @@ pub fn check(options: &[String], settings: &Settings, around: &Around) -> Result
     Ok(())
 }
 
+/// The first of `options` that is not for scripts.
+fn foreign(options: &[String]) -> Option<&String> {
+    let mut words = options.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            OPTION | "--workspaces" | "--include-workspace-root" | "--if-present" => {}
+            "-w" | "--workspace" => {
+                words.next();
+            }
+            joined if joined.starts_with("-w") || joined.starts_with("--workspace=") => {}
+            _ => return Some(word),
+        }
+    }
+    None
+}
+
 /// How scripts run.
 #[derive(Default)]
 pub struct How {
@@ -228,7 +278,9 @@ pub struct How {
 /// What the scripts of one run share.
 pub struct Run<'a> {
     project: &'a Project,
-    /// What the commands of the scripts are looked for in.
+    /// What the commands of the scripts are looked for in: this, those of the project, the rest.
+    first: Option<PathBuf>,
+    rest: Vec<PathBuf>,
     path: OsString,
     variables: Vec<(OsString, OsString)>,
     foreground: Foreground,
@@ -258,9 +310,6 @@ impl<'a> Run<'a> {
         {
             rest.extend(second_name::find_managers(&data));
         }
-        let path = project
-            .path(first.as_deref(), &rest)
-            .map_err(|error| error.to_string())?;
         // It runs scripts by their names, too: what looks here for npm does that.
         let own = settings.data.as_deref().and_then(second_name::find);
         let own = own.map_or_else(std::env::current_exe, Ok);
@@ -280,7 +329,6 @@ impl<'a> Run<'a> {
             env!("CARGO_PKG_VERSION")
         );
         let mut variables: Vec<(OsString, OsString)> = [
-            ("PATH", path.clone()),
             ("INIT_CWD", around.directory.clone().into()),
             ("NODE", node.clone().into()),
             ("npm_node_execpath", node.into()),
@@ -294,13 +342,33 @@ impl<'a> Run<'a> {
             variables.push(("npm_config_loglevel".into(), "silent".into()));
         }
         let foreground = Foreground::default();
-        Ok(Self {
+        Self {
             project,
-            path,
+            first,
+            rest,
+            path: OsString::new(),
             variables,
             signals: relay(&foreground),
             foreground,
             silent: how.silent,
+        }
+        .of(project)
+    }
+
+    /// The same for scripts of another project.
+    pub fn of<'b>(&self, project: &'b Project) -> Result<Run<'b>, String> {
+        let path = project
+            .path(self.first.as_deref(), &self.rest)
+            .map_err(|error| error.to_string())?;
+        Ok(Run {
+            project,
+            first: self.first.clone(),
+            rest: self.rest.clone(),
+            path,
+            variables: self.variables.clone(),
+            foreground: self.foreground.clone(),
+            signals: self.signals.clone(),
+            silent: self.silent,
         })
     }
 
@@ -364,6 +432,7 @@ impl<'a> Run<'a> {
         command
             .envs(self.project.variables(event, script))
             .envs(self.variables.iter().cloned())
+            .env("PATH", &self.path)
             .env("npm_command", command_of_npm);
         let exit = self.foreground.run(&mut command);
         exit.map_err(|error| format!("The script '{event}' cannot be started: {error}"))

@@ -17,6 +17,7 @@ mod prompt;
 mod run_script;
 mod second_name;
 mod settings;
+mod workspaces;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Read as _};
@@ -111,8 +112,8 @@ pub fn run_with(
             run_script::Instead::Input(code) => input = Some(code),
         }
     }
-    if cli.installed_node {
-        eprintln!("error: --installed-node needs a script of package.json: `run NAME`");
+    if let Some(option) = cli.of_scripts() {
+        eprintln!("error: {option} needs a script of package.json: `run NAME`");
         return USAGE;
     }
     let outer = restrictions_from_outside().and_then(|access| cli.restrict(access));

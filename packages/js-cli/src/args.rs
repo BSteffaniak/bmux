@@ -39,6 +39,14 @@ pub struct Cli {
     pub allow_worker: bool [.long()],
     /// With `run NAME`: let `node` be the installed Node in the script, not `bmux js`.
     pub installed_node: bool [.long()],
+    /// With `run NAME`: run it in the workspace of this name, or in those in this directory. Can be repeated.
+    pub workspace: Vec<String> [.long().short_named('w').value_name("NAME")],
+    /// With `run NAME`: run it in all workspaces, one after the other.
+    pub workspaces: bool [.long()],
+    /// With one of these two: also in the package that has the workspaces, first.
+    pub include_workspace_root: bool [.long()],
+    /// With `run NAME`: it is no error if there is no script of that name.
+    pub if_present: bool [.long()],
     /// The script file (.js, .mjs, .cjs, .jsx, or TypeScript: .ts, .mts, .cts, .tsx) and its arguments.
     pub script: Vec<OsString> [.value_name("FILE [ARGS]").num_args(0, usize::MAX).trailing_var_arg(true).allow_hyphen_values(true)],
 }
@@ -120,6 +128,19 @@ impl Cli {
             options = rest;
         }
         options.to_vec()
+    }
+
+    /// An option that is only for scripts of `package.json`.
+    pub fn of_scripts(&self) -> Option<&'static str> {
+        [
+            ("--installed-node", self.installed_node),
+            ("--workspace", !self.workspace.is_empty()),
+            ("--workspaces", self.workspaces),
+            ("--include-workspace-root", self.include_workspace_root),
+            ("--if-present", self.if_present),
+        ]
+        .into_iter()
+        .find_map(|(option, given)| given.then_some(option))
     }
 
     /// Restricts it as the program that started this one asks (`access` are options for that),

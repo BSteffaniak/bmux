@@ -671,3 +671,203 @@ fn managers_that_are_not_there_run_scripts() {
     place.mode("tools/npm", 0o755);
     assert_eq!(lines("npm"), "[installed] run args -- --a b c");
 }
+
+/// A project with workspaces for npm, yarn and pnpm.
+fn with_workspaces(name: &str) -> Place {
+    let place = Place::new(name);
+    let echo = |text: &str| format!("echo \"{text} $npm_lifecycle_event ${{PWD##*/}}\"");
+    let package = |fields: &str, scripts: &[(&str, &str)]| {
+        let scripts = scripts.iter();
+        let scripts: Vec<String> = scripts
+            .map(|(name, text)| format!("{name:?}: {:?}", echo_or(text, &echo)))
+            .collect();
+        format!("{{{fields} \"scripts\": {{{}}}}}", scripts.join(", "))
+    };
+    place.write(
+        "p/package.json",
+        &package(
+            r#""name": "root", "version": "1.0.0", "workspaces": ["packages/*", "tools/x"],"#,
+            &[
+                ("build", "+root"),
+                (
+                    "npm",
+                    "npm run build -w b && npm run only --workspaces --if-present",
+                ),
+                (
+                    "npm-root",
+                    "npm run -s build -w @s/a --include-workspace-root",
+                ),
+                ("npm-exec", "npm exec -w b -- tool $PWD"),
+                ("npm-none", "npm run build -w c"),
+                (
+                    "yarn",
+                    "yarn workspace @s/a run build && yarn workspaces run build",
+                ),
+                ("yarn-none", "yarn workspace a build"),
+                (
+                    "pnpm",
+                    "pnpm -r run build && pnpm --filter a build && pnpm -w only-root",
+                ),
+                ("pnpm-fail", "pnpm -r fail"),
+                ("pnpm-none", "pnpm -r nothing && pnpm --filter c build"),
+                ("pnpm-hard", "pnpm --filter './packages/*' build"),
+                ("only-root", "+only"),
+            ],
+        ),
+    );
+    place.write(
+        "p/packages/a/package.json",
+        &package(
+            r#""name": "@s/a", "version": "1.0.0", "dependencies": {"b": "workspace:*"},"#,
+            &[("prebuild", "+pre"), ("build", "+a"), ("fail", "exit 3")],
+        ),
+    );
+    place.write(
+        "p/packages/b/package.json",
+        &package(
+            r#""name": "b", "version": "2.0.0","#,
+            &[("build", "+b"), ("fail", "exit 4"), ("only", "+only")],
+        ),
+    );
+    place.write("p/tools/x/package.json", &package("", &[("build", "+x")]));
+    place.write(
+        "p/pnpm-workspace.yaml",
+        "packages: [tools/x, 'packages/*']\n",
+    );
+    place
+}
+
+/// `+TEXT` prints that with the script and the directory.
+fn echo_or(text: &str, echo: &impl Fn(&str) -> String) -> String {
+    text.strip_prefix('+')
+        .map_or_else(|| text.to_string(), echo)
+}
+
+/// The lines that a script of [`with_workspaces`] printed.
+fn printed(out: &str) -> Vec<&str> {
+    let starts = ["root ", "a ", "b ", "x ", "pre ", "only ", "tool "];
+    let lines = out.lines().map(str::trim_end);
+    lines
+        .filter(|line| starts.iter().any(|start| line.starts_with(start)))
+        .collect()
+}
+
+#[test]
+fn scripts_run_in_workspaces() {
+    let place = with_workspaces("workspaces");
+    for (arguments, expected) in [
+        ("-w b build one", "b build b one"),
+        ("--workspace=packages/a build", "pre prebuild a|a build a"),
+        ("-w x -w b build", "x build x|b build b"),
+        (
+            "--workspaces --include-workspace-root build",
+            "root build p|pre prebuild a|a build a|b build b|\
+             x build x",
+        ),
+        ("--workspaces --if-present only", "only only b"),
+        ("--if-present nothing", ""),
+    ] {
+        let words: Vec<&str> = arguments.split(' ').collect();
+        let (code, out, err) = place.run(&words);
+        assert_eq!((code, err.as_str()), (0, ""), "{arguments}: {out}");
+        assert_eq!(printed(&out).join("|"), expected, "{arguments}");
+    }
+    // From inside of one.
+    let inside = |arguments: &[&str]| {
+        let mut command = place.own(arguments);
+        command.current_dir(place.path("p/packages/a"));
+        ended(&command.output().unwrap())
+    };
+    let (_, out, _) = inside(&["-w", "b", "build"]);
+    assert_eq!(printed(&out), ["b build b"]);
+    let (_, out, _) = inside(&["--workspaces", "build"]);
+    assert_eq!(printed(&out).len(), 2, "{out}");
+
+    // The others run, too, and the last that failed counts.
+    let (code, out, err) = place.run(&["--workspaces", "fail"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("exit 3") && out.contains("exit 4"), "{out}");
+    assert!(
+        err.starts_with("error: There is no script 'fail' in ") && err.contains("tools/x"),
+        "{err}"
+    );
+    assert_eq!(place.run(&["-w", "@s/a", "fail"]).0, 3);
+    for (arguments, expected) in [
+        (
+            &["-w", "c", "build"][..],
+            "error: There is no workspace 'c'. There are: @s/a, b, x\n",
+        ),
+        (
+            &["--permission", "-w", "b", "build"],
+            "error: --permission cannot be used",
+        ),
+        (
+            &["-w", "b", "--", "--build"],
+            "error: --workspace needs a script",
+        ),
+    ] {
+        let (code, _, err) = place.run(arguments);
+        assert_ne!(code, 0);
+        assert!(err.starts_with(expected), "{err}");
+    }
+    let (code, out, _) = place.run(&["--workspaces"]);
+    assert_eq!((code, out.matches("Scripts in ").count()), (0, 3), "{out}");
+
+    let place = Place::new("no-workspaces");
+    let (code, _, err) = place.run(&["--workspaces", "args"]);
+    assert_eq!(code, 1);
+    assert!(
+        err.starts_with("error: package.json lists no workspaces"),
+        "{err}"
+    );
+}
+
+/// npm, yarn and pnpm each have their own words for that.
+#[test]
+fn managers_that_are_not_there_know_workspaces() {
+    let place = with_workspaces("managers-workspaces");
+    let tools = place.path("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    symlink("/bin/sh", tools.join("sh")).unwrap();
+    let run = |name: &str| ended(&place.own(&[name]).env("PATH", &tools).output().unwrap());
+    for (name, expected) in [
+        ("npm", "b build b|only only b"),
+        ("npm-root", "root build p|pre prebuild a|a build a"),
+        (
+            "yarn",
+            "pre prebuild a|a build a|pre prebuild a|\
+             a build a|b build b|x build x",
+        ),
+        // What another needs goes first.
+        (
+            "pnpm",
+            "b build b|x build x|pre prebuild a|a build a|\
+             pre prebuild a|a build a|only only-root p",
+        ),
+        ("pnpm-none", ""),
+    ] {
+        let (code, out, err) = run(name);
+        assert_eq!((code, err.as_str()), (0, ""), "{name}: {out}");
+        assert_eq!(printed(&out).join("|"), expected, "{name}");
+    }
+    assert!(run("npm-exec").1.contains("tool [ '"));
+    let (_, out, _) = run("pnpm-none");
+    assert!(out.contains("None of the selected packages has a \"nothing\" script"));
+    assert!(out.contains("No projects matched the filters"), "{out}");
+    // It ends with the first.
+    let (code, out, _) = run("pnpm-fail");
+    assert_eq!(code, 4, "{out}");
+    assert!(!out.contains("exit 3"), "{out}");
+    for (name, expected) in [
+        ("npm-none", "npm: There is no workspace 'c'. There are: "),
+        ("yarn-none", "yarn: There is no workspace 'a'. There are: "),
+        (
+            "pnpm-hard",
+            "pnpm: The filter './packages/*' needs pnpm itself, which is not installed",
+        ),
+    ] {
+        let (code, _, err) = run(name);
+        assert_eq!(code, 1, "{name}");
+        assert!(err.starts_with(expected), "{name}: {err}");
+    }
+}

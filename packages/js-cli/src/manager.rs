@@ -12,10 +12,11 @@ use std::sync::atomic::AtomicBool;
 
 use bmux_cli_output::{printable, printable_line};
 use bmux_js_host::Signals;
-use bmux_js_install::Project;
+use bmux_js_install::{Project, Workspaces};
 
 use crate::run_script::{self, How, Run};
 use crate::settings::{Around, Settings};
+use crate::workspaces::{Which, found, in_each, unknown};
 use crate::{install, is_file};
 
 /// A name by which this program is called.
@@ -120,9 +121,30 @@ enum Wish {
     Install(Vec<OsString>),
 }
 
+/// Which packages it is for.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    /// As the options of npm say.
+    Npm(Which),
+    /// The workspace of this name, for yarn.
+    YarnOne(String),
+    YarnAll,
+    /// The packages of these names in `pnpm-workspace.yaml`, or without one, all but the root.
+    Pnpm(Vec<String>),
+    PnpmRoot,
+}
+
+impl Default for Place {
+    /// The nearest.
+    fn default() -> Self {
+        Self::Npm(Which::default())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Call {
     wish: Wish,
+    place: Place,
     silent: bool,
     /// A script that is not there is no error.
     if_present: bool,
@@ -183,60 +205,147 @@ impl Manager {
         around: &Around,
         watch: impl FnOnce(Arc<AtomicBool>, Signals),
     ) -> Result<u8, String> {
-        let project = Project::find(&around.directory).map_err(|error| error.to_string())?;
-        let project = project.ok_or("There is no package.json in this directory or above it")?;
+        let projects = self.projects(&call.place, around)?;
+        let Some(first) = projects.first() else {
+            println!("No projects matched the filters");
+            return Ok(0);
+        };
+        let is_here = call.place == Place::default();
+        if let Wish::Install(options) = &call.wish {
+            return self.install(options, first, settings, watch);
+        }
+        if call.wish == Wish::List {
+            let lists: Vec<String> = projects.iter().map(run_script::listed).collect();
+            run_script::say(&lists.join("\n"));
+            return Ok(0);
+        }
+        // pnpm leaves out the packages that have no such script.
+        let is_pnpm = matches!(call.place, Place::Pnpm(_));
+        if is_pnpm
+            && let Wish::Script(name, _) | Wish::Either(name, _) = &call.wish
+            && projects.iter().all(|one| one.script(name).is_none())
+        {
+            if !call.if_present {
+                let name = printable_line(name);
+                println!("None of the selected packages has a \"{name}\" script");
+            }
+            return Ok(0);
+        }
+        run_script::check(&[], settings, around)?;
         let how = How {
             silent: call.silent,
             ..How::default()
         };
-        let run = || {
-            run_script::check(&[], settings, around)?;
-            Run::new(&project, &how, settings, around)
-        };
-        let script = |name: &str, arguments: &[OsString]| {
+        let run = Run::new(first, &how, settings, around)?;
+        let script = |project: &Project, name: &str, arguments: &[OsString]| {
             if project.script(name).is_none() {
-                if call.if_present {
+                if call.if_present || is_pnpm {
                     return Ok(0);
                 }
-                return Err(run_script::missing(name, &project, ""));
+                return Err(run_script::missing(name, project, ""));
             }
-            run()?.all(name, arguments)
+            run.of(project)?.all(name, arguments)
         };
-        let command = |name: &str, arguments: &[OsString]| {
-            if !has_command(&project, name) {
+        let command = |project: &Project, name: &str, arguments: &[OsString]| {
+            if !has_command(project, name) {
                 return Err(self.not_there(name));
             }
-            run()?.command(name, arguments, &around.directory)
+            let directory = if is_here {
+                &around.directory
+            } else {
+                &project.directory
+            };
+            run.of(project)?.command(name, arguments, directory)
         };
-        match &call.wish {
-            Wish::List => {
-                run_script::say(&run_script::listed(&project));
-                Ok(0)
-            }
-            Wish::Script(name, arguments) => script(name, arguments),
-            Wish::Command(name, arguments) => command(name, arguments),
+        let one = |project: &Project| match &call.wish {
+            Wish::Script(name, arguments) => script(project, name, arguments),
+            Wish::Command(name, arguments) => command(project, name, arguments),
             Wish::Either(name, arguments) => {
-                if project.script(name).is_none() && has_command(&project, name) {
-                    command(name, arguments)
+                if project.script(name).is_none() && has_command(project, name) {
+                    command(project, name, arguments)
                 } else {
-                    script(name, arguments)
+                    script(project, name, arguments)
                 }
             }
-            Wish::Install(options) => {
-                let directory = &project.directory;
-                let locks = ["package-lock.json", "npm-shrinkwrap.json"];
-                if !locks.iter().any(|lock| is_file(&directory.join(lock))) {
-                    return Err(format!(
-                        "There is no package-lock.json in {}, and to choose versions needs {}",
-                        printable_line(&directory.to_string_lossy()),
-                        self.itself()
-                    ));
-                }
-                let mut arguments = vec![OsString::from(self.name())];
-                arguments.extend(options.iter().cloned());
-                Ok(install::run(arguments, settings, directory, watch))
+            Wish::List | Wish::Install(_) => Ok(0),
+        };
+        if matches!(call.place, Place::Npm(_)) {
+            return Ok(in_each(&projects, self.name(), one));
+        }
+        // yarn and pnpm end with the first that fails.
+        for project in &projects {
+            let code = one(project)?;
+            if code != 0 {
+                return Ok(code);
             }
         }
+        Ok(0)
+    }
+
+    /// The packages it is for.
+    fn projects(self, place: &Place, around: &Around) -> Result<Vec<Project>, String> {
+        let from_pnpm = || {
+            let found = Workspaces::find_for_pnpm(&around.directory);
+            found.map_err(|error| error.to_string())?.ok_or_else(|| {
+                format!(
+                    "There is no pnpm-workspace.yaml in this directory or above it. Without one, \
+                     this needs {}",
+                    self.itself()
+                )
+            })
+        };
+        match place {
+            Place::Npm(which) => which.projects(around),
+            Place::YarnOne(name) => {
+                let mut all = found(around)?;
+                let one = all.members.iter();
+                let at = one.clone().position(|one| one.short_name() == *name);
+                at.map(|at| vec![all.members.swap_remove(at)])
+                    .ok_or_else(|| unknown(name, &all))
+            }
+            Place::YarnAll => {
+                let all = found(around)?.members;
+                if all.is_empty() {
+                    return Err("There are no workspaces".to_string());
+                }
+                Ok(all)
+            }
+            Place::PnpmRoot => Ok(vec![from_pnpm()?.root]),
+            Place::Pnpm(names) => {
+                let all = from_pnpm()?;
+                let chosen: Vec<&Project> = if names.is_empty() {
+                    all.members.iter().collect()
+                } else {
+                    let is_chosen = |one: &&Project| {
+                        let mut found = names.iter().filter_map(|name| all.called(name));
+                        found.any(|chosen| chosen.directory == one.directory)
+                    };
+                    all.members.iter().filter(is_chosen).collect()
+                };
+                Ok(Workspaces::sorted(&chosen).into_iter().cloned().collect())
+            }
+        }
+    }
+
+    fn install(
+        self,
+        options: &[OsString],
+        project: &Project,
+        settings: &Settings,
+        watch: impl FnOnce(Arc<AtomicBool>, Signals),
+    ) -> Result<u8, String> {
+        let directory = &project.directory;
+        let locks = ["package-lock.json", "npm-shrinkwrap.json"];
+        if !locks.iter().any(|lock| is_file(&directory.join(lock))) {
+            return Err(format!(
+                "There is no package-lock.json in {}, and to choose versions needs {}",
+                printable_line(&directory.to_string_lossy()),
+                self.itself()
+            ));
+        }
+        let mut arguments = vec![OsString::from(self.name())];
+        arguments.extend(options.iter().cloned());
+        Ok(install::run(arguments, settings, directory, watch))
     }
 
     /// What is missing.
@@ -282,8 +391,20 @@ impl Manager {
         let after = parts.next().unwrap_or_default();
         let (mut silent, mut if_present) = (false, false);
         let (mut words, mut others) = (Vec::new(), Vec::new());
-        for argument in before {
+        let mut which = Which::default();
+        let mut before = before.iter();
+        while let Some(argument) = before.next() {
             match argument.to_str() {
+                Some("-w" | "--workspace") => which.named.push(text_of(before.next().cloned())),
+                Some(option) if option.starts_with("--workspace=") => {
+                    let (_, name) = option.split_once('=').unwrap_or_default();
+                    which.named.push(name.to_string());
+                }
+                Some("-ws" | "--workspaces" | "--workspaces=true") => which.all = true,
+                Some("--no-workspaces" | "--workspaces=false") => which.all = false,
+                Some("--include-workspace-root" | "--include-workspace-root=true") => {
+                    which.with_root = true;
+                }
                 Some("-s" | "--silent" | "--loglevel=silent") => silent = true,
                 Some("--if-present") => if_present = true,
                 Some(option) if option.starts_with('-') && option != "-" => others.push(option),
@@ -319,6 +440,10 @@ impl Manager {
                 return Err(self.beyond(what));
             }
         };
+        let place = Place::Npm(which);
+        if matches!(wish, Wish::Install(_)) && place != Place::default() {
+            others.push("--workspace");
+        }
         if let Some(option) = others.first() {
             let mut why = format!("The option {option} needs {}", self.itself());
             if matches!(wish, Wish::Script(..) | Wish::Command(..)) {
@@ -328,6 +453,7 @@ impl Manager {
         }
         Ok(Call {
             wish,
+            place,
             silent,
             if_present,
         })
@@ -357,22 +483,78 @@ impl Manager {
         }
         Ok(Call {
             wish: Wish::Command(name, rest),
+            place: Place::default(),
             silent: false,
             if_present: false,
         })
     }
 
+    /// Makes `place` all packages of pnpm, or adds that called `name`.
+    fn widen(self, place: &mut Place, name: Option<String>) -> Result<(), String> {
+        if let Some(name) = &name
+            && (name.is_empty()
+                || name.starts_with(['.', '/', '!'])
+                || name.contains("...")
+                || name.contains(['*', '{', '}', '[', ']', '^', '\\']))
+        {
+            return Err(format!(
+                "The filter '{}' needs {}. bmux js only knows names of packages there",
+                printable_line(name),
+                self.itself()
+            ));
+        }
+        match place {
+            Place::Pnpm(names) => names.extend(name),
+            Place::PnpmRoot => return Err(self.beyond("--workspace-root --filter")),
+            _ => *place = Place::Pnpm(name.into_iter().collect()),
+        }
+        Ok(())
+    }
+
     /// yarn and pnpm hand on all that follows the name.
     fn parse_other(self, arguments: &[OsString]) -> Result<Call, String> {
+        let is_pnpm = self == Self::Pnpm;
         let (mut silent, mut if_present) = (false, false);
+        let mut place = Place::default();
         let mut verb = String::new();
         let mut words = arguments.iter();
         let mut name = None;
-        for argument in words.by_ref() {
+        while let Some(argument) = words.next() {
             let word = argument.to_string_lossy();
             match &*word {
                 "-s" | "--silent" => silent = true,
                 "--if-present" => if_present = true,
+                "workspace" if !is_pnpm && verb.is_empty() && place == Place::default() => {
+                    place = Place::YarnOne(text_of(words.next().cloned()));
+                }
+                "workspaces" if !is_pnpm && verb.is_empty() && place == Place::default() => {
+                    // Of a later yarn there is `foreach`, which has its own options.
+                    if words.as_slice().first().is_none_or(|next| next != "run") {
+                        return Err(self.beyond(&word));
+                    }
+                    place = Place::YarnAll;
+                }
+                "-r" | "--recursive" if is_pnpm => self.widen(&mut place, None)?,
+                "recursive" if is_pnpm && verb.is_empty() => self.widen(&mut place, None)?,
+                "--filter" | "-F" if is_pnpm => {
+                    self.widen(&mut place, Some(text_of(words.next().cloned())))?;
+                }
+                option if is_pnpm && option.starts_with("--filter=") => {
+                    let (_, name) = option.split_once('=').unwrap_or_default();
+                    self.widen(&mut place, Some(name.to_string()))?;
+                }
+                "-w" | "--workspace-root" if is_pnpm && place == Place::default() => {
+                    place = Place::PnpmRoot;
+                }
+                // They run one after the other, and nothing comes in between.
+                "--stream" | "--aggregate-output" if is_pnpm => {}
+                option if is_pnpm && option.starts_with("--workspace-concurrency=") => {}
+                "--parallel" if is_pnpm => {
+                    return Err(format!(
+                        "bmux js runs one script after the other, so --parallel needs {}",
+                        self.itself()
+                    ));
+                }
                 // pnpm also has patterns of names.
                 option if option.starts_with(['-', '/']) => return Err(self.beyond(&word)),
                 "run" | "run-script" | "exec" if verb.is_empty() => verb = word.into_owned(),
@@ -401,6 +583,7 @@ impl Manager {
         };
         Ok(Call {
             wish,
+            place,
             silent,
             if_present,
         })
@@ -489,6 +672,47 @@ mod tests {
     }
 
     #[test]
+    fn workspaces_are_named_as_each_program_does() {
+        let which = |named: &str, all, with_root| {
+            let named = named.split_whitespace().map(str::to_string).collect();
+            Place::Npm(Which {
+                named,
+                all,
+                with_root,
+            })
+        };
+        let pnpm =
+            |names: &str| Place::Pnpm(names.split_whitespace().map(str::to_string).collect());
+        for (line, place) in [
+            ("npm run a", Place::default()),
+            ("npm run a -- -w b", Place::default()),
+            ("npm run -w a b", which("a", false, false)),
+            (
+                "npm run b --workspace=a -w ./c",
+                which("a ./c", false, false),
+            ),
+            (
+                "npm test -ws --include-workspace-root",
+                which("", true, true),
+            ),
+            ("npm run a --workspaces --no-workspaces", Place::default()),
+            ("npm exec -w a -- tool -w b", which("a", false, false)),
+            ("yarn workspace a run b", Place::YarnOne("a".into())),
+            ("yarn workspace @s/a b", Place::YarnOne("@s/a".into())),
+            ("yarn workspaces run b", Place::YarnAll),
+            ("yarn b workspace c", Place::default()),
+            ("pnpm -r b", pnpm("")),
+            ("pnpm -r --workspace-concurrency=1 run b", pnpm("")),
+            ("pnpm recursive run b", pnpm("")),
+            ("pnpm --filter a -F @s/b run b", pnpm("a @s/b")),
+            ("pnpm run --filter=a b --filter c", pnpm("a")),
+            ("pnpm -w run b", Place::PnpmRoot),
+        ] {
+            assert_eq!(parse(line).map(|call| call.place), Ok(place), "{line}");
+        }
+    }
+
+    #[test]
     fn what_needs_the_program_itself_says_so() {
         for line in [
             "npm",
@@ -497,7 +721,7 @@ mod tests {
             "npm i -g",
             "npm audit",
             "npm --version",
-            "npm run -w a b",
+            "npm ci -w a",
             "npm run a --prefix=b",
             "npm exec",
             "npx",
@@ -506,7 +730,13 @@ mod tests {
             "yarn install",
             "yarn add a",
             "yarn --cwd a b",
-            "pnpm -r build",
+            "yarn workspaces foreach run a",
+            "pnpm -r publish",
+            "pnpm --parallel -r build",
+            "pnpm --filter ./a build",
+            "pnpm --filter a... build",
+            "pnpm --filter=!a build",
+            "pnpm --no-bail -r build",
             "pnpm run /a/",
             "pnpm publish",
             "pnpm workspaces",
