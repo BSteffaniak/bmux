@@ -743,7 +743,10 @@ fn serve(entry: &Entry, stream: UnixStream) -> Result<(), String> {
         let operation = boundary.operation.clone();
         let shell_pid = boundary.shell_pid;
         let result = scopes::handle(entry, peer, boundary);
-        if let Err(error) = &result {
+        let elsewhere = matches!(&result, Err(error) if error.code == crate::shell::ELSEWHERE);
+        if let Err(error) = &result
+            && !elsewhere
+        {
             let state = entry.state.lock().map_err(|error| error.to_string())?;
             switchy_log::warn!(code = error.code, detail = %error.detail, %operation, peer_pid = peer,
                 shell_pid, owner_pid = ?state.pid, invocation = %state.execution.committed.invocation,
@@ -757,6 +760,9 @@ fn serve(entry: &Entry, stream: UnixStream) -> Result<(), String> {
                 "replay": result.as_ref().ok().and_then(|command| command.as_deref()),
             }),
         )?;
+        if elsewhere {
+            return Ok(());
+        }
         return result.map(|_| ()).map_err(|error| error.code.to_owned());
     }
     serve_application(entry, reader, frame)

@@ -302,11 +302,13 @@ fn shell_of_a_daemon(shell: &str, environment: &[String]) -> (String, Option<i32
     }
 }
 
-/// A program started from a pane can open new shells long after the pane's server ended, and
-/// after its callback image was removed. They work, and show no error.
+/// A program started from a pane can open new shells on terminals of their own (tmux, an
+/// editor): while the pane runs, long after its server ended, and after its callback image was
+/// removed. They work, and show no error. A refusal in the pane's own terminal is still shown
+/// and logged.
 #[cfg(unix)]
 #[switchy_async::test]
-async fn shells_of_a_program_that_outlived_its_server_print_no_error() {
+async fn shells_in_a_terminal_of_their_own_print_no_error() {
     use std::os::unix::fs::PermissionsExt as _;
     let mut server = support::ServerEnv::new("application-resurrection");
     server.isolate_shell_config();
@@ -344,7 +346,7 @@ fi
         bmux_client::BmuxClient::connect(&endpoint, HANG_GUARD, "outlived-server-test")
             .await
             .unwrap();
-    client::new_session_with_runtime(&mut connection, Some("outlived".into()))
+    let session = client::new_session_with_runtime(&mut connection, Some("outlived".into()))
         .await
         .unwrap()
         .unwrap();
@@ -357,8 +359,6 @@ fi
         );
         switchy_async::time::sleep(Duration::from_millis(50)).await;
     }
-    drop(connection);
-    server.stop();
 
     let environment = std::fs::read(&saved).unwrap();
     let mut environment: Vec<String> = environment
@@ -386,7 +386,16 @@ fi
     std::fs::set_permissions(&callback, std::fs::Permissions::from_mode(0o700)).unwrap();
     *entry = format!("{name}{}", callback.display());
 
-    for image_exists in [true, false] {
+    for (server_runs, image_exists) in [(true, true), (false, true), (false, false)] {
+        if !server_runs && image_exists {
+            assert!(
+                !server.server_output().contains("shell callback rejected"),
+                "{}",
+                server.server_output()
+            );
+            refusal_in_the_pane_is_shown(&mut connection, session.session_id, &server).await;
+            server.stop();
+        }
         if !image_exists {
             std::fs::remove_file(&callback).unwrap();
         }
@@ -406,13 +415,13 @@ fi
             ] {
                 assert!(
                     !shown.contains(complaint),
-                    "{shell}, image exists: {image_exists}: {output}"
+                    "{shell}, server runs: {server_runs}, image exists: {image_exists}: {output}"
                 );
             }
             assert_eq!(
                 code,
                 Some(7),
-                "{shell}, image exists: {image_exists}: {output}"
+                "{shell}, server runs: {server_runs}, image exists: {image_exists}: {output}"
             );
             let calls = std::fs::read_to_string(&calls).unwrap_or_default();
             assert_eq!(
@@ -424,6 +433,72 @@ fi
     }
     server.start();
     server.finish();
+}
+
+/// Calls back from the pane's own terminal naming a wrong shell: the pane's user sees the
+/// refusal, and the server logs it.
+#[cfg(unix)]
+async fn refusal_in_the_pane_is_shown(
+    connection: &mut bmux_client::BmuxClient,
+    session: switchy_uuid::Uuid,
+    server: &support::ServerEnv,
+) {
+    use bmux_pane_runtime_plugin_api::attach_runtime_commands::{self, client as attach};
+    let panes = bmux_pane_runtime_plugin_api::pane_runtime_state::client::list_panes(
+        connection,
+        Some(session),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let grant = attach::attach_session(
+        connection,
+        attach_runtime_commands::SessionSelector {
+            id: Some(session),
+            name: None,
+        },
+        true,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    attach::attach_open(connection, session, grant.token)
+        .await
+        .unwrap()
+        .unwrap();
+    let partial = server.root().join("refusal.partial");
+    let refusal = server.root().join("refusal");
+    client::pane_direct_input(
+        connection,
+        session,
+        panes.panes[0].id,
+        format!(
+            "\"$BMUX_SHELL_CALLBACK\" __shell-invocation prompt '{}' $$ '' / 2> '{1}'; mv '{1}' '{2}'\n",
+            support::shell_path("bash"),
+            partial.display(),
+            refusal.display()
+        )
+        .into_bytes(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let deadline = Instant::now() + HANG_GUARD;
+    while !refusal.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the pane's callback never ended: {}",
+            server.server_output()
+        );
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
+    }
+    let refusal = std::fs::read_to_string(&refusal).unwrap();
+    assert!(refusal.contains("(shell_executable_mismatch)"), "{refusal}");
+    assert!(
+        server.server_output().contains("shell callback rejected"),
+        "{}",
+        server.server_output()
+    );
 }
 
 async fn nested_round_trip(

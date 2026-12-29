@@ -67,6 +67,10 @@ pub(super) fn handle(
         .map_err(|error| Rejection::new("callback_identity_unavailable", error))?;
     let shell = process::ancestor(peer, boundary.shell_pid)
         .map_err(|error| Rejection::new("shell_ancestry_rejected", error))?;
+    // Such a shell has nothing to wait for: its pane's shell may be back at its prompt.
+    if runs_elsewhere(entry, shell) {
+        return Err(elsewhere());
+    }
     readiness::wait(entry, shell.identity, deadline)?;
     if !process::current(callback.identity) {
         return Err(Rejection::new(
@@ -81,6 +85,10 @@ pub(super) fn handle(
     // `registration_target`; wake it instead of leaving it to its poll slice.
     entry.changed.notify_all();
     result.map_err(|error| {
+        // The pane's shell may have become known only during the wait.
+        if runs_elsewhere(entry, shell) {
+            return elsewhere();
+        }
         let code = match error.as_str() {
             "invalid shell lifecycle operation" => "invalid_operation",
             "shell executable identity mismatch" => "shell_executable_mismatch",
@@ -95,6 +103,32 @@ pub(super) fn handle(
         };
         Rejection::new(code, error)
     })
+}
+
+fn elsewhere() -> super::readiness::Rejection {
+    super::readiness::Rejection::new(
+        crate::shell::ELSEWHERE,
+        "shell runs in a terminal of its own below the pane",
+    )
+}
+
+/// Whether `shell` belongs to another terminal and session than its pane's shell: a program in
+/// the pane that is a terminal itself (tmux, an editor) started it. Its commands are not the
+/// pane's, and it is no error that it inherited the pane's callback.
+fn runs_elsewhere(entry: &Entry, shell: process::Process) -> bool {
+    let Some(root) = entry.state.lock().ok().and_then(|state| state.identity) else {
+        return false;
+    };
+    process::inspect(root.pid)
+        .is_ok_and(|owner| owner.identity == root && in_other_terminal(shell, owner))
+}
+
+/// A shell without a terminal, or with only one of the two in common, is no such shell: it is
+/// refused aloud.
+fn in_other_terminal(shell: process::Process, owner: process::Process) -> bool {
+    owner.session != shell.session
+        && owner.terminal != shell.terminal
+        && !matches!(shell.terminal, 0 | -1)
 }
 
 fn handle_ready(
@@ -678,6 +712,28 @@ mod tests {
         advance(&entry, shell, request).unwrap();
         assert!(entry.state.lock().unwrap().command_phase == CommandPhase::AwaitingBoundary);
         assert!(entry.state.lock().unwrap().nested.is_empty());
+    }
+
+    #[test]
+    fn only_a_shell_with_a_terminal_and_session_of_its_own_runs_elsewhere() {
+        let mut owner = process::inspect(std::process::id()).unwrap();
+        (owner.session, owner.terminal) = (10, 20);
+        for (session, terminal, elsewhere) in [
+            (11, 21, true),
+            (10, 20, false),
+            (11, 20, false),
+            (10, 21, false),
+            (11, 0, false),
+            (11, -1, false),
+        ] {
+            let mut shell = owner;
+            (shell.session, shell.terminal) = (session, terminal);
+            assert_eq!(
+                in_other_terminal(shell, owner),
+                elsewhere,
+                "session {session}, terminal {terminal}"
+            );
+        }
     }
 
     #[test]

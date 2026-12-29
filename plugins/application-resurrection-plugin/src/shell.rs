@@ -15,6 +15,10 @@ fn integration(kind: &str) -> Result<&'static str, String> {
 
 const PROTOCOL: &str = "bmux-shell-invocation/1";
 
+/// The host's answer to a shell in another terminal than its pane's, as under a tmux or in an
+/// editor started from the pane.
+pub(crate) const ELSEWHERE: &str = "shell_in_other_terminal";
+
 /// Handle the private shell callback mode before ordinary CLI startup.
 ///
 /// # Errors
@@ -80,6 +84,10 @@ pub fn try_run() -> Result<Option<u8>, String> {
     }
     let value: serde_json::Value =
         serde_json::from_slice(&response).map_err(|error| error.to_string())?;
+    if runs_elsewhere(&value) {
+        // Its commands are none of the pane's: nothing to report, and no error to show.
+        return Ok(Some(1));
+    }
     validate_response(&value)?;
     if operation == "location" {
         if let Some(cwd) = value["replay"].as_str() {
@@ -103,6 +111,12 @@ fn host_ended(error: &std::io::Error) -> bool {
         error.kind(),
         std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
     )
+}
+
+fn runs_elsewhere(response: &serde_json::Value) -> bool {
+    response["protocol"] == PROTOCOL
+        && response["ok"] == false
+        && response["error"]["code"] == ELSEWHERE
 }
 
 fn validate_response(value: &serde_json::Value) -> Result<(), String> {
@@ -147,6 +161,21 @@ mod tests {
             "shell invocation boundary rejected"
         );
         assert!(validate_response(&serde_json::json!({"protocol": "other", "ok": true})).is_err());
+    }
+
+    #[test]
+    fn only_a_shell_in_another_terminal_is_refused_silently() {
+        for (code, silent) in [
+            (ELSEWHERE, true),
+            ("owner_terminal_mismatch", false),
+            ("callback_terminal_mismatch", false),
+            ("shell_executable_mismatch", false),
+        ] {
+            let response =
+                serde_json::json!({"protocol": PROTOCOL, "ok": false, "error": {"code": code}});
+            assert_eq!(runs_elsewhere(&response), silent, "{code}");
+            assert!(validate_response(&response).is_err());
+        }
     }
 
     fn executable(path: &std::path::Path, script: &str) -> String {
