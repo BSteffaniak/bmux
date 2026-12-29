@@ -189,6 +189,12 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let parts = vec![number(machine::resident()), number(held), number(used)];
         Ok(list(rt, parts))
     });
+    // The most that scripts may hold: all there is, without a limit.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "memoryLimit", 0, move |_, _, _| {
+        let limit = own.heap_bytes.map(|bytes| bytes as u64);
+        Ok(number(limit.unwrap_or_else(|| machine::memory().total)))
+    });
     // `(pid, signal)`: 0 or the number of the error.
     let own = Rc::clone(state);
     rt.define_function(natives, "kill", 2, move |rt, _, args| {

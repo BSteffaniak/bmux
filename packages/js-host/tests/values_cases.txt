@@ -1,3 +1,15 @@
+### memory of the heap
+const v8 = require("v8");
+const all = v8.getHeapStatistics();
+console.log(Object.keys(all).join(" "));
+console.log(Object.values(all).every((value) => Number.isSafeInteger(value) && value >= 0));
+console.log(all.used_heap_size > 0, all.used_heap_size <= all.total_heap_size, all.total_heap_size < all.heap_size_limit);
+console.log(all.total_available_size > 0, all.total_available_size <= all.heap_size_limit);
+---
+total_heap_size total_heap_size_executable total_physical_size total_available_size used_heap_size heap_size_limit malloced_memory peak_malloced_memory does_zap_garbage number_of_native_contexts number_of_detached_contexts total_global_handles_size used_global_handles_size external_memory
+true
+true true true
+true true
 ### values as bytes
 const v8 = require("v8");
 const cyc = { a: 1 }; cyc.self = cyc;

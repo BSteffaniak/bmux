@@ -147,6 +147,8 @@ pub struct State {
     pub channel: RefCell<Option<Channel>>,
     /// The code from the command line.
     pub evaluated_code: RefCell<Option<String>>,
+    /// The most that scripts may hold.
+    pub heap_bytes: Option<usize>,
     /// The working directory at the start.
     pub directory: PathBuf,
     /// What `process.chdir` made of it.
@@ -388,6 +390,7 @@ impl Host {
             ),
             channel: RefCell::default(),
             evaluated_code: RefCell::default(),
+            heap_bytes: options.limits.heap_bytes,
             directory: options.directory.clone(),
             current: RefCell::new(options.directory.clone()),
             console: RefCell::default(),

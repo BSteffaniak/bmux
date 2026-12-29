@@ -513,8 +513,10 @@ reject with it. This works:
 - **`perf_hooks`**: `performance` with marks, measures and `PerformanceObserver`s of the two. Nothing
   else is recorded, and `supportedEntryTypes` says so. There is no `nodeTiming`, and `timerify` and
   `eventLoopUtilization` throw.
-- **`v8`**: `serialize`, `deserialize` and their four classes, with the same bytes as Node, and
-  `startupSnapshot.isBuildingSnapshot`.
+- **`v8`**: `serialize`, `deserialize` and their four classes, with the same bytes as Node,
+  `startupSnapshot.isBuildingSnapshot`, and `getHeapStatistics` with what scripts hold and may hold
+  (`total_heap_size`, `total_physical_size`, `total_available_size`, `used_heap_size` and
+  `heap_size_limit`). Its other numbers are not known and 0.
 - **`worker_threads`**: what the main thread is told of itself,
   `MessageChannel`, `receiveMessageOnPort` and `setEnvironmentData`. `structuredClone` does not mind what was marked with
   `markAsUncloneable` or `markAsUntransferable`.
