@@ -271,17 +271,57 @@ impl<T: Transport> Fetcher<T> {
     ///
     /// * The network error, or a body read failure.
     pub async fn fetch_bytes(&self, request: Request) -> Result<(Response, Vec<u8>), NetworkError> {
-        let mut response = self.fetch(request).await;
-        if let Some(error) = response.error.clone() {
-            return Err(error);
-        }
-        let body = match take_body(&mut response) {
+        let (response, body) = self.fetch_body(request).await?;
+        let body = match body {
             Some(body) => {
                 body.read_all(self.inner.config.policy.limits.max_body_bytes)
                     .await?
             }
             None => Vec::new(),
         };
+        Ok((response, body))
+    }
+
+    /// [`Self::fetch_bytes`], which calls `came` with the response and each piece of its body
+    /// when it is there (over a transport that streams; else the whole body is one).
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::fetch_bytes`].
+    pub async fn fetch_pieces(
+        &self,
+        request: Request,
+        mut came: impl FnMut(&Response, &[u8]) + Send,
+    ) -> Result<(Response, Vec<u8>), NetworkError> {
+        let limit = self.inner.config.policy.limits.max_body_bytes;
+        let (response, body) = self.fetch_body(request).await?;
+        let mut stream = match body {
+            Some(Body::Stream(stream)) => stream,
+            Some(body) => {
+                let bytes = body.read_all(limit).await?;
+                came(&response, &bytes);
+                return Ok((response, bytes));
+            }
+            None => return Ok((response, Vec::new())),
+        };
+        let mut bytes = Vec::new();
+        while let Some(piece) = stream.next_chunk().await? {
+            let length = u64::try_from(bytes.len() + piece.len()).unwrap_or(u64::MAX);
+            if limit.is_some_and(|limit| length > limit) {
+                return Err(crate::body::limit_error(limit));
+            }
+            came(&response, &piece);
+            bytes.extend_from_slice(&piece);
+        }
+        Ok((response, bytes))
+    }
+
+    async fn fetch_body(&self, request: Request) -> Result<(Response, Option<Body>), NetworkError> {
+        let mut response = self.fetch(request).await;
+        if let Some(error) = response.error.clone() {
+            return Err(error);
+        }
+        let body = take_body(&mut response);
         Ok((response, body))
     }
 

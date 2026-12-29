@@ -78,7 +78,7 @@ impl Body {
     }
 }
 
-fn limit_error(limit: Option<u64>) -> NetworkError {
+pub(crate) fn limit_error(limit: Option<u64>) -> NetworkError {
     NetworkError::new(
         NetworkErrorKind::Limit,
         format!("body exceeds {} bytes", limit.unwrap_or_default()),

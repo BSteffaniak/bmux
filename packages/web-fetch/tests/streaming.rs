@@ -137,6 +137,52 @@ fn a_head_comes_before_its_body() {
     assert_eq!(next(&mut response.body), Some(Ok(None)));
 }
 
+/// A body that is read as a whole can be looked at while it comes, within the same bound.
+#[test]
+fn the_pieces_of_a_whole_body_are_told_as_they_come() {
+    let page = Page::with(
+        FetchConfig {
+            policy: ResourcePolicy {
+                limits: FetchLimits {
+                    max_body_bytes: Some(10),
+                    ..FetchLimits::default()
+                },
+                ..ResourcePolicy::default()
+            },
+            ..FetchConfig::default()
+        },
+        64,
+        common::client("https://a.test/page.html"),
+    );
+    for is_long in [false, true] {
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (fetcher, tell) = (page.streaming.clone(), Arc::clone(&told));
+        let url = bmux_web_fetch::Url::parse("https://a.test/page.html").unwrap();
+        let mut task = Task::new(async move {
+            let request = bmux_web_fetch::Request::navigation(url, None);
+            let told = |response: &bmux_web_fetch::Response, piece: &[u8]| {
+                tell.lock().unwrap().push((response.status, piece.to_vec()));
+            };
+            let fetched = fetcher.fetch_pieces(request, told).await;
+            fetched.map(|(_, body)| body).map_err(|error| error.kind)
+        });
+        assert!(task.run().is_none());
+        let id = usize::from(is_long);
+        page.net.head(id, 200, &[]);
+        page.net.piece(id, b"one");
+        assert!(task.run().is_none());
+        assert_eq!(*told.lock().unwrap(), [(200, b"one".to_vec())]);
+        if is_long {
+            page.net.piece(id, b"far too long");
+            assert_eq!(task.run(), Some(Err(NetworkErrorKind::Limit)));
+        } else {
+            page.net.piece(id, b"two");
+            page.net.end(id);
+            assert_eq!(task.run(), Some(Ok(b"onetwo".to_vec())));
+        }
+    }
+}
+
 #[test]
 fn what_nobody_wants_is_closed() {
     let page = Page::new();
