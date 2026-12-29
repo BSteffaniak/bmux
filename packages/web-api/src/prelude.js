@@ -1126,7 +1126,19 @@
       if (!c || H.parent(idOf(c)) !== this[ID]) throw new DOMException("The node to be removed is not a child of this node.", "NotFoundError");
       return removeNode(c);
     }
-    replaceChild(n, old) { insertNode(this, n, old); removeNode(old); return old; }
+    replaceChild(n, old) {
+      if (!old || H.parent(idOf(old)) !== this[ID]) throw new DOMException("The node to be replaced is not a child of this node.", "NotFoundError");
+      for (let id = H.first(idOf(n)) < 0 && H.contents(n[ID]) < 0 ? -1 : this[ID]; id >= 0; id = H.owner(id)) {
+        if (id === n[ID]) throw new DOMException("The new child element contains the parent.", "HierarchyRequestError");
+      }
+      const kind = H.kind(n[ID]), isInDocument = H.kind(this[ID]) === 9;
+      if (kind === 9 || kind === (isInDocument ? 3 : 10)) throw new DOMException("This node cannot be inserted here.", "HierarchyRequestError");
+      let next = H.next(old[ID]);
+      if (next === n[ID]) next = H.next(next);
+      removeNode(old);
+      insertNode(this, n, H.parent(next) === this[ID] ? wrap(next) : null);
+      return old;
+    }
     contains(o) {
       if (!o || o[ID] === undefined) return false;
       for (let id = o[ID]; id >= 0; id = H.parent(id)) if (id === this[ID]) return true;
@@ -1147,7 +1159,26 @@
     }
     isSameNode(o) { return o === this; }
     isEqualNode(o) { return !!o && o.nodeType === this.nodeType && serializeNode(this) === serializeNode(o); }
-    normalize() {}
+    normalize() {
+      // What it changes, for the observers: [text, its data, the texts that go into it].
+      const changes = [];
+      if (observers.length > 0) {
+        for (const parent of [this[ID], ...H.subtree(this[ID])]) {
+          let last = null;
+          for (const id of H.children(parent)) {
+            if (H.kind(id) !== 3) { last = null; continue; }
+            if (H.text(id) === "") changes.push([null, null, [wrap(id)], wrap(parent)]);
+            else if (last === null) changes.push(last = [wrap(id), H.text(id), [], wrap(parent)]);
+            else last[2].push(wrap(id));
+          }
+        }
+      }
+      H.normalize(this[ID]);
+      for (const [node, oldValue, removedNodes, parent] of changes) {
+        if (node !== null && removedNodes.length > 0) mutated(node, "characterData", { oldValue });
+        for (const removed of removedNodes) mutated(parent, "childList", { removedNodes: [removed] });
+      }
+    }
     cloneNode(deep) {
       if (this instanceof ShadowRoot) throw new DOMException("A shadow root cannot be cloned.", "NotSupportedError");
       return cloneInto(this, !!deep, H.documentOf(this[ID]));
@@ -1221,12 +1252,27 @@
     replaceWith(...nodes) { const p = this.parentNode; if (!p) return; const next = this.nextSibling; removeNode(this); for (const n of nodes) p.insertBefore(toNode(n), next); },
   };
 
+  function checkedOffset(node, offset) {
+    offset >>>= 0;
+    if (offset > node.length) throw new DOMException(`The offset ${offset} is larger than the node's length (${node.length}).`, "IndexSizeError");
+    return offset;
+  }
+  // "Replace data" of a text, a comment or a processing instruction.
+  function replaceData(node, offset, count, data) {
+    const oldValue = observers.length > 0 ? H.text(node[ID]) : null;
+    H.replaceData(node[ID], offset, count, data);
+    mutated(node, "characterData", { oldValue });
+  }
   class CharacterData extends Node {
     get data() { return H.text(this[ID]); }
     set data(v) { this.textContent = v; }
     get length() { return this.data.length; }
-    appendData(s) { this.data = this.data + s; }
-    substringData(o, c) { return this.data.substr(o, c); }
+    appendData(s) { replaceData(this, this.length, 0, String(s)); }
+    insertData(offset, s) { replaceData(this, this.#offset(offset), 0, String(s)); }
+    deleteData(offset, count) { replaceData(this, this.#offset(offset), count >>> 0, ""); }
+    replaceData(offset, count, s) { replaceData(this, this.#offset(offset), count >>> 0, String(s)); }
+    substringData(offset, count) { offset = this.#offset(offset); return this.data.slice(offset, offset + (count >>> 0)); }
+    #offset(offset) { return checkedOffset(this, offset); }
     get nextElementSibling() { return nextElement(this, 1); }
     get previousElementSibling() { return nextElement(this, -1); }
   }
@@ -1238,13 +1284,20 @@
       super(id);
       remember(id, this);
     }
-    get wholeText() { return this.data; }
+    get wholeText() {
+      const isText = (id) => H.kind(id) === 3 || H.kind(id) === 4, out = [];
+      let id = this[ID];
+      for (let before; isText(before = H.previous(id));) id = before;
+      for (; isText(id); id = H.next(id)) out.push(H.text(id));
+      return out.join("");
+    }
     splitText(offset) {
-      const rest = this.data.slice(offset);
-      this.data = this.data.slice(0, offset);
-      const t = this.ownerDocument.createTextNode(rest);
-      if (this.parentNode) this.parentNode.insertBefore(t, this.nextSibling);
-      return t;
+      offset = checkedOffset(this, offset);
+      const oldValue = observers.length > 0 ? this.data : null, nextSibling = this.nextSibling, parent = this.parentNode;
+      const made = wrap(H.splitText(this[ID], offset));
+      if (parent) mutated(parent, "childList", { addedNodes: [made], previousSibling: this, nextSibling });
+      mutated(this, "characterData", { oldValue });
+      return made;
     }
   }
   class Comment extends CharacterData {
@@ -1478,8 +1531,8 @@
     H.setInner(el[ID], String(html));
   }
   // The fragment that `html` parses to as what is in `context` (as in a `body` when that is
-  // no element, or the root). Its scripts never run.
-  function parseFragment(context, html) {
+  // no element, or the root). Its scripts never run, unless `runs`.
+  function parseFragment(context, html, runs = false) {
     const id = context[ID];
     const tag = context.nodeType === 1 ? H.tag(id) : "html";
     const ns = H.ns(id);
@@ -1487,7 +1540,7 @@
     H.setInner(holder, html);
     const contents = H.contents(holder);
     const from = contents < 0 ? holder : contents;
-    markScriptsStarted(from);
+    if (!runs) markScriptsStarted(from);
     const fragment = G.document.createDocumentFragment();
     for (const c of H.children(from)) H.insert(fragment[ID], c, -1);
     H.release(holder);
@@ -2551,7 +2604,7 @@
       const cls = k.startsWith("mouse") ? MouseEvent : k.startsWith("keyboard") ? KeyboardEvent : k.startsWith("custom") ? CustomEvent : k.startsWith("ui") ? UIEvent : Event;
       return new cls("");
     }
-    createRange() { return new Range(); }
+    createRange() { return new (ranges().Range)(this); }
     createTreeWalker(root, whatToShow, filter) { return traversal().createTreeWalker(arguments.length, root, whatToShow, filter); }
     createNodeIterator(root, whatToShow, filter) { return traversal().createNodeIterator(arguments.length, root, whatToShow, filter); }
     importNode(n, deep) {
@@ -2609,24 +2662,6 @@
     removeEventListener() {},
   };
   FONTS.ready = Promise.resolve(FONTS);
-
-  class Range {
-    setStart() {} setEnd() {} setStartBefore() {} setEndAfter() {} selectNode() {} selectNodeContents() {} collapse() {}
-    getBoundingClientRect() { return new DOMRect(); }
-    getClientRects() { return []; }
-    createContextualFragment(html) {
-      const holder = G.document.createElement("div");
-      // (Its scripts run once they are in the document.)
-      htmlFragmentInto(holder, trusted("TrustedHTML", html, "Range createContextualFragment"));
-      const frag = G.document.createDocumentFragment();
-      for (const c of holder.childNodes) frag.appendChild(c);
-      return frag;
-    }
-    cloneContents() { return G.document.createDocumentFragment(); }
-    deleteContents() {}
-    toString() { return ""; }
-    detach() {}
-  }
 
   // ---------- focus ----------
   // Script-initiated focus changes fire their own events and tell the
@@ -3228,7 +3263,7 @@
   G.alert = function (msg) { H.log(1, "alert: " + String(msg)); };
   G.confirm = function (msg) { H.log(1, "confirm: " + String(msg)); return false; };
   G.prompt = function (msg) { H.log(1, "prompt: " + String(msg)); return null; };
-  G.getSelection = function () { return { rangeCount: 0, isCollapsed: true, type: "None", removeAllRanges() {}, addRange() {}, getRangeAt() { return new Range(); }, collapse() {}, toString() { return ""; } }; };
+  G.getSelection = function () { return { rangeCount: 0, isCollapsed: true, type: "None", removeAllRanges() {}, addRange() {}, getRangeAt() { return G.document.createRange(); }, collapse() {}, toString() { return ""; } }; };
   G.window = G; G.self = G;
   Object.defineProperty(G, "parent", { configurable: true, get: () => H.parentWindow() });
   Object.defineProperty(G, "top", { configurable: true, get: () => H.topWindow() });
@@ -3949,6 +3984,13 @@
   const traversal = () => traversalModule || (traversalModule = H.module("traversal")(H, { ID, Node, wrap, DOMException }));
   for (const name of ["NodeFilter", "NodeIterator", "TreeWalker"]) lazyGlobal(name, () => traversal()[name]);
   for (const name of ["CanvasRenderingContext2D", "CanvasGradient", "CanvasPattern", "Path2D"]) lazyGlobal(name, () => canvas()[name]);
+  let rangesModule = null;
+  const ranges = () => rangesModule || (rangesModule = H.module("range")(H, {
+    G, ID, Node, Document, DocumentFragment, DocumentType, DOMException, DOMRect, wrap, trusted, insertNode, removeNode,
+    hasData, isXml, parseFragment, replaceData, parseXmlInside: (element, text) => documents().parseInside(element, text, true),
+    isShadowRoot: (node) => node instanceof ShadowRoot,
+  }));
+  for (const name of ["AbstractRange", "Range", "StaticRange"]) lazyGlobal(name, () => ranges()[name]);
   let documentsModule = null;
   const documents = () => documentsModule || (documentsModule = H.module("documents")(H, {
     ID, XHTML, Node, Document, DocumentType, DOMException, wrap, trusted, contentsOf,
@@ -4360,7 +4402,7 @@
     InputEvent, SubmitEvent, ErrorEvent, ProgressEvent, PopStateEvent, HashChangeEvent, PageTransitionEvent,
     MessageEvent, CompositionEvent, StorageEvent, AbortController, AbortSignal, DOMException,
     Node, CharacterData, Text, Comment, CDATASection, ProcessingInstruction, DocumentType, Element, HTMLElement, SVGElement, SVGGraphicsElement, SVGSVGElement,
-    SVGTextContentElement, SVGForeignObjectElement, Document, HTMLDocument: Document, DocumentFragment, Range,
+    SVGTextContentElement, SVGForeignObjectElement, Document, HTMLDocument: Document, DocumentFragment,
     ShadowRoot, CSSStyleSheet,
     CSSStyleDeclaration, DOMTokenList, DOMRect, DOMRectReadOnly, DOMPoint, DOMMatrix, SVGMatrix: DOMMatrix,
     WebKitCSSMatrix: DOMMatrix, ImageData,

@@ -158,6 +158,13 @@ impl Dom {
 
     // ----- Range API --------------------------------------------------------------------
 
+    /// Put a range at two points, which the caller has checked. (Not at nodes that are gone.)
+    pub fn place_range(&mut self, range: RangeId, start: BoundaryPoint, end: BoundaryPoint) {
+        if self.is_alive(start.node) && self.is_alive(end.node) {
+            self.set_range(range, start, end);
+        }
+    }
+
     /// `document.createRange()` / `new Range()`: collapsed at `(document, 0)`.
     pub fn create_range(&mut self, document: NodeId) -> RangeId {
         let id = RangeId(self.next_range);

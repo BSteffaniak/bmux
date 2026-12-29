@@ -15,23 +15,31 @@ use bmux_html::models::PagePolicy;
 use bmux_html::{Document, HtmlEngine};
 
 fn load(engine: &HtmlEngine, source: &str) -> Document {
-    let mut policy = PagePolicy::default();
-    policy.limits.script_turn_ms = 300_000;
-    engine
-        .load(source, Some("https://page.test/"), policy)
-        .unwrap()
+    load_at(engine, source, "https://page.test/")
 }
 
-/// Runs the web platform tests, which fail as `known`.
-fn web_platform_tests(engine: &HtmlEngine, known: &[&str], least: usize) {
-    let reports: Vec<_> = wpt::documents(wpt::DOCUMENTS)
-        .into_iter()
-        .map(|file| {
-            let report = "(line) => (window.out ??= []).push(line)";
-            let document = load(
-                engine,
-                &wpt::document(&file, report, "() => { window.over = true; }"),
-            );
+fn load_at(engine: &HtmlEngine, source: &str, url: &str) -> Document {
+    let mut policy = PagePolicy::default();
+    policy.limits.script_turn_ms = 300_000;
+    engine.load(source, Some(url), policy).unwrap()
+}
+
+/// Runs the web platform tests, which fail as `known`. With `has_body`, those that name no `body`
+/// get one.
+fn web_platform_tests(engine: &HtmlEngine, has_body: bool, known: &[&str], least: usize) {
+    let mut reports = Vec::new();
+    for file in wpt::documents(wpt::DOCUMENTS) {
+        let report = "(line) => (window.out ??= []).push(line)";
+        let mut source = wpt::document(&file, report, "() => { window.over = true; }");
+        if has_body && !source.contains("<body") {
+            source.insert_str(0, "<!DOCTYPE html><html><head></head><body>");
+        }
+        let mut variants = wpt::variants(&file);
+        if variants.is_empty() {
+            variants.push(String::new());
+        }
+        for variant in variants {
+            let document = load_at(engine, &source, &format!("https://page.test/{variant}"));
             for ms in 1..12_000 {
                 if document.evaluate("window.over").unwrap() == "true" {
                     break;
@@ -39,14 +47,14 @@ fn web_platform_tests(engine: &HtmlEngine, known: &[&str], least: usize) {
                 document.tick(Duration::from_millis(ms)).unwrap();
             }
             let report = document.evaluate("(window.out ?? []).join('\\n')").unwrap();
-            (file, report)
-        })
-        .collect();
+            reports.push((format!("{file}{variant}"), report));
+        }
+    }
     wpt::check(&reports, known, least);
 }
 
 /// What fails on every backend.
-const KNOWN: [&str; 7] = [
+const KNOWN: [&str; 9] = [
     // A frame is not a named property of the window, and its nodes are not nodes of the page.
     "FAIL dom/traversal/TreeWalker-acceptNode-filter-cross-realm.html: ",
     "FAIL dom/traversal/TreeWalker-realm.html: ",
@@ -62,38 +70,60 @@ const KNOWN: [&str; 7] = [
      namespace URI (\"no namespace\") serialize",
     // There are no `Attr` nodes.
     "FAIL domparsing/XMLSerializer-serializeToString.html: Attribute nodes are serialized",
+    "FAIL dom/ranges/Range-attribute-nodes.html: ",
+    "FAIL dom/ranges/StaticRange-constructor.html: Throw on DocumentType or Attr container: ",
 ];
 
-/// What fails on the simulator as well, whose parser is a simple one: it keeps the white space
-/// before the head, makes no `body`, and does not know `noembed` or line ends in attributes.
+/// What fails on the simulator as well. Its parser is a simple one: it has no document type, leaves
+/// out the white space before the head, does not know `noembed` or line ends in attributes, and
+/// keeps all names in small letters.
 #[cfg(feature = "simulator")]
-const KNOWN_ON_THE_SIMULATOR: [&str; 10] = [
+const KNOWN_ON_THE_SIMULATOR: [&str; 28] = [
     "FAIL dom/traversal/TreeWalker-currentNode.html: \
      Test that we handle setting the currentNode to arbitrary nodes not under the root element.",
-    "FAIL dom/traversal/NodeIterator-removal.html: (the file)",
-    "FAIL dom/traversal/NodeIterator.html: (the file)",
+    "FAIL dom/traversal/NodeIterator-removal.html: ",
+    "FAIL dom/traversal/NodeIterator.html: document.createNodeIterator(doctype, ",
     "FAIL dom/traversal/TreeWalker.html: ",
+    "FAIL dom/ranges/Range-cloneRange.html: ",
+    "FAIL dom/ranges/Range-collapse.html: ",
+    "FAIL dom/ranges/Range-commonAncestorContainer.html: ",
+    "FAIL dom/ranges/Range-compareBoundaryPoints.html: ",
+    "FAIL dom/ranges/Range-comparePoint.html: ",
+    "FAIL dom/ranges/Range-intersectsNode.html: ",
+    "FAIL dom/ranges/Range-isPointInRange.html: ",
+    "FAIL dom/ranges/Range-mutations-appendChild.html: ",
+    "FAIL dom/ranges/Range-mutations-insertBefore.html: ",
+    "FAIL dom/ranges/Range-mutations-replaceChild.html: ",
+    "FAIL dom/ranges/Range-set.html: ",
     "FAIL domparsing/DOMParser-parseFromString-html.html: \
      DOMParser should handle the content of <noembed> as raw text",
+    "FAIL domparsing/createContextualFragment.html: ",
     "FAIL domparsing/domparser-spurious-attributes.html: ",
     "FAIL domparsing/innerhtml-08.html: \
      innerHTML on html element with trailing comment (no explicit head)",
     "FAIL domparsing/innerhtml-empty-document-element.html: ",
-    "FAIL domparsing/insert-adjacent-parent-errors.html: ",
-    "FAIL domparsing/insert-adjacent.html: ",
+    // It has no shadow trees.
+    "FAIL dom/ranges/Range-cloneContents-around-shadow.html: ",
+    "FAIL dom/ranges/Range-cloneContents-in-ShadowRoot.html: ",
+    "FAIL dom/ranges/Range-deleteContents-around-shadow.html: ",
+    "FAIL dom/ranges/Range-deleteContents-in-ShadowRoot.html: ",
+    "FAIL dom/ranges/Range-extractContents-around-shadow.html: ",
+    "FAIL dom/ranges/Range-extractContents-in-ShadowRoot.html: ",
+    "FAIL dom/ranges/Range-in-shadow-after-the-shadow-removed.html: ",
+    "FAIL dom/ranges/Range-intersectsNode-shadow.html: ",
 ];
 
 #[test]
 #[cfg(feature = "native")]
 fn web_platform_tests_pass() {
-    web_platform_tests(&HtmlEngine::native(), &KNOWN, 1810);
+    web_platform_tests(&HtmlEngine::native(), false, &KNOWN, 39_000);
 }
 
 #[test]
 #[cfg(feature = "simulator")]
 fn web_platform_tests_pass_on_the_simulator() {
     let known = [&KNOWN[..], &KNOWN_ON_THE_SIMULATOR].concat();
-    web_platform_tests(&HtmlEngine::simulator(), &known, 254);
+    web_platform_tests(&HtmlEngine::simulator(), true, &known, 37_000);
 }
 
 fn engines() -> Vec<HtmlEngine> {
@@ -192,6 +222,77 @@ fn contents_of_templates_are_in_another_document() {
            ownerDocument === inner.ownerDocument, ownerDocument.defaultView, copy.ownerDocument === document,
            copy.firstChild.ownerDocument === document, copy.lastChild.content.firstChild.textContent].join();",
         "true,true,true,,true,true,Two",
+    );
+}
+
+#[test]
+fn ranges_take_out_what_is_in_them() {
+    each(
+        "const a = document.getElementById('a'), range = document.createRange();
+         a.innerHTML = '<p>one<b>two</b></p><hr><p><i>three</i>four</p>';
+         range.setStart(a.querySelector('b').firstChild, 1);
+         range.setEnd(a.querySelector('i').firstChild, 2);
+         const text = range.toString(), copy = document.createElement('div');
+         copy.append(range.cloneContents());
+         const taken = document.createElement('div');
+         taken.append(range.extractContents());
+         const at = [range.collapsed, range.startContainer === a, range.startOffset].join();
+         range.insertNode(document.createElement('u'));
+         return [text, copy.innerHTML === taken.innerHTML, taken.innerHTML, at, a.innerHTML].join(';');",
+        "woth;true;<p><b>wo</b></p><hr><p><i>th</i></p>;true,true,1;\
+         <p>one<b>t</b></p><u></u><p><i>ree</i>four</p>",
+    );
+}
+
+#[test]
+fn ranges_follow_the_tree() {
+    each(
+        "const a = document.getElementById('a'), text = a.querySelector('i').firstChild;
+         const inside = document.createRange(), over = new Range();
+         inside.selectNodeContents(text);
+         over.setStart(a, 1); over.setEnd(a, 3);
+         a.firstChild.remove();
+         const moved = [over.startOffset, over.endOffset].join();
+         text.data = 'longer'; inside.setEnd(text, 6);
+         text.splitText(2);
+         const split = [inside.endContainer === text.nextSibling, inside.endOffset].join();
+         a.textContent = '';
+         return [moved, split, over.startContainer === a, over.endOffset, inside.collapsed].join(';');",
+        "0,2;true,4;true;0;true",
+    );
+}
+
+#[test]
+fn many_ranges_and_deep_trees_are_no_problem() {
+    each(
+        "const a = document.getElementById('a');
+         for (let n = 0; n < 5000; n++) document.createRange().selectNode(a.firstChild);
+         a.firstChild.remove();
+         let at = a;
+         for (let n = 0; n < 3000; n++) at = at.appendChild(document.createElement('b'));
+         at.append('deep');
+         const range = document.createRange();
+         range.setStart(at.firstChild, 2); range.setEnd(a, a.childNodes.length);
+         const copy = range.cloneContents();
+         let depth = 0;
+         for (let node = copy.firstChild; node; node = node.firstChild) depth++;
+         const taken = range.extractContents().textContent;
+         return [depth, copy.textContent, taken, at.textContent, range.startContainer === a].join();",
+        "3001,ep,ep,de,true",
+    );
+}
+
+#[test]
+fn contextual_fragments_have_scripts_that_run() {
+    each(
+        "window.ran = 0;
+         const a = document.getElementById('a'), range = document.createRange();
+         range.selectNodeContents(a);
+         const fragment = range.createContextualFragment('<script>ran++<' + '/script><td>cell</td>');
+         const before = ran;
+         a.replaceChildren(fragment);
+         return [before, ran, a.textContent.slice(-4)].join();",
+        "0,1,cell",
     );
 }
 

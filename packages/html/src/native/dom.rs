@@ -4,8 +4,10 @@
 //! a document (generations make a freed slot's next id differ).
 
 use crate::models::{ErrorKind, HtmlError, NodeId, NodeInit, QualifiedAttribute};
-use crate::seams::{Dom, HTML_NAMESPACE, NodeKind};
-use bmux_dom::{Dom as Arena, DomError, IteratorId, NodeData, NodeId as Id};
+use crate::seams::{Boundary, Dom, HTML_NAMESPACE, NodeKind};
+use bmux_dom::{
+    BoundaryPoint, Dom as Arena, DomError, IteratorId, NodeData, NodeId as Id, RangeId,
+};
 
 /// The native engine's document behind the `bmux_html::Dom` seam.
 #[derive(Debug, Default)]
@@ -30,6 +32,17 @@ impl NativeDom {
     fn require(&self, node: NodeId) -> Result<Id, HtmlError> {
         self.id(node)
             .ok_or_else(|| HtmlError::new(ErrorKind::NotFound, format!("no node {node}")))
+    }
+}
+
+impl NativeDom {
+    /// The arena node a facade id names, if it can hold parsed markup.
+    fn markup_parent(&self, node: NodeId) -> Result<Id, HtmlError> {
+        let id = self.require(node)?;
+        if !self.dom.node(id).is_element() && !self.dom.node(id).is_shadow_root() {
+            return Err(error(DomError::InvalidNodeType));
+        }
+        Ok(id)
     }
 }
 
@@ -92,6 +105,48 @@ impl Dom for NativeDom {
 
     fn drop_node_iterator(&mut self, iterator: u64) {
         self.dom.release_node_iterator(IteratorId(iterator));
+    }
+
+    fn create_range(&mut self, node: NodeId) -> u64 {
+        let node = self.id(node).unwrap_or_else(|| self.dom.document());
+        self.dom.create_range(node).0
+    }
+
+    fn range(&self, range: u64) -> Option<(Boundary, Boundary)> {
+        let start = self.dom.range_start(RangeId(range)).ok()?;
+        let end = self.dom.range_end(RangeId(range)).ok()?;
+        Some(((ext(start.node), start.offset), (ext(end.node), end.offset)))
+    }
+
+    fn set_range(&mut self, range: u64, start: Boundary, end: Boundary) {
+        if let (Some(from), Some(to)) = (self.id(start.0), self.id(end.0)) {
+            self.dom.place_range(
+                RangeId(range),
+                BoundaryPoint::new(from, start.1),
+                BoundaryPoint::new(to, end.1),
+            );
+        }
+    }
+
+    fn drop_range(&mut self, range: u64) {
+        self.dom.release_range(RangeId(range));
+    }
+
+    fn replace_data(&mut self, node: NodeId, offset: usize, count: usize, data: &str) {
+        if let Some(id) = self.id(node) {
+            let _ = self.dom.replace_data(id, offset, count, data);
+        }
+    }
+
+    fn split_text(&mut self, node: NodeId, offset: usize) -> Option<NodeId> {
+        let id = self.id(node)?;
+        self.dom.split_text(id, offset).ok().map(ext)
+    }
+
+    fn normalize(&mut self, node: NodeId) {
+        if let Some(id) = self.id(node) {
+            self.dom.normalize(id);
+        }
     }
 
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {
@@ -157,6 +212,13 @@ impl Dom for NativeDom {
                 data.system_id.clone(),
             ],
             NodeData::ProcessingInstruction { target, .. } => vec![target.clone()],
+            NodeData::ShadowRoot(data) => vec![
+                match data.mode {
+                    bmux_dom::ShadowRootMode::Open => "open",
+                    bmux_dom::ShadowRootMode::Closed => "closed",
+                }
+                .to_string(),
+            ],
             NodeData::Document(data)
                 if data.quirks_mode == bmux_html_parser::QuirksMode::Quirks =>
             {
@@ -417,11 +479,13 @@ impl Dom for NativeDom {
     }
 
     fn set_inner_html(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError> {
-        let id = self.require(node)?;
-        if !self.dom.node(id).is_element() && !self.dom.node(id).is_shadow_root() {
-            return Err(error(DomError::InvalidNodeType));
-        }
+        let id = self.markup_parent(node)?;
         self.dom.set_inner_html(id, html).map_err(error)
+    }
+
+    fn set_html_unsafe(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError> {
+        let id = self.markup_parent(node)?;
+        self.dom.set_html_unsafe(id, html).map_err(error)
     }
 
     fn is_connected(&self, node: NodeId) -> bool {

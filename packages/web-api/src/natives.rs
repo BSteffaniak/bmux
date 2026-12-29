@@ -574,6 +574,12 @@ fn form_serialize(flat: &[String]) -> String {
     )
 }
 
+/// An offset or a count that a script gives.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // It saturates.
+const fn offset(number: f64) -> usize {
+    number as usize
+}
+
 /// Install the natives as the `__host` global, which the prelude removes
 /// after capturing it.
 ///
@@ -734,6 +740,63 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("dropIterator", |s, rt, a| {
         if let Some(at) = a.node(0)? {
             s.host.drop_node_iterator(at.0);
+        }
+        JsResult::Ok(())
+    });
+    native!("index", |s, rt, a| {
+        let index = a.node(0)?.and_then(|n| {
+            let siblings = s.host.children(s.host.parent(n)?);
+            siblings.iter().position(|&sibling| sibling == n)
+        });
+        #[allow(clippy::cast_precision_loss)] // Far below 2^53.
+        JsResult::Ok(index.map_or(-1.0, |index| index as f64))
+    });
+    // Ranges: range(node) -> its number, rangeAt(number) -> the start, its offset, the end and its
+    // offset (nothing: the nodes are gone), setRange(number, …), dropRange(number)
+    native!("range", |s, rt, a| {
+        #[allow(clippy::cast_precision_loss)] // Counts up from 1.
+        JsResult::Ok(a.node(0)?.map_or(-1.0, |n| s.host.create_range(n) as f64))
+    });
+    native!("rangeAt", |s, rt, a| {
+        let ends = a.node(0)?.and_then(|at| s.host.range(at.0));
+        #[allow(clippy::cast_precision_loss)] // Offsets are far below 2^53.
+        JsResult::Ok(ends.map_or_default(|(start, end)| {
+            vec![number(start.0), start.1 as f64, number(end.0), end.1 as f64]
+        }))
+    });
+    native!("setRange", |s, rt, a| {
+        if let (Some(at), Some(start), Some(end)) = (a.node(0)?, a.node(1)?, a.node(3)?) {
+            let (from, to) = (offset(a.number(2)?), offset(a.number(4)?));
+            s.host.set_range(at.0, (start, from), (end, to));
+        }
+        JsResult::Ok(())
+    });
+    native!("dropRange", |s, rt, a| {
+        if let Some(at) = a.node(0)? {
+            s.host.drop_range(at.0);
+        }
+        JsResult::Ok(())
+    });
+    // Parts of texts, in UTF-16 units: replaceData(node, offset, count, data),
+    // splitText(node, offset) -> the new node, normalize(node)
+    native!("replaceData", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            let (from, count) = (offset(a.number(1)?), offset(a.number(2)?));
+            s.host.replace_data(n, from, count, &a.string(3)?);
+        }
+        JsResult::Ok(())
+    });
+    native!("splitText", |s, rt, a| {
+        let at = offset(a.number(1)?);
+        JsResult::Ok(
+            a.node(0)?
+                .and_then(|n| s.host.split_text(n, at))
+                .map_or(-1.0, number),
+        )
+    });
+    native!("normalize", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            s.host.normalize(n);
         }
         JsResult::Ok(())
     });
@@ -1064,6 +1127,16 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         };
         s.host
             .set_inner_html(n, &a.string(1)?)
+            .map_err(|message| rt.throw_dom_exception("NotSupportedError", &message))
+    });
+
+    // ---- queries ----
+    native!("setInnerUnsafe", |s, rt, a| {
+        let Some(n) = a.node(0)? else {
+            return Ok(());
+        };
+        s.host
+            .set_html_unsafe(n, &a.string(1)?)
             .map_err(|message| rt.throw_dom_exception("NotSupportedError", &message))
     });
 

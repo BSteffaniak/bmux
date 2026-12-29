@@ -14,6 +14,7 @@ mod documents;
 mod events;
 mod iterators;
 mod parse;
+mod ranges;
 mod select;
 
 use std::collections::BTreeMap;
@@ -31,7 +32,8 @@ use crate::models::{
 };
 use crate::raster::scale_pixels;
 use crate::seams::{
-    Dom, IslandContent, LayoutEngine, NodeKind, Page, Rasterizer, SVG_NAMESPACE, StyleEngine,
+    Boundary, Dom, IslandContent, LayoutEngine, NodeKind, Page, Rasterizer, SVG_NAMESPACE,
+    StyleEngine,
 };
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 
@@ -195,6 +197,7 @@ pub struct SimulatorPage {
     islands: BTreeMap<IslandId, IslandContent>,
     events: events::Events,
     iterators: iterators::Iterators,
+    ranges: ranges::Ranges,
     /// The elements whose contents are still to be added, the innermost last.
     parsing: Vec<Open>,
     /// The script that the parse stopped at first, until it is asked for.
@@ -236,6 +239,7 @@ impl SimulatorPage {
             islands: BTreeMap::new(),
             events: events::Events::default(),
             iterators: iterators::Iterators::default(),
+            ranges: ranges::Ranges::default(),
             parsing: vec![Open {
                 parent: DOCUMENT,
                 namespace: None,
@@ -389,6 +393,7 @@ impl SimulatorPage {
                 .and_then(|before| node.children.iter().position(|&id| id == before))
                 .unwrap_or(node.children.len());
             node.children.insert(at, child);
+            self.ranges.inserted(NodeId(parent), at);
         }
         self.dirty = true;
     }
@@ -397,6 +402,7 @@ impl SimulatorPage {
         let parent = self.nodes.get(&child).and_then(|node| node.parent);
         if parent.is_some() {
             self.iterators_before_removal(NodeId(child));
+            self.ranges_before_removal(NodeId(child));
         }
         if let Some(parent) = parent
             && let Some(node) = self.nodes.get_mut(&parent)
@@ -769,6 +775,34 @@ impl Dom for SimulatorPage {
         self.set_attribute(node, &name, value)
     }
 
+    fn create_range(&mut self, node: NodeId) -> u64 {
+        self.ranges.add(node)
+    }
+
+    fn range(&self, range: u64) -> Option<(Boundary, Boundary)> {
+        self.ranges.at(range)
+    }
+
+    fn set_range(&mut self, range: u64, start: Boundary, end: Boundary) {
+        self.ranges.set(range, start, end);
+    }
+
+    fn drop_range(&mut self, range: u64) {
+        self.ranges.remove(range);
+    }
+
+    fn replace_data(&mut self, node: NodeId, offset: usize, count: usize, data: &str) {
+        self.replace_text(node, offset, count, data);
+    }
+
+    fn split_text(&mut self, node: NodeId, offset: usize) -> Option<NodeId> {
+        self.split(node, offset)
+    }
+
+    fn normalize(&mut self, node: NodeId) {
+        self.join_texts(node);
+    }
+
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {
         self.contents(node.0).map(NodeId)
     }
@@ -1018,9 +1052,7 @@ impl Dom for SimulatorPage {
             kind,
             NodeKind::Text | NodeKind::CData | NodeKind::Comment | NodeKind::ProcessingInstruction
         ) {
-            if let Some(entry) = self.nodes.get_mut(&node.0) {
-                entry.text = text.to_string();
-            }
+            self.replace_text(node, 0, usize::MAX, text);
         } else {
             let children = self.children(node);
             for child in children {
@@ -1053,6 +1085,7 @@ impl Dom for SimulatorPage {
                     subtree.extend(entry.contents);
                     self.images.remove(&id);
                     self.events.forget(id);
+                    self.ranges.forget(NodeId(id));
                     freed += 1;
                 }
             }

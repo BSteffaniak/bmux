@@ -22,6 +22,9 @@ use crate::models::{
 };
 pub use crate::models::{DomEvent, EventDetail};
 
+/// A point in a document: a node, and an offset among its children or in its data.
+pub type Boundary = (NodeId, usize);
+
 /// The HTML namespace.
 pub const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 /// The SVG namespace.
@@ -58,6 +61,29 @@ pub enum NodeKind {
 /// them. Methods given a node that no longer exists return `None`, an empty
 /// value, or an error of kind [`crate::models::ErrorKind::NotFound`].
 pub trait Dom {
+    /// The number of a new range before the first child of `node`. The host moves the two ends
+    /// of a range as the DOM standard says when the tree or a text changes.
+    fn create_range(&mut self, node: NodeId) -> u64;
+
+    /// The two ends of a range; `None` when the nodes are gone.
+    fn range(&self, range: u64) -> Option<(Boundary, Boundary)>;
+
+    /// Move a range.
+    fn set_range(&mut self, range: u64, start: Boundary, end: Boundary);
+
+    /// Forget a range.
+    fn drop_range(&mut self, range: u64);
+
+    /// Replace `count` UTF-16 units from `offset` on in the data of a text, a comment or a
+    /// processing instruction.
+    fn replace_data(&mut self, node: NodeId, offset: usize, count: usize, data: &str);
+
+    /// Split a text at the UTF-16 offset `offset`: the new text after it.
+    fn split_text(&mut self, node: NodeId, offset: usize) -> Option<NodeId>;
+
+    /// Join the texts below `node` that are next to each other, and remove empty ones.
+    fn normalize(&mut self, node: NodeId);
+
     /// The document root.
     fn document(&self) -> NodeId;
 
@@ -271,6 +297,16 @@ pub trait Dom {
     ///
     /// * The node does not exist or is not an element.
     fn set_inner_html(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError>;
+
+    /// As [`Self::set_inner_html`], but the templates in `html` may declare shadow roots (the
+    /// default does not know any).
+    ///
+    /// # Errors
+    ///
+    /// * The node does not exist or is not an element.
+    fn set_html_unsafe(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError> {
+        self.set_inner_html(node, html)
+    }
 
     /// Whether a node is in the document (this one, not an inert one).
     fn is_connected(&self, node: NodeId) -> bool {

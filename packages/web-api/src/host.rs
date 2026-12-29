@@ -172,6 +172,22 @@ pub trait WebHost {
     fn parent(&self, node: NodeId) -> Option<NodeId>;
     /// A node's children in tree order.
     fn children(&self, node: NodeId) -> Vec<NodeId>;
+    /// The number of a new range before the first child of `node`. The host moves the two ends
+    /// of a range as the DOM standard says when the tree or a text changes.
+    fn create_range(&self, node: NodeId) -> u64;
+    /// The two ends of a range, each a node and an offset; `None` when the nodes are gone.
+    fn range(&self, range: u64) -> Option<((NodeId, usize), (NodeId, usize))>;
+    /// Move a range.
+    fn set_range(&self, range: u64, start: (NodeId, usize), end: (NodeId, usize));
+    /// Forget a range.
+    fn drop_range(&self, range: u64);
+    /// Replace `count` UTF-16 units from `offset` on in the data of a text, a comment or a
+    /// processing instruction.
+    fn replace_data(&self, node: NodeId, offset: usize, count: usize, data: &str);
+    /// Split a text at the UTF-16 offset `offset`: the new text after it.
+    fn split_text(&self, node: NodeId, offset: usize) -> Option<NodeId>;
+    /// Join the texts below `node` that are next to each other, and remove empty ones.
+    fn normalize(&self, node: NodeId);
     /// The fragment that holds the contents of a `template` element (its `nodeType` is
     /// [`crate::DOCUMENT_FRAGMENT_NODE`]); they are not its children. Or the inert document
     /// that the contents of the templates of a document belong to, once there is one.
@@ -291,6 +307,13 @@ pub trait WebHost {
     ///
     /// * The backend cannot parse fragments.
     fn set_inner_html(&self, node: NodeId, html: &str) -> Result<(), String>;
+
+    /// As [`Self::set_inner_html`], but the templates in `html` may declare shadow roots.
+    ///
+    /// # Errors
+    ///
+    /// * The backend cannot parse fragments.
+    fn set_html_unsafe(&self, node: NodeId, html: &str) -> Result<(), String>;
 
     // ---- queries ----
 

@@ -33,7 +33,8 @@ use crate::models::{
 use crate::page_memory::{MemoryShare, PageMemory};
 use crate::script::ScriptHooks;
 use crate::seams::{
-    DomEvent, NodeKind, ScriptEngine, ScriptRequest, ScrollAlign, SharedPage, script_stopped,
+    Boundary, DomEvent, NodeKind, Page, ScriptEngine, ScriptRequest, ScrollAlign, SharedPage,
+    script_stopped,
 };
 
 /// The engine page scripts run on: the owned `bmux_js` with the `bmux_js`
@@ -433,6 +434,26 @@ impl PageHost {
     }
 }
 
+impl PageHost {
+    /// Set markup that may hold less than its length, or far more, within the memory bound.
+    fn set_markup(
+        &self,
+        set: impl FnOnce(&mut dyn Page) -> Result<(), HtmlError>,
+    ) -> Result<(), String> {
+        if !self.may_grow(0) {
+            return Err(MEMORY_FULL.to_string());
+        }
+        let result = {
+            let mut page = self.page.borrow_mut();
+            let limit = page.memory_bytes().saturating_add(self.memory.page.left());
+            page.set_memory_limit(limit);
+            set(&mut *page)
+        };
+        self.may_grow(0);
+        result.map_err(|error| error.message)
+    }
+}
+
 impl WebHost for PageHost {
     fn document(&self) -> NodeId {
         self.page.borrow().document()
@@ -500,6 +521,39 @@ impl WebHost for PageHost {
 
     fn drop_node_iterator(&self, iterator: u64) {
         self.page.borrow_mut().drop_node_iterator(iterator);
+    }
+
+    fn create_range(&self, node: NodeId) -> u64 {
+        self.page.borrow_mut().create_range(node)
+    }
+
+    fn range(&self, range: u64) -> Option<(Boundary, Boundary)> {
+        self.page.borrow().range(range)
+    }
+
+    fn set_range(&self, range: u64, start: Boundary, end: Boundary) {
+        self.page.borrow_mut().set_range(range, start, end);
+    }
+
+    fn drop_range(&self, range: u64) {
+        self.page.borrow_mut().drop_range(range);
+    }
+
+    fn replace_data(&self, node: NodeId, offset: usize, count: usize, data: &str) {
+        if self.may_grow(data.len()) {
+            self.page
+                .borrow_mut()
+                .replace_data(node, offset, count, data);
+        }
+    }
+
+    fn split_text(&self, node: NodeId, offset: usize) -> Option<NodeId> {
+        self.may_grow(0);
+        self.page.borrow_mut().split_text(node, offset)
+    }
+
+    fn normalize(&self, node: NodeId) {
+        self.page.borrow_mut().normalize(node);
     }
 
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {
@@ -669,18 +723,11 @@ impl WebHost for PageHost {
     }
 
     fn set_inner_html(&self, node: NodeId, html: &str) -> Result<(), String> {
-        if !self.may_grow(0) {
-            return Err(MEMORY_FULL.to_string());
-        }
-        let result = {
-            let mut page = self.page.borrow_mut();
-            let limit = page.memory_bytes().saturating_add(self.memory.page.left());
-            page.set_memory_limit(limit);
-            page.set_inner_html(node, html)
-        };
-        // (Markup may hold less than its length, or far more.)
-        self.may_grow(0);
-        result.map_err(|error| error.message)
+        self.set_markup(|page| page.set_inner_html(node, html))
+    }
+
+    fn set_html_unsafe(&self, node: NodeId, html: &str) -> Result<(), String> {
+        self.set_markup(|page| page.set_html_unsafe(node, html))
     }
 
     fn element_by_id(&self, id: &str) -> Option<NodeId> {
@@ -1744,7 +1791,7 @@ const PARSER_WRITE_SHIM: &str = r"(() => {
 })()";
 
 /// Whether a script element is a parser-blocking classic script (run at its parser pause).
-fn parser_blocking(page: &dyn crate::seams::Page, node: NodeId) -> bool {
+fn parser_blocking(page: &dyn Page, node: NodeId) -> bool {
     let kind = page
         .attribute(node, "type")
         .unwrap_or_default()

@@ -98,6 +98,17 @@ pub fn script(file: &str, report: &str, done: &str) -> String {
     )
 }
 
+/// The queries that a document is to be run with, if it names some.
+#[allow(dead_code)]
+pub fn variants(file: &str) -> Vec<String> {
+    let start = "<meta name=\"variant\" content=\"";
+    read(&root().join(file))
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(start)?.split('"').next())
+        .map(String::from)
+        .collect()
+}
+
 /// A script in a document.
 fn element(script: &str) -> String {
     format!(

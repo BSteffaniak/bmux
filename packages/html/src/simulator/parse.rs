@@ -99,6 +99,26 @@ pub fn parse_whole_document(source: &str) -> Vec<Parsed> {
     outside
 }
 
+/// The comment or declaration at `index`, if there is one: its text if it is a comment, and where
+/// it ends.
+fn comment(source: &str, index: usize) -> Option<(Option<&str>, usize)> {
+    let rest = &source[index..];
+    let until = |start: usize, end: &str| {
+        let at = rest[start..].find(end).map_or(rest.len(), |at| start + at);
+        (&rest[start..at], index + (at + end.len()).min(rest.len()))
+    };
+    if rest.starts_with("<!--") {
+        let (text, next) = until(4, "-->");
+        return Some((Some(text), next));
+    }
+    // What looks like a processing instruction is a comment.
+    let is_instruction = rest.starts_with("<?");
+    (is_instruction || rest.starts_with("<!")).then(|| {
+        let (text, next) = until(1, ">");
+        (is_instruction.then_some(text), next)
+    })
+}
+
 /// Parse a document fragment into top-level nodes.
 #[must_use]
 pub fn parse(source: &str) -> Vec<Parsed> {
@@ -111,21 +131,11 @@ pub fn parse(source: &str) -> Vec<Parsed> {
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'<' {
-            if source[index..].starts_with("<!--") {
-                let end = source[index + 4..]
-                    .find("-->")
-                    .map_or(source.len(), |at| index + 4 + at);
-                push(
-                    &mut stack,
-                    Parsed::Comment(source[index + 4..end].to_string()),
-                );
-                index = (end + 3).min(source.len());
-                continue;
-            }
-            if source[index..].starts_with("<!") || source[index..].starts_with("<?") {
-                index = source[index..]
-                    .find('>')
-                    .map_or(source.len(), |at| index + at + 1);
+            if let Some((comment, next)) = comment(source, index) {
+                if let Some(text) = comment {
+                    push(&mut stack, Parsed::Comment(text.to_string()));
+                }
+                index = next;
                 continue;
             }
             if source[index..].starts_with("</") {

@@ -86,7 +86,7 @@ impl SimulatorPage {
     }
 
     /// Whether `node` is `outer` or in it.
-    fn holds(&self, outer: NodeId, node: NodeId) -> bool {
+    pub(super) fn holds(&self, outer: NodeId, node: NodeId) -> bool {
         std::iter::successors(Some(node), |&at| self.parent(at)).any(|at| at == outer)
     }
 }

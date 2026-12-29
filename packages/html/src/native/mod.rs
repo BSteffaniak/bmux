@@ -54,7 +54,7 @@ use crate::models::{
     PixelSize, QualifiedAttribute, RasterImage, Rgba, SnapshotOffsets, SnapshotRequest,
     SnapshotText, Viewport,
 };
-use crate::seams::{Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
+use crate::seams::{Boundary, Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 
 /// The page laid out with its own (not cell-normalized) values and proportional font
@@ -2425,6 +2425,10 @@ impl Dom for NativePage {
         self.native.set_inner_html(node, html)
     }
 
+    fn set_html_unsafe(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError> {
+        self.native.set_html_unsafe(node, html)
+    }
+
     fn first_child(&self, node: NodeId) -> Option<NodeId> {
         self.native.first_child(node)
     }
@@ -2497,6 +2501,34 @@ impl Dom for NativePage {
         value: &str,
     ) -> Result<(), HtmlError> {
         self.native.set_attribute_ns(node, namespace, name, value)
+    }
+
+    fn create_range(&mut self, node: NodeId) -> u64 {
+        self.native.create_range(node)
+    }
+
+    fn range(&self, range: u64) -> Option<(Boundary, Boundary)> {
+        self.native.range(range)
+    }
+
+    fn set_range(&mut self, range: u64, start: Boundary, end: Boundary) {
+        self.native.set_range(range, start, end);
+    }
+
+    fn drop_range(&mut self, range: u64) {
+        self.native.drop_range(range);
+    }
+
+    fn replace_data(&mut self, node: NodeId, offset: usize, count: usize, data: &str) {
+        self.native.replace_data(node, offset, count, data);
+    }
+
+    fn split_text(&mut self, node: NodeId, offset: usize) -> Option<NodeId> {
+        self.native.split_text(node, offset)
+    }
+
+    fn normalize(&mut self, node: NodeId) {
+        self.native.normalize(node);
     }
 
     fn template_contents(&self, node: NodeId) -> Option<NodeId> {

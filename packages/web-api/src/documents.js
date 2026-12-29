@@ -451,10 +451,16 @@
   return {
     DOMImplementation, DOMParser, XMLDocument, XMLSerializer, implementationOf, createElement, createElementNS, createNode,
     lookupNamespace, lookupPrefix,
+    parseHTMLUnsafe(html) {
+      const document = H.parseDocument(trusted("TrustedHTML", html, "Document parseHTMLUnsafe"), true);
+      if (document < 0) throw new DOMException("The page has no memory left for the document.", "QuotaExceededError");
+      started(document);
+      return wrap(noted(document, { type: "text/html", url: "about:blank" }));
+    },
     serialize: (node) => serializeXml(node[ID]),
     serializeInside: (node) => H.children(contentsOf(node)[ID]).map(serializeXml).join(""),
     // `innerHTML` of an element of XML: a fragment, or a `SyntaxError`.
-    parseInside(element, text) {
+    parseInside(element, text, runs = false) {
       const fragment = element.ownerDocument.createDocumentFragment(), scope = FIRST_SCOPE();
       const chain = [];
       for (let id = element[ID]; id >= 0 && H.kind(id) === 1; id = H.parent(id)) chain.push(id);
@@ -470,7 +476,7 @@
         if (error instanceof NotWellFormed) throw new DOMException(error.message, "SyntaxError");
         throw error;
       }
-      started(fragment[ID]);
+      if (!runs) started(fragment[ID]);
       return fragment;
     },
   };

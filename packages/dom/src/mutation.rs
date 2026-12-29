@@ -1009,7 +1009,8 @@ impl Dom {
                 following.push(n);
                 next = self.node(n).next_sibling;
             }
-            if following.is_empty() {
+            // (Empty ones after it are removed in their turn.)
+            if data.is_empty() {
                 current = self.next_skipping_children(text, node);
                 continue;
             }

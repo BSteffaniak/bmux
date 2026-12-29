@@ -6,7 +6,7 @@ revision `3a047195e4f0495c684b970a61523c9f66ccafad` (BSD 3-Clause, see
 `*.any.js` files and the scripts they name, from `streams/`,
 `encoding/streams/`,
 `compression/`, `fetch/api/`, `FileAPI/` and `xhr/formdata/`, and all of
-`dom/traversal/` and most of `domparsing/` with the files they name, under the
+`dom/traversal/` and most of `dom/ranges/` and `domparsing/` with the files they name, under the
 same
 paths. `harness.js` and `mod.rs` are ours: the
 part of
@@ -28,8 +28,11 @@ Not copied:
 
 - Of `dom/traversal/`: `TreeWalker-acceptNode-filter-cross-realm-null-browsing-context.html`,
   which loads a frame.
+- Of `dom/ranges/`: those that load a frame (`Range-cloneContents.html` and others), the
+  crash tests, and `Range-mutations-dataChange.html`, which takes half a minute and has the cases
+  of `Range-mutations-replaceData.html` again.
 - Of `domparsing/`: those that load a frame, navigate, or are themselves XML (`.xhtml`), the
-  crash tests, which report nothing, `createContextualFragment*`,
+  crash tests, which report nothing,
   `DOMParser-parseFromString-encoding.html`, which needs a page that is not UTF-8, and
   `innerhtml-mxss.sub.html`, which the tests' server completes.
 

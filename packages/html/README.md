@@ -118,9 +118,8 @@ Every subresource and script request goes through `bmux_web_fetch` (`assets.rs`)
   `setAttribute` for event handlers, `script src` and `iframe srcdoc`, string
   `setTimeout` / `setInterval`, and `eval` / the function constructors (a
   `TrustedScript` evaluates on `bmux_js`). The API is compiled on first use. Not covered:
-  `DOMParser` (the platform has none yet), a script's `innerText` reported under its own
-  sink name (it goes through `textContent`), and source positions for inline content (the
-  parser keeps none).
+  a script's `innerText` reported under its own sink name (it goes through `textContent`),
+  and source positions for inline content (the parser keeps none).
 
 ## The native backend
 

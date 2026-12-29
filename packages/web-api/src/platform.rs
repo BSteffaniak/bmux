@@ -40,6 +40,8 @@ pub const SVG: &str = include_str!("svg.js");
 pub const INTL: &str = include_str!("intl.js");
 /// `DOMParser`, `XMLSerializer` and `document.implementation`, compiled on first use.
 pub const DOCUMENTS: &str = include_str!("documents.js");
+/// `Range` and `StaticRange`, compiled on first use.
+pub const RANGE: &str = include_str!("range.js");
 /// `TreeWalker`, `NodeIterator` and `NodeFilter`, compiled on first use.
 pub const TRAVERSAL: &str = include_str!("traversal.js");
 
@@ -59,6 +61,7 @@ pub fn module_source(name: &str) -> Option<&'static str> {
         "documents" => DOCUMENTS,
         "intl" => INTL,
         "svg" => SVG,
+        "range" => RANGE,
         "traversal" => TRAVERSAL,
         "trusted_types" => TRUSTED_TYPES,
         "web_socket" => WEB_SOCKET,
