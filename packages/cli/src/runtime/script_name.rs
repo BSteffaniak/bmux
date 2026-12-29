@@ -4,6 +4,7 @@
 //!   `process.execPath`, which they start with a script and its arguments.
 //! - `node`: `bmux js run NAME` puts a link with that name first in the `PATH` of scripts of a
 //!   `package.json`. By that name, the arguments are those of Node.
+//! - `npm`, `npx`, `yarn` and `pnpm`: these are last in that `PATH`, for computers without them.
 //!
 //! The links are in bmux's own data directory, so nobody types these names.
 
@@ -13,13 +14,20 @@ use std::path::{Path, PathBuf};
 /// The command that runs scripts.
 const COMMAND: &str = "js";
 
-/// As `bmux_js_cli::AS_NODE`.
-const AS_NODE: &str = "--as-node";
+/// The links, as `bmux_js_cli` names them, and what each stands for.
+const LINKS: [(&str, &[&str]); 6] = [
+    ("bmuxjs", &[COMMAND]),
+    ("node", &[COMMAND, "--as-node"]),
+    ("npm", &[COMMAND, "--as-npm"]),
+    ("npx", &[COMMAND, "--as-npx"]),
+    ("yarn", &[COMMAND, "--as-yarn"]),
+    ("pnpm", &[COMMAND, "--as-pnpm"]),
+];
 
 /// What stands for `program`, the first argument of a process, if it is one of those names.
 fn command_of(program: &OsStr) -> Option<&'static [&'static str]> {
     let name = Path::new(program).file_name()?;
-    // As `bmux_js_cli` names the links. A shell of Windows leaves the ending out.
+    // A shell of Windows leaves the ending out.
     let is = |link: &str| {
         if cfg!(windows) {
             name.eq_ignore_ascii_case(link) || name.eq_ignore_ascii_case(format!("{link}.exe"))
@@ -27,13 +35,8 @@ fn command_of(program: &OsStr) -> Option<&'static [&'static str]> {
             name == link
         }
     };
-    if is("bmuxjs") {
-        Some(&[COMMAND])
-    } else if is("node") {
-        Some(&[COMMAND, AS_NODE])
-    } else {
-        None
-    }
+    let link = LINKS.iter().find(|(link, _)| is(link));
+    link.map(|(_, command)| *command)
 }
 
 /// Whether this process was started by such a name.
@@ -107,6 +110,7 @@ mod tests {
         let node = path.replace("bmuxjs", "node");
         assert_eq!(given(&[&node, "-v"]), [&node, "js", "--as-node", "-v"]);
         assert_eq!(given(&["node"]), ["node", "js", "--as-node"]);
+        assert_eq!(given(&["npm", "t"]), ["npm", "js", "--as-npm", "t"]);
         for other in [
             "bmux",
             "bmux-js",

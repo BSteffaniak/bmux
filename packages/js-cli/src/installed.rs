@@ -40,11 +40,11 @@ pub fn find(around: &Around) -> Option<PathBuf> {
     installed_node(&path, project_directory(around).as_deref())
 }
 
-/// The directories of `PATH`, without those that have this program's `node`.
+/// The directories of `PATH`, without those with other names of this program.
 pub fn path_without_ours() -> Vec<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
-        .filter(|directory| !second_name::is_node_place(directory))
+        .filter(|directory| !second_name::is_own_place(directory))
         .collect()
 }
 

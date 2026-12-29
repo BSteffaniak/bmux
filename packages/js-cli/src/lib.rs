@@ -11,6 +11,7 @@ mod install;
 mod installed;
 #[cfg(feature = "interrupt")]
 mod interrupt;
+mod manager;
 mod node;
 mod prompt;
 mod run_script;
@@ -31,6 +32,7 @@ use bmux_js_host::{
     Access, Channel, Host, HostOptions, Limits, NativeSystem, Preload, Runner, Stop,
     on_script_thread, usual_path,
 };
+use manager::Manager;
 use settings::Around;
 
 /// Exit code for wrong arguments.
@@ -56,11 +58,11 @@ pub use settings::{InstallSettings, Settings, wrong as wrong_settings};
 #[must_use]
 pub fn run_from(arguments: impl IntoIterator<Item = OsString>) -> u8 {
     let mut arguments: Vec<OsString> = arguments.into_iter().collect();
-    if arguments
+    let option = arguments
         .first()
-        .is_some_and(|name| second_name::is_node(name))
-    {
-        arguments.insert(1, AS_NODE.into());
+        .and_then(|name| second_name::option_of(name));
+    if let Some(option) = option {
+        arguments.insert(1, option.into());
     }
     run_with(arguments, &Settings::default(), interrupt::watch)
 }
@@ -89,6 +91,9 @@ pub fn run_with(
     if arguments.get(1).is_some_and(|word| word == AS_NODE) {
         arguments.drain(..2);
         return as_node(&arguments, settings, &around, watch);
+    }
+    if let Some(manager) = arguments.get(1).and_then(|word| Manager::of_option(word)) {
+        return manager.run(&arguments[2..], settings, &around, watch);
     }
     let mut cli = match Cli::parse(arguments.iter().cloned()) {
         Ok(cli) => cli,

@@ -575,3 +575,99 @@ fn an_interrupt_of_the_terminal_comes_once() {
         assert!(!out.contains("echo more"), "{out}");
     }
 }
+
+/// Without npm and others, their names run scripts and installed commands.
+#[test]
+fn managers_that_are_not_there_run_scripts() {
+    let place = Place::new("managers");
+    place.write(
+        "p/package.json",
+        r#"{"name": "p", "version": "1.0.0", "scripts": {
+            "npm": "npm run args -- --a 'b c'",
+            "silent": "npm run -s args x && npm -s run twice",
+            "twice": "npm run args y",
+            "test": "node args.js test",
+            "t": "npm t && npm run none --if-present",
+            "npx": "npx --no-install tool a '$b' && npm exec -- tool --c",
+            "inside": "cd sub && npx tool here",
+            "yarn": "yarn args --a && yarn run tool b && pnpm args --c && pnpm run test",
+            "nested": "node -e \"require('child_process').execSync('npm run -s args z', { stdio: 'inherit' })\"",
+            "restricted": "NODE_OPTIONS='--permission --allow-fs-read=.' npm run write",
+            "write": "node -p \"try { require('fs').writeFileSync('new', '') } catch (e) { '[' + e.code }\"",
+            "missing": "npm run arg",
+            "publish": "npm publish",
+            "audit": "npx npm@'>=10.2' audit",
+            "nowhere": "npx prettier .",
+            "install-new": "npm install left-pad",
+            "ci": "npm ci",
+            "fails": "npm run bad",
+            "bad": "exit 3",
+            "args": "node args.js"
+        }}"#,
+    );
+    place.write("p/sub/file", "");
+    // Shells and their tools, but no Node.
+    let tools = place.path("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let find = |name: &str| {
+        let path = std::env::var_os("PATH").unwrap();
+        let mut all = std::env::split_paths(&path).map(|directory| directory.join(name));
+        all.find(|file| file.exists()).unwrap()
+    };
+    symlink(find("env"), tools.join("env")).unwrap();
+    symlink(find("sh"), tools.join("sh")).unwrap();
+    let run = |name: &str| ended(&place.own(&[name]).env("PATH", &tools).output().unwrap());
+    let lines = |name: &str| {
+        let (code, out, err) = run(name);
+        assert_eq!((code, err.as_str()), (0, ""), "{name}: {out}");
+        let lines = out.lines().filter(|line| line.starts_with(['[', 't']));
+        lines.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(lines("npm"), r#"["--a","b c"]"#);
+    assert_eq!(lines("t"), r#"["test"]"#);
+    assert_eq!(lines("npx"), "tool [ 'a', '$b' ] tool [ '--c' ]");
+    assert_eq!(lines("inside"), "tool [ 'here' ]");
+    assert_eq!(lines("yarn"), r#"["--a"] tool [ 'b' ] ["--c"] ["test"]"#);
+    assert_eq!(lines("nested"), r#"["z"]"#);
+    assert_eq!(lines("restricted"), "[ERR_ACCESS_DENIED");
+    // One script is named, and those of the silent ones are not.
+    assert_eq!(lines("silent"), r#"["x"] ["y"]"#);
+    assert_eq!(run("silent").1.matches("\n> ").count(), 2);
+
+    for (name, expected) in [
+        ("missing", "npm: There is no script 'arg' in "),
+        (
+            "publish",
+            "npm: 'npm publish' needs npm itself, which is not installed",
+        ),
+        (
+            "audit",
+            "npx: There is no command 'npm@>=10.2' in node_modules/.bin, and",
+        ),
+        (
+            "nowhere",
+            "npx: There is no command 'prettier' in node_modules/.bin, and",
+        ),
+        ("install-new", "npm: 'npm install' needs npm itself"),
+        ("ci", "npm: There is no package-lock.json in "),
+    ] {
+        let (code, _, err) = run(name);
+        assert_eq!(code, 1, "{name}");
+        assert!(err.starts_with(expected), "{name}: {err}");
+        if name != "missing" {
+            assert_eq!(err.lines().count(), 1, "{err}");
+        }
+    }
+    assert_eq!(run("fails").0, 3);
+    place.write(
+        "p/package-lock.json",
+        r#"{"name": "p", "version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"name": "p", "version": "1.0.0"}}}"#,
+    );
+    let (code, out, err) = run("ci");
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+
+    // An installed one goes first.
+    place.write("tools/npm", "#!/bin/sh\necho \"[installed] $*\"\n");
+    place.mode("tools/npm", 0o755);
+    assert_eq!(lines("npm"), "[installed] run args -- --a b c");
+}

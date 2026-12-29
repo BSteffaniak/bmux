@@ -94,11 +94,27 @@ This `node` takes Node's options and `NODE_OPTIONS`:
   `--test`, `--inspect`, `--watch`, `--check`, `--loader`, `--conditions`,
   `--expose-gc` and profiles.
 
-**npm, npx, yarn, pnpm and corepack in scripts need an installed Node** and run
-with that, as do install scripts that they start, so that they install the same
-as ever. Without one, `bmux js` runs them as far as it can. Scripts that npm
-runs for the project still get `bmux js`. yarn puts the Node that it runs with
-before all others, so its scripts get that.
+**An installed npm, npx, yarn, pnpm or corepack runs with the installed Node**,
+as do install scripts that it starts, so that it installs the same as ever. If
+only Node is missing, `bmux js` runs them as far as it can. Scripts that npm runs
+for the project still get `bmux js`. yarn puts the Node that it runs with before
+all others, so its scripts get that.
+
+**If npm, npx, yarn or pnpm is not installed**, scripts that call it still find
+one, last in `PATH`. It is `bmux js`, too, and does this:
+
+| Called                                                  | Does                                         |
+| ------------------------------------------------------- | -------------------------------------------- |
+| `npm run NAME`, `npm test`, `start`, `stop`, `restart`  | runs the script, as `bmux js run NAME`       |
+| `yarn NAME`, `pnpm NAME`, both with `run`               | the same; also a command, as the next        |
+| `npx NAME`, `npm exec NAME`, `yarn exec`, `pnpm exec`   | runs a command that is in `node_modules/.bin` |
+| `npm ci`, `npm install` without packages                | `bmux js install`, if there is a lock file   |
+
+Of the options there are `--silent`, `--if-present`, those of `npx` that say
+whether to ask, and for `npm ci` `--omit=KIND` and `--ignore-scripts`. All else,
+such as `npm publish`, `npm audit`, workspaces or a command that is not there,
+ends with exit code 1 and a line that says what is missing. Options for a script
+have to follow `--` with npm; without it, npm would drop them.
 
 - `--permission`, its `--allow-…` options and the limits do not go with a script:
   it runs in a shell, which would not keep to them. The settings of `bmux.toml`

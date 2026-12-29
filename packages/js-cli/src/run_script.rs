@@ -55,8 +55,11 @@ pub fn instead_of_file(
     let result = check(options, settings, around)
         .map_err(|message| (USAGE, message))
         .and_then(|()| {
-            let run = Run::new(&project, cli.installed_node, settings, around);
-            run.map_err(|message| (1, message))
+            let how = How {
+                installed: cli.installed_node,
+                ..How::default()
+            };
+            Run::new(&project, &how, settings, around).map_err(|message| (1, message))
         })
         .and_then(|run| run.all(&script, &arguments).map_err(|message| (1, message)));
     Instead::Done(result.unwrap_or_else(|(code, message)| {
@@ -102,21 +105,25 @@ fn choose(name: &OsStr, around: &Around) -> Result<Choice, String> {
     if is_there || looks_like_file {
         return Ok(Choice::File);
     }
-    Err(missing(&name.to_string_lossy(), project.as_ref()))
+    let name = name.to_string_lossy();
+    Err(project.map_or_else(
+        || {
+            format!(
+                "There is no file '{}', and no package.json with scripts in this directory or \
+                 above it",
+                printable_line(&name)
+            )
+        },
+        |project| missing(&name, &project, ", and no file of that name"),
+    ))
 }
 
-/// Says that there is neither a script nor a file called `name`.
-fn missing(name: &str, project: Option<&Project>) -> String {
+/// Says that there is no script called `name`, and `more`.
+pub fn missing(name: &str, project: &Project, more: &str) -> String {
     let name = printable_line(name);
-    let Some(project) = project else {
-        return format!(
-            "There is no file '{name}', and no package.json with scripts in this directory or \
-             above it"
-        );
-    };
     let place = project.directory.join("package.json");
     let mut text = format!(
-        "There is no script '{name}' in {}, and no file of that name",
+        "There is no script '{name}' in {}{more}",
         printable_line(&place.to_string_lossy())
     );
     let close = project.suggestions(&name);
@@ -162,7 +169,7 @@ fn list_instead(options: &[String], around: &Around) -> Instead {
     }
 }
 
-fn listed(project: &Project) -> String {
+pub fn listed(project: &Project) -> String {
     let name = project.label().unwrap_or_else(|| {
         let place = project.directory.join("package.json");
         place.to_string_lossy().into_owned()
@@ -181,13 +188,13 @@ fn listed(project: &Project) -> String {
 }
 
 /// Prints to standard output. Somebody who does not read it still gets the script.
-fn say(text: &str) {
+pub fn say(text: &str) {
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
 /// Whether a script may run: it is started by a shell, which nothing restricts.
-fn check(options: &[String], settings: &Settings, around: &Around) -> Result<(), String> {
+pub fn check(options: &[String], settings: &Settings, around: &Around) -> Result<(), String> {
     if let Some(option) = options.iter().find(|option| *option != OPTION) {
         let option = option.split('=').next().unwrap_or(option);
         let mut why = format!(
@@ -209,24 +216,34 @@ fn check(options: &[String], settings: &Settings, around: &Around) -> Result<(),
     Ok(())
 }
 
+/// How scripts run.
+#[derive(Default)]
+pub struct How {
+    /// `node` is the installed one.
+    pub installed: bool,
+    /// Nothing is printed before a script.
+    pub silent: bool,
+}
+
 /// What the scripts of one run share.
-struct Run<'a> {
+pub struct Run<'a> {
     project: &'a Project,
     /// What the commands of the scripts are looked for in.
     path: OsString,
     variables: Vec<(OsString, OsString)>,
     foreground: Foreground,
     signals: Signals,
+    silent: bool,
 }
 
 impl<'a> Run<'a> {
-    fn new(
+    pub fn new(
         project: &'a Project,
-        installed: bool,
+        how: &How,
         settings: &Settings,
         around: &Around,
     ) -> Result<Self, String> {
-        let (node, first) = if installed {
+        let (node, first) = if how.installed {
             let node = installed::find(around);
             let node = node.ok_or("--installed-node: there is no `node` in PATH")?;
             (node, None)
@@ -235,8 +252,14 @@ impl<'a> Run<'a> {
             let first = node.parent().map(Path::to_path_buf);
             (node, first)
         };
+        let mut rest = installed::path_without_ours();
+        if !how.installed
+            && let Some(data) = data_directory(settings)
+        {
+            rest.extend(second_name::find_managers(&data));
+        }
         let path = project
-            .path(first.as_deref(), &installed::path_without_ours())
+            .path(first.as_deref(), &rest)
             .map_err(|error| error.to_string())?;
         // It runs scripts by their names, too: what looks here for npm does that.
         let own = settings.data.as_deref().and_then(second_name::find);
@@ -256,27 +279,33 @@ impl<'a> Run<'a> {
             "bmux/{} npm/? node/{NODE_VERSION} {system} {machine}",
             env!("CARGO_PKG_VERSION")
         );
-        let variables = [
+        let mut variables: Vec<(OsString, OsString)> = [
             ("PATH", path.clone()),
             ("INIT_CWD", around.directory.clone().into()),
             ("NODE", node.clone().into()),
             ("npm_node_execpath", node.into()),
             ("npm_execpath", own.into()),
-            ("npm_command", "run".into()),
             ("npm_config_user_agent", agent.into()),
-        ];
+        ]
+        .map(|(name, value)| (name.into(), value))
+        .into();
+        if how.silent {
+            // For npm in the script, as npm tells it.
+            variables.push(("npm_config_loglevel".into(), "silent".into()));
+        }
         let foreground = Foreground::default();
         Ok(Self {
             project,
             path,
-            variables: variables.map(|(name, value)| (name.into(), value)).into(),
+            variables,
             signals: relay(&foreground),
             foreground,
+            silent: how.silent,
         })
     }
 
     /// Runs the script `name` with those that belong before and after it, until one fails.
-    fn all(&self, name: &str, arguments: &[OsString]) -> Result<u8, String> {
+    pub fn all(&self, name: &str, arguments: &[OsString]) -> Result<u8, String> {
         let events = [
             (format!("pre{name}"), &[][..]),
             (name.to_string(), arguments),
@@ -296,8 +325,32 @@ impl<'a> Run<'a> {
     }
 
     fn one(&self, event: &str, script: &str, arguments: &[OsString]) -> Result<Exit, String> {
-        say(&banner(self.project, event, script, arguments));
+        if !self.silent {
+            say(&banner(self.project, event, script, arguments));
+        }
         let directory = &self.project.directory;
+        self.start(event, script, arguments, directory, "run")
+    }
+
+    /// Runs `name`, a command of a package, in `directory`, as `npm exec` does.
+    pub fn command(
+        &self,
+        name: &str,
+        arguments: &[OsString],
+        directory: &Path,
+    ) -> Result<u8, String> {
+        let exit = self.start("npx", name, arguments, directory, "exec")?;
+        Ok(exit_code(exit, &self.signals))
+    }
+
+    fn start(
+        &self,
+        event: &str,
+        script: &str,
+        arguments: &[OsString],
+        directory: &Path,
+        command_of_npm: &str,
+    ) -> Result<Exit, String> {
         let line = command_line(script, arguments, &self.path, directory);
         let mut command = shell_in_foreground(&line);
         command.current_dir(directory);
@@ -310,7 +363,8 @@ impl<'a> Run<'a> {
         }
         command
             .envs(self.project.variables(event, script))
-            .envs(self.variables.iter().cloned());
+            .envs(self.variables.iter().cloned())
+            .env("npm_command", command_of_npm);
         let exit = self.foreground.run(&mut command);
         exit.map_err(|error| format!("The script '{event}' cannot be started: {error}"))
     }

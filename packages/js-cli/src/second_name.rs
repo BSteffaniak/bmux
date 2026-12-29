@@ -6,6 +6,9 @@
 //! - `bin/node`, which the scripts of a `package.json` find first in `PATH`. By that name the
 //!   program takes the arguments of Node.
 //!
+//! - `managers/npm` and others, which these scripts find last in `PATH`, so only if they are not
+//!   installed (`manager.rs`).
+//!
 //! They stay there: runs at the same time share them, and none has to clean up.
 //!
 //! What is there is only used if nobody else can have put it there, and nothing is replaced.
@@ -15,6 +18,9 @@ use std::fs::{self, DirBuilder, Metadata};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io;
 use std::path::{Path, PathBuf};
+
+use crate::AS_NODE;
+use crate::manager::Manager;
 
 const NAME: &str = if cfg!(windows) {
     "bmuxjs.exe"
@@ -26,6 +32,9 @@ const NAME: &str = if cfg!(windows) {
 const NODE_PLACE: &str = "bin";
 const NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 
+/// The directory for the end of `PATH`.
+const MANAGERS_PLACE: &str = "managers";
+
 /// The directory of all links, in the one of the program's data.
 const PLACE: [&str; 2] = ["js", "names"];
 
@@ -34,7 +43,7 @@ const PLACE: [&str; 2] = ["js", "names"];
 pub fn find(data: &Path) -> Option<PathBuf> {
     // Without links: this may be one, on macOS.
     let program = std::env::current_exe().ok()?.canonicalize().ok()?;
-    link_to(&program, data, None).ok().flatten()
+    link_to(&program, data, None, NAME).ok().flatten()
 }
 
 /// The same for the link called `node`, which is alone in its directory.
@@ -47,7 +56,71 @@ pub fn find_node(data: &Path) -> io::Result<Option<PathBuf>> {
     if let Some(parent) = data.parent() {
         fs::create_dir_all(parent)?;
     }
-    link_to(&program, data, Some(NODE_PLACE))
+    link_to(&program, data, Some(NODE_PLACE), NODE)
+}
+
+/// The directory in which this program is called as each of [`Manager::ALL`]. None if that is not
+/// possible, or not safe.
+pub fn find_managers(data: &Path) -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?.canonicalize().ok()?;
+    managers_in(&program, data).ok().flatten()
+}
+
+fn file_of(manager: Manager) -> String {
+    let ending = if cfg!(windows) { ".cmd" } else { "" };
+    format!("{}{ending}", manager.name())
+}
+
+#[cfg(unix)]
+fn managers_in(program: &Path, data: &Path) -> io::Result<Option<PathBuf>> {
+    let mut place = None;
+    for manager in Manager::ALL {
+        let link = link_to(program, data, Some(MANAGERS_PLACE), &file_of(manager))?;
+        let Some(link) = link else {
+            return Ok(None);
+        };
+        place = link.parent().map(Path::to_path_buf);
+    }
+    Ok(place)
+}
+
+/// There they are files that start this program, which npm has, too.
+#[cfg(not(unix))]
+fn managers_in(program: &Path, data: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(link) = link_to(program, data, None, NAME)? else {
+        return Ok(None);
+    };
+    let place = link.with_file_name(MANAGERS_PLACE);
+    if !is_safe(&place)? {
+        return Ok(None);
+    }
+    for manager in Manager::ALL {
+        let file = place.join(file_of(manager));
+        let text = command_file(manager);
+        if fs::read_to_string(&file).is_ok_and(|found| found == text) {
+            continue;
+        }
+        let part = file.with_extension(format!("{}.part", std::process::id()));
+        fs::write(&part, text)?;
+        fs::rename(&part, &file)?;
+    }
+    Ok(Some(place))
+}
+
+#[cfg(any(not(unix), test))]
+fn command_file(manager: Manager) -> String {
+    format!("@\"%~dp0..\\bmuxjs.exe\" {} %*\r\n", manager.option())
+}
+
+/// The option that stands for the name by which a process was started: its first argument.
+pub fn option_of(program: &OsStr) -> Option<&'static str> {
+    if is_node(program) {
+        return Some(AS_NODE);
+    }
+    let name = Path::new(program).file_name()?;
+    let mut all = Manager::ALL.into_iter();
+    all.find(|manager| name == manager.name())
+        .map(Manager::option)
 }
 
 /// Whether `program`, the first argument of a process, is the name `node`.
@@ -58,18 +131,23 @@ pub fn is_node(program: &OsStr) -> bool {
     name == NODE || cfg!(windows) && (is(NODE) || is("node"))
 }
 
-/// Whether a directory of `PATH` is one with such a `node`, of this program or another version.
-pub fn is_node_place(directory: &Path) -> bool {
+/// Whether a directory of `PATH` is one with such names, of this program or another version.
+pub fn is_own_place(directory: &Path) -> bool {
     let names: PathBuf = PLACE.iter().collect();
-    directory.ends_with(NODE_PLACE)
+    (directory.ends_with(NODE_PLACE) || directory.ends_with(MANAGERS_PLACE))
         && directory
             .ancestors()
             .nth(2)
             .is_some_and(|all| all.ends_with(names))
 }
 
-/// The link in the directory of the program, or in the directory `inner` in there.
-fn link_to(program: &Path, data: &Path, inner: Option<&str>) -> io::Result<Option<PathBuf>> {
+/// The link `name` in the directory of the program, or in the directory `inner` in there.
+fn link_to(
+    program: &Path,
+    data: &Path,
+    inner: Option<&str>,
+    name: &str,
+) -> io::Result<Option<PathBuf>> {
     let mut place = data.to_path_buf();
     if !is_safe(&place)? {
         return Ok(None);
@@ -83,7 +161,7 @@ fn link_to(program: &Path, data: &Path, inner: Option<&str>) -> io::Result<Optio
             return Ok(None);
         }
     }
-    let link = place.join(inner.map_or(NAME, |_| NODE));
+    let link = place.join(name);
     if inner.is_some() {
         place.pop();
     }
@@ -229,8 +307,9 @@ const WHOSE: &str = "program";
 fn remove_lost(all: &Path) -> io::Result<()> {
     for one in fs::read_dir(all)? {
         let place = one?.path();
-        let inner = place.join(NODE_PLACE);
-        let links = [place.join(NAME), inner.join(NODE)];
+        let inner = [NODE_PLACE, MANAGERS_PLACE].map(|inner| place.join(inner));
+        // Those of the managers are never there without one of these.
+        let links = [place.join(NAME), inner[0].join(NODE)];
         // Without one, another start may be about to make it.
         if !links
             .iter()
@@ -243,8 +322,13 @@ fn remove_lost(all: &Path) -> io::Result<()> {
         }
         #[cfg(not(unix))]
         let _ = fs::remove_file(place.join(WHOSE));
+        for manager in Manager::ALL {
+            let _ = fs::remove_file(inner[1].join(file_of(manager)));
+        }
         // Only if nothing else is in them.
-        let _ = fs::remove_dir(&inner);
+        for inner in &inner {
+            let _ = fs::remove_dir(inner);
+        }
         let _ = fs::remove_dir(&place);
     }
     Ok(())
@@ -290,7 +374,8 @@ mod tests {
         }
 
         fn link_in(&self, program: &str, inner: Option<&str>) -> Option<PathBuf> {
-            link_to(&self.0.join(program), &self.0.join("data"), inner)
+            let name = inner.map_or(NAME, |_| NODE);
+            link_to(&self.0.join(program), &self.0.join("data"), inner, name)
                 .ok()
                 .flatten()
         }
@@ -334,9 +419,9 @@ mod tests {
         assert_eq!(fs::read_link(&node).unwrap(), all.0.join("program"));
         let place = node.parent().unwrap();
         assert_eq!(fs::read_dir(place).unwrap().count(), 1);
-        assert!(is_node_place(place) && is_node(node.as_os_str()));
+        assert!(is_own_place(place) && is_node(node.as_os_str()));
         for other in ["/usr/bin", "/js/names/bin", "/js/names/x/lib", "bin", ""] {
-            assert!(!is_node_place(Path::new(other)), "{other}");
+            assert!(!is_own_place(Path::new(other)), "{other}");
         }
         assert!(is_node(OsStr::new("node")) && !is_node(OsStr::new("node2")));
         assert!(!is_node(OsStr::new("NODE")) && !is_node(OsStr::new("")));
@@ -352,6 +437,32 @@ mod tests {
         fs::remove_file(all.0.join("program")).unwrap();
         all.link("other").unwrap();
         assert!(!link.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn managers_are_together_and_go_with_the_program() {
+        let all = Directory::new("managers");
+        let program = all.0.join("program");
+        all.link("program").unwrap();
+        let find = || managers_in(&program, &all.0.join("data")).unwrap();
+        let place = find().unwrap();
+        assert!(is_own_place(&place));
+        assert_eq!(find(), Some(place.clone()));
+        assert_eq!(fs::read_dir(&place).unwrap().count(), Manager::ALL.len());
+        assert_eq!(fs::read_link(place.join("npx")).unwrap(), program);
+        assert_eq!(
+            option_of(place.join("npx").as_os_str()),
+            Some(Manager::Npx.option())
+        );
+        assert_eq!(option_of(OsStr::new("node")), Some(AS_NODE));
+        assert_eq!(option_of(OsStr::new("bmux-js")), None);
+        let text = "@\"%~dp0..\\bmuxjs.exe\" --as-yarn %*\r\n";
+        assert_eq!(command_file(Manager::Yarn), text);
+
+        fs::write(all.0.join("other"), "two").unwrap();
+        fs::remove_file(&program).unwrap();
+        all.link("other").unwrap();
+        assert!(!place.parent().unwrap().exists());
     }
 
     #[test]
@@ -448,7 +559,7 @@ mod tests {
         assert_eq!(all.link("program"), None);
 
         // Nothing can be made.
-        let nowhere = link_to(&other, &all.0.join("no/such"), None);
+        let nowhere = link_to(&other, &all.0.join("no/such"), None, NAME);
         assert_eq!(nowhere.ok().flatten(), None);
     }
 }

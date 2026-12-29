@@ -166,6 +166,7 @@ async fn an_installed_command_runs_like_a_program_without_a_server() {
     ends_like_a_program(&home);
     keeps_to_the_settings(&home);
     starts_itself(&home);
+    is_node_for_scripts_of_a_package(&home);
 
     let contacted = listener.accept();
     assert!(
@@ -270,6 +271,27 @@ fn starts_itself(home: &Home) {
         "a script\n",
         0,
     );
+}
+
+/// `node` in scripts of a `package.json` is bmux by that name, and so is `npm` without another.
+fn is_node_for_scripts_of_a_package(home: &Home) {
+    let work = home.root.path().join("work");
+    std::fs::write(
+        work.join("package.json"),
+        r#"{"scripts": {"node": "node who.js", "who": "node args.js bench"}}"#,
+    )
+    .expect("write package.json");
+    std::fs::write(
+        work.join("who.js"),
+        "const path = require('path'), { execPath, argv, versions } = process;
+         console.log(path.basename(execPath), execPath === argv[0], versions.bmux.length > 0);
+         const npm = path.join(path.dirname(execPath), '../managers/npm');
+         const run = ['run', '--silent', 'who', '--', '--config', 'x'];
+         process.stdout.write(require('child_process').execFileSync(npm, run));",
+    )
+    .expect("write script");
+    let expected = "\n> node\n> node who.js\n\nnode true true\n[\"bench\",\"--config\",\"x\"]\n";
+    home.expect(&["js", "run", "node"], "", expected, 0);
 }
 
 /// The settings of `bmux.toml` hold without a server, and options only add to them.
