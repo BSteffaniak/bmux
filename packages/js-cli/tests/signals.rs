@@ -77,6 +77,17 @@ fn listeners_are_called_as_by_node() {
     for case in include_str!("signals_cases.txt").split("### ").skip(1) {
         let (name, rest) = case.split_once('\n').unwrap();
         let (code, expected) = rest.split_once("---\n").unwrap();
+        let mut expected = expected.to_string();
+        if cfg!(target_os = "macos") {
+            // They have other numbers there.
+            for (linux, macos) in [
+                ("SIGUSR2 12", "SIGUSR2 31"),
+                ("'SIGUSR2', 12", "'SIGUSR2', 31"),
+                ("SIGCONT 18", "SIGCONT 19"),
+            ] {
+                expected = expected.replace(linux, macos);
+            }
+        }
         let file = directory.0.path().join("case.js");
         std::fs::write(&file, format!("{TOOLS}{code}")).unwrap();
         let output = program()
