@@ -262,6 +262,13 @@ pub struct ImageRegistry {
     /// Images that cannot be shown as they lie, for a limit or for want of memory: kept off the
     /// screen until all of their rows are on it. The first to go when the registry is full.
     left_out: std::collections::BTreeSet<u64>,
+    /// Images that lie wholly under an opaque one: not sent to clients, nor made ready for them,
+    /// until they no longer do.
+    covered: std::collections::BTreeSet<u64>,
+    /// Whether images that lie over others are opaque, as far as that is known.
+    opaque: std::collections::BTreeMap<u64, bool>,
+    /// Images that would cover another one if they are opaque: [`Self::work`] finds out.
+    unjudged: std::collections::BTreeSet<u64>,
 
     // Kitty-specific state
     #[cfg(feature = "kitty")]
@@ -319,6 +326,7 @@ impl ImageHistorySnapshot {
             *row = mapped_row;
             image.position.col = column;
         }
+        projected.registry.covered = projected.registry.find_covered(|_, row, col| (row, col));
         // Exclude horizontally invisible placements before vertical cropping,
         // which may decode payloads.
         projected
@@ -343,8 +351,16 @@ impl ImageHistorySnapshot {
         mut map: impl FnMut(i64, u16) -> std::io::Result<(i64, u16)>,
     ) -> std::io::Result<Vec<(PaneImage, u16)>> {
         let mut placed = Vec::new();
-        for (image, row) in self.registry.stacked() {
-            let (row, col) = map(*row, image.position.col)?;
+        let mut mapped = std::collections::BTreeMap::new();
+        for (id, (image, row)) in &self.registry.history {
+            mapped.insert(*id, map(*row, image.position.col)?);
+        }
+        let covered = self.registry.find_covered(|id, _, _| mapped[&id]);
+        for (image, _) in self.registry.stacked() {
+            if covered.contains(&image.id) {
+                continue;
+            }
+            let (row, col) = mapped[&image.id];
             let end = row.saturating_add(i64::from(image.cell_size.rows));
             if col >= width || row >= i64::from(height) || end <= 0 {
                 continue;
@@ -391,6 +407,7 @@ impl ImageHistorySnapshot {
             }
             true
         });
+        self.registry.covered = self.registry.find_covered(|_, row, col| (row, col));
         errors
     }
 
@@ -482,6 +499,8 @@ impl ImageRegistry {
         registry.next_id = source.next_id;
         registry.stack.clone_from(&source.stack);
         registry.created = source.created;
+        registry.opaque.clone_from(&source.opaque);
+        registry.covered = registry.find_covered(|_, row, col| (row, col));
         *budget = remaining;
         Ok(ImageHistorySnapshot { registry })
     }
@@ -523,6 +542,9 @@ impl ImageRegistry {
             deferred: false,
             replaced: std::collections::BTreeMap::new(),
             left_out: std::collections::BTreeSet::new(),
+            covered: std::collections::BTreeSet::new(),
+            opaque: std::collections::BTreeMap::new(),
+            unjudged: std::collections::BTreeSet::new(),
             #[cfg(feature = "kitty")]
             kitty_transmitted: std::collections::BTreeMap::new(),
             #[cfg(feature = "kitty")]
@@ -781,6 +803,9 @@ impl ImageRegistry {
         }
         self.history.insert(id, (image, i64::from(position.row)));
         self.stack.insert(id, place);
+        self.judge_overlaps(id);
+        // Before a limit picks what goes: what this image covers goes first.
+        self.settle_covered();
         self.compact_change_log();
         self.enforce_limits();
         self.history.contains_key(&id)
@@ -789,36 +814,30 @@ impl ImageRegistry {
     /// Remove images exceeding the per-pane limits (oldest first).
     #[allow(dead_code)] // Called from add_image which is feature-gated
     fn enforce_limits(&mut self) {
-        while self.images.len() > self.max_images {
-            let removed = self.images.remove(0);
+        while self.images.len() > self.max_images
+            || (self.max_bytes > 0 && self.total_bytes() > self.max_bytes)
+        {
+            let live = self.images.iter().map(|image| image.id);
+            let Some(id) = live.min_by_key(|id| (!self.covered.contains(id), *id)) else {
+                break;
+            };
+            self.images.retain(|image| image.id != id);
             self.sequence += 1;
             self.change_log.push(ChangeLogEntry::Removed {
                 sequence: self.sequence,
-                image_id: removed.id,
+                image_id: id,
             });
-        }
-
-        if self.max_bytes > 0 {
-            while self.total_bytes() > self.max_bytes && !self.images.is_empty() {
-                let removed = self.images.remove(0);
-                self.sequence += 1;
-                self.change_log.push(ChangeLogEntry::Removed {
-                    sequence: self.sequence,
-                    image_id: removed.id,
-                });
-            }
         }
         let allowance = self.charge.allowance();
         while self.history.len() > self.max_images
             || (self.max_bytes > 0 && self.history_bytes() > self.max_bytes)
             || allowance.is_some_and(|allowance| self.retained_bytes() > allowance)
         {
-            // Images nobody sees first, then the oldest.
-            let left_out = self.left_out.pop_first();
-            let removed = left_out.and_then(|id| Some((id, self.history.remove(&id)?)));
-            let Some((id, _)) = removed.or_else(|| self.history.pop_first()) else {
+            let Some(id) = self.first_to_go() else {
                 break;
             };
+            self.history.remove(&id);
+            self.left_out.remove(&id);
             self.images.retain(|image| image.id != id);
             self.sequence += 1;
             self.change_log.push(ChangeLogEntry::Removed {
@@ -832,16 +851,131 @@ impl ImageRegistry {
         self.compact_change_log();
     }
 
+    /// The image limits remove next: those nobody sees before those on screen, the oldest first.
+    fn first_to_go(&self) -> Option<u64> {
+        let images = self.history.iter();
+        images
+            .min_by_key(|(id, (image, row))| {
+                let seen = if self.left_out.contains(id) {
+                    0
+                } else if self.covered.contains(id) {
+                    1
+                } else if row.saturating_add(i64::from(image.cell_size.rows)) <= 0 {
+                    2
+                } else {
+                    3
+                };
+                (seen, **id)
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// Of the images that would cover the new image `id`, or that it would cover, find out
+    /// whether they are opaque: here, or as [`Self::work`]. Others are never decoded for it.
+    fn judge_overlaps(&mut self, id: u64) {
+        let Some((image, row)) = self.history.get(&id) else {
+            return;
+        };
+        let (new, place) = (Placed::new(image, *row), self.place_of(id));
+        let over = self
+            .history
+            .iter()
+            .filter(|(other, _)| **other != id)
+            .filter_map(|(&other, (image, row))| {
+                let lies = Placed::new(image, *row);
+                if self.place_of(other) > place {
+                    lies.covers(&new).then_some(other)
+                } else {
+                    new.covers(&lies).then_some(id)
+                }
+            })
+            .filter(|upper| !self.opaque.contains_key(upper))
+            .collect::<std::collections::BTreeSet<_>>();
+        for upper in over {
+            let (image, _) = &self.history[&upper];
+            let pixels = image.payload.pixels.as_ref();
+            if pixels.is_some_and(|pixels| pixels.format == crate::model::PixelFormat::Rgb8) {
+                self.opaque.insert(upper, true);
+            } else if self.deferred {
+                self.unjudged.insert(upper);
+            } else {
+                self.opaque.insert(upper, is_opaque(image));
+            }
+        }
+    }
+
+    /// The images that lie wholly under an opaque one which can be shown, when each lies where
+    /// `at` puts it, given its row and column.
+    fn find_covered(
+        &self,
+        at: impl Fn(u64, i64, u16) -> (i64, u16),
+    ) -> std::collections::BTreeSet<u64> {
+        let placed = |id: u64, image, row| {
+            let mut placed = Placed::new(image, row);
+            (placed.row, placed.col) = at(id, placed.row, placed.col);
+            (self.place_of(id), placed)
+        };
+        let covers = self
+            .opaque
+            .iter()
+            .filter(|(id, opaque)| **opaque && !self.left_out.contains(id))
+            .filter_map(|(id, _)| self.history.get(id))
+            .filter(|(image, _)| image.payload.raw.is_some())
+            .map(|(image, row)| placed(image.id, image, *row))
+            .collect::<Vec<_>>();
+        if covers.is_empty() {
+            return std::collections::BTreeSet::new();
+        }
+        self.history
+            .iter()
+            .filter(|(id, (image, row))| {
+                let (place, lower) = placed(**id, image, *row);
+                covers
+                    .iter()
+                    .any(|(above, upper)| *above > place && upper.covers(&lower))
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Have clients drop the images that came to lie under an opaque one, and get back those that
+    /// no longer do.
+    fn settle_covered(&mut self) {
+        let covered = self.find_covered(|_, row, col| (row, col));
+        if covered == self.covered {
+            return;
+        }
+        for &image_id in covered.symmetric_difference(&self.covered) {
+            if !self.images.iter().any(|image| image.id == image_id) {
+                continue;
+            }
+            self.sequence += 1;
+            let sequence = self.sequence;
+            self.change_log.push(if covered.contains(&image_id) {
+                ChangeLogEntry::Removed { sequence, image_id }
+            } else {
+                ChangeLogEntry::Added { sequence, image_id }
+            });
+        }
+        self.covered = covered;
+        self.compact_change_log();
+    }
+
     /// Remove images whose replacement is gone or can be shown.
     fn drop_replaced(&mut self) {
         let done = self
             .replaced
             .iter()
             .filter(|(new, _)| {
+                // Neither is made ready, so nothing else would end the wait.
+                if self.left_out.contains(new) || self.covered.contains(new) {
+                    return true;
+                }
                 let waits = |image: &PaneImage| image.id == **new && self.waits(image);
-                self.history.get(new).is_none_or(|(image, _)| {
-                    image.payload.raw.is_some() || self.left_out.contains(new)
-                }) && !self.images.iter().any(waits)
+                self.history
+                    .get(new)
+                    .is_none_or(|(image, _)| image.payload.raw.is_some())
+                    && !self.images.iter().any(waits)
             })
             .map(|(&new, &old)| (new, old))
             .collect::<Vec<_>>();
@@ -891,9 +1025,15 @@ impl ImageRegistry {
 
     /// Charge what this registry (and a hidden normal screen) holds to its budget.
     fn settle(&mut self) {
+        // One that came to be covered is not made ready, so what it replaces goes now; without
+        // that, others may show again.
+        self.settle_covered();
         self.drop_replaced();
         self.stack.retain(|id, _| self.history.contains_key(id));
         self.left_out.retain(|id| self.history.contains_key(id));
+        self.opaque.retain(|id, _| self.history.contains_key(id));
+        self.unjudged.retain(|id| self.history.contains_key(id));
+        self.settle_covered();
         #[cfg(feature = "kitty")]
         self.kitty_created.retain(|id, _| {
             self.kitty_transmitted.contains_key(id)
@@ -1157,6 +1297,8 @@ impl ImageRegistry {
             .map(|image| (image.id, (image.clone(), i64::from(image.position.row))))
             .collect();
         self.images = images;
+        self.opaque.clear();
+        self.unjudged.clear();
         if changed {
             self.compact_change_log();
             self.enforce_limits();
@@ -1280,7 +1422,9 @@ impl ImageRegistry {
             .collect::<std::collections::BTreeSet<_>>();
         self.stacked()
             .into_iter()
-            .filter(move |(image, _)| height > 0 && !replaced.contains(&image.id))
+            .filter(move |(image, _)| {
+                height > 0 && !replaced.contains(&image.id) && !self.covered.contains(&image.id)
+            })
             .filter_map(move |(image, row)| {
                 project_image(image, row.saturating_add(offset), height)
             })
@@ -1294,7 +1438,7 @@ impl ImageRegistry {
             .collect::<std::collections::BTreeSet<_>>();
         self.stacked_live()
             .into_iter()
-            .filter(|live| !replaced.contains(&live.id))
+            .filter(|live| !replaced.contains(&live.id) && !self.covered.contains(&live.id))
             .filter_map(|live| self.history.get(&live.id).map(|source| (live, source)))
             .filter_map(|(live, (image, row))| {
                 if live.cell_size == image.cell_size {
@@ -1429,13 +1573,17 @@ impl ImageRegistry {
             .filter(|(id, (image, _))| {
                 !replaced.contains(id)
                     && !self.left_out.contains(id)
-                    && (waiting.contains_key(id) || image.payload.raw.is_none())
+                    && !self.covered.contains(id)
+                    && (waiting.contains_key(id)
+                        || image.payload.raw.is_none()
+                        || self.unjudged.contains(id))
             })
             .map(|(id, (image, row))| ImageWork {
                 image: image.clone(),
                 row: *row,
                 height: self.viewport_height,
                 cut: waiting.get(id).is_some_and(|size| *size != image.cell_size),
+                judge: self.unjudged.contains(id),
             })
             .collect()
     }
@@ -1446,7 +1594,12 @@ impl ImageRegistry {
     /// memory, is kept off the screen until all of it is on it.
     pub fn finish(&mut self, finished: Vec<FinishedImage>) -> Vec<std::io::Error> {
         let mut errors = Vec::new();
-        for FinishedImage { work, result } in finished {
+        for FinishedImage {
+            work,
+            result,
+            opaque,
+        } in finished
+        {
             let id = work.image.id;
             let Some((image, row)) = self.history.get_mut(&id) else {
                 continue;
@@ -1475,6 +1628,10 @@ impl ImageRegistry {
             if image.payload.raw.is_none() {
                 image.payload.raw = whole;
             }
+            if let Some(opaque) = opaque {
+                self.opaque.insert(id, opaque);
+                self.unjudged.remove(&id);
+            }
             let current = *row == work.row
                 && image.position.col == work.image.position.col
                 && self.viewport_height == work.height;
@@ -1496,6 +1653,7 @@ impl ImageRegistry {
                 });
             }
         }
+        self.settle_covered();
         self.enforce_limits();
         self.settle();
         errors
@@ -1531,7 +1689,7 @@ impl ImageRegistry {
     /// The live images that wait for nothing, lowest first.
     fn ready(&self) -> impl Iterator<Item = &PaneImage> {
         let images = self.stacked_live().into_iter();
-        images.filter(|image| !self.waits(image))
+        images.filter(|image| !self.waits(image) && !self.covered.contains(&image.id))
     }
 
     /// Compute a delta since the given sequence number, for a client that drops the images removed
@@ -1601,7 +1759,9 @@ impl ImageRegistry {
                 _ => None,
             })
             .collect::<std::collections::BTreeSet<_>>();
-        let gone = |id: &u64| !self.images.iter().any(|image| image.id == *id);
+        let gone = |id: &u64| {
+            self.covered.contains(id) || !self.images.iter().any(|image| image.id == *id)
+        };
         let mut removed = touched.iter().copied().filter(gone).collect::<Vec<_>>();
         let mut added = Vec::new();
         let mut areas = Vec::new();
@@ -2241,6 +2401,8 @@ pub struct ImageWork {
     height: u16,
     /// Whether only some of its rows are on screen.
     cut: bool,
+    /// Whether to find out if it is opaque.
+    judge: bool,
 }
 
 /// What an [`ImageWork`] made.
@@ -2248,13 +2410,20 @@ pub struct FinishedImage {
     work: ImageWork,
     /// The whole image's bytes, and the image as shown when only some of its rows are.
     result: std::io::Result<(Option<crate::ImageBytes>, Option<PaneImage>)>,
+    /// Whether it is opaque, if that was asked.
+    opaque: Option<bool>,
 }
 
 impl ImageWork {
     #[must_use]
     pub fn run(mut self) -> FinishedImage {
         let result = self.make();
-        FinishedImage { work: self, result }
+        let opaque = (self.judge && result.is_ok()).then(|| is_opaque(&self.image));
+        FinishedImage {
+            work: self,
+            result,
+            opaque,
+        }
     }
 
     fn make(&mut self) -> std::io::Result<(Option<crate::ImageBytes>, Option<PaneImage>)> {
@@ -2285,6 +2454,60 @@ fn encode_whole(pixels: &crate::model::PixelBuffer) -> std::io::Result<Vec<u8>> 
         crate::model::PixelFormat::Png => return Ok(pixels.data.clone()),
     }
     .map_err(std::io::Error::other)
+}
+
+/// Whether every pixel of `image` is opaque. One that cannot be decoded is not.
+fn is_opaque(image: &PaneImage) -> bool {
+    use crate::model::{PixelBuffer, PixelFormat};
+    let judge = |pixels: &PixelBuffer| match pixels.format {
+        PixelFormat::Rgb8 => true,
+        PixelFormat::Rgba8 => bmux_raster::png::opaque_rgba(&pixels.data),
+        PixelFormat::Png => {
+            bmux_raster::png::is_opaque_png(&pixels.data, crate::DECODED_IMAGE_BYTE_LIMIT as u64)
+        }
+    };
+    match &image.payload.pixels {
+        Some(pixels) => judge(pixels),
+        None => crate::compositor::clipping::decoded(image).is_ok_and(|pixels| judge(&pixels)),
+    }
+}
+
+/// Where an image lies, for whether it covers another.
+struct Placed {
+    row: i64,
+    col: u16,
+    cells: ImageCellSize,
+    pixels: ImagePixelSize,
+    protocol: ImageProtocol,
+}
+
+impl Placed {
+    const fn new(image: &PaneImage, row: i64) -> Self {
+        Self {
+            row,
+            col: image.position.col,
+            cells: image.cell_size,
+            pixels: image.pixel_size,
+            protocol: image.protocol,
+        }
+    }
+
+    /// Whether nothing of `lower` shows beside this image, on any terminal. Kitty images fill
+    /// their cells. Others may leave a strip of the last ones free, so they only cover their like.
+    fn covers(&self, lower: &Self) -> bool {
+        #[cfg(feature = "kitty")]
+        if self.protocol == ImageProtocol::KittyGraphics {
+            let right = |placed: &Self| u32::from(placed.col) + u32::from(placed.cells.cols);
+            let bottom = |placed: &Self| placed.row + i64::from(placed.cells.rows);
+            return self.row <= lower.row
+                && self.col <= lower.col
+                && right(self) >= right(lower)
+                && bottom(self) >= bottom(lower);
+        }
+        (self.row, self.col, self.protocol) == (lower.row, lower.col, lower.protocol)
+            && self.cells == lower.cells
+            && self.pixels == lower.pixels
+    }
 }
 
 /// The rows of an image inside a viewport.
@@ -2564,6 +2787,8 @@ fn pixel_size_to_cells(
     }
 }
 
+#[cfg(all(test, feature = "kitty"))]
+mod covered_tests;
 #[cfg(all(test, feature = "kitty"))]
 mod deferred_tests;
 #[cfg(all(test, feature = "kitty"))]

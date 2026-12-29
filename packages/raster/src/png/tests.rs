@@ -478,3 +478,32 @@ fn a_cancelled_decode_stops_at_the_next_row() {
         }
     }
 }
+
+#[test]
+fn a_png_is_opaque_by_its_header_or_its_pixels() {
+    let max = 1 << 24;
+    assert!(is_opaque_png(&encode_png(3, 2, 3, &[9; 18]).unwrap(), max));
+    assert!(is_opaque_png(&encode_png(3, 2, 1, &[9; 6]).unwrap(), max));
+    // Many strips; the one pixel that is not opaque is the last.
+    let mut rgba = vec![255; 300 * 400 * 4];
+    assert!(is_opaque_png(
+        &encode_rgba_png(300, 400, &rgba).unwrap(),
+        max
+    ));
+    *rgba.last_mut().unwrap() = 254;
+    assert!(!is_opaque_png(
+        &encode_rgba_png(300, 400, &rgba).unwrap(),
+        max
+    ));
+    // A colour that is transparent, one that cannot be read, and one over the limit.
+    let keyed = assemble(
+        (1, 1, 8, 2, 0),
+        &[(b"tRNS", &[0, 1, 0, 2, 0, 3])],
+        &[0, 1, 2, 3],
+    );
+    assert!(!is_opaque_png(&keyed, max));
+    assert!(!is_opaque_png(b"no PNG", max));
+    let opaque = assemble((1, 2, 8, 6, 0), &[], &[0, 1, 2, 3, 255, 0, 1, 2, 3, 255]);
+    assert!(is_opaque_png(&opaque, max));
+    assert!(!is_opaque_png(&opaque, 7));
+}

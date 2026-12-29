@@ -946,11 +946,12 @@ mod pipeline {
         let mut registry = ImageRegistry::new(2, 0);
 
         // Add 3 images (limit is 2, so first one gets evicted).
-        for _i in 0..3 {
+        for row in 0..3 {
             let input = b"\x1bPq~\x1b\\";
             let mut interceptor = ImageInterceptor::new();
             let result = interceptor.process(input);
-            for event in result.events {
+            for mut event in result.events {
+                event.set_position(ImagePosition { row, col: 0 });
                 registry.handle_event(event, 8, 16);
             }
         }

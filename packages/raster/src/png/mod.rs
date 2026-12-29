@@ -224,6 +224,53 @@ pub fn is_damaged_png(bytes: &[u8], max_width: u32, max_height: u32, max_alloc: 
     )
 }
 
+/// Whether every pixel of the PNG is opaque. One without an alpha channel or a transparent colour
+/// is by its header; another is decoded a few rows at a time, down to the first pixel that is
+/// not. One that cannot be read within `max_alloc` bytes is not.
+#[must_use]
+pub fn is_opaque_png(bytes: &[u8], max_alloc: u64) -> bool {
+    let Ok(decoder) = open(bytes, u32::MAX, u32::MAX, max_alloc) else {
+        return false;
+    };
+    if matches!(decoder.layout().color, ColorType::Gray | ColorType::Rgb) {
+        return true;
+    }
+    let size = (decoder.header().width, decoder.header().height);
+    let Some(row) = usize::try_from(size.0)
+        .ok()
+        .and_then(|width| width.checked_mul(4))
+    else {
+        return false;
+    };
+    let mut strip = Vec::new();
+    let rows = (64 * 1024 / row).max(1);
+    if strip.try_reserve_exact(row * rows).is_err() {
+        return false;
+    }
+    strip.resize(row * rows, 0);
+    let opaque = std::cell::Cell::new(true);
+    decode_png_strips(
+        bytes,
+        size,
+        max_alloc,
+        &mut strip,
+        || !opaque.get(),
+        |_, rows| opaque.set(opaque.get() && opaque_rgba(rows)),
+    )
+    .is_ok()
+        && opaque.get()
+}
+
+/// Whether every one of these RGBA pixels is opaque.
+#[must_use]
+pub fn opaque_rgba(rgba: &[u8]) -> bool {
+    // A block at a time without a branch per pixel, which the compiler can do many of at once.
+    rgba.chunks(4096).all(|block| {
+        let pixels = block.as_chunks::<4>().0.iter();
+        pixels.fold(255, |all, pixel| all & pixel[3]) == 255
+    })
+}
+
 /// Decode the PNG, verifying the exact canvas dimensions without expanding the native
 /// samples to an unnecessary RGBA buffer.
 ///

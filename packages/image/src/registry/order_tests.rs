@@ -20,13 +20,14 @@ fn kitty(registry: &mut ImageRegistry, row: u16, body: &str) {
     );
 }
 
-/// Show an image of one pixel, named by its shade, on 4 by 4 cells.
+/// Show an image of one pixel, named by its shade, on 4 by 4 cells. It is not quite opaque: what
+/// lies wholly under an opaque one is not shown at all.
 fn show(registry: &mut ImageRegistry, row: u16, shade: u8, keys: &str) {
-    let pixel = crate::codec::base64::base64_encode(&[shade, 0, 0]);
+    let pixel = crate::codec::base64::base64_encode(&[shade, 0, 0, 254]);
     kitty(
         registry,
         row,
-        &format!("Ga=T,f=24,s=1,v=1,c=4,r=4,{keys};{pixel}"),
+        &format!("Ga=T,f=32,s=1,v=1,c=4,r=4,{keys};{pixel}"),
     );
 }
 
@@ -155,8 +156,8 @@ fn kitty_images_sent_first_and_placed_later_lie_as_they_were_sent() {
     let mut registry = registry();
     let mut client = Client::default();
     for shade in [1, 2] {
-        let pixel = crate::codec::base64::base64_encode(&[shade, 0, 0]);
-        let body = format!("Ga=t,f=24,s=1,v=1,i={shade};{pixel}");
+        let pixel = crate::codec::base64::base64_encode(&[shade, 0, 0, 254]);
+        let body = format!("Ga=t,f=32,s=1,v=1,i={shade};{pixel}");
         kitty(&mut registry, 0, &body);
     }
     kitty(&mut registry, 1, "Ga=p,i=2,c=4,r=4");

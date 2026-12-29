@@ -110,7 +110,9 @@ fn assert_same_overlaps(shown: &[PaneImage], expected: &[PaneImage], seed: u64) 
 
 /// An image as clients are sent it.
 fn as_sent(registry: &ImageRegistry) -> Vec<PaneImage> {
-    registry.images().iter().map(sent).collect()
+    let mut images = registry.delta_since(0).added;
+    images.sort_by_key(|image| image.id);
+    images
 }
 
 #[test]
@@ -375,8 +377,7 @@ fn deferred_work_ends_as_work_done_at_once() {
             finish_all(&mut later);
             client.update(&later);
             assert_eq!(as_sent(&later), as_sent(&at_once), "seed {seed}");
-            let mut shown = as_sent(&later);
-            shown.sort_by_key(|image| image.id);
+            let shown = as_sent(&later);
             let mut clients = client.images.clone();
             clients.sort_by_key(|image| image.id);
             assert_eq!(clients, shown, "seed {seed}");
