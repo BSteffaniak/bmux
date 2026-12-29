@@ -231,6 +231,13 @@ pub fn say(text: &str) {
 pub fn check(options: &[String], settings: &Settings, around: &Around) -> Result<(), String> {
     if let Some(option) = foreign(options) {
         let option = option.split('=').next().unwrap_or(option);
+        if option.starts_with("--watch") {
+            return Err(format!(
+                "{option} cannot be used with a script of package.json, which may run any \
+                 programs. Give it to a file: `bmux js {option} … FILE`, or write it into the \
+                 script: `node {option} … FILE` is bmux js there, too"
+            ));
+        }
         let mut why = format!(
             "{option} cannot be used with a script of package.json, which runs in a shell that \
              does not know it. Give it to a file: `bmux js {option} … FILE`"

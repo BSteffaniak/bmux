@@ -19,13 +19,15 @@ use crate::machine::files::Stat;
 use crate::machine::tasks::Task;
 use crate::machine::threads::Letter;
 
-/// By this variable a program knows that it has to tell of its files.
+/// By this variable a program knows that it has to tell of its files. Its value comes with each, by
+/// which the other program knows them from what a script sends.
 const VARIABLE: &str = "BMUX_JS_WATCHED";
 
-/// Takes out of `env` that this program is to tell which files it is made of.
-pub fn inherited_watch(env: &mut Vec<(String, String)>) -> bool {
-    let at = env.iter().position(|(name, _)| name == VARIABLE);
-    at.map(|at| env.remove(at)).is_some()
+/// Takes out of `env` that this program is to tell which files it is made of: what
+/// [`Host::tell_files`] needs for that.
+pub fn inherited_watch(env: &mut Vec<(String, String)>) -> Option<String> {
+    let at = env.iter().position(|(name, _)| name == VARIABLE)?;
+    Some(env.remove(at).1)
 }
 
 /// The files of modules that were read, for the program that started this one.
@@ -34,6 +36,8 @@ pub struct Told {
     files: RefCell<BTreeSet<PathBuf>>,
     /// What writes to that program. The script may close it.
     to: RefCell<Weak<Pipe>>,
+    /// What comes with each.
+    word: RefCell<String>,
 }
 
 impl Told {
@@ -49,8 +53,10 @@ impl State {
         if self.threads.group.is_watched.load(Ordering::Relaxed) {
             // Also one that cannot be read: it may be just being written.
             let found = self.machine.stat(path, false).map(Task::now);
-            let stamp = found.ok().and_then(Result::ok).map(|stat| stamp(&stat));
-            self.tell_file(path, stamp);
+            // One that this run may not read does not count.
+            if let Ok(found) = found {
+                self.tell_file(path, found.ok().map(|stat| stamp(&stat)));
+            }
         }
         self.machine.read(path)
     }
@@ -67,9 +73,10 @@ impl State {
         } else if let Some(pipe) = self.told.to.borrow().upgrade() {
             // The first is as Node says it.
             let line = format!(
-                "{{\"watch:require\":[{}],\"stamp\":\"{}\"}}\n",
+                "{{\"watch:require\":[{}],\"stamp\":\"{}\",\"word\":{}}}\n",
                 quoted(&path.to_string_lossy()),
-                stamp.unwrap_or_default()
+                stamp.unwrap_or_default(),
+                quoted(&self.told.word.borrow())
             );
             pipe.write_unheard(line.into_bytes());
         }
@@ -115,12 +122,15 @@ pub struct Watch {
     pub signal: Option<String>,
     /// A terminal is not cleared before the program runs again.
     pub keeps_output: bool,
+    /// What a script itself says of files does not count, as this program may see more than it.
+    pub trusts_no_script: bool,
 }
 
 impl Host {
     /// Has the program tell the one that started it, over the channel, which files it is made of.
-    /// The channel has to be there ([`Host::connect`]).
-    pub fn tell_files(&mut self) {
+    /// The channel has to be there ([`Host::connect`]). `word` is from [`inherited_watch`].
+    pub fn tell_files(&mut self, word: String) {
+        self.state.told.word.replace(word);
         let is_watched = &self.state.threads.group.is_watched;
         is_watched.store(true, Ordering::Relaxed);
         // Which opens the channel.
@@ -154,7 +164,9 @@ impl Host {
             let mut args: Vec<_> = lists.iter().map(Rooted::value).collect();
             #[allow(clippy::cast_precision_loss)] // There are not that many arguments.
             args.push(Value::Number(watch.options as f64));
-            args.extend([Value::Bool(watch.keeps_output), signal]);
+            let trusts = !watch.trusts_no_script;
+            args.extend([watch.keeps_output, trusts].map(Value::Bool));
+            args.push(signal);
             rt.call_function(&command.value(), &Value::Undefined, &args)?;
             Ok(())
         });

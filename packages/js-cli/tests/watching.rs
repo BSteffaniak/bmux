@@ -19,6 +19,7 @@ const MOST: Duration = Duration::from_secs(60);
 /// Files in a directory of their own, and what runs them.
 struct Place {
     dir: FixtureDir,
+    /// The program, or a link to it.
     program: PathBuf,
     is_node: bool,
 }
@@ -348,4 +349,122 @@ fn a_restricted_program_stays_so() {
     let mut run = place.start(&arguments);
     let said = format!("ERR_ACCESS_DENIED\nCompleted running 'a.js'. {DONE}");
     assert_eq!(run.until(DONE), said);
+}
+
+/// `bmux js --watch`: the program that is started again gets the options that are not about
+/// watching, and is restricted by them.
+#[test]
+fn it_works_without_node() {
+    let mut place = Place::new("own", None);
+    place.program = PathBuf::from(OWN);
+    place.write("dep.js", "exports.v = 1;");
+    // Its name is a command, too.
+    place.write(
+        "run",
+        "const told = (path) => { try { require('fs').readFileSync(path); return 'open'; } catch (e) { return e.code; } };
+         let child = 'open';
+         try { require('child_process').execFileSync('true'); } catch (e) { child = e.code; }
+         console.log(require('./dep.js').v, process.argv.slice(2), process.execArgv);
+         console.log(told('/etc/passwd'), child);",
+    );
+    let given = [
+        "run",
+        "--max-heap",
+        "64",
+        "--watch",
+        "--permission",
+        "--allow-fs-read=.",
+        "--",
+        "run",
+        "--watch",
+    ];
+    let mut run = place.start(&given);
+    let said = |v| {
+        format!(
+            "{v} [ '--watch' ] [ '--max-heap', '64', '--permission', '--allow-fs-read=.' ]\n\
+             ERR_ACCESS_DENIED ERR_ACCESS_DENIED\nCompleted running 'run --watch'. {DONE}"
+        )
+    };
+    assert_eq!(run.until(DONE), said(1));
+    place.write("dep.js", "exports.v = 2;");
+    let again = format!("Restarting 'run --watch'\n{}", said(2));
+    assert_eq!(run.until(DONE), again);
+    assert_eq!(run.ends_with("-INT"), Some(0));
+
+    // The heap ends the program, not what watches it.
+    place.write(
+        "big.js",
+        "const all = []; for (;;) all.push(new Array(1000).fill(all.length));",
+    );
+    let mut run = place.start(&["--max-heap=16", "--watch-path=dep.js", "big.js"]);
+    let failed = format!("Failed running 'big.js'. {DONE}");
+    assert_eq!(run.until(DONE), failed);
+    place.write("dep.js", "");
+    assert_eq!(run.until(DONE), format!("Restarting 'big.js'\n{failed}"));
+}
+
+/// A restricted script cannot have files watched that it may not read, and learn of them so.
+#[test]
+fn a_script_cannot_name_files() {
+    let mut place = Place::new("names", None);
+    place.program = PathBuf::from(OWN);
+    place.write("dep.js", "");
+    place.write(
+        "a.js",
+        "require('./dep.js');
+         try { require('/etc/passwd'); } catch (e) { console.log(e.code); }
+         import('/etc/passwd').catch((e) => console.log(e.code));
+         process.send({ 'watch:require': ['/etc/passwd'], stamp: 'x', word: 'x' });",
+    );
+    let mut run = place.start(&["--permission", "--allow-fs-read=.", "--watch", "a.js"]);
+    let said = format!("ERR_ACCESS_DENIED\nERR_ACCESS_DENIED\nCompleted running 'a.js'. {DONE}");
+    assert_eq!(run.until(DONE), said);
+    // It would have run again before this.
+    place.write("dep.js", "1");
+    assert_eq!(run.until(DONE), format!("Restarting 'a.js'\n{said}"));
+    assert_eq!(run.unread, "");
+}
+
+#[test]
+fn what_cannot_be_watched_says_so() {
+    let place = Place::new("wrong", None);
+    place.write("package.json", r#"{"scripts":{"dev":"node a.js"}}"#);
+    place.write("a.js", "");
+    for (arguments, expected) in [
+        (
+            &["run", "--watch", "dev"][..],
+            "error: --watch cannot be used with a script of package.json, which may run any \
+             programs. Give it to a file: `bmux js --watch … FILE`, or write it into the script: \
+             `node --watch … FILE` is bmux js there, too\n",
+        ),
+        (
+            &["--watch", "-e", "1"],
+            "error: --watch and --watch-path need a file: `bmux js --watch FILE`\n",
+        ),
+        (
+            &["run", "--watch-path", "x"],
+            "error: --watch and --watch-path need a file: `bmux js --watch FILE`\n",
+        ),
+        (
+            &["--watch-path=", "a.js"],
+            "error: --watch-path needs a path\n",
+        ),
+        (
+            &["--watch-preserve-output", "a.js"],
+            "error: --watch-preserve-output needs --watch or --watch-path\n",
+        ),
+        (
+            &["--watch", "--allow-net", "a.js"],
+            "error: --allow-net needs --permission, which restricts the rest\n",
+        ),
+    ] {
+        let output = Command::new(OWN)
+            .args(arguments)
+            .current_dir(place.dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+    }
 }

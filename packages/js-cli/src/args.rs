@@ -37,6 +37,12 @@ pub struct Cli {
     pub allow_child_process: bool [.long()],
     /// Let a restricted script run others on threads, which may do what it may.
     pub allow_worker: bool [.long()],
+    /// Run FILE again whenever a file changes that it loads.
+    pub watch: bool [.long()],
+    /// Run FILE again whenever PATH changes, or what is in it. Can be repeated.
+    pub watch_path: Vec<String> [.long().value_name("PATH").allow_hyphen_values(true)],
+    /// With one of these two: do not clear the terminal before that.
+    pub watch_preserve_output: bool [.long()],
     /// With `run NAME`: let `node` be the installed Node in the script, not `bmux js`.
     pub installed_node: bool [.long()],
     /// With `run NAME`: run it in the workspace of this name, or in those in this directory. Can be repeated.
@@ -103,6 +109,52 @@ pub enum Program {
     Watch(Watch),
 }
 
+impl Program {
+    /// This, run again as `watch` says.
+    ///
+    /// # Errors
+    ///
+    /// * It is no file.
+    pub fn watched(self, mut watch: Watch) -> Result<Self, String> {
+        let Self::File { path, arguments } = self else {
+            return Err("--watch and --watch-path need a file: `bmux js --watch FILE`".to_string());
+        };
+        // The file may be called `run`.
+        watch.arguments.push("--".to_string());
+        watch.options = watch.arguments.len();
+        let words = std::iter::once(path).chain(arguments);
+        watch
+            .arguments
+            .extend(words.map(|word| word.to_string_lossy().into_owned()));
+        Ok(Self::Watch(watch))
+    }
+}
+
+/// The `options` as they are, but for those about watching.
+fn not_about_watching(options: &[String]) -> Vec<String> {
+    let command = Cli::command();
+    let has_value = |name: &str| {
+        let mut all = command.get_arguments();
+        all.any(|one| {
+            one.get_long()
+                .is_some_and(|long| name.strip_prefix("--") == Some(long))
+                && !one.is_flag()
+                && one.value_count_range().0 > 0
+        })
+    };
+    let mut kept = Vec::new();
+    let mut words = options.iter();
+    while let Some(word) = words.next() {
+        let name = word.split('=').next().unwrap_or(word);
+        let value = (name == word && has_value(name)).then(|| words.next());
+        if !matches!(name, "--watch" | "--watch-path" | "--watch-preserve-output") {
+            kept.push(word.clone());
+            kept.extend(value.flatten().cloned());
+        }
+    }
+    kept
+}
+
 impl Cli {
     /// Whether the first argument is `run`.
     pub fn is_run(arguments: &[OsString]) -> bool {
@@ -145,6 +197,35 @@ impl Cli {
             options = rest;
         }
         options.to_vec()
+    }
+
+    /// How to watch the program, if that is wanted. `options` are those before the script.
+    ///
+    /// # Errors
+    ///
+    /// * It is not possible.
+    pub fn watching(&self, options: &[String]) -> Result<Option<Watch>, String> {
+        let is_wanted = self.watch || !self.watch_path.is_empty();
+        if !is_wanted {
+            return if self.watch_preserve_output {
+                Err("--watch-preserve-output needs --watch or --watch-path".to_string())
+            } else {
+                Ok(None)
+            };
+        }
+        if self.watch_path.iter().any(String::is_empty) {
+            return Err("--watch-path needs a path".to_string());
+        }
+        if cfg!(not(unix)) && self.watch_path.is_empty() {
+            return Err(format!("There is no {}", node::NOT_ON_WINDOWS));
+        }
+        Ok(Some(Watch {
+            arguments: not_about_watching(options),
+            paths: self.watch_path.clone(),
+            keeps_output: self.watch_preserve_output,
+            trusts_no_script: true,
+            ..Watch::default()
+        }))
     }
 
     /// An option that is only for scripts of `package.json`.
@@ -384,6 +465,54 @@ mod tests {
             arguments,
         };
         assert_eq!(parse(&["-", "-e"]).unwrap().0, stdin);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn what_is_watched_gets_the_other_options() {
+        let watched = |arguments: &[&str]| -> Result<bmux_js_host::Watch, String> {
+            let all = std::iter::once("bmux js").chain(arguments.iter().copied());
+            let all: Vec<_> = all.map(OsString::from).collect();
+            let cli = Cli::parse(all.clone()).unwrap();
+            let options = cli.options(&all);
+            let options: Vec<_> = options.iter().map(|o| o.to_str().unwrap().into()).collect();
+            let watch = cli.watching(&options)?;
+            let program = cli.program()?.0;
+            match program.watched(watch.expect("options for that"))? {
+                Program::Watch(watch) => Ok(watch),
+                other => panic!("{other:?}"),
+            }
+        };
+        let found = watched(&[
+            "run",
+            "--allow-fs-read",
+            "--watch",
+            "--watch-path",
+            "--max-heap",
+            "--watch-path=y",
+            "--allow-listen",
+            "--watch-preserve-output",
+            "--permission",
+            "--",
+            "a.js",
+            "--watch",
+        ]);
+        let found = found.unwrap();
+        let kept = [
+            "--allow-fs-read",
+            "--watch",
+            "--allow-listen",
+            "--permission",
+        ];
+        assert_eq!(found.arguments[..found.options - 1], kept);
+        assert_eq!(
+            found.arguments[found.options - 1..],
+            ["--", "a.js", "--watch"]
+        );
+        assert_eq!(found.paths, ["--max-heap", "y"]);
+        assert!(found.keeps_output && found.trusts_no_script);
+        assert!(watched(&["--watch"]).is_err());
+        assert!(watched(&["--watch", "-"]).is_err());
     }
 
     #[test]

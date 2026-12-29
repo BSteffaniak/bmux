@@ -505,6 +505,9 @@ impl Reader {
     }
 }
 
+pub const NOT_ON_WINDOWS: &str = "--watch on Windows: programs cannot tell there which files they \
+     load. --watch-path works";
+
 /// Why the program cannot be watched, if so.
 fn wrong_watch(reader: &Reader) -> Option<String> {
     let other = if reader.is_tests {
@@ -527,11 +530,8 @@ fn wrong_watch(reader: &Reader) -> Option<String> {
     if let Some(other) = other {
         return Some(format!("either --watch or {other} can be used, not both"));
     }
-    (cfg!(not(unix)) && reader.watch.paths.is_empty()).then(|| {
-        "this is bmux js, which cannot do --watch on Windows: programs cannot tell there which \
-         files they load. --watch-path works"
-            .to_string()
-    })
+    (cfg!(not(unix)) && reader.watch.paths.is_empty())
+        .then(|| format!("this is bmux js, which cannot do {NOT_ON_WINDOWS}"))
 }
 
 /// Reads the `arguments` after the program's name, and `NODE_OPTIONS`.

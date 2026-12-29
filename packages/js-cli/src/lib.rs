@@ -116,9 +116,18 @@ pub fn run_with(
         eprintln!("error: {option} needs a script of package.json: `run NAME`");
         return USAGE;
     }
+    let watch_wanted = cli.watching(&options);
     let outer = restrictions_from_outside().and_then(|access| cli.restrict(access));
     let access = outer.and_then(|()| cli.access(settings, &around));
     let parts = access.and_then(|access| Ok((cli.program()?, access)));
+    let parts = parts.and_then(|((program, limits), access)| {
+        // What is watched reads the same options, and is restricted by them. What watches it runs
+        // no script.
+        Ok(match watch_wanted? {
+            Some(watch) => ((program.watched(watch)?, Limits::default()), Access::Open),
+            None => ((program, limits), access),
+        })
+    });
     let ((program, limits), access) = match parts {
         Ok(parts) => parts,
         Err(message) => {
@@ -306,7 +315,7 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         None
     });
     let mut tests = inherited_test_options(&mut env);
-    let is_watched = inherited_watch(&mut env) && channel.is_some();
+    let watched_by = inherited_watch(&mut env).filter(|_| channel.is_some());
     let system = Rc::new(NativeSystem::new());
     let options = HostOptions {
         argv: script_arguments(program),
@@ -322,8 +331,8 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     if let Some(channel) = channel {
         host.connect(channel);
     }
-    if is_watched {
-        host.tell_files();
+    if let Some(word) = watched_by {
+        host.tell_files(word);
     }
     let is_node = node.is_some();
     let node = node.unwrap_or(AsNode {

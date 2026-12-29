@@ -10,6 +10,7 @@ bmux js FILE [ARGS…]        # or: bmux js run FILE [ARGS…]
 bmux js -e CODE [ARGS…]     # run code
 bmux js -p CODE [ARGS…]     # run code and print its value
 bmux js -  [ARGS…]          # run standard input
+bmux js --watch FILE        # run a file again whenever one changes that it loads
 bmux js                     # a prompt; without a terminal, standard input
 bmux js run                 # list the scripts of package.json
 bmux js run NAME [ARGS…]    # run one of them, with bmux js as its `node`
@@ -112,6 +113,11 @@ This `node` takes Node's options and `NODE_OPTIONS`:
   `--expose-gc` and profiles.
 
 ### `node --watch`
+
+`bmux js --watch FILE`, `--watch-path` and `--watch-preserve-output` do the same without `node`.
+The other options and the settings hold for the program each time it runs, as if it was started by
+itself; it needs no permission more. A script of `package.json` is not watched as a whole:
+`node --watch FILE` can be in it.
 
 It runs a program again when a file changes that the program loaded, also one that a worker loaded
 or a file of `--env-file`. `--watch-path PATH` watches a file or all in a directory instead, and

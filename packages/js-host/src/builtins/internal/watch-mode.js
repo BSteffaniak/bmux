@@ -8,6 +8,7 @@
   const { basename, dirname, join, resolve } = require("path");
   const { fileURLToPath } = require("url");
   const { inspect } = require("util");
+  const { randomUUID } = require("crypto");
   const { setInterval, setTimeout, clearTimeout } = require("timers");
   const { isArray } = Array;
 
@@ -115,7 +116,8 @@
 
   // The files that a message of a program says it is made of. (Node sends those, too, and so do
   // programs that load files in ways of their own.) Each comes with its stamp, if there is one.
-  function filesIn(message) {
+  function filesIn(message, trustsScript = true) {
+    if (!trustsScript && message?.word !== WORD) return [];
     const files = [];
     const list = (name) => (isArray(message?.[name]) ? message[name].filter((one) => typeof one === "string") : []);
     files.push(...list("watch:require"));
@@ -126,15 +128,17 @@
   }
   // What a program finds in NODE_OPTIONS is not that it should watch, too.
   const OPTION = /(^|\s)--watch(?:(?:-path|-kill-signal)(?:=|\s+)(?:"(?:[^"\\]|\\.)*"|\S)+|-preserve-output)?(?=\s|$)/g;
+  // Only the program itself knows it, not its script.
+  const WORD = randomUUID();
   // The variables for a program, which is to tell of its files if `isOfModules`.
   function variables(env, isOfModules = true) {
     env = { ...env, WATCH_REPORT_DEPENDENCIES: "1" };
-    if (isOfModules) env.BMUX_JS_WATCHED = "1";
+    if (isOfModules) env.BMUX_JS_WATCHED = WORD;
     if (env.NODE_OPTIONS !== undefined) env.NODE_OPTIONS = env.NODE_OPTIONS.replace(OPTION, "$1").trim();
     return env;
   }
 
-  function command(args, paths, files, options, keepsOutput, signal = "SIGTERM") {
+  function command(args, paths, files, options, keepsOutput, trustsScript, signal = "SIGTERM") {
     const { stdout } = process;
     const isOfModules = paths.length === 0;
     if (require("os").constants.signals[signal] === undefined) throw fail(TypeError, "ERR_UNKNOWN_SIGNAL", `Unknown signal: ${signal}`);
@@ -156,7 +160,7 @@
       const loaded = new Set(always);
       let isDone = false;
       own.on("message", (message) => {
-        for (const [file, stamp] of filesIn(message)) {
+        for (const [file, stamp] of filesIn(message, trustsScript)) {
           loaded.add(file);
           watched.add(file, stamp);
         }
