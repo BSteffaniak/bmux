@@ -100,7 +100,9 @@ that of the last that failed. Of patterns, the list may have `*`, `**`, `?`,
 `#!/usr/bin/env node`, for the programs they start, and if Node is installed. For
 that a link called `node` is first in `PATH`. It is in bmux's data directory
 (`js/names`), where only you can write; if that is not so, nothing runs.
-`bmux js run --installed-node NAME` uses the installed Node instead.
+`bmux js run --installed-node NAME` uses the installed Node instead. With
+`run_installed_node = true` in the [settings](#access) that is the default, and
+`--no-installed-node` goes back to `bmux js` for one run.
 
 This `node` takes Node's options and `NODE_OPTIONS`:
 
@@ -116,8 +118,19 @@ This `node` takes Node's options and `NODE_OPTIONS`:
 
 `bmux js --watch FILE`, `--watch-path` and `--watch-preserve-output` do the same without `node`.
 The other options and the settings hold for the program each time it runs, as if it was started by
-itself; it needs no permission more. A script of `package.json` is not watched as a whole:
-`node --watch FILE` can be in it.
+itself; it needs no permission more.
+
+`bmux js run --watch NAME` runs a script of `package.json` again when a file changes that one of its
+programs loaded. All that the script started ends before that, as with Ctrl-C.
+
+- **Only `bmux js` tells which files it loads**: `node` in the script and what that starts. Files of
+  other programs, such as a compiler or a shell, are not noticed; nor are those that a script only
+  reads, or `package.json` itself. `--watch-path PATH` names files or directories instead.
+- With the installed Node there is only `--watch-path`.
+- A `node --watch FILE` in the script sees to its files itself.
+- What the script leaves running in the background ends before the next run, too. What takes longer
+  than 5 seconds after the script itself ended is killed.
+- Scripts are not watched on Windows.
 
 It runs a program again when a file changes that the program loaded, also one that a worker loaded
 or a file of `--env-file`. `--watch-path PATH` watches a file or all in a directory instead, and
@@ -328,6 +341,7 @@ allow_net = false
 allow_listen = false # or true, or a list: [3000, 8443]
 allow_child_process = false
 allow_worker = false
+run_installed_node = false # `node` in scripts of package.json: see there
 install_allow_sha1 = false # see "Installing packages"
 ```
 

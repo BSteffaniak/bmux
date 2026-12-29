@@ -46,4 +46,4 @@ pub use program::Runner;
 pub use startup::Preload;
 pub use system::{NativeSystem, Stream, System, usual_path};
 pub use testing::inherited_test_options;
-pub use watching::{Watch, inherited_watch};
+pub use watching::{Watch, inherited_watch, inherited_watch_file};

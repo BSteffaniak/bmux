@@ -6621,6 +6621,7 @@ dependencies = [
  "bmux_text_edit",
  "bmux_tui",
  "bmux_tui_components",
+ "libc",
  "rustix 1.1.6",
  "signal-hook",
  "switchy_async",

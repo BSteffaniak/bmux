@@ -34,7 +34,8 @@ switchy_async = { workspace = true, optional = true, features = [
 ] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+libc   = { workspace = true }
+rustix = { workspace = true, features = ["process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 switchy_async = { workspace = true, optional = true, features = [

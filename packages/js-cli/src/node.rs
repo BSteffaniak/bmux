@@ -47,7 +47,7 @@ Usage: node [options] [ script.js ] [arguments]
 This `node` is `bmux js`, which runs the scripts of a package.json with
 `bmux js run NAME`. It takes the options of Node that it can do something about,
 or that change nothing. `bmux js run --installed-node NAME` runs a script with
-the installed Node instead.
+the installed Node instead, and so does run_installed_node = true in bmux.toml.
 ";
 
 /// What an option is.

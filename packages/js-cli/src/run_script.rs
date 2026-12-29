@@ -7,15 +7,19 @@ use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use bmux_cli_output::{printable, printable_line};
-use bmux_js_host::{Signals, usual_path};
+use bmux_js_host::{Signals, Watch, usual_path};
 use bmux_js_install::{Exit, Foreground, Project, command_line, shell_in_foreground};
 
 use crate::args::Cli;
+use crate::job::{self, Job};
 use crate::settings::{Around, Settings, wrong};
 use crate::workspaces::{self, Which};
 use crate::{INTERRUPT, NODE_VERSION, USAGE, data_directory, installed, is_file, second_name};
 
 const OPTION: &str = "--installed-node";
+const OPPOSITE: &str = "--no-installed-node";
+/// The setting that is as [`OPTION`].
+const SETTING: &str = "run_installed_node";
 
 /// The endings of files that are scripts. A name that has one means a file first.
 const ENDINGS: [&str; 8] = ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
@@ -28,6 +32,8 @@ pub enum Instead {
     File,
     /// This code from standard input.
     Input(String),
+    /// A script of `package.json`, again and again.
+    Watch(Watch),
 }
 
 /// Runs or lists scripts, if that is what `run` with these arguments means.
@@ -75,13 +81,18 @@ pub fn instead_of_file(
     if let Some(at) = arguments.iter().position(|argument| argument == "--") {
         arguments.remove(at);
     }
-    let result = check(options, settings, around)
-        .map_err(|message| (USAGE, message))
-        .and_then(|()| {
-            let how = How {
-                installed: cli.installed_node,
-                ..How::default()
-            };
+    let how = How {
+        installed: is_installed_wanted(cli, settings),
+        ..How::default()
+    };
+    let watch = check(options, settings, around)
+        .and_then(|()| watched(cli, options, &how))
+        .map_err(|message| (USAGE, message));
+    if let Ok(Some(watch)) = watch {
+        return Instead::Watch(watch);
+    }
+    let result = watch
+        .and_then(|_| {
             Run::new(&projects[0], &how, settings, around).map_err(|message| (1, message))
         })
         .map(|run| {
@@ -100,6 +111,44 @@ pub fn instead_of_file(
         eprintln!("error: {}", printable(&message));
         code
     }))
+}
+
+/// Whether `node` is the installed one in scripts.
+fn is_installed_wanted(cli: &Cli, settings: &Settings) -> bool {
+    // A script that runs others by this program keeps the `node` it has.
+    let is_in_ours = || {
+        let node = std::env::var_os("npm_node_execpath").map(PathBuf::from);
+        node.is_some_and(|node| node.parent().is_some_and(second_name::is_own_place))
+    };
+    cli.installed_node || settings.run_installed_node && !cli.no_installed_node && !is_in_ours()
+}
+
+/// How to watch the script, if that is wanted.
+fn watched(cli: &Cli, options: &[String], how: &How) -> Result<Option<Watch>, String> {
+    let Some(mut watch) = cli.watching(options)? else {
+        return Ok(None);
+    };
+    if cfg!(not(unix)) {
+        return Err(
+            "Scripts of package.json cannot be watched on Windows. Write `node --watch-path=PATH \
+             FILE` into the script"
+                .to_string(),
+        );
+    }
+    if how.installed && watch.paths.is_empty() {
+        return Err(format!(
+            "--watch needs `bmux js` as the `node` of the script: the installed one does not tell \
+             which files it loads. --watch-path=PATH names them, and {OPPOSITE} runs `bmux js`"
+        ));
+    }
+    watch.arguments.insert(0, "run".to_string());
+    watch.options = watch.arguments.len();
+    let words = cli.script.iter();
+    let words = words.map(|word| word.to_string_lossy().into_owned());
+    watch.arguments.extend(words);
+    watch.is_package_script = true;
+    watch.trusts_no_script = false;
+    Ok(Some(watch))
 }
 
 fn failed(message: &str) -> Instead {
@@ -231,13 +280,6 @@ pub fn say(text: &str) {
 pub fn check(options: &[String], settings: &Settings, around: &Around) -> Result<(), String> {
     if let Some(option) = foreign(options) {
         let option = option.split('=').next().unwrap_or(option);
-        if option.starts_with("--watch") {
-            return Err(format!(
-                "{option} cannot be used with a script of package.json, which may run any \
-                 programs. Give it to a file: `bmux js {option} … FILE`, or write it into the \
-                 script: `node {option} … FILE` is bmux js there, too"
-            ));
-        }
         let mut why = format!(
             "{option} cannot be used with a script of package.json, which runs in a shell that \
              does not know it. Give it to a file: `bmux js {option} … FILE`"
@@ -262,11 +304,21 @@ fn foreign(options: &[String]) -> Option<&String> {
     let mut words = options.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            OPTION | "-ws" | "--workspaces" | "--include-workspace-root" | "--if-present" => {}
-            "-w" | "--workspace" => {
+            OPTION
+            | OPPOSITE
+            | "-ws"
+            | "--workspaces"
+            | "--include-workspace-root"
+            | "--if-present"
+            | "--watch"
+            | "--watch-preserve-output" => {}
+            "-w" | "--workspace" | "--watch-path" => {
                 words.next();
             }
-            joined if joined.starts_with("-w") || joined.starts_with("--workspace=") => {}
+            joined
+                if joined.starts_with("-w")
+                    || joined.starts_with("--workspace=")
+                    || joined.starts_with("--watch-path=") => {}
             _ => return Some(word),
         }
     }
@@ -292,6 +344,8 @@ pub struct Run<'a> {
     variables: Vec<(OsString, OsString)>,
     foreground: Foreground,
     signals: Signals,
+    /// The script is watched.
+    job: Option<Job>,
     silent: bool,
 }
 
@@ -304,7 +358,9 @@ impl<'a> Run<'a> {
     ) -> Result<Self, String> {
         let (node, first) = if how.installed {
             let node = installed::find(around);
-            let node = node.ok_or("--installed-node: there is no `node` in PATH")?;
+            let node = node.ok_or_else(|| {
+                format!("There is no `node` in PATH, which {OPTION} or {SETTING} = true asks for")
+            })?;
             (node, None)
         } else {
             let node = own_node(settings)?;
@@ -349,14 +405,16 @@ impl<'a> Run<'a> {
             variables.push(("npm_config_loglevel".into(), "silent".into()));
         }
         let foreground = Foreground::default();
+        let job = Job::asked_for();
         Self {
             project,
             first,
             rest,
             path: OsString::new(),
             variables,
-            signals: relay(&foreground),
+            signals: relay(&foreground, job.clone()),
             foreground,
+            job,
             silent: how.silent,
         }
         .of(project)
@@ -375,6 +433,7 @@ impl<'a> Run<'a> {
             variables: self.variables.clone(),
             foreground: self.foreground.clone(),
             signals: self.signals.clone(),
+            job: self.job.clone(),
             silent: self.silent,
         })
     }
@@ -440,8 +499,17 @@ impl<'a> Run<'a> {
             .envs(self.project.variables(event, script))
             .envs(self.variables.iter().cloned())
             .env("PATH", &self.path)
-            .env("npm_command", command_of_npm);
-        let exit = self.foreground.run(&mut command);
+            .env("npm_command", command_of_npm)
+            .env_remove(job::VARIABLE);
+        let mut run = || self.foreground.run(&mut command);
+        let exit = match &self.job {
+            None => run(),
+            Some(job) => match job.run(run) {
+                // What watches it ends then, too.
+                Ok(_) if job.is_interrupted() => Ok(Exit::Signal(INTERRUPT)),
+                exit => exit,
+            },
+        };
         exit.map_err(|error| format!("The script '{event}' cannot be started: {error}"))
     }
 }
@@ -485,14 +553,21 @@ fn banner(project: &Project, event: &str, script: &str, arguments: &[OsString]) 
 }
 
 /// Passes the signals that end programs on to what runs in `foreground`.
-pub fn relay(foreground: &Foreground) -> Signals {
+/// A `job` hears of them first.
+pub fn relay(foreground: &Foreground, job: Option<Job>) -> Signals {
     /// Ctrl-Break on Windows, `SIGTERM` elsewhere.
     const OTHER: i32 = if cfg!(windows) { 21 } else { 15 };
     let signals = Signals::default();
     let foreground = foreground.clone();
     // Without a thread they do what they do to any program.
-    let _ = signals.relay(&[INTERRUPT, OTHER], move |number| {
-        foreground.pass_on(number);
+    let mut numbers = vec![INTERRUPT, OTHER];
+    if job.is_some() {
+        numbers.extend(Job::SIGNALS);
+    }
+    let _ = signals.relay(&numbers, move |number| {
+        if job.as_ref().is_none_or(|job| job.heard(number)) {
+            foreground.pass_on(number);
+        }
     });
     signals
 }
@@ -529,6 +604,33 @@ mod tests {
     }
 
     #[test]
+    fn options_go_before_the_setting_for_the_installed_node() {
+        let is_wanted = |options: &[&str], setting| {
+            let words = ["bmux js", "run"].iter().chain(options).chain(&["dev"]);
+            let cli = Cli::parse(words.map(OsString::from))?;
+            let settings = Settings {
+                run_installed_node: setting,
+                ..Settings::default()
+            };
+            Ok::<_, bmux_cli_args::Error>(is_installed_wanted(&cli, &settings))
+        };
+        for (options, setting, expected) in [
+            (&[][..], false, false),
+            (&[], true, true),
+            (&[OPTION], false, true),
+            (&[OPPOSITE], true, false),
+            (&[OPPOSITE], false, false),
+        ] {
+            assert_eq!(
+                is_wanted(options, setting).unwrap(),
+                expected,
+                "{options:?}"
+            );
+        }
+        assert!(is_wanted(&[OPTION, OPPOSITE], false).is_err());
+    }
+
+    #[test]
     fn only_the_option_for_scripts_goes_with_one() {
         let around = Around {
             home: Some("/home/me".into()),
@@ -541,6 +643,8 @@ mod tests {
         let open = Settings::default();
         assert_eq!(check(&[], &open), Ok(()));
         assert_eq!(check(&[OPTION], &open), Ok(()));
+        let watch = ["--watch", OPPOSITE, "--watch-path", "a", "--watch-path=b"];
+        assert_eq!(check(&watch, &open), Ok(()));
         for option in [
             "--permission",
             "--allow-net",

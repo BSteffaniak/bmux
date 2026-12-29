@@ -4,7 +4,8 @@
   "use strict";
   const { fail } = require("internal/errors");
   const { spawn } = require("child_process");
-  const { existsSync, readdirSync, statSync, watch } = require("fs");
+  const { existsSync, mkdtempSync, openSync, closeSync, readdirSync, readSync, rmSync, statSync, watch } = require("fs");
+  const { tmpdir } = require("os");
   const { basename, dirname, join, resolve } = require("path");
   const { fileURLToPath } = require("url");
   const { inspect } = require("util");
@@ -126,6 +127,43 @@
     }
     return files.map((file) => [file, message.stamp]);
   }
+  // What the programs of a script tell of their files. They have no channel to this one: each adds
+  // lines to a file whose name is in a variable. Every run has another file.
+  class Reports {
+    #directory = mkdtempSync(join(tmpdir(), "bmux-js-watch-"));
+    #count = 0;
+    #now;
+
+    constructor() {
+      process.on("exit", () => rmSync(this.#directory, { recursive: true, force: true }));
+      watch(this.#directory, () => this.read());
+    }
+    // `heard` gets the messages in the next file, whose name this is.
+    next(heard) {
+      if (this.#now !== undefined) closeSync(this.#now.file);
+      const path = join(this.#directory, `${++this.#count}`);
+      this.#now = { file: openSync(path, "wx+", 0o600), at: 0, rest: Buffer.alloc(0), heard };
+      return path;
+    }
+    read() {
+      const now = this.#now;
+      if (now === undefined) return;
+      const piece = Buffer.allocUnsafe(65536);
+      for (let count; (count = readSync(now.file, piece, 0, piece.length, now.at)) > 0;) {
+        now.at += count;
+        const bytes = Buffer.concat([now.rest, piece.subarray(0, count)]);
+        // A line may not be all there yet.
+        const end = bytes.lastIndexOf("\n") + 1;
+        now.rest = bytes.subarray(end);
+        for (const line of bytes.toString("utf8", 0, end).split("\n")) {
+          let message;
+          try { message = JSON.parse(line); } catch { continue; }
+          now.heard(message);
+        }
+      }
+    }
+  }
+
   // What a program finds in NODE_OPTIONS is not that it should watch, too.
   const OPTION = /(^|\s)--watch(?:(?:-path|-kill-signal)(?:=|\s+)(?:"(?:[^"\\]|\\.)*"|\S)+|-preserve-output)?(?=\s|$)/g;
   // Only the program itself knows it, not its script.
@@ -134,15 +172,24 @@
   function variables(env, isOfModules = true) {
     env = { ...env, WATCH_REPORT_DEPENDENCIES: "1" };
     if (isOfModules) env.BMUX_JS_WATCHED = WORD;
+    // A script around this one leaves its files to this one.
+    delete env.BMUX_JS_WATCHED_IN;
     if (env.NODE_OPTIONS !== undefined) env.NODE_OPTIONS = env.NODE_OPTIONS.replace(OPTION, "$1").trim();
     return env;
   }
 
-  function command(args, paths, files, options, keepsOutput, trustsScript, signal = "SIGTERM") {
+  // How long what a script started may take to end after it, in milliseconds, and how often that is
+  // looked at.
+  const PATIENCE = 5000, PAUSE = 20;
+
+  // The arguments are those of `Watch`. A script of a package is a group of programs that begins with
+  // the one that is started here (`job.rs`).
+  function command(args, paths, files, options, keepsOutput, trustsScript, isPackageScript, signal = "SIGTERM") {
     const { stdout } = process;
     const isOfModules = paths.length === 0;
     if (require("os").constants.signals[signal] === undefined) throw fail(TypeError, "ERR_UNKNOWN_SIGNAL", `Unknown signal: ${signal}`);
-    const env = variables(process.env, isOfModules);
+    const env = isPackageScript ? { ...process.env, BMUX_JS_WATCHED_JOB: "1" } : variables(process.env, isOfModules);
+    const reports = isPackageScript && isOfModules ? new Reports() : undefined;
     const name = inspect(args.slice(options).join(" "));
     const say = (color, text) => {
       const isColored = stdout.isTTY && stdout.getColorDepth() > 2;
@@ -151,24 +198,36 @@
 
     // Those that count whatever the program loads.
     const always = files.map((file) => resolve(file));
-    if (isOfModules && args.length > options && args[options] !== "-") always.push(resolve(args[options]));
+    if (isOfModules && !isPackageScript && args.length > options && args[options] !== "-") always.push(resolve(args[options]));
 
     // The program that runs, and a promise of its exit code.
     let child, over;
     function start() {
-      const own = child = spawn(process.execPath, args, { stdio: isOfModules ? ["inherit", "inherit", "inherit", "ipc"] : "inherit", env });
       const loaded = new Set(always);
-      let isDone = false;
-      own.on("message", (message) => {
+      const heard = (message) => {
         for (const [file, stamp] of filesIn(message, trustsScript)) {
           loaded.add(file);
           watched.add(file, stamp);
         }
-      });
+      };
+      if (reports !== undefined) env.BMUX_JS_WATCHED_IN = reports.next(heard);
+      const hasChannel = isOfModules && !isPackageScript;
+      const own = child = spawn(process.execPath, args, { stdio: hasChannel ? ["inherit", "inherit", "inherit", "ipc"] : "inherit", env });
+      let isDone = false;
+      own.on("message", heard);
       over = new Promise((done) => {
-        const end = (code) => {
+        const end = (code, by) => {
           if (isDone) return;
           isDone = true;
+          reports?.read();
+          if (isPackageScript) forgetLater(own);
+          if (isPackageScript && by === "SIGINT" && !isEnding) {
+            // Ctrl-C came to the script, which had the terminal.
+            isEnding = true;
+            own.isOver = true;
+            endRest(own).then(() => process.exit(130));
+            return;
+          }
           if (!isStopping) {
             const [color, word] = code === 0 ? [34, "Completed"] : [31, "Failed"];
             say(color, `${word} running ${name}. Waiting for file changes before restarting...`);
@@ -186,8 +245,44 @@
         });
       });
     }
+    // Whether something of the script `own` still runs.
+    function hasRest(own) {
+      if (own.isGone || own.pid === undefined) return false;
+      try {
+        process.kill(-own.pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    // The system may give the number of the group to others once all of it ended.
+    function forgetLater(own) {
+      const timer = setInterval(() => {
+        if (hasRest(own)) return;
+        own.isGone = true;
+        clearInterval(timer);
+      }, 500);
+    }
+    // Ends what a script left running when it ended.
+    async function endRest(own) {
+      const kill = (by) => { try { process.kill(-own.pid, by); } catch { /* It ended just now. */ } };
+      if (hasRest(own)) kill("SIGTERM");
+      for (let left = PATIENCE / PAUSE; hasRest(own) && left > -PATIENCE / PAUSE; left--) {
+        if (left <= 0) kill("SIGKILL");
+        await new Promise((done) => { setTimeout(done, PAUSE); });
+      }
+    }
     let isStopping = false;
     async function stop(by) {
+      if (isPackageScript) {
+        const own = child;
+        const code = await stopFirst("SIGTERM");
+        await endRest(own);
+        return code;
+      }
+      return stopFirst(by);
+    }
+    async function stopFirst(by) {
       if (child.isOver) return 0;
       isStopping = true;
       child.kill(by);
@@ -214,10 +309,15 @@
     }
 
     let isEnding = false;
-    for (const by of ["SIGINT", "SIGTERM"]) {
+    if (isPackageScript) {
+      // After Ctrl-Z.
+      process.on("SIGCONT", () => { if (!child.isOver) child.kill("SIGCONT"); });
+    }
+    for (const by of isPackageScript ? ["SIGINT", "SIGTERM", "SIGHUP"] : ["SIGINT", "SIGTERM"]) {
       process.on(by, async () => {
         if (isEnding) {
           // Somebody insists.
+          if (isPackageScript && hasRest(child)) process.kill(-child.pid, "SIGKILL");
           child.kill("SIGKILL");
           return;
         }

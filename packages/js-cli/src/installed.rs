@@ -108,7 +108,7 @@ pub fn run_instead(arguments: &[OsString], settings: &Settings, around: &Around)
     #[cfg(not(unix))]
     {
         let foreground = Foreground::default();
-        let signals = relay(&foreground);
+        let signals = relay(&foreground, None);
         let exit = foreground.run(&mut command);
         Some(exit.map_or_else(failed, |exit| exit_code(exit, &signals)))
     }

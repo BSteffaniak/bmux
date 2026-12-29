@@ -266,7 +266,10 @@ fn node_is_this_program_unless_the_installed_one_is_asked_for() {
         .output();
     let (code, out, err) = ended(&without.unwrap());
     assert_eq!((code, out.as_str()), (1, ""));
-    assert!(err.contains("no `node` in PATH"), "{err}");
+    assert!(
+        err.contains("no `node` in PATH, which --installed-node"),
+        "{err}"
+    );
     // Without Node, all goes on.
     let without = place.own(&["version"]).env("PATH", "/no/such").output();
     assert_eq!(ended(&without.unwrap()).0, 0);

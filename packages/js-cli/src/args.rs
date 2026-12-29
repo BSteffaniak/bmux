@@ -37,14 +37,16 @@ pub struct Cli {
     pub allow_child_process: bool [.long()],
     /// Let a restricted script run others on threads, which may do what it may.
     pub allow_worker: bool [.long()],
-    /// Run FILE again whenever a file changes that it loads.
+    /// Run FILE again whenever a file changes that it loads, or `run NAME` for those that `bmux js` loads in it.
     pub watch: bool [.long()],
-    /// Run FILE again whenever PATH changes, or what is in it. Can be repeated.
+    /// Run it again whenever PATH changes, or what is in it. Can be repeated.
     pub watch_path: Vec<String> [.long().value_name("PATH").allow_hyphen_values(true)],
     /// With one of these two: do not clear the terminal before that.
     pub watch_preserve_output: bool [.long()],
     /// With `run NAME`: let `node` be the installed Node in the script, not `bmux js`.
     pub installed_node: bool [.long()],
+    /// With `run NAME`: let it be `bmux js`, also if `run_installed_node` in the settings says otherwise.
+    pub no_installed_node: bool [.long().conflicts_with("installed_node")],
     /// With `run NAME`: run it in the workspace of this name, or in those in this directory. Can be repeated.
     pub workspace: Vec<String> [.long().short_named('w').value_name("NAME")],
     /// With `run NAME`: run it in all workspaces, one after the other.
@@ -232,6 +234,7 @@ impl Cli {
     pub fn of_scripts(&self) -> Option<&'static str> {
         [
             ("--installed-node", self.installed_node),
+            ("--no-installed-node", self.no_installed_node),
             ("--workspace", !self.workspace.is_empty()),
             ("--workspaces", self.workspaces),
             ("--include-workspace-root", self.include_workspace_root),

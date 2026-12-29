@@ -11,6 +11,7 @@ mod install;
 mod installed;
 #[cfg(feature = "interrupt")]
 mod interrupt;
+mod job;
 mod manager;
 mod node;
 mod prompt;
@@ -31,7 +32,7 @@ use bmux_cli_output::printable;
 use bmux_config_composition::{AppDirs, Platform};
 use bmux_js_host::{
     Access, Channel, Host, HostOptions, Limits, NativeSystem, Preload, Runner, Stop,
-    inherited_test_options, inherited_watch, on_script_thread, usual_path,
+    inherited_test_options, inherited_watch, inherited_watch_file, on_script_thread, usual_path,
 };
 use manager::Manager;
 use settings::Around;
@@ -105,12 +106,27 @@ pub fn run_with(
     };
     let options: Vec<String> = cli.options(&arguments).into_iter().map(lossy).collect();
     let mut input = None;
+    let mut package_script = None;
     if Cli::is_run(&arguments) && cli.eval.is_none() && cli.print.is_none() {
         match run_script::instead_of_file(&cli, &options, settings, &around) {
             run_script::Instead::Done(code) => return code,
             run_script::Instead::File => {}
             run_script::Instead::Input(code) => input = Some(code),
+            run_script::Instead::Watch(watch) => package_script = Some(watch),
         }
+    }
+    if let Some(script) = package_script {
+        // As below: what watches a script needs no restriction.
+        let start = Start {
+            program: &Program::Watch(script),
+            input: None,
+            options: Vec::new(),
+            limits: Limits::default(),
+            access: Access::Open,
+            data: settings.data.clone(),
+            node: None,
+        };
+        return on_script_thread(|| run(start, watch));
     }
     if let Some(option) = cli.of_scripts() {
         eprintln!("error: {option} needs a script of package.json: `run NAME`");
@@ -333,6 +349,8 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     }
     if let Some(word) = watched_by {
         host.tell_files(word);
+    } else if let Some(file) = inherited_watch_file(&options.env) {
+        host.tell_files_in(Appended(file));
     }
     let is_node = node.is_some();
     let node = node.unwrap_or(AsNode {
@@ -380,6 +398,20 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     // The process ends next, which gives the heap back faster than freeing it does.
     std::mem::forget(host);
     code
+}
+
+/// A file that is only open while something is added: macOS tells of a change when it is closed.
+struct Appended(PathBuf);
+
+impl std::io::Write for Appended {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&self.0)?;
+        file.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn read_input() -> std::io::Result<String> {

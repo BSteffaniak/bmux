@@ -45,6 +45,10 @@ pub fn read(table: Option<&Value>) -> Result<Settings, String> {
                 settings.allow_worker = boolean(name, value)?;
                 continue;
             }
+            "run_installed_node" => {
+                settings.run_installed_node = boolean(name, value)?;
+                continue;
+            }
             "install_allow_sha1" => {
                 settings.install.allow_sha1 = boolean(name, value)?;
                 continue;
@@ -115,7 +119,8 @@ mod tests {
     fn every_setting_is_read() {
         let text = "access = 'restricted'\nallow_fs_read = ['~/a', '/b']\n\
                     allow_fs_write = ['/c']\nallow_net = true\nallow_child_process = true\nallow_worker = true\n\
-                    allow_listen = [80, 8443]\ninstall_allow_sha1 = true\ninstall_allow_scripts = ['a@1.0.0']";
+                    allow_listen = [80, 8443]\nrun_installed_node = true\n\
+                    install_allow_sha1 = true\ninstall_allow_scripts = ['a@1.0.0']";
         let all = Settings {
             data: None,
             restricted: true,
@@ -125,6 +130,7 @@ mod tests {
             allow_listen: Ports::Only(vec![80, 8443]),
             allow_child_process: true,
             allow_worker: true,
+            run_installed_node: true,
             install: InstallSettings {
                 allow_sha1: true,
                 allow_scripts: vec!["a@1.0.0".to_string()],
@@ -158,6 +164,7 @@ mod tests {
             ("allow_listen = [0]", "allow_listen has to be"),
             ("allow_listen = [65536]", "allow_listen has to be"),
             ("allow_listen = ['80']", "allow_listen has to be"),
+            ("run_installed_node = 'no'", "run_installed_node has to be"),
             ("install_allow_sha1 = 1", "install_allow_sha1 has to be"),
             (
                 "install_allow_scripts = 'a@1.0.0'",

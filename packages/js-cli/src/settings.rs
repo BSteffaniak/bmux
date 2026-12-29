@@ -23,6 +23,8 @@ pub struct Settings {
     pub allow_child_process: bool,
     /// `allow_worker`: whether they may run others on threads.
     pub allow_worker: bool,
+    /// `run_installed_node`: `node` is the installed one in scripts of `package.json`.
+    pub run_installed_node: bool,
     pub install: InstallSettings,
     /// The data directory of `bmux`, if that runs the command: a link in it is what scripts start
     /// to run others. No setting.

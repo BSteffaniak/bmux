@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use bmux_pty::{PtyCommand, PtyEvent, PtyProcess, PtySize};
 use bmux_test_tmp::FixtureDir;
 
 const OWN: &str = env!("CARGO_BIN_EXE_bmux-js");
@@ -136,6 +137,15 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
+        // Of a script, it ends the rest, too.
+        let id = self.child.id().to_string();
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = Command::new("kill").arg(id).status();
+        }
+        let last = Instant::now() + MOST;
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < last {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -425,6 +435,217 @@ fn a_script_cannot_name_files() {
     assert_eq!(run.unread, "");
 }
 
+/// The programs of a script tell of their files wherever they are in it.
+#[test]
+fn a_script_of_a_package_runs_again() {
+    let mut place = Place::new("package", None);
+    place.program = PathBuf::from(OWN);
+    place.write(
+        "package.json",
+        r#"{"scripts": {
+            "dev": "node one.js && $npm_execpath run two",
+            "two": "node two.js",
+            "inner": "node --watch inner.js"
+        }}"#,
+    );
+    place.write("one.js", "console.log('one', 1);");
+    place.write(
+        "two.js",
+        "require('child_process').spawnSync('node', ['three.js', ...process.argv.slice(2)], { stdio: 'inherit' });",
+    );
+    place.write(
+        "three.js",
+        "console.log('three', require('./dep.js'), process.argv[2]);",
+    );
+    place.write("dep.js", "module.exports = 1;");
+    let mut run = place.start(&["run", "--watch", "dev", "--", "x"]);
+    let end = format!("Completed running 'dev -- x'. {DONE}");
+    let first = run.until(DONE);
+    assert!(
+        first.contains("one 1\n") && first.contains("three 1 x\n"),
+        "{first}"
+    );
+    assert!(first.ends_with(&end), "{first}");
+    place.write("dep.js", "module.exports = 2;");
+    let again = run.until(DONE);
+    assert!(again.starts_with("Restarting 'dev -- x'\n"), "{again}");
+    assert!(
+        again.contains("one 1\n") && again.contains("three 2 x\n"),
+        "{again}"
+    );
+    place.write("one.js", "console.log('one', 2); process.exit(3);");
+    let failed = run.until(DONE);
+    assert!(
+        failed.contains("one 2\n") && !failed.contains("three"),
+        "{failed}"
+    );
+    assert!(
+        failed.ends_with(&format!("Failed running 'dev -- x'. {DONE}")),
+        "{failed}"
+    );
+    place.write("one.js", "console.log('one', 3);");
+    assert!(run.until(DONE).contains("three 2 x\n"));
+    assert_eq!(run.unread, "");
+    assert_eq!(run.ends_with("-INT"), Some(0));
+
+    // One in the script that watches sees to its files itself.
+    place.write("inner.js", "console.log('inner', require('./dep.js'));");
+    let mut run = place.start(&["run", "--watch", "inner"]);
+    assert!(
+        run.until(DONE)
+            .contains("inner 2\nCompleted running 'inner.js'")
+    );
+    place.write("dep.js", "module.exports = 3;");
+    let again = format!("Restarting 'inner.js'\ninner 3\nCompleted running 'inner.js'. {DONE}");
+    assert_eq!(run.until(DONE), again);
+    assert_eq!(run.ends_with("-TERM"), Some(0));
+
+    // Other programs do not tell of theirs.
+    place.write("package.json", r#"{"scripts": {"cat": "cat text"}}"#);
+    place.write("text", "first\n");
+    let mut run = place.start(&["run", "--watch-path=text", "cat"]);
+    assert!(run.until(DONE).contains("first\n"));
+    place.write("text", "second\n");
+    assert!(run.until(DONE).contains("second\n"));
+    assert_eq!(run.ends_with("-INT"), Some(0));
+}
+
+fn is_running(id: &str) -> bool {
+    let mut command = Command::new("kill");
+    let command = command.args(["-0", id]).stderr(Stdio::null());
+    command.status().unwrap().success()
+}
+
+/// All of it: what runs in the background, too, and what a shell left behind that ended first.
+#[test]
+fn the_whole_script_ends_before_it_runs_again() {
+    let mut place = Place::new("group", None);
+    place.program = PathBuf::from(OWN);
+    place.write(
+        "package.json",
+        r#"{"scripts": {
+            "serve": "node back.js & node front.js; echo never",
+            "leave": "node back.js & node wait.js"
+        }}"#,
+    );
+    let up = |name: &str| {
+        format!(
+            "require('./dep.js');
+             process.on('SIGTERM', () => {{ console.log('{name} ends'); process.exit(); }});
+             setInterval(() => {{}}, 1000);
+             require('fs').writeFileSync('{name}.up', '');
+             console.log('{name}', process.pid, 'up');"
+        )
+    };
+    place.write("dep.js", "");
+    place.write("back.js", &up("back"));
+    place.write("front.js", &up("front"));
+    // It ends, but not before the other is there.
+    place.write(
+        "wait.js",
+        "require('./dep.js');
+         const timer = setInterval(() => { if (require('fs').existsSync('back.up')) clearInterval(timer); }, 5);",
+    );
+    let ids = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.ends_with(" up"));
+        let ids = lines.filter_map(|line| line.split(' ').nth(1));
+        ids.map(str::to_string).collect()
+    };
+    let mut run = place.start(&["run", "--watch", "serve"]);
+    let mut said = run.until(" up\n") + &run.until(" up\n");
+    let mut all = Vec::new();
+    for _ in 0..2 {
+        let running = ids(&said);
+        assert_eq!(running.len(), 2, "{said}");
+        place.write("dep.js", &"/".repeat(2 + all.len()));
+        said = run.until(" up\n") + &run.until(" up\n");
+        assert!(
+            said.contains("back ends") && said.contains("front ends"),
+            "{said}"
+        );
+        assert!(!said.contains("\nnever"), "{said}");
+        assert!(!running.iter().any(|id| is_running(id)), "{said}");
+        all.extend(running);
+    }
+    let running = ids(&said);
+    run.ends_with("-TERM");
+    assert!(!running.iter().any(|id| is_running(id)));
+
+    std::fs::remove_file(place.dir.path().join("back.up")).unwrap();
+    let mut run = place.start(&["run", "--watch", "leave"]);
+    let running = ids(&run.until(DONE));
+    assert!(running.len() == 1 && is_running(&running[0]));
+    place.write("dep.js", "// more");
+    let said = run.until(DONE);
+    assert!(said.contains("back ends"), "{said}");
+    assert!(!is_running(&running[0]));
+    let running = ids(&said);
+    run.ends_with("-INT");
+    assert!(!running.iter().any(|id| is_running(id)));
+}
+
+/// What a terminal shows up to `end`.
+fn shown(child: &mut PtyProcess, out: &mut String, end: &str) -> String {
+    let last = Instant::now() + MOST;
+    loop {
+        if let Some(at) = out.find(end) {
+            let rest = out.split_off(at + end.len());
+            return std::mem::replace(out, rest);
+        }
+        match child.next_event_timeout(last.saturating_duration_since(Instant::now())) {
+            Some(PtyEvent::Output(bytes)) => *out += &String::from_utf8_lossy(&bytes),
+            other => panic!("{other:?}, no {end:?}: {out:?}"),
+        }
+    }
+}
+
+fn type_in(child: &mut PtyProcess, keys: &'static [u8]) {
+    child.writer().unwrap().write(keys.to_vec()).unwrap();
+}
+
+/// The script has the terminal, also after a restart, and after a person stopped it for a while.
+#[test]
+fn a_watched_script_has_the_terminal() {
+    let place = Place::new("terminal", None);
+    place.write("package.json", r#"{"scripts": {"dev": "node a.js"}}"#);
+    place.write("dep.js", "module.exports = 1;");
+    place.write(
+        "a.js",
+        "process.on('SIGINT', () => { console.log('graceful'); process.exit(0); });
+         process.stdin.on('data', (line) => console.log('heard', String(line).trim(), require('./dep.js')));
+         console.log('ready', require('./dep.js'));",
+    );
+    let command = PtyCommand::new("/bin/sh")
+        .args([
+            "-c",
+            "set -m; \"$0\" run --watch dev; echo stopped; read line; fg; echo \"over $?\"",
+            OWN,
+        ])
+        .env("HOME", place.dir.path())
+        .env("NO_COLOR", "1")
+        .current_dir(place.dir.path());
+    let mut child = command.spawn(PtySize::new(80, 24)).unwrap();
+    let mut out = String::new();
+    shown(&mut child, &mut out, "ready 1\r\n");
+    type_in(&mut child, b"a\r");
+    shown(&mut child, &mut out, "heard a 1\r\n");
+    place.write("dep.js", "module.exports = 2;");
+    shown(&mut child, &mut out, "ready 2\r\n");
+    type_in(&mut child, b"b\r");
+    shown(&mut child, &mut out, "heard b 2\r\n");
+    type_in(&mut child, b"\x1a");
+    shown(&mut child, &mut out, "stopped\r\n");
+    type_in(&mut child, b"go\r");
+    shown(&mut child, &mut out, "run --watch dev");
+    type_in(&mut child, b"c\r");
+    shown(&mut child, &mut out, "heard c 2\r\n");
+    // It ends well by itself, and still nothing waits for changes.
+    type_in(&mut child, b"\x03");
+    let end = shown(&mut child, &mut out, "over 130\r\n");
+    assert!(end.contains("graceful\r\n"), "{end}");
+    assert!(!end.contains("Waiting for file changes"), "{end}");
+}
+
 #[test]
 fn what_cannot_be_watched_says_so() {
     let place = Place::new("wrong", None);
@@ -432,10 +653,10 @@ fn what_cannot_be_watched_says_so() {
     place.write("a.js", "");
     for (arguments, expected) in [
         (
-            &["run", "--watch", "dev"][..],
-            "error: --watch cannot be used with a script of package.json, which may run any \
-             programs. Give it to a file: `bmux js --watch … FILE`, or write it into the script: \
-             `node --watch … FILE` is bmux js there, too\n",
+            &["run", "--watch", "--installed-node", "dev"][..],
+            "error: --watch needs `bmux js` as the `node` of the script: the installed one does not \
+             tell which files it loads. --watch-path=PATH names them, and --no-installed-node runs \
+             `bmux js`\n",
         ),
         (
             &["--watch", "-e", "1"],
