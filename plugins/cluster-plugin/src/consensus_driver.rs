@@ -7,6 +7,7 @@
 //! an inbound request waits for the engine's matching reply. Everything goes
 //! through `switchy_async`, so the same code runs under deterministic simulation.
 
+use crate::consensus_campaign::{RoundTrips, Wait};
 use crate::consensus_engine::{
     Effect, Engine, Input, Message, NodeId, Rejection, StopReason, TimerKind, Write,
 };
@@ -186,6 +187,8 @@ enum Command<V> {
         from: NodeId,
         message: Message,
         reply: Option<oneshot::Sender<Message>>,
+        /// How long the peer took, if this answers a call.
+        took: Option<Duration>,
     },
     Propose {
         payload: Vec<u8>,
@@ -309,6 +312,7 @@ impl<V: Send + Unpin + 'static> Driver<V> {
                 from,
                 message,
                 reply: Some(reply),
+                took: None,
             })
             .await
             .ok()?;
@@ -386,6 +390,11 @@ struct Run<S: Storage, T> {
 /// Engine-loop state other than the engine itself.
 struct Loop<V> {
     election: Option<(u64, Instant)>,
+    /// When the election deadline passes unless this node campaigns sooner.
+    election_deadline: Instant,
+    round_trips: RoundTrips,
+    /// When this node campaigns, as it just refused a candidate that cannot win its vote.
+    campaign_in: Option<Wait>,
     heartbeat: Option<(u64, Instant)>,
     replies: BTreeMap<(NodeId, u8, u64), oneshot::Sender<Message>>,
     next_token: u64,
@@ -436,6 +445,9 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
     let worker = bmux_plugin_sdk::rt::spawn(storage_worker(storage, storage_inbox, completions_tx));
     let mut state = Loop {
         election: None,
+        election_deadline: Instant::now(),
+        round_trips: RoundTrips::default(),
+        campaign_in: None,
         heartbeat: None,
         replies: BTreeMap::new(),
         next_token: 0,
@@ -458,6 +470,12 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
             &loopback,
             &mut jitter,
         );
+        // Only now: a node that led or campaigned before has got a new deadline.
+        if let Some((min, max)) = state.campaign_in.take()
+            && let Some((_, at)) = &mut state.election
+        {
+            *at = (Instant::now() + jitter(min, max)).min(state.election_deadline);
+        }
         let _ = status.send(self::status(&engine, state.failure.clone()));
         if stopped {
             fail_all(&mut state, engine.stopped());
@@ -548,11 +566,19 @@ fn on_command<V>(
             from,
             message,
             reply,
+            took,
         } => {
             if let (Some(reply), Some((kind, seq))) = (reply, request_key(&message)) {
                 state.replies.insert((from, kind, seq), reply);
             }
-            engine.handle(Input::Message { from, message })
+            if let Some(took) = took {
+                state.round_trips.answered(from, took);
+            }
+            let asked = matches!(message, Message::Vote { .. }).then(|| message.clone());
+            let effects = engine.handle(Input::Message { from, message });
+            state.campaign_in =
+                asked.and_then(|asked| state.round_trips.after_refusing(engine, from, &asked));
+            effects
         }
         Command::Propose { payload, respond } => {
             state.proposals.insert(token, respond);
@@ -683,6 +709,7 @@ fn send_snapshot<V: Send + 'static, T: Transport>(
                     from: to,
                     message,
                     reply: None,
+                    took: None,
                 }
             });
             let _ = sender.send(command).await;
@@ -741,7 +768,10 @@ fn apply_effects<V: Send + 'static, T: Transport>(
                 } => {
                     let at = Instant::now() + jitter(min, max);
                     match kind {
-                        TimerKind::Election => state.election = Some((generation, at)),
+                        TimerKind::Election => {
+                            state.election = Some((generation, at));
+                            state.election_deadline = at;
+                        }
                         TimerKind::Heartbeat => state.heartbeat = Some((generation, at)),
                     }
                 }
@@ -796,6 +826,7 @@ fn forward_reply<V: Send + 'static>(
     call: Reply,
     loopback: mpsc::WeakBoundedSender<Command<V>>,
 ) {
+    let asked = Instant::now();
     bmux_plugin_sdk::rt::spawn(async move {
         if let Some(message) = call.await
             && let Some(sender) = loopback.upgrade()
@@ -805,6 +836,7 @@ fn forward_reply<V: Send + 'static>(
                     from: to,
                     message,
                     reply: None,
+                    took: Some(asked.elapsed()),
                 })
                 .await;
         }

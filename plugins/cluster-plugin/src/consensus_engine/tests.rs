@@ -1,3 +1,5 @@
+mod elections;
+
 use super::*;
 use std::collections::BTreeMap;
 
@@ -923,41 +925,6 @@ fn campaigns_widen_the_election_range_until_leadership_is_steady() {
         }
         assert_eq!(election_range(&cluster, 1), scaled(factor));
     }
-}
-
-/// Of two voters only the one with the newer log can lead, however wide its back-off is.
-#[test]
-fn a_voter_that_refuses_an_older_log_campaigns_soon() {
-    let mut cluster = Cluster::new(&[1, 2], &[]);
-    // Node 2's campaigns fail until its back-off is at its widest.
-    cluster.down.insert(node(1));
-    for _ in 0..5 {
-        cluster.fire(2, TimerKind::Election);
-        cluster.settle();
-    }
-    cluster.down.clear();
-    cluster.elect(2);
-    // What it writes next does not reach node 1.
-    cluster.down.insert(node(1));
-    let propose = |token| Input::Propose {
-        token,
-        payload: b"x".to_vec(),
-    };
-    cluster.input(2, propose(1));
-    cluster.settle();
-    cluster.input(2, propose(2));
-    cluster.settle();
-    cluster.down.clear();
-
-    cluster.fire(1, TimerKind::Election);
-    cluster.settle();
-    assert!(!cluster.engine(1).is_leader());
-    let soon = Config::default().election_timeout.0;
-    assert_eq!(
-        election_range(&cluster, 2),
-        (std::time::Duration::ZERO, soon)
-    );
-    cluster.elect(2);
 }
 
 #[test]
