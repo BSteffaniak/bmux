@@ -375,7 +375,24 @@ fn code(
     let Error::InvalidCertificate(error) = error else {
         return None;
     };
+    let of_apple = match error {
+        CertificateError::Other(error) => by_number(&error.to_string()),
+        _ => None,
+    };
+    let error = of_apple.as_ref().unwrap_or(error);
+    // Some systems look for who signed it first, or have no word of their own for its time.
+    let in_time = match error {
+        CertificateError::UnknownIssuer | CertificateError::Other(_) => in_time(leaf, now),
+        _ => Ok(()),
+    };
+    let error = match &in_time {
+        Err(Error::InvalidCertificate(
+            time @ (CertificateError::Expired | CertificateError::NotValidYet),
+        )) => time,
+        _ => error,
+    };
     Some(match error {
+        CertificateError::ApplicationVerificationFailure => "CERT_REJECTED",
         CertificateError::Expired if is_early(leaf, others, now) => "CERT_NOT_YET_VALID",
         CertificateError::Expired | CertificateError::ExpiredContext { .. } => "CERT_HAS_EXPIRED",
         CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
@@ -395,6 +412,20 @@ fn code(
         }
         CertificateError::UnknownIssuer if others.is_empty() => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
         CertificateError::UnknownIssuer => "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+        _ => return None,
+    })
+}
+
+/// What the number at the end of `text` says, by which the verifier for macOS tells of errors that it
+/// has no name for (`errSec...`, "… is expired: -67818").
+fn by_number(text: &str) -> Option<CertificateError> {
+    let (_, number) = text.rsplit_once(": ")?;
+    Some(match number.parse().ok()? {
+        -67_818 => CertificateError::Expired,
+        -67_819 => CertificateError::NotValidYet,
+        -67_843 => CertificateError::UnknownIssuer,
+        // The person said so.
+        -67_654 => CertificateError::ApplicationVerificationFailure,
         _ => return None,
     })
 }
@@ -492,12 +523,14 @@ fn element<'a>(rest: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
 #[cfg(test)]
 #[allow(clippy::disallowed_types)] // The servers of tests.
 pub mod tests {
-    use super::{code, element, in_time, is_own_issuer, seconds, validity};
+    use super::{Trouble, code, element, in_time, is_own_issuer, seconds, validity};
     use rcgen::{
         BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, date_time_ymd,
     };
     use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, UnixTime};
-    use rustls::{CertificateError, Error, ServerConfig, ServerConnection, StreamOwned};
+    use rustls::{
+        CertificateError, Error, OtherError, ServerConfig, ServerConnection, StreamOwned,
+    };
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::Arc;
@@ -655,6 +688,51 @@ pub mod tests {
         ] {
             let others = std::slice::from_ref(other);
             assert_eq!(code(&expired, leaf, others, now), Some(expected));
+        }
+    }
+
+    /// macOS names few of them, and looks for who signed one before its time.
+    #[test]
+    fn errors_of_macos_are_known_by_their_numbers() {
+        let root = root("root");
+        let made = |from, to| {
+            let mut params = params("some", false);
+            (params.not_before, params.not_after) =
+                (date_time_ymd(from, 1, 1), date_time_ymd(to, 1, 1));
+            sign(params, Some(&root)).cert
+        };
+        let (old, good, early) = (made(2000, 2001), made(2000, 2100), made(2100, 2101));
+        // (In 2020.)
+        let now = UnixTime::since_unix_epoch(Duration::from_hours(438_288));
+        let other = |text: &str| {
+            let error = OtherError(Arc::new(Trouble::new("", text)));
+            Error::from(CertificateError::Other(error))
+        };
+        let unknown = Error::from(CertificateError::UnknownIssuer);
+        let (expired, not_yet) = (Some("CERT_HAS_EXPIRED"), Some("CERT_NOT_YET_VALID"));
+        for (error, leaf, expected) in [
+            (other("“old” certificate is expired: -67818"), &old, expired),
+            // One that was sent with it is.
+            (
+                other("“middle” certificate is expired: -67818"),
+                &good,
+                expired,
+            ),
+            (other("not valid yet: -67819"), &early, not_yet),
+            (
+                other("not trusted: -67843"),
+                &good,
+                Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
+            ),
+            (other("denied: -67654"), &good, Some("CERT_REJECTED")),
+            (other("something else: -1"), &good, None),
+            (other("something else: -1"), &old, expired),
+            (other("no number"), &good, None),
+            (unknown.clone(), &old, expired),
+            (unknown.clone(), &early, not_yet),
+            (unknown, &good, Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE")),
+        ] {
+            assert_eq!(code(&error, leaf, &[], now), expected, "{error}");
         }
     }
 

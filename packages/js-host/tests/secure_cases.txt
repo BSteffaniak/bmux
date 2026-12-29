@@ -409,7 +409,8 @@ const { createHash } = require("crypto");
 const size = 6 << 20, big = Buffer.alloc(size, "0123456789abcdef-");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 16);
 log(hash(big));
-const read = async (stream, slow) => { const all = []; for await (const piece of stream) { all.push(piece); if (slow && all.length % 50 === 0) await new Promise((done) => setTimeout(done, 1)); } return hash(Buffer.concat(all)); };
+// (Without the option, the end of what is read destroys the stream, and what the system has not taken by then is lost.)
+const read = async (stream, slow) => { const all = []; for await (const piece of stream.iterator({ destroyOnReturn: false })) { all.push(piece); if (slow && all.length % 50 === 0) await new Promise((done) => setTimeout(done, 1)); } return hash(Buffer.concat(all)); };
 const raw = tls.createServer({ ...certs.leaf, allowHalfOpen: true }, async (socket) => { socket.write(big); socket.end(await read(socket, true)); }).listen(0, "127.0.0.1", async () => {
   const socket = tls.connect({ port: raw.address().port, host: "127.0.0.1", ca: certs.root.cert, allowHalfOpen: true });
   let fast = 0;
@@ -430,7 +431,7 @@ const server = https.createServer(certs.leaf, async (q, r) => { const got = awai
 });
 ---
 fe8799824bd13de9
-6 fe8799824bd13de9 
+6 fe8799824bd13de9 fe8799824bd13de9
 https fe8799824bd13de9 fe8799824bd13de9
 ### nobody there
 const closed = net.createServer().listen(0, "127.0.0.1", () => {

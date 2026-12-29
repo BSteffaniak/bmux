@@ -11,6 +11,7 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use bmux_js_host::{Access, Limits, Permissions};
+use rustix::io::Errno;
 use support::{ROOT, Run, check, run_by, run_in, run_with};
 
 fn limits(time: Duration) -> Limits {
@@ -95,9 +96,14 @@ fn is_over(file: &Path) -> bool {
 #[test]
 fn programs_print_what_node_prints() {
     let directory = Directory::new("children");
-    check(include_str!("children_cases.txt"), |program| {
-        run(LONG, &directory.0, program)
-    });
+    // The recording has the numbers of Linux.
+    let mut cases = include_str!("children_cases.txt").to_string();
+    for (number, error) in [(105, Errno::NOBUFS), (110, Errno::TIMEDOUT)] {
+        let recorded = format!("errno: -{number},");
+        assert!(cases.contains(&recorded), "{recorded}");
+        cases = cases.replace(&recorded, &format!("errno: -{},", error.raw_os_error()));
+    }
+    check(&cases, |program| run(LONG, &directory.0, program));
 }
 
 /// A program that the script waits for ends with it.

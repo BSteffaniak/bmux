@@ -374,9 +374,13 @@ server.listen(0, "127.0.0.1", async () => {
   log("nothing at all", await ask(server, []));
   log("a head in drops", await ask(server, Array(60).fill("X: a\r\n").with(0, "GET / HTTP/1.1\r\nHost: a\r\n")));
   log("a body in drops", await ask(server, Array(60).fill("a").with(0, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100\r\n\r\n")));
-  log("a head without an end", await ask(server, Array(60).fill("X: " + "a".repeat(300) + "\r\n").with(0, "GET / HTTP/1.1\r\nHost: a\r\n")));
-  log("an address too long", await ask(server, ["GET /" + "a".repeat(2000) + " HTTP/1.1\r\nHost: a\r\n\r\n"]));
+  // (These have time: it is their size that counts.)
+  const patient = http.createServer({ maxHeaderSize: 1000 }, (q, r) => r.end("x")).listen(0, "127.0.0.1");
+  await events.once(patient, "listening");
+  log("a head without an end", await ask(patient, Array(60).fill("X: " + "a".repeat(300) + "\r\n").with(0, "GET / HTTP/1.1\r\nHost: a\r\n")));
+  log("an address too long", await ask(patient, ["GET /" + "a".repeat(2000) + " HTTP/1.1\r\nHost: a\r\n\r\n"]));
   server.close();
+  patient.close();
 });
 ---
 nothing at all HTTP/1.1 408 Request Timeout

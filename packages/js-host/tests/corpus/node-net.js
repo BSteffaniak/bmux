@@ -215,9 +215,11 @@ async function names() {
     const [error] = await once(socket, "error");
     print("bad answer", code(error));
   }
-  const two = net.connect({ port: 1, host: "two.invalid", lookup: (host, options, callback) => callback(null, [{ address: "127.0.0.1", family: 4 }, { address: "127.0.0.2", family: 4 }]) });
+  // A Mac has no 127.0.0.2, where nobody answers then. Its 0.0.0.0 is the machine itself, too.
+  const other = process.platform === "darwin" ? "0.0.0.0" : "127.0.0.2";
+  const two = net.connect({ port: 1, host: "two.invalid", lookup: (host, options, callback) => callback(null, [{ address: "127.0.0.1", family: 4 }, { address: other, family: 4 }]) });
   const [error] = await once(two, "error");
-  print("both", error.name, error.code, JSON.stringify(error.message), error.errors.map((e) => e.message), two.autoSelectFamilyAttemptedAddresses);
+  print("both", error.name, error.code, JSON.stringify(error.message), error.errors.map((e) => e.message.replace(other, "127.0.0.2")), two.autoSelectFamilyAttemptedAddresses.map((one) => one.replace(other, "127.0.0.2")));
   await closed(server);
 }
 

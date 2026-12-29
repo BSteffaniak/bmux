@@ -11,7 +11,10 @@ const attempt = (name, run) => {
 console.log("## constants");
 for (const [name, values] of Object.entries(modules)) {
   const plain = Object.keys(values).sort().filter((key) => !["WebSocket", "CloseEvent", "MessageEvent"].includes(key) && !["function", "object", "symbol"].includes(typeof values[key]));
-  console.log(name, plain.map((key) => `${key}=${values[key]}`).join(" "));
+  // Systems have other numbers for how names are looked up. The recording has those of Linux.
+  const hints = name === "dns" && process.platform !== "linux" ? { ADDRCONFIG: [1024, 32], ALL: [256, 16], V4MAPPED: [2048, 8] } : {};
+  const shown = (key) => (hints[key]?.[0] === values[key] ? hints[key][1] : values[key]);
+  console.log(name, plain.map((key) => `${key}=${shown(key)}`).join(" "));
 }
 console.log(JSON.stringify(http.STATUS_CODES), http.METHODS.join());
 console.log(JSON.stringify(http2.constants));
