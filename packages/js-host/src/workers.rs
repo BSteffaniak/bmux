@@ -64,6 +64,19 @@ pub struct Worker {
     why: RefCell<Why>,
 }
 
+/// The threads that one started. If it fails before its end stops them, they are stopped when it
+/// is freed, without waiting for them.
+#[derive(Default)]
+struct Started(RefCell<Vec<Arc<Life>>>);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        for life in self.0.get_mut() {
+            life.stop();
+        }
+    }
+}
+
 /// What the threads of a program have to do with each other, for one of them.
 #[derive(Default)]
 pub struct Threads {
@@ -71,7 +84,7 @@ pub struct Threads {
     /// Without it, this is the main thread.
     pub worker: Option<Worker>,
     /// Those that this one started, which have not ended as far as it is known.
-    pub started: RefCell<Vec<Arc<Life>>>,
+    started: Started,
     /// What it may do, instead of what its options say, until it has a machine.
     pub may: Cell<Option<Allowance>>,
     /// The variables, if others share them.
@@ -107,14 +120,14 @@ impl Threads {
 
     /// Adds one that started.
     pub fn add(&self, life: Arc<Life>) {
-        let mut started = self.started.borrow_mut();
+        let mut started = self.started.0.borrow_mut();
         started.retain(|one| !one.has_ended());
         started.push(life);
     }
 
     /// Stops those that this one started.
     pub fn stop(&self) {
-        stop_all(&self.started.take(), END_TIME);
+        stop_all(&self.started.0.take(), END_TIME);
     }
 }
 
@@ -301,6 +314,27 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// It has no time to end them itself.
+    #[test]
+    fn a_panic_stops_the_threads_that_the_worker_started() {
+        let started = RefCell::new(Vec::new());
+        let end = or_panic(|| {
+            let mut host = Host::new(Rc::new(NativeSystem::new()), &HostOptions::default());
+            let code = "const { Worker } = require('worker_threads');
+                const worker = new Worker('setInterval(() => {}, 1000); for (;;);', { eval: true });
+                worker.on('online', () => worker.unref());";
+            assert_eq!(host.run_code(code), Ok(()));
+            started.replace(host.state.threads.started.0.borrow().clone());
+            panic!("too bad");
+        });
+        assert_eq!(end.code, 1);
+        let [life] = &started.take()[..] else {
+            panic!("no thread");
+        };
+        life.wait(Instant::now() + Duration::from_secs(60));
+        assert!(life.has_ended());
+    }
 
     #[test]
     fn a_panic_is_an_error_of_the_worker() {

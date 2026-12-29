@@ -189,14 +189,22 @@ impl Half {
         self.own().letters.len() + usize::from(is_closed)
     }
 
-    /// From now on `signal` tells of each letter, those that wait too, and of the end.
+    /// From now on `signal` tells of each letter, those that wait too, and of the end; of that
+    /// perhaps twice.
     pub fn hear(&self, signal: Signal) {
-        let is_closed = self.is_closed();
         let mut own = self.own();
-        for _ in 0..own.letters.len() + usize::from(is_closed) {
+        for _ in 0..own.letters.len() {
             signal.send();
         }
         own.signal = Some(signal);
+        // (Both ends may do this at the same time: neither holds one lock and wants the other.)
+        drop(own);
+        // Asked only now: an end that goes later finds the signal.
+        if self.is_closed()
+            && let Some(signal) = &self.own().signal
+        {
+            signal.send();
+        }
     }
 
     /// Nobody hears of it any more.
@@ -439,6 +447,66 @@ mod tests {
         assert_eq!(pool.count_done(), 3);
         b.unhear();
         assert_eq!(b.waiting(), 3);
+    }
+
+    /// Whoever comes first: who hears must be told.
+    #[test]
+    fn an_end_that_goes_while_the_other_begins_to_listen_is_told() {
+        const ROUNDS: usize = 20_000;
+        let pool = Pool::default();
+        let (left, right): (Vec<_>, Vec<_>) = (0..ROUNDS)
+            .map(|_| <(Half, Half)>::from(Half::pair()))
+            .unzip();
+        // Which round each of the two is in. They start it together, one of them a bit later,
+        // each time by another bit.
+        let turns = [AtomicU32::new(0), AtomicU32::new(0)];
+        let meet = |own: usize, round: usize, late: usize| {
+            turns[own].fetch_add(1, Ordering::SeqCst);
+            let round = u32::try_from(round).unwrap();
+            while turns[1 - own].load(Ordering::SeqCst) <= round {
+                std::hint::spin_loop();
+            }
+            for _ in 0..late {
+                std::hint::spin_loop();
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for (round, half) in left.into_iter().enumerate() {
+                    meet(0, round, round % 32);
+                    drop(half);
+                }
+            });
+            for (round, half) in right.iter().enumerate() {
+                meet(1, round, round / 32 % 32);
+                half.hear(pool.signal(round as u64));
+            }
+        });
+        let mut told = vec![0; ROUNDS];
+        while let Some((round, _)) = pool.take() {
+            told[usize::try_from(round).unwrap()] += 1;
+        }
+        let missed = told.iter().filter(|times| **times == 0).count();
+        assert_eq!(missed, 0);
+        // It may have been told twice, which changes nothing.
+        assert!(told.iter().all(|times| *times <= 2));
+        assert!(matches!(right[0].receive(), Received::Closed));
+        assert!(matches!(right[0].receive(), Received::Closed));
+    }
+
+    /// Neither waits for the other.
+    #[test]
+    fn both_ends_can_begin_to_listen_at_once() {
+        let pool = Pool::default();
+        for _ in 0..10_000 {
+            let [a, b] = Half::pair();
+            std::thread::scope(|scope| {
+                scope.spawn(|| a.hear(pool.signal(1)));
+                b.hear(pool.signal(2));
+            });
+        }
+        // The end that goes first tells the other.
+        assert_eq!(pool.count_done(), 10_000);
     }
 
     #[test]
