@@ -1511,10 +1511,16 @@ fn spawn_catalog_observer(
     shared: TabsSharedState,
     recovery: Arc<switchy_async::sync::Notify>,
 ) -> author::Result<()> {
+    use bmux_contexts_plugin_api::contexts_creation_events_v1::{self, CreationEvent};
+    let creations_kind = contexts_creation_events_v1::EVENT_KIND;
+    let bus = tab_events(&shared.runtime_state);
+    // From now on, not once the task runs: nothing else tells who created a tab.
+    let mut creations = bus
+        .as_deref()
+        .and_then(|bus| bus.subscribe::<CreationEvent>(&creations_kind).ok());
     tasks
         .spawn_background("tabs-catalog-observer", move |mut cancellation| async move {
             initial_publish(&shared).await;
-            let bus = tab_events(&shared.runtime_state);
             let mut contexts = None;
             let mut workspaces = None;
             loop {
@@ -1547,6 +1553,22 @@ fn spawn_catalog_observer(
                         // Nothing told of changes made before this.
                         CatalogStep::Publish
                     }
+                    ready = subscribe_catalog::<CreationEvent>(bus.as_deref(), &creations_kind), if creations.is_none() => {
+                        creations = Some(match ready {
+                            Ok(receiver) => receiver,
+                            Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
+                            Err(error) => return Err(error.to_string()),
+                        });
+                        continue;
+                    }
+                    event = receive_catalog_event(&mut creations) => {
+                        match event {
+                            Ok(event) => CatalogStep::Creation(event),
+                            // Those tabs join when they are attached to.
+                            Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(switchy_async::sync::broadcast::error::RecvError::Closed) => { creations = None; continue; }
+                        }
+                    }
                     event = receive_catalog_event(&mut contexts) => {
                         match event {
                             Ok(event) => CatalogStep::Context(event),
@@ -1577,6 +1599,8 @@ fn spawn_catalog_observer(
 /// What the catalog observer does next.
 enum CatalogStep {
     Context(Arc<bmux_contexts_plugin_api::contexts_events::ContextEvent>),
+    /// A client with a principal created a tab, by whichever plugin's command.
+    Creation(Arc<bmux_contexts_plugin_api::contexts_creation_events_v1::CreationEvent>),
     /// A workspace catalog mutation occurred, or events were missed.
     Publish,
     /// A client switched workspaces without changing the shared catalog.
@@ -1680,6 +1704,7 @@ async fn apply_catalog_batch(shared: &TabsSharedState, steps: &[CatalogStep]) {
                     should_publish = true;
                 }
             }
+            CatalogStep::Creation(event) => join_created_tab(shared, event).await,
             CatalogStep::Publish | CatalogStep::Recover => {
                 should_publish = true;
             }
@@ -1734,6 +1759,44 @@ async fn receive_catalog_event<E: Send + Sync>(
     match receiver {
         Some(receiver) => receiver.recv().await,
         None => std::future::pending().await,
+    }
+}
+
+/// A tab joins its creator's view, whichever plugin's command created it (`new-session`, say).
+/// One created here did already.
+async fn join_created_tab(
+    shared: &TabsSharedState,
+    event: &bmux_contexts_plugin_api::contexts_creation_events_v1::CreationEvent,
+) {
+    use bmux_contexts_plugin_api::contexts_creation_events_v1::CreationEvent;
+    let CreationEvent::CreatedBy {
+        context_id,
+        client_id,
+        principal_id,
+    } = event;
+    let Some(owner) = personal_views::Owner::from_resolved_principal(*principal_id) else {
+        return;
+    };
+    let caller = &shared.caller;
+    let contexts = match list_contexts(caller).await {
+        Ok(contexts) => contexts,
+        Err(error) => return log_tab_rename_error(caller, error).await,
+    };
+    // Closed again meanwhile.
+    let Some(context) = contexts.iter().find(|context| context.id == *context_id) else {
+        return;
+    };
+    let joined = personal_views::join_created_tab_of(
+        caller,
+        tab_states(&shared.runtime_state),
+        owner,
+        *context_id,
+        context_workspace_id(context),
+        shared.attachments.bound_view(Some(*client_id)),
+    )
+    .await;
+    if let Err(error) = joined {
+        log_tab_rename_error(caller, format!("tab {context_id} created; {error}")).await;
     }
 }
 

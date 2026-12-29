@@ -318,6 +318,19 @@ interface contexts-selection-events {
     events client-selection-event;
 }
 
+// Who created a context, which `contexts-events` does not carry. The principal
+// is the one bound to the client as it created it: the client may be gone by the
+// time this is read. Not announced for a context nobody with a principal created.
+@interface-version(1)
+interface contexts-creation-events-v1 {
+    variant creation-event {
+        // `client-id`, bound to `principal-id`, created a context.
+        created-by { context-id: uuid, client-id: uuid, principal-id: uuid },
+    }
+
+    events creation-event;
+}
+
 // That the session bindings `contexts-bindings-v1` lists may have changed:
 // a context was created, closed or bound to another session, or the bindings
 // were restored. It carries nothing; a reader keeping its own copy re-reads
@@ -346,6 +359,7 @@ world contexts {
     provide contexts-events capability bmux.contexts.read;
     provide contexts-selection-events capability bmux.contexts.read;
     provide contexts-bindings-events-v1 capability bmux.contexts.read;
+    provide contexts-creation-events-v1 capability bmux.contexts.read;
     provide contexts-cleared-selections-v1 capability bmux.contexts.read;
     provide contexts-spawn-v1;
     provide contexts-adoption-v1;

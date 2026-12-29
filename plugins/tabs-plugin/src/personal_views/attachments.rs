@@ -230,6 +230,8 @@ struct Binding {
     /// The attachment's own selection, kept current while it follows no one.
     own: Restore,
     follow: Option<FollowOverlay>,
+    /// Whether the tab it attached to is still to be found in its view.
+    arriving: bool,
     /// The last payload published to this client.
     published: Option<Vec<u8>>,
 }
@@ -464,6 +466,7 @@ impl Attachments {
             last_removed: None,
             own: Restore::Keep,
             follow: None,
+            arriving: true,
             published: None,
         })
     }
@@ -808,6 +811,20 @@ impl Attachments {
         {
             view = Self::initialize(env, binding.owner, view, active_workspace).await?;
         }
+        // Attaching to a tab is a choice of it, as in the finder: it joins the view that lacks it.
+        // Only as the attachment starts; from then on what leaves the view stays out of it.
+        if let Some(chosen) = selected
+            && binding.arriving
+            && binding.follow.is_none()
+            && selected_member_of(&view, active_workspace, selected).is_none()
+        {
+            match Self::add_chosen(env, binding.owner, view_id, active_workspace, chosen).await {
+                Ok(joined) => view = joined,
+                Err(error) => {
+                    switchy_log::warn!(%client, %error, "the tab attached to did not join its view");
+                }
+            }
+        }
         let member = shown_member(
             &view,
             |tab| live.contains_key(&tab),
@@ -842,6 +859,7 @@ impl Attachments {
         current.update(updated.view_id, updated.selected_member);
         if selected.is_some() {
             current.held_workspace = None;
+            current.arriving = false;
         }
         if current.published.as_deref() == Some(payload.as_slice()) {
             return Ok(());
@@ -853,6 +871,36 @@ impl Attachments {
         current.published = Some(payload);
         drop(bindings);
         Ok(())
+    }
+
+    /// Add the live tab `chosen` to the end of the view's arrangement of `workspace`, unless a
+    /// concurrent edit did. Returns the view after.
+    async fn add_chosen<C: Host>(
+        env: &Env<'_, C>,
+        owner: Owner,
+        view_id: Uuid,
+        workspace: Uuid,
+        chosen: Uuid,
+    ) -> std::result::Result<PersonalView, String> {
+        let failed = |error: PersonalViewError| format!("{error:?}");
+        let mut catalog = env.catalog().await;
+        for _ in 0..4 {
+            let view = env.get_view(owner, view_id).await.map_err(failed)?;
+            if selected_member_of(&view, workspace, Some(chosen)).is_some() {
+                return Ok(view);
+            }
+            let command = Command::AddTab {
+                view_id,
+                expected_revision: view.revision,
+                context_id: chosen,
+                before: None,
+            };
+            match env.apply(owner, command, &mut catalog).await {
+                Ok(_) | Err(PersonalViewError::RevisionConflict { .. }) => {}
+                Err(error) => return Err(failed(error)),
+            }
+        }
+        Err("the view kept changing".into())
     }
 
     /// Whether `view` arranges `workspace`, with a tab this server ran or with

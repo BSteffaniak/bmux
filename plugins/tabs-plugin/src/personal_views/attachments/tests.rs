@@ -1756,6 +1756,61 @@ async fn labels_rename_a_tab_for_one_view_only_and_clear_back_to_the_shared_name
 }
 
 #[switchy_async::test]
+async fn attaching_to_a_tab_the_view_lacks_adds_it_and_removing_it_after_sticks() {
+    let fixture = Fixture::new(2);
+    fixture.host.attach(client(1), Some(principal(1)), tab(1));
+    fixture.refresh().await;
+    assert_eq!(names(&fixture.sink.only_to(client(1))), ["t1", "t2"]);
+    fixture.host.detach(client(1));
+
+    // Made by someone else since: another attachment shows it, and has it.
+    fixture.add_tab(tab(3), Some("t3"), WS);
+    fixture.host.attach(client(2), Some(principal(1)), tab(3));
+    fixture.refresh().await;
+    let attached = latest(&fixture.sink.take(), client(2));
+    assert_eq!(names(&attached), ["t1", "t2", "t3"]);
+    assert_eq!(active(&attached), [tab(3)]);
+
+    // Removed while attached: shown still for a moment, and not added again.
+    let revision = fixture.view(owner(1), attached.view_id).revision;
+    fixture.apply(
+        owner(1),
+        &Command::RemoveTab {
+            view_id: attached.view_id,
+            expected_revision: revision,
+            member_id: fixture.member(owner(1), attached.view_id, tab(3)),
+        },
+    );
+    fixture.refresh().await;
+    assert_eq!(
+        names(&latest(&fixture.sink.take(), client(2))),
+        ["t1", "t2"]
+    );
+}
+
+#[switchy_async::test]
+async fn attaching_as_a_follower_adds_nothing() {
+    let fixture = Fixture::new(1);
+    fixture.host.attach(client(1), Some(principal(1)), tab(1));
+    fixture.refresh().await;
+    fixture.host.detach(client(1));
+    fixture.sink.take();
+
+    fixture.add_tab(tab(2), Some("t2"), WS);
+    fixture
+        .host
+        .follows
+        .lock()
+        .unwrap()
+        .insert(client(2), client(9));
+    fixture.host.attach(client(2), Some(principal(1)), tab(2));
+    fixture.refresh().await;
+    let following = latest(&fixture.sink.take(), client(2));
+    assert_eq!(names(&following), ["t1"]);
+    assert!(!following.following.unwrap().in_view);
+}
+
+#[switchy_async::test]
 async fn following_shows_the_leaders_tab_without_changing_the_view_and_ending_restores() {
     let fixture = Fixture::new(2);
     fixture.add_tab(tab(3), Some("elsewhere"), OTHER_WS);

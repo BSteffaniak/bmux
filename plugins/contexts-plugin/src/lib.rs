@@ -43,6 +43,7 @@ use bmux_contexts_plugin_api::contexts_commands::{
     self, CloseContextError, ContextAck, CreateContextError, RenameContextError,
     SelectContextError, SetContextAttributesError,
 };
+use bmux_contexts_plugin_api::contexts_creation_events_v1::{self, CreationEvent};
 use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
 use bmux_contexts_plugin_api::contexts_selection_events::{self, ClientSelectionEvent};
 use bmux_contexts_plugin_api::contexts_state::{
@@ -448,6 +449,20 @@ impl ContextEvents {
         self.publish_cleared_selections();
     }
 
+    /// Say that `client`, bound to `principal`, created `context`.
+    fn created_by(&self, context: Uuid, client: ClientId, principal: Option<Uuid>) {
+        if let (Some(bus), Some(principal_id)) = (&self.bus, principal) {
+            let _ = bus.emit(
+                &contexts_creation_events_v1::EVENT_KIND,
+                CreationEvent::CreatedBy {
+                    context_id: context,
+                    client_id: client.0,
+                    principal_id,
+                },
+            );
+        }
+    }
+
     fn emit_selection(&self, event: ClientSelectionEvent) {
         if let Some(bus) = &self.bus {
             let _ = bus.emit(&contexts_selection_events::EVENT_KIND, event);
@@ -645,6 +660,7 @@ impl ContextsPlugin {
             bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
             bus.register_channel::<ClientSelectionEvent>(contexts_selection_events::EVENT_KIND);
             bus.register_channel::<BindingsEvent>(contexts_bindings_events_v1::EVENT_KIND);
+            bus.register_channel::<CreationEvent>(contexts_creation_events_v1::EVENT_KIND);
             // Nothing is cleared yet; restoring clears nothing either.
             bus.register_state_channel::<ClearedSelections>(
                 contexts_cleared_selections_v1::STATE_KIND,
@@ -1000,6 +1016,17 @@ async fn resolve_caller_client_id(
     }
 }
 
+/// The principal bound to the calling client, if it has one.
+async fn caller_principal(cx: &Call) -> Option<::switchy_uuid::Uuid> {
+    let host = onward_host(cx, "clients-identity/current-principal").ok()?;
+    let principal = bmux_clients_plugin_api::clients_identity::v1::Client::remote(host)
+        .current_principal()
+        .await
+        .ok()?
+        .ok()?;
+    Some(principal.principal_id).filter(|id| !id.is_nil())
+}
+
 // ── Read handlers (state-local) ──────────────────────────────────────
 
 fn list_contexts_local(events: &ContextEvents) -> Result<Vec<ContextSummary>, String> {
@@ -1189,6 +1216,8 @@ async fn create_context_with_options(
         .await);
     }
 
+    let principal = caller_principal(cx).await;
+
     // Local state mutation: construct the context, bind it to the
     // freshly-created session, and emit the lifecycle event.
     let context_summary =
@@ -1237,6 +1266,7 @@ async fn create_context_with_options(
         context_id: context_summary.id,
         name,
     });
+    events.created_by(context_summary.id, client_id, principal);
     events.emit(ContextEvent::Selected {
         context_id: context_summary.id,
     });

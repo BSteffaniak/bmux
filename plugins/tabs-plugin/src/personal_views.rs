@@ -1922,6 +1922,21 @@ pub async fn join_created_tab_for_caller(
             return Err(format!("resolving the creating principal failed: {error}"));
         }
     };
+    join_created_tab_of(caller, states, owner, context_id, workspace_id, bound).await
+}
+
+/// As [`join_created_tab_for_caller`], for a tab created by `owner`.
+///
+/// # Errors
+/// The view update failed.
+pub async fn join_created_tab_of(
+    caller: &impl crate::Host,
+    states: Arc<TabsHost>,
+    owner: Owner,
+    context_id: Uuid,
+    workspace_id: Uuid,
+    bound: Option<(Owner, Uuid)>,
+) -> std::result::Result<CreatedTabJoin, String> {
     // A binding is honoured only for the owner it was made for.
     let bound = bound.and_then(|(bound_owner, view_id)| (bound_owner == owner).then_some(view_id));
     let join = async || {

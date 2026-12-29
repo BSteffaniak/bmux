@@ -125,6 +125,10 @@ whether a tab runs.
   (`bmux tab undo-remove`, prefix `u`) puts it back in place. Closing a tab for
   everyone (Close for everyone…, which asks first, or `kill-tab`) ends it and
   drops it from every view. No tab ever ends because no view holds it.
+- A tab you create joins your view, also one of a new session (`bmux
+  new-session`): the view of the attachment you create it from, or your default
+  view from a shell. Attaching to a session (`bmux attach`) adds its tab when
+  your view lacks it, also one you removed before.
 - When the last tab of a workspace leaves your view, the attachment stays
   connected with no input target: the tab bar says "View empty", and typing
   reaches no tab until you open or add one from the finder or undo.
@@ -133,7 +137,7 @@ whether a tab runs.
   `plugin:bmux.finder:add-to-view` adds a tab without switching.
 - Views, their order, labels and default are stored by the server and survive
   reconnecting and restarting it. Every attach starts on your default view;
-  removed tabs stay removed and closed tabs are gone.
+  removed tabs stay removed until you attach to them, and closed tabs are gone.
 - Commands run without an attachment (the CLI) act on your default view.
 - Following another client (`plugin:bmux.clients:follow CLIENT --global` from
   an attachment, or `bmux attach --follow`) shows the leader's tab, and each
