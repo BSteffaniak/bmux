@@ -62,11 +62,12 @@ pub fn check(
     let program = sim_program::program(&sim_program::metadata(cargo, simulation)?, name)?;
     let binary = target.join("release").join(program);
 
-    let ran = Command::new(&binary)
-        .current_dir(simulation)
+    let mut run = Command::new(&binary);
+    run.current_dir(simulation)
         .args(args)
-        .env("LLVM_PROFILE_FILE", profiles.join("%p-%m.profraw"))
-        .status()?;
+        .env("LLVM_PROFILE_FILE", profiles.join("%p-%m.profraw"));
+    super::limit_runs(name, &mut run);
+    let ran = run.status()?;
     if !ran.success() {
         eprintln!("xtask: {name} failed; its coverage is still checked");
     }

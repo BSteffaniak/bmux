@@ -84,6 +84,7 @@ pub fn check(
     run.current_dir(simulation)
         .args(args)
         .env(preload, &library);
+    super::limit_runs(name, &mut run);
     if std::env::var_os("SIMULATOR_CLOCK_READS").is_none() {
         run.env("SIMULATOR_CLOCK_READS", "report");
     }

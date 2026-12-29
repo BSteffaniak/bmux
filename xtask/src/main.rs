@@ -236,6 +236,20 @@ mod tests;
 /// The simulation of all of bmux, which `cargo sim` without a name runs.
 const WHOLE: &str = "bmux";
 
+/// Have simulation `name` make no more runs at once than the system has threads for, unless
+/// `SIMULATOR_MAX_PARALLEL` says how many.
+///
+/// A simulated thread keeps its own until its run ends, which for all of bmux comes to 2,000 in a
+/// run, and macOS allows a process 12,288.
+fn limit_runs(name: &str, command: &mut std::process::Command) {
+    const MOST: usize = 6;
+    if cfg!(target_os = "macos") && name == WHOLE && env::var_os("SIMULATOR_MAX_PARALLEL").is_none()
+    {
+        let processors = std::thread::available_parallelism().map_or(1, usize::from);
+        command.env("SIMULATOR_MAX_PARALLEL", processors.min(MOST).to_string());
+    }
+}
+
 /// The simulation `cargo sim ARGS` means, and what is passed to it.
 fn simulation(args: &[String]) -> (&str, &[String]) {
     match args.first() {
@@ -296,6 +310,7 @@ fn simulate(args: &[String]) -> Result<()> {
             .args(["--package", name, "--"])
             // `cargo sim pty -- --tui` and `cargo sim pty --tui` mean the same.
             .args(rest.iter().skip_while(|arg| *arg == "--"));
+        limit_runs(name, &mut command);
     }
     let status = command
         .status()
