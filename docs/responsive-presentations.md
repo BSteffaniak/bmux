@@ -101,8 +101,8 @@ python3 scripts/presenter-web-acceptance.py \
 The harness sets frame mode for legacy play/host/config/network launches and
 document mode for semantic launches. It requires presenter adapter/JS/WASM
 assets,
-and records their hashes along with the native binary, plugins, browser, and
-embedded WASM Mermaid renderer. No helper executable is needed.
+and records their hashes along with the native binary, plugins, and
+browser. No helper executable is needed.
 
 The harness retains private artifact hashes and per-case results. It runs the
 existing fixed-frame suite plus a document-mode case with simultaneous narrow

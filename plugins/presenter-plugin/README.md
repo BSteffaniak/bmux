@@ -23,15 +23,12 @@ serialized-data adapter, not a Rust source-loading convention. Remote viewers
 never execute Rust or Mermaid. Local reload retains the last valid deck on
 errors.
 
-Mermaid runs through the embedded, bounded WASM renderer; no worker executable
-or worker-path environment variable is required. The build automatically
-compiles
-and embeds the guest, so release toolchains must include
-`wasm32-unknown-unknown`.
-SVG rasterization uses the same bundled BMUX Diagram font as guest measurement,
+Mermaid is drawn by `bmux_mermaid`, which is pure Rust and limits the size of
+diagrams; no worker executable or WASM guest is involved.
+SVG rasterization uses the same bundled BMUX Diagram font as layout,
 including monochrome symbols/emoji, with installed system fonts for additional
 script coverage. The bundled font is not a universal Unicode font. Mermaid
-syntax/directive/timeout failures preserve local diagnostic text; source files
+syntax and size failures preserve local diagnostic text; source files
 are never rewritten. Oversized diagrams scale into the bounded viewport.
 Images and
 diagrams are decoded/prepared outside update/paint; remote assets are opaque and

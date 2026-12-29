@@ -61,10 +61,9 @@ Plugin implementations call `Host` and expose generated BPDL operations; the
   run/deck/state cursor and committed surface revision.
 - `SourceLoader::{load_markdown, prepare}` accepts bounded local Markdown or
   linked decks, reads images beneath an explicit canonical root, normalizes image
-  payloads, and invokes `WasmMermaidRenderer` (never the native renderer).
-  Supply the embedded renderer and call source preparation outside the live
-  host lock. WASM enforces timeout/memory/concurrency limits without a helper
-  executable. Building this crate requires `wasm32-unknown-unknown`.
+  payloads, and draws Mermaid with `bmux_mermaid`, which is pure Rust.
+  Call source preparation outside the live host lock. The size of a diagram's
+  source, its number of elements and the size of its SVG are limited.
 - `transport::{serve_tls, serve_local}` accept owned Tokio listeners, shared host,
   bounded network settings, and watch-channel shutdown. TLS config helpers parse
   bounded explicit PEM chains/keys/roots. Local plaintext requires loopback on
