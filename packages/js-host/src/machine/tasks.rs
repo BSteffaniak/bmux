@@ -145,12 +145,31 @@ struct Queue {
     idle: usize,
     running: usize,
     closed: bool,
+    /// How many wait for `Shared::finished`.
+    waiting: usize,
 }
 
 impl Shared {
+    /// Adds what is done. Waking nobody would cost a call of the system, too.
+    fn add_done(&self, mut queue: MutexGuard<'_, Queue>, id: u64, outcome: Outcome) {
+        queue.done.push_back((id, outcome));
+        let is_awaited = queue.waiting > 0;
+        drop(queue);
+        if is_awaited {
+            self.finished.notify_all();
+        }
+    }
+
     fn queue(&self) -> MutexGuard<'_, Queue> {
         // Nothing panics while it holds this.
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The queue, for who waits for `finished` with it.
+    fn queue_to_wait(&self) -> MutexGuard<'_, Queue> {
+        let mut queue = self.queue();
+        queue.waiting += 1;
+        queue
     }
 
     fn work(&self) {
@@ -162,8 +181,8 @@ impl Shared {
                 let outcome = job();
                 queue = self.queue();
                 queue.running -= 1;
-                queue.done.push_back((id, outcome));
-                self.finished.notify_all();
+                self.add_done(queue, id, outcome);
+                queue = self.queue();
             } else if queue.closed {
                 queue.threads -= 1;
                 return;
@@ -187,8 +206,8 @@ pub struct Signal {
 
 impl Signal {
     pub fn send(&self) {
-        self.shared.queue().done.push_back((self.id, Box::new(())));
-        self.shared.finished.notify_all();
+        self.shared
+            .add_done(self.shared.queue(), self.id, Box::new(()));
     }
 }
 
@@ -207,8 +226,8 @@ impl<T: Send + 'static> Reply<T> {
     fn finish(&mut self, result: io::Result<T>) {
         let id = std::mem::replace(&mut self.id, SENT);
         if id != SENT {
-            self.shared.queue().done.push_back((id, Box::new(result)));
-            self.shared.finished.notify_all();
+            self.shared
+                .add_done(self.shared.queue(), id, Box::new(result));
         }
     }
 }
@@ -289,9 +308,12 @@ impl Pool {
     pub fn wait(&self, time: Duration) -> bool {
         let finished = &self.0.finished;
         let is_empty = |queue: &mut Queue| queue.done.is_empty();
-        let waited = finished.wait_timeout_while(self.0.queue(), time, is_empty);
-        let (queue, _) = waited.unwrap_or_else(PoisonError::into_inner);
-        !queue.done.is_empty()
+        let waited = finished.wait_timeout_while(self.0.queue_to_wait(), time, is_empty);
+        let (mut queue, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        queue.waiting -= 1;
+        let is_done = !queue.done.is_empty();
+        drop(queue);
+        is_done
     }
 
     /// Ends the threads. What runs may finish within `time`, and what waits too if it still
@@ -312,8 +334,10 @@ impl Pool {
                 left = std::mem::take(&mut queue.jobs);
                 break;
             }
+            queue.waiting += 1;
             let waited = self.0.finished.wait_timeout(queue, time);
             queue = waited.unwrap_or_else(PoisonError::into_inner).0;
+            queue.waiting -= 1;
         }
         drop(queue);
         // Closes files, which can take a while.

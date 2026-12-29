@@ -4,7 +4,7 @@ mod array;
 mod base64;
 mod buffer;
 mod collections;
-mod date;
+pub mod date;
 pub mod disposable;
 mod error;
 mod es2025;
@@ -23,7 +23,7 @@ mod reflect;
 pub mod regexp;
 mod set_methods;
 pub mod string;
-mod symbol;
+pub mod symbol;
 pub mod typed_array;
 mod weakref;
 

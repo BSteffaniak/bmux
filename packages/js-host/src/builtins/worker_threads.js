@@ -8,7 +8,7 @@
   const { defineProperty, entries } = Object;
 
   const own = natives.isWorker() ? require("internal/worker") : undefined;
-  const crossing = () => require("internal/crossing");
+  const crossing = () => require("internal/messages").cross();
   // What threads that start from now on know, too.
   const shared = new Map(own?.environmentData);
   const SHARE_ENV = Symbol.for("nodejs.worker_threads.SHARE_ENV");
@@ -118,7 +118,7 @@
         workerData: options.workerData === undefined ? null : options.workerData,
         environmentData: [...shared], hasInput: Boolean(options.stdin), resourceLimits: this.#limits,
       };
-      threads.send(control, ...crossing().pack(start, [...(options.transferList ?? [])], kit));
+      crossing().send(control, start, [...(options.transferList ?? [])]);
       let variables;
       if (env === SHARE_ENV) {
         if (!threads.isShared()) {
@@ -159,7 +159,7 @@
     }
 
     #input(chunk) {
-      if (this.#id !== undefined) natives.threads().send(this.#control, ...crossing().pack(["stdin", chunk === null ? null : new Uint8Array(chunk)], [], require("internal/messages").kit));
+      if (this.#id !== undefined) crossing().send(this.#control, ["stdin", chunk === null ? null : new Uint8Array(chunk)]);
     }
     #output(at) {
       return this.#outputs[at] ??= this.#newOutput(at);
@@ -176,7 +176,7 @@
       if (!letter || this.#id === undefined) return;
       const [kind] = letter;
       if (kind === PARCEL) {
-        const [type, error] = crossing().open(letter, require("internal/messages").kit).data;
+        const [type, error] = letter[1];
         if (type === "online") this.emit("online");
         else this.emit("error", told(error));
       } else if (kind === END) this.#end(letter[1], letter[2], letter[3]);
@@ -253,7 +253,7 @@
       if (value === undefined) shared.delete(key);
       else shared.set(key, value);
     },
-    markAsUncloneable(value) { if (isObject(value)) crossing().alone.add(value); },
+    markAsUncloneable(value) { if (isObject(value)) crossing().keepHere(value); },
     markAsUntransferable(value) { if (isObject(value)) crossing().fixed.add(value); },
     isMarkedAsUntransferable(value) { return isObject(value) && crossing().fixed.has(value); },
     Worker,

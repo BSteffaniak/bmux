@@ -5,16 +5,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use bmux_js::shared::SharedBytes;
+use bmux_js::host::Rooted;
 use bmux_js::value::{Termination, Throw};
 use bmux_js::{JsResult, Runtime, Value};
 
 use super::files::{Define, given, number_of};
 use super::text;
 use crate::access::{Access, Need};
+use crate::copies::{Crossing, take_moved};
 use crate::host::{HostOptions, Limits, State};
 use crate::machine::threads::{
-    Buffer, Environment, Full, Group, Half, Letter, Life, Parcel, Received, Why,
+    Environment, Full, Group, Half, Letter, Life, Parcel, Received, Why,
 };
 use crate::modules::denied;
 use crate::startup::Preload;
@@ -54,6 +55,14 @@ fn elements(rt: &mut Runtime, list: &Value) -> JsResult<Vec<Value>> {
 /// The least bound for the memory of a thread, in bytes: what starts it has to fit.
 const LEAST_HEAP: usize = 8 << 20;
 
+/// The functions of scripts for messages.
+#[derive(Clone)]
+pub struct Known {
+    values: Crossing,
+    give: Rooted,
+    port_of: Rooted,
+}
+
 /// An end that an object of the script has.
 struct Kept(Arc<Half>);
 
@@ -79,23 +88,38 @@ const fn full(_: Full) -> Throw {
     Throw::Terminate(Termination::HeapLimit)
 }
 
-/// The memory of the `SharedArrayBuffer`s in a list.
-fn memories(rt: &mut Runtime, list: &Value) -> JsResult<Vec<Arc<SharedBytes>>> {
-    let buffers = elements(rt, list)?;
-    Ok(buffers
-        .iter()
-        .filter_map(|buffer| rt.shared_bytes_of(buffer))
-        .collect())
+fn no_messages(rt: &mut Runtime) -> Throw {
+    Throw::Value(rt.new_error("TypeError", "There are no messages yet"))
 }
 
-/// `(half, bytes, buffers, halves, shared)`: gives all of them away, but for what is shared.
-fn send(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
-    let mut parcel = Parcel::default();
-    for buffer in elements(rt, &given(args, 2))? {
-        let (bytes, max) = rt.take_array_buffer(&buffer).unwrap_or_default();
-        parcel.buffers.push(Buffer { bytes, max });
+/// What `crossing` was told, or an error for a thread that has no channels yet.
+fn crossing(rt: &mut Runtime, state: &State) -> JsResult<Crossing> {
+    let known = state.threads.crossing.borrow().clone();
+    match known {
+        Some(known) => Ok(known.values),
+        None => Err(no_messages(rt)),
     }
-    for half in elements(rt, &given(args, 3))? {
+}
+
+/// `(half, value, buffers, ports)`: sends a value, with the buffers and ports in the last two lists
+/// if there are any, which move there unless this fails.
+fn send(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
+    let crossing = crossing(rt, state)?;
+    let list = given(args, 3);
+    let buffers = elements(rt, &given(args, 2))?;
+    let kinds = (state.threads.asks_all.get(), false);
+    let mut parcel = crossing.pack(rt, &given(args, 1), &buffers, &list, kinds)?;
+    if !buffers.is_empty() {
+        take_moved(rt, &mut parcel, &buffers);
+    }
+    for port in elements(rt, &list)? {
+        let give = state
+            .threads
+            .crossing
+            .borrow()
+            .as_ref()
+            .map(|all| all.give.value());
+        let half = rt.call(&give.unwrap_or_default(), &Value::Undefined, &[port])?;
         // One that is none any longer looks closed.
         let half = taken(rt, state, &half);
         parcel.ports.push(half.unwrap_or_else(|| {
@@ -103,8 +127,6 @@ fn send(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
             half
         }));
     }
-    parcel.shared = memories(rt, &given(args, 4))?;
-    parcel.bytes = rt.take_array_buffer(&given(args, 1)).unwrap_or_default().0;
     if let Some(half) = half_of(rt, state, args) {
         let sent = half.send(Letter::Parcel(parcel), state.heap_bytes);
         sent.map_err(full)?;
@@ -112,73 +134,64 @@ fn send(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// The value of a parcel, and its ports.
+fn opened(rt: &mut Runtime, state: &State, mut parcel: Parcel) -> JsResult<[Value; 2]> {
+    let all = state.threads.crossing.borrow().clone();
+    let Some(all) = all else {
+        return Err(no_messages(rt));
+    };
+    let mut ports = Vec::new();
+    for half in std::mem::take(&mut parcel.ports) {
+        let half = kept(rt, state, half);
+        ports.push(rt.call(&all.port_of.value(), &Value::Undefined, &[half])?);
+    }
+    let data = all.values.open(rt, parcel, &ports)?;
+    Ok([data, list(rt, ports)])
+}
+
 /// `(half)`: nothing if there is nothing, `null` when nothing comes any more, or a list that
-/// starts with what it is: 0 (bytes, buffers, halves, shared), 1 or 2 (what was printed there) or 3 (the
-/// code, why, and more of that).
+/// starts with what it is: 0 (the value, its ports), 1 or 2 (what was printed there) or 3 (the code,
+/// why, and more of that). Fails if the value cannot be read.
 fn receive(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
     let half = half_of(rt, state, args);
-    let roots = rt.root_table();
-    let values = loop {
+    let letter = loop {
         let received = half
             .as_ref()
             .map_or(Received::Closed, |half| half.receive());
-        let letter = match received {
-            Received::Letter(letter) => letter,
+        match received {
+            Received::Letter(Letter::File(path, stamp)) => state.tell_file(&path, stamp),
+            Received::Letter(letter) => break letter,
             Received::Nothing => return Ok(Value::Undefined),
             Received::Closed => return Ok(Value::Null),
-        };
-        break match letter {
-            Letter::File(path, stamp) => {
-                state.tell_file(&path, stamp);
-                continue;
-            }
-            Letter::Parcel(parcel) => {
-                let bytes = roots.root(rt.new_uint8_array_of(parcel.bytes)?);
-                let mut buffers = Vec::new();
-                for Buffer { bytes, max } in parcel.buffers {
-                    buffers.push(roots.root(rt.new_array_buffer_of(bytes, max)?));
-                }
-                let halves = parcel.ports.into_iter();
-                let halves: Vec<_> = halves
-                    .map(|half| roots.root(kept(rt, state, half)))
-                    .collect();
-                let mut shared = Vec::new();
-                for memory in parcel.shared {
-                    shared.push(roots.root(rt.new_shared_array_buffer(memory)?));
-                }
-                let shared = shared.iter().map(bmux_js::host::Rooted::value).collect();
-                let shared = roots.root(list(rt, shared));
-                let buffers = buffers.iter().map(bmux_js::host::Rooted::value).collect();
-                let buffers = roots.root(list(rt, buffers));
-                let halves = halves.iter().map(bmux_js::host::Rooted::value).collect();
-                let halves = roots.root(list(rt, halves));
-                vec![
-                    Value::from(0),
-                    bytes.value(),
-                    buffers.value(),
-                    halves.value(),
-                    shared.value(),
-                ]
-            }
-            Letter::Output(stream, bytes) => {
-                let number = match stream {
-                    Stream::Out => 1,
-                    Stream::Err => 2,
-                };
-                vec![Value::from(number), rt.new_uint8_array_of(bytes)?]
-            }
-            Letter::End(end) => {
-                let (why, more) = match end.why {
-                    Why::Told => ("", String::new()),
-                    Why::Error(report) => ("error", report),
-                    Why::Memory => ("memory", String::new()),
-                    Why::NotStarted(why) => ("start", why),
-                };
-                let why = rt.string_value(why);
-                let more = rt.string_value(&more);
-                vec![Value::from(3), Value::from(u32::from(end.code)), why, more]
-            }
-        };
+        }
+    };
+    // Reading a value runs script, which may give the end away.
+    drop(half);
+    let values = match letter {
+        // (Told above.)
+        Letter::File(..) => return Ok(Value::Undefined),
+        Letter::Parcel(parcel) => {
+            let [data, ports] = opened(rt, state, parcel)?;
+            vec![Value::from(0), data, ports]
+        }
+        Letter::Output(stream, bytes) => {
+            let number = match stream {
+                Stream::Out => 1,
+                Stream::Err => 2,
+            };
+            vec![Value::from(number), rt.new_uint8_array_of(bytes)?]
+        }
+        Letter::End(end) => {
+            let (why, more) = match end.why {
+                Why::Told => ("", String::new()),
+                Why::Error(report) => ("error", report),
+                Why::Memory => ("memory", String::new()),
+                Why::NotStarted(why) => ("start", why),
+            };
+            let why = rt.string_value(why);
+            let more = rt.string_value(&more);
+            vec![Value::from(3), Value::from(u32::from(end.code)), why, more]
+        }
     };
     Ok(list(rt, values))
 }
@@ -189,6 +202,30 @@ fn define_channels(define: &mut Define<'_>) {
         let both = Half::pair().map(|half| roots.root(kept(rt, state, half)));
         let both = both.iter().map(bmux_js::host::Rooted::value).collect();
         Ok(list(rt, both))
+    });
+    // `(own, refuse, make, give, portOf)`: `give(port)` takes the end out of a port, and
+    // `portOf(half)` makes one of an end. For the others see [`Crossing`].
+    define.now("crossing", |rt, state, args| {
+        let roots = rt.root_table();
+        let known = Known {
+            values: Crossing::new(rt, args),
+            give: roots.root(given(args, 3)),
+            port_of: roots.root(given(args, 4)),
+        };
+        *state.threads.crossing.borrow_mut() = Some(known);
+        Ok(Value::Undefined)
+    });
+    // From now on `own` is asked for every object.
+    define.now("askAll", |_, state, _| {
+        state.threads.asks_all.set(true);
+        Ok(Value::Undefined)
+    });
+    // `(value)`: fails if it cannot be sent.
+    define.now("tryOut", |rt, state, args| {
+        let crossing = crossing(rt, state)?;
+        let kinds = (state.threads.asks_all.get(), false);
+        crossing.pack(rt, &given(args, 0), &[], &Value::Undefined, kinds)?;
+        Ok(Value::Undefined)
     });
     define.now("send", send);
     define.now("receive", receive);
@@ -222,13 +259,14 @@ fn define_channels(define: &mut Define<'_>) {
         let half = roots.root(kept(rt, state, half));
         Ok(list(rt, vec![number_of(id), half.value()]))
     });
-    // `(name, number, bytes, shared)`
+    // `(name, number, value)`
     define.now("tellOthers", |rt, state, args| {
         let (name, id) = (text(rt, args, 0)?, member(rt, args)?);
-        let shared = memories(rt, &given(args, 3))?;
-        let bytes = rt.take_array_buffer(&given(args, 2)).unwrap_or_default().0;
+        let crossing = crossing(rt, state)?;
+        let kinds = (state.threads.asks_all.get(), true);
+        let parcel = crossing.pack(rt, &given(args, 2), &[], &Value::Undefined, kinds)?;
         let group = &state.threads.group;
-        let told = group.tell(&name, id, &bytes, &shared, state.heap_bytes);
+        let told = group.tell(&name, id, &parcel.bytes, &parcel.shared, state.heap_bytes);
         told.map_err(full)?;
         Ok(Value::Undefined)
     });

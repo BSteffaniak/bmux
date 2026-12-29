@@ -31,6 +31,7 @@ pub mod stack;
 pub mod string;
 pub mod unicode;
 pub mod value;
+pub mod wire;
 
 pub use runtime::{
     CompileHook, CompileKind, CompileRequest, CompiledScript, DynamicKind, ImportMetaHook,

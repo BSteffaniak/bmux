@@ -9,14 +9,14 @@ pub mod buffer;
 mod children;
 pub mod contexts;
 mod crypto;
-mod files;
+pub mod files;
 mod natives;
 mod network;
 mod ports;
 mod serve;
 mod sockets;
 pub mod terminals;
-mod threads;
+pub mod threads;
 mod tls;
 mod zlib;
 
@@ -34,7 +34,7 @@ use bmux_js_resolve::Code as ErrorCode;
 
 use crate::commonjs::quoted;
 use crate::console;
-use crate::host::{State, define_clock};
+use crate::host::{State, define_clock, define_next_tick};
 use crate::inspect::{Compact, Getters, InspectOptions, Sorted};
 use crate::modules::exception;
 use crate::schedule;
@@ -454,6 +454,10 @@ impl State {
                 ))
             });
             let state = Rc::clone(self);
+            rt.define_function(object, "wire", 3, move |rt, _, args| {
+                Ok(crate::copies::functions(rt, &state, args))
+            });
+            let state = Rc::clone(self);
             rt.define_function(object, "files", 0, move |rt, _, _| {
                 Ok(files::functions(rt, &state))
             });
@@ -501,12 +505,16 @@ impl State {
             terminals::define(rt, self, object);
             schedule::define(rt, self, object);
             define_clock(rt, self, object);
+            define_next_tick(rt, self, object);
         }
         for (name, function) in [
             ("listenersOf", &self.listeners_of),
             ("later", &self.later),
             ("extendClones", &self.extend_clones),
             ("clone", &self.clone_with),
+            ("told", &self.described),
+            ("countOf", &self.count_of),
+            ("copyOf", &self.copy_of),
             ("show", &self.show),
         ] {
             let property = HostProperty {

@@ -556,7 +556,9 @@ reject with it. This works:
   `eventLoopUtilization` throw. `createHistogram` works, but a histogram cannot be sent to another
   thread.
 - **`v8`**: `takeCoverage` and `stopCoverage` do nothing, and `NODE_V8_COVERAGE` neither: no coverage
-  is recorded. `serialize`, `deserialize` and their four classes, with the same bytes as Node,
+  is recorded. `serialize`, `deserialize` and their four classes, with the same bytes as Node, but
+  for what these tell of how V8 keeps a value (an array that had holes once, a whole number where
+  others have a fraction). No depth is too much for them, `structuredClone` or messages;
   `startupSnapshot.isBuildingSnapshot`, and `getHeapStatistics` with what scripts hold and may hold
   (`total_heap_size`, `total_physical_size`, `total_available_size`, `used_heap_size` and
   `heap_size_limit`). Its other numbers are not known and 0.

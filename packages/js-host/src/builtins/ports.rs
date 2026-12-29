@@ -16,7 +16,7 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let tell = rt.root_table().root(tell);
         let id = own.works.number();
         own.works.last(rt, id, tell, |_| Ok(Value::Undefined));
-        Ok(rt.string_value(&id.to_string()))
+        Ok(super::files::number_of(id))
     });
     // `(number)`: one more call of `tell`.
     let own = Rc::clone(state);
@@ -39,5 +39,12 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
 }
 
 fn number(rt: &mut Runtime, args: &[Value]) -> bmux_js::JsResult<u64> {
-    Ok(text(rt, args, 0)?.parse().unwrap_or(u64::MAX))
+    match args.first() {
+        Some(Value::Number(number)) => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // It was a `u64`.
+            let number = *number as u64;
+            Ok(number)
+        }
+        _ => Ok(text(rt, args, 0)?.parse().unwrap_or(u64::MAX)),
+    }
 }

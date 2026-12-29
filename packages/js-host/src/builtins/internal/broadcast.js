@@ -2,10 +2,10 @@
 (function (natives, require) {
   "use strict";
   const { fail } = require("internal/errors");
-  const { MessageEvent, kit } = require("internal/messages");
-  const { open, pack } = require("internal/crossing");
+  const { cross, MessageEvent } = require("internal/messages");
   const { defineProperty } = Object;
   const threads = natives.threads();
+  cross();
 
   class BroadcastChannel extends EventTarget {
     #name; #member; #half; #id;
@@ -20,11 +20,11 @@
     }
     #hear() {
       if (this.#id === undefined) return;
-      const letter = threads.receive(this.#half);
-      if (letter === undefined || letter === null) return;
       let event;
       try {
-        event = new MessageEvent("message", { data: open(letter, kit).data });
+        const letter = threads.receive(this.#half);
+        if (letter === undefined || letter === null) return;
+        event = new MessageEvent("message", { data: letter[1] });
       } catch (error) {
         event = new MessageEvent("messageerror", { data: error });
       }
@@ -41,8 +41,7 @@
     postMessage(message) {
       if (arguments.length === 0) throw fail(TypeError, "ERR_MISSING_ARGS", 'The "message" argument must be specified');
       if (this.#id === undefined) throw new DOMException("BroadcastChannel is closed.", "InvalidStateError");
-      const [bytes, , , shared] = pack(message, [], kit);
-      threads.tellOthers(this.#name, this.#member, bytes, shared);
+      threads.tellOthers(this.#name, this.#member, message);
     }
     ref() {
       if (this.#id !== undefined) natives.keepPort(this.#id, true);

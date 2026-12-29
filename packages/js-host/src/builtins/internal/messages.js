@@ -5,7 +5,9 @@
   "use strict";
   const { fail } = require("internal/errors");
   const { defineProperty } = Object;
+  const { countOf, copyOf } = natives;
   const secret = {};
+  const NONE = [];
 
   function wantArguments(what, count, given) {
     if (given < count) throw fail(TypeError, "ERR_MISSING_ARGS", `Not enough arguments to ${what}`);
@@ -41,8 +43,8 @@
 
   // An end of a channel, whichever object has it: `queue` has what came and nobody took,
   // `{ data, ports }` or `CLOSE`, and `half` what came from another thread since. `id` is the event loop's number for it, while it has one.
-  const CLOSE = { data: undefined, ports: [] };
-  const newEnd = () => ({ wrapper: undefined, peer: undefined, half: undefined, queue: [], id: undefined, isStarted: false, isClosed: false, isKept: false });
+  const CLOSE = { data: undefined, ports: NONE };
+  const newEnd = () => ({ wrapper: undefined, peer: undefined, half: undefined, queue: [], id: undefined, isStarted: false, isClosed: false, isKept: false, hasOnly: false });
   // Has the event loop call `deliver` once for each of what waits.
   function wake(end, count = 1) {
     if (end.id === undefined) {
@@ -59,9 +61,16 @@
   }
   const threads = natives.threads;
   let crossing;
-  const cross = () => crossing ??= require("internal/crossing");
+  function cross() {
+    if (crossing === undefined) {
+      crossing = require("internal/crossing");
+      crossing.use(kit);
+    }
+    return crossing;
+  }
   // Has the event loop tell of what comes from another thread.
   function hear(end) {
+    cross();
     if (end.id === undefined) wake(end, 0);
     threads().hear(end.half, end.id);
   }
@@ -69,14 +78,13 @@
   function next(end) {
     if (end.queue.length > 0) return end.queue.shift();
     if (end.half === undefined) return undefined;
-    const letter = threads().receive(end.half);
-    if (letter === undefined) return undefined;
-    if (letter === null) return CLOSE;
+    let letter;
     try {
-      return cross().open(letter, kit);
+      letter = threads().receive(end.half);
     } catch (error) {
       return { data: error, ports: [], error };
     }
+    return letter === null ? CLOSE : letter === undefined ? undefined : { data: letter[1], ports: letter[2] };
   }
   // Takes the end of `port` out of it, for another thread.
   function giveHalf(port) {
@@ -86,7 +94,7 @@
     if (end.half === undefined) {
       const [here, there] = threads().pair();
       const { peer, queue } = end;
-      for (const message of queue) if (message !== CLOSE) threads().send(here, ...cross().pack(message.data, message.ports, kit));
+      for (const message of queue) if (message !== CLOSE) cross().send(here, message.data, message.ports);
       end.half = there;
       if (peer === undefined) threads().close(here);
       else {
@@ -138,10 +146,14 @@
       return;
     }
     const { wrapper } = end;
-    const had = natives.listenersOf(wrapper, "message").length;
+    if (end.hasOnly && message.error === undefined) {
+      tellOnly(wrapper, message.data);
+      return;
+    }
+    const had = countOf(wrapper, "message");
     wrapper.dispatchEvent(new MessageEvent(message.error === undefined ? "message" : "messageerror", { data: message.data, ports: message.ports }));
     // The last may have been there for one message only.
-    if (had > 0 && natives.listenersOf(wrapper, "message").length === 0) keep(end, false);
+    if (had > 0 && countOf(wrapper, "message") === 0) keep(end, false);
   }
   function close(end) {
     if (end.isClosed || end.queue[end.queue.length - 1] === CLOSE) return;
@@ -167,13 +179,19 @@
     if (end === undefined) throw fail(TypeError, "ERR_INVALID_THIS", 'Value of "this" must be of type MessagePort');
     return end;
   };
-  let endOf, giveEnd;
+  let endOf, giveEnd, tellOnly;
   class MessagePort extends EventTarget {
     #end;
     // The functions behind `onmessage` and so on, and those that `on` added, by type.
     #handlers = { __proto__: null };
     #added = [];
+    // If nothing but one function that `on` added listens to messages, that is it, and `hasOnly` of
+    // the end says so: it wants no event. It is called as a method, which is the fastest.
+    #only = undefined;
     static {
+      tellOnly = (port, value) => {
+        try { port.#only(value); } catch (error) { natives.nextTick(() => { throw error; }); }
+      };
       endOf = (value) => (typeof value === "object" && value !== null && #end in value ? value.#end : undefined);
       // Another object gets the end; this one has none any longer, which looks closed.
       giveEnd = (port) => {
@@ -190,15 +208,24 @@
       this.#end = end;
       end.wrapper = this;
     }
-    postMessage(message, options = undefined) {
-      const end = theEnd(this);
-      wantArguments("MessagePort.postMessage", 1, arguments.length);
-      const isList = options !== null && typeof options === "object" && typeof options[Symbol.iterator] === "function";
-      const list = [...((isList ? options : options?.transfer) ?? [])];
+    postMessage(...given) {
+      const end = typeof this === "object" && this !== null && #end in this ? this.#end : theEnd(this);
+      wantArguments("MessagePort.postMessage", 1, given.length);
+      const message = given[0], options = given[1];
+      if (options === undefined || options === null) {
+        if (end.half !== undefined) crossing.send(end.half, message);
+        else {
+          const data = copyOf(message);
+          if (end.peer !== undefined) send(end.peer, { data, ports: NONE });
+        }
+        return;
+      }
+      const isList = typeof options === "object" && typeof options[Symbol.iterator] === "function";
+      const list = [...((isList ? options : options.transfer) ?? [])];
       if (list.includes(this)) throw new DOMException("Transfer list contains source port", "DataCloneError");
-      if (crossing !== undefined) crossing.checkList(list, kit);
+      if (crossing !== undefined) crossing.checkList(list);
       if (end.half !== undefined) {
-        threads().send(end.half, ...cross().pack(message, list, kit));
+        cross().send(end.half, message, list);
         return;
       }
       const [data, moved] = natives.clone(message, list);
@@ -237,24 +264,32 @@
     }
     // Who listens to messages wants them, and the program goes on for that.
     addEventListener(type, listener, options) {
-      const had = natives.listenersOf(this, "message").length;
+      const had = countOf(this, "message");
       super.addEventListener(type, listener, options);
-      if (had > 0 || natives.listenersOf(this, "message").length === 0) return;
+      this.#findOnly();
+      if (had > 0 || countOf(this, "message") === 0) return;
       this.ref();
       this.start();
     }
     removeEventListener(type, listener, options) {
-      const had = natives.listenersOf(this, "message").length;
+      const had = countOf(this, "message");
       super.removeEventListener(type, listener, options);
-      if (had > 0 && natives.listenersOf(this, "message").length === 0) this.unref();
+      this.#findOnly();
+      if (had > 0 && countOf(this, "message") === 0) this.unref();
     }
     // As an emitter of Node's: listeners get the message itself.
     on(type, listener) { return this.#add(type, listener, false); }
     once(type, listener) { return this.#add(type, listener, true); }
+    #findOnly() {
+      const own = this.#added.filter((one) => one.type === "message");
+      const has = own.length === 1 && !own[0].isOnce && countOf(this, "message") === 1 && natives.listenersOf(this, "message")[0] === own[0].own;
+      this.#only = has ? own[0].listener : undefined;
+      this.#end.hasOnly = has;
+    }
     #add(type, listener, isOnce) {
       if (typeof listener !== "function") throw require("internal/errors").invalidType("listener", "Function", listener);
       const added = {
-        type, listener,
+        type, listener, isOnce,
         own: (event) => {
           if (isOnce) this.off(type, listener);
           Reflect.apply(listener, this, event instanceof MessageEvent ? [event.data] : type === "close" ? [] : [event]);
@@ -274,11 +309,11 @@
       return this;
     }
     emit(type, value) {
-      const has = natives.listenersOf(this, type).length > 0;
+      const has = countOf(this, type) > 0;
       if (has) this.dispatchEvent(type === "message" ? new MessageEvent(type, { data: value }) : new Event(type));
       return has;
     }
-    listenerCount(type) { return natives.listenersOf(this, type).length; }
+    listenerCount(type) { return countOf(this, type); }
     eventNames() { return [...new Set(this.#added.map(({ type }) => type))]; }
     [natives.show]() {
       const end = theEnd(this);
@@ -306,7 +341,8 @@
 
   // What clones of values do with ports.
   natives.extendClones((value) => {
-    if (endOf(value) === undefined) return undefined;
+    if (value instanceof MessageEvent) throw new DOMException("Cannot clone object of unsupported type.", "DataCloneError");
+    if (endOf(value) === undefined && !(value instanceof MessageChannel)) return undefined;
     throw new DOMException("Object that needs transfer was found in message but not listed in transferList", "DataCloneError");
   }, (port) => {
     const end = endOf(port);
@@ -338,5 +374,5 @@
     return { message: message.data };
   }
 
-  return { kit, MessageChannel, MessageEvent, MessagePort, receiveMessageOnPort };
+  return { cross, kit, MessageChannel, MessageEvent, MessagePort, receiveMessageOnPort };
 })

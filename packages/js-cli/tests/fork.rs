@@ -262,7 +262,7 @@ const framed = (bytes, length = bytes.length) => {
   return Buffer.concat([size, bytes]);
 };
 const hex = (text) => framed(Buffer.from(text, "hex"));
-const deep = (open) => framed(Buffer.concat([Buffer.from("ff0f", "hex"), Buffer.alloc(200000 * open.length / 2, open, "hex")]));
+const deep = (open) => framed(Buffer.concat([Buffer.from("ff0f", "hex"), Buffer.alloc(100000 * open.length / 2, open, "hex")]));
 const cases = {
   "no version": hex("41"),
   "nothing": framed(Buffer.alloc(0)),
@@ -310,9 +310,9 @@ next(Object.keys(cases));
          a longer view than there is 1,Error,disconnect\n\
          a view without its kind 1,Error,disconnect\n\
          no such object 1,Error,disconnect\n\
-         deep objects 1,RangeError,disconnect\n\
-         deep arrays 1,RangeError,disconnect\n\
-         deep maps 1,RangeError,disconnect\n\
+         deep objects 1,Error,disconnect\n\
+         deep arrays 1,Error,disconnect\n\
+         deep maps 1,Error,disconnect\n\
          a message above the limit 1,RangeError,disconnect\n\
          half a message 1,disconnect\n\
          half a length 1,disconnect\n"

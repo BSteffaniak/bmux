@@ -668,6 +668,9 @@ pub struct Runtime {
     pub(crate) max_heap: Option<usize>,
     /// Iterations of native loops since the last bound check (see [`Runtime::native_tick`]).
     pub(crate) native_ticks: u32,
+    /// Names of properties that native code is about to read, and their slots: they stay interned
+    /// if a getter removes them.
+    pub(crate) held_names: Vec<(PropertyKey, u32)>,
     /// Shapes plus atoms right after the last name sweep: the next one waits until they grew
     /// (a sweep walks every live object).
     names_at_sweep: usize,
@@ -873,6 +876,7 @@ impl Runtime {
             max_heap: options.max_heap_bytes,
             can_block: options.can_block,
             native_ticks: 0,
+            held_names: Vec::new(),
             names_at_sweep: 0,
             max_call_depth: options.max_call_depth,
             template_cache: BTreeMap::new(),
@@ -1501,6 +1505,7 @@ impl Runtime {
             .saturating_add(self.jobs.capacity() * size_of::<Job>())
             .saturating_add(self.stack.capacity() * size_of::<Val>())
             .saturating_add(self.scratch.capacity() * size_of::<Value>())
+            .saturating_add(self.held_names.capacity() * size_of::<(PropertyKey, u32)>())
             .saturating_add(self.held_args)
             .saturating_add(self.code_bytes())
             .saturating_add(self.regexp_fast.compiled_bytes())
@@ -2019,6 +2024,13 @@ impl Runtime {
                 }
             }
         });
+        for (key, _) in &self.held_names {
+            if let PropertyKey::Atom(name) = key
+                && let Some(mark) = atom_marks.get_mut(name.0 as usize)
+            {
+                *mark = true;
+            }
+        }
         self.shapes.sweep(&shape_marks);
         if self.atoms.has_collectable() {
             self.atoms.sweep(&atom_marks);

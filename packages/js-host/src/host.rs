@@ -185,6 +185,12 @@ pub struct State {
     /// The prelude's `extendClones` and `clone`.
     pub extend_clones: RefCell<Option<Rooted>>,
     pub clone_with: RefCell<Option<Rooted>>,
+    /// How the prelude names what cannot be copied.
+    pub described: RefCell<Option<Rooted>>,
+    /// How many listen to a type of event of a target.
+    pub count_of: RefCell<Option<Rooted>>,
+    /// A copy of a value, as `structuredClone` makes it.
+    pub copy_of: RefCell<Option<Rooted>>,
     /// How values are shown unless a script says otherwise (`util.inspect.defaultOptions`).
     pub shown_as: RefCell<InspectOptions>,
     /// The functions of `builtins/process.js` that hear of errors and the end, once it ran.
@@ -404,6 +410,9 @@ impl Host {
             later: RefCell::default(),
             extend_clones: RefCell::default(),
             clone_with: RefCell::default(),
+            described: RefCell::default(),
+            count_of: RefCell::default(),
+            copy_of: RefCell::default(),
             shown_as: RefCell::default(),
             hooks: RefCell::default(),
             outputs: RefCell::default(),
@@ -1483,6 +1492,9 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
             ("later", &state.later),
             ("extendClones", &state.extend_clones),
             ("clone", &state.clone_with),
+            ("told", &state.described),
+            ("countOf", &state.count_of),
+            ("copyOf", &state.copy_of),
         ] {
             let key = rt.key(name);
             let value = rt.get_v(&kept.value(), key)?;
@@ -1521,7 +1533,7 @@ pub fn define_clock(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
 }
 
 /// Defines `nextTick` on `object`: the function runs before any microtask that is queued.
-fn define_next_tick(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
+pub fn define_next_tick(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
     let state = Rc::clone(state);
     rt.define_function(object, "nextTick", 1, move |rt, _, args| {
         let callback = callback(rt, args, 1)?;

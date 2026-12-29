@@ -541,6 +541,92 @@ impl Runtime {
             .is_some_and(|data| data.detached || end > data.len())
     }
 
+    /// A `Uint8Array` with prototype `proto`, which the caller keeps rooted, of bytes that are given
+    /// away.
+    ///
+    /// # Errors
+    ///
+    /// * They exceed the buffer limit, or `proto` is no object.
+    pub fn new_uint8_array_of_with(&mut self, proto: &Value, bytes: Vec<u8>) -> JsResult<Value> {
+        let Value::Object(proto) = proto else {
+            return self.type_error("not an object");
+        };
+        Ok(Value::Object(self.typed_array_of(*proto, bytes)?))
+    }
+
+    /// Takes the bytes out of an `ArrayBuffer` for a moment, until [`Self::return_bytes`]; without
+    /// them it looks as if it had none. `None` for what is none, or is shared.
+    pub fn lend_bytes(&mut self, buffer: &Value) -> Option<Vec<u8>> {
+        let buffer = self.buffer_mut(buffer.as_object()?)?;
+        buffer
+            .shared
+            .is_none()
+            .then(|| std::mem::take(&mut buffer.bytes))
+    }
+
+    /// Gives the bytes back that [`Self::lend_bytes`] took.
+    pub fn return_bytes(&mut self, buffer: &Value, bytes: Vec<u8>) {
+        if let Some(buffer) = buffer
+            .as_object()
+            .and_then(|buffer| self.buffer_mut(buffer))
+        {
+            buffer.bytes = bytes;
+        }
+    }
+
+    /// Up to where an `ArrayBuffer` can be resized, if it can.
+    #[must_use]
+    pub fn most_of_buffer(&self, buffer: &Value) -> Option<usize> {
+        self.buffer(buffer.as_object()?)?.max_len
+    }
+
+    /// The buffer of a view, and the part of it that the view shows; of an `ArrayBuffer`, all.
+    #[must_use]
+    pub fn buffer_of_view(&self, view: &Value) -> Option<(Value, std::ops::Range<usize>)> {
+        let (buffer, part) = self.viewed(view)?;
+        Some((Value::Object(buffer), part))
+    }
+
+    /// Whether an `ArrayBuffer`, or the one of a view, is detached.
+    #[must_use]
+    pub fn was_moved(&self, value: &Value) -> bool {
+        let Some(object) = value.as_object() else {
+            return false;
+        };
+        let buffer = match &self.heap.obj(object).kind {
+            ObjectKind::TypedArray(view) => view.buffer,
+            ObjectKind::DataView(view) => view.buffer,
+            _ => object,
+        };
+        self.buffer(buffer).is_some_and(|buffer| buffer.detached)
+    }
+
+    /// What kind of view `value` is.
+    #[must_use]
+    pub fn view_kind(&self, value: &Value) -> Option<crate::wire::View> {
+        match &self.heap.obj(value.as_object()?).kind {
+            ObjectKind::TypedArray(view) => Some(crate::wire::View::Array(view.kind)),
+            ObjectKind::DataView(_) => Some(crate::wire::View::Data),
+            _ => None,
+        }
+    }
+
+    /// Whether `value` inherits from `proto`, without running script: a proxy ends the search.
+    #[must_use]
+    pub fn inherits_from(&self, value: &Value, proto: &Value) -> bool {
+        let (Value::Object(object), Value::Object(proto)) = (value, proto) else {
+            return false;
+        };
+        let mut at = self.heap.obj(*object).proto;
+        while let Some(holder) = at {
+            if holder == *proto {
+                return true;
+            }
+            at = self.heap.obj(holder).proto;
+        }
+        false
+    }
+
     /// The code units of a string in the form it has, one byte each if all are below 256.
     #[must_use]
     pub fn string_parts(&self, s: crate::JsStr) -> crate::heap::StrUnits<'_> {

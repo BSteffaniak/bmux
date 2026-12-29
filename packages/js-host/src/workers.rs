@@ -87,6 +87,10 @@ pub struct Threads {
     started: Started,
     /// What it may do, instead of what its options say, until it has a machine.
     pub may: Cell<Option<Allowance>>,
+    /// How messages are written and read, once there are ports.
+    pub crossing: RefCell<Option<crate::builtins::threads::Known>>,
+    /// Some objects must not be copied, which ones only the scripts know.
+    pub asks_all: Cell<bool>,
     /// The variables, if others share them.
     pub environment: RefCell<Option<Arc<Environment>>>,
     /// What threads start with like this one, without arguments, variables and access.

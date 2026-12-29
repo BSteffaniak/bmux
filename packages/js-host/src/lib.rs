@@ -15,6 +15,7 @@ mod colors;
 mod commonjs;
 mod console;
 mod context;
+mod copies;
 mod data;
 mod digests;
 mod held;

@@ -228,6 +228,17 @@ impl BigInt {
         }
     }
 
+    /// From the bytes of the magnitude, little-endian.
+    #[must_use]
+    pub fn from_bytes(neg: bool, bytes: &[u8]) -> Self {
+        let limb = |part: &[u8]| {
+            let mut limb = [0; 4];
+            limb[..part.len()].copy_from_slice(part);
+            u32::from_le_bytes(limb)
+        };
+        Self::from_parts(neg, bytes.chunks(4).map(limb).collect())
+    }
+
     fn from_parts(neg: bool, mut mag: Vec<u32>) -> Self {
         trim(&mut mag);
         Self {

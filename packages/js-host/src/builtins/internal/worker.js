@@ -3,16 +3,15 @@
 (function (natives, require, process) {
   "use strict";
   const { fail } = require("internal/errors");
-  const { kit } = require("internal/messages");
-  const { open, pack } = require("internal/crossing");
+  const { cross, kit } = require("internal/messages");
   const types = require("util/types");
   const { defineProperty, getOwnPropertyNames, getPrototypeOf } = Object;
-  const threads = natives.threads();
+  const threads = natives.threads(), crossing = cross();
 
   const [threadId, threadName, control, half] = threads.own();
-  const { workerData, environmentData, hasInput, resourceLimits } = open(threads.receive(control), kit).data;
+  const { workerData, environmentData, hasInput, resourceLimits } = threads.receive(control)[1];
   const parentPort = kit.portOf(half);
-  const tell = (value) => { threads.send(control, ...pack(value, [], kit)); };
+  const tell = (value) => { crossing.send(control, value); };
 
   // --- Errors ------------------------------------------------------------------------------------
 
@@ -20,14 +19,7 @@
   // `[true, name of the class, [name, value, whether it is enumerable]...]` of an error, `[false,
   // value]` of what can be written down, or a text that shows the rest.
   function written(error) {
-    const packs = (value) => {
-      try {
-        pack(value, [], kit);
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    const packs = crossing.canSend;
     if (types.isNativeError(error)) {
       let Class = getPrototypeOf(error)?.constructor;
       while (typeof Class === "function" && !CLASSES.has(Class)) Class = getPrototypeOf(Class);
@@ -99,7 +91,7 @@
   const id = natives.openPort(() => {
     const letter = threads.receive(control);
     if (!letter) return;
-    const [, chunk] = open(letter, kit).data;
+    const [, chunk] = letter[1];
     read(chunk === null ? null : require("buffer").Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     if (chunk === null) natives.keepPort(id, false);
   });

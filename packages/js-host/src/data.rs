@@ -1,7 +1,6 @@
 //! The natives under the prelude's `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` and
 //! `structuredClone`.
 
-use bmux_js::inspect::ObjectView;
 use bmux_js::{Gc, JsResult, Runtime, Value};
 use switchy_url::Url;
 
@@ -175,26 +174,6 @@ fn decode(bytes: &[u8], encoding: &str, fatal: bool, last: bool) -> Option<Decod
     Some(Decoded { units, pending })
 }
 
-/// What `structuredClone` does with an object, by name.
-const fn clone_kind(view: &ObjectView) -> &'static str {
-    match view {
-        ObjectView::Ordinary | ObjectView::Arguments => "object",
-        ObjectView::Array { .. } => "array",
-        ObjectView::Error => "error",
-        ObjectView::Boxed(Value::Symbol(_)) => "",
-        ObjectView::Boxed(_) => "boxed",
-        ObjectView::Date(_) => "date",
-        ObjectView::RegExp { .. } => "regexp",
-        ObjectView::Map(_) => "map",
-        ObjectView::Set(_) => "set",
-        ObjectView::ArrayBuffer { shared: false, .. } => "buffer",
-        ObjectView::ArrayBuffer { shared: true, .. } => "shared",
-        ObjectView::TypedArray { .. } => "view",
-        ObjectView::DataView => "dataview",
-        _ => "",
-    }
-}
-
 /// Defines the natives on `natives`.
 pub fn install(rt: &mut Runtime, natives: Gc) {
     rt.define_function(natives, "parseUrl", 2, |rt, _, args| {
@@ -253,17 +232,19 @@ pub fn install(rt: &mut Runtime, natives: Gc) {
         let pending = Value::from(u32::try_from(decoded.pending).unwrap_or(0));
         Ok(Value::Object(rt.new_array(vec![text, pending])))
     });
-    // Another `SharedArrayBuffer` with the same memory.
-    rt.define_function(natives, "shareAgain", 1, |rt, _, args| {
-        let shared = args.first().and_then(|value| rt.shared_bytes_of(value));
-        shared.map_or(Ok(Value::Undefined), |shared| {
-            rt.new_shared_array_buffer(shared)
-        })
+    rt.define_function(natives, "copy", 3, |rt, _, args| {
+        crate::copies::copy(rt, args)
     });
-    rt.define_function(natives, "cloneKind", 1, |rt, _, args| {
-        let view = args.first().and_then(|v| rt.object_view(v));
-        Ok(rt.string_value(view.as_ref().map_or("", clone_kind)))
-    });
+    for (name, class) in [
+        ("isArrayBuffer", "ArrayBuffer"),
+        ("isUint8Array", "Uint8Array"),
+        ("isProxy", "Proxy"),
+    ] {
+        rt.define_function(natives, name, 1, move |rt, _, args| {
+            let is_one = args.first().is_some_and(|one| rt.object_type(one) == class);
+            Ok(Value::Bool(is_one))
+        });
+    }
 }
 
 #[cfg(test)]

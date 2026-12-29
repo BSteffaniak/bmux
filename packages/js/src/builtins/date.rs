@@ -226,7 +226,7 @@ const fn make_date(day: f64, time: f64) -> f64 {
 }
 
 /// `TimeClip`.
-fn time_clip(t: f64) -> f64 {
+pub fn time_clip(t: f64) -> f64 {
     if !t.is_finite() || t.abs() > 8.64e15 {
         return f64::NAN;
     }

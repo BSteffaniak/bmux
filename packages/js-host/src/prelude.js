@@ -1,14 +1,16 @@
 // The classes of the web platform a script expects without a document. `(natives, global)` is
 // called once, before any script; `natives` are the functions of data.rs. Returns what the host
 // keeps: `show`, the symbol whose method tells the inspector how to show an object (`[name, object]`
-// or `[name, array of pairs]`), `listenersOf`, for Node's `events`, `later`, for `process`, and
-// `extendClones` and `clone`, for classes that are made later.
+// or `[name, array of pairs]`), `listenersOf`, for Node's `events`, `countOf` and
+// `copyOf`, for ports, `later`, for `process`,
+// `extendClones` and `clone`, for classes that are made later, and `told`, which names what cannot be
+// cloned.
 (function (natives, global) {
   "use strict";
   // Built-ins as they are now: scripts may replace them later.
-  const { parseUrl, setUrl, formParse, formSerialize, encode, encodingFor, decode, cloneKind } = natives;
+  const { parseUrl, setUrl, formParse, formSerialize, encode, encodingFor, decode, copy, isArrayBuffer, isUint8Array } = natives;
   const uncurry = Function.prototype.bind.bind(Function.prototype.call);
-  const { defineProperty, setPrototypeOf, keys: objectKeys } = Object;
+  const { defineProperty, setPrototypeOf } = Object;
   const { from: arrayFrom, isArray } = Array;
   const wellFormed = uncurry(String.prototype.toWellFormed);
   const usv = (value) => wellFormed(`${value}`);
@@ -27,8 +29,18 @@
     SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23,
     InvalidNodeTypeError: 24, DataCloneError: 25,
   };
+  let copyException;
   class DOMException extends Error {
     #name;
+    static {
+      // Another one, or nothing for anything else.
+      copyException = (value) => {
+        if (!(#name in value)) return undefined;
+        const made = new DOMException(value.message, value.#name);
+        defineProperty(made, "stack", { value: value.stack, writable: true, configurable: true });
+        return made;
+      };
+    }
     constructor(message = "", options = "Error") {
       super(`${message}`);
       const named = options !== null && typeof options === "object";
@@ -211,7 +223,7 @@
   // ---------- text encoding ----------
   const bytesOf = (input) => {
     if (input === undefined) return new Uint8Array(0);
-    if (ArrayBuffer.isView(input) || cloneKind(input) === "buffer") return input;
+    if (ArrayBuffer.isView(input) || isArrayBuffer(input)) return input;
     if (typeof SharedArrayBuffer === "function" && input instanceof SharedArrayBuffer) return new Uint8Array(input);
     throw new TypeError("The input must be an ArrayBuffer or a view of one");
   };
@@ -219,7 +231,7 @@
     get encoding() { return "utf-8"; }
     encode(input = "") { return encode(`${input}`); }
     encodeInto(source, destination) {
-      if (cloneKind(destination) !== "view" || Object.prototype.toString.call(destination) !== "[object Uint8Array]") {
+      if (!isUint8Array(destination)) {
         throw new TypeError("TextEncoder.encodeInto: the destination must be a Uint8Array");
       }
       source = `${source}`;
@@ -293,134 +305,66 @@
   define("TextDecoder", TextDecoder);
 
   // ---------- structuredClone (HTML's StructuredSerializeWithTransfer and back) ----------
-  const getter = (prototype, name) => uncurry(Object.getOwnPropertyDescriptor(prototype, name).get);
-  const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
-  const viewName = getter(typedArray, Symbol.toStringTag);
-  const viewBuffer = getter(typedArray, "buffer"), viewOffset = getter(typedArray, "byteOffset"), viewLength = getter(typedArray, "length");
-  const dataBuffer = getter(DataView.prototype, "buffer"), dataOffset = getter(DataView.prototype, "byteOffset"), dataLength = getter(DataView.prototype, "byteLength");
-  const time = uncurry(Date.prototype.getTime), sliceBuffer = uncurry(ArrayBuffer.prototype.slice), transfer = uncurry(ArrayBuffer.prototype.transfer);
-  const detached = getter(ArrayBuffer.prototype, "detached");
-  const source = getter(RegExp.prototype, "source"), flags = getter(RegExp.prototype, "flags");
-  const eachOfMap = uncurry(Map.prototype.forEach), eachOfSet = uncurry(Set.prototype.forEach);
-  const mapGet = uncurry(Map.prototype.get), mapHas = uncurry(Map.prototype.has), mapSet = uncurry(Map.prototype.set), setAdd = uncurry(Set.prototype.add);
-  const valueOf = { boolean: uncurry(Boolean.prototype.valueOf), number: uncurry(Number.prototype.valueOf), string: uncurry(String.prototype.valueOf), bigint: uncurry(BigInt.prototype.valueOf) };
-  const functionText = uncurry(Function.prototype.toString), hasOwn = Object.hasOwn;
-  const errors = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
-  const views = { __proto__: null };
-  for (const name of ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array", "Float16Array", "Float32Array", "Float64Array"]) views[name] = global[name];
+  // The host does it (copies.rs), but for what only scripts know.
+  const functionText = uncurry(Function.prototype.toString), textOf = uncurry(Object.prototype.toString);
+  const { toString } = Object.prototype;
+  const { getOwnPropertyDescriptor, getPrototypeOf } = Object;
+  // A value that cannot be copied, as V8 names it.
+  const told = (value) => {
+    if (typeof value === "symbol") return String(value);
+    if (typeof value === "function") return functionText(value);
+    if (natives.isProxy(value)) return isArray(value) ? "[object Array]" : "#<Object>";
+    if (value.toString !== toString) return textOf(value);
+    for (let at = value; at; at = getPrototypeOf(at)) {
+      const own = getOwnPropertyDescriptor(at, "constructor");
+      if (!own) continue;
+      if (typeof own.value === "function" && own.value.name) return `#<${own.value.name}>`;
+      return textOf(value);
+    }
+    return "#<Object>";
+  };
+  const refuse = (what, isText) => new DOMException(isText ? what : `${told(what)} could not be cloned.`, "DataCloneError");
   // For classes that are made later. Those of the first list clone an object, throw if that must not
   // be, or return nothing if they do not know it; those of the second return `[new object, function
   // that moves]` for one that can be transferred.
   const cloners = [], movers = [];
-  const uncloneable = (what) => new DOMException(`${what} could not be cloned.`, "DataCloneError");
-
-  const clone = (value, seen) => {
-    if (typeof value === "symbol") throw uncloneable(String(value));
-    if (typeof value === "function") throw uncloneable(functionText(value));
-    if (value === null || typeof value !== "object") return value;
-    if (mapHas(seen, value)) return mapGet(seen, value);
-    const keep = (copy) => { mapSet(seen, value, copy); return copy; };
-    switch (cloneKind(value)) {
-      case "object": {
-        for (let i = 0; i < cloners.length; i++) {
-          const made = cloners[i](value);
-          if (made !== undefined) return keep(made);
-        }
-        const copy = keep({});
-        for (const key of objectKeys(value)) {
-          if (hasOwn(value, key)) defineProperty(copy, key, { value: clone(value[key], seen), writable: true, enumerable: true, configurable: true });
-        }
-        return copy;
-      }
-      case "array": {
-        const copy = keep([]);
-        copy.length = value.length;
-        for (const key of objectKeys(value)) {
-          if (hasOwn(value, key)) defineProperty(copy, key, { value: clone(value[key], seen), writable: true, enumerable: true, configurable: true });
-        }
-        return copy;
-      }
-      case "map": {
-        const copy = keep(new Map());
-        const entries = [];
-        eachOfMap(value, (v, k) => { entries[entries.length] = [k, v]; });
-        for (let i = 0; i < entries.length; i++) mapSet(copy, clone(entries[i][0], seen), clone(entries[i][1], seen));
-        return copy;
-      }
-      case "set": {
-        const copy = keep(new Set());
-        const entries = [];
-        eachOfSet(value, (v) => { entries[entries.length] = v; });
-        for (let i = 0; i < entries.length; i++) setAdd(copy, clone(entries[i], seen));
-        return copy;
-      }
-      case "date": return keep(new Date(time(value)));
-      case "regexp": return keep(new RegExp(source(value), flags(value)));
-      case "boxed": {
-        for (const type in valueOf) {
-          try { return keep(Object(valueOf[type](value))); } catch {}
-        }
-        throw uncloneable("#<Object>");
-      }
-      case "error": {
-        const name = value.name === undefined ? "Error" : `${value.name}`;
-        const message = hasOwn(value, "message") ? `${value.message}` : undefined;
-        const copy = keep(new (errors[name] ?? Error)(message));
-        const stack = value.stack;
-        if (typeof stack === "string") defineProperty(copy, "stack", { value: stack, writable: true, configurable: true });
-        if (hasOwn(value, "cause")) defineProperty(copy, "cause", { value: clone(value.cause, seen), writable: true, configurable: true });
-        return copy;
-      }
-      case "buffer":
-        if (detached(value)) throw uncloneable("A detached ArrayBuffer");
-        return keep(value.resizable ? sliceResizable(value) : sliceBuffer(value, 0));
-      case "shared": return keep(natives.shareAgain(value));
-      case "view": {
-        const buffer = clone(viewBuffer(value), seen);
-        return keep(new views[viewName(value)](buffer, viewOffset(value), viewLength(value)));
-      }
-      case "dataview": {
-        const buffer = clone(dataBuffer(value), seen);
-        return keep(new DataView(buffer, dataOffset(value), dataLength(value)));
-      }
-      default: throw uncloneable(`#<${value.constructor?.name || "Object"}>`);
+  const cloneOwn = (value) => {
+    for (let i = 0; i < cloners.length; i++) {
+      const made = cloners[i](value);
+      if (made !== undefined) return made;
     }
-  };
-  const sliceResizable = (buffer) => {
-    const copy = new ArrayBuffer(buffer.byteLength, { maxByteLength: buffer.maxByteLength });
-    new Uint8Array(copy).set(new Uint8Array(buffer));
-    return copy;
+    if (value instanceof URL || value instanceof URLSearchParams) throw new DOMException("Cannot clone object of unsupported type.", "DataCloneError");
+    return copyException(value);
   };
   // A clone of `value`, and what became of those in `list`, which are transferred.
+  const copyOf = (value) => copy(value, cloneOwn, refuse);
   const cloneWith = (value, list) => {
-    const seen = new Map(), buffers = [], moves = [];
+    if (list.length === 0) return [copyOf(value), list];
+    const known = new Map(), buffers = [], moves = [];
     for (const item of list) {
-      const isBuffer = cloneKind(item) === "buffer";
-      if ((isBuffer && detached(item)) || mapHas(seen, item)) throw new DOMException("An ArrayBuffer is detached or listed twice", "DataCloneError");
+      const isBuffer = isArrayBuffer(item);
+      if (isBuffer && item.detached) throw new DOMException("Cannot transfer object of unsupported type.", "DataCloneError");
+      if (known.has(item)) throw new DOMException(isBuffer ? "Transfer list contains duplicate ArrayBuffer" : "Transfer list contains duplicate host object", "DataCloneError");
       if (isBuffer) {
         buffers[buffers.length] = item;
-        mapSet(seen, item, null);
+        known.set(item, undefined);
         continue;
       }
       let move;
       for (let i = 0; i < movers.length && move === undefined; i++) move = movers[i](item);
       if (move === undefined) throw new DOMException("Found invalid value in transferList.", "DataCloneError");
-      mapSet(seen, item, move[0]);
+      known.set(item, move[0]);
       moves[moves.length] = move[1];
     }
-    // Cloned first (as copies), so a failure transfers nothing.
-    for (const item of buffers) mapSet(seen, item, sliceBuffer(item, 0));
-    const copy = clone(value, seen);
-    for (const item of buffers) transfer(item);
+    const made = copy(value, (one) => known.get(one) ?? cloneOwn(one), refuse, ...buffers);
     for (const move of moves) move();
-    const moved = [];
-    for (const item of list) moved[moved.length] = mapGet(seen, item);
-    return [copy, moved];
+    for (let i = 0; i < buffers.length; i++) known.set(buffers[i], made[i + 1]);
+    return [buffers.length > 0 ? made[0] : made, list.map((item) => known.get(item))];
   };
   define("structuredClone", function structuredClone(value, options = undefined) {
     if (arguments.length < 1) throw missing("structuredClone", 1, 0);
     const list = options?.transfer === undefined ? [] : arrayFrom(options.transfer);
-    return list.length === 0 ? clone(value, new Map()) : cloneWith(value, list)[0];
+    return cloneWith(value, list)[0];
   });
 
   // ---------- base64 ----------
@@ -491,11 +435,19 @@
   const apply = Reflect.apply;
   let handler; // Sets or reads the listener behind an `on...` property.
   let listenersOf; // The functions that listen to a type of event.
+  // For ports: how many listen to a type of event.
+  let countOf;
   class EventTarget {
     // By type, in the order they were added.
     #listeners = [];
     static {
       listenersOf = (target, type) => target.#listeners.filter((l) => l.type === type).map((l) => l.callback);
+      countOf = (target, type) => {
+        const all = target.#listeners;
+        let count = 0;
+        for (let i = 0; i < all.length; i++) if (all[i].type === type) count++;
+        return count;
+      };
       handler = (target, type, ...value) => {
         const at = target.#listeners.findIndex((l) => l.type === type && l.property);
         if (value.length === 0) return at < 0 ? null : target.#listeners[at].callback;
@@ -634,7 +586,7 @@
   };
 
   return {
-    show, listenersOf, later, clone: cloneWith,
+    show, listenersOf, countOf, copyOf, later, told, clone: cloneWith,
     extendClones(clone, move = undefined) {
       cloners[cloners.length] = clone;
       if (move !== undefined) movers[movers.length] = move;
