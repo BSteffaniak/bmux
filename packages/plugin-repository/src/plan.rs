@@ -8,12 +8,12 @@ use bmux_plugin_sdk::definition::ComponentRole;
 use iroh_base::PublicKey;
 
 use crate::catalog::{
-    Availability, LoadedRepository, capabilities, choose_artifacts, components, current_version,
+    Availability, ChosenFiles, LoadedRepository, capabilities, choose_files, current_version,
     dependencies, origin_id, replaces,
 };
 use crate::error::{Error, Result};
 use crate::files::FilesIndex;
-use crate::index::{self, Artifact, Dependency, Expected, Refusal, Release};
+use crate::index::{self, Artifact, Dependency, Expected, Refusal, Release, ResourceArchive};
 use crate::location::{PluginFiles, RepositoryLocation};
 use crate::repositories::{Inner, PluginRepositories, RepositoryInfo};
 use crate::state::Repository;
@@ -90,7 +90,7 @@ pub struct InstallPlan {
     pub unchanged: Vec<String>,
     /// Why the plan cannot be installed; empty when it can.
     pub conflicts: Vec<Conflict>,
-    /// Bytes to download: the libraries that are not installed yet.
+    /// Bytes to download: the files that are not installed yet.
     pub download_bytes: u64,
     /// The plain files it installs from. Staging remembers their place.
     pub(crate) files: Option<FilesIndex>,
@@ -122,7 +122,9 @@ pub struct PlannedPlugin {
     pub dependencies: Vec<Dependency>,
     /// Whether a running host may replace or remove the plugin.
     pub live_reload: bool,
+    /// None for a package of resource files alone, which runs no code.
     pub components: Vec<PlannedComponent>,
+    pub resources: Option<PlannedResources>,
     pub(crate) source: PlanSource,
 }
 
@@ -143,11 +145,21 @@ pub struct PlannedComponent {
     pub installed: bool,
 }
 
+/// The archive of a release's resource files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedResources {
+    pub size: u64,
+    pub sha256: String,
+    /// Whether the files are already installed, so nothing is downloaded.
+    pub installed: bool,
+}
+
 /// What a plan was made from; staging refuses it once this has changed.
 #[derive(Debug, Clone)]
 pub struct PlanSource {
     pub release: Release,
     pub artifacts: Vec<Artifact>,
+    pub resources: Option<ResourceArchive>,
     pub key: Option<PublicKey>,
     pub revision: Option<u64>,
     /// The version staging installs.
@@ -318,7 +330,7 @@ struct Current {
 struct Choice<'a> {
     repository: &'a LoadedRepository,
     release: &'a Release,
-    artifacts: Vec<&'a Artifact>,
+    files: ChosenFiles<'a>,
     newest: &'a str,
 }
 
@@ -626,7 +638,7 @@ impl<'a> Resolver<'a> {
         releases.sort_by(|left, right| version::compare(&right.version, &left.version));
         let Some(newest) = releases
             .iter()
-            .find(|release| choose_artifacts(release, &self.inner.config, only).is_ok())
+            .find(|release| choose_files(release, &self.inner.config, only).is_ok())
             .or_else(|| releases.first())
         else {
             return Err(Conflict::NotFound {
@@ -640,8 +652,8 @@ impl<'a> Resolver<'a> {
             .copied()
             .filter(|release| fits(&release.version))
         {
-            match choose_artifacts(release, &self.inner.config, only) {
-                Ok(artifacts) => {
+            match choose_files(release, &self.inner.config, only) {
+                Ok(files) => {
                     let current = self.installed.get(id).filter(|current| {
                         origin_id(&current.version) == Some(repository.info.id.as_str())
                     });
@@ -658,7 +670,7 @@ impl<'a> Resolver<'a> {
                     return Ok(Some(Choice {
                         repository,
                         release,
-                        artifacts,
+                        files,
                         newest: &newest.version,
                     }));
                 }
@@ -824,11 +836,13 @@ impl<'a> Resolver<'a> {
                 continue;
             };
             if let Some(step) = self.step(&id, &choice) {
-                plan.download_bytes += step
-                    .components
-                    .iter()
-                    .filter(|component| !component.installed)
-                    .map(|component| component.size)
+                let libraries = step.components.iter();
+                let resources = step.resources.iter();
+                plan.download_bytes += libraries
+                    .map(|component| (component.size, component.installed))
+                    .chain(resources.map(|files| (files.size, files.installed)))
+                    .filter(|(_, installed)| !installed)
+                    .map(|(size, _)| size)
                     .sum::<u64>();
                 plan.steps.push(step);
             }
@@ -850,9 +864,10 @@ impl<'a> Resolver<'a> {
         let Choice {
             repository: LoadedRepository { info, index },
             release,
-            artifacts,
+            files,
             newest,
         } = choice;
+        let artifacts = &files.artifacts;
         let current = self.installed.get(id);
         let request = self.requests.get(id);
         let same_origin =
@@ -860,14 +875,14 @@ impl<'a> Resolver<'a> {
         let exact = request.is_some_and(|request| request.version.is_some());
         if let Some(current) = current
             && same_origin
-            && !replaces(release, artifacts, &current.version)
+            && !replaces(release, files, &current.version)
             && !(exact && release.version != current.version.version)
         {
             return None;
         }
         let selected = SelectedVersion {
             version: release.version.clone(),
-            components: components(artifacts),
+            components: files.components(),
             origin: Some(SelectionOrigin {
                 repository: info.id.clone(),
                 url: info.location.to_string(),
@@ -877,10 +892,13 @@ impl<'a> Resolver<'a> {
                 .first()
                 .map(|artifact| artifact.compatibility.clone()),
             only: self.only(id).filter(|only| {
-                release
-                    .artifacts
-                    .iter()
-                    .any(|artifact| artifact.component != *only)
+                // Files alone are there for a component too when they are for
+                // that of another machine's server.
+                release.artifacts.is_empty()
+                    || release
+                        .artifacts
+                        .iter()
+                        .any(|artifact| artifact.component != *only)
             }),
         };
         let declared = |capability: &String| {
@@ -919,12 +937,18 @@ impl<'a> Resolver<'a> {
                     installed: self.inner.is_intact(id, release, artifact),
                 })
                 .collect(),
+            resources: files.resources.map(|archive| PlannedResources {
+                size: archive.size,
+                sha256: archive.sha256.clone(),
+                installed: self.inner.has_resources(id, &release.version, archive),
+            }),
             source: PlanSource {
                 release: (*release).clone(),
                 artifacts: artifacts
                     .iter()
                     .map(|artifact| (*artifact).clone())
                     .collect(),
+                resources: files.resources.cloned(),
                 key: info.key,
                 revision: info.revision,
                 selected,

@@ -66,6 +66,8 @@ async fn a_packaged_plugin_is_published_and_installed_over_http() {
             name: "Examples".into(),
             description: String::new(),
             publisher: "Example".into(),
+            resources: Vec::new(),
+            check: None,
             revision: None,
             lifetime: Duration::from_secs(60),
             successor: None,

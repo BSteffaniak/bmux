@@ -77,6 +77,37 @@ pub struct Release {
     #[serde(default)]
     pub live_reload: bool,
     pub artifacts: Vec<Artifact>,
+    /// Files that are no libraries, for every system. A release may have only
+    /// these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<ResourceArchive>,
+}
+
+/// The archive of a release's resource files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceArchive {
+    /// As [`Artifact::file`].
+    pub file: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// The payload as it is written: releases with resource files apart from the
+/// others. Hosts from before there were any skip that list; they would refuse
+/// an index with a release that has no libraries, and install one that has some
+/// without its files.
+#[derive(Serialize)]
+struct Payload<'a> {
+    #[serde(flatten)]
+    index: &'a Index,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    resource_releases: Vec<Release>,
+}
+
+#[derive(Deserialize)]
+struct ResourceReleases {
+    #[serde(default)]
+    resource_releases: Vec<Release>,
 }
 
 /// Another plugin a release needs, or accepts only in some versions.
@@ -235,6 +266,19 @@ impl Verified {
             return Err(unsupported(format));
         }
         let mut index: Index = serde_json::from_str(&self.payload).map_err(index_error)?;
+        let ResourceReleases { resource_releases } =
+            serde_json::from_str(&self.payload).map_err(index_error)?;
+        if index
+            .plugins
+            .iter()
+            .any(|release| release.resources.is_some())
+            || resource_releases
+                .iter()
+                .any(|release| release.resources.is_none())
+        {
+            return Err(index_error("a release is in the wrong list"));
+        }
+        index.plugins.extend(resource_releases);
         index.validate()?;
         Ok(index)
     }
@@ -255,7 +299,15 @@ pub fn sign_index(index: &Index, keys: &[SecretKey]) -> Result<Vec<u8>> {
     }
     let mut index = index.clone();
     index.validate()?;
-    let payload = serde_json::to_string(&index).map_err(index_error)?;
+    let (resource_releases, plugins) = std::mem::take(&mut index.plugins)
+        .into_iter()
+        .partition(|release| release.resources.is_some());
+    index.plugins = plugins;
+    let payload = Payload {
+        index: &index,
+        resource_releases,
+    };
+    let payload = serde_json::to_string(&payload).map_err(index_error)?;
     let message = message(&payload);
     let signatures = keys
         .iter()
@@ -362,7 +414,23 @@ impl Release {
             }
         }
         if self.artifacts.is_empty() {
-            return fail("no artifacts");
+            if self.resources.is_none() {
+                return fail("no artifacts");
+            }
+            // Files ask for nothing and nothing has to restart for them.
+            if !self.capabilities.is_empty()
+                || !self.optional_capabilities.is_empty()
+                || !self.live_reload
+            {
+                return fail("only resource files, but asks for what a library would");
+            }
+        }
+        if self
+            .resources
+            .as_ref()
+            .is_some_and(|archive| !archive.is_valid())
+        {
+            return fail("invalid resource files");
         }
         let mut seen = BTreeSet::new();
         for artifact in &self.artifacts {
@@ -378,14 +446,26 @@ impl Release {
     }
 }
 
+impl ResourceArchive {
+    fn is_valid(&self) -> bool {
+        self.size > 0 && is_digest(&self.sha256) && is_file(&self.file)
+    }
+}
+
+fn is_digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A file name beside the index or an address.
+fn is_file(file: &str) -> bool {
+    is_file_name(file) || (file.len() <= 2_000 && location::http_url(file).is_some())
+}
+
 impl Artifact {
     fn is_valid(&self) -> bool {
-        let digest = |text: &str| {
-            text.len() == 64
-                && text
-                    .bytes()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        };
         let compatibility = &self.compatibility;
         !self.target.is_empty()
             && self.target.len() <= 100
@@ -394,13 +474,12 @@ impl Artifact {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
             && self.size > 0
-            && digest(&self.library_sha256)
-            && digest(&self.declaration_sha256)
+            && is_digest(&self.library_sha256)
+            && is_digest(&self.declaration_sha256)
             && !compatibility.is_empty()
             && compatibility.len() <= 200
             && compatibility.bytes().all(|byte| byte.is_ascii_graphic())
-            && (is_file_name(&self.file)
-                || (self.file.len() <= 2_000 && location::http_url(&self.file).is_some()))
+            && is_file(&self.file)
     }
 }
 
@@ -417,12 +496,16 @@ pub fn is_file_name(name: &str) -> bool {
 /// A plugin id that is also a safe directory name on every system: Windows
 /// drops a trailing dot and reserves device names, with any extension.
 pub fn is_valid_id(id: &str) -> bool {
-    let stem = id.split('.').next().unwrap_or_default();
-    let device = matches!(stem, "con" | "prn" | "aux" | "nul")
+    id.len() <= 128 && !id.ends_with('.') && !is_device_name(id) && PluginId::new(id).is_ok()
+}
+
+/// Whether Windows takes the lowercase `name` for a device.
+pub fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default();
+    matches!(stem, "con" | "prn" | "aux" | "nul")
         || (stem.len() == 4
             && (stem.starts_with("com") || stem.starts_with("lpt"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    id.len() <= 128 && !id.ends_with('.') && !device && PluginId::new(id).is_ok()
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -460,6 +543,7 @@ mod tests {
                     abi_capabilities: 31,
                     compatibility: "build-1".into(),
                 }],
+                resources: None,
             }],
         }
     }

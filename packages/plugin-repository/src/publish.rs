@@ -1,4 +1,4 @@
-//! Publishing a repository: digest-named libraries and a signed index.
+//! Publishing a repository: digest-named files and a signed index.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,13 +15,14 @@ use crate::error::{Error, Result, io};
 use crate::fetch::Fetcher;
 use crate::index::{
     self, Artifact, DESCRIPTION_CHARS, Expected, INDEX_FILE, INDEX_FORMAT, Index, NAME_CHARS,
-    Refusal, Release, is_file_name, sign_index,
+    Refusal, Release, ResourceArchive, is_file_name, sign_index,
 };
 use crate::inspect::{LibraryFacts, inspect, verify_library};
 use crate::install::make_readable;
 use crate::key::fingerprint;
 use crate::location::RepositoryLocation;
 use crate::lock::FileLock;
+use crate::resources::{ResourceCheck, ResourceFacts, ResourceFiles, verify_archive};
 use crate::text::clean;
 
 /// What to publish, and as what.
@@ -32,6 +33,12 @@ pub struct PublishOptions {
     /// The installed layouts to publish the active plugins of, one or more per
     /// target.
     pub sources: Vec<PublishSource>,
+    /// Folders of resource files to publish, each with a `plugin.toml` that says
+    /// whose they are. They join the libraries of the same id and version, or are
+    /// a package of their own, which runs no code. Hidden files are left out.
+    pub resources: Vec<PathBuf>,
+    /// Looks at each of these folders before anything is written.
+    pub check: Option<ResourceCheck>,
     /// The repository's name and description.
     pub name: String,
     pub description: String,
@@ -60,7 +67,8 @@ pub enum Keep {
     #[default]
     Nothing,
     Everything,
-    /// Those for host builds with these compatibility strings.
+    /// Those for host builds with these compatibility strings, and every package
+    /// of resource files alone, which is for no build in particular.
     Builds(Vec<String>),
 }
 
@@ -82,19 +90,23 @@ pub struct PublishReport {
     /// Unix seconds.
     pub expires_at: u64,
     pub releases: usize,
-    /// The library files the index names, sorted. Upload these before the index.
+    /// The files the index names, sorted. Upload these before the index.
     pub files: Vec<String>,
-    /// Libraries of the previous index that are not in the output folder, so
+    /// Files of the previous index that are not in the output folder, so
     /// could not be checked. They must still be where the repository is served.
     pub unchecked: Vec<String>,
     pub index: PathBuf,
+    /// What [`PublishOptions::check`] had to say about folders it did not refuse.
+    pub notes: Vec<String>,
     /// Fingerprints of the keys that signed the index.
     pub signed_by: Vec<String>,
 }
 
-/// Write a repository folder: the libraries, named by digest, and then the
-/// signed index. Everything the index says about a plugin except its publisher
-/// comes from the record inside its library.
+/// Write a repository folder: the libraries and archives of resource files,
+/// named by digest, and then the signed index.
+///
+/// Everything the index says about a plugin except its publisher comes from the record inside its library, or
+/// from the `plugin.toml` of a package without one.
 ///
 /// The result is read back the way a host reads it before the index replaces the
 /// previous one. No keys make an unsigned repository, which hosts accept only as
@@ -103,7 +115,8 @@ pub struct PublishReport {
 /// # Errors
 ///
 /// Fails for a source that is not a valid installed layout, for libraries of one
-/// plugin version that disagree with each other, for a revision that does not
+/// plugin version that disagree with each other, for resource files that are
+/// not acceptable or do not pass [`PublishOptions::check`], for a revision that does not
 /// exceed the previous one, and for files that cannot be written. The previous
 /// index stays then.
 pub async fn publish(options: PublishOptions, keys: Vec<SecretKey>) -> Result<PublishReport> {
@@ -113,6 +126,8 @@ pub async fn publish(options: PublishOptions, keys: Vec<SecretKey>) -> Result<Pu
 }
 
 fn run(options: &PublishOptions, keys: &[SecretKey]) -> Result<PublishReport> {
+    let mut notes = Vec::new();
+    let resources = read_resources(options, &mut notes)?;
     let output = &options.output;
     fs::create_dir_all(output).map_err(io(output))?;
     let output = &output.canonicalize().map_err(io(output))?;
@@ -137,13 +152,18 @@ fn run(options: &PublishOptions, keys: &[SecretKey]) -> Result<PublishReport> {
             }
         }
     }
+    for (files, facts) in &resources {
+        add_resources(&mut releases, output, options, files, facts)?;
+    }
     for mut release in previous.into_iter().flat_map(|index| index.plugins) {
+        let only_files = release.artifacts.is_empty();
         release.artifacts.retain(|artifact| match &options.keep {
             Keep::Nothing => false,
             Keep::Everything => true,
             Keep::Builds(builds) => builds.contains(&artifact.compatibility),
         });
-        if !release.artifacts.is_empty() {
+        // Files whose libraries are gone are no package of their own.
+        if !release.artifacts.is_empty() || (only_files && options.keep != Keep::Nothing) {
             keep_release(&mut releases, release);
         }
     }
@@ -193,6 +213,7 @@ fn run(options: &PublishOptions, keys: &[SecretKey]) -> Result<PublishReport> {
         files,
         unchecked,
         index: path,
+        notes,
         signed_by: keys.iter().map(|key| fingerprint(&key.public())).collect(),
     })
 }
@@ -273,7 +294,70 @@ fn add_library(
         compatibility: facts.compatibility(&source.compatibility),
     };
     list_library(releases, &facts, &options.publisher, artifact.clone()).map_err(refuse)?;
-    write_library(output, &artifact, &bytes)
+    write_file(output, &artifact.file, &bytes)
+}
+
+/// Read and check every folder of resource files, adding what there is to know
+/// about them to `notes`.
+fn read_resources(
+    options: &PublishOptions,
+    notes: &mut Vec<String>,
+) -> Result<Vec<(ResourceFiles, ResourceFacts)>> {
+    let mut read: Vec<(ResourceFiles, ResourceFacts)> = Vec::new();
+    for folder in &options.resources {
+        let refuse = |reason: String| refuse(format!("{}: {reason}", folder.display()));
+        let files = ResourceFiles::read(folder).map_err(|error| refuse(error.to_string()))?;
+        let facts = files.facts().map_err(|error| refuse(error.to_string()))?;
+        if let Some(ResourceCheck(check)) = options.check {
+            let known = check(files.files()).map_err(refuse)?;
+            notes.extend(known.iter().map(|note| format!("{}: {note}", facts.id)));
+        }
+        if read
+            .iter()
+            .any(|(_, other)| (&other.id, &other.version) == (&facts.id, &facts.version))
+        {
+            return Err(refuse(format!(
+                "another folder has the files of '{}' {} too",
+                facts.id, facts.version
+            )));
+        }
+        read.push((files, facts));
+    }
+    Ok(read)
+}
+
+/// Write the archive of `files` into `output` and list it.
+fn add_resources(
+    releases: &mut BTreeMap<(String, String), Release>,
+    output: &Path,
+    options: &PublishOptions,
+    files: &ResourceFiles,
+    facts: &ResourceFacts,
+) -> Result<()> {
+    let bytes = files.archive();
+    let sha256 = switchy_digest::sha256_hex(&bytes);
+    let archive = ResourceArchive {
+        file: format!("{sha256}.tar"),
+        size: bytes.len() as u64,
+        sha256,
+    };
+    let release = releases
+        .entry((facts.id.clone(), facts.version.clone()))
+        .or_insert_with(|| Release {
+            id: facts.id.clone(),
+            version: facts.version.clone(),
+            name: facts.name.clone(),
+            description: facts.description.clone(),
+            publisher: options.publisher.clone(),
+            capabilities: Vec::new(),
+            optional_capabilities: Vec::new(),
+            dependencies: facts.dependencies.clone(),
+            live_reload: true,
+            artifacts: Vec::new(),
+            resources: None,
+        });
+    release.resources = Some(archive.clone());
+    write_file(output, &archive.file, &bytes)
 }
 
 /// Add `artifact`, the library that says `facts`, to the release it is of.
@@ -295,6 +379,7 @@ pub fn list_library(
         dependencies: facts.dependencies.clone(),
         live_reload: facts.live_reload,
         artifacts: Vec::new(),
+        resources: None,
     };
     let listed = releases
         .entry((release.id.clone(), release.version.clone()))
@@ -343,6 +428,7 @@ fn keep_release(releases: &mut BTreeMap<(String, String), Release>, previous: Re
         description: clean(&release.description, DESCRIPTION_CHARS),
         publisher: clean(&release.publisher, NAME_CHARS),
         artifacts: Vec::new(),
+        resources: None,
         ..release.clone()
     };
     if about(release) != about(&previous) {
@@ -360,10 +446,13 @@ fn keep_release(releases: &mut BTreeMap<(String, String), Release>, previous: Re
             .into_iter()
             .filter(|old| !rebuilt.contains(&(old.target.clone(), old.compatibility.clone()))),
     );
+    if release.resources.is_none() {
+        release.resources = previous.resources;
+    }
 }
 
-fn write_library(output: &Path, artifact: &Artifact, bytes: &[u8]) -> Result<()> {
-    let path = output.join(&artifact.file);
+fn write_file(output: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let path = output.join(name);
     match fs::read(&path) {
         Ok(existing) if existing == bytes => return Ok(()),
         // Named by its digest, so a file with other bytes is damaged.
@@ -373,7 +462,7 @@ fn write_library(output: &Path, artifact: &Artifact, bytes: &[u8]) -> Result<()>
     make_readable(&path).map_err(io(&path))
 }
 
-/// Read the new index and its libraries as a host does. Returns the files it
+/// Read the new index and its files as a host does. Returns the files it
 /// names and those that are not in `output`.
 fn check_output(
     output: &Path,
@@ -398,15 +487,24 @@ fn check_output(
     let mut files = Vec::new();
     let mut unchecked = Vec::new();
     for release in &index.plugins {
-        for artifact in &release.artifacts {
-            files.push(artifact.file.clone());
-            let path = output.join(&artifact.file);
-            if is_file_name(&artifact.file) && path.is_file() {
-                let library = fs::read(&path).map_err(io(&path))?;
-                verify_library(&library, release, artifact)?;
-            } else {
-                unchecked.push(artifact.file.clone());
+        let mut read = |file: &String| {
+            files.push(file.clone());
+            let path = output.join(file);
+            if is_file_name(file) && path.is_file() {
+                return fs::read(&path).map(Some).map_err(io(&path));
             }
+            unchecked.push(file.clone());
+            Ok(None)
+        };
+        for artifact in &release.artifacts {
+            if let Some(library) = read(&artifact.file)? {
+                verify_library(&library, release, artifact)?;
+            }
+        }
+        if let Some(archive) = &release.resources
+            && let Some(bytes) = read(&archive.file)?
+        {
+            verify_archive(&bytes, release, archive)?;
         }
     }
     files.sort();

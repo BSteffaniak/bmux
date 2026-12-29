@@ -68,6 +68,17 @@ pub enum Error {
         plugin_id: String,
         field: &'static str,
     },
+    #[error(
+        "the resource files of '{plugin_id}' disagree with the repository index about its {field}"
+    )]
+    ResourceRecord {
+        plugin_id: String,
+        field: &'static str,
+    },
+    #[error("the resource files are not acceptable: {0}")]
+    Resources(String),
+    #[error("the installed resource files of '{0}' are damaged")]
+    DamagedResources(String),
     #[error("the library is not a packaged plugin: {0}")]
     Library(String),
     #[error("the plugin '{0}' is not installed")]

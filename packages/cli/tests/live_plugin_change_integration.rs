@@ -851,6 +851,8 @@ impl Repository {
                 name: "Test plugins".to_owned(),
                 description: "What this test publishes".to_owned(),
                 publisher: "The test".to_owned(),
+                resources: Vec::new(),
+                check: None,
                 revision: None,
                 lifetime: Duration::from_hours(1),
                 successor: None,

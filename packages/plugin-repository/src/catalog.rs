@@ -11,7 +11,7 @@ use bmux_plugin_sdk::definition::ComponentRole;
 
 use crate::config::Config;
 use crate::error::Result;
-use crate::index::{Artifact, Dependency, Index, Release};
+use crate::index::{Artifact, Dependency, Index, Release, ResourceArchive};
 use crate::repositories::{Inner, PluginRepositories, RepositoryInfo};
 use crate::version;
 
@@ -55,9 +55,13 @@ pub struct PluginListing {
     pub dependencies: Vec<Dependency>,
     /// Whether a running host may replace or remove the plugin.
     pub live_reload: bool,
+    /// None for a package of resource files alone, which runs no code.
     pub components: Vec<ComponentRole>,
-    /// The size of the libraries this host would use, when it can.
+    /// The size of the libraries this host would use, when it can, and of the
+    /// resource files.
     pub download_bytes: Option<u64>,
+    /// The size of the resource files, if there are some.
+    pub resource_bytes: Option<u64>,
     pub availability: Availability,
     /// Every version the repository offers, newest first.
     pub versions: Vec<String>,
@@ -226,18 +230,18 @@ impl Inner {
         let only = current.as_ref().and_then(|current| current.only);
         let choices = releases
             .iter()
-            .map(|release| (*release, choose_artifacts(release, &self.config, only)));
-        let usable = choices.clone().find(|(_, artifacts)| artifacts.is_ok());
+            .map(|release| (*release, choose_files(release, &self.config, only)));
+        let usable = choices.clone().find(|(_, files)| files.is_ok());
         // There is at least one release: they were grouped by id.
-        let (release, artifacts) = usable
+        let (release, files) = usable
             .or_else(|| choices.clone().next())
             .unwrap_or_else(|| unreachable!("a listed plugin has a release"));
         let bundled = self.config.bundled.contains_key(&release.id);
         let update_available = !bundled
-            && artifacts.as_ref().is_ok_and(|artifacts| {
+            && files.as_ref().is_ok_and(|files| {
                 current.as_ref().is_some_and(|current| {
                     origin_id(current) == Some(info.id.as_str())
-                        && replaces(release, artifacts, current)
+                        && replaces(release, files, current)
                 })
             });
         let components = [ComponentRole::Backend, ComponentRole::Frontend]
@@ -264,11 +268,9 @@ impl Inner {
             dependencies: release.dependencies.clone(),
             live_reload: release.live_reload,
             components,
-            download_bytes: artifacts
-                .as_ref()
-                .ok()
-                .map(|artifacts| artifacts.iter().map(|artifact| artifact.size).sum()),
-            availability: artifacts.err().unwrap_or(Availability::Compatible),
+            download_bytes: files.as_ref().ok().map(ChosenFiles::size),
+            resource_bytes: release.resources.as_ref().map(|archive| archive.size),
+            availability: files.err().unwrap_or(Availability::Compatible),
             versions: releases
                 .iter()
                 .map(|release| release.version.clone())
@@ -296,9 +298,59 @@ fn matches(listing: &PluginListing, words: &[String]) -> bool {
     words.iter().all(|word| text.contains(word))
 }
 
-/// The libraries of `release` this host uses: all of its components, or the
-/// `only` one, for one accepted host build.
-pub fn choose_artifacts<'a>(
+/// The files of a release one host uses.
+#[derive(Debug, Clone)]
+pub struct ChosenFiles<'a> {
+    pub artifacts: Vec<&'a Artifact>,
+    pub resources: Option<&'a ResourceArchive>,
+}
+
+impl ChosenFiles<'_> {
+    fn size(&self) -> u64 {
+        let libraries = self.artifacts.iter().map(|artifact| artifact.size);
+        libraries
+            .chain(self.resources.map(|archive| archive.size))
+            .sum()
+    }
+
+    /// The directory names the files have once installed.
+    pub fn components(&self) -> SelectedComponents {
+        let mut components = SelectedComponents::default();
+        for artifact in &self.artifacts {
+            components.set(artifact.component, artifact.directory());
+        }
+        components.resources = self.resources.map(|archive| archive.sha256.clone());
+        components
+    }
+}
+
+/// The files of `release` this host uses: the libraries of all of its
+/// components, or of the `only` one, for one accepted host build, and the
+/// resource files.
+pub fn choose_files<'a>(
+    release: &'a Release,
+    config: &Config,
+    only: Option<ComponentRole>,
+) -> Result<ChosenFiles<'a>, Availability> {
+    let resources = release.resources.as_ref();
+    if resources.is_some_and(|archive| archive.size > config.limits.resource_bytes) {
+        return Err(Availability::TooLarge);
+    }
+    let wants = |artifact: &Artifact| only.is_none_or(|only| only == artifact.component);
+    let artifacts = if resources.is_some() && !release.artifacts.iter().any(wants) {
+        // Whatever this host uses needs no library here.
+        Vec::new()
+    } else {
+        choose_artifacts(release, config, only)?
+    };
+    Ok(ChosenFiles {
+        artifacts,
+        resources,
+    })
+}
+
+/// The libraries of [`choose_files`].
+fn choose_artifacts<'a>(
     release: &'a Release,
     config: &Config,
     only: Option<ComponentRole>,
@@ -352,20 +404,11 @@ pub fn choose_artifacts<'a>(
     }
 }
 
-/// The directory names `artifacts` have once installed.
-pub fn components(artifacts: &[&Artifact]) -> SelectedComponents {
-    let mut components = SelectedComponents::default();
-    for artifact in artifacts {
-        components.set(artifact.component, artifact.directory());
-    }
-    components
-}
-
 /// Whether `release` is newer than `current`, or a new build of its version.
-pub fn replaces(release: &Release, artifacts: &[&Artifact], current: &SelectedVersion) -> bool {
+pub fn replaces(release: &Release, files: &ChosenFiles<'_>, current: &SelectedVersion) -> bool {
     match version::compare(&release.version, &current.version) {
         Ordering::Greater => true,
-        Ordering::Equal => components(artifacts) != current.components,
+        Ordering::Equal => files.components() != current.components,
         Ordering::Less => false,
     }
 }
@@ -387,6 +430,7 @@ pub fn current_version(plugin: &InstalledPlugin) -> Result<Option<SelectedVersio
         .active
         .iter()
         .map(|artifact| &artifact.version)
+        .chain(plugin.resources.iter().map(|resources| &resources.version))
         .collect();
     if versions.len() > 1 {
         return Err("its components have different versions".into());
@@ -401,6 +445,10 @@ pub fn current_version(plugin: &InstalledPlugin) -> Result<Option<SelectedVersio
             ),
         );
     }
+    components.resources = plugin
+        .resources
+        .as_ref()
+        .map(|resources| resources.archive_sha256.clone());
     Ok(versions.first().map(|version| SelectedVersion {
         version: (*version).clone(),
         components,
@@ -412,10 +460,11 @@ pub fn current_version(plugin: &InstalledPlugin) -> Result<Option<SelectedVersio
 
 /// What an installed plugin's active version depends on.
 pub fn dependencies(plugin: &InstalledPlugin) -> Vec<Dependency> {
-    let mut found: Vec<_> = plugin
-        .active
-        .iter()
-        .filter_map(|artifact| PluginManifest::from_toml_str(&artifact.declaration).ok())
+    let libraries = plugin.active.iter().map(|artifact| &artifact.declaration);
+    let resources = plugin.resources.iter().map(|files| &files.declaration);
+    let mut found: Vec<_> = libraries
+        .chain(resources)
+        .filter_map(|declaration| PluginManifest::from_toml_str(declaration).ok())
         .flat_map(|manifest| manifest.dependencies)
         .map(|dependency| Dependency {
             id: dependency.plugin_id,

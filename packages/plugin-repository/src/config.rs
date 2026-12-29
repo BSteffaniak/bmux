@@ -81,6 +81,8 @@ pub struct BuiltinRepository {
 pub struct Limits {
     pub index_bytes: u64,
     pub library_bytes: u64,
+    /// Of the archive of one release's resource files.
+    pub resource_bytes: u64,
 }
 
 impl Default for Limits {
@@ -88,6 +90,7 @@ impl Default for Limits {
         Self {
             index_bytes: 8 * 1024 * 1024,
             library_bytes: 256 * 1024 * 1024,
+            resource_bytes: crate::resources::MAX_ARCHIVE_BYTES,
         }
     }
 }

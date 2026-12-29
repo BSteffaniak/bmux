@@ -1,7 +1,7 @@
 //! Installing, activating, rolling back and removing plugins.
 //!
 //! Everything that changes the install root holds its lock, so any number of
-//! processes can. Before, libraries are downloaded and checked in memory, then
+//! processes can. Before, libraries and resource files are downloaded and checked in memory, then
 //! prepared in a private directory hidden from readers of the layout; it is
 //! inside the install root so that publishing is a rename within one filesystem.
 
@@ -10,26 +10,29 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bmux_plugin::{
-    ARTIFACT_RECEIPT_FILE, ARTIFACT_RECEIPT_SCHEMA_VERSION, InstalledArtifact,
-    PLUGIN_SELECTION_FILE, PLUGIN_SELECTION_FORMAT, PluginSelection, SelectedComponents,
-    SelectedVersion, discover_installed_plugins, filesystem, read_plugin_selection,
-    selected_version_artifacts,
+    ARTIFACT_RECEIPT_FILE, ARTIFACT_RECEIPT_SCHEMA_VERSION, InstalledArtifact, InstalledResources,
+    PLUGIN_RESOURCES_DIRECTORY, PLUGIN_SELECTION_FILE, PLUGIN_SELECTION_FORMAT, PluginSelection,
+    SelectedComponents, SelectedVersion, discover_installed_plugins, filesystem,
+    read_plugin_selection, selected_version_artifacts, selected_version_resources,
 };
 use bmux_plugin_sdk::definition::ComponentRole;
 use switchy_fs::standard::temp_dir::{Builder, TempDir};
 
 use crate::catalog::current_version;
 use crate::error::{Error, Result, io};
-use crate::index::{Artifact, Release, is_valid_id};
+use crate::index::{Artifact, Release, ResourceArchive, is_valid_id};
 use crate::inspect::{LibraryFacts, verify_library};
 use crate::lock::FileLock;
 use crate::plan::{InstallPlan, PlannedPlugin};
 use crate::repositories::{Inner, PluginRepositories};
+use crate::resources::{ResourceFiles, verify_archive};
 use crate::state::write_json;
 
 const STAGING_PREFIX: &str = ".staging-";
 const LOCK_FILE: &str = ".lock";
 const DECLARATION_FILE: &str = "plugin.toml";
+/// Where in a plugin's directory the parts of its versions are.
+const PLACES: [&str; 3] = ["backend", "frontend", PLUGIN_RESOURCES_DIRECTORY];
 
 /// Plugins that are installed but not active yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +47,8 @@ pub struct StagedPlugin {
     pub version: SelectedVersion,
     /// The installed artifacts, for a running host to load.
     pub artifacts: Vec<InstalledArtifact>,
+    /// The installed resource files, if the version has some.
+    pub resources: Option<InstalledResources>,
     /// The version that is active until [`PluginRepositories::activate`].
     pub replaces: Option<SelectedVersion>,
     /// Whether the plugin lets a running host replace it.
@@ -60,13 +65,15 @@ pub struct Cleanup {
 }
 
 impl PluginRepositories {
-    /// Download and check a plan's libraries and install them without
-    /// activating any: whatever is active stays so, also after a restart.
+    /// Download and check a plan's libraries and resource files and install them
+    /// without activating any: whatever is active stays so, also after a restart.
     ///
     /// Each library must have the size and digest the signed index states, and
     /// the record inside it (read without loading it) must agree with the index
     /// about the plugin's id, version, component, capabilities, dependencies,
-    /// live reload support, declaration and ABI.
+    /// live reload support, declaration and ABI. Resource files must be of that
+    /// id and version, in an archive that says nothing else, within the limits
+    /// [`ResourceFiles`] has.
     ///
     /// # Errors
     ///
@@ -261,6 +268,14 @@ impl Inner {
                     arrived += artifact.size;
                 }
             }
+            if let Some(archive) = &step.source.resources
+                && !self.has_resources(&step.plugin_id, &release.version, archive)
+            {
+                self.download_resources(&staging, step, archive, &|bytes| {
+                    downloaded(arrived + bytes);
+                })?;
+                arrived += archive.size;
+            }
         }
         let _lock = self.lock_root()?;
         let installed = plan
@@ -369,6 +384,38 @@ impl Inner {
         Ok(())
     }
 
+    /// Download resource files into `staging`, check them and lay them out as
+    /// they will be installed.
+    fn download_resources(
+        &self,
+        staging: &Staging,
+        step: &PlannedPlugin,
+        archive: &ResourceArchive,
+        downloaded: &dyn Fn(u64),
+    ) -> Result<()> {
+        let limit = self.config.limits.resource_bytes;
+        if archive.size > limit {
+            return Err(Error::TooLarge {
+                what: format!("the archive of resource files of '{}'", step.plugin_id),
+                limit,
+            });
+        }
+        let bytes = self
+            .fetcher
+            .file(&step.location, &archive.file, archive.size, downloaded)?;
+        let files = verify_archive(&bytes, &step.source.release, archive)?;
+        let layout = staging.root();
+        files.lay_out(&layout.join(resources_directory(&step.plugin_id, archive)))?;
+        // As the reader every host uses sees them.
+        let version = &step.source.release.version;
+        check_resources(&layout, &step.plugin_id, version, archive)
+    }
+
+    /// Whether the resource files are installed, and undamaged.
+    pub fn has_resources(&self, id: &str, version: &str, archive: &ResourceArchive) -> bool {
+        check_resources(self.root(), id, version, archive).is_ok()
+    }
+
     /// Publish one plugin's prepared artifacts, recorded as staged. The caller
     /// holds the root lock.
     fn install(&self, staging: &Staging, step: &PlannedPlugin) -> Result<StagedPlugin> {
@@ -398,27 +445,47 @@ impl Inner {
                 continue;
             }
             let place = artifact_directory(id, artifact.component, &artifact.directory());
-            let destination = root.join(&place);
-            let prepared = staging.root().join(&place);
-            if !prepared.is_dir() {
-                return Err(changed());
-            }
-            if fs::symlink_metadata(&destination).is_ok() {
-                // A damaged artifact in its place.
-                let aside = staging.directory.path().join(artifact.directory());
-                fs::rename(&destination, &aside).map_err(io(&destination))?;
-            }
-            let parent = destination.parent().unwrap_or(root);
-            fs::create_dir_all(parent).map_err(io(parent))?;
-            filesystem::rename_new(&prepared, &destination).map_err(io(&destination))?;
+            self.publish(staging, &place, &artifact.directory(), changed)?;
+        }
+        if let Some(archive) = &source.resources
+            && !self.has_resources(id, &source.release.version, archive)
+        {
+            let place = resources_directory(id, archive);
+            self.publish(staging, &place, &archive.sha256, changed)?;
         }
         Ok(StagedPlugin {
             plugin_id: id.clone(),
             artifacts: selected_version_artifacts(root, id, &source.selected)?,
+            resources: selected_version_resources(root, id, &source.selected)?,
             version: source.selected.clone(),
             replaces: current,
             live_reload: step.live_reload,
         })
+    }
+
+    /// Move what was prepared at `place` in `staging` to its place in the install
+    /// root. `changed` is the error when nothing was.
+    fn publish(
+        &self,
+        staging: &Staging,
+        place: &Path,
+        name: &str,
+        changed: impl Fn() -> Error,
+    ) -> Result<()> {
+        let root = self.root();
+        let destination = root.join(place);
+        let prepared = staging.root().join(place);
+        if !prepared.is_dir() {
+            return Err(changed());
+        }
+        if fs::symlink_metadata(&destination).is_ok() {
+            // A damaged one in its place.
+            let aside = staging.directory.path().join(name);
+            fs::rename(&destination, &aside).map_err(io(&destination))?;
+        }
+        let parent = destination.parent().unwrap_or(root);
+        fs::create_dir_all(parent).map_err(io(parent))?;
+        filesystem::rename_new(&prepared, &destination).map_err(io(&destination))
     }
 
     /// The selection of a plugin and its active version, which one without a
@@ -462,7 +529,8 @@ impl Inner {
         for artifact in selected_version_artifacts(self.root(), id, version)? {
             artifact.verify_library()?;
         }
-        Ok(())
+        selected_version_resources(self.root(), id, version)?
+            .map_or(Ok(()), |resources| verify_resources(&resources))
     }
 
     fn activate(&self, staged: &StagedInstall) -> Result<Vec<PluginSelection>> {
@@ -597,14 +665,14 @@ impl Inner {
     ) {
         let plugin = self.root().join(&selection.plugin_id);
         let named = [&selection.current, &selection.previous, &selection.staged];
-        let is_part = |version: &SelectedVersion, component: ComponentRole, name: &str| {
+        let is_part = |version: &SelectedVersion, place: &str, name: &str| {
             version
                 .components
-                .iter()
-                .any(|entry| entry == (component, name))
+                .directories()
+                .any(|entry| entry == (place, name))
         };
-        for component in [ComponentRole::Backend, ComponentRole::Frontend] {
-            for directory in artifact_directories(&plugin.join(role_name(component))) {
+        for place in PLACES {
+            for directory in artifact_directories(&plugin.join(place)) {
                 let name = directory
                     .file_name()
                     .map_or_default(|name| name.to_string_lossy().into_owned());
@@ -612,8 +680,8 @@ impl Inner {
                     .iter()
                     .copied()
                     .flatten()
-                    .any(|version| is_part(version, component, &name));
-                if needed || only.is_some_and(|only| !is_part(only, component, &name)) {
+                    .any(|version| is_part(version, place, &name));
+                if needed || only.is_some_and(|only| !is_part(only, place, &name)) {
                     continue;
                 }
                 if !in_use.contains(&directory) && fs::remove_dir_all(&directory).is_ok() {
@@ -626,8 +694,8 @@ impl Inner {
         if named.iter().all(|version| version.is_none()) && !has_artifacts(&plugin) {
             // Deletes directories only when empty; one left empty is no plugin.
             let _ = fs::remove_file(plugin.join(PLUGIN_SELECTION_FILE));
-            for component in [ComponentRole::Backend, ComponentRole::Frontend] {
-                let _ = fs::remove_dir(plugin.join(role_name(component)));
+            for place in PLACES {
+                let _ = fs::remove_dir(plugin.join(place));
             }
             let _ = fs::remove_dir(&plugin);
         }
@@ -725,6 +793,42 @@ fn artifact_directory(id: &str, component: ComponentRole, name: &str) -> PathBuf
     Path::new(id).join(role_name(component)).join(name)
 }
 
+/// The place of resource files below the install root.
+fn resources_directory(id: &str, archive: &ResourceArchive) -> PathBuf {
+    Path::new(id)
+        .join(PLUGIN_RESOURCES_DIRECTORY)
+        .join(&archive.sha256)
+}
+
+/// Refuse resource files that are not in the layout at `root`, or not as
+/// `archive` had them.
+fn check_resources(root: &Path, id: &str, version: &str, archive: &ResourceArchive) -> Result<()> {
+    let version = SelectedVersion {
+        version: version.to_owned(),
+        components: SelectedComponents {
+            resources: Some(archive.sha256.clone()),
+            ..SelectedComponents::default()
+        },
+        origin: None,
+        compatibility: None,
+        only: None,
+    };
+    selected_version_resources(root, id, &version)?
+        .map_or_else(|| Err(damaged(id)), |found| verify_resources(&found))
+}
+
+/// The files make the archive again they came in.
+fn verify_resources(resources: &InstalledResources) -> Result<()> {
+    ResourceFiles::read(&resources.directory)
+        .ok()
+        .filter(|files| files.sha256() == resources.archive_sha256)
+        .map_or_else(|| Err(damaged(&resources.plugin_id)), |_| Ok(()))
+}
+
+fn damaged(id: &str) -> Error {
+    Error::DamagedResources(id.to_owned())
+}
+
 const fn role_name(component: ComponentRole) -> &'static str {
     match component {
         ComponentRole::Backend => "backend",
@@ -747,7 +851,7 @@ fn artifact_directories(component: &Path) -> Vec<PathBuf> {
 }
 
 fn has_artifacts(plugin: &Path) -> bool {
-    [ComponentRole::Backend, ComponentRole::Frontend]
+    PLACES
         .into_iter()
-        .any(|component| !artifact_directories(&plugin.join(role_name(component))).is_empty())
+        .any(|place| !artifact_directories(&plugin.join(place)).is_empty())
 }

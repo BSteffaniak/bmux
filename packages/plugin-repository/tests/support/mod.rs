@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bmux_plugin_repository::{
     Clock, Config, INDEX_FILE, Index, PlanRequest, PluginRepositories, PluginRequest,
-    PublishOptions, PublishReport, PublishSource, RepositoryLocation, SecretKey, publish,
+    PublishOptions, PublishReport, PublishSource, Release, RepositoryLocation, SecretKey, publish,
     sign_index,
 };
 use serde_json::{Value, json};
@@ -247,6 +247,8 @@ impl Repository {
             name: "Example plugins".into(),
             description: "For tests".into(),
             publisher: "Example".into(),
+            resources: Vec::new(),
+            check: None,
             revision: None,
             lifetime: Duration::from_secs(30 * DAY),
             successor: None,
@@ -262,11 +264,36 @@ impl Repository {
             .unwrap()
     }
 
+    /// A folder for [`pack`] beside the published one.
+    pub fn pack_folder(&self) -> PathBuf {
+        self.directory.path().join("pack")
+    }
+
+    /// Publish `plugins`, and `files` as the resource files of `id`.
+    pub async fn publish_pack(
+        &self,
+        plugins: &[Plugin],
+        id: &str,
+        version: &str,
+        files: &[(&str, &str)],
+    ) -> PublishReport {
+        let mut options = self.options(plugins);
+        pack(&self.pack_folder(), id, version, files);
+        options.resources = vec![self.pack_folder()];
+        publish(options, vec![self.key.clone()]).await.unwrap()
+    }
+
     pub fn index(&self) -> Index {
         let envelope: Value =
             serde_json::from_slice(&std::fs::read(self.folder().join(INDEX_FILE)).unwrap())
                 .unwrap();
-        serde_json::from_str(envelope["payload"].as_str().unwrap()).unwrap()
+        let payload: Value = serde_json::from_str(envelope["payload"].as_str().unwrap()).unwrap();
+        let mut index: Index = serde_json::from_value(payload.clone()).unwrap();
+        if let Some(releases) = payload.get("resource_releases") {
+            let releases: Vec<Release> = serde_json::from_value(releases.clone()).unwrap();
+            index.plugins.extend(releases);
+        }
+        index
     }
 
     /// Replace the index with an altered one, signed again by `keys`.
@@ -373,11 +400,17 @@ impl Host {
     pub async fn active(&self, id: &str) -> Option<String> {
         let installed = self.installed().await.unwrap();
         let plugin = installed.get(id)?.as_ref().unwrap();
-        let artifact = plugin.active.first()?;
         for artifact in &plugin.active {
             artifact.verify_library().unwrap();
         }
-        Some(artifact.version.clone())
+        plugin.active_version().map(ToOwned::to_owned)
+    }
+
+    /// One of the active resource files of `id`, as another crate would read it.
+    pub fn resource(&self, id: &str, path: &str) -> Option<String> {
+        let found = bmux_plugin::installed_resources(&self.root());
+        let files = found.iter().find(|files| files.plugin_id == id)?;
+        std::fs::read_to_string(files.directory.join(path)).ok()
     }
 
     /// The names in the install root, hidden ones included except the lock.
@@ -467,5 +500,18 @@ impl Drop for Server {
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();
         }
+    }
+}
+
+/// Write a folder of resource files for `id` to publish.
+pub fn pack(folder: &Path, id: &str, version: &str, files: &[(&str, &str)]) {
+    let _ = std::fs::remove_dir_all(folder);
+    let declaration = format!(
+        "id = {id:?}\nname = \"The {id} files\"\nversion = {version:?}\ndescription = \"To look at\"\n"
+    );
+    for (path, text) in [("plugin.toml", declaration.as_str())].iter().chain(files) {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
 }
