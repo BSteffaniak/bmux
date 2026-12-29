@@ -131,7 +131,9 @@ fn a_kind_the_host_does_not_know_is_the_usual_one() {
 fn the_terminal_follows_every_size() {
     block_on(async {
         let world = World::new();
-        let script = "trap 'stty size' WINCH; echo ready; while :; do sleep 0.02; done";
+        // It looks: some shells lose a WINCH that comes while its trap runs.
+        let script = "echo ready; while :; do now=$(stty size); \
+                      [ \"$now\" = \"$was\" ] || echo \"$now\"; was=$now; sleep 0.02; done";
         let mut window = Window::shell(&world, "sizes", script).await;
         window.see("ready").await;
         for (columns, rows, shown) in [

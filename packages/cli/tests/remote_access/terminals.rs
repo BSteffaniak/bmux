@@ -57,19 +57,42 @@ fn code(term: &mut Term) -> i32 {
     said[1].parse().expect("a code")
 }
 
+/// Shell code that has `typed` be what comes within 0.1 s, as far as it is not
+/// read yet. The shell's own `read` won't do while sizes change: bash runs a trap
+/// for WINCH only once something is typed, and dash loses what comes after a wait.
+const TYPED: &str = r#"
+nl='
+'
+typed() { typed=$(dd bs=999 count=1 2>/dev/null; echo .); typed=${typed%.}; }
+"#;
+
 /// A program that takes the whole screen, the mouse and the paste, draws its
-/// size whenever that changes, has a child, and says what lines were typed.
+/// size whenever it is told of one, has a child, and says what lines were typed.
 const FULL_SCREEN: &str = r#"
-draw() { printf '\033[H\033[2Jsize %s.' "$(stty size)"; }
-trap draw WINCH
-stty raw -echo
+trap 'drawn=' WINCH
+stty raw -echo min 0 time 1
 printf '\033[?1049h\033[?1000h\033[?2004h\033[?25l\033[>4;2m'
 sleep 1000 & printf 'pid=%s. pid=%s.' $$ $!
-draw
-while :; do IFS= read -r line && printf 'got %s.' "$line"; done"#;
+while :; do
+    size=$(stty size)
+    if [ "$size" != "$drawn" ]; then
+        drawn=$size
+        printf '\033[H\033[2Jsize %s.' "$size"
+    fi
+    typed
+    line=$line$typed
+    case $line in *"$nl") printf 'got %s.' "${line%"$nl"}"; line=;; esac
+done"#;
+
+fn full_screen_script() -> String {
+    format!("{TYPED}{FULL_SCREEN}")
+}
 
 fn full_screen(client: &Client, id: &str) -> (Term, u32, Vec<u32>) {
-    let mut term = exec(client, &["--id", id, ALIAS, "sh", "-c", FULL_SCREEN]);
+    let mut term = exec(
+        client,
+        &["--id", id, ALIAS, "sh", "-c", &full_screen_script()],
+    );
     let bmux = number(&mut term, "bmux");
     let pids = vec![number(&mut term, "pid"), number(&mut term, "pid")];
     term.wait_text("size 30 100.", STEP);
@@ -97,8 +120,15 @@ fn assert_undone(term: &Term) {
 fn gate15_a_command_has_the_terminal_here() {
     let Pair { host, client } = pair("term", Role::Full);
     let script = r#"echo "$TERM $COLORTERM $(stty size)"; echo no >&2
-trap 'echo "now $(stty size)"' WINCH
-while ! read -r line; do :; done; echo "got $line"; exit 7"#;
+stty -icanon min 0 time 1
+while :; do
+    typed
+    line=$line$typed now=$(stty size)
+    [ "$now" = "$was" ] || echo "now $now"
+    was=$now
+    case $line in *"$nl") echo "got $line"; exit 7;; esac
+done"#;
+    let script = &format!("{TYPED}{script}");
     let mut term = exec(&client, &["--id", "one", ALIAS, "sh", "-c", script]);
     term.wait_text("xterm-256color truecolor 30 100", STEP);
     term.wait_text("no", STEP);
@@ -177,7 +207,7 @@ fn gate15_a_bmux_that_was_stopped_takes_the_terminal_again() {
     environment.push(("TERM".into(), Some("xterm-256color".into())));
     environment.push(("PS1".into(), Some("$ ".into())));
     environment.push(("THE_BMUX".into(), Some(bmux.get_program().to_owned())));
-    environment.push(("THE_PROGRAM".into(), Some(FULL_SCREEN.into())));
+    environment.push(("THE_PROGRAM".into(), Some(full_screen_script().into())));
     // A shell with jobs, as a person has.
     let mut term = Term::start(
         "remote-terminal-stopped",
