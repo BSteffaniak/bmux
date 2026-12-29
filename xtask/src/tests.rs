@@ -420,3 +420,36 @@ fn non_executable_build_artifact_is_not_published() {
     assert!(artifacts::stage(&build, &stage, "x86_64-unknown-linux-gnu").is_err());
     assert!(!stage.exists());
 }
+
+/// Bcode is about half of what bterm once linked, and only a server runs it. The feedback plugin
+/// needs no more than the client of an installed Bcode's bridge.
+#[test]
+fn bterm_links_no_bcode_but_its_bridge_client() {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["tree", "--locked", "--offline", "--package", "bterm"])
+        .args(["--edges", "normal", "--prefix", "none", "--format", "{p}"])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+        .output()
+        .expect("run cargo tree");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8(output.stdout).expect("package names");
+    let linked = tree
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|package| package.starts_with("bcode"))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        linked.into_iter().collect::<Vec<_>>(),
+        [
+            "bcode_feedback_models",
+            "bcode_session_bridge",
+            "bcode_session_bridge_models",
+            "bcode_session_bridge_runtime",
+        ],
+        "`cargo tree -p bterm -i CRATE` says what brings a new one in"
+    );
+}
