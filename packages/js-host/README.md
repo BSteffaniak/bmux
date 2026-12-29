@@ -544,8 +544,11 @@ model.
 | `child_process` | programs of `child_process`, `process.kill` of others, `os.setPriority`      |
 
 - `child_process` opens everything to the programs that are started: nothing restricts
-  them. That counts for a started `bmux js`, too, which does not get the restrictions of
-  the one that starts it. `child_process` warns of it when it is loaded.
+  them, and a script can have them do what it may not. `child_process` warns of it when it is
+  loaded.
+- A started `bmux js` or Node is restricted as the script is. As in Node, `NODE_OPTIONS` in its
+  environment says so, unless that or the arguments have a `--permission` already. Paths there are
+  absolute. What Node 24 does not know (`--allow-net`, `--allow-listen`) is in `BMUX_JS_OPTIONS`.
 - What is refused throws `ERR_ACCESS_DENIED`, with `permission` and `resource`
   as in Node, and a message that names the option and the setting that open it:
   for modules the project or package, not each file. It does not tell where a

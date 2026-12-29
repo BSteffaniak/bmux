@@ -106,6 +106,27 @@ impl Cli {
         options.to_vec()
     }
 
+    /// Restricts it as the program that started this one asks (`access` are options for that),
+    /// and opens what either opens, as in Node.
+    ///
+    /// # Errors
+    ///
+    /// * An option in `access` is wrong.
+    pub fn restrict(&mut self, access: Vec<OsString>) -> Result<(), String> {
+        if access.is_empty() {
+            return Ok(());
+        }
+        let more = std::iter::once(OsString::from("bmux js")).chain(access);
+        let more = Self::parse(more).map_err(|error| error.to_string())?;
+        self.permission |= more.permission;
+        self.allow_fs_read.extend(more.allow_fs_read);
+        self.allow_fs_write.extend(more.allow_fs_write);
+        self.allow_net |= more.allow_net;
+        self.allow_listen.extend(more.allow_listen);
+        self.allow_child_process |= more.allow_child_process;
+        Ok(())
+    }
+
     /// What the script may reach: what the `settings` say, and what options add to that.
     pub fn access(&self, settings: &Settings, around: &Around) -> Result<Access, String> {
         let flags = [

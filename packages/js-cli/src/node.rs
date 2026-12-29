@@ -491,6 +491,62 @@ pub fn parse(arguments: &[OsString], variable: Option<&str>) -> Result<Call, Str
     })
 }
 
+/// What the program that started this one lets it do, if it restricts it: `--permission` and what
+/// belongs to that in `NODE_OPTIONS`, and in `more` (`BMUX_JS_OPTIONS`) what Node does not know.
+///
+/// # Errors
+///
+/// * `NODE_OPTIONS` cannot be read. The text is for people.
+pub fn restrictions(variable: Option<&str>, more: Option<&str>) -> Result<Vec<OsString>, String> {
+    let Some(text) = variable.filter(|text| text.contains("--permission")) else {
+        return Ok(Vec::new());
+    };
+    let mut found = access_of(words(text)?);
+    if !found.iter().any(|word| word == "--permission") {
+        return Ok(Vec::new());
+    }
+    for word in words(more.unwrap_or_default())? {
+        let is_known = word == "--allow-net"
+            || word.to_string_lossy().split('=').next() == Some("--allow-listen");
+        if is_known && !found.contains(&word) {
+            found.push(word);
+        }
+    }
+    Ok(found)
+}
+
+/// The options among `words` that are about access; others are not looked at.
+fn access_of(mut words: VecDeque<OsString>) -> Vec<OsString> {
+    let mut found = Vec::new();
+    while let Some(word) = words.pop_front() {
+        let text = word.to_string_lossy();
+        let (name, value) = match text.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_string())),
+            None => (&*text, None),
+        };
+        let name = name.replace('_', "-");
+        let word: OsString = match kind(&name) {
+            Kind::Flag(Flag::Access) => name.into(),
+            Kind::Value(valued) => {
+                let value = value.or_else(|| words.pop_front().map(lossy));
+                match value.filter(|_| valued == Valued::Access) {
+                    Some(value) => format!("{name}={value}").into(),
+                    None => continue,
+                }
+            }
+            Kind::IgnoredValue if value.is_none() => {
+                words.pop_front();
+                continue;
+            }
+            _ => continue,
+        };
+        if !found.contains(&word) {
+            found.push(word);
+        }
+    }
+    found
+}
+
 /// The words of `NODE_OPTIONS`: spaces separate them, unless they are between quotation marks,
 /// where a backslash takes the next character as it is.
 fn words(text: &str) -> Result<VecDeque<OsString>, String> {
@@ -523,6 +579,32 @@ fn words(text: &str) -> Result<VecDeque<OsString>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restrictions_come_from_the_program_that_started_this_one() {
+        let of = |variable, more| {
+            restrictions(variable, more).map(|all| all.into_iter().map(lossy).collect::<Vec<_>>())
+        };
+        let nothing: Vec<String> = Vec::new();
+        assert_eq!(of(None, Some("--allow-net")), Ok(nothing.clone()));
+        // Other options are no concern of a program that is not called `node`.
+        assert_eq!(of(Some("--bogus \"--x"), None), Ok(nothing.clone()));
+        assert_eq!(of(Some("--title --permission"), None), Ok(nothing));
+        let variable = r#"--bogus -r x --permission --allow_fs_read /a "--allow-fs-write=/b \"c" --permission"#;
+        let more = "--allow-listen=80 --allow-net --allow-listen --allow-child-process -e";
+        assert_eq!(
+            of(Some(variable), Some(more)).unwrap(),
+            [
+                "--permission",
+                "--allow-fs-read=/a",
+                "--allow-fs-write=/b \"c",
+                "--allow-listen=80",
+                "--allow-net",
+                "--allow-listen",
+            ]
+        );
+        assert!(of(Some("--permission \"--x"), None).is_err());
+    }
 
     fn all(arguments: &[&str], variable: Option<&str>) -> Result<Call, String> {
         parse(&some(arguments), variable)

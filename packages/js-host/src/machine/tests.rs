@@ -354,6 +354,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "read_open",
             "read_open_later",
             "restore_terminals",
+            "restrictions",
             "set_raw",
             "signals",
             "sleep",

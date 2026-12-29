@@ -17,7 +17,7 @@
   const { later } = host;
 
   if (process.permission?.has("child")) {
-    process.emitWarning("Programs that a restricted run may start are not restricted themselves, a started bmux js neither: --allow-child-process opens everything to them.", "SecurityWarning");
+    process.emitWarning("Programs that a restricted run may start are not restricted themselves, except for bmux js and Node: --allow-child-process opens everything to them.", "SecurityWarning");
   }
 
   const MAX_BUFFER = 1024 * 1024;
@@ -78,6 +78,19 @@
     return pairs;
   }
 
+  // As in Node, scripts that a restricted run starts are restricted, too, unless the caller says how.
+  // (Node 24 ends when it finds options there that it does not know. So those have a variable of
+  // their own.)
+  const OPTIONS = "NODE_OPTIONS", MORE = "BMUX_JS_OPTIONS";
+  function restricted(env, args) {
+    const restrictions = natives.restrictions();
+    if (restrictions === undefined || args.includes("--permission") || `${env[OPTIONS] ?? ""}`.includes("--permission")) return env;
+    const all = { __proto__: env };
+    all[OPTIONS] = env[OPTIONS] ? `${env[OPTIONS]} ${restrictions[0]}` : restrictions[0];
+    all[MORE] = restrictions[1];
+    return all;
+  }
+
   let isWarned = false;
   // What `spawn(file, args, options)` starts.
   function normalize(file, args, options) {
@@ -126,7 +139,7 @@
     }
     args.unshift(typeof options.argv0 === "string" ? options.argv0 : file);
     return {
-      __proto__: null, ...options, args, cwd, detached: Boolean(options.detached), envPairs: pairsOf(options.env || process.env),
+      __proto__: null, ...options, args, cwd, detached: Boolean(options.detached), envPairs: pairsOf(restricted(options.env || process.env, args)),
       file, windowsHide: Boolean(options.windowsHide), windowsVerbatimArguments: Boolean(windowsVerbatimArguments),
     };
   }

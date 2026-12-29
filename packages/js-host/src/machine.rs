@@ -337,6 +337,12 @@ impl Machine {
         self.permissions.is_some()
     }
 
+    /// The options that restrict another run as this one (see [`Permissions::options`]). Needs
+    /// nothing.
+    pub fn restrictions(&self) -> Option<[String; 2]> {
+        self.permissions.as_ref().map(Permissions::options)
+    }
+
     /// Whether the script may do `need` with `path`; without one, with everything. Needs nothing.
     pub fn permits(&self, need: Need, path: Option<&Path>) -> bool {
         let Some(permissions) = &self.permissions else {

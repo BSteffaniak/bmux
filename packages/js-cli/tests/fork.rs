@@ -399,6 +399,54 @@ fn options_go_on() {
     }
 }
 
+/// Scripts that a restricted run starts are restricted as it is, however they are started, unless
+/// the caller says how. Node takes the options, too.
+#[test]
+fn restrictions_go_on() {
+    let directory = Directory::new("fork restrictions");
+    let has = "(process.permission ? ['fs.read', 'fs.write', 'net', 'listen', 'child'].map((name) => process.permission.has(name, name === 'fs.read' ? __dirname : undefined)).join() : 'open')";
+    let child = directory.file(
+        "child.js",
+        &format!(
+            "if (process.argv[2]) cp.execFileSync(process.execPath, [__filename], {{ stdio: 'inherit' }});
+             else log({has});"
+        ),
+    );
+    let parent = directory.file(
+        "parent.js",
+        "const { execPath: own, env } = process, file = process.argv[2], stdio = 'inherit';
+         const clean = { PATH: env.PATH, HOME: env.HOME, NO_COLOR: '1', NODE_NO_WARNINGS: '1' };
+         log(env.NODE_OPTIONS, process.execArgv.length);
+         cp.spawnSync(own, [file], { stdio });
+         cp.spawnSync(own, [file, 'again'], { stdio });
+         cp.spawnSync(own, [file], { stdio, env: clean, cwd: '/' });
+         log(Object.keys(clean).length);
+         cp.execSync(`\"${own}\" \"${file}\"`, { stdio, env: { ...clean, NODE_OPTIONS: '--no-warnings' } });
+         cp.spawnSync(own, ['--permission', '--allow-fs-read=*', file], { stdio });
+         cp.spawnSync(own, [file], { stdio, env: { ...clean, NODE_OPTIONS: '--permission' } });
+         if (process.argv[3]) cp.spawnSync(process.argv[3], ['-p', 'process.permission.has(\"fs.read\", \"/\")'], { stdio });",
+    );
+    let mut command = Command::new(OWN);
+    command
+        .args(["--permission", "--allow-fs-read=.", "--allow-net"])
+        .args(["--allow-listen=8080", "--allow-child-process"])
+        .arg(&parent)
+        .arg(&child)
+        .current_dir(directory.0.path())
+        .env("NO_COLOR", "1")
+        .env("NODE_NO_WARNINGS", "1")
+        .env_remove("NODE_OPTIONS");
+    let node = node();
+    command.args(&node);
+    let same = "true,false,true,false,true\n";
+    let mut expected = format!("undefined 5\n{same}{same}{same}4\n{same}");
+    expected += "true,false,false,false,false\nfalse,false,false,false,false\n";
+    if node.is_some() {
+        expected += "false\n";
+    }
+    assert_eq!(printed(&command.output().unwrap()), expected);
+}
+
 /// Programs that start at the same time do not hold the channels of each other open.
 #[test]
 fn channels_do_not_leak_into_other_programs() {

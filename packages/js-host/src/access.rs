@@ -33,6 +33,53 @@ pub struct Permissions {
     pub home: Option<PathBuf>,
 }
 
+impl Permissions {
+    /// The options that restrict another run as this one, as `NODE_OPTIONS` has them, and those
+    /// that Node 24 does not know, which it would take for an error.
+    pub(crate) fn options(&self) -> [String; 2] {
+        let mut options = vec!["--permission".to_string()];
+        for (name, places) in [
+            ("--allow-fs-read", &self.read),
+            ("--allow-fs-write", &self.write),
+        ] {
+            for place in places {
+                let path = match place {
+                    Place::Everywhere => "*".to_string(),
+                    Place::Under(path) => match path.to_str() {
+                        // No option can name one with a `*`.
+                        Some(path) if !path.contains('*') => path.to_string(),
+                        _ => continue,
+                    },
+                };
+                options.push(quoted(&format!("{name}={path}")));
+            }
+        }
+        if self.child_process {
+            options.push("--allow-child-process".to_string());
+        }
+        let mut own = Vec::new();
+        if self.network {
+            own.push("--allow-net".to_string());
+        }
+        match &self.listen {
+            Ports::Every => own.push("--allow-listen".to_string()),
+            Ports::Only(ports) => {
+                own.extend(ports.iter().map(|port| format!("--allow-listen={port}")));
+            }
+        }
+        [options, own].map(|all| all.join(" "))
+    }
+}
+
+/// `word` as one of `NODE_OPTIONS`, which spaces separate.
+fn quoted(word: &str) -> String {
+    if !word.contains([' ', '"', '\\']) {
+        return word.to_string();
+    }
+    let escaped = word.replace('\\', r"\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
 /// Ports a script may serve on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ports {

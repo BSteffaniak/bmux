@@ -90,7 +90,7 @@ pub fn run_with(
         arguments.drain(..2);
         return as_node(&arguments, settings, &around, watch);
     }
-    let cli = match Cli::parse(arguments.iter().cloned()) {
+    let mut cli = match Cli::parse(arguments.iter().cloned()) {
         Ok(cli) => cli,
         Err(error) => {
             let _ = error.print();
@@ -110,7 +110,8 @@ pub fn run_with(
         eprintln!("error: --installed-node needs a script of package.json: `run NAME`");
         return USAGE;
     }
-    let access = cli.access(settings, &around);
+    let outer = restrictions_from_outside().and_then(|access| cli.restrict(access));
+    let access = outer.and_then(|()| cli.access(settings, &around));
     let parts = access.and_then(|access| Ok((cli.program()?, access)));
     let ((program, limits), access) = match parts {
         Ok(parts) => parts,
@@ -189,7 +190,10 @@ fn as_node(
     let access = std::iter::once(OsString::from("node")).chain(call.access);
     let access = Cli::parse(access)
         .map_err(|error| error.to_string())
-        .and_then(|cli| cli.access(settings, around));
+        .and_then(|mut cli| {
+            cli.restrict(restrictions_from_outside()?)?;
+            cli.access(settings, around)
+        });
     let access = match access {
         Ok(access) => access,
         Err(why) => return failed(&why),
@@ -218,6 +222,13 @@ fn as_node(
         }),
     };
     on_script_thread(|| run(start, watch))
+}
+
+/// The options by which the program that started this one restricts it.
+fn restrictions_from_outside() -> Result<Vec<OsString>, String> {
+    let variable = |name| std::env::var_os(name).map(lossy);
+    let (options, more) = (variable("NODE_OPTIONS"), variable("BMUX_JS_OPTIONS"));
+    node::restrictions(options.as_deref(), more.as_deref())
 }
 
 /// The directory of `bmux`'s data, if it is known.

@@ -165,6 +165,42 @@ fn define_machine(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     });
 }
 
+/// What the script may do, and how others are restricted as it is.
+fn define_permissions(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
+    // `(scope, path)` of `process.permission.has`; without arguments, whether anything is
+    // restricted.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "permits", 2, move |rt, _, args| {
+        if args.is_empty() {
+            return Ok(Value::Bool(!own.machine.is_restricted()));
+        }
+        let needs: &[Need] = match text(rt, args, 0)?.as_str() {
+            "fs" => &[Need::Read, Need::Write],
+            "fs.read" => &[Need::Read],
+            "fs.write" => &[Need::Write],
+            "net" => &[Need::Network],
+            "listen" => &[Need::Listen],
+            "child" => &[Need::ChildProcess],
+            _ => return Ok(Value::Bool(false)),
+        };
+        let path = match args.get(1) {
+            None | Some(Value::Undefined) => None,
+            Some(_) => Some(PathBuf::from(text(rt, args, 1)?)),
+        };
+        let permits = |need: &Need| own.machine.permits(*need, path.as_deref());
+        Ok(Value::Bool(needs.iter().all(permits)))
+    });
+    // The options for programs that a restricted run starts: Node's, and those of its own.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "restrictions", 0, move |rt, _, _| {
+        let Some(both) = own.machine.restrictions() else {
+            return Ok(Value::Undefined);
+        };
+        let both = both.map(|text| rt.string_value(&text));
+        Ok(list(rt, both.into()))
+    });
+}
+
 /// What concerns the process.
 fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     rt.define_function(natives, "id", 1, |rt, _, args| {
@@ -204,29 +240,7 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let error = sent.map_err(|why| denied(rt, &why))?.err().unwrap_or(0);
         Ok(Value::Number(f64::from(error)))
     });
-    // `(scope, path)` of `process.permission.has`; without arguments, whether anything is
-    // restricted.
-    let own = Rc::clone(state);
-    rt.define_function(natives, "permits", 2, move |rt, _, args| {
-        if args.is_empty() {
-            return Ok(Value::Bool(!own.machine.is_restricted()));
-        }
-        let needs: &[Need] = match text(rt, args, 0)?.as_str() {
-            "fs" => &[Need::Read, Need::Write],
-            "fs.read" => &[Need::Read],
-            "fs.write" => &[Need::Write],
-            "net" => &[Need::Network],
-            "listen" => &[Need::Listen],
-            "child" => &[Need::ChildProcess],
-            _ => return Ok(Value::Bool(false)),
-        };
-        let path = match args.get(1) {
-            None | Some(Value::Undefined) => None,
-            Some(_) => Some(PathBuf::from(text(rt, args, 1)?)),
-        };
-        let permits = |need: &Need| own.machine.permits(*need, path.as_deref());
-        Ok(Value::Bool(needs.iter().all(permits)))
-    });
+    define_permissions(rt, state, natives);
     let clock = Rc::clone(state);
     rt.define_function(natives, "elapsed", 0, move |rt, _, _| {
         let time = clock.machine.elapsed();
