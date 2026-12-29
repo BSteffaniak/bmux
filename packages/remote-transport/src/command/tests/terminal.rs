@@ -80,8 +80,9 @@ fn a_command_finds_the_terminal_it_was_asked_from() {
             environment: [("COLORTERM".to_owned(), "truecolor".to_owned())].into(),
             ..like("xterm-256color")
         };
-        let script = "test -t 0 && test -t 1 && test -t 2 && stty size; \
-                      echo \"$TERM $COLORTERM ${COLUMNS-none}\"; echo err >&2; exit 3";
+        // Bash as `sh` sets `COLUMNS` itself once a program has run.
+        let script = "columns=${COLUMNS-none}; test -t 0 && test -t 1 && test -t 2 && stty size; \
+                      echo \"$TERM $COLORTERM $columns\"; echo err >&2; exit 3";
         let mut window = Window::open(&world, "tty", &["sh", "-c", script], terminal).await;
         assert!(window.output.host().terminal);
         assert_eq!(window.output.host().role.as_deref(), Some("full"));
