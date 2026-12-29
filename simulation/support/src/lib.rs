@@ -1174,10 +1174,16 @@ pub fn main<B: simvar::SimBootstrap + Send + 'static>(
         let passed = processes::run(runs)?;
         std::process::exit(i32::from(!passed));
     }
-    let results = match args.first().map(String::as_str) {
+    // A replay in a fresh process has this program's flags too, but makes one run.
+    let flags = if std::env::var_os("SIMULATOR_DIGEST_OUT").is_some() {
+        &[]
+    } else {
+        args
+    };
+    let results = match flags.first().map(String::as_str) {
         None => simvar::run_simulation(bootstrap)?,
         Some("--tui") => {
-            let open = match args.get(1) {
+            let open = match flags.get(1) {
                 Some(run) => {
                     let (seed, epoch) = run.split_once(':').unwrap_or((run.as_str(), "0"));
                     Some((seed.parse()?, epoch.parse()?))
