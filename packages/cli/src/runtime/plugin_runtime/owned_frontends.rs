@@ -107,7 +107,7 @@ impl OwnedFrontends {
         if let Some(existing) = instances.get(id) {
             return Ok(Some(existing.plugin.clone()));
         }
-        let definitions = super::standalone_provider_definitions(state)?;
+        let definitions = super::standalone_provider_definitions(id, state)?;
         let loaded = super::load_kept_component(plugin, state, &definitions, role)
             .with_context(|| format!("failed loading host-owned plugin '{id}'"))?;
         // A dynamic library receives the frontend ports over plug-rt (see
@@ -178,7 +178,7 @@ impl OwnedFrontends {
         } else {
             ComponentRole::Backend
         };
-        let definitions = super::standalone_provider_definitions(state)?;
+        let definitions = super::standalone_provider_definitions(id, state)?;
         let loaded = super::load_kept_component(plugin, state, &definitions, role)
             .with_context(|| format!("failed loading presentation of plugin '{id}'"))?;
         for binder in [self.binder.clone(), port] {

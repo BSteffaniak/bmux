@@ -3552,7 +3552,7 @@ fn load_command_plugin(
     cli_command: Option<&str>,
 ) -> Result<Rc<ProductionPlugin>> {
     if cli_command.is_some() {
-        let definitions = standalone_provider_definitions(state)?;
+        let definitions = standalone_provider_definitions(plugin.declaration.id.as_str(), state)?;
         let loaded = load_plugin_with_definitions(
             plugin,
             &plugin_host_metadata(),
@@ -3603,7 +3603,7 @@ pub(in crate::runtime) fn with_activated_local_plugin<T>(
     let plugin = state.registry.get(plugin_id).with_context(|| {
         format_plugin_not_found_message(plugin_id, &state.registry.plugin_ids())
     })?;
-    let definitions = standalone_provider_definitions(&state)?;
+    let definitions = standalone_provider_definitions(plugin_id, &state)?;
     let loaded = load_plugin_with_definitions(
         plugin,
         &plugin_host_metadata(),
@@ -3768,8 +3768,12 @@ fn bind_standalone_ports(state: &RuntimeCommandState, loaded: &ProductionPlugin)
     Ok(())
 }
 
-/// Definitions for one-command instances (CLI command-local or server-side
-/// command bridging), which never own server-lifetime runtime work.
+/// The definition of `plugin_id` for one-command instances (CLI command-local or
+/// server-side command bridging), which never own server-lifetime runtime work.
+/// Empty for a plugin that needs none of its own.
+///
+/// Only that one is made: each reads its whole manifest several times, and a client
+/// that attaches loads many plugins.
 #[cfg_attr(
     not(feature = "bundled-plugin-cluster"),
     expect(
@@ -3785,42 +3789,51 @@ fn bind_standalone_ports(state: &RuntimeCommandState, loaded: &ProductionPlugin)
     )
 )]
 fn standalone_provider_definitions(
+    plugin_id: &str,
     state: &RuntimeCommandState,
 ) -> Result<BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>> {
     #[allow(unused_mut)] // Every entry is feature-gated.
     let mut definitions = BTreeMap::new();
     #[cfg(feature = "bundled-plugin-snapshot")]
-    definitions.insert(
-        "bmux.snapshot".into(),
-        bmux_snapshot_plugin::client_definition(local_server_preflight),
-    );
+    if plugin_id == "bmux.snapshot" {
+        definitions.insert(
+            "bmux.snapshot".into(),
+            bmux_snapshot_plugin::client_definition(local_server_preflight),
+        );
+    }
     #[cfg(feature = "bundled-plugin-performance")]
-    definitions.insert(
-        "bmux.performance".into(),
-        bmux_performance_plugin::client_definition(local_server_preflight),
-    );
+    if plugin_id == "bmux.performance" {
+        definitions.insert(
+            "bmux.performance".into(),
+            bmux_performance_plugin::client_definition(local_server_preflight),
+        );
+    }
     // Capture the selected invocation's configuration now. Lifecycle polling may
     // run on another thread; factories must not consult command-state TLS.
     #[cfg(feature = "bundled-plugin-recording")]
-    definitions.insert(
-        "bmux.recording".to_string(),
-        recording_binding::definition(
-            recording_binding::configuration(&state.config, &state.paths),
-            command_recording(state).map_or_else(
-                || Arc::new(bmux_recording_bridge::SinkCell::default()),
-                |ports| ports.sink(),
+    if plugin_id == "bmux.recording" {
+        definitions.insert(
+            "bmux.recording".to_string(),
+            recording_binding::definition(
+                recording_binding::configuration(&state.config, &state.paths),
+                command_recording(state).map_or_else(
+                    || Arc::new(bmux_recording_bridge::SinkCell::default()),
+                    |ports| ports.sink(),
+                ),
+                Arc::new(bmux_plugin::EventBus::new()),
             ),
-            Arc::new(bmux_plugin::EventBus::new()),
-        ),
-    );
+        );
+    }
     // The server's lifecycle instance owns the node's consensus runtime.
     #[cfg(feature = "bundled-plugin-cluster")]
-    definitions.insert(
-        "bmux.cluster".to_string(),
-        bmux_cluster_plugin::command_scoped_plugin_definition()
-            .map_err(|error| bmux_error::err!("cluster command definition invalid: {error}"))?,
-    );
-    let _ = state;
+    if plugin_id == "bmux.cluster" {
+        definitions.insert(
+            "bmux.cluster".to_string(),
+            bmux_cluster_plugin::command_scoped_plugin_definition()
+                .map_err(|error| bmux_error::err!("cluster command definition invalid: {error}"))?,
+        );
+    }
+    let _ = (plugin_id, state);
     Ok(definitions)
 }
 
@@ -3834,7 +3847,7 @@ fn load_cached_plugin(
             return Ok(Rc::clone(existing));
         }
 
-        let definitions = standalone_provider_definitions(state)?;
+        let definitions = standalone_provider_definitions(&plugin_id, state)?;
         let loaded = load_plugin_with_definitions(
             plugin,
             &plugin_host_metadata(),
@@ -4027,6 +4040,26 @@ mod tests {
                 registered_plugin_infos: Vec::new(),
             }),
         }
+    }
+
+    #[test]
+    fn a_loaded_plugin_costs_no_definition_of_another() {
+        let state = command_state("/nonexistent");
+        let made = |plugin_id: &str| {
+            super::standalone_provider_definitions(plugin_id, &state)
+                .unwrap()
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(made("bmux.theme"), Vec::<String>::new());
+        #[cfg(feature = "bundled-plugin-cluster")]
+        assert_eq!(made("bmux.cluster"), ["bmux.cluster"]);
+        #[cfg(feature = "bundled-plugin-recording")]
+        assert_eq!(made("bmux.recording"), ["bmux.recording"]);
+        #[cfg(feature = "bundled-plugin-performance")]
+        assert_eq!(made("bmux.performance"), ["bmux.performance"]);
+        #[cfg(feature = "bundled-plugin-snapshot")]
+        assert_eq!(made("bmux.snapshot"), ["bmux.snapshot"]);
     }
 
     #[test]
