@@ -5,7 +5,7 @@
 //! pay for none. `names.txt` lists what Node's modules export. What ours lack of that throws
 //! when it is called, and says so.
 
-mod buffer;
+pub mod buffer;
 mod children;
 pub mod contexts;
 mod crypto;

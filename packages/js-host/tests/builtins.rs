@@ -403,3 +403,52 @@ fn a_failed_assertion_reads_little_of_a_long_line() {
         ended.err
     );
 }
+
+#[test]
+fn a_url_can_hold_a_module() {
+    let found = run(r##"
+        const show = async (url) => {
+            try {
+                const { default: value, ...more } = await import(url);
+                console.log(value, Object.keys(more).join());
+            } catch (error) { console.log(error.name, error.code, error.message); }
+        };
+        (async () => {
+            const javascript = "data:text/javascript,";
+            await show(`${javascript}export default import.meta.url`);
+            await show(`data:text/javascript;base64,${btoa("export const a = 1; export default 5")}`);
+            await show('data:text/javascript;charset=utf-8,export default "%C3%A9 \u00e9"');
+            await show("data:TEXT/JAVASCRIPT,\nexport default 7#more");
+            await show('data:application/json,{"a":1}');
+            await show("data:text/plain,abc");
+            await show(`${javascript}import fs from "fs"; export default typeof fs.readFileSync`);
+            await show(`${javascript}import "./a.js"`);
+            await show(`${javascript}import "name"`);
+            await show(`${javascript}export default await import("${javascript}export default 9").then((m) => m.default)`);
+        })();
+    "##);
+    assert_eq!(found.err, "");
+    let unresolved = |name: &str| {
+        format!(
+            "TypeError ERR_UNSUPPORTED_RESOLVE_REQUEST Failed to resolve module specifier \"{name}\" \
+             from \"data:text/javascript,import \"{name}\"\": Invalid relative URL or base scheme is \
+             not hierarchical."
+        )
+    };
+    assert_eq!(
+        found.out.lines().collect::<Vec<_>>(),
+        [
+            "data:text/javascript,export default import.meta.url ",
+            "5 a",
+            "\u{e9} \u{e9} ",
+            "7 ",
+            "{ a: 1 } ",
+            "RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: text/plain for URL \
+             data:text/plain,abc",
+            "function ",
+            &unresolved("./a.js"),
+            &unresolved("name"),
+            "9 ",
+        ]
+    );
+}

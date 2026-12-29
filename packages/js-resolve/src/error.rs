@@ -31,6 +31,8 @@ pub enum Code {
     UnknownBuiltin,
     /// A URL that does not name a file here.
     UnsupportedUrl,
+    /// A module that is in no place names one by its place.
+    UnsupportedResolveRequest,
     /// It may be there, but the program may not look. A [`Resolver`](crate::Resolver) never says
     /// so: its [`Files`](crate::Files) know.
     AccessDenied,
@@ -52,6 +54,7 @@ impl Code {
             Self::InvalidSettings => "ERR_INVALID_TSCONFIG",
             Self::UnknownBuiltin => "ERR_UNKNOWN_BUILTIN_MODULE",
             Self::UnsupportedUrl => "ERR_UNSUPPORTED_ESM_URL_SCHEME",
+            Self::UnsupportedResolveRequest => "ERR_UNSUPPORTED_RESOLVE_REQUEST",
             Self::AccessDenied => "ERR_ACCESS_DENIED",
         }
     }
@@ -59,7 +62,10 @@ impl Code {
     /// Whether Node throws a `TypeError` for it, not a plain `Error`.
     #[must_use]
     pub const fn is_type_error(self) -> bool {
-        matches!(self, Self::InvalidSpecifier | Self::ImportNotDefined)
+        matches!(
+            self,
+            Self::InvalidSpecifier | Self::ImportNotDefined | Self::UnsupportedResolveRequest
+        )
     }
 }
 

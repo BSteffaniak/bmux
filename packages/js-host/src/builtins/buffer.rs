@@ -68,7 +68,7 @@ const fn sextet(unit: u16) -> Option<u32> {
 
 /// Up to `max` bytes of base64 text: what is no digit is left out, `=` ends it. As in Node, only
 /// the low byte of a character counts.
-fn from_base64(units: impl Iterator<Item = u16>, max: usize) -> Vec<u8> {
+pub fn from_base64(units: impl Iterator<Item = u16>, max: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let (mut bits, mut count) = (0_u32, 0);
     for unit in units {

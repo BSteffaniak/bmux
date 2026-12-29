@@ -16,6 +16,7 @@ use switchy_url::Url;
 
 use crate::access::Denied;
 use crate::builtins;
+use crate::builtins::buffer::from_base64;
 use crate::commonjs::{REQUIRED, quoted};
 use crate::host::State;
 use crate::machine::{Failure, Machine};
@@ -23,6 +24,9 @@ use crate::typescript::{self, Code, Unread};
 
 /// The source of a JSON module: the `import.meta` hook parses its text.
 const JSON_MODULE: &str = "export default import.meta.json;";
+
+/// Stands before a module that is written in its own name.
+const DATA: &str = "data:";
 
 /// Stands before the names of Node's modules.
 const BUILTIN: &str = "node:";
@@ -159,6 +163,10 @@ impl ModuleHost for Modules {
         if let Some(failure) = builtins::contexts::import_failure(realm, referrer) {
             return Err(failure);
         }
+        if specifier.starts_with(DATA) {
+            let url = Url::parse(specifier).ok();
+            return Ok(url.map_or_else(|| specifier.to_string(), Url::into_string));
+        }
         match self.0.resolve(specifier, referrer).map_err(failure)? {
             Resolved::File { url, .. } => Ok(url.into_string()),
             Resolved::Builtin(name) => match builtins::names(&name) {
@@ -268,8 +276,26 @@ impl State {
     }
 
     fn find(&self, specifier: &str, referrer: &str) -> Result<Resolved, Error> {
+        // A module in a URL is nowhere: it knows Node's modules and whole URLs.
+        if referrer.starts_with(DATA) {
+            if let Ok(found @ Resolved::Builtin(_)) =
+                self.resolver.require(specifier, &self.directory)
+            {
+                return Ok(found);
+            }
+            if !specifier.starts_with("file:") {
+                return Err(Error {
+                    code: ErrorCode::UnsupportedResolveRequest,
+                    message: format!(
+                        "Failed to resolve module specifier \"{specifier}\" from \"{referrer}\": \
+                         Invalid relative URL or base scheme is not hierarchical."
+                    ),
+                    url: None,
+                });
+            }
+        }
         // Code that is in no file imports from the working directory.
-        let in_no_file = referrer.starts_with('[');
+        let in_no_file = referrer.starts_with('[') || referrer.starts_with(DATA);
         let path = self.directory.join(referrer);
         let base = if in_no_file || Path::new(referrer).is_absolute() {
             path_to_url(&path)
@@ -336,6 +362,9 @@ impl State {
             let names = builtins::names(name).unwrap_or_default();
             return Ok(builtins::as_module(names, without));
         }
+        if let Some(rest) = name.strip_prefix(DATA) {
+            return self.fetch_data(name, rest);
+        }
         let path = PathBuf::from(shown(name));
         let file = format!("'{}' imported from {}", path.display(), shown(referrer));
         let fail = |code, message| ModuleFailure {
@@ -366,6 +395,43 @@ impl State {
                     return Ok(javascript);
                 }
                 self.commonjs_as_module(name, path, &program.code, referrer)?
+            }
+        };
+        let code = Rc::new(Code::plain(source.clone()));
+        self.compile_next(name, &code);
+        Ok(source)
+    }
+
+    /// The JavaScript of the module `name`, a `data:` URL with `rest` after that.
+    fn fetch_data(&self, name: &str, rest: &str) -> Result<String, ModuleFailure> {
+        let (about, body) = rest.split_once(',').ok_or_else(|| ModuleFailure {
+            class: "TypeError",
+            message: format!("Invalid URL: {name}"),
+            code: Some("ERR_INVALID_URL"),
+        })?;
+        let body = body.split_once('#').map_or(body, |(body, _)| body);
+        let mut bytes = switchy_url::percent::decode(body.as_bytes()).into_owned();
+        let mut about = about
+            .split(';')
+            .map(|part| part.trim().to_ascii_lowercase());
+        let kind = about.next().unwrap_or_default();
+        if about.next_back().is_some_and(|last| last == "base64") {
+            let units = bytes.iter().map(|byte| u16::from(*byte));
+            bytes = from_base64(units, usize::MAX);
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let source = match kind.as_str() {
+            "text/javascript" | "application/javascript" => text,
+            "application/json" => {
+                self.json.borrow_mut().insert(name.to_string(), text);
+                JSON_MODULE.to_string()
+            }
+            other => {
+                return Err(ModuleFailure {
+                    class: "RangeError",
+                    message: format!("Unknown module format: {other} for URL {name}"),
+                    code: Some("ERR_UNKNOWN_MODULE_FORMAT"),
+                });
             }
         };
         let code = Rc::new(Code::plain(source.clone()));
