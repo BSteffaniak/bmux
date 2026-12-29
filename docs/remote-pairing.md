@@ -175,17 +175,21 @@ and below of commands holds for these too, but:
   stops it there, and none of them means bmux.
 - Output and errors are one stream, on standard output.
 - The command ends when the program that was started ends, as a terminal's window
-  closes with its shell. What it left in the background is hung up on; `nohup` or
-  `setsid` keeps it.
-- When the local bmux is told to end (SIGTERM, SIGHUP, SIGINT), its window is closed or the
-  connection is lost for good, the terminal there is hung up, as when a window
-  closes, and what is left after 5 seconds is killed. The exit code is most often 129.
+  closes with its shell. What still has the terminal then is hung up on. What a
+  shell put in the background stays, as over SSH: it only has no terminal any more.
+- When the local bmux is told to end (SIGTERM, SIGHUP, SIGINT, SIGQUIT), its window
+  is closed or the connection is lost for good, the terminal there is hung up, as when
+  a window closes, and what is left after 5 seconds is killed. The exit code is most often 129.
 - When the host does not answer for about 8 seconds, bmux says so and goes on
   waiting; Ctrl-C then ends bmux, with 255. When it answers again, what was typed
-  arrives and the program draws itself again.
-- However it ends, also if bmux itself panics, the terminal here is as it was: raw mode ends, and what the
-  program left on (the alternate screen, the mouse, bracketed paste) is switched
-  off. Only a bmux that is killed (`kill -9`) can't do that; `reset` does.
+  arrives and the program draws itself again. Of more than 256 KiB (a large paste)
+  the rest is dropped, to the end of the paste, and bmux says so.
+- A bmux that was stopped (`kill -STOP`) and goes on takes the terminal again, with the
+  size it has by then.
+- However it ends, also if bmux itself panics, the terminal here is as it was: raw
+  mode ends, and what the program left on (the alternate screen, the mouse, keyboard
+  modes, bracketed paste) is switched off. A bmux that another signal ends at once, such as `kill -9`, can't do that;
+  `reset` does.
 
 It needs a terminal here, for both input and output, and ends with 255 if there
 is none (`why` is `no-terminal`). `ssh -t` goes on without one, but then output and
