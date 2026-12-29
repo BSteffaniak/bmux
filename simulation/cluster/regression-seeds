@@ -16,3 +16,4 @@
 193 97719560585757 # a member whose leave was committed, and forgotten by all before it heard so, could not finish leaving
 249 33181880030624 # a machine whose join was interrupted could not join through another member once the one that enrolled it had left
 414 78326626443063 # a machine that joined once more refused the leader, which its old log did not know
+15765761303983827188 42613090146575 # a leader killed while it took itself out was needed to finish that, but no longer campaigned: the cluster had no leader for good

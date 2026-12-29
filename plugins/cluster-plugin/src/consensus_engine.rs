@@ -1007,7 +1007,11 @@ impl Engine {
 
     fn campaign(&mut self, effects: &mut Vec<Effect>) -> Result<(), StopReason> {
         let membership = self.effective_membership();
-        if !Self::is_voter(membership.as_ref(), self.id) {
+        // A voter whose removal is not committed yet may be the only one that has it: the others
+        // cannot win against its newer log, so it leads once more, by their votes, to finish it.
+        if !Self::is_voter(membership.as_ref(), self.id)
+            && !Self::is_voter(self.committed_membership().as_ref(), self.id)
+        {
             // Learners and uninitialized nodes wait for a leader.
             self.reset_election_timer(effects);
             return Ok(());

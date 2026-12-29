@@ -485,6 +485,56 @@ fn removed_leader_steps_down_after_final_configuration_commits() {
     );
 }
 
+/// A leader takes itself out, and only its own log has the new voters when it loses its quorum. The
+/// other cannot be elected without the one with the newer log, which leads once more to finish.
+#[test]
+fn a_leader_that_fails_while_it_removes_itself_finishes_that_later() {
+    let mut cluster = Cluster::new(&[1, 2], &[]);
+    cluster.elect(1);
+    cluster.heartbeat(1);
+    cluster.settle();
+    let target = membership(&[2], &[]);
+    let alone = target.configurations().to_vec();
+    cluster.holding.insert(node(2));
+    cluster.input(1, Input::ChangeMembership { token: 1, target });
+    cluster.settle();
+    // Node 2 has the step before, and hears nothing of the new voters.
+    cluster.slow = Some(node(2));
+    cluster.holding.clear();
+    cluster.settle();
+    let voters = |membership: Option<StoredMembership>| {
+        membership.map(|stored| stored.membership.configurations().to_vec())
+    };
+    assert_eq!(
+        voters(cluster.engine(1).effective_membership()),
+        Some(alone.clone())
+    );
+    cluster.late.clear();
+    cluster.slow = None;
+    cluster.down.insert(node(2));
+    while cluster.engine(1).is_leader() {
+        cluster.heartbeat(1);
+        cluster.settle();
+    }
+    cluster.down.clear();
+
+    cluster.fire(2, TimerKind::Election);
+    cluster.settle();
+    assert_eq!(cluster.leaders(), [], "its log is behind");
+    cluster.fire(1, TimerKind::Election);
+    cluster.settle();
+    assert_eq!(
+        voters(cluster.engine(2).committed_membership()),
+        Some(alone)
+    );
+    assert!(!cluster.engine(1).is_leader(), "it is out");
+    cluster.elect(2);
+    // It knows that it is out, and stays quiet.
+    let term = cluster.engine(1).term();
+    cluster.fire(1, TimerKind::Election);
+    assert_eq!(cluster.engine(1).term(), term);
+}
+
 #[test]
 fn membership_change_rejected_until_learner_caught_up_and_while_in_progress() {
     let mut cluster = Cluster::new(&[1, 2, 3], &[4]);
