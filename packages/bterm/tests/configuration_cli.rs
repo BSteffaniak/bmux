@@ -93,11 +93,13 @@ fn shared_bundle() -> &'static Path {
                     role: "frontend".to_owned(),
                     path: "bterm".into(),
                     sha256: digest(&frontend),
+                    pieces: None,
                 },
                 bterm::compatibility::BundleArtifact {
                     role: "companion".to_owned(),
                     path: "bmux".into(),
                     sha256: digest(&companion),
+                    pieces: None,
                 },
             ],
         };

@@ -1,0 +1,15 @@
+{
+  "role": "frontend",
+  "path": "bterm",
+  "sha256": "ed40853ee78d1ad8c3df77e385ac07c7e258ce34fdbb8c9b5b05a6326e79ec29",
+  "pieces": {
+    "bytes": 1000,
+    "count": 3,
+    "length": 2500,
+    "sha256": [
+      "a8af099bf2e878609558dbf69d8f88f4a31040a8cf84b549a0cfa912f12ffc3f",
+      "6a0a155bc788d9ae6d8f10b6205c25e357d252cd4415005755f82b9d8afa841d",
+      "e3a6598973bc07c6be81cffdc70578b9099dfd1708b3d0da8787f26bb7075b08"
+    ]
+  }
+}

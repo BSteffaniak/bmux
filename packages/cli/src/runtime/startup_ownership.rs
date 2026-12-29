@@ -212,6 +212,18 @@ mod macos_attestation {
         role: String,
         path: PathBuf,
         sha256: String,
+        /// What lets Bterm read a large file faster (schema 2). Here every file is hashed as
+        /// a whole, and this only carried into the manifest's digest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pieces: Option<Pieces>,
+    }
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Pieces {
+        bytes: u64,
+        count: u64,
+        length: u64,
+        sha256: Vec<String>,
     }
 
     fn hex_digest(bytes: &[u8]) -> String {
@@ -320,7 +332,7 @@ mod macos_attestation {
             .canonicalize()?;
         let manifest: Manifest = serde_json::from_reader(open(&root.join("bterm-bundle.json"))?)?;
         ensure!(
-            manifest.schema_version == 1
+            matches!(manifest.schema_version, 1 | 2)
                 && manifest.compatibility_id == "bterm-bmux-v1"
                 && manifest.target == format!("{}-apple-darwin", std::env::consts::ARCH),
             "unsupported managed bundle contract"

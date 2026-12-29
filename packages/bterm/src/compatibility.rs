@@ -2,7 +2,6 @@
 //! A bundle manifest is an integrity contract, not a signature or a trust anchor.
 
 use std::fs::File;
-use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +21,10 @@ pub const COMPATIBILITY_ID: &str = "bterm-bmux-v1";
 /// Immutable bundle manifest located beside the native executable and companion.
 pub const BUNDLE_MANIFEST: &str = "bterm-bundle.json";
 
+/// Manifest schemas this frontend reads. In 1 every artifact is verified as a whole; 2 may
+/// list [`Pieces`].
+const SCHEMAS: std::ops::RangeInclusive<u32> = 1..=2;
+
 /// Packaging-owned immutable bundle metadata; all artifact paths are bundle-relative.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +41,61 @@ pub struct BundleManifest {
 pub struct BundleArtifact {
     pub role: String,
     pub path: PathBuf,
+    /// The artifact's identity: the digest of the whole file.
     pub sha256: String,
+    /// The same bytes piece by piece, for a file too large for one reader. With them only the
+    /// pieces are verified; that `sha256` agrees is the word of whoever wrote the manifest
+    /// (`xtask bterm stage` takes both from one read, `xtask bterm verify` checks both).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<Pieces>,
+}
+
+/// A file as consecutive pieces of `bytes` bytes, of which the last may be shorter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pieces {
+    pub bytes: u64,
+    pub count: u64,
+    /// The file's exact length.
+    pub length: u64,
+    /// The pieces' digests in the file's order.
+    pub sha256: Vec<String>,
+}
+
+impl Pieces {
+    /// Require that these are all pieces of one file.
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.bytes > 0
+                && self.length > 0
+                && self.count == self.length.div_ceil(self.bytes)
+                && u64::try_from(self.sha256.len()).is_ok_and(|listed| listed == self.count),
+            "artifact pieces do not add up to the file's length"
+        );
+        ensure!(
+            self.sha256.iter().all(|sha256| is_sha256(sha256)),
+            "artifact SHA-256 must be lowercase hexadecimal"
+        );
+        Ok(())
+    }
+
+    /// Offset, length and digest of each piece.
+    fn ranges(&self) -> impl Iterator<Item = (u64, u64, &str)> {
+        (0..self.length)
+            .step_by(usize::try_from(self.bytes).unwrap_or(usize::MAX))
+            .zip(&self.sha256)
+            .map(|(offset, sha256)| {
+                let length = self.bytes.min(self.length - offset);
+                (offset, length, sha256.as_str())
+            })
+    }
+}
+
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// Verified launch input. Construct only through [`Self::load`].
@@ -302,28 +359,24 @@ impl VerifiedCompanion {
                 }
                 "frontend" => {
                     ensure!(frontend.is_none(), "duplicate frontend artifact");
-                    frontend = Some((artifacts.len(), artifact));
+                    frontend = Some(artifacts.len());
                 }
                 _ => {}
             }
-            artifacts.push(HeldArtifact::open(path, artifact.sha256.clone())?);
+            artifacts.push(HeldArtifact::open(path, artifact)?);
         }
         bundle::hash_all(&mut artifacts)?;
-        let (frontend_index, frontend_artifact) =
-            frontend.context("bundle has no frontend artifact")?;
+        let frontend = &artifacts[frontend.context("bundle has no frontend artifact")?];
         // An explicitly located bundle must contain this frontend's bytes, not
         // merely an arbitrary executable paired with a matching manifest hash.
         // Running from the bundle's own frontend, the artifact just verified is
         // that file: hashing it a second time (a debug frontend exceeds a
         // gigabyte) proves nothing more, as neither read pins the file.
-        ensure!(
-            running_frontend.canonicalize().ok().as_deref()
-                == Some(artifacts[frontend_index].path())
-                || bundle::file_sha256(
-                    &File::open(running_frontend).context("open running frontend")?
-                )? == frontend_artifact.sha256,
-            "bundle frontend does not match the running frontend executable"
-        );
+        if running_frontend.canonicalize().ok().as_deref() != Some(frontend.path()) {
+            frontend
+                .verify_other(&File::open(running_frontend).context("open running frontend")?)
+                .context("bundle frontend does not match the running frontend executable")?;
+        }
         let (companion, sha256) = companion.context("bundle has no companion artifact")?;
         let verified_path = artifacts[companion].path().to_owned();
         ensure!(
@@ -351,10 +404,22 @@ impl VerifiedCompanion {
 
 /// The manifest at `path` and its digest, which covers every artifact's.
 fn read_manifest(path: &Path) -> Result<(BundleManifest, String)> {
-    let manifest: BundleManifest = serde_json::from_reader(BufReader::new(
-        File::open(path).context("open companion bundle manifest")?,
-    ))
-    .context("parse companion bundle manifest")?;
+    /// What a manifest of any schema has.
+    #[derive(Deserialize)]
+    struct Schema {
+        schema_version: u32,
+    }
+    let bytes = std::fs::read(path).context("open companion bundle manifest")?;
+    let schema: Schema =
+        serde_json::from_slice(&bytes).context("parse companion bundle manifest")?;
+    // Before the fields, which another schema may have more of.
+    ensure!(
+        SCHEMAS.contains(&schema.schema_version),
+        "unsupported bundle schema {}",
+        schema.schema_version
+    );
+    let manifest: BundleManifest =
+        serde_json::from_slice(&bytes).context("parse companion bundle manifest")?;
     let digest = hex_digest(&switchy_digest::sha256(serde_json::to_vec(&manifest)?));
     Ok((manifest, digest))
 }
@@ -363,8 +428,13 @@ impl BundleManifest {
     /// Validate schema, explicit compatibility identity and native target before reading artifacts.
     pub fn validate_contract(&self) -> Result<()> {
         ensure!(
-            self.schema_version == 1,
+            SCHEMAS.contains(&self.schema_version),
             "unsupported bundle schema {}",
+            self.schema_version
+        );
+        ensure!(
+            self.schema_version >= 2 || self.artifacts.iter().all(|file| file.pieces.is_none()),
+            "bundle schema {} has no artifact pieces",
             self.schema_version
         );
         ensure!(
@@ -395,13 +465,18 @@ impl BundleArtifact {
             self.path.display()
         );
         ensure!(
-            self.sha256.len() == 64
-                && self
-                    .sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            is_sha256(&self.sha256),
             "artifact SHA-256 must be lowercase hexadecimal"
         );
+        if let Some(pieces) = &self.pieces {
+            // Its digest is what a running server is recognized by: the loader itself proves
+            // that it is the digest of the bytes it launches.
+            ensure!(
+                self.role != "companion",
+                "the companion must be verified as a whole, not in pieces"
+            );
+            pieces.validate()?;
+        }
         let path = root
             .join(&self.path)
             .canonicalize()
@@ -508,6 +583,7 @@ mod tests {
                     .to_owned(),
                     path: name.into(),
                     sha256: file_sha256(&source.join(name)).unwrap(),
+                    pieces: None,
                 })
                 .collect(),
         };
@@ -553,6 +629,8 @@ mod tests {
         };
         assert!(manifest.validate_contract().is_ok());
         manifest.schema_version = 2;
+        assert!(manifest.validate_contract().is_ok());
+        manifest.schema_version = 3;
         assert!(manifest.validate_contract().is_err());
         manifest.schema_version = 1;
         manifest.compatibility_id = "another-bundle".into();
@@ -595,11 +673,13 @@ mod tests {
                     role: "frontend".into(),
                     path: "bterm".into(),
                     sha256: hex_digest(&switchy_digest::sha256(frontend)),
+                    pieces: None,
                 },
                 BundleArtifact {
                     role: "companion".into(),
                     path: "bmux".into(),
                     sha256: hex_digest(&switchy_digest::sha256(companion)),
+                    pieces: None,
                 },
             ],
         };
@@ -625,6 +705,7 @@ mod tests {
             role: "plugin".into(),
             path: "plugin.so".into(),
             sha256: hex_digest(&switchy_digest::sha256(b"plugin bytes")),
+            pieces: None,
         });
         std::fs::write(
             root.join(BUNDLE_MANIFEST),
@@ -655,6 +736,7 @@ mod tests {
             role: "companion".into(),
             path: "../bmux".into(),
             sha256: "0".repeat(64),
+            pieces: None,
         };
         assert!(artifact.resolve(&std::env::temp_dir()).is_err());
     }

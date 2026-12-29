@@ -46,6 +46,7 @@ impl Bundle {
                 role: role.into(),
                 path: path.into(),
                 sha256: hex_digest(&switchy_digest::sha256(bytes)),
+                pieces: None,
             }
         });
         let manifest = BundleManifest {
@@ -305,5 +306,197 @@ fn every_reader_sees_a_mismatch_in_any_artifact() {
             VerifiedCompanion::load_for_frontend(bundle.companion(), &bundle.root.join("bterm"))
                 .is_err()
         );
+    }
+}
+
+/// Bytes of the frontend that `entry.json` lists in pieces of 1000: 1000, 1000 and 500.
+fn in_pieces() -> Vec<u8> {
+    (0..=u8::MAX).cycle().take(2500).collect()
+}
+
+/// A bundle whose frontend is listed as `xtask bterm stage` lists a large one (its tests
+/// write the same entry), after `change` had its way with the manifest.
+fn pieced(change: impl FnOnce(&mut BundleManifest)) -> Bundle {
+    let bundle = Bundle::new();
+    executable(&bundle.root.join("bterm"), &in_pieces());
+    let path = bundle.root.join(BUNDLE_MANIFEST);
+    let mut manifest: BundleManifest =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest.schema_version = 2;
+    manifest.artifacts[0] = serde_json::from_str(include_str!("entry.json")).unwrap();
+    change(&mut manifest);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    bundle
+}
+
+fn refusal(bundle: &Bundle) -> String {
+    let error =
+        VerifiedCompanion::load_for_frontend(bundle.companion(), &bundle.root.join("bterm"))
+            .unwrap_err();
+    format!("{error:#}")
+}
+
+#[test]
+fn a_file_listed_in_pieces_as_the_writer_lists_it_is_accepted() {
+    let bundle = pieced(|_| ());
+    let image = bundle.admitted();
+    image.verified_program().unwrap().expect("an ELF companion");
+    if leased(&image) {
+        assert_eq!(reads(&image), [1, 1, 1]);
+    }
+    // Pieces are part of what identifies a bundle.
+    let other = pieced(|manifest| manifest.artifacts[0].pieces = None);
+    assert_ne!(
+        bundle.verified().artifact_set_sha256,
+        other.verified().artifact_set_sha256
+    );
+}
+
+#[test]
+fn a_running_frontend_elsewhere_is_compared_piece_by_piece() {
+    let bundle = pieced(|_| ());
+    let elsewhere = bundle.parent.join("bterm");
+    executable(&elsewhere, &in_pieces());
+    VerifiedCompanion::load_for_frontend(bundle.companion(), &elsewhere).unwrap();
+    tamper(&elsewhere);
+    let error = VerifiedCompanion::load_for_frontend(bundle.companion(), &elsewhere).unwrap_err();
+    assert!(error.to_string().contains("running frontend"), "{error}");
+}
+
+#[test]
+fn a_changed_byte_in_any_piece_is_found() {
+    for at in [0, 999, 1000, 1500, 1999, 2000, 2499] {
+        let bundle = pieced(|_| ());
+        let mut bytes = in_pieces();
+        bytes[at] ^= 1;
+        executable(&bundle.root.join("bterm"), &bytes);
+        let refusal = refusal(&bundle);
+        assert!(refusal.contains("hash mismatch"), "byte {at}: {refusal}");
+    }
+}
+
+#[test]
+fn a_shorter_or_longer_file_is_refused() {
+    let bytes = in_pieces();
+    let longer = |more: usize| [&bytes[..], &vec![0; more]].concat();
+    for changed in [
+        bytes[..2499].to_vec(),
+        bytes[..2000].to_vec(),
+        Vec::new(),
+        longer(1),
+        longer(500),
+        longer(1500),
+    ] {
+        let bundle = pieced(|_| ());
+        executable(&bundle.root.join("bterm"), &changed);
+        let refusal = refusal(&bundle);
+        assert!(
+            refusal.contains("length mismatch"),
+            "{} bytes: {refusal}",
+            changed.len()
+        );
+    }
+}
+
+#[test]
+fn pieces_that_do_not_make_up_the_file_are_refused() {
+    use crate::compatibility::Pieces;
+    type Change = fn(&mut Pieces);
+    let cases: [(&str, &str, Change); 11] = [
+        ("missing", "add up", |pieces| {
+            pieces.sha256.remove(1);
+        }),
+        ("missing and not counted", "add up", |pieces| {
+            pieces.sha256.pop();
+            pieces.count -= 1;
+        }),
+        (
+            "missing, and the length to match",
+            "length mismatch",
+            |pieces| {
+                pieces.sha256.pop();
+                pieces.count -= 1;
+                pieces.length = 2000;
+            },
+        ),
+        ("extra", "add up", |pieces| {
+            pieces.sha256.push("0".repeat(64));
+        }),
+        ("extra and counted", "add up", |pieces| {
+            pieces.sha256.push("0".repeat(64));
+            pieces.count += 1;
+        }),
+        ("reordered", "hash mismatch", |pieces| {
+            pieces.sha256.swap(0, 1)
+        }),
+        ("wrong count", "add up", |pieces| pieces.count += 1),
+        ("smaller", "add up", |pieces| pieces.bytes = 500),
+        ("as many, of another size", "hash mismatch", |pieces| {
+            pieces.bytes = 1001;
+        }),
+        ("empty", "add up", |pieces| pieces.bytes = 0),
+        ("not a digest", "hexadecimal", |pieces| {
+            pieces.sha256[0].truncate(63);
+        }),
+    ];
+    for (name, reason, change) in cases {
+        let bundle = pieced(|manifest| change(manifest.artifacts[0].pieces.as_mut().unwrap()));
+        let refusal = refusal(&bundle);
+        assert!(refusal.contains(reason), "{name}: {refusal}");
+    }
+}
+
+/// What tells the companion's process apart is proved here, so it is read as a whole.
+#[test]
+fn a_companion_in_pieces_is_refused() {
+    let bundle = pieced(|manifest| {
+        manifest.artifacts[1].pieces = manifest.artifacts[0].pieces.clone();
+    });
+    assert!(refusal(&bundle).contains("as a whole"));
+}
+
+#[test]
+fn a_bundle_without_pieces_is_verified_as_a_whole() {
+    let old = pieced(|manifest| {
+        manifest.schema_version = 1;
+        manifest.artifacts[0].pieces = None;
+    });
+    old.verified();
+    tamper(&old.root.join("bterm"));
+    assert!(refusal(&old).contains("hash mismatch"));
+    // Its digest, which running servers have, is the one it always had.
+    let manifest = std::fs::read(old.root.join(BUNDLE_MANIFEST)).unwrap();
+    assert!(!String::from_utf8(manifest).unwrap().contains("pieces"));
+    // Schema 1 readers knew no pieces: a manifest of it that has some is not theirs.
+    let mixed = pieced(|manifest| manifest.schema_version = 1);
+    assert!(refusal(&mixed).contains("no artifact pieces"));
+}
+
+/// Whatever else a later manifest has, its version is what is reported.
+#[test]
+fn a_later_schema_is_refused_by_its_number() {
+    let bundle = Bundle::new();
+    let path = bundle.root.join(BUNDLE_MANIFEST);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["schema_version"] = 3.into();
+    manifest["artifacts"][0]["unheard_of"] = true.into();
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(refusal(&bundle).contains("unsupported bundle schema 3"));
+}
+
+/// A file replaced by a changed one stays refused, however often a launch asks.
+#[test]
+fn a_replaced_file_that_failed_its_check_is_not_trusted_later() {
+    let bundle = pieced(|_| ());
+    let image = bundle.admitted();
+    let mut bytes = in_pieces();
+    bytes[1500] ^= 1;
+    let other = bundle.parent.join("changed");
+    executable(&other, &bytes);
+    std::fs::rename(&other, bundle.root.join("bterm")).unwrap();
+    for _ in 0..2 {
+        let error = image.verified_program().unwrap_err();
+        assert!(error.to_string().contains("hash mismatch"), "{error}");
     }
 }

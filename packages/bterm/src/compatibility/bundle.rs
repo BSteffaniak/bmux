@@ -8,17 +8,19 @@
 //! an open waits until this process lets go. Where there is no such lease (another platform
 //! or file system, or a file of another user) the bytes are hashed again when it matters.
 use std::fs::File;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bmux_error::{Context as _, Result, bail, ensure};
 use switchy_digest::Sha256;
 
+use super::{BundleArtifact, Pieces};
+
 /// Debug executables exceed a gigabyte: large reads amortize system calls.
 const READ_BYTES: usize = 1024 * 1024;
-/// More readers than this gain nothing: a bundle has two large files.
-const MOST_READERS: usize = 4;
+/// More readers than this gain nothing: in the time eight need for the frontend's pieces, one
+/// reads the companion, which has none.
+const MOST_READERS: usize = 8;
 
 /// One artifact, open since before it was hashed.
 #[derive(Debug)]
@@ -26,17 +28,25 @@ pub(super) struct HeldArtifact {
     /// The resolved path it was opened at.
     path: PathBuf,
     sha256: String,
+    /// What its bytes are verified against instead of `sha256`.
+    pieces: Option<Pieces>,
     file: File,
     /// Whether a lease was taken before hashing.
     leased: bool,
+    /// Whether the open file was read and holds the listed bytes.
+    verified: bool,
     /// How often its bytes were read.
     #[cfg(test)]
     pub(super) reads: usize,
 }
 
 impl HeldArtifact {
-    /// Open the regular file at the resolved `path`, not yet verified against `sha256`.
-    pub(super) fn open(path: PathBuf, sha256: String) -> Result<Self> {
+    /// Open `artifact`'s regular file at the resolved `path`, not yet verified.
+    pub(super) fn open(path: PathBuf, artifact: &BundleArtifact) -> Result<Self> {
+        Self::open_as(path, artifact.sha256.clone(), artifact.pieces.clone())
+    }
+
+    fn open_as(path: PathBuf, sha256: String, pieces: Option<Pieces>) -> Result<Self> {
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -54,8 +64,10 @@ impl HeldArtifact {
         Ok(Self {
             path,
             sha256,
+            pieces,
             file,
             leased,
+            verified: false,
             #[cfg(test)]
             reads: 0,
         })
@@ -71,22 +83,9 @@ impl HeldArtifact {
         &self.file
     }
 
-    fn hash(&mut self) -> Result<()> {
-        #[cfg(test)]
-        {
-            self.reads += 1;
-        }
-        ensure!(
-            file_sha256(&self.file)? == self.sha256,
-            "bundle artifact hash mismatch: {}",
-            self.path.display()
-        );
-        Ok(())
-    }
-
-    /// Whether the kernel vouches that nothing could write the file since it was hashed.
+    /// Whether the file was verified, and the kernel vouches that nothing could write it since.
     fn untouched(&self) -> bool {
-        self.leased && lease::holds(&self.file)
+        self.verified && self.leased && lease::holds(&self.file)
     }
 
     /// Whether the path still leads, without links, to the open file.
@@ -109,9 +108,8 @@ impl HeldArtifact {
         false
     }
 
-    /// Leave this verified: as it is when the open file is in place and untouched, by
-    /// opening and hashing what the path names now otherwise.
-    fn refresh(&mut self) -> Result<()> {
+    /// Open what the path names now, if that is another file than the open one.
+    fn reopen(&mut self) -> Result<()> {
         if !self.in_place() {
             ensure!(
                 self.path
@@ -120,57 +118,110 @@ impl HeldArtifact {
                 "bundle artifact moved: {}",
                 self.path.display()
             );
-            let mut now = Self::open(self.path.clone(), self.sha256.clone())?;
+            #[cfg(test)]
+            let reads = self.reads;
+            *self = Self::open_as(self.path.clone(), self.sha256.clone(), self.pieces.clone())?;
             #[cfg(test)]
             {
-                now.reads = self.reads;
+                self.reads = reads;
             }
-            now.hash()?;
-            *self = now;
-            return Ok(());
         }
-        if self.untouched() {
-            Ok(())
-        } else {
-            self.hash()
-        }
+        Ok(())
+    }
+
+    /// Require that `other` holds the bytes listed for this artifact.
+    pub(super) fn verify_other(&self, other: &File) -> Result<()> {
+        read_all(self.reads_of(other)?)
+    }
+
+    /// What to read of `file` to know that it holds the bytes listed for this artifact.
+    fn reads_of<'a>(&'a self, file: &'a File) -> Result<Vec<Read<'a>>> {
+        let length = file.metadata().context("inspect bundle artifact")?.len();
+        let read = |piece, length, sha256| Read {
+            file,
+            path: &self.path,
+            piece,
+            length,
+            sha256,
+        };
+        let Some(pieces) = &self.pieces else {
+            return Ok(vec![read(None, length, &self.sha256)]);
+        };
+        ensure!(
+            length == pieces.length,
+            "bundle artifact length mismatch: {}",
+            self.path.display()
+        );
+        Ok(pieces
+            .ranges()
+            .map(|(offset, length, sha256)| read(Some(offset), length, sha256))
+            .collect())
     }
 }
 
-/// Hash every artifact against its digest, several files at a time.
-pub(super) fn hash_all(artifacts: &mut [HeldArtifact]) -> Result<()> {
-    each(artifacts, HeldArtifact::hash)
+/// One stretch of a file to hash.
+struct Read<'a> {
+    file: &'a File,
+    path: &'a Path,
+    /// Where the piece begins. Without, all of the file is read, to its end.
+    piece: Option<u64>,
+    length: u64,
+    sha256: &'a str,
 }
 
-fn each(
-    artifacts: &mut [HeldArtifact],
-    check: impl Fn(&mut HeldArtifact) -> Result<()> + Sync,
+impl Read<'_> {
+    fn verify(&self) -> Result<()> {
+        let sha256 = match self.piece {
+            Some(offset) => piece_sha256(self.file, offset, self.length)?,
+            None => file_sha256(self.file)?,
+        };
+        ensure!(
+            sha256 == self.sha256,
+            "bundle artifact hash mismatch: {}",
+            self.path.display()
+        );
+        Ok(())
+    }
+}
+
+/// Read all of `artifacts` and require the listed bytes.
+pub(super) fn hash_all<'a>(
+    artifacts: impl IntoIterator<Item = &'a mut HeldArtifact>,
 ) -> Result<()> {
+    let mut artifacts: Vec<_> = artifacts.into_iter().collect();
+    let mut reads = Vec::new();
+    for artifact in &mut artifacts {
+        // Should any fail, none of them counts.
+        artifact.verified = false;
+        #[cfg(test)]
+        {
+            artifact.reads += 1;
+        }
+    }
+    for artifact in &artifacts {
+        reads.extend(artifact.reads_of(&artifact.file)?);
+    }
+    read_all(reads)?;
+    for artifact in artifacts {
+        artifact.verified = true;
+    }
+    Ok(())
+}
+
+/// Verify every one of `reads`, several at a time.
+fn read_all(mut reads: Vec<Read>) -> Result<()> {
     let readers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(MOST_READERS)
-        .min(artifacts.len());
-    // Largest first, so no reader is left alone with a large file at the end. Size decides
-    // the order only.
-    let mut queue: Vec<_> = artifacts.iter_mut().collect();
-    queue.sort_by_key(|artifact| {
-        std::cmp::Reverse(
-            artifact
-                .file
-                .metadata()
-                .map_or(0, |metadata| metadata.len()),
-        )
-    });
-    let queue: Vec<_> = queue.into_iter().map(std::sync::Mutex::new).collect();
+        .min(reads.len());
+    // Largest first, so no reader is left alone with a large file at the end. The length
+    // decides the order only.
+    reads.sort_by_key(|read| std::cmp::Reverse(read.length));
     let next = AtomicUsize::new(0);
     let read = || {
-        while let Some(artifact) = queue.get(next.fetch_add(1, Ordering::Relaxed)) {
-            // Each is taken by one reader, once.
-            let mut artifact = artifact
-                .lock()
-                .map_err(|_| bmux_error::err!("bundle reader failed"))?;
-            if let Err(error) = check(&mut artifact) {
-                next.store(queue.len(), Ordering::Relaxed);
+        while let Some(read) = reads.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if let Err(error) = read.verify() {
+                next.store(reads.len(), Ordering::Relaxed);
                 return Err(error);
             }
         }
@@ -219,13 +270,49 @@ impl HeldBundle {
             super::read_manifest(&self.manifest)?.1 == self.artifact_set_sha256,
             "companion bundle changed after it was verified"
         );
-        each(&mut self.artifacts, HeldArtifact::refresh)
+        for artifact in &mut self.artifacts {
+            artifact.reopen()?;
+        }
+        hash_all(
+            self.artifacts
+                .iter_mut()
+                .filter(|artifact| !artifact.untouched()),
+        )
     }
+}
+
+/// Read from `offset`, whatever the file's one read position, which all readers share.
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::read_at(file, buffer, offset);
+    #[cfg(windows)]
+    return std::os::windows::fs::FileExt::seek_read(file, buffer, offset);
+}
+
+/// The SHA-256 of `length` bytes of `file` from `offset`, or of what is left of it there.
+fn piece_sha256(file: &File, mut offset: u64, mut length: u64) -> Result<String> {
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0_u8; READ_BYTES];
+    while length > 0 {
+        let most = usize::try_from(length).map_or(READ_BYTES, |length| length.min(READ_BYTES));
+        let count = match read_at(file, &mut buffer[..most], offset) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error).context("hash executable/artifact"),
+        };
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+        offset += count as u64;
+        length -= count as u64;
+    }
+    Ok(super::hex_digest(&digest.finalize()))
 }
 
 /// The SHA-256 of all of `file`'s bytes, whatever its read position.
 pub(super) fn file_sha256(mut file: &File) -> Result<String> {
-    use std::io::Seek as _;
+    use std::io::{Read as _, Seek as _};
     file.rewind().context("hash executable/artifact")?;
     let mut digest = Sha256::new();
     let mut buffer = vec![0_u8; READ_BYTES];
