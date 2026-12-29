@@ -30,6 +30,8 @@ pub enum SignalKind {
     Hangup,
     /// `SIGTSTP` (terminal stop). Unix only.
     Suspend,
+    /// `SIGWINCH`: the terminal has another size. Unix only.
+    WindowChange,
     /// The user logging off. Windows only.
     Logoff,
     /// The system shutting down. Windows only.
@@ -83,6 +85,7 @@ impl NativeSignal {
                 SignalKind::Terminate => Unix::terminate(),
                 SignalKind::Hangup => Unix::hangup(),
                 SignalKind::Suspend => Unix::from_raw(SIGTSTP),
+                SignalKind::WindowChange => Unix::window_change(),
                 SignalKind::Logoff | SignalKind::Shutdown => return Err(unsupported(kind)),
             };
             Ok(Self::Unix(signal(raw)?))
@@ -96,7 +99,9 @@ impl NativeSignal {
                 SignalKind::Hangup => Self::CtrlClose(windows::ctrl_close()?),
                 SignalKind::Logoff => Self::CtrlLogoff(windows::ctrl_logoff()?),
                 SignalKind::Shutdown => Self::CtrlShutdown(windows::ctrl_shutdown()?),
-                SignalKind::Suspend => return Err(unsupported(kind)),
+                SignalKind::Suspend | SignalKind::WindowChange => {
+                    return Err(unsupported(kind));
+                }
             })
         }
     }
