@@ -1,6 +1,7 @@
 //! Frame-to-frame reconciliation for protocol-neutral image contributions.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::image::{ImageContribution, ImageKey, ImageLifecycle, ImagePlacement};
 
@@ -31,11 +32,12 @@ pub struct ImageSceneDelta {
 #[derive(Debug, Clone, Default)]
 pub struct ImageScene {
     active: BTreeMap<ImageKey, ImagePlacement>,
-    /// The keys of `active`, lowest first.
-    drawn: Vec<ImageKey>,
+    /// The keys of `active`, lowest first. Shared, as is `painted`: the order seldom changes, so
+    /// a frame and a copy of the scene keep the lists they have.
+    drawn: Arc<[ImageKey]>,
     sources: BTreeMap<ImageKey, ImagePlacement>,
     /// The keys of `sources` as they were painted, first to last.
-    painted: Vec<ImageKey>,
+    painted: Arc<[ImageKey]>,
     visibility_sources: BTreeMap<ImageKey, ImageKey>,
 }
 
@@ -115,7 +117,7 @@ mod wire {
             }
             Ok(Self {
                 active,
-                drawn,
+                drawn: drawn.into(),
                 ..Self::default()
             })
         }
@@ -190,10 +192,10 @@ impl ImageScene {
         #[cfg(test)]
         RECONCILE_WORK.with(|work| work.set((work.get().0 + 1, work.get().1)));
         let previous = self.active.clone();
-        let previously_drawn = self.drawn.clone();
+        let previously_drawn = Arc::clone(&self.drawn);
         self.apply_contributions(contributions, contributions, true);
         self.active.clone_from(&self.sources);
-        self.drawn = self.sources_as_drawn().cloned().collect();
+        self.drawn = self.sources_as_drawn(&previously_drawn);
         self.delta((&previously_drawn, &previous))
     }
 
@@ -223,16 +225,40 @@ impl ImageScene {
         }
     }
 
-    /// The sources' keys in the order they are drawn: by layer, then as they were painted.
-    fn sources_as_drawn(&self) -> impl Iterator<Item = &ImageKey> {
-        let mut keys = self.painted.iter().collect::<Vec<_>>();
-        keys.sort_by_key(|key| self.sources[*key].z);
-        keys.into_iter()
+    /// The sources' keys in the order they are drawn: by layer, then as they were painted. It is
+    /// the list of `painted` or `before` itself when that has them so.
+    fn sources_as_drawn(&self, before: &Arc<[ImageKey]>) -> Arc<[ImageKey]> {
+        let layer = |key: &ImageKey| self.sources[key].z;
+        if self.painted.is_sorted_by_key(layer) {
+            return Arc::clone(&self.painted);
+        }
+        let mut keys = self.painted.to_vec();
+        keys.sort_by_key(layer);
+        if keys[..] == before[..] {
+            return Arc::clone(before);
+        }
+        keys.into()
     }
 
     /// Put what a frame painted, in its order, among the images kept from before. One it does not
     /// paint stays above and below those it was, as far as the frame leaves that open.
     fn stack_painted(&mut self, contributions: &[ImageContribution]) {
+        let present = contributions
+            .iter()
+            .filter_map(|contribution| match contribution {
+                ImageContribution::Present(placement) => Some(&placement.key),
+                ImageContribution::Remove(_) => None,
+            });
+        if present.eq(self.painted.iter())
+            && self
+                .painted
+                .iter()
+                .all(|key| self.sources.contains_key(key))
+        {
+            // The same images in the same order, as in most frames.
+            return;
+        }
+        let mut painted = self.painted.to_vec();
         // An image is where it was painted last.
         let mut seen = BTreeSet::new();
         let mut fresh = contributions
@@ -245,29 +271,30 @@ impl ImageScene {
             .filter(|key| self.sources.contains_key(*key) && seen.insert(*key))
             .collect::<Vec<_>>();
         fresh.reverse();
-        self.painted.retain(|key| self.sources.contains_key(key));
-        if self.painted.iter().all(|key| seen.contains(key)) {
+        painted.retain(|key| self.sources.contains_key(key));
+        if painted.iter().all(|key| seen.contains(key)) {
             // The frame painted all there is.
             self.painted = fresh.into_iter().cloned().collect();
             return;
         }
         let mut last = None;
         for key in fresh {
-            let at = self.painted.iter().position(|painted| painted == key);
+            let at = painted.iter().position(|other| other == key);
             last = Some(match (at, last) {
                 (Some(at), last) if last.is_none_or(|last| last < at) => at,
                 (at, last) => {
-                    let mut target = last.map_or(self.painted.len(), |last| last + 1);
+                    let mut target = last.map_or(painted.len(), |last| last + 1);
                     if let Some(at) = at {
-                        self.painted.remove(at);
+                        painted.remove(at);
                         // It was below: what follows it moved down by one.
                         target -= 1;
                     }
-                    self.painted.insert(target, key.clone());
+                    painted.insert(target, key.clone());
                     target
                 }
             });
         }
+        self.painted = painted.into();
     }
 
     /// Apply `contributions` to the sources; when they are a frame's `complete` image set,
@@ -366,7 +393,7 @@ impl ImageScene {
         #[cfg(test)]
         RECONCILE_WORK.with(|work| work.set((work.get().0 + 1, work.get().1)));
         let previous = self.snapshot_active();
-        let previously_drawn = std::mem::take(&mut self.drawn);
+        let previously_drawn = Arc::clone(&self.drawn);
         let previous_sources = self.visibility_sources.clone();
         let mut retained_pieces: BTreeMap<_, Vec<_>> = BTreeMap::new();
         if regional.is_some() {
@@ -387,8 +414,8 @@ impl ImageScene {
                 painted_at.insert(placement.key.clone(), index);
             }
         }
-        let mut drawn = Vec::with_capacity(self.sources.len());
-        for key in &self.sources_as_drawn().cloned().collect::<Vec<_>>() {
+        let mut drawn = Drawn::new(&previously_drawn);
+        for key in self.sources_as_drawn(&previously_drawn).iter() {
             let source = &self.sources[key];
             let mut pieces = if let Some((regions, retained_count)) = regional
                 && painted_at
@@ -418,7 +445,7 @@ impl ImageScene {
             pieces.sort_by_key(|piece| (piece.y, piece.x, piece.height, piece.width));
             if pieces.len() == 1 && pieces[0] == source.clip.intersection(source.destination) {
                 self.active.insert(key.clone(), source.clone());
-                drawn.push(key.clone());
+                drawn.push(key);
                 continue;
             }
             for clip in pieces {
@@ -447,12 +474,50 @@ impl ImageScene {
                 fragment.lifecycle = ImageLifecycle::Frame;
                 self.visibility_sources
                     .insert(fragment_key.clone(), key.clone());
-                drawn.push(fragment_key.clone());
+                drawn.push(&fragment_key);
                 self.active.insert(fragment_key, fragment);
             }
         }
-        self.drawn = drawn;
+        self.drawn = drawn.finish();
         self.delta((&previously_drawn, &previous))
+    }
+}
+
+/// The keys a frame draws, in order: the list of the frame before itself while they are the same.
+struct Drawn<'a> {
+    before: &'a Arc<[ImageKey]>,
+    /// How many of `before` were drawn again.
+    same: usize,
+    /// The list, once it differs.
+    keys: Option<Vec<ImageKey>>,
+}
+
+impl<'a> Drawn<'a> {
+    const fn new(before: &'a Arc<[ImageKey]>) -> Self {
+        Self {
+            before,
+            same: 0,
+            keys: None,
+        }
+    }
+
+    fn push(&mut self, key: &ImageKey) {
+        if self.keys.is_none() && self.before.get(self.same) == Some(key) {
+            self.same += 1;
+        } else {
+            let (before, same) = (self.before, self.same);
+            self.keys
+                .get_or_insert_with(|| before[..same].to_vec())
+                .push(key.clone());
+        }
+    }
+
+    fn finish(self) -> Arc<[ImageKey]> {
+        match self.keys {
+            Some(keys) => keys.into(),
+            None if self.same == self.before.len() => Arc::clone(self.before),
+            None => self.before[..self.same].to_vec().into(),
+        }
     }
 }
 
@@ -532,6 +597,42 @@ mod tests {
         }
     }
 
+    /// Frames draw the same images in the same order nearly always: they, and copies of the
+    /// scene, share the lists that say so.
+    #[test]
+    fn an_order_that_stays_is_not_written_down_again() {
+        let image = |key: &str, z| {
+            let mut image = placement(key, 0, ImageLifecycle::Frame);
+            image.z = z;
+            ImageContribution::Present(image)
+        };
+        // Painted as they are drawn, and with a layer below that comes last.
+        for frame in [
+            [image("b", 0), image("a", 0), image("c", 0)],
+            [image("b", 0), image("a", 0), image("c", -1)],
+        ] {
+            let mut scene = ImageScene::default();
+            scene.reconcile_occluded(&frame, &[]);
+            let first = scene.clone();
+            let delta = scene.reconcile_occluded(&frame, &[]);
+            assert_eq!(delta, ImageSceneDelta::default());
+            assert!(std::sync::Arc::ptr_eq(&scene.drawn, &first.drawn));
+            assert!(std::sync::Arc::ptr_eq(&scene.painted, &first.painted));
+            // Fewer, or in another order, they are other lists.
+            scene.reconcile_occluded(&frame[..2], &[]);
+            let keys = |scene: &ImageScene| {
+                let keys = scene
+                    .placements()
+                    .map(|image| image.key.as_str().to_owned());
+                keys.collect::<Vec<_>>()
+            };
+            assert_eq!(keys(&scene), ["b", "a"]);
+            scene.reconcile_occluded(&[frame[1].clone(), frame[0].clone()], &[]);
+            assert_eq!(keys(&scene), ["a", "b"]);
+            assert_eq!(first.placements().len(), 3, "a copy keeps its own");
+        }
+    }
+
     #[test]
     fn occluded_previous_snapshot_moves_payload_allocation() {
         let mut scene = ImageScene::default();
@@ -558,7 +659,7 @@ mod tests {
         legacy
             .active
             .insert(persistent.key.clone(), persistent.clone());
-        legacy.drawn = vec![persistent.key.clone(), stale.key.clone()];
+        legacy.drawn = [persistent.key.clone(), stale.key.clone()].into();
         legacy.active.insert(stale.key.clone(), stale);
         let mut canonical = ImageScene::default();
         canonical.reconcile(&[
@@ -630,7 +731,7 @@ mod tests {
         let last = placement("frame", 2, ImageLifecycle::Frame);
         // Model deserialization: only active placements, no composer-local maps.
         let legacy = ImageScene {
-            drawn: vec![persistent.key.clone(), frame.key.clone()],
+            drawn: [persistent.key.clone(), frame.key.clone()].into(),
             active: [
                 (persistent.key.clone(), persistent.clone()),
                 (frame.key.clone(), frame.clone()),

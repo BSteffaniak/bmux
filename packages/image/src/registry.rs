@@ -956,14 +956,16 @@ impl ImageRegistry {
         if lines == 0 || !self.history.values().any(|(_, row)| *row <= last) {
             return Ok(());
         }
-        let original_rows = self
-            .history
-            .iter()
-            .map(|(&id, (_, row))| (id, *row))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        for (_, row) in self.history.values_mut() {
+        let lines = i64::from(lines);
+        // For undoing it: the rows that cannot move all the way, in practice none, so a scroll
+        // copies nothing.
+        let mut saturated = Vec::new();
+        for (&id, (_, row)) in &mut self.history {
             if *row <= last {
-                *row = row.saturating_sub(i64::from(lines));
+                if row.checked_sub(lines).is_none() {
+                    saturated.push((id, *row));
+                }
+                *row = row.saturating_sub(lines);
             }
         }
         let height = self.viewport_height;
@@ -975,8 +977,16 @@ impl ImageRegistry {
         let projected = match self.project_live(height, self.deferred) {
             Ok(projected) => projected,
             Err(error) => {
-                for (id, (_, row)) in &mut self.history {
-                    *row = original_rows[id];
+                // Those that stayed are below `last`, those that moved `lines` above it.
+                for (_, row) in self.history.values_mut() {
+                    if *row <= last.saturating_sub(lines) {
+                        *row = row.saturating_add(lines);
+                    }
+                }
+                for (id, row) in saturated {
+                    if let Some((_, moved)) = self.history.get_mut(&id) {
+                        *moved = row;
+                    }
                 }
                 return Err(error);
             }
@@ -1306,10 +1316,15 @@ impl ImageRegistry {
     /// [`Self::work`]; whole ones without their bytes do in any deferred registry.
     fn project_live(&self, height: u16, later: bool) -> std::io::Result<Vec<PaneImage>> {
         if !self.deferred {
+            if height == 0 {
+                return Ok(Vec::new());
+            }
             // Oldest first, as below: that is the order limits remove them in.
-            let mut images = self.project_viewport(0, height)?;
-            images.sort_by_key(|image| image.id);
-            return Ok(images);
+            return self
+                .history
+                .values()
+                .filter_map(|(image, row)| project_image(image, *row, height))
+                .collect();
         }
         self.history
             .values()
