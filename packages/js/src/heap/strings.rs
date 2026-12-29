@@ -424,6 +424,43 @@ impl Heap {
         self.with_units(needle, |n| self.str_find(s, n, from))
     }
 
+    /// Finds the last string `needle` in `s` at or before `from` (without widening either when both
+    /// are one-byte).
+    #[must_use]
+    pub fn str_find_last_str(&self, s: JsStr, needle: JsStr, from: usize) -> Option<usize> {
+        match (self.str_units(s), self.str_units(needle)) {
+            (StrUnits::Latin1(hay), StrUnits::Latin1(n)) => find_last_units(hay, n, from),
+            (StrUnits::Utf16(hay), StrUnits::Utf16(n)) => find_last_units(hay, n, from),
+            _ => self.with_units(needle, |n| {
+                self.with_units(s, |hay| find_last_units(hay, n, from))
+            }),
+        }
+    }
+
+    /// Whether string `needle` is in `s` at `at` (without widening either).
+    #[must_use]
+    pub fn str_has_at(&self, s: JsStr, needle: JsStr, at: usize) -> bool {
+        fn same(wide: &[u16], narrow: &[u8]) -> bool {
+            wide.iter().zip(narrow).all(|(&w, &n)| w == u16::from(n))
+        }
+        match (self.str_units(s), self.str_units(needle)) {
+            (StrUnits::Latin1(hay), StrUnits::Latin1(n)) => {
+                hay.get(at..).is_some_and(|hay| hay.starts_with(n))
+            }
+            (StrUnits::Utf16(hay), StrUnits::Utf16(n)) => {
+                hay.get(at..).is_some_and(|hay| hay.starts_with(n))
+            }
+            (StrUnits::Utf16(hay), StrUnits::Latin1(n)) => at
+                .checked_add(n.len())
+                .and_then(|end| hay.get(at..end))
+                .is_some_and(|hay| same(hay, n)),
+            (StrUnits::Latin1(hay), StrUnits::Utf16(n)) => at
+                .checked_add(n.len())
+                .and_then(|end| hay.get(at..end))
+                .is_some_and(|hay| same(n, hay)),
+        }
+    }
+
     /// Finds `needle` at or after `from`.
     #[must_use]
     pub fn str_find(&self, s: JsStr, needle: &[u16], from: usize) -> Option<usize> {
@@ -549,6 +586,18 @@ impl JsStr {
     #[must_use]
     pub fn find_str(self, needle: Self, from: usize, heap: &Heap) -> Option<usize> {
         heap.str_find_str(self, needle, from)
+    }
+
+    /// Finds the last string `needle` at or before `from` (see [`Heap::str_find_last_str`]).
+    #[must_use]
+    pub fn find_last_str(self, needle: Self, from: usize, heap: &Heap) -> Option<usize> {
+        heap.str_find_last_str(self, needle, from)
+    }
+
+    /// Whether string `needle` is at `at` (see [`Heap::str_has_at`]).
+    #[must_use]
+    pub fn has_at(self, needle: Self, at: usize, heap: &Heap) -> bool {
+        heap.str_has_at(self, needle, at)
     }
 
     /// Appends the code units to `out` (see [`Heap::extend_units`]).
@@ -706,6 +755,21 @@ fn find_units<T: Copy + PartialEq>(hay: &[T], needle: &[T], from: usize) -> Opti
             return Some(i);
         }
         i += 1;
+    }
+    None
+}
+
+fn find_last_units<T: Copy + PartialEq>(hay: &[T], needle: &[T], from: usize) -> Option<usize> {
+    let last = hay.len().checked_sub(needle.len())?.min(from);
+    let Some((&first, rest)) = needle.split_first() else {
+        return Some(last);
+    };
+    let mut end = last + 1;
+    while let Some(i) = hay[..end].iter().rposition(|&unit| unit == first) {
+        if hay[i + 1..i + needle.len()] == *rest {
+            return Some(i);
+        }
+        end = i;
     }
     None
 }

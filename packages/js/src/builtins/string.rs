@@ -297,9 +297,7 @@ fn ends_with(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) 
     if n > end {
         return Ok(Value::Bool(false));
     }
-    Ok(Value::Bool(
-        &s.units(&rt.heap)[end - n..end] == search.units(&rt.heap),
-    ))
+    Ok(Value::Bool(s.has_at(search, end - n, &rt.heap)))
 }
 
 fn starts_with(
@@ -311,13 +309,7 @@ fn starts_with(
     let s = this_str(rt, this, "startsWith")?;
     let search = search_arg(rt, &arg(args, 0), "startsWith")?;
     let start = clamp_pos(rt, &arg(args, 1), s.len(&rt.heap))?;
-    let n = search.len(&rt.heap);
-    if start + n > s.len(&rt.heap) {
-        return Ok(Value::Bool(false));
-    }
-    Ok(Value::Bool(
-        &s.units(&rt.heap)[start..start + n] == search.units(&rt.heap),
-    ))
+    Ok(Value::Bool(s.has_at(search, start, &rt.heap)))
 }
 
 fn includes(rt: &mut Runtime, this: &Value, args: &[Value], _: Option<&Value>) -> JsResult<Value> {
@@ -364,14 +356,11 @@ fn last_index_of(
         clippy::cast_sign_loss
     )]
     let start = pos.max(0.0).min((len - sl) as f64) as usize;
-    let hay = s.units(&rt.heap);
-    for i in (0..=start).rev() {
-        if &hay[i..i + sl] == search.units(&rt.heap) {
-            #[allow(clippy::cast_precision_loss)]
-            return Ok(Value::Number(i as f64));
-        }
-    }
-    Ok(Value::Number(-1.0))
+    #[allow(clippy::cast_precision_loss)]
+    Ok(Value::Number(
+        s.find_last_str(search, start, &rt.heap)
+            .map_or(-1.0, |i| i as f64),
+    ))
 }
 
 fn is_well_formed(

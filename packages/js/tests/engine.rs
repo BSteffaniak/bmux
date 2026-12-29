@@ -2257,3 +2257,28 @@ fn properties_that_a_prototype_has_as_values_are_added() {
         "right",
     );
 }
+
+/// Texts of one byte a unit and of two are found in each other, from the end and at a place.
+#[test]
+fn searches_agree_with_slices() {
+    let code = r"
+const wrong = [], texts = ['', 'a', 'ab', 'aab', 'abaabaab', 'b\u00e9b\u00e9', 'x'.repeat(30) + 'ab'];
+const wide = (text) => ('\u4e00' + text).slice(1);
+const hays = [...texts, ...texts.map(wide), ...texts.map((t) => t + '\u4e00' + t), 'r'.concat('ope'.repeat(9), 'ab')];
+const needles = [...texts, ...texts.map(wide), '\u4e00', 'a\u4e00', 'b\u4e00a', '\u0161', 'e'];
+for (const hay of hays) for (const needle of needles) {
+  const at = (i) => i + needle.length <= hay.length && hay.slice(i, i + needle.length) === needle;
+  for (const from of [undefined, -1, 0, 1, 2, 5, 31, 99, Infinity, NaN]) {
+    let last = -1;
+    const end = from === undefined || Number.isNaN(from) ? Infinity : Math.max(from, 0);
+    for (let i = 0; i <= hay.length && i <= end; i++) if (at(i)) last = i;
+    const start = Math.min(Math.max(from || 0, 0), hay.length);
+    const stop = from === undefined ? hay.length : start;
+    const got = [hay.lastIndexOf(needle, from), hay.startsWith(needle, from), hay.endsWith(needle, from)];
+    const want = [last, at(start), stop >= needle.length && at(stop - needle.length)];
+    if (got.join() !== want.join()) wrong.push(JSON.stringify([hay, needle, String(from), got, want]));
+  }
+}
+wrong.slice(0, 3).join(' ') || 'right'";
+    check(code, "right");
+}
