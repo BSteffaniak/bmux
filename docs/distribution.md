@@ -171,6 +171,20 @@ releases of any GitHub project or in a folder, and people add it with
 Someone who distributes a bmux of their own can list their repositories in
 `repositories.toml`, or none.
 
+Next to the libraries, a repository can have archives of files that are for every
+system, such as shaders: `DIGEST.tar`, listed with their size and digest in the
+signed index like any library. They are plain `ustar` archives with one allowed
+spelling, so an installed copy can be checked against the digest of its archive.
+Releases with such files are in a list of their own in the index
+(`resource_releases`), which a bmux from before skips; the format stays 1. The Rust
+interface is described in `packages/plugin-repository/src/lib.rs`, and the
+installed layout in `packages/plugin/src/installed.rs`.
+
+Earlier versions of packages that are only such files stay on offer for ever for
+now, also when older builds' libraries are dropped. There are no official ones yet,
+so `release.yml` does not give `scripts/publish-plugin-release.sh` the folder of
+them that it can take (`RESOURCES`).
+
 To change the key, publish with `--successor NEW-PUBLIC-KEY` for a while, then
 with both keys, and then with the new one. Hosts ask the person before they
 trust a new key, and say whether the old one announced it. Release a bmux with

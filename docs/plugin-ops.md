@@ -45,6 +45,11 @@ features the plugins most people add, such as saving sessions across restarts:
 Plugins are native code: one can do anything you can on the machine it runs on.
 A signature shows who published a plugin, not that it is harmless.
 
+Some packages bring only files, such as a [shader pack](bterm-shaders.md#shader-packs).
+They run no program code on the machine, and bmux says so before it installs one.
+Shaders among them still run on the graphics processor. Files are installed,
+updated, rolled back and removed like any plugin, without a restart.
+
 A plugin does not have to be in a repository. Name the place its files are at:
 
 ```bmux-cli
@@ -72,6 +77,13 @@ machine,
 one question covers both, and your machine installs its part from its own
 repositories, whose keys you approved there: a server cannot install anything on
 your machine.
+
+Files such as shaders go to both machines the same way, because the window that
+draws with them is on yours. The commands do it too when you run them on your own
+machine for a server elsewhere, if your machine has the repository. They cannot
+when you type them in a shell on the server: install from the marketplace screen
+then, or run the command on your machine. On a second computer, install the
+package there as well.
 
 A running bmux changes a plugin that supports it at once, and otherwise says
 that
@@ -146,6 +158,24 @@ and upload its files, `index.json` last:
 bmux plugin repository key my-plugins.key
 bmux plugin repository publish ./repository --source ./packaged --name "My plugins" --publisher "Me" --key my-plugins.key
 ```
+
+Files that are no library, such as shaders, are published from a folder with
+`--resources`. The folder has a `plugin.toml` with `id`, `name`, `version` and, if
+you like, `description`, `homepage` and `dependencies`; hidden files are left out:
+
+```bmux-cli
+bmux plugin repository publish ./repository --resources ./my-shaders --name "My plugins" --publisher "Me" --key my-plugins.key
+```
+
+With the `id` and `version` of a plugin given with `--source` too, the files belong
+to that plugin. On their own they are a package without program code. bmux loads
+every shader in the folder's `shaders` first and writes nothing when one is broken.
+There can be 1024 files, 32 MB each and 64 MB together, up to 8 folders deep; names
+have only letters, digits, `-`, `_`, `.` and single spaces between them. A bmux from before there were such
+packages still reads the repository and offers the other plugins in it, but none
+with files. `--keep all` keeps earlier versions of such packages on offer, and so
+does naming builds, since files are for no build. Without `--keep`, only what is
+published now is on offer.
 
 The rare plugin declared `exact-host` needs a build for each bmux, and a
 repository to say which one each is for; `--keep` keeps those for earlier ones.

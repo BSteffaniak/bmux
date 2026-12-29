@@ -106,7 +106,7 @@ on_software = false    # shaders of several passes also where there is no GPU
 # Drawn in this order, panes before the window.
 # A stack kept in the Appearance panel is drawn instead of this one and the theme's.
 [[bterm.shaders.stack]]
-shader = "crt"                     # a name, or a path starting with ./, ~/ or /
+shader = "crt"                     # a name, PLUGIN-ID/NAME, or a path starting with ./, ~/ or /
 target = "window"                  # see below
 preset = "amber"                   # one of the shader's own
 params = { curvature = 0.05 }      # over the preset
@@ -178,8 +178,35 @@ Put them in `~/.config/bmux/shaders`, next to `bmux.toml` (`BMUX_SHADERS_DIR` na
 directory). bterm notices changes as you save. If the new version is broken, the last good one stays, a message tells you, and `bmux shaders status` shows the error with its file and line. `bmux shaders check FILE` checks one without a window. `[bterm.shaders]` is taken over the same way when you save `bterm.toml`.
 
 A bmux plugin can ship shaders in a directory `shaders` beside its `plugin.toml`, in the directories
-where bmux looks for plugins (`plugins.search_paths` and `<data directory>/plugins`). Yours hide
-those of the same name, and those hide the ones built in.
+where bmux looks for plugins (`plugins.search_paths` and `<data directory>/plugins`). A name means
+your own shader first, then the one built in, then a plugin's (of two plugins, the first by id).
+Any plugin's shader can also be named with its plugin, as in `example.pack/crt`, and
+`bmux shaders list` shows it so where the name alone means another one:
+
+```bmux-cli
+bmux shaders use example.pack/crt amber
+bmux shaders set example.pack/crt.curvature=0.12
+```
+
+In `bterm.toml`, settings for one such shader need quotes: `[bterm.shaders.shader."example.pack/crt"]`.
+A file of yours at that path in your shader directory comes first. Put a name with a space in quotes, as in
+`bmux shaders use "example.pack/My look" amber` or `plugin:bmux.shaders:toggle "My look"`.
+
+### Shader packs
+
+Shaders can be installed and updated like plugins, from the marketplace (Ctrl+Alt+P) or with
+`bmux plugin install ID`. bterm lists the shaders of the installed version in `bmux shaders list` and
+the panel, as `plugin ID`, and notices a new version, going back to the one before and removing it
+without a restart. A pack runs no program code on the machine; its shaders run on the graphics
+processor, like any.
+
+The shaders have to be on the machine with the window. When bmux runs on another one, the marketplace
+screen installs the pack on both; see [Installing Plugins](plugin-ops.md#installing-plugins).
+
+To make one, put your shaders in a folder `shaders` with a `plugin.toml` beside it, and publish it in a
+[repository](plugin-ops.md#repositories). `examples/shader-pack` is a small one to copy. Each shader
+is checked before anything is written. You are told when one has the name of a built-in shader, since
+people then have to use its full name.
 
 ### A Ghostty or Shadertoy shader
 
