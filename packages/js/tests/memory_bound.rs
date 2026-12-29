@@ -126,6 +126,17 @@ fn case(index: usize) -> &'static str {
 /// machine's memory.
 const RUNAWAY: usize = 1 << 30;
 
+/// The time this process ran on a processor so far, in milliseconds. (What other programs do
+/// meanwhile does not count, so a busy machine is no failure.) `None` where nothing tells.
+fn processor_ms() -> Option<u128> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The fields after the name: in user and in system mode, in hundredths of a second.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let user: u128 = fields.next()?.parse().ok()?;
+    let system: u128 = fields.next()?.parse().ok()?;
+    Some((user + system) * 10)
+}
+
 /// Runs `script` and prints how it ended, its time and its resident set's growth (in a child
 /// process of the test, so the resident set is its own).
 fn child(script: &str, deadline: Option<Duration>) {
@@ -139,19 +150,22 @@ fn child(script: &str, deadline: Option<Duration>) {
     )
     .expect("the names");
     let before = peak_rss();
-    let started = Instant::now();
+    let (started, busy) = (Instant::now(), processor_ms());
     rt.set_deadline(deadline.map(|d| started + d));
     let outcome = match rt.eval_script(script, "case.js") {
         Ok(_) => "ok".to_string(),
         Err(JsError::Terminated(t)) => format!("terminated {t:?}"),
         Err(e) => format!("error {}", e.error_name()),
     };
-    let ms = started.elapsed().as_millis();
+    let ms = match (busy, processor_ms()) {
+        (Some(before), Some(after)) => after.saturating_sub(before),
+        _ => started.elapsed().as_millis(),
+    };
     let grown = peak_rss().saturating_sub(before);
     println!("OUTCOME {ms} {grown} {outcome}");
 }
 
-/// How a case ended: `(milliseconds, resident growth, outcome)`, or `None` when it outlived
+/// How a case ended: `(milliseconds on a processor, resident growth, outcome)`, or `None` when it outlived
 /// the time limit or took far too much memory (killed) or crashed.
 type Outcome = Option<(u128, usize, String)>;
 
