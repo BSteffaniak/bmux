@@ -4285,6 +4285,70 @@ mod image_lifecycle_tests {
         }
     }
 
+    /// Looking back over a whole history of the usual length shows its images at any width.
+    #[test]
+    fn images_are_shown_looking_back_over_a_long_history() {
+        const LINES: usize = 10_000;
+        const EVERY: usize = 1_000;
+        for text in ["a line of plain text", "注意: 行 ✅"]
+        {
+            let mut tracker = PaneCursorTracker::new(24, 50);
+            let mut protocol = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+            let mut registry = bmux_image::ImageRegistry::default().with_viewport_height(24);
+            let mut collector = image_collector();
+            let mut stream = Vec::new();
+            for line in 0..LINES - 100 {
+                if line % EVERY == 500 {
+                    stream.extend_from_slice(b"\x1bPq\"1;1;1;6#1;2;100;0;0~\x1b\\");
+                }
+                stream.extend_from_slice(format!("{line} {text}\r\n").as_bytes());
+            }
+            follow_image_chunk(
+                &mut tracker.reader,
+                &mut tracker.terminal_grid,
+                &mut protocol,
+                &mut registry,
+                &mut collector,
+                &stream,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            let mut budget = RETAINED_PIN_BUDGET;
+            let images = registry.capture_history(&mut budget).unwrap();
+            let grid = tracker
+                .terminal_grid
+                .grid()
+                .try_clone_charged(&mut budget)
+                .unwrap();
+            let pin = CapturedPinGrid {
+                grid,
+                images: Some(images),
+                reservation: PinReservation::acquire(&Arc::new(AtomicUsize::new(0)), 0).unwrap(),
+            };
+            for width in [50, 20, 120] {
+                let mut request = crate::handlers::attach_state::AnchoredHistoryImagesArgs {
+                    session_id: crate::ids::new_uuid(),
+                    pane_id: crate::ids::new_uuid(),
+                    pin_id: 1,
+                    capture_id: crate::ids::new_uuid(),
+                    width,
+                    line_index: 0,
+                    column: 0,
+                    rows: 24,
+                };
+                for line in (500..LINES - 100).step_by(EVERY) {
+                    request.line_index = u32::try_from(line).unwrap();
+                    let shown = encode_anchored_image_window(&pin, &request)
+                        .unwrap_or_else(|error| panic!("{text} at {width}, line {line}: {error:?}"));
+                    let shown: Vec<bmux_attach_image_protocol::AttachPaneImage> =
+                        serde_json::from_slice(&shown).unwrap();
+                    let places = shown.iter().map(|it| (it.position_row, it.position_col));
+                    assert_eq!(places.collect::<Vec<_>>(), [(0, 0)], "{text} at {width}, {line}");
+                }
+            }
+        }
+    }
+
     /// Images follow the grid's operations in its one pass exactly as they would byte by byte:
     /// a stream of images, scrolling, erases and screen switches leaves the same image positions
     /// (on screen and in history) and the same screen whole or a byte per chunk.
@@ -15349,8 +15413,15 @@ pub(crate) fn captured_image_window_anchored(
     client: ClientId,
 ) -> Result<Vec<u8>, SessionRuntimeError> {
     let pin = anchored_pin(host, request, client)?;
+    encode_anchored_image_window(&pin, request)
+}
+
+fn encode_anchored_image_window(
+    pin: &CapturedPinGrid,
+    request: &crate::handlers::attach_state::AnchoredHistoryImagesArgs,
+) -> Result<Vec<u8>, SessionRuntimeError> {
     let mut budget = RESPONSE_OUTPUT_BUDGET;
-    let top = anchored_top(&pin, request, &mut budget)?;
+    let top = anchored_top(pin, request, &mut budget)?;
     #[cfg(feature = "image-registry")]
     let images = {
         let snapshot = pin.images.as_ref().ok_or(SessionRuntimeError::NotFound)?;
@@ -15361,7 +15432,7 @@ pub(crate) fn captured_image_window_anchored(
                 request.rows,
                 &mut image_budget,
                 |row, column| {
-                    position_in_window(&pin, (request.width, top), (row, column), &mut budget)
+                    position_in_window(pin, (request.width, top), (row, column), &mut budget)
                 },
             )
             .map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?
