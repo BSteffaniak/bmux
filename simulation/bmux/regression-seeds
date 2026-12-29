@@ -4,7 +4,7 @@
 1 SIMULATOR_BMUX_MACHINES=1 # `bmux new-session` said the id of the session's context, which `bmux kill-session` does not know
 2 SIMULATOR_BMUX_MACHINES=1
 3 SIMULATOR_BMUX_MACHINES=1
-8 SIMULATOR_BMUX_MACHINES=1 # the same
+13 SIMULATOR_BMUX_MACHINES=1 # the same, killed by the id that `bmux new-session` said
 25 SIMULATOR_BMUX_MACHINES=1 # not a bug in bmux: a killed program's file lock outlived it
 12 SIMULATOR_BMUX_MACHINES=3 # `cluster join` failed after 5 s while the cluster still worked on it
 20 SIMULATOR_BMUX_MACHINES=3 # the leader could not leave: the member it asked was not the next leader
