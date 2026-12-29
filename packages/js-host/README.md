@@ -166,8 +166,10 @@ What else differs from Node:
   channel is open but dead.
 - A `ChildProcess` with a channel always gets the event `close`. In Node it does not when its
   `disconnect` was called.
-- `bmux js` does not stand in for `node`: without Node, starting it is an `ENOENT`, whose
-  message says so.
+- `bmux js FILE` does not stand in for `node`: without Node, starting it is an `ENOENT`, whose
+  message says so. In scripts of a `package.json` it does
+  ([`bmux js run NAME`](../js-cli/README.md#scripts-of-packagejson)), and there
+  `process.execPath` is a link called `node`.
 - `process.execPath` runs scripts. For `bmux js` it is a link called `bmuxjs` in bmux's data
   directory, made when a script first asks. If it cannot be made, or others can write to that
   directory (a group with the user's own number does not count), it is `bmux` itself: `spawn`

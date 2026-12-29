@@ -27,6 +27,7 @@ mod process;
 mod program;
 mod prompt;
 mod schedule;
+mod startup;
 mod system;
 mod timers;
 mod typescript;
@@ -38,4 +39,5 @@ pub use host::{Host, HostOptions, Limits, SCRIPT_STACK_BYTES, Stop, on_script_th
 pub use machine::channel::Channel;
 pub use machine::signals::Signals;
 pub use program::Runner;
+pub use startup::Preload;
 pub use system::{NativeSystem, Stream, System, usual_path};

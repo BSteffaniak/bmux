@@ -17,7 +17,9 @@ a bmux server.
 
 Scripts that start other scripts do that with `process.execPath`, a link to bmux
 called `bmuxjs` in `js/names` of bmux's data directory. By that name, bmux does
-nothing but run scripts. Links of versions that are gone are removed.
+nothing but run scripts. Beside it, in `bin`, is one called `node`, which the
+scripts of a `package.json` find first in `PATH` (`bmux js run NAME`). Links of
+versions that are gone are removed.
 
 Scripts may reach whatever you may, unless `[plugins.settings."bmux.js"]` in
 `bmux.toml` restricts them, as

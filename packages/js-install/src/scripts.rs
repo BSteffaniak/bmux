@@ -6,6 +6,7 @@
 //! the address of its name and version ([`vouch`]).
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -221,31 +222,26 @@ impl Tools {
                 project.display()
             ));
         }
-        let counts = |directory: &PathBuf| {
-            directory.is_absolute()
-                && !directory.ends_with("node_modules/.bin")
-                && fs::canonicalize(directory).is_ok_and(|real| !real.starts_with(project))
-        };
         let variables = environment.iter().filter(|(name, _)| is_path(name));
         let path: Vec<PathBuf> = variables
             .flat_map(|(_, path)| std::env::split_paths(path))
-            .filter(counts)
+            .filter(|directory| is_the_persons(directory, Some(project)))
             .collect();
         let find = |names: &[&str]| {
             path.iter()
                 .flat_map(|directory| names.iter().map(|name| directory.join(name)))
                 .find(|file| is_program(file))
         };
-        let (nodes, gyps): (&[&str], &[&str]) = if cfg!(windows) {
-            (&["node.exe"], &["node-gyp.cmd", "node-gyp.exe"])
+        let gyps: &[&str] = if cfg!(windows) {
+            &["node-gyp.cmd", "node-gyp.exe"]
         } else {
-            (&["node"], &["node-gyp"])
+            &["node-gyp"]
         };
         let labels = |due: Vec<&Due>| {
             let labels: Vec<&str> = due.iter().map(|due| due.label.as_str()).collect();
             labels.join(", ")
         };
-        let Some(node) = find(nodes) else {
+        let Some(node) = find(&[NODE]) else {
             return wrong(format!(
                 "The install scripts of {} need Node.js, and there is no `node` in PATH. Nothing \
                  was changed. Install Node.js, or do without the scripts: --ignore-scripts",
@@ -276,6 +272,27 @@ impl Tools {
     }
 }
 
+/// The file of Node in a directory of `PATH`.
+const NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
+
+/// Whether a directory of `PATH` is one that the person put there: it is not in the `project`, nor
+/// has it the commands of packages.
+fn is_the_persons(directory: &Path, project: Option<&Path>) -> bool {
+    let is_in_project = |real: &Path| project.is_some_and(|project| real.starts_with(project));
+    directory.is_absolute()
+        && !directory.ends_with("node_modules/.bin")
+        && fs::canonicalize(directory).is_ok_and(|real| !is_in_project(&real))
+}
+
+/// The person's Node in the directories of `path`; not one that is part of the `project`.
+#[must_use]
+pub fn installed_node(path: &OsStr, project: Option<&Path>) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|directory| is_the_persons(directory, project))
+        .map(|directory| directory.join(NODE))
+        .find(|file| is_program(file))
+}
+
 /// The node-gyp in the npm that came with `node`.
 fn gyp_of(node: &Path) -> Option<PathBuf> {
     let node = fs::canonicalize(node).ok()?;
@@ -298,7 +315,7 @@ fn is_program(file: &Path) -> bool {
     file.is_file()
 }
 
-const fn is_path(name: &str) -> bool {
+pub const fn is_path(name: &str) -> bool {
     if cfg!(windows) {
         name.eq_ignore_ascii_case("PATH")
     } else {
@@ -375,7 +392,7 @@ impl Run<'_> {
         (self.around.say)(&due.label, &format!("> {event}: {script}"));
         let run = Script {
             label: &due.label,
-            command: script,
+            command: OsStr::new(script),
             directory: &folder,
             environment: &environment,
         };
@@ -499,33 +516,37 @@ impl Run<'_> {
                 one(entry.dev_optional && !entry.dev && !entry.optional),
             ),
         ];
-        let mut told = Vec::new();
-        for field in ["name", "version", "config", "engines"] {
-            if let Some(value) = due.package.get(field) {
-                tell(field, value, &mut told);
-            }
-        }
-        match due.package.get("bin") {
-            Some(Value::String(file)) => {
-                let name = due.package["name"].as_str().unwrap_or_default();
-                let name = name.rsplit('/').next().unwrap_or(name);
-                told.push((format!("bin_{name}"), file.clone()));
-            }
-            Some(bin) => tell("bin", bin, &mut told),
-            None => {}
-        }
-        for (name, value) in told {
-            // No system can hold these.
-            if !name.contains(['=', '\0']) && !value.contains('\0') {
-                all.insert(format!("npm_package_{name}"), value);
-            }
-        }
+        all.extend(package_variables(&due.package));
         all.extend(own.map(|(name, value)| (name.to_string(), value)));
         if let Some(gyp) = &tools.gyp {
             all.insert("npm_config_node_gyp".to_string(), shown(gyp));
         }
         Ok(all)
     }
+}
+
+/// What npm tells scripts of the package they belong to.
+pub fn package_variables(package: &Value) -> Vec<(String, String)> {
+    let mut told = Vec::new();
+    for field in ["name", "version", "config", "engines"] {
+        if let Some(value) = package.get(field) {
+            tell(field, value, &mut told);
+        }
+    }
+    match package.get("bin") {
+        Some(Value::String(file)) => {
+            let name = package["name"].as_str().unwrap_or_default();
+            let name = name.rsplit('/').next().unwrap_or(name);
+            told.push((format!("bin_{name}"), file.clone()));
+        }
+        Some(bin) => tell("bin", bin, &mut told),
+        None => {}
+    }
+    // No system can hold the others.
+    told.retain(|(name, value)| !name.contains(['=', '\0']) && !value.contains('\0'));
+    told.into_iter()
+        .map(|(name, value)| (format!("npm_package_{name}"), value))
+        .collect()
 }
 
 /// The variables for a value: those of objects and lists by their keys.

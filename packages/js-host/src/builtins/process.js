@@ -249,7 +249,7 @@
     }
     process.nextTick(() => process.emit("warning", warning));
   });
-  if (process.env.NODE_NO_WARNINGS !== "1") {
+  if (process.env.NODE_NO_WARNINGS !== "1" && !process.noProcessWarnings) {
     process.on("warning", (warning) => {
       if (!(warning instanceof Error)) return;
       const deprecation = warning.name === "DeprecationWarning";

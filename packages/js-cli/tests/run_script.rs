@@ -1,0 +1,531 @@
+//! `bmux-js run NAME`: scripts of a `package.json`.
+//!
+//! `run_script_cases.json` has the arguments, and `run_script_cases.out` what `npm run` of npm 11
+//! prints for them with Node 24. The ignored test compares that with the npm in `PATH`, and with
+//! `BMUX_JS_RECORD=1` it writes the file.
+#![cfg(unix)]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // The files and processes of tests.
+
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use bmux_test_tmp::FixtureDir;
+
+const OWN: &str = env!("CARGO_BIN_EXE_bmux-js");
+const CASES: &str = include_str!("run_script_cases.json");
+const RECORDED: &str = include_str!("run_script_cases.out");
+
+const FILES: [(&str, &str); 8] = [
+    (
+        "args.js",
+        "console.log(JSON.stringify(process.argv.slice(2)))",
+    ),
+    (
+        "env.js",
+        "const { env } = process, path = require('path');
+         for (const name of Object.keys(env).sort()) {
+           if (/^npm_(?:package|lifecycle|command)/.test(name)) console.log(`${name}=${env[name]}`);
+         }
+         console.log(env.INIT_CWD, process.cwd() === env.INIT_CWD);
+         const bins = env.PATH.split(':').filter((one) => one.endsWith('node_modules/.bin'));
+         console.log(bins[0], bins[1] === path.resolve('../node_modules/.bin'), bins.at(-1));
+         console.log(env.NODE === env.npm_node_execpath, !!env.npm_execpath, process.version);",
+    ),
+    (
+        "grandchild.js",
+        "const { execFileSync, execSync, spawnSync } = require('child_process');
+         const code = 'console.log(process.version)';
+         process.stdout.write(execFileSync('node', ['-e', code]));
+         process.stdout.write(execSync(`node -e '${code}'`));
+         process.stdout.write(spawnSync(process.execPath, ['-e', code]).stdout);
+         process.stdout.write(execSync('tool from a grandchild'));",
+    ),
+    ("first.js", "console.log('first', process.argv.length)"),
+    (
+        "first.mjs",
+        "await new Promise((resolve) => setTimeout(resolve, 5)); console.log('then')",
+    ),
+    ("lib/index.js", "console.log('in a directory')"),
+    ("same", "console.log('the file')"),
+    (
+        "tool.js",
+        "#!/usr/bin/env node\nconsole.log('tool', process.argv.slice(2))",
+    ),
+];
+
+/// A home and a project in it.
+struct Place(FixtureDir);
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let name = format!("bmux-js-run-{name}-{}", std::process::id());
+        let place = Self(FixtureDir::create(&name).unwrap());
+        place.write("p/package.json", include_str!("run_script_package.json"));
+        for (name, text) in FILES {
+            place.write(&format!("p/{name}"), text);
+        }
+        place.mode("p/tool.js", 0o755);
+        std::fs::create_dir_all(place.path("p/node_modules/.bin")).unwrap();
+        symlink("../../tool.js", place.path("p/node_modules/.bin/tool")).unwrap();
+        place
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().canonicalize().unwrap().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn mode(&self, name: &str, mode: u32) {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(self.path(name), mode).unwrap();
+    }
+
+    /// `program` in the project, with nothing of the person's but `PATH`.
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", self.path(""))
+            .env("TMPDIR", bmux_test_tmp::root())
+            .env("NO_UPDATE_NOTIFIER", "1")
+            .current_dir(self.path("p"))
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn own(&self, arguments: &[&str]) -> Command {
+        let mut command = self.command(OWN);
+        command.arg("run").args(arguments);
+        command
+    }
+
+    fn run(&self, arguments: &[&str]) -> (i32, String, String) {
+        ended(&self.own(arguments).output().unwrap())
+    }
+
+    /// The same without the lines that name the script.
+    fn out(&self, arguments: &[&str]) -> String {
+        let (code, out, err) = self.run(arguments);
+        assert_eq!((code, err.as_str()), (0, ""), "{arguments:?}: {out}");
+        let (_, out) = out.split_once("\n\n").unwrap();
+        out.trim_end().to_string()
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = self.0.remove();
+    }
+}
+
+fn ended(output: &Output) -> (i32, String, String) {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let status = output.status;
+    let code = status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal));
+    (code.unwrap(), text(&output.stdout), text(&output.stderr))
+}
+
+fn all_cases(place: &Place, program: &str) -> String {
+    let cases: Vec<Vec<String>> = cases();
+    let mut all = String::new();
+    for case in cases {
+        let mut command = place.command(program);
+        command.arg("run").args(&case).stdin(Stdio::piped());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        // Most do not read it.
+        let _ = child.stdin.take().unwrap().write_all(b"input\n");
+        let (code, out, err) = ended(&child.wait_with_output().unwrap());
+        let place = place.path("");
+        let out = out.replace(place.to_str().unwrap(), "HOME/");
+        // What the shell calls itself is its own.
+        let err = err.replace("/bin/sh: ", "sh: ");
+        writeln!(all, "### {case:?}\n{out}[{code}] {}", err.trim_end()).unwrap();
+    }
+    all
+}
+
+/// The lists of texts in a JSON file, read by the engine itself.
+fn cases() -> Vec<Vec<String>> {
+    let code = format!(
+        "for (const one of {CASES}) console.log(one.map((t) => encodeURIComponent(t)).join(' ') + '.')"
+    );
+    let output = Command::new(OWN).args(["-e", &code]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let decoded = |text: &str| {
+        let mut bytes = Vec::new();
+        let mut rest = text.bytes();
+        while let Some(byte) = rest.next() {
+            if byte == b'%' {
+                let digits = [rest.next().unwrap(), rest.next().unwrap()];
+                let digits = std::str::from_utf8(&digits).unwrap();
+                bytes.push(u8::from_str_radix(digits, 16).unwrap());
+            } else {
+                bytes.push(byte);
+            }
+        }
+        String::from_utf8(bytes).unwrap()
+    };
+    let lines = text.lines().map(|line| line.strip_suffix('.').unwrap());
+    lines
+        .map(|line| line.split(' ').map(decoded).collect())
+        .collect()
+}
+
+#[test]
+fn scripts_do_what_they_do_with_npm() {
+    let place = Place::new("cases");
+    let found = all_cases(&place, OWN);
+    let split = |text: &str| -> Vec<String> { text.split("### ").map(str::to_string).collect() };
+    let (found, expected) = (split(&found), split(RECORDED));
+    assert_eq!(found.len(), expected.len());
+    let mut failed = String::new();
+    for (found, expected) in found.iter().zip(&expected) {
+        if found != expected {
+            writeln!(failed, "expected:\n{expected}\nfound:\n{found}").unwrap();
+        }
+    }
+    assert!(failed.is_empty(), "{failed}");
+}
+
+#[test]
+#[ignore = "needs npm, and Node in the version of the recording"]
+fn npm_does_what_is_recorded() {
+    let place = Place::new("npm");
+    let found = all_cases(&place, "npm");
+    if std::env::var_os("BMUX_JS_RECORD").is_some() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/run_script_cases.out");
+        std::fs::write(file, &found).unwrap();
+    } else {
+        assert_eq!(found, RECORDED);
+    }
+}
+
+/// A Node that says so, in a directory for `PATH`.
+fn other_node(place: &Place) -> String {
+    place.write("other/node", "#!/bin/sh\necho \"another node: $*\"\n");
+    place.mode("other/node", 0o755);
+    let path = std::env::var("PATH").unwrap();
+    format!("{}:{path}", place.path("other").display())
+}
+
+#[test]
+fn node_is_this_program_unless_the_installed_one_is_asked_for() {
+    let place = Place::new("node");
+    let path = other_node(&place);
+    place.write(
+        "p/package.json",
+        r#"{"scripts": {
+            "version": "node -p process.versions.bmux.length",
+            "names": "node -p \"require('path').basename(process.execPath) + ' ' + (process.argv[0] === process.execPath) + ' ' + (process.execPath === process.env.NODE)\"",
+            "fork": "node fork.js",
+            "again": "$npm_execpath run version",
+            "nested": "node nested.js"
+        }}"#,
+    );
+    place.write(
+        "p/fork.js",
+        "if (process.send) process.send([process.versions.bmux.length > 0, process.execArgv]);
+         else require('child_process').fork(__filename, { execArgv: ['--no-warnings'] }).on('message', (m) => console.log(m));",
+    );
+    // A `node` that a package brings does not come first.
+    place.write("p/node_modules/.bin/node", "#!/bin/sh\necho a package\n");
+    place.mode("p/node_modules/.bin/node", 0o755);
+    let run = |arguments: &[&str]| {
+        let output = place.own(arguments).env("PATH", &path).output().unwrap();
+        let (code, out, err) = ended(&output);
+        assert_eq!((code, err.as_str()), (0, ""), "{arguments:?}");
+        out.lines().last().unwrap().to_string()
+    };
+    assert!(run(&["version"]).parse::<u32>().is_ok());
+    assert_eq!(run(&["names"]), "node true true");
+    assert_eq!(run(&["fork"]), "[ true, [ '--no-warnings' ] ]");
+    assert_eq!(run(&["again"]), run(&["version"]));
+    let other = "another node: -p process.versions.bmux.length";
+    // (The package's comes first there, as with npm.)
+    std::fs::remove_file(place.path("p/node_modules/.bin/node")).unwrap();
+    assert_eq!(run(&["--installed-node", "version"]), other);
+
+    let without = place
+        .own(&["--installed-node", "version"])
+        .env("PATH", "/no/such")
+        .output();
+    let (code, out, err) = ended(&without.unwrap());
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.contains("no `node` in PATH"), "{err}");
+    // Without Node, all goes on.
+    let without = place.own(&["version"]).env("PATH", "/no/such").output();
+    assert_eq!(ended(&without.unwrap()).0, 0);
+}
+
+/// npm and what it installs are for Node.
+#[test]
+fn installing_is_for_the_installed_node() {
+    let place = Place::new("install");
+    let path = other_node(&place);
+    place.write("lib/node_modules/npm/package.json", r#"{"name": "npm"}"#);
+    place.write(
+        "lib/node_modules/npm/bin/npm-cli.js",
+        "#!/usr/bin/env node\nconsole.log('here')",
+    );
+    place.mode("lib/node_modules/npm/bin/npm-cli.js", 0o755);
+    symlink(
+        "../lib/node_modules/npm/bin/npm-cli.js",
+        place.path("other/npm"),
+    )
+    .unwrap();
+    place.write(
+        "p/package.json",
+        r#"{"scripts": {
+            "npm": "npm ci --x",
+            "script": "npm_command=ci npm_lifecycle_event=postinstall node install.js",
+            "tool": "npm_command=exec npm_lifecycle_event=npx node args.js a",
+            "postinstall": "node args.js b"
+        }}"#,
+    );
+    let run = |name: &str, path: &str| {
+        let output = place.own(&[name]).env("PATH", path).output().unwrap();
+        let (code, out, err) = ended(&output);
+        assert_eq!((code, err.as_str()), (0, ""), "{name}");
+        out.lines().last().unwrap().to_string()
+    };
+    let npm = place.path("other/npm");
+    assert_eq!(
+        run("npm", &path),
+        format!("another node: {} ci --x", npm.display())
+    );
+    assert_eq!(run("script", &path), "another node: install.js");
+    assert_eq!(run("tool", &path), "[\"a\"]");
+    assert_eq!(run("postinstall", &path), "[\"b\"]");
+    // Without one, npm runs here and may say itself what is wrong.
+    std::fs::remove_file(place.path("other/node")).unwrap();
+    let path = format!("{}:/usr/bin:/bin", place.path("other").display());
+    if !Path::new("/usr/bin/node").exists() && !Path::new("/bin/node").exists() {
+        assert_eq!(run("npm", &path), "here");
+    }
+}
+
+#[test]
+fn a_name_is_a_script_or_a_file() {
+    let place = Place::new("names");
+    let ran = |arguments: &[&str]| {
+        let (code, out, err) = place.run(arguments);
+        assert_eq!((code, err.as_str()), (0, ""), "{arguments:?}");
+        out.lines().last().unwrap_or_default().to_string()
+    };
+    assert_eq!(ran(&["same"]), "the script");
+    assert_eq!(ran(&["./same"]), "the file");
+    assert_eq!(ran(&["args.js", "--", "x"]), "[\"--\",\"x\"]");
+    assert_eq!(ran(&["file.js"]), "a script like a file");
+    place.write("p/file.js", "console.log('a file')");
+    assert_eq!(ran(&["file.js"]), "a file");
+    assert_eq!(ran(&["-e", "console.log(1)", "same"]), "1");
+    assert_eq!(ran(&["--max-heap", "64", "args.js"]), "[]");
+    // From below, for the package that is nearest.
+    place.write(
+        "p/packages/a/package.json",
+        r#"{"scripts": {"same": "echo a; pwd"}}"#,
+    );
+    std::fs::create_dir_all(place.path("p/packages/a/src")).unwrap();
+    std::fs::create_dir_all(place.path("p/packages/b")).unwrap();
+    let inside = |directory: &str| {
+        let output = place
+            .own(&["same"])
+            .current_dir(place.path(directory))
+            .output();
+        ended(&output.unwrap()).1
+    };
+    let inner = place.path("p/packages/a");
+    assert!(inside("p/packages/a/src").ends_with(&format!("a\n{}\n", inner.display())));
+    assert!(inside("p/packages/b").ends_with("the script\n"));
+    // Without `run` it is a file as ever.
+    let output = place.command(OWN).arg("same").output().unwrap();
+    assert_eq!(ended(&output).1, "the file\n");
+}
+
+#[test]
+fn what_is_not_there_is_told() {
+    let place = Place::new("missing");
+    let (code, out, err) = place.run(&["arg"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    let file = place.path("p/package.json");
+    let start = format!("error: There is no script 'arg' in {}", file.display());
+    assert!(err.starts_with(&start), "{err}");
+    assert!(
+        err.contains("Did you mean 'args'?") && err.contains("Its scripts: args, inner"),
+        "{err}"
+    );
+    let (code, _, err) = place.run(&["none.js"]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with("Cannot run 'none.js'"), "{err}");
+
+    place.write("p/package.json", "{\"scripts\": {");
+    let (code, out, err) = place.run(&["build"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(
+        err.starts_with(&format!("error: Cannot read {}: ", file.display())),
+        "{err}"
+    );
+
+    place.write("p/args", "console.log('a file')");
+    std::fs::remove_file(&file).unwrap();
+    let (code, _, err) = place.run(&["build"]);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("There is no file 'build', and no package.json"),
+        "{err}"
+    );
+    assert_eq!(place.run(&["args"]).1, "a file\n");
+    let (code, _, err) = place.run(&[]);
+    assert_eq!(code, 1);
+    assert!(err.contains("no package.json"), "{err}");
+}
+
+#[test]
+fn scripts_are_listed_with_their_control_characters_escaped() {
+    let place = Place::new("list");
+    place.write(
+        "p/package.json",
+        r#"{"name": "n\u001b[2J", "version": "1", "scripts": {"b\u001b[31m": "echo \u001b]0;x\u0007\necho 2", "a": "x"}}"#,
+    );
+    let (code, out, err) = place.run(&[]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let expected = "Scripts in n\u{fffd}[2J@1, for `bmux js run NAME`:\n  b\u{fffd}[31m\n    \
+                    echo \u{fffd}]0;x\u{fffd}\n    echo 2\n  a\n    x\n";
+    assert_eq!(out, expected);
+    let (_, out, _) = place.run(&["b\u{1b}[31m", "\u{1b}c"]);
+    let banner = out.split("\n\n").next().unwrap();
+    assert!(!banner.contains('\u{1b}'), "{banner:?}");
+    let (_, _, err) = place.run(&["\u{1b}c"]);
+    assert!(!err.contains('\u{1b}'), "{err:?}");
+    // Code that comes in still runs.
+    let mut child = place
+        .own(&[])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"console.log('in')")
+        .unwrap();
+    assert_eq!(ended(&child.wait_with_output().unwrap()).1, "in\n");
+}
+
+#[test]
+fn restrictions_are_never_lost() {
+    let place = Place::new("restricted");
+    for options in [
+        &["--permission"][..],
+        &["--permission", "--allow-child-process"],
+        &["--max-heap", "64"],
+        &["--time-limit=5"],
+    ] {
+        let (code, out, err) = place.run(&[options, &["args"]].concat());
+        assert_eq!((code, out.as_str()), (2, ""), "{options:?}");
+        assert!(err.contains("cannot be used with a script"), "{err}");
+    }
+    let (code, _, err) = place.run(&["--installed-node", "args.js"]);
+    assert_eq!(code, 2, "{err}");
+    place.write(
+        "p/package.json",
+        r#"{"scripts": {"node": "node --permission --allow-fs-read=/no/such -p \"try { require('fs').readFileSync('args.js') } catch (e) { e.code }\""}}"#,
+    );
+    assert_eq!(place.out(&["node"]), "ERR_ACCESS_DENIED");
+}
+
+#[test]
+fn a_node_that_others_can_replace_is_not_used() {
+    let place = Place::new("others");
+    assert_eq!(place.out(&["args"]), "[]");
+    let names = place.path(if cfg!(target_os = "macos") {
+        "Library/Application Support/bmux/js/names"
+    } else {
+        ".local/share/bmux/js/names"
+    });
+    std::fs::set_permissions(&names, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let (code, out, err) = place.run(&["args"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.contains("cannot stand in for `node`"), "{err}");
+}
+
+#[test]
+fn runs_at_the_same_time_share_the_link() {
+    let place = Place::new("many");
+    let children: Vec<Child> = (0..8)
+        .map(|_| {
+            place
+                .own(&["args", "x"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in children {
+        let (code, out, _) = ended(&child.wait_with_output().unwrap());
+        assert_eq!(code, 0);
+        assert!(out.ends_with("[\"x\"]\n"), "{out}");
+    }
+}
+
+fn wait_for(file: &Path) -> String {
+    let begin = Instant::now();
+    loop {
+        match std::fs::read_to_string(file) {
+            Ok(text) if text.ends_with('\n') => return text,
+            _ => assert!(
+                begin.elapsed() < Duration::from_secs(30),
+                "it does not start"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Signals to this program alone reach the script, and nothing follows after `SIGTERM`.
+#[test]
+fn signals_are_passed_on() {
+    let place = Place::new("signals");
+    place.write(
+        "p/package.json",
+        r#"{"scripts": {
+            "prea": "trap 'echo asked; exit 0' TERM INT; echo x > ready; while :; do sleep 0.05; done",
+            "a": "echo main"
+        }}"#,
+    );
+    for (signal, expected, end) in [
+        // As with npm: the script took it, and what follows runs.
+        ("INT", "asked\n\n> a\n> echo main\n\nmain\n", 0),
+        ("TERM", "asked\n", 143),
+    ] {
+        let _ = std::fs::remove_file(place.path("p/ready"));
+        let mut command = place.own(&["a"]);
+        // Its own group is not that of the terminal.
+        command.stdout(Stdio::piped()).process_group(0);
+        let child = command.spawn().unwrap();
+        wait_for(&place.path("p/ready"));
+        let id = child.id().to_string();
+        let killed = Command::new("kill")
+            .args([&format!("-{signal}"), &id])
+            .status();
+        assert!(killed.unwrap().success());
+        let (code, out, _) = ended(&child.wait_with_output().unwrap());
+        assert_eq!(code, end, "{signal}: {out}");
+        assert!(out.ends_with(expected), "{signal}: {out}");
+    }
+}

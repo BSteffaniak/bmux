@@ -11,6 +11,8 @@ bmux js -e CODE [ARGS…]     # run code
 bmux js -p CODE [ARGS…]     # run code and print its value
 bmux js -  [ARGS…]          # run standard input
 bmux js                     # a prompt; without a terminal, standard input
+bmux js run                 # list the scripts of package.json
+bmux js run NAME [ARGS…]    # run one of them, with bmux js as its `node`
 bmux js install             # install the npm packages of package-lock.json
 ```
 
@@ -62,6 +64,58 @@ with `bmux-js` in `PATH`:
 ```sh
 bmux drive run packages/js-cli/tests/drive/prompt.drive
 ```
+
+## Scripts of package.json
+
+`bmux js run NAME` runs a script of the nearest `package.json`, as `npm run`
+does: with `preNAME` and `postNAME`, in the directory of that file, with the
+commands of `node_modules/.bin` in `PATH`, and with the `npm_*` variables of the
+package. It ends as the script ends, by its exit code or signal. Options go
+before the name. What follows is for the script; as with npm, the first `--`
+there is dropped.
+
+A script goes before a file of the same name. A name with a directory
+(`./NAME`), or one that ends as script files do (`NAME.js`), is the file if there
+is one.
+
+**In these scripts `node` is `bmux js`**, also for commands that start with
+`#!/usr/bin/env node`, for the programs they start, and if Node is installed. For
+that a link called `node` is first in `PATH`. It is in bmux's data directory
+(`js/names`), where only you can write; if that is not so, nothing runs.
+`bmux js run --installed-node NAME` uses the installed Node instead.
+
+This `node` takes Node's options and `NODE_OPTIONS`:
+
+- `-e`, `-p`, `-r`, `--import`, `--env-file`, `--no-warnings` and `--permission`
+  work. `--max-old-space-size` raises the bound for memory above 1024 MB.
+- Those that change nothing here are accepted, as `--enable-source-maps` or
+  `--experimental-vm-modules`.
+- Those that ask for something that is not there end it with exit code 9:
+  `--test`, `--inspect`, `--watch`, `--check`, `--loader`, `--conditions`,
+  `--expose-gc` and profiles.
+
+**npm, npx, yarn, pnpm and corepack in scripts need an installed Node** and run
+with that, as do install scripts that they start, so that they install the same
+as ever. Without one, `bmux js` runs them as far as it can. Scripts that npm
+runs for the project still get `bmux js`. yarn puts the Node that it runs with
+before all others, so its scripts get that.
+
+- `--permission`, its `--allow-…` options and the limits do not go with a script:
+  it runs in a shell, which would not keep to them. The settings of `bmux.toml`
+  hold for `node` in scripts, too. With `access = "restricted"`, scripts run only
+  if `allow_child_process = true`.
+- On Windows the link is a hard link, or a copy if bmux is on another volume.
+- If bmux is replaced while a script runs, `node` is the new one from then on. If
+  the old one is deleted and the new one is elsewhere, as with Nix after a
+  garbage collection, `node` is the installed Node for the rest of that run, or
+  is not found. On Windows it stays the old one.
+
+What differs from npm: settings in `.npmrc`, such as `script-shell`, are not
+read, and `npm_config_*` variables are not set but for `npm_config_user_agent`.
+There are no scripts `env`, `restart` and `start` without an entry. Further
+arguments arrive as they are; with npm the shell still expands `{a,b}`.
+`npm_execpath` is `bmux js`, which tools that start other scripts then use. There
+is no option for workspaces: change to their directory.
 
 ## Installing packages
 
@@ -220,7 +274,7 @@ after it belongs to the script.
 | --------- | ------------------------------------------------------------------------------------------------- |
 | 0         | the script ran to its end, unless it set `process.exitCode` or called `process.exit`              |
 | 1         | an uncaught exception, an unhandled rejection, a syntax error, a missing file or the memory bound |
-| 2         | wrong arguments                                                                                   |
+| 2         | wrong arguments (9 in place of `node`)                                                            |
 | 13        | the main module awaits something that never happens                                               |
 | 124       | a time limit                                                                                      |
 | 130       | Ctrl-C while packages were installed                                                              |

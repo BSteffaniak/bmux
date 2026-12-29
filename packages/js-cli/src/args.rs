@@ -34,6 +34,8 @@ pub struct Cli {
     pub allow_listen: Vec<String> [.long().value_name("PORT").num_args(0, 1).require_equals(true).default_missing_value(ANY)],
     /// Let a restricted script run programs and act on other processes.
     pub allow_child_process: bool [.long()],
+    /// With `run NAME`: let `node` be the installed Node in the script, not `bmux js`.
+    pub installed_node: bool [.long()],
     /// The script file (.js, .mjs, .cjs, .jsx, or TypeScript: .ts, .mts, .cts, .tsx) and its arguments.
     pub script: Vec<OsString> [.value_name("FILE [ARGS]").num_args(0, usize::MAX).trailing_var_arg(true).allow_hyphen_values(true)],
 }
@@ -44,7 +46,7 @@ impl Parser for Cli {
         Self::augment_args(
             Command::new("bmux js")
                 .version(env!("CARGO_PKG_VERSION"))
-                .about("Run JavaScript or TypeScript on bmux's own engine: `bmux js FILE`, `bmux js run FILE` or `bmux js -e CODE`; without either, a prompt (or standard input, also as `-`). `bmux js install` installs the npm packages that a package-lock.json lists. TypeScript's types are erased, not checked."),
+                .about("Run JavaScript or TypeScript on bmux's own engine: `bmux js FILE`, `bmux js run FILE` or `bmux js -e CODE`; without either, a prompt (or standard input, also as `-`). `bmux js run NAME` runs that script of the nearest package.json, with `bmux js` as its `node`, and `bmux js run` lists them. `bmux js install` installs the npm packages that a package-lock.json lists. TypeScript's types are erased, not checked."),
         )
     }
 }
@@ -65,14 +67,23 @@ pub enum Program {
     /// A prompt, or what standard input holds when it is not a terminal.
     Inputs,
     /// What standard input holds.
-    Stdin { arguments: Vec<OsString> },
+    Stdin {
+        /// Print the value of its last expression.
+        print: bool,
+        arguments: Vec<OsString>,
+    },
 }
 
 impl Cli {
+    /// Whether the first argument is `run`.
+    pub fn is_run(arguments: &[OsString]) -> bool {
+        arguments.get(1).is_some_and(|word| word == "run")
+    }
+
     /// Parses a full argument list; `run` as the first argument is optional.
     pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Self, Error> {
         let mut arguments: Vec<OsString> = arguments.into_iter().collect();
-        if arguments.get(1).is_some_and(|a| a == "run") {
+        if Self::is_run(&arguments) {
             arguments.remove(1);
         }
         Self::try_parse_from(arguments)
@@ -165,7 +176,10 @@ impl Cli {
             (None, None) if script.is_empty() => Program::Inputs,
             (None, None) if script[0] == "-" => {
                 script.remove(0);
-                Program::Stdin { arguments: script }
+                Program::Stdin {
+                    print: false,
+                    arguments: script,
+                }
             }
             (None, None) => Program::File {
                 path: script.remove(0),
@@ -287,7 +301,11 @@ mod tests {
         assert_eq!(parse(&[]).unwrap().0, Program::Inputs);
         assert_eq!(parse(&["--max-heap=64"]).unwrap().0, Program::Inputs);
         let arguments = vec!["-e".into()];
-        assert_eq!(parse(&["-", "-e"]).unwrap().0, Program::Stdin { arguments });
+        let stdin = Program::Stdin {
+            print: false,
+            arguments,
+        };
+        assert_eq!(parse(&["-", "-e"]).unwrap().0, stdin);
     }
 
     #[test]

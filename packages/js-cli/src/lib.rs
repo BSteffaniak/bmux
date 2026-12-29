@@ -8,9 +8,12 @@ mod args;
 mod editor;
 mod history;
 mod install;
+mod installed;
 #[cfg(feature = "interrupt")]
 mod interrupt;
+mod node;
 mod prompt;
+mod run_script;
 mod second_name;
 mod settings;
 
@@ -22,14 +25,23 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use args::{Cli, Program};
+use bmux_cli_output::printable;
+use bmux_config_composition::{AppDirs, Platform};
 use bmux_js_host::{
-    Access, Channel, Host, HostOptions, Limits, NativeSystem, Runner, Stop, on_script_thread,
-    usual_path,
+    Access, Channel, Host, HostOptions, Limits, NativeSystem, Preload, Runner, Stop,
+    on_script_thread, usual_path,
 };
 use settings::Around;
 
 /// Exit code for wrong arguments.
 const USAGE: u8 = 2;
+
+/// The version of Node that scripts see (`process.version`).
+const NODE_VERSION: &str = "v24.18.0";
+
+/// The first argument of a program that was started by the name `node`: what follows are the
+/// arguments of Node.
+pub const AS_NODE: &str = "--as-node";
 
 /// The number of `SIGINT`.
 pub const INTERRUPT: i32 = 2;
@@ -43,6 +55,13 @@ pub use settings::{InstallSettings, Settings, wrong as wrong_settings};
 #[cfg(feature = "interrupt")]
 #[must_use]
 pub fn run_from(arguments: impl IntoIterator<Item = OsString>) -> u8 {
+    let mut arguments: Vec<OsString> = arguments.into_iter().collect();
+    if arguments
+        .first()
+        .is_some_and(|name| second_name::is_node(name))
+    {
+        arguments.insert(1, AS_NODE.into());
+    }
     run_with(arguments, &Settings::default(), interrupt::watch)
 }
 
@@ -63,6 +82,14 @@ pub fn run_with(
         arguments.remove(1);
         return install::run(arguments, settings, &directory(), watch);
     }
+    let around = Around {
+        home: std::env::home_dir().filter(|home| home.is_absolute()),
+        directory: directory(),
+    };
+    if arguments.get(1).is_some_and(|word| word == AS_NODE) {
+        arguments.drain(..2);
+        return as_node(&arguments, settings, &around, watch);
+    }
     let cli = match Cli::parse(arguments.iter().cloned()) {
         Ok(cli) => cli,
         Err(error) => {
@@ -70,12 +97,19 @@ pub fn run_with(
             return error.exit_code();
         }
     };
-    let options = cli.options(&arguments);
-    let options = options.into_iter().map(lossy).collect();
-    let around = Around {
-        home: std::env::home_dir().filter(|home| home.is_absolute()),
-        directory: directory(),
-    };
+    let options: Vec<String> = cli.options(&arguments).into_iter().map(lossy).collect();
+    let mut input = None;
+    if Cli::is_run(&arguments) && cli.eval.is_none() && cli.print.is_none() {
+        match run_script::instead_of_file(&cli, &options, settings, &around) {
+            run_script::Instead::Done(code) => return code,
+            run_script::Instead::File => {}
+            run_script::Instead::Input(code) => input = Some(code),
+        }
+    }
+    if cli.installed_node {
+        eprintln!("error: --installed-node needs a script of package.json: `run NAME`");
+        return USAGE;
+    }
     let access = cli.access(settings, &around);
     let parts = access.and_then(|access| Ok((cli.program()?, access)));
     let ((program, limits), access) = match parts {
@@ -88,18 +122,126 @@ pub fn run_with(
     let is_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let program = match program {
         Program::Inputs if !is_terminal => Program::Stdin {
+            print: false,
             arguments: Vec::new(),
         },
         program => program,
     };
-    let data = settings.data.as_deref();
     let start = Start {
         program: &program,
+        input,
         options,
         limits,
         access,
+        data: settings.data.clone(),
+        node: None,
     };
-    on_script_thread(|| run(start, data, watch))
+    on_script_thread(|| run(start, watch))
+}
+
+/// What `node` does with these `arguments`.
+fn as_node(
+    arguments: &[OsString],
+    settings: &Settings,
+    around: &Around,
+    watch: impl FnOnce(Arc<AtomicBool>, Signals) + Send,
+) -> u8 {
+    let failed = |why: &str| {
+        eprintln!("node: {}", printable(why));
+        node::USAGE
+    };
+    let variable = std::env::var_os("NODE_OPTIONS").map(lossy);
+    let call = match node::parse(arguments, variable.as_deref()) {
+        Ok(call) => call,
+        Err(why) => {
+            // Those are for the installed Node, which may know more.
+            if installed::is_installing()
+                && let Some(code) = installed::run_instead(arguments, settings, around)
+            {
+                return code;
+            }
+            return failed(&why);
+        }
+    };
+    let program = match call.what {
+        node::What::Version => {
+            println!("{NODE_VERSION}");
+            return 0;
+        }
+        node::What::Help => {
+            print!("{}", node::HELP);
+            return 0;
+        }
+        node::What::Run(program) => program,
+    };
+    let file = match &program {
+        Program::File { path, .. } => Some(around.directory.join(path)),
+        _ => None,
+    };
+    let is_restricted = !call.access.is_empty();
+    if !is_restricted
+        && (installed::is_installing()
+            || file.is_some_and(|file| installed::is_manager(&file, around)))
+        && let Some(code) = installed::run_instead(arguments, settings, around)
+    {
+        return code;
+    }
+    let access = std::iter::once(OsString::from("node")).chain(call.access);
+    let access = Cli::parse(access)
+        .map_err(|error| error.to_string())
+        .and_then(|cli| cli.access(settings, around));
+    let access = match access {
+        Ok(access) => access,
+        Err(why) => return failed(&why),
+    };
+    let mut limits = Limits::default();
+    let wanted = (call.heap_mb as usize).saturating_mul(1 << 20);
+    limits.heap_bytes = limits.heap_bytes.map(|bytes| bytes.max(wanted));
+    let is_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let program = match program {
+        Program::Inputs if !is_terminal => Program::Stdin {
+            print: false,
+            arguments: Vec::new(),
+        },
+        program => program,
+    };
+    let start = Start {
+        program: &program,
+        input: None,
+        options: call.options,
+        limits,
+        access,
+        data: data_directory(settings),
+        node: Some(AsNode {
+            preload: call.preload,
+            flags: call.flags,
+        }),
+    };
+    on_script_thread(|| run(start, watch))
+}
+
+/// The directory of `bmux`'s data, if it is known.
+fn data_directory(settings: &Settings) -> Option<PathBuf> {
+    settings.data.clone().or_else(|| {
+        let environment = std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .collect();
+        let directories = AppDirs::resolve("bmux", &environment, Platform::current());
+        directories.ok().map(|directories| directories.data)
+    })
+}
+
+/// What scripts start to run others: `process.execPath`, a link in the `data` directory. For `node`
+/// it is that name again, as the options that scripts pass on are Node's.
+fn runner(data: PathBuf, is_node: bool) -> Runner {
+    Runner::new("js", move || {
+        let link = if is_node {
+            second_name::find_node(&data).ok().flatten()
+        } else {
+            second_name::find(&data)
+        };
+        link.map(|path| lossy(usual_path(path).into_os_string()))
+    })
 }
 
 fn directory() -> PathBuf {
@@ -109,18 +251,32 @@ fn directory() -> PathBuf {
 /// What to run, and how.
 struct Start<'a> {
     program: &'a Program,
+    /// What standard input held, if it was read already.
+    input: Option<String>,
     /// The options that said so.
     options: Vec<String>,
     limits: Limits,
     access: Access,
+    /// The directory for links to this program, if scripts start it by one.
+    data: Option<PathBuf>,
+    /// This program is called `node`.
+    node: Option<AsNode>,
 }
 
-fn run(start: Start<'_>, data: Option<&Path>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
+struct AsNode {
+    preload: Vec<Preload>,
+    flags: Vec<&'static str>,
+}
+
+fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     let Start {
         program,
+        input,
         options,
         limits,
         access,
+        data,
+        node,
     } = start;
     let mut env = std::env::vars_os()
         .map(|(name, value)| (lossy(name), lossy(value)))
@@ -132,12 +288,7 @@ fn run(start: Start<'_>, data: Option<&Path>, watch: impl FnOnce(Arc<AtomicBool>
     let system = Rc::new(NativeSystem::new());
     let options = HostOptions {
         argv: script_arguments(program),
-        runner: data.map(|data| {
-            let data = data.to_path_buf();
-            Runner::new("js", move || {
-                second_name::find(&data).map(|path| lossy(usual_path(path).into_os_string()))
-            })
-        }),
+        runner: data.map(|data| runner(data, node.is_some())),
         exec_argv: options,
         env,
         directory: directory(),
@@ -149,28 +300,55 @@ fn run(start: Start<'_>, data: Option<&Path>, watch: impl FnOnce(Arc<AtomicBool>
     if let Some(channel) = channel {
         host.connect(channel);
     }
-    let result = match program {
+    let is_node = node.is_some();
+    let node = node.unwrap_or(AsNode {
+        preload: Vec::new(),
+        flags: Vec::new(),
+    });
+    for flag in node.flags {
+        host.set_process_flag(flag);
+    }
+    let result = host.preload(&node.preload).and_then(|()| match program {
+        // Node looks further than for this file.
+        Program::File { path, .. } if is_node && !is_file(Path::new(path)) => {
+            let path = host.program_of(Path::new(path))?;
+            host.run_file(&path)
+        }
         Program::File { path, .. } => host.run_file(Path::new(path)),
         Program::Code {
             code, print: false, ..
         } => host.run_code(code),
         Program::Code { code, .. } => host.print_code(code),
-        Program::Stdin { .. } => {
-            let mut code = String::new();
-            match std::io::stdin().read_to_string(&mut code) {
-                Ok(_) => host.run_code(&code),
-                Err(error) => Err(Stop::Error(format!("Cannot read standard input: {error}"))),
+        Program::Stdin { print, .. } => {
+            let code = input
+                .map_or_else(read_input, Ok)
+                .map_err(|error| Stop::Error(format!("Cannot read standard input: {error}")))?;
+            if *print {
+                host.print_code(&code)
+            } else {
+                host.run_code(&code)
             }
         }
         Program::Inputs => {
             watch(host.interrupt_handle(), host.signals(end_prompt));
             prompt::run(&mut host, &options.env)
         }
-    };
+    });
     let code = host.finish(result);
     // The process ends next, which gives the heap back faster than freeing it does.
     std::mem::forget(host);
     code
+}
+
+fn read_input() -> std::io::Result<String> {
+    let mut code = String::new();
+    std::io::stdin().read_to_string(&mut code)?;
+    Ok(code)
+}
+
+/// Whether there is something that can be read as a file: also a pipe.
+fn is_file(path: &Path) -> bool {
+    path.exists() && !path.is_dir()
 }
 
 /// `BMUX_JS_GC_STRESS=BYTES` collects that often, in builds for tests only.
@@ -191,7 +369,7 @@ fn script_arguments(program: &Program) -> Vec<String> {
             argv.push(lossy(path.into_os_string()));
             arguments
         }
-        Program::Code { arguments, .. } | Program::Stdin { arguments } => arguments,
+        Program::Code { arguments, .. } | Program::Stdin { arguments, .. } => arguments,
         Program::Inputs => return argv,
     };
     argv.extend(arguments.iter().cloned().map(lossy));

@@ -1,0 +1,441 @@
+//! `bmux js run NAME`: a script of the nearest `package.json`, as `npm run` runs it, but with
+//! `bmux js` as its `node`.
+
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::io::{IsTerminal as _, Write as _};
+use std::path::{Path, PathBuf};
+
+use bmux_cli_output::{printable, printable_line};
+use bmux_js_host::{Signals, usual_path};
+use bmux_js_install::{Exit, Foreground, Project, command_line, shell_in_foreground};
+
+use crate::args::Cli;
+use crate::settings::{Around, Settings, wrong};
+use crate::{INTERRUPT, NODE_VERSION, USAGE, data_directory, installed, is_file, second_name};
+
+const OPTION: &str = "--installed-node";
+
+/// The endings of files that are scripts. A name that has one means a file first.
+const ENDINGS: [&str; 8] = ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
+
+/// What `run` means.
+pub enum Instead {
+    /// It was no file; the exit code.
+    Done(u8),
+    /// A file, or something that is wrong in the way it is for files.
+    File,
+    /// This code from standard input.
+    Input(String),
+}
+
+/// Runs or lists scripts, if that is what `run` with these arguments means.
+pub fn instead_of_file(
+    cli: &Cli,
+    options: &[String],
+    settings: &Settings,
+    around: &Around,
+) -> Instead {
+    let Some(name) = cli.script.first() else {
+        return list_instead(options, around);
+    };
+    if name.to_string_lossy().starts_with('-') {
+        return Instead::File;
+    }
+    let (project, script) = match choose(name, around) {
+        Ok(Choice::File) => return Instead::File,
+        Ok(Choice::Script(project, script)) => (project, script),
+        Err(message) => return failed(&message),
+    };
+    let mut arguments = cli.script[1..].to_vec();
+    // As npm, which takes the first for itself.
+    if let Some(at) = arguments.iter().position(|argument| argument == "--") {
+        arguments.remove(at);
+    }
+    let result = check(options, settings, around)
+        .map_err(|message| (USAGE, message))
+        .and_then(|()| {
+            let run = Run::new(&project, cli.installed_node, settings, around);
+            run.map_err(|message| (1, message))
+        })
+        .and_then(|run| run.all(&script, &arguments).map_err(|message| (1, message)));
+    Instead::Done(result.unwrap_or_else(|(code, message)| {
+        eprintln!("error: {}", printable(&message));
+        code
+    }))
+}
+
+fn failed(message: &str) -> Instead {
+    eprintln!("error: {}", printable(message));
+    Instead::Done(1)
+}
+
+enum Choice {
+    File,
+    Script(Project, String),
+}
+
+/// What `name` is: a script before a file of that name, unless it looks like a file.
+fn choose(name: &OsStr, around: &Around) -> Result<Choice, String> {
+    let path = Path::new(name);
+    let text = name.to_str();
+    let has_directory =
+        text.is_none_or(|text| text.contains('/') || cfg!(windows) && text.contains('\\'));
+    let ending = path.extension().and_then(OsStr::to_str);
+    let looks_like_file = has_directory || ending.is_some_and(|ending| ENDINGS.contains(&ending));
+    let is_there = is_file(&around.directory.join(path));
+    if looks_like_file && is_there {
+        return Ok(Choice::File);
+    }
+    let project = match Project::find(&around.directory) {
+        // It does not matter for a file.
+        Err(_) if is_there || looks_like_file => return Ok(Choice::File),
+        found => found.map_err(|error| error.to_string())?,
+    };
+    if let Some(project) = &project
+        && let Some(name) = text
+        && project.script(name).is_some()
+    {
+        return Ok(Choice::Script(project.clone(), name.to_string()));
+    }
+    // That a file is not there is said where it is read.
+    if is_there || looks_like_file {
+        return Ok(Choice::File);
+    }
+    Err(missing(&name.to_string_lossy(), project.as_ref()))
+}
+
+/// Says that there is neither a script nor a file called `name`.
+fn missing(name: &str, project: Option<&Project>) -> String {
+    let name = printable_line(name);
+    let Some(project) = project else {
+        return format!(
+            "There is no file '{name}', and no package.json with scripts in this directory or \
+             above it"
+        );
+    };
+    let place = project.directory.join("package.json");
+    let mut text = format!(
+        "There is no script '{name}' in {}, and no file of that name",
+        printable_line(&place.to_string_lossy())
+    );
+    let close = project.suggestions(&name);
+    if !close.is_empty() {
+        let close: Vec<String> = close
+            .iter()
+            .map(|name| format!("'{}'", printable_line(name)))
+            .collect();
+        let _ = write!(text, ". Did you mean {}?", close.join(" or "));
+    }
+    let all = project.scripts().iter();
+    let all: Vec<_> = all.map(|(name, _)| printable_line(name)).collect();
+    if all.is_empty() {
+        text.push_str("\nIt has no scripts");
+    } else {
+        let _ = write!(text, "\nIts scripts: {}", all.join(", "));
+    }
+    text
+}
+
+/// `run` alone: the scripts there are, unless standard input has a program.
+fn list_instead(options: &[String], around: &Around) -> Instead {
+    if !options.is_empty() {
+        return Instead::File;
+    }
+    if !std::io::stdin().is_terminal() {
+        match crate::read_input() {
+            Ok(code) if code.trim().is_empty() => {}
+            Ok(code) => return Instead::Input(code),
+            Err(error) => return failed(&format!("Cannot read standard input: {error}")),
+        }
+    }
+    match Project::find(&around.directory) {
+        Err(error) => failed(&error.to_string()),
+        Ok(None) => failed(
+            "There is no package.json in this directory or above it. `bmux js` without `run` \
+             opens a prompt",
+        ),
+        Ok(Some(project)) => {
+            say(&listed(&project));
+            Instead::Done(0)
+        }
+    }
+}
+
+fn listed(project: &Project) -> String {
+    let name = project.label().unwrap_or_else(|| {
+        let place = project.directory.join("package.json");
+        place.to_string_lossy().into_owned()
+    });
+    let name = printable_line(&name);
+    if project.scripts().is_empty() {
+        return format!("There are no scripts in {name}\n");
+    }
+    let mut text = format!("Scripts in {name}, for `bmux js run NAME`:\n");
+    for (name, script) in project.scripts() {
+        let script = printable(script.trim());
+        let script = script.replace('\n', "\n    ");
+        let _ = write!(text, "  {}\n    {script}\n", printable_line(name));
+    }
+    text
+}
+
+/// Prints to standard output. Somebody who does not read it still gets the script.
+fn say(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
+
+/// Whether a script may run: it is started by a shell, which nothing restricts.
+fn check(options: &[String], settings: &Settings, around: &Around) -> Result<(), String> {
+    if let Some(option) = options.iter().find(|option| *option != OPTION) {
+        let option = option.split('=').next().unwrap_or(option);
+        let mut why = format!(
+            "{option} cannot be used with a script of package.json, which runs in a shell that \
+             does not know it. Give it to a file: `bmux js {option} … FILE`"
+        );
+        if option == "--max-heap" {
+            why.push_str(", or set NODE_OPTIONS=--max-old-space-size=MB");
+        }
+        return Err(why);
+    }
+    settings.permissions(around)?;
+    if settings.restricted && !settings.allow_child_process {
+        return Err(wrong(
+            "Scripts of package.json run in a shell, and access = \"restricted\" forbids to start \
+             programs. allow_child_process = true allows it",
+        ));
+    }
+    Ok(())
+}
+
+/// What the scripts of one run share.
+struct Run<'a> {
+    project: &'a Project,
+    /// What the commands of the scripts are looked for in.
+    path: OsString,
+    variables: Vec<(OsString, OsString)>,
+    foreground: Foreground,
+    signals: Signals,
+}
+
+impl<'a> Run<'a> {
+    fn new(
+        project: &'a Project,
+        installed: bool,
+        settings: &Settings,
+        around: &Around,
+    ) -> Result<Self, String> {
+        let (node, first) = if installed {
+            let node = installed::find(around);
+            let node = node.ok_or("--installed-node: there is no `node` in PATH")?;
+            (node, None)
+        } else {
+            let node = own_node(settings)?;
+            let first = node.parent().map(Path::to_path_buf);
+            (node, first)
+        };
+        let path = project
+            .path(first.as_deref(), &installed::path_without_ours())
+            .map_err(|error| error.to_string())?;
+        // It runs scripts by their names, too: what looks here for npm does that.
+        let own = settings.data.as_deref().and_then(second_name::find);
+        let own = own.map_or_else(std::env::current_exe, Ok);
+        let own = own.map_or_else(|_| PathBuf::from("bmux-js"), usual_path);
+        let system = match std::env::consts::OS {
+            "macos" => "darwin",
+            "windows" => "win32",
+            system => system,
+        };
+        let machine = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            machine => machine,
+        };
+        let agent = format!(
+            "bmux/{} npm/? node/{NODE_VERSION} {system} {machine}",
+            env!("CARGO_PKG_VERSION")
+        );
+        let variables = [
+            ("PATH", path.clone()),
+            ("INIT_CWD", around.directory.clone().into()),
+            ("NODE", node.clone().into()),
+            ("npm_node_execpath", node.into()),
+            ("npm_execpath", own.into()),
+            ("npm_command", "run".into()),
+            ("npm_config_user_agent", agent.into()),
+        ];
+        let foreground = Foreground::default();
+        Ok(Self {
+            project,
+            path,
+            variables: variables.map(|(name, value)| (name.into(), value)).into(),
+            signals: relay(&foreground),
+            foreground,
+        })
+    }
+
+    /// Runs the script `name` with those that belong before and after it, until one fails.
+    fn all(&self, name: &str, arguments: &[OsString]) -> Result<u8, String> {
+        let events = [
+            (format!("pre{name}"), &[][..]),
+            (name.to_string(), arguments),
+            (format!("post{name}"), &[]),
+        ];
+        for (event, arguments) in events {
+            let script = self.project.script(&event);
+            let Some(script) = script.filter(|script| !script.is_empty()) else {
+                continue;
+            };
+            let exit = self.one(&event, script, arguments)?;
+            if exit != Exit::Code(0) {
+                return Ok(exit_code(exit, &self.signals));
+            }
+        }
+        Ok(0)
+    }
+
+    fn one(&self, event: &str, script: &str, arguments: &[OsString]) -> Result<Exit, String> {
+        say(&banner(self.project, event, script, arguments));
+        let directory = &self.project.directory;
+        let line = command_line(script, arguments, &self.path, directory);
+        let mut command = shell_in_foreground(&line);
+        command.current_dir(directory);
+        // Of a script around this one, whose package may be another.
+        for (name, _) in std::env::vars_os() {
+            let lower = name.to_string_lossy().to_ascii_lowercase();
+            if lower.starts_with("npm_package_") || lower.starts_with("npm_lifecycle_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .envs(self.project.variables(event, script))
+            .envs(self.variables.iter().cloned());
+        let exit = self.foreground.run(&mut command);
+        exit.map_err(|error| format!("The script '{event}' cannot be started: {error}"))
+    }
+}
+
+/// The link called `node` to this program.
+fn own_node(settings: &Settings) -> Result<PathBuf, String> {
+    let failed = |why: &str| {
+        format!(
+            "bmux js cannot stand in for `node`, so no script runs: {why}. With --installed-node \
+             it is the installed Node"
+        )
+    };
+    let data = data_directory(settings).ok_or_else(|| failed("there is no home directory"))?;
+    let place = data.join("js").join("names");
+    let place = place.display();
+    match second_name::find_node(&data) {
+        Ok(Some(node)) => Ok(usual_path(node)),
+        Ok(None) => Err(failed(&format!(
+            "others can write to {place}, or something else is in there"
+        ))),
+        Err(error) => Err(failed(&format!(
+            "a link in {place} cannot be made: {error}"
+        ))),
+    }
+}
+
+/// What npm prints before a script.
+fn banner(project: &Project, event: &str, script: &str, arguments: &[OsString]) -> String {
+    let mut text = String::from("\n> ");
+    if let Some(label) = project.label() {
+        let _ = write!(text, "{} ", printable_line(&label));
+    }
+    let script = printable(script.trim()).replace('\n', "\n> ");
+    let _ = write!(text, "{}\n> {script}", printable_line(event));
+    for argument in arguments {
+        let argument = argument.to_string_lossy();
+        let _ = write!(text, " {}", printable(&argument));
+    }
+    text.push_str("\n\n");
+    text
+}
+
+/// Passes the signals that end programs on to what runs in `foreground`.
+pub fn relay(foreground: &Foreground) -> Signals {
+    /// Ctrl-Break on Windows, `SIGTERM` elsewhere.
+    const OTHER: i32 = if cfg!(windows) { 21 } else { 15 };
+    let signals = Signals::default();
+    let foreground = foreground.clone();
+    // Without a thread they do what they do to any program.
+    let _ = signals.relay(&[INTERRUPT, OTHER], move |number| {
+        foreground.pass_on(number);
+    });
+    signals
+}
+
+/// The exit code for the end of a script. If a signal ended it, that ends this process, too.
+pub fn exit_code(exit: Exit, signals: &Signals) -> u8 {
+    match exit {
+        Exit::Code(code) => match u8::try_from(code & 0xff) {
+            // Windows has more, and none of them is success.
+            Ok(0) | Err(_) if code != 0 => 1,
+            code => code.unwrap_or(1),
+        },
+        Exit::Signal(number) => {
+            // HUP, INT, KILL, PIPE, ALRM, TERM: those that leave no dump.
+            if cfg!(unix) && [1, 2, 9, 13, 14, 15].contains(&number) {
+                signals.end_by(number);
+            }
+            u8::try_from(128 + number).unwrap_or(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_codes_that_do_not_fit_are_no_success() {
+        let signals = Signals::default();
+        for (code, expected) in [(0, 0), (3, 3), (255, 255), (256, 1), (-1, 255), (0x300, 1)] {
+            assert_eq!(exit_code(Exit::Code(code), &signals), expected, "{code}");
+        }
+        assert_eq!(exit_code(Exit::Signal(11), &signals), 139);
+    }
+
+    #[test]
+    fn only_the_option_for_scripts_goes_with_one() {
+        let around = Around {
+            home: Some("/home/me".into()),
+            directory: "/work".into(),
+        };
+        let check = |options: &[&str], settings: &Settings| {
+            let options: Vec<String> = options.iter().map(ToString::to_string).collect();
+            check(&options, settings, &around)
+        };
+        let open = Settings::default();
+        assert_eq!(check(&[], &open), Ok(()));
+        assert_eq!(check(&[OPTION], &open), Ok(()));
+        for option in [
+            "--permission",
+            "--allow-net",
+            "--time-limit=3",
+            "--max-heap",
+        ] {
+            let error = check(&[OPTION, option], &open).unwrap_err();
+            let name = option.split('=').next().unwrap();
+            assert!(
+                error.starts_with(&format!("{name} cannot be used")),
+                "{error}"
+            );
+        }
+        let mut closed = Settings {
+            restricted: true,
+            ..Settings::default()
+        };
+        let error = check(&[], &closed).unwrap_err();
+        assert!(error.contains("bmux.toml"), "{error}");
+        closed.allow_child_process = true;
+        assert_eq!(check(&[], &closed), Ok(()));
+        let odd = Settings {
+            allow_net: true,
+            ..Settings::default()
+        };
+        assert!(check(&[], &odd).is_err());
+    }
+}

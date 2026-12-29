@@ -67,8 +67,12 @@ struct Heard {
     in_input: bool,
     /// The script belongs to a prompt, which sees to those that can end it.
     prompt: Option<Prompt>,
+    /// Gets all that are caught instead, for a program without a script.
+    relay: Option<Relay>,
     catcher: Option<system::Catcher>,
 }
+
+type Relay = Arc<dyn Fn(i32) + Send + Sync>;
 
 impl Heard {
     fn is_told(&self, number: i32) -> bool {
@@ -180,6 +184,35 @@ impl Signals {
         }
     }
 
+    /// Has `tell` get the signals `numbers`, which then do nothing else, for a program that waits
+    /// for another one and has no script. It is called on another thread.
+    ///
+    /// # Errors
+    ///
+    /// * As for [`Self::listen`].
+    pub fn relay(
+        &self,
+        numbers: &[i32],
+        tell: impl Fn(i32) + Send + Sync + 'static,
+    ) -> io::Result<()> {
+        let mut heard = self.0.heard();
+        heard.relay = Some(Arc::new(tell));
+        for number in numbers {
+            if system::may_catch(*number)? {
+                let catcher = heard.catcher.take();
+                heard.catcher = Some(system::catch(catcher, *number, &self.0)?);
+                heard.caught.insert(*number);
+            }
+        }
+        drop(heard);
+        Ok(())
+    }
+
+    /// Ends the program by a signal, as if nobody listened for it.
+    pub fn end_by(&self, number: i32) {
+        self.0.act_by_default(number);
+    }
+
     /// The script no longer listens: the signal does what it does to any program.
     pub fn forget(&self, number: i32) {
         self.0.heard().forget(number);
@@ -232,6 +265,11 @@ impl Shared {
 
     fn arrived(&self, number: i32) {
         let mut heard = self.heard();
+        if let Some(relay) = heard.relay.clone() {
+            drop(heard);
+            relay(number);
+            return;
+        }
         let fate = heard.arrived(number, Instant::now());
         let end = match &heard.prompt {
             Some(prompt) if fate == Fate::Left => {

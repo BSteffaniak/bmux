@@ -1,0 +1,9 @@
+[
+  ["args"], ["args", "one", "two"], ["inner", "one"],
+  ["args", "a b", "it's", "$HOME", "*", "x\"y", "n\nl", "", "back\\slash", "a=b", "~", "`id`", "$(id)", ";", "&", "|", ">", "#", "!"],
+  ["args", "--", "-x", "--foo", "--", "z"], ["args", "x", "--", "-y"],
+  ["a"], ["a", "one", "two"], ["bad"], ["worse"], ["terminated"], ["killed"], ["lines"], ["lines", "q"],
+  ["empty"], ["tool"], ["tool", "$x"], ["grandchild"], ["where"], ["input"], ["comment", "z"], ["missing"],
+  ["x:y/z"], ["same"], ["quiet"], ["module"], ["options"], ["node-options"], ["first"], ["without-ending"],
+  ["directory"], ["from-input"], ["env"]
+]

@@ -1,0 +1,266 @@
+### ["args"]
+
+> @s/p@1.2.3 args
+> node args.js
+
+[]
+[0] 
+### ["args", "one", "two"]
+
+> @s/p@1.2.3 args
+> node args.js one two
+
+["one","two"]
+[0] 
+### ["inner", "one"]
+
+> @s/p@1.2.3 inner
+> node args.js fixed one
+
+["fixed","one"]
+[0] 
+### ["args", "a b", "it's", "$HOME", "*", "x\"y", "n\nl", "", "back\\slash", "a=b", "~", "`id`", "$(id)", ";", "&", "|", ">", "#", "!"]
+
+> @s/p@1.2.3 args
+> node args.js a b it's $HOME * x"y n
+l  back\slash a=b ~ `id` $(id) ; & | > # !
+
+["a b","it's","$HOME","*","x\"y","n\nl","","back\\slash","a=b","~","`id`","$(id)",";","&","|",">","#","!"]
+[0] 
+### ["args", "--", "-x", "--foo", "--", "z"]
+
+> @s/p@1.2.3 args
+> node args.js -x --foo -- z
+
+["-x","--foo","--","z"]
+[0] 
+### ["args", "x", "--", "-y"]
+
+> @s/p@1.2.3 args
+> node args.js x -y
+
+["x","-y"]
+[0] 
+### ["a"]
+
+> @s/p@1.2.3 prea
+> echo pre $npm_lifecycle_event
+
+pre prea
+
+> @s/p@1.2.3 a
+> echo main $npm_lifecycle_event
+
+main a
+
+> @s/p@1.2.3 posta
+> echo post $npm_lifecycle_event
+
+post posta
+[0] 
+### ["a", "one", "two"]
+
+> @s/p@1.2.3 prea
+> echo pre $npm_lifecycle_event
+
+pre prea
+
+> @s/p@1.2.3 a
+> echo main $npm_lifecycle_event one two
+
+main a one two
+
+> @s/p@1.2.3 posta
+> echo post $npm_lifecycle_event
+
+post posta
+[0] 
+### ["bad"]
+
+> @s/p@1.2.3 prebad
+> exit 3
+
+[3] 
+### ["worse"]
+
+> @s/p@1.2.3 worse
+> exit 4
+
+[4] 
+### ["terminated"]
+
+> @s/p@1.2.3 terminated
+> kill -TERM $$
+
+[143] 
+### ["killed"]
+
+> @s/p@1.2.3 killed
+> kill -9 $$
+
+[137] 
+### ["lines"]
+
+> @s/p@1.2.3 lines
+> echo a
+> echo b
+
+a
+b
+[0] 
+### ["lines", "q"]
+
+> @s/p@1.2.3 lines
+> echo a
+> echo b q
+
+a
+b q
+[0] 
+### ["empty"]
+[0] 
+### ["tool"]
+
+> @s/p@1.2.3 tool
+> tool x 'y z'
+
+tool [ 'x', 'y z' ]
+[0] 
+### ["tool", "$x"]
+
+> @s/p@1.2.3 tool
+> tool x 'y z' $x
+
+tool [ 'x', 'y z', '$x' ]
+[0] 
+### ["grandchild"]
+
+> @s/p@1.2.3 grandchild
+> node grandchild.js
+
+v24.18.0
+v24.18.0
+v24.18.0
+tool [ 'from', 'a', 'grandchild' ]
+[0] 
+### ["where"]
+
+> @s/p@1.2.3 where
+> pwd | sed 's|.*/||'
+
+p
+[0] 
+### ["input"]
+
+> @s/p@1.2.3 input
+> cat
+
+input
+[0] 
+### ["comment", "z"]
+
+> @s/p@1.2.3 comment
+> echo x # y z
+
+x
+[0] 
+### ["missing"]
+
+> @s/p@1.2.3 missing
+> no-such-command-anywhere
+
+[127] sh: line 1: no-such-command-anywhere: command not found
+### ["x:y/z"]
+
+> @s/p@1.2.3 x:y/z
+> echo odd name
+
+odd name
+[0] 
+### ["same"]
+
+> @s/p@1.2.3 same
+> echo the script
+
+the script
+[0] 
+### ["quiet"]
+
+> @s/p@1.2.3 quiet
+> echo out; echo err >&2
+
+out
+[0] err
+### ["module"]
+
+> @s/p@1.2.3 module
+> node --input-type=module -e "import { basename } from 'path'; console.log(basename('/a/b'))"
+
+b
+[0] 
+### ["options"]
+
+> @s/p@1.2.3 options
+> node --no-warnings --enable-source-maps --max-old-space-size=2048 -p process.execArgv.length
+
+5
+[0] 
+### ["node-options"]
+
+> @s/p@1.2.3 node-options
+> NODE_OPTIONS='--max-old-space-size=2048 -r ./first.js' node args.js
+
+first 2
+[]
+[0] 
+### ["first"]
+
+> @s/p@1.2.3 first
+> node -r ./first.js --import ./first.mjs -p 1+1
+
+first 1
+then
+2
+[0] 
+### ["without-ending"]
+
+> @s/p@1.2.3 without-ending
+> node args x
+
+["x"]
+[0] 
+### ["directory"]
+
+> @s/p@1.2.3 directory
+> node lib
+
+in a directory
+[0] 
+### ["from-input"]
+
+> @s/p@1.2.3 from-input
+> echo 'console.log(process.argv.length)' | node - a
+
+3
+[0] 
+### ["env"]
+
+> @s/p@1.2.3 env
+> node env.js
+
+npm_command=run
+npm_lifecycle_event=env
+npm_lifecycle_script=node env.js
+npm_package_bin_tool=tool.js
+npm_package_config_list_0=1
+npm_package_config_list_1=true
+npm_package_config_list_2=
+npm_package_config_port=80
+npm_package_engines_node=>1
+npm_package_json=HOME/p/package.json
+npm_package_name=@s/p
+npm_package_version=1.2.3
+HOME/p true
+HOME/p/node_modules/.bin true /node_modules/.bin
+true true v24.18.0
+[0] 

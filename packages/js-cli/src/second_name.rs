@@ -1,11 +1,16 @@
-//! A second name for a program that runs scripts only as a command of it, as `bmux` does.
+//! Other names for this program: links to it in its data directory.
 //!
-//! Scripts start `process.execPath` with another script. For that there is a link to the program
-//! in its data directory, called `bmuxjs`, and the program runs scripts when it is started by
-//! that name (`script_name.rs` of `bmux_cli`).
+//! - `bmuxjs`, for one that runs scripts only as a command of it, as `bmux` does. Scripts start
+//!   `process.execPath` with another script, and the program runs scripts when it is started by
+//!   that name (`script_name.rs` of `bmux_cli`).
+//! - `bin/node`, which the scripts of a `package.json` find first in `PATH`. By that name the
+//!   program takes the arguments of Node.
+//!
+//! They stay there: runs at the same time share them, and none has to clean up.
 //!
 //! What is there is only used if nobody else can have put it there, and nothing is replaced.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, Metadata};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io;
@@ -17,6 +22,10 @@ const NAME: &str = if cfg!(windows) {
     "bmuxjs"
 };
 
+/// The directory for `PATH` in the one of a program, and what is in it.
+const NODE_PLACE: &str = "bin";
+const NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
+
 /// The directory of all links, in the one of the program's data.
 const PLACE: [&str; 2] = ["js", "names"];
 
@@ -25,23 +34,59 @@ const PLACE: [&str; 2] = ["js", "names"];
 pub fn find(data: &Path) -> Option<PathBuf> {
     // Without links: this may be one, on macOS.
     let program = std::env::current_exe().ok()?.canonicalize().ok()?;
-    link_to(&program, data).ok().flatten()
+    link_to(&program, data, None).ok().flatten()
 }
 
-fn link_to(program: &Path, data: &Path) -> io::Result<Option<PathBuf>> {
+/// The same for the link called `node`, which is alone in its directory.
+///
+/// # Errors
+///
+/// * It is not possible.
+pub fn find_node(data: &Path) -> io::Result<Option<PathBuf>> {
+    let program = std::env::current_exe()?.canonicalize()?;
+    if let Some(parent) = data.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    link_to(&program, data, Some(NODE_PLACE))
+}
+
+/// Whether `program`, the first argument of a process, is the name `node`.
+pub fn is_node(program: &OsStr) -> bool {
+    let name = Path::new(program).file_name().unwrap_or_default();
+    // On Windows a shell leaves the ending out.
+    let is = |other: &str| name.eq_ignore_ascii_case(other);
+    name == NODE || cfg!(windows) && (is(NODE) || is("node"))
+}
+
+/// Whether a directory of `PATH` is one with such a `node`, of this program or another version.
+pub fn is_node_place(directory: &Path) -> bool {
+    let names: PathBuf = PLACE.iter().collect();
+    directory.ends_with(NODE_PLACE)
+        && directory
+            .ancestors()
+            .nth(2)
+            .is_some_and(|all| all.ends_with(names))
+}
+
+/// The link in the directory of the program, or in the directory `inner` in there.
+fn link_to(program: &Path, data: &Path, inner: Option<&str>) -> io::Result<Option<PathBuf>> {
     let mut place = data.to_path_buf();
     if !is_safe(&place)? {
         return Ok(None);
     }
     // One for each program: there may be more, of other versions.
     let own = format!("{:016x}", number_of(program)?);
-    for part in PLACE.into_iter().chain([own.as_str()]) {
+    let parts = PLACE.into_iter().chain([own.as_str()]);
+    for part in parts.chain(inner) {
         place.push(part);
         if !is_safe(&place)? {
             return Ok(None);
         }
     }
-    let link = place.join(NAME);
+    let link = place.join(inner.map_or(NAME, |_| NODE));
+    if inner.is_some() {
+        place.pop();
+    }
     if let Some(leads_there) = leads_to(&link, program)? {
         return Ok(leads_there.then_some(link));
     }
@@ -49,12 +94,15 @@ fn link_to(program: &Path, data: &Path) -> io::Result<Option<PathBuf>> {
         // That is only for order.
         let _ = remove_lost(all);
     }
-    match make(program, &place, &link) {
-        // Another start was faster.
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-        _ => {}
+    let made = make(program, &place, &link);
+    // Another start may have been faster.
+    if leads_to(&link, program)? == Some(true) {
+        return Ok(Some(link));
     }
-    Ok((leads_to(&link, program)? == Some(true)).then_some(link))
+    match made {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(None),
+    }
 }
 
 /// Makes a directory for the user alone. Whether only the user can write to it, also if it was
@@ -144,10 +192,34 @@ fn make(program: &Path, _place: &Path, link: &Path) -> io::Result<()> {
 }
 
 /// A hard link, as others need a right that users do not have. Next to it is written whose it is.
+/// Where the data is on another volume than the program, it is a copy.
 #[cfg(not(unix))]
 fn make(program: &Path, place: &Path, link: &Path) -> io::Result<()> {
     fs::write(place.join(WHOSE), program.as_os_str().as_encoded_bytes())?;
-    fs::hard_link(program, link)
+    match fs::hard_link(program, link) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => copy(program, link),
+        made => made,
+    }
+}
+
+/// Makes a copy, at once or not at all.
+#[cfg(any(not(unix), test))]
+fn copy(program: &Path, link: &Path) -> io::Result<()> {
+    let part = link.with_extension(format!("{}.part", std::process::id()));
+    let copied = (|| {
+        fs::copy(program, &part)?;
+        // By that it is known again.
+        let time = fs::metadata(program)?.modified()?;
+        fs::File::options()
+            .write(true)
+            .open(&part)?
+            .set_modified(time)?;
+        fs::rename(&part, link)
+    })();
+    if copied.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    copied
 }
 
 #[cfg(not(unix))]
@@ -157,28 +229,41 @@ const WHOSE: &str = "program";
 fn remove_lost(all: &Path) -> io::Result<()> {
     for one in fs::read_dir(all)? {
         let place = one?.path();
-        if is_lost(&place).unwrap_or(false) {
-            let _ = fs::remove_file(place.join(NAME));
-            #[cfg(not(unix))]
-            let _ = fs::remove_file(place.join(WHOSE));
-            // Only if nothing else is in it.
-            let _ = fs::remove_dir(&place);
+        let inner = place.join(NODE_PLACE);
+        let links = [place.join(NAME), inner.join(NODE)];
+        // Without one, another start may be about to make it.
+        if !links
+            .iter()
+            .any(|link| is_lost(&place, link).unwrap_or(false))
+        {
+            continue;
         }
+        for link in &links {
+            let _ = fs::remove_file(link);
+        }
+        #[cfg(not(unix))]
+        let _ = fs::remove_file(place.join(WHOSE));
+        // Only if nothing else is in them.
+        let _ = fs::remove_dir(&inner);
+        let _ = fs::remove_dir(&place);
     }
     Ok(())
 }
 
+/// Whether `link` is there, but not its program.
 #[cfg(unix)]
-fn is_lost(place: &Path) -> io::Result<bool> {
-    let link = place.join(NAME);
-    let is_link = fs::symlink_metadata(&link)?.is_symlink();
+fn is_lost(_place: &Path, link: &Path) -> io::Result<bool> {
+    let is_link = fs::symlink_metadata(link)?.is_symlink();
     Ok(is_link && !link.try_exists()?)
 }
 
 #[cfg(not(unix))]
-fn is_lost(place: &Path) -> io::Result<bool> {
+fn is_lost(place: &Path, link: &Path) -> io::Result<bool> {
     let program = PathBuf::from(fs::read_to_string(place.join(WHOSE))?);
-    Ok(!program.try_exists()? || leads_to(&place.join(NAME), &program)? != Some(true))
+    if !program.try_exists()? {
+        return Ok(true);
+    }
+    Ok(leads_to(link, &program)? == Some(false))
 }
 
 #[cfg(all(test, unix))]
@@ -201,7 +286,11 @@ mod tests {
         }
 
         fn link(&self, program: &str) -> Option<PathBuf> {
-            link_to(&self.0.join(program), &self.0.join("data"))
+            self.link_in(program, None)
+        }
+
+        fn link_in(&self, program: &str, inner: Option<&str>) -> Option<PathBuf> {
+            link_to(&self.0.join(program), &self.0.join("data"), inner)
                 .ok()
                 .flatten()
         }
@@ -235,6 +324,47 @@ mod tests {
         all.link("third").unwrap();
         assert!(!link.parent().unwrap().exists());
         assert!(other.exists());
+    }
+
+    #[test]
+    fn node_is_alone_in_a_directory_for_path() {
+        let all = Directory::new("node");
+        let node = all.link_in("program", Some(NODE_PLACE)).unwrap();
+        assert!(node.ends_with("bin/node"), "{}", node.display());
+        assert_eq!(fs::read_link(&node).unwrap(), all.0.join("program"));
+        let place = node.parent().unwrap();
+        assert_eq!(fs::read_dir(place).unwrap().count(), 1);
+        assert!(is_node_place(place) && is_node(node.as_os_str()));
+        for other in ["/usr/bin", "/js/names/bin", "/js/names/x/lib", "bin", ""] {
+            assert!(!is_node_place(Path::new(other)), "{other}");
+        }
+        assert!(is_node(OsStr::new("node")) && !is_node(OsStr::new("node2")));
+        assert!(!is_node(OsStr::new("NODE")) && !is_node(OsStr::new("")));
+
+        // Both links of a program go with it.
+        let link = all.link("program").unwrap();
+        assert_eq!(link.parent(), place.parent());
+        let open = fs::Permissions::from_mode(0o707);
+        fs::set_permissions(place, open).unwrap();
+        assert_eq!(all.link_in("program", Some(NODE_PLACE)), None);
+        fs::set_permissions(place, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(all.0.join("other"), "two").unwrap();
+        fs::remove_file(all.0.join("program")).unwrap();
+        all.link("other").unwrap();
+        assert!(!link.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn a_copy_is_whole_and_known_again() {
+        let all = Directory::new("copy");
+        let program = all.0.join("program");
+        let link = all.0.join("node.exe");
+        copy(&program, &link).unwrap();
+        assert_eq!(fs::read_to_string(&link).unwrap(), "one");
+        let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+        assert_eq!(time(&program), time(&link));
+        assert!(copy(&all.0.join("none"), &link).is_err());
+        assert_eq!(fs::read_dir(&all.0).unwrap().count(), 3);
     }
 
     #[test]
@@ -318,6 +448,7 @@ mod tests {
         assert_eq!(all.link("program"), None);
 
         // Nothing can be made.
-        assert_eq!(link_to(&other, &all.0.join("no/such")).ok().flatten(), None);
+        let nowhere = link_to(&other, &all.0.join("no/such"), None);
+        assert_eq!(nowhere.ok().flatten(), None);
     }
 }

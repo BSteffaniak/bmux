@@ -4,6 +4,8 @@
 
 //! Installs the npm packages that a `package-lock.json` lists, into `node_modules`. It runs none
 //! of their code but the install scripts of packages that the person allows.
+//!
+//! It also knows the project's own scripts ([`Project`]) and how to run one as `npm run` does.
 
 mod base64;
 mod bins;
@@ -17,6 +19,7 @@ mod names;
 mod npmrc;
 mod plan;
 mod process;
+mod project;
 mod scripts;
 mod store;
 mod swap;
@@ -41,8 +44,9 @@ pub use error::{Error, Result};
 pub use fetch::{Answer, Http, Network};
 pub use npmrc::Environment;
 pub use plan::Omit;
-pub use process::Say;
-pub use scripts::Approval;
+pub use process::{Exit, Foreground, Say, shell_in_foreground};
+pub use project::{Project, command_line};
+pub use scripts::{Approval, installed_node};
 pub use swap::{KEPT, Repaired};
 pub use switchy_url::Url;
 

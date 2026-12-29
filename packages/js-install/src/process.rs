@@ -1,12 +1,14 @@
-//! Runs one install script to its end, with everything it started.
+//! Runs scripts with the system's shell: install scripts apart from everything, to their end and
+//! that of everything they started, and those that a person asks for in the foreground.
 
+use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, Read};
+use std::io::{self, BufRead as _, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::npmrc::Environment;
@@ -24,7 +26,7 @@ pub type Say = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub struct Script<'a> {
     pub label: &'a str,
     /// For the system's shell.
-    pub command: &'a str,
+    pub command: &'a OsStr,
     pub directory: &'a Path,
     /// All of it.
     pub environment: &'a Environment,
@@ -57,31 +59,166 @@ pub fn run(script: &Script<'_>, lock: &File, interrupted: &AtomicBool, say: &Say
     }
 }
 
-/// The shell that npm has, but not looked for in `PATH`: a package could have a command of that
-/// name.
-#[cfg(windows)]
 fn shell(script: &Script<'_>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        /// No window, and none of ours.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut variables = script.environment.iter();
+        let root = variables
+            .find(|(name, _)| name.eq_ignore_ascii_case("SystemRoot"))
+            .map(|(_, root)| root.into());
+        let mut command = shell_for(script.command, root);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    shell_for(script.command)
+}
+
+/// The shell that npm has, but not looked for in `PATH`: a package could have a command of that
+/// name. `root` is the directory of Windows.
+#[cfg(windows)]
+fn shell_for(script: &OsStr, root: Option<std::ffi::OsString>) -> Command {
     use std::os::windows::process::CommandExt as _;
-    /// No window, and none of ours.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut variables = script.environment.iter();
-    let root = variables
-        .find(|(name, _)| name.eq_ignore_ascii_case("SystemRoot"))
-        .map_or("C:\\Windows", |(_, root)| root);
-    let mut command = Command::new(Path::new(root).join("System32").join("cmd.exe"));
-    command
-        .raw_arg(format!("/d /s /c \"{}\"", script.command))
-        .creation_flags(CREATE_NO_WINDOW);
+    let root = root.unwrap_or_else(|| "C:\\Windows".into());
+    let mut command = Command::new(Path::new(&root).join("System32").join("cmd.exe"));
+    let mut line = std::ffi::OsString::from("/d /s /c \"");
+    line.push(script);
+    line.push("\"");
+    command.raw_arg(line);
     command
 }
 
 /// The shell that npm has, but not looked for in `PATH`: a package could have a command of that
 /// name.
 #[cfg(not(windows))]
-fn shell(script: &Script<'_>) -> Command {
+fn shell_for(script: &OsStr) -> Command {
     let mut command = Command::new("/bin/sh");
-    command.arg("-c").arg(script.command);
+    command.arg("-c").arg(script);
     command
+}
+
+/// The shell for a `script` in the foreground.
+#[must_use]
+pub fn shell_in_foreground(script: &OsStr) -> Command {
+    #[cfg(windows)]
+    return shell_for(script, std::env::var_os("SystemRoot"));
+    #[cfg(not(windows))]
+    shell_for(script)
+}
+
+/// How a program in the foreground ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Code(i32),
+    /// The number of the signal that ended it.
+    Signal(i32),
+}
+
+/// Ctrl-C.
+const INTERRUPT: i32 = 2;
+
+/// Runs one program after the other with the terminal and the streams of this one, in the same
+/// group of processes. It hears of the signals that come to this process.
+#[derive(Clone, Default)]
+pub struct Foreground(Arc<Mutex<Current>>);
+
+#[derive(Default)]
+struct Current {
+    /// The number of the program that runs. It is taken away before the system can give the number
+    /// to another one.
+    program: Option<u32>,
+    /// A signal after which nothing more is started.
+    ended_by: Option<i32>,
+}
+
+impl Foreground {
+    fn current(&self) -> MutexGuard<'_, Current> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Passes the signal `number` on, which came to this process, unless the program got it, too:
+    /// the terminal sends Ctrl-C to all.
+    pub fn pass_on(&self, number: i32) {
+        let mut current = self.current();
+        if current.program.is_none() || number != INTERRUPT {
+            current.ended_by = Some(number);
+        }
+        #[cfg(unix)]
+        if let Some(program) = current.program
+            && !(number == INTERRUPT && has_terminal())
+        {
+            send(program, number);
+        }
+    }
+
+    /// Runs `command` to its end.
+    ///
+    /// # Errors
+    ///
+    /// * It cannot be started.
+    pub fn run(&self, command: &mut Command) -> io::Result<Exit> {
+        let mut current = self.current();
+        if let Some(number) = current.ended_by {
+            return Ok(Exit::Signal(number));
+        }
+        // A signal that comes meanwhile waits for the lock.
+        let mut child = command.spawn()?;
+        current.program = Some(child.id());
+        drop(current);
+        #[cfg(unix)]
+        wait_for_end(&child);
+        #[cfg(not(unix))]
+        let status = child.wait();
+        let mut current = self.current();
+        #[cfg(unix)]
+        let status = child.wait();
+        current.program = None;
+        let ended_by = current.ended_by;
+        drop(current);
+        let exit = exit_of(status?);
+        Ok(match (exit, ended_by) {
+            // It ended well, but what follows was not to start.
+            (Exit::Code(0), Some(number)) => Exit::Signal(number),
+            _ => exit,
+        })
+    }
+}
+
+fn exit_of(status: ExitStatus) -> Exit {
+    #[cfg(unix)]
+    if let Some(number) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return Exit::Signal(number);
+    }
+    Exit::Code(status.code().unwrap_or(1))
+}
+
+/// Waits until `child` ended, but leaves its number taken.
+#[cfg(unix)]
+fn wait_for_end(child: &Child) {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let id = WaitId::Pid(Pid::from_child(child));
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+    while waitid(id.clone(), options).is_err_and(|error| error == rustix::io::Errno::INTR) {}
+}
+
+/// Whether this process is in the group that the terminal sends Ctrl-C to.
+#[cfg(unix)]
+fn has_terminal() -> bool {
+    File::open("/dev/tty").is_ok_and(|terminal| {
+        rustix::termios::tcgetpgrp(terminal) == Ok(rustix::process::getpgrp())
+    })
+}
+
+#[cfg(unix)]
+fn send(program: u32, number: i32) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let program = i32::try_from(program).ok().and_then(Pid::from_raw);
+    if let (Some(program), Some(signal)) = (program, Signal::from_named_raw(number)) {
+        let _ = kill_process(program, signal);
+    }
 }
 
 fn wait(
@@ -327,7 +464,7 @@ mod tests {
         let path = std::env::var("PATH").unwrap();
         let script = Script {
             label: "p@1",
-            command,
+            command: command.as_ref(),
             directory: &directory.path(""),
             environment: &BTreeMap::from([("PATH".to_string(), path)]),
         };
@@ -397,7 +534,7 @@ mod tests {
         // The shell ends at once, and what it started goes on.
         let mut command = shell(&Script {
             label: "p@1",
-            command: "sleep 60 &",
+            command: "sleep 60 &".as_ref(),
             directory: &directory.path(""),
             environment: &BTreeMap::new(),
         });

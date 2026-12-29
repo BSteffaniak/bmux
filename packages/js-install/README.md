@@ -12,6 +12,10 @@ let report = install(&project, &Options::default(), &around, &|done, all| {})?;
 environment, the network (a trait), a flag that ends the install, and who hears
 what install scripts print.
 
+`Project` has the scripts of the nearest `package.json` and what npm tells them;
+`command_line` and `Foreground` run one with the person's terminal, for `bmux js
+run NAME`.
+
 ## Rules
 
 - The lock file decides which package goes where; versions 2 and 3 do so. There

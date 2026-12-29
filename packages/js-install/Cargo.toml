@@ -21,7 +21,7 @@ switchy_unicode_normalization = { workspace = true }
 switchy_url                   = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["fs", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

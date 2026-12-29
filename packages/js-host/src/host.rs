@@ -345,9 +345,9 @@ pub struct Host {
     turn: Option<Instant>,
     /// The state of a prompt, once there is one.
     pub(crate) prompt: PromptState,
-    process: Rooted,
+    pub(crate) process: Rooted,
     /// The promise of the main module's evaluation.
-    main: Option<Rooted>,
+    pub(crate) main: Option<Rooted>,
 }
 
 impl Host {
@@ -852,7 +852,7 @@ impl Host {
 
     /// Runs what `process.nextTick` queued and microtasks until none is left, then looks for
     /// errors nothing handled.
-    fn checkpoint(&mut self) -> Result<(), Stop> {
+    pub(crate) fn checkpoint(&mut self) -> Result<(), Stop> {
         loop {
             self.drain()?;
             let stops = self.unhandled();
