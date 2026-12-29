@@ -51,16 +51,23 @@
   }
   // Replace `node`'s children with the fragment `text` parses to (`innerHTML`, after its
   // Trusted Types check).
-  function setInnerHTML(node, text) {
+  function setInnerHTML(node, text, declares = false) {
     const into = contentsOf(node);
     // Wrappers for the old children only when an observer records them.
     const removedIds = H.children(into[ID]);
     const removed = observers.length ? removedIds.map(wrap) : null;
-    htmlFragmentInto(node, text);
+    const isCustom = ceDefinitions.size > 0 && H.connected(into[ID]);
+    const leaving = isCustom ? removedIds.flatMap(customIn) : null;
+    if (declares) H.setInnerUnsafe(node[ID], text);
+    else htmlFragmentInto(node, text);
     // Scripts the fragment parser creates are "already started": they never run, not
     // even when moved into the document later (HTML, innerHTML / insertAdjacentHTML).
     markScriptsStarted(into[ID]);
     if (removed) mutated(into, "childList", { removedNodes: removed, addedNodes: into.childNodes });
+    if (isCustom) {
+      disconnected(leaving);
+      for (const id of H.children(into[ID])) connectCustom(id);
+    }
     repinRemoved(removedIds);
   }
   // Where what is in `node` is: the contents of a template, else the node itself.
@@ -266,8 +273,8 @@
     const cls = HTML_CLASSES[tag];
     const obj = make(cls || HTMLElement, id);
     const definition = ceDefinitions.get(tag);
-    // (Custom elements stay as they are in an inert document.)
-    if (definition && H.documentOf(id) === mainDocument) {
+    // (Custom elements stay as they are until they are in the page's document.)
+    if (definition && H.connected(id)) {
       if (NATIVE_WRAPPERS) H.setWrapper(id, obj); else cache.set(id, new WeakRef(obj));
       upgradeElement(obj, definition);
     }
@@ -1029,7 +1036,7 @@
     const leaving = ceDefinitions.size && H.connected(cid) ? customIn(cid) : null;
     if (oldParent >= 0) mutated(wrap(oldParent), "childList", { removedNodes: [node] });
     H.insert(pid, cid, ref ? ref[ID] : -1);
-    if (leaving) for (const el of leaving) if (el[CE]) { ceInstances.delete(el[ID]); ceReaction(el, "disconnectedCallback", []); }
+    if (leaving) disconnected(leaving);
     mutated(parent, "childList", { addedNodes: [node], nextSibling: ref || null });
     if (H.connected(cid)) {
       repin(cid);
@@ -1047,7 +1054,7 @@
     const leaving = ceDefinitions.size && H.connected(id) ? customIn(id) : null;
     H.remove(id);
     mutated(parent, "childList", { removedNodes: [node] });
-    if (leaving) for (const el of leaving) if (el[CE]) { ceInstances.delete(el[ID]); ceReaction(el, "disconnectedCallback", []); }
+    if (leaving) disconnected(leaving);
     repin(id);
     return node;
   }
@@ -1241,7 +1248,7 @@
     }
     if (H.kind(root) === 9) return wrap(root);
     if (document !== mainDocument) H.adopt(root, document);
-    else if (ceDefinitions.size) customIn(root); // (What is wrapped is upgraded.)
+    else if (ceDefinitions.size) G.customElements.upgrade(wrap(root));
     return wrap(root);
   }
 
@@ -1718,6 +1725,7 @@
       // Inline (hot: frameworks decode entities through it): the Trusted Types check only
       // when a policy requires it.
       const text = v === null ? "" : ttRequired ? S().comply("TrustedHTML", v, "Element innerHTML") : String(v);
+      if (ceDefinitions.size > 0) { setInnerHTML(this, text); return; }
       const into = contentsOf(this);
       const removedIds = H.children(into[ID]);
       const removed = observers.length ? removedIds.map(wrap) : null;
@@ -1726,6 +1734,8 @@
       if (removed) mutated(into, "childList", { removedNodes: removed, addedNodes: into.childNodes });
       repinRemoved(removedIds);
     }
+    getHTML() { return this.innerHTML; }
+    setHTMLUnsafe(html) { setInnerHTML(this, trusted("TrustedHTML", html, "Element setHTMLUnsafe"), true); }
     get outerHTML() { return isXml(this[ID]) ? documents().serialize(this) : serializeNode(this); }
     set outerHTML(v) {
       const html = trusted("TrustedHTML", v === null ? "" : v, "Element outerHTML");
@@ -1801,16 +1811,13 @@
         throw new TypeError("attachShadow needs a mode of open or closed");
       }
       const id = H.attachShadow(this[ID], init.mode);
-      const root = new ShadowRoot(id, this, init.mode);
-      shadowRoots.set(id, root);
-      if (NATIVE_WRAPPERS) H.setWrapper(id, root);
-      return root;
+      return shadowRoots.get(id) || declaredShadowRoot(id, this);
     }
     get shadowRoot() {
       const id = H.shadowRoot(this[ID]);
       if (id < 0) return null;
-      const root = shadowRoots.get(id);
-      return root && root.mode === "open" ? root : null;
+      const root = shadowRoots.get(id) || declaredShadowRoot(id, this);
+      return root.mode === "open" ? root : null;
     }
     animate() { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {}, onfinish: null }; }
     getAnimations() { return []; }
@@ -2478,6 +2485,13 @@
   }
 
   const ADOPTED = Symbol("adopted");
+  // The object for the shadow root `id` of `host`, which may be from markup.
+  function declaredShadowRoot(id, host) {
+    const root = new ShadowRoot(id, host, H.names(id)[0]);
+    shadowRoots.set(id, root);
+    if (NATIVE_WRAPPERS) H.setWrapper(id, root);
+    return root;
+  }
   class ShadowRoot extends DocumentFragment {
     constructor(id, host, mode) {
       super(id);
@@ -2491,6 +2505,8 @@
     set innerHTML(v) {
       setInnerHTML(this, trusted("TrustedHTML", v === null ? "" : v, "ShadowRoot innerHTML"));
     }
+    getHTML() { return this.innerHTML; }
+    setHTMLUnsafe(html) { setInnerHTML(this, trusted("TrustedHTML", html, "ShadowRoot setHTMLUnsafe"), true); }
     get adoptedStyleSheets() { return this[ADOPTED].slice(); }
     set adoptedStyleSheets(sheets) {
       const list = Array.from(sheets || []);
@@ -2574,6 +2590,7 @@
     get links() { return this.querySelectorAll("a[href]"); }
     get scripts() { return this.querySelectorAll("script"); }
     get dir() { const d = this.documentElement; return d ? d.getAttribute("dir") || "" : ""; }
+    static parseHTMLUnsafe(html) { return documents().parseHTMLUnsafe(html); }
     hasFocus() { return this === G.document; }
     createElement(tag, options) {
       if (this !== G.document && G.document) return documents().createElement(this, String(tag));
@@ -4280,20 +4297,40 @@
     subtle: {},
   };
   // ---------- custom elements ----------
+  // The ids of the elements at and below `rootId` that have a definition, those in shadow
+  // trees too, in tree order.
+  function customIds(rootId) {
+    const out = [], next = [rootId];
+    while (next.length > 0) {
+      const id = next.pop();
+      const isElement = H.kind(id) === 1;
+      if (isElement && ceDefinitions.has(H.tag(id)) && H.ns(id) === XHTML) out.push(id);
+      const children = H.children(id);
+      for (let i = children.length - 1; i >= 0; i--) next.push(children[i]);
+      const shadow = isElement ? H.shadowRoot(id) : -1;
+      if (shadow >= 0) next.push(shadow);
+    }
+    return out;
+  }
+  // The custom elements there: what leaves the document.
   function customIn(rootId) {
-    const out = [];
-    const visit = (id) => {
-      if (H.kind(id) === 1 && ceDefinitions.has(H.tag(id))) out.push(wrap(id));
-    };
-    visit(rootId);
-    for (const id of H.subtree(rootId)) visit(id);
-    return out.filter(Boolean);
+    return customIds(rootId).map(cached).filter((el) => el && el[CE]);
+  }
+  function disconnected(elements) {
+    for (const el of elements) { ceInstances.delete(el[ID]); ceReaction(el, "disconnectedCallback", []); }
   }
   function connectCustom(rootId) {
-    for (const el of customIn(rootId)) {
-      ceInstances.set(el[ID], el);
-      if (el[CE]) ceReaction(el, "connectedCallback", []);
-      else upgradeElement(el, ceDefinitions.get(H.tag(el[ID])));
+    for (const id of customIds(rootId)) {
+      // (What a callback before took out again waits until it is back.)
+      if (!H.connected(id)) continue;
+      const el = cached(id);
+      // (Or a callback before reached it, and it knows.)
+      if (el && ceInstances.get(id) === el) continue;
+      if (el && el[CE]) { ceInstances.set(id, el); ceReaction(el, "connectedCallback", []); }
+      else {
+        const made = wrap(id); // (That upgrades it, unless it had a wrapper.)
+        if (!made[CE]) upgradeElement(made, ceDefinitions.get(H.tag(id)));
+      }
     }
   }
   function ceReaction(el, name, args) {
@@ -4305,8 +4342,12 @@
     const definition = el[CE];
     if (definition && definition.observed.includes(name)) ceReaction(el, "attributeChangedCallback", [name, old, value, null]);
   }
+  // Without a table of wrappers, one that nobody holds is gone with its state: an element just
+  // made stays for the rest of the turn.
+  const ceFresh = [];
   function upgradeElement(el, definition) {
     if (el[CE]) return;
+    if (!NATIVE_WRAPPERS && ceFresh.push(el) === 1) Promise.resolve().then(() => { ceFresh.length = 0; });
     ceUpgrading = el;
     try {
       const made = new definition.ctor();
@@ -4343,7 +4384,8 @@
       ceDefinitions.set(name, definition);
       syncSlow();
       ceByConstructor.set(ctor, definition);
-      for (const id of H.qsa(G.document[ID], name)) {
+      for (const id of customIds(G.document[ID])) {
+        if (H.tag(id) !== name) continue;
         const el = wrap(id);
         if (el && !el[CE]) upgradeElement(el, definition);
       }
@@ -4368,11 +4410,10 @@
     },
     upgrade(root) {
       if (!root || root[ID] === undefined) return;
-      for (const id of [root[ID], ...H.subtree(root[ID])]) {
-        if (H.kind(id) !== 1) continue;
-        const d = ceDefinitions.get(H.tag(id));
-        const el = d && wrap(id);
-        if (el && !el[CE]) upgradeElement(el, d);
+      if (H.documentOf(root[ID]) !== mainDocument) return;
+      for (const id of customIds(root[ID])) {
+        const el = wrap(id);
+        if (!el[CE]) upgradeElement(el, ceDefinitions.get(H.tag(id)));
       }
     },
   };

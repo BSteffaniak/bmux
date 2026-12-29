@@ -296,6 +296,87 @@ fn contextual_fragments_have_scripts_that_run() {
     );
 }
 
+/// Defines `x-item`, which notes what happens to it.
+const ITEM: &str = "window.log = [];
+    customElements.define('x-item', class extends HTMLElement {
+      static observedAttributes = ['at'];
+      constructor() { super(); log.push('made'); }
+      connectedCallback() { log.push('in ' + this.id); this.querySelector('x-item'); }
+      disconnectedCallback() { log.push('out ' + this.id); }
+      attributeChangedCallback(name, old, value) { log.push(name + ' ' + value); }
+    });
+    const a = document.getElementById('a'), take = () => log.splice(0).join();";
+
+#[test]
+fn custom_elements_start_when_they_are_put_in() {
+    let script = "
+        a.innerHTML = '<x-item id=1 at=x><x-item id=2></x-item></x-item>';
+        const parsed = take();
+        a.firstChild.firstChild.remove();
+        const removed = take();
+        a.innerHTML = '';
+        const emptied = take();
+        const holder = document.createElement('div');
+        holder.innerHTML = '<x-item id=3></x-item>';
+        const apart = take();
+        a.append(holder);
+        const added = take();
+        document.body.append(a.firstChild);
+        const moved = take();
+        const copy = holder.cloneNode(true);
+        const cloned = take();
+        a.append(copy);
+        return [parsed, removed, emptied, apart, added, moved, cloned, take()].join(';');";
+    each(
+        &format!("{ITEM}{script}"),
+        "made,at x,in 1,made,in 2;out 2;out 1;;made,in 3;out 3,in 3;made;in 3",
+    );
+}
+
+#[test]
+fn custom_elements_may_move_while_they_start() {
+    each(
+        "const a = document.getElementById('a');
+         let count = 0;
+         customElements.define('x-jump', class extends HTMLElement {
+           connectedCallback() { if (count++ < 100) document.body.append(this); }
+         });
+         customElements.define('x-gone', class extends HTMLElement {
+           connectedCallback() { count += 1000; a.textContent = ''; }
+         });
+         a.innerHTML = '<x-jump></x-jump>';
+         const jumps = count;
+         a.innerHTML = '<x-gone></x-gone><x-gone></x-gone>';
+         return [jumps, count, a.childNodes.length, document.body.lastChild.nodeName].join();",
+        "101,1101,0,X-JUMP",
+    );
+}
+
+#[test]
+#[cfg(feature = "native")]
+fn markup_may_declare_shadow_roots() {
+    let document = load(&HtmlEngine::native(), "<body><div id=a></div></body>");
+    let script = "
+        const markup = '<div><template shadowrootmode=open><x-item id=s></x-item><slot></slot></template>light</div>';
+        a.innerHTML = markup;
+        const plain = [a.firstChild.shadowRoot, take()].join();
+        a.setHTMLUnsafe(markup);
+        const host = a.firstChild;
+        const declared = [host.shadowRoot.mode, host.shadowRoot === host.shadowRoot, host.shadowRoot.host === host,
+          host.childNodes.length, take()].join();
+        host.remove();
+        const parsed = Document.parseHTMLUnsafe(markup);
+        const removed = take();
+        a.setHTMLUnsafe(markup.replace('open', 'closed'));
+        return [plain, declared, removed, parsed.querySelector('div').shadowRoot.firstChild.id, take(), a.firstChild.shadowRoot].join(';');";
+    assert_eq!(
+        document
+            .evaluate(&format!("(() => {{ {ITEM}{script} }})()"))
+            .unwrap(),
+        ",;open,true,true,1,made,in s;out s;s;made,in s;"
+    );
+}
+
 #[test]
 fn hostile_xml_is_an_error_or_a_tree() {
     each(
