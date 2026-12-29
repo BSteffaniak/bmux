@@ -566,7 +566,7 @@ the election range, up to 8 times, and it narrows only in steady leadership
 over eight in 90 s). 30 s is where the client gives up.
 
 | Budget | Limit | Measured | Verdict |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Local: median of typing with the cluster plugin, over without | <= 2% | +0.2% (0.9 ms and 0.9 ms) | PASS |
 | Local: p95 of typing with the cluster plugin, over without | <= 1 ms | 1.3 ms and 1.2 ms | PASS |
 | LAN: idle: CPU of each node | <= 2% of a core | 18.87% | **FAIL** |
@@ -611,6 +611,7 @@ over eight in 90 s). 30 s is where the client gives up.
 | Control metadata is at most 10% of payload | see ADR-0008 | the product does not count payload apart from metadata | NOT MEASURED |
 | Queues, retained output and their caps | see ADR-0008 | the product reports no depths, evictions or gaps | NOT MEASURED |
 | Log, snapshots and deduplication stay bounded over 24 hours | see ADR-0008 | needs a day: `scripts/cluster-qualification.sh long 86400`, then the size of the stores | NOT MEASURED |
+
 ## Qualification gates
 
 Production replacement requires all of the following, independently of this

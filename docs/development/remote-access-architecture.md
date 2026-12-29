@@ -606,12 +606,13 @@ Written in phase 0. They fail on today's code and define done:
 9. **Cluster.** Two runtimes as cluster nodes over paired transport; cross-host attach
    shows the worker's pane.
 
-14. **Commands.** Exact arguments, three streams past every buffer, the code, one run per id,
-    roles as they change, cancelling and a lost connection that leave no process, and the
-    host's word on a command whose device lost it.
-15. **Terminals of commands.** The size as it changes, what is typed and a wide paste, a flood
-    that Ctrl-C ends, a killed bmux on either side, a silent host; the terminal here is as it
-    was after each.
+**14. Commands.** Exact arguments, three streams past every buffer, the code, one run per id,
+roles as they change, cancelling and a lost connection that leave no process, and the
+host's word on a command whose device lost it.
+
+**15. Terminals of commands.** The size as it changes, what is typed and a wide paste, a flood
+that Ctrl-C ends, a killed bmux on either side, a silent host; the terminal here is as it
+was after each.
 
 Budgets, measured with the existing perf tooling:
 

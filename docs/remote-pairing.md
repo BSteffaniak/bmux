@@ -340,10 +340,10 @@ bmux remote exec desk -- sh -c 'cd work && git status'
 
 ## Roles and devices (on the host)
 
-| Role        | Can                                                           |
-| ----------- | ------------------------------------------------------------- |
+| Role        | Can                                                                     |
+| ----------- | ----------------------------------------------------------------------- |
 | `full`      | observe, type, run commands, change the runtime (acts as the host user) |
-| `view-only` | observe only                                                  |
+| `view-only` | observe only                                                            |
 
 Owner-local operations (pairing, enabling or disabling hosting, revoking,
 changing roles, plugin and configuration management, stopping the server) are
