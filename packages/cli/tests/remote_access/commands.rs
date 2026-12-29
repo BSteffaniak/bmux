@@ -52,7 +52,7 @@ fn result(client: &Client, id: &str) -> Value {
 }
 
 /// Waits until the host says the command `id` ended.
-fn ended(client: &Client, id: &str) -> Value {
+pub fn ended(client: &Client, id: &str) -> Value {
     let deadline = Instant::now() + STEP;
     loop {
         let result = result(client, id);
@@ -125,17 +125,17 @@ pub fn wait_gone(pids: &[u32]) {
     }
 }
 
-fn written(client: &Client) -> Value {
+pub fn written(client: &Client) -> Value {
     let text = std::fs::read(client.root().join("result.json")).expect("a result was written");
     serde_json::from_slice(&text).expect("the result is JSON")
 }
 
-struct Pair {
-    host: Host,
-    client: Client,
+pub struct Pair {
+    pub host: Host,
+    pub client: Client,
 }
 
-fn pair(label: &str, role: Role) -> Pair {
+pub fn pair(label: &str, role: Role) -> Pair {
     let host = Host::start(
         &format!("{label}-h"),
         RemoteSettings::loopback_host(reserve_udp_port()),

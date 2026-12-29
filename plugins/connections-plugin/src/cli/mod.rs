@@ -7,6 +7,7 @@ pub mod host;
 pub mod hosts;
 pub mod kiosk;
 mod reach;
+mod screen;
 pub mod status;
 mod stdio;
 

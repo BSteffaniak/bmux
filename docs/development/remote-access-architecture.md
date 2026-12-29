@@ -374,6 +374,22 @@ Lane G state:
   whether they are still the same process. The guard starts first; a command never runs
   without one. It is `/bin/sh`, whatever the `PATH`. It is killed, before its input closes,
   when the command ended. Windows has no groups and no guard.
+- **A terminal** (`remote exec --terminal`) is a question of its own (`terminal`), so that a
+  host from before it refuses instead of running the command without one; `about` says
+  whether a host knows it. `bmux_pty` runs it there as it does what runs in a pane, and here
+  bmux only passes bytes on: it tracks the modes the program switches on, to undo what is
+  left at the end, and draws nothing. Both directions have credit. The host sends at most
+  256 KiB that were not shown yet, so memory is bounded, a Ctrl-C is not behind megabytes,
+  and the device always reads on: the end and the answer to a ping are never stuck behind a
+  slow terminal. A stream says late that its host is gone, so the device asks after 3 s of
+  silence and tells the user 5 s later. Input is credited in larger pieces, so a key costs
+  one packet each way. Sockets of plugins send small writes at once (`TCP_NODELAY`): the
+  loopback hop of a tunnel would hold keys back otherwise.
+- **Signals to a terminal** go to the group in the foreground too, since a shell gives each
+  job a group of its own. A lost device is a hangup, not SIGTERM, which shells ignore. The
+  first process ends the command, and closing the terminal hangs up on the rest, by the
+  system's own rule. The guard is the same: when bmux is killed, the system hangs up on the
+  terminal, and the guard ends the first group.
 - **The end is read to the end.** What joins a stream to its server
   (`switchy_connect::forward`, in the host and in a tunnel) drops the output with the input
   when one of them fails. So after `END` the host reads on and drops the input still coming,
@@ -592,6 +608,9 @@ Written in phase 0. They fail on today's code and define done:
 14. **Commands.** Exact arguments, three streams past every buffer, the code, one run per id,
     roles as they change, cancelling and a lost connection that leave no process, and the
     host's word on a command whose device lost it.
+15. **Terminals of commands.** The size as it changes, what is typed and a wide paste, a flood
+    that Ctrl-C ends, a killed bmux on either side, a silent host; the terminal here is as it
+    was after each.
 
 Budgets, measured with the existing perf tooling:
 

@@ -1,6 +1,7 @@
 //! `bmux remote exec`, `bmux remote result`, and `bmux remote serve-command`
 //! at the other end of a host's program.
 use super::reach::{self, Found, READY, Unreached};
+use super::screen;
 use super::stdio::{self, To, Writer};
 use super::{flag, positional};
 use bmux_cli_output::printable_line;
@@ -9,14 +10,17 @@ use bmux_plugin_sdk::NativeCommandContext;
 use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::rt::signal::{Signal, SignalKind, ignored};
 use bmux_remote_transport::command::client::{self, Event, Input, Output, Stopper};
-use bmux_remote_transport::command::{self, Ending, Outcome, Refused, Run, Stop, Why};
+use bmux_remote_transport::command::{
+    self, Ending, Outcome, Refused, Run, Size, Stop, Terminal, Why,
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::time::Duration;
 use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use switchy_async::sync::mpsc;
 
 /// bmux itself failed, as `ssh` says it: [`Said`] tells more.
-const FAILED: i32 = 255;
+pub(super) const FAILED: i32 = 255;
 const NOT_EXECUTABLE: i32 = 126;
 const NOT_FOUND: i32 = 127;
 /// What [`Ending::Unknown`] means. Nobody may take it for an end.
@@ -24,14 +28,16 @@ const UNSEEN: &str = "nobody saw how it ended, and it may still run there";
 /// Added to the signal that ended a command, as shells do.
 const SIGNALLED: i32 = 128;
 
-const USAGE: &str = "usage: bmux remote exec [--dir DIR] [--env NAME[=VALUE]]... [--id ID] \
-                     [--result FILE] HOST [--] COMMAND [ARG]...";
+const USAGE: &str = "usage: bmux remote exec [--terminal] [--dir DIR] [--env NAME[=VALUE]]... \
+                     [--id ID] [--result FILE] HOST [--] COMMAND [ARG]...";
 
 /// What was asked for.
 #[derive(Debug, PartialEq, Eq)]
 struct Arguments {
     host: String,
     run: Run,
+    /// The command gets a terminal there.
+    terminal: bool,
     result: Option<PathBuf>,
 }
 
@@ -39,6 +45,7 @@ struct Arguments {
 fn arguments(args: &[String], variable: impl Fn(&str) -> Option<String>) -> Result<Arguments> {
     let mut host = None;
     let mut run = Run::default();
+    let mut terminal = false;
     let mut result = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -66,6 +73,7 @@ fn arguments(args: &[String], variable: impl Fn(&str) -> Option<String>) -> Resu
                 .ok_or_else(|| bmux_error::err!("{name} needs a value\n{USAGE}"))
         };
         match name {
+            "--terminal" if arg == name => terminal = true,
             "--dir" => run.directory = Some(value()?),
             "--id" => run.id = value()?,
             "--result" => result = Some(value()?.into()),
@@ -96,7 +104,12 @@ fn arguments(args: &[String], variable: impl Fn(&str) -> Option<String>) -> Resu
         "an id has 1 to {} letters, digits, -, _ and .",
         command::MAX_ID
     );
-    Ok(Arguments { host, run, result })
+    Ok(Arguments {
+        host,
+        run,
+        terminal,
+        result,
+    })
 }
 
 /// How a run went, for a program and for people.
@@ -136,6 +149,13 @@ fn ended(ending: Ending) -> Said {
     }
 }
 
+/// The command never ran, and this is no answer of the host's.
+fn not_started(why: &str, message: String) -> Said {
+    let mut said = said("not-started", FAILED, Some(message));
+    said.result["why"] = json!(why);
+    said
+}
+
 fn refused(refused: &Refused) -> Said {
     let code = match refused.why {
         Why::NoProgram => NOT_FOUND,
@@ -156,7 +176,12 @@ pub async fn exec(context: &NativeCommandContext) -> Result<i32> {
         }
     };
     let (host, id) = (arguments.host.clone(), arguments.run.id.clone());
-    let mut said = run(&super::paths(context), arguments.host, arguments.run).await;
+    let paths = super::paths(context);
+    let here = arguments.terminal.then(screen::here).transpose();
+    let mut said = match here {
+        Ok(terminal) => run(&paths, arguments.host, arguments.run, terminal).await,
+        Err(error) => not_started("no-terminal", error),
+    };
     if let Some(message) = &said.message {
         switchy_process::eprintln!("bmux: {message}");
     }
@@ -176,9 +201,24 @@ fn unreachable(error: &Unreached, message: String) -> Said {
     said
 }
 
-async fn run(paths: &bmux_config::ConfigPaths, host: String, run: Run) -> Said {
-    let unreachable =
-        |error: Unreached| unreachable(&error, format!("{host}: {}", error.message));
+/// Whether the host refused because it knows no terminals.
+async fn knows_no_terminal(paths: &bmux_config::ConfigPaths, found: &Found) -> bool {
+    let Ok(stream) = found.open(paths).await else {
+        return false;
+    };
+    client::about(stream)
+        .await
+        .is_ok_and(|about| !about.terminal)
+}
+
+/// Run `run` on `host`, on a terminal there if it is to be the one `here`.
+async fn run(
+    paths: &bmux_config::ConfigPaths,
+    host: String,
+    run: Run,
+    here: Option<Terminal>,
+) -> Said {
+    let unreachable = |error: Unreached| unreachable(&error, format!("{host}: {}", error.message));
     let found = match reach::find(paths, &host).await {
         Ok(found) => found,
         Err(error) => return self::unreachable(&error, error.message.clone()),
@@ -198,23 +238,47 @@ async fn run(paths: &bmux_config::ConfigPaths, host: String, run: Run) -> Said {
             )),
         )
     };
-    let (input, output) = match client::run(stream, run).await {
+    let size = here.as_ref().map(|terminal| terminal.size);
+    let running = match here {
+        Some(terminal) => client::run_on_terminal(stream, run, terminal).await,
+        None => client::run(stream, run).await,
+    };
+    let (input, output) = match running {
         Ok(Ok(running)) => running,
-        Ok(Err(why)) => return refused(&why),
+        Ok(Err(why)) => {
+            if size.is_some() && why.why == Why::Invalid && knows_no_terminal(paths, &found).await {
+                return not_started(
+                    reach::TOO_OLD,
+                    format!(
+                        "the bmux on {host} is too old to give commands a terminal; update it there"
+                    ),
+                );
+            }
+            return refused(&why);
+        }
         Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
             return unreachable(error.to_string().into());
         }
         Err(error) => return lost(&error),
     };
     found.learn(paths, output.host());
-    match relay(input, output).await {
+    match relay(&host, size, input, output).await {
         Ok(ending) => ended(ending),
         Err(error) => lost(&error),
     }
 }
 
-/// Carry the streams of the command and of this process until it ends.
-async fn relay<S: rt::io::Duplex>(input: Input, mut output: Output<S>) -> std::io::Result<Ending> {
+/// Carry the streams of the command and of this process until it ends. A
+/// command on a terminal found this one to have the size `began`.
+async fn relay<S: rt::io::Duplex>(
+    host: &str,
+    began: Option<Size>,
+    input: Input,
+    mut output: Output<S>,
+) -> std::io::Result<Ending> {
+    if let (Some(began), Some(screen)) = (began, input.screen()) {
+        return screen::relay(host, began, input, screen, output, terminal_signals).await;
+    }
     let stopper = input.stopper();
     let (gave_up, mut giving_up) = mpsc::channel(1);
     drop(rt::spawn_named(
@@ -273,6 +337,23 @@ async fn send(mut input: Input) {
 /// Pass on what asks this process to end. The second time the command is
 /// killed, and if even that is not confirmed soon, it is given up.
 async fn signals(stopper: Stopper, gave_up: mpsc::BoundedSender<()>) {
+    pass_on(&stopper, |stop| stop, None).await;
+    let _ = gave_up.send(()).await;
+}
+
+/// The same for a command on a terminal, for which this process is that
+/// terminal: it closes, which ends a shell too. Nobody may be left to ask a
+/// second time.
+async fn terminal_signals(stopper: Stopper, gave_up: mpsc::BoundedSender<()>) {
+    // As long as the host takes at most to end it, and a little for the way.
+    let patience = command::host::GRACE * 3;
+    pass_on(&stopper, |_| Stop::Hangup, Some(patience)).await;
+    let _ = gave_up.send(()).await;
+}
+
+/// Returns once the end of the command is not to be waited for any longer:
+/// that is `patience` after the first signal, or soon after the second.
+async fn pass_on(stopper: &Stopper, stop_for: impl Fn(Stop) -> Stop, patience: Option<Duration>) {
     let listen = |kind| Signal::new(kind).ok();
     // What `nohup` or a script's `&` ignores is not meant for the command.
     let unless_ignored = |kind| match ignored(kind) {
@@ -286,15 +367,22 @@ async fn signals(stopper: Stopper, gave_up: mpsc::BoundedSender<()>) {
     );
     let mut asked = false;
     loop {
+        let waited = async {
+            match patience.filter(|_| asked) {
+                Some(patience) => rt::time::sleep(patience).await,
+                None => std::future::pending().await,
+            }
+        };
         let stop = switchy_async::select! {
             () = next(&mut interrupt) => Stop::Interrupt,
             () = next(&mut terminate) => Stop::Terminate,
             () = next(&mut hangup) => Stop::Hangup,
+            () = waited => return,
         };
         if !asked {
             asked = true;
             // Not waited for: the connection may be stuck, and the next signal counts.
-            let stopper = stopper.clone();
+            let (stopper, stop) = (stopper.clone(), stop_for(stop));
             drop(rt::spawn_named("remote-exec-stop", async move {
                 let _ = stopper.stop(stop).await;
             }));
@@ -303,7 +391,6 @@ async fn signals(stopper: Stopper, gave_up: mpsc::BoundedSender<()>) {
         let kill = stopper.stop(Stop::Kill);
         let _ = rt::time::timeout(command::host::GRACE, kill).await;
         rt::time::sleep(command::host::GRACE).await;
-        let _ = gave_up.send(()).await;
         return;
     }
 }
@@ -474,11 +561,13 @@ mod tests {
             "desk",
             "--id",
             "one",
+            "--terminal",
             "--result",
             "/r",
             "true",
         ])
         .unwrap();
+        assert!(parsed.terminal);
         assert_eq!(parsed.host, "desk");
         assert_eq!(parsed.run.command, ["true"]);
         assert_eq!(parsed.run.directory.as_deref(), Some("/a b"));
@@ -502,6 +591,7 @@ mod tests {
             &["--", "desk", "ls"],
             &["--dir"],
             &["--nope", "desk", "ls"],
+            &["--terminal=yes", "desk", "ls"],
             &["desk", "-la"],
             &["--id", "a/b", "desk", "ls"],
             &["--env", "UNSET", "desk", "ls"],

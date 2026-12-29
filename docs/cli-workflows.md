@@ -79,6 +79,7 @@ bmux --target desk list-sessions
 bmux remote hosts                # every host, also those over SSH; --check asks them
 bmux remote exec desk git status # run a command there, as ssh would
 bmux remote exec desk cat a.bin > a.bin
+bmux remote exec --terminal desk vim notes.txt   # with a terminal, as `ssh -t`
 bmux remote rename desk desktop
 bmux remote forget desktop
 bmux remote doctor desktop       # step-by-step timings and the failing step

@@ -121,8 +121,8 @@ running a command is here:
   shell, run one: `bmux remote exec desk sh -c 'cd work && make'`. Options of
   bmux come before the command. Arguments are UTF-8.
 - Standard input, output and error are streams of bytes, passed on as fast as
-  the other side takes them, and the end of the input arrives there. There is
-  no terminal; for one, `bmux connect`.
+  the other side takes them, and the end of the input arrives there. For a
+  shell or a full-screen program there is `--terminal` (below).
 - `bmux remote exec` ends with the command's exit code, or 128 and the signal
   that ended it. 127 means that there is no such program, 126 that it could not
   be started, and 255 that bmux itself failed: the host was not reached, does
@@ -145,6 +145,7 @@ running a command is here:
 
 | Option               | Does                                                                         |
 | -------------------- | ---------------------------------------------------------------------------- |
+| `--terminal`         | gives it a terminal there, which this one stands in for                      |
 | `--dir DIR`          | runs it there; otherwise in the home directory                               |
 | `--env NAME=VALUE`   | sets a variable for it; repeatable                                           |
 | `--env NAME`         | passes on this process's own value, which no list of processes then shows    |
@@ -155,6 +156,45 @@ Paired hosts are asked through the bmux running on this device, over one
 connection that stays (and a second when many run at once): only the first command waits for it. Without it each
 command makes its own. A host serves up to 256 streams (commands and forwarded
 connections) at once and a device has up to 38 open to it; one more is refused, not queued.
+
+### With a terminal
+
+```sh
+bmux remote exec --terminal desk bash -l          # a shell
+bmux remote exec --terminal desk vim notes.txt    # a full-screen program
+```
+
+With `--terminal` the command gets a terminal of its own on the host, which has
+the size of this one and follows it. `TERM`, `COLORTERM` and `TERM_PROGRAM` are
+those of here (`--env` sets others, such as `--env LANG`); a host that does not
+know this kind of terminal says `xterm-256color` instead. All that is said above
+and below of commands holds for these too, but:
+
+- What is typed goes there as it is. So Ctrl-C ends the program there, Ctrl-Z
+  stops it there, and none of them means bmux.
+- Output and errors are one stream, on standard output.
+- The command ends when the program that was started ends, as a terminal's window
+  closes with its shell. What it left in the background is hung up on; `nohup` or
+  `setsid` keeps it.
+- When the local bmux is told to end (SIGTERM, SIGHUP, SIGINT), its window is closed or the
+  connection is lost for good, the terminal there is hung up, as when a window
+  closes, and what is left after 5 seconds is killed. The exit code is most often 129.
+- When the host does not answer for about 8 seconds, bmux says so and goes on
+  waiting; Ctrl-C then ends bmux, with 255. When it answers again, what was typed
+  arrives and the program draws itself again.
+- However it ends, also if bmux itself panics, the terminal here is as it was: raw mode ends, and what the
+  program left on (the alternate screen, the mouse, bracketed paste) is switched
+  off. Only a bmux that is killed (`kill -9`) can't do that; `reset` does.
+
+It needs a terminal here, for both input and output, and ends with 255 if there
+is none (`why` is `no-terminal`). `ssh -t` goes on without one, but then output and
+errors come mixed, or a program waits for keys that nobody can type: whoever wants a
+command without a terminal leaves `--terminal` out. A bmux on the host that is
+older than this says nothing of terminals: `why` is `too-old`, and nothing ran. From
+Windows it does not work yet; to a Windows host it does.
+
+A terminal is not kept: for one that outlives the connection, and that several
+devices see, use `bmux connect`.
 
 ### Which hosts
 
@@ -211,10 +251,12 @@ bmux remote hosts --json
       "processor": "x86_64",
       "version": "0.0.1",
       "may_run": true,
+      "terminal": true,
       "known_at": 1767225600,
       "host_key": "…",
       "role": "full",
-      "problem": null
+      "problem": null,
+      "why": null
     }
   ],
   "complete": true,
@@ -224,8 +266,12 @@ bmux remote hosts --json
 
 `null` means not known. `online` is true while this device is connected to the
 host, and false only after `--check` found it so. `system`, `processor`,
-`version` and `may_run` are what the host last said (at `known_at`, Unix
-seconds): after `--check`, or any command. `complete` is false if some plugin
+`version`, `may_run`, `terminal` (whether its bmux knows `--terminal`) and `role` are
+what the host last said (at `known_at`, Unix seconds): after `--check`, or any
+command. An older host does not say the role: it is the one from pairing then.
+`problem` says for people why `--check` got no answer, and `why` for programs:
+`too-old` (update bmux there), `not-installed` or `unreachable`; others may
+come. `complete` is false if some plugin
 could not list its hosts, for the reasons in `problems`. New fields may appear.
 
 Run, with an id of your own and a file for the result:
@@ -242,12 +288,14 @@ bmux remote exec --id build-42 --result result.json desk -- cargo test
 | `signalled`   | a signal ended it                                      | `signal`                               |
 | `unknown`     | nobody saw how it ended: it may still run              | `message`                              |
 | `not-started` | the host refused; it never ran                         | `why`, `message`                       |
-| `unreachable` | the host was not reached; it never ran                 | `message`                              |
+| `unreachable` | the host was not reached; it never ran                 | `why`, `message`                       |
 | `lost`        | the connection was lost: it may have run, or still may | `message`                              |
 
 `why` is `not-allowed`, `turned-off`, `id-used`, `no-program`, `not-started`,
 `unavailable` (the host can't keep its record of commands: a full disk, say),
-`invalid` or `other`. No file means that `bmux remote exec` itself was killed.
+`invalid` or `other`; with `--terminal` also `no-terminal` (there is none here)
+and `too-old` (the host knows none). For `unreachable` it is as in the list of
+hosts, `unknown-host` or `ambiguous` (several have that name). No file means that `bmux remote exec` itself was killed.
 
 After `lost`, or no file, ask the host:
 

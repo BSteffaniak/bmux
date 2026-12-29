@@ -268,6 +268,23 @@ fn an_added_computer_keeps_its_identity_and_is_only_forgotten() {
         .collect();
     assert_eq!(left.len(), 2, "{}", combined_output(&run));
     crate::commands::wait_gone(&left);
+    // On a terminal there too: `ssh` gives none, bmux does.
+    let mut term = client.terminal(
+        "machine-exec",
+        &[
+            "remote",
+            "exec",
+            "--terminal",
+            "desk.local",
+            "sh",
+            "-c",
+            "stty size; read x; exit $x",
+        ],
+    );
+    term.expect("30 100\r", STEP);
+    term.write(b"6\r");
+    let exit = term.wait_exit(STEP).expect("it ends");
+    assert_eq!(exit.code(), Some(6), "{}", term.text());
     // One that can keep no record says so.
     let records = host
         .env
