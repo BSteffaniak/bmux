@@ -13,6 +13,7 @@ use crate::consensus_engine::{
 };
 use crate::consensus_model::{LogIdentity, LogIndex, Membership, StoredMembership, Term};
 use bmux_plugin_sdk::rt::time::Instant;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
@@ -395,6 +396,8 @@ struct Loop<V> {
     round_trips: RoundTrips,
     /// When this node campaigns, as it just refused a candidate that cannot win its vote.
     campaign_in: Option<Wait>,
+    /// How long the election deadline that is set was drawn to be.
+    election_wait: Duration,
     heartbeat: Option<(u64, Instant)>,
     replies: BTreeMap<(NodeId, u8, u64), oneshot::Sender<Message>>,
     next_token: u64,
@@ -448,6 +451,7 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
         election_deadline: Instant::now(),
         round_trips: RoundTrips::default(),
         campaign_in: None,
+        election_wait: Duration::ZERO,
         heartbeat: None,
         replies: BTreeMap::new(),
         next_token: 0,
@@ -474,7 +478,9 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
         if let Some((min, max)) = state.campaign_in.take()
             && let Some((_, at)) = &mut state.election
         {
-            *at = (Instant::now() + jitter(min, max)).min(state.election_deadline);
+            let now = Instant::now();
+            *at = (now + jitter(min, max)).min(state.election_deadline);
+            state.election_wait = at.saturating_duration_since(now);
         }
         let _ = status.send(self::status(&engine, state.failure.clone()));
         if stopped {
@@ -525,6 +531,16 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
                         && at <= now
                     {
                         *timer = None;
+                        if kind == TimerKind::Election && !engine.is_leader() {
+                            switchy_log::debug!(
+                                node_id = %engine.id(),
+                                term = engine.term().0,
+                                waited_ms = state.election_wait.as_millis(),
+                                late_ms = (now - at).as_millis(),
+                                last_log = %position(engine.last_log()),
+                                "consensus election deadline passed"
+                            );
+                        }
                         fired.push(Input::Timer { kind, generation });
                     }
                 }
@@ -553,6 +569,53 @@ fn fail_all<V>(state: &mut Loop<V>, reason: Option<StopReason>) {
     state.proposed.clear();
 }
 
+/// A log position as `term/index`.
+fn position(identity: Option<LogIdentity>) -> String {
+    identity.map_or_else(
+        || "none".to_string(),
+        |identity| format!("{}/{}", identity.term.0, identity.index.0),
+    )
+}
+
+/// Why this node refuses `candidate` its vote in `term`, by what it knows when it is asked.
+fn vote_refusal(
+    engine: &Engine,
+    candidate: NodeId,
+    term: Term,
+    last_log: Option<LogIdentity>,
+) -> Option<&'static str> {
+    let own = engine.hard_state();
+    if term < own.term {
+        return Some("its term is over");
+    }
+    if term == own.term && own.voted_for.is_some_and(|voted| voted != candidate) {
+        return Some("this node voted for another one");
+    }
+    (LogIdentity::compare_freshness(last_log, engine.last_log()) == Ordering::Less)
+        .then_some("its log is behind")
+}
+
+/// Records what an election is decided by: without it, one that takes long explains nothing.
+fn log_vote_message(engine: &Engine, from: NodeId, message: &Message) {
+    match message {
+        Message::Vote { term, last_log } => switchy_log::debug!(
+            node_id = %engine.id(), %from, term = term.0,
+            last_log = %position(*last_log),
+            own_term = engine.term().0,
+            own_last_log = %position(engine.last_log()),
+            leader = ?engine.leader_hint(),
+            refusal = vote_refusal(engine, from, *term, *last_log).unwrap_or("none"),
+            "consensus vote requested"
+        ),
+        Message::VoteReply { term, granted } => switchy_log::debug!(
+            node_id = %engine.id(), %from, term = term.0, granted,
+            own_term = engine.term().0,
+            "consensus vote received"
+        ),
+        _ => {}
+    }
+}
+
 fn on_command<V>(
     engine: &mut Engine,
     state: &mut Loop<V>,
@@ -574,6 +637,7 @@ fn on_command<V>(
             if let Some(took) = took {
                 state.round_trips.answered(from, took);
             }
+            log_vote_message(engine, from, &message);
             let asked = matches!(message, Message::Vote { .. }).then(|| message.clone());
             let effects = engine.handle(Input::Message { from, message });
             state.campaign_in =
@@ -749,12 +813,22 @@ fn apply_effects<V: Send + 'static, T: Transport>(
                 }
                 Effect::Send { to, message } => {
                     if let Some((kind, seq)) = reply_key(&message) {
+                        if let Message::VoteReply { term, granted } = &message {
+                            switchy_log::debug!(
+                                node_id = %engine.id(), %to, term = term.0, granted,
+                                "consensus vote answered"
+                            );
+                        }
                         if let Some(reply) = state.replies.remove(&(to, kind, seq)) {
                             let _ = reply.send(message);
                         }
                     } else {
+                        let vote = match &message {
+                            Message::Vote { term, .. } => Some(*term),
+                            _ => None,
+                        };
                         let call = transport.call(to, message);
-                        forward_reply(to, call, loopback.clone());
+                        forward_reply(to, vote, call, loopback.clone());
                     }
                 }
                 Effect::SendSnapshot { to, term, seq } => {
@@ -766,11 +840,13 @@ fn apply_effects<V: Send + 'static, T: Transport>(
                     min,
                     max,
                 } => {
-                    let at = Instant::now() + jitter(min, max);
+                    let wait = jitter(min, max);
+                    let at = Instant::now() + wait;
                     match kind {
                         TimerKind::Election => {
                             state.election = Some((generation, at));
                             state.election_deadline = at;
+                            state.election_wait = wait;
                         }
                         TimerKind::Heartbeat => state.heartbeat = Some((generation, at)),
                     }
@@ -821,16 +897,22 @@ fn apply_effects<V: Send + 'static, T: Transport>(
     stopped
 }
 
+/// The answer to a message for `to`, which asked for its vote in the term `vote` if any.
 fn forward_reply<V: Send + 'static>(
     to: NodeId,
+    vote: Option<Term>,
     call: Reply,
     loopback: mpsc::WeakBoundedSender<Command<V>>,
 ) {
     let asked = Instant::now();
     bmux_plugin_sdk::rt::spawn(async move {
-        if let Some(message) = call.await
-            && let Some(sender) = loopback.upgrade()
-        {
+        let Some(message) = call.await else {
+            if let Some(term) = vote {
+                switchy_log::debug!(%to, term = term.0, "consensus vote request got no answer");
+            }
+            return;
+        };
+        if let Some(sender) = loopback.upgrade() {
             let _ = sender
                 .send(Command::Inbound {
                     from: to,
