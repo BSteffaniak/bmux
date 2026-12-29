@@ -5,8 +5,9 @@
 //! writer is taken, and each piece of an input written, on the blocking pool:
 //! a pane that does not read holds its own input, never an executor worker.
 //!
-//! A delivery that writes nothing for [`STALL`] is *stalled*: the pane is not
-//! reading. Whoever waits on it learns so then, not when (if ever) the program
+//! A delivery that gets no further for [`STALL`] is *stalled*: the pane is not
+//! reading. Each step counts as soon as it is done, so a slow machine, which takes
+//! long between them or to tell of them, is not mistaken for that. Whoever waits on it learns so then, not when (if ever) the program
 //! reads again. The write itself carries on, and the pane takes input again
 //! once it completes. Until then [`Inputs`] answers new input that someone
 //! waits on at once (it is not delivered), so a requester never queues behind
@@ -23,7 +24,7 @@ use std::io::{self, Write};
 use std::pin::Pin;
 use std::time::Duration;
 use switchy_thread::sync::{Arc, PoisonError};
-use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::input_authority::{InputAuthority, PartialInput, WriteReceiptSender};
 use super::pty_writer::{Lent, PtyWriter};
@@ -60,7 +61,11 @@ pub(crate) struct Delivery {
 /// How far a delivery got, shared with whoever waits for it or cuts it off.
 #[derive(Default)]
 struct Progress {
-    written: AtomicU64,
+    /// How many steps are done: a check passed, the writer taken, a piece written. Counted
+    /// where they are done: the delivery's task may hear of a write long after it.
+    steps: AtomicU64,
+    /// Every byte is written and flushed: only the delivery's task still has to hear of it.
+    complete: AtomicBool,
     /// Up to where the bytes are written or being written.
     claimed: switchy_thread::sync::Mutex<Claim>,
 }
@@ -73,6 +78,10 @@ struct Claim {
 }
 
 impl Progress {
+    fn step(&self) {
+        self.steps.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// The end of the piece at `offset` of an input of `length`, which is written now;
     /// `offset` itself when the input was cut off there.
     fn claim(&self, offset: usize, length: usize) -> usize {
@@ -156,18 +165,18 @@ impl Delivery {
     }
 
     /// Wait while the delivery makes progress: its result, or `None` once a
-    /// whole [`STALL`] passes without a byte written. A stalled delivery
+    /// whole [`STALL`] passes without a step done. A stalled delivery
     /// carries on; [`Self::finish`] waits for the rest.
     pub(crate) async fn until_stalled(&mut self) -> Option<io::Result<()>> {
-        let mut seen = self.progress.written.load(Ordering::SeqCst);
+        let mut seen = self.progress.steps.load(Ordering::SeqCst);
         loop {
             // `inject_yields` cannot see inside `select!`: yield here by hand.
             switchy_async::task::yield_now().await;
             switchy_async::select! {
                 result = settle_pending(&mut self.pending, &mut self.outcome) => return Some(result),
                 () = bmux_plugin_sdk::rt::time::sleep(STALL) => {
-                    let now = self.progress.written.load(Ordering::SeqCst);
-                    if now == seen {
+                    let now = self.progress.steps.load(Ordering::SeqCst);
+                    if now == seen && !self.progress.complete.load(Ordering::SeqCst) {
                         return None;
                     }
                     seen = now;
@@ -381,6 +390,7 @@ fn write_piece(
     bytes: &[u8],
     offset: usize,
     end: usize,
+    progress: &Progress,
 ) -> io::Result<Option<usize>> {
     let count = match lent.write(&bytes[offset..end]) {
         Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -388,9 +398,11 @@ fn write_piece(
         Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(None),
         Err(error) => return Err(error),
     };
+    progress.step();
     // The last piece is flushed with it; revoked input never is.
     if count == end - offset && end == bytes.len() {
         flush(lent)?;
+        progress.complete.store(true, Ordering::SeqCst);
     }
     Ok(Some(count))
 }
@@ -419,15 +431,17 @@ async fn deliver(
     // is held.
     if let Some(authority) = &authority {
         authority.check().await?;
+        progress.step();
     }
-    let claims = Arc::clone(&progress);
+    let done = Arc::clone(&progress);
     let (mut lent, returned, first) = blocking(move || {
         let (mut lent, held_at_once) = match writer.try_lend() {
             Some(lent) => (lent?, true),
             None => (writer.lend()?, false),
         };
-        let end = if held_at_once { claims.claim(0, bytes.len()) } else { 0 };
-        let first = (end > 0).then(|| write_piece(&mut lent, &bytes, 0, end));
+        done.step();
+        let end = if held_at_once { done.claim(0, bytes.len()) } else { 0 };
+        let first = (end > 0).then(|| write_piece(&mut lent, &bytes, 0, end, &done));
         Ok::<_, io::Error>((lent, bytes, first))
     })
     .await??;
@@ -437,7 +451,6 @@ async fn deliver(
         && let Some(count) = wrote?
     {
         offset = count;
-        progress.written.fetch_add(count as u64, Ordering::SeqCst);
     }
     // Every later piece (and a first one the wait for the writer held
     // back, or a signal interrupted) is checked again once the writer is held.
@@ -447,20 +460,21 @@ async fn deliver(
             && !progress.is_cut()
         {
             authority.check().await?;
+            progress.step();
         }
         let end = progress.claim(offset, bytes.len());
         if end == offset {
             break;
         }
+        let done = Arc::clone(&progress);
         let (back, returned, wrote) = blocking(move || {
-            let wrote = write_piece(&mut lent, &bytes, offset, end);
+            let wrote = write_piece(&mut lent, &bytes, offset, end, &done);
             (lent, bytes, wrote)
         })
         .await?;
         (lent, bytes) = (back, returned);
         if let Some(count) = wrote? {
             offset += count;
-            progress.written.fetch_add(count as u64, Ordering::SeqCst);
         }
     }
     // The last piece is flushed with it, but there was none, or it was cut off.
@@ -501,8 +515,8 @@ pub(crate) async fn deliver_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_test_support::wait::HANG_GUARD;
     use switchy_thread::sync::Mutex;
-    use switchy_thread::sync::atomic::AtomicBool;
 
     /// A waiter dropped after the delivery ended (but before its caller took the result)
     /// leaves the outcome for the next waiter: the delivery is never polled again.
@@ -523,6 +537,30 @@ mod tests {
         );
         assert!(settle_pending(&mut pending, &mut outcome).await.is_ok());
         assert!(settle_pending(&mut pending, &mut outcome).await.is_ok());
+    }
+
+    /// On a slow machine a delivery's task can run again long after its write: what is done
+    /// counts before that, or a pane that read everything would be told to have stopped.
+    #[switchy_async::test]
+    async fn a_write_counts_before_the_delivery_runs_again() {
+        let output = Output::default();
+        let writer = PtyWriter::new(Box::new(Recording(output.clone())));
+        let allowed = Arc::new(AtomicBool::new(true));
+        let mut delivery =
+            Delivery::start(&writer, Some(authority(&allowed, "denied")), b"line\n".to_vec());
+        assert!(futures_poll_once(&mut delivery.pending).is_none());
+        // Its check, taking the writer, and the write.
+        let started = switchy_time::Instant::now();
+        while delivery.progress.steps.load(Ordering::SeqCst) < 3 {
+            assert!(started.elapsed() < HANG_GUARD, "the write never counted");
+            switchy_async::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(output.bytes(), b"line\n");
+        while !delivery.progress.complete.load(Ordering::SeqCst) {
+            assert!(started.elapsed() < HANG_GUARD, "the input never completed");
+            switchy_async::time::sleep(Duration::from_millis(1)).await;
+        }
+        delivery.finish().await.unwrap();
     }
 
     /// While a delivery is stalled, input nobody waits on is kept up to the backlog limit and
