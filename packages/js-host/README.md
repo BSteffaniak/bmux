@@ -150,8 +150,9 @@ What else differs from Node:
 **`child_process`**
 
 - More than three streams and sockets as `stdio` throw.
-- `fork` and `spawn` with `'ipc'` work on Unix, also with Node as the other end; on Windows
-  they throw. Sending a socket or server throws. One that Node sends does not arrive, which Node
+- `fork` and `spawn` with `'ipc'` work with Node as the other end, too, but not on Windows: there
+  they throw for other programs than `bmux js`, and a script that Node started has no
+  `process.send`. Sending a socket or server throws. One that Node sends does not arrive, which Node
   warns of; the messages after it do.
   There is no `cluster`.
 - `fork` passes on the options before the script (`process.execArgv`), such as `--permission` and
