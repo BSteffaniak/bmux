@@ -2,7 +2,7 @@
 //!
 //! They are the same for every pane (what differs is in the pane's environment, such as
 //! `BMUX_SHELL_MARKER`), so there is one directory for each version of them, named by their
-//! contents. All panes and servers with that version share it. A shell may read it long after
+//! contents. All panes and servers with that version and state directory share it. A shell may read it long after
 //! its pane and server ended: a tmux started in the pane starts shells with the environment it
 //! was given. So nothing is removed when a pane ends, and nothing needs to be.
 use bmux_error::{Context as _, Result};
@@ -28,7 +28,7 @@ impl ShellFiles {
     /// When they cannot be written.
     pub(super) fn install(root: &Path) -> Result<Self> {
         let files = Self {
-            directory: root.join(version()),
+            directory: root.join(version(root)),
         };
         for (path, contents) in contents(&files.nested_share()) {
             install_file(&files.directory.join(path), &contents)?;
@@ -109,10 +109,12 @@ const NESTED_FISH_HOOKS: &str = r#"if status is-interactive; and set -q BMUX_SHE
 end
 "#;
 
-/// Names this version of the files by their contents, wherever they are installed.
-fn version() -> String {
+/// Names this version of the files by their contents in `root`. One of them holds its own path,
+/// so servers that reach one directory by different paths have different versions: each would
+/// replace the other's, with a path that may be gone before its own.
+fn version(root: &Path) -> String {
     let mut bytes = Vec::new();
-    for (path, contents) in contents(Path::new("")) {
+    for (path, contents) in contents(root) {
         for part in [path, contents] {
             bytes.extend((part.len() as u64).to_le_bytes());
             bytes.extend(part.into_bytes());
@@ -224,6 +226,42 @@ mod tests {
         assert!(is_nested_share(&first.nested_share()));
         assert!(is_zsh_directory(&first.zsh_directory()));
         assert!(!is_zsh_directory(Path::new("/home/user/zsh")));
+    }
+
+    /// Two state directories that are links to one place: neither server's hooks name the
+    /// other's path, which can go away before its own.
+    #[cfg(unix)]
+    #[test]
+    fn servers_that_reach_one_directory_by_two_paths_keep_their_own_hooks() {
+        let (_directory, root) = temporary();
+        let place = root.join("place");
+        std::fs::create_dir(&place).unwrap();
+        let links = ["one", "two"].map(|name| {
+            let link = root.join(name);
+            std::os::unix::fs::symlink(&place, &link).unwrap();
+            link
+        });
+        let installed = links.map(|link| (ShellFiles::install(&link).unwrap(), link));
+        for (files, link) in &installed {
+            let hooks = files.nested_share().join("nushell/vendor/autoload/bmux.nu");
+            let hooks = std::fs::read_to_string(hooks).unwrap();
+            assert!(hooks.contains(link.to_str().unwrap()), "{hooks}");
+        }
+    }
+
+    /// Only the hooks of a nested Nushell say where the files are; the others are the same
+    /// everywhere, for every server.
+    #[test]
+    fn only_nushells_hooks_depend_on_the_place() {
+        let places = [contents(Path::new("/one")), contents(Path::new("/two"))];
+        let [one, two] = &places;
+        let differ: Vec<_> = one
+            .iter()
+            .zip(two)
+            .filter(|(one, two)| one != two)
+            .map(|((path, _), _)| path.as_str())
+            .collect();
+        assert_eq!(differ, ["nested-share/nushell/vendor/autoload/bmux.nu"]);
     }
 
     #[test]
