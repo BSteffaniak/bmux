@@ -476,6 +476,12 @@ kitty-keyboard = [
 
 # Statically link all bundled plugins into the binary
 bundled-plugins = [
+    "bundled-plugin-feedback-embedded-bcode",
+    "bundled-plugins-without-bcode",
+]
+# The same without the Bcode that servers host for feedback, which is about half of the code:
+# for programs that attach and are never the server.
+bundled-plugins-without-bcode = [
     "bundled-plugin-clients",
     "bundled-plugin-clipboard",
     "bundled-plugin-cluster",
@@ -511,7 +517,6 @@ bundled-plugins = [
     "bundled-plugin-presenter",
     "bundled-plugin-finder",
     "bundled-plugin-feedback",
-    "bundled-plugin-feedback-embedded-bcode",
     "bundled-visual-adapters",
     "moosicbox_log_runtime/log-bridge",
     "moosicbox_log_runtime/tracing-bridge",

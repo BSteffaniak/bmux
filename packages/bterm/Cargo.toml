@@ -23,7 +23,7 @@ bmux_attach_pipeline = { workspace = true }
 bmux_cli = { workspace = true, features = [
     "bracketed-paste",
     "bundled-fonts",
-    "bundled-plugins",
+    "bundled-plugins-without-bcode",
     "compression",
     "image-protocols",
     "kitty-keyboard",
