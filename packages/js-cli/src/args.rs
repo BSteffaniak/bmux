@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use bmux_cli_args::{Args as _, Command, Error, Parser};
-use bmux_js_host::{Access, Limits, Place, Ports};
+use bmux_js_host::{Access, Limits, Place, Ports, Watch};
 
 use crate::node;
 use crate::settings::{Around, Settings};
@@ -62,6 +62,20 @@ impl Parser for Cli {
     }
 }
 
+/// `-ws` is `--workspaces`, among the options before the name of a script.
+fn as_npm_says(arguments: &mut [OsString]) {
+    let mut words = arguments.iter_mut().skip(1);
+    while let Some(word) = words.next() {
+        if word == "-ws" {
+            *word = "--workspaces".into();
+        } else if word == "-w" || word == "--workspace" {
+            words.next();
+        } else if word == "--" || !word.as_encoded_bytes().starts_with(b"-") {
+            break;
+        }
+    }
+}
+
 /// What to run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Program {
@@ -85,6 +99,8 @@ pub enum Program {
     },
     /// Files of tests: patterns for their names.
     Tests(Vec<OsString>),
+    /// Another program, again and again.
+    Watch(Watch),
 }
 
 impl Cli {
@@ -98,6 +114,7 @@ impl Cli {
         let mut arguments: Vec<OsString> = arguments.into_iter().collect();
         if Self::is_run(&arguments) {
             arguments.remove(1);
+            as_npm_says(&mut arguments);
         }
         loop {
             let cli = Self::try_parse_from(arguments.clone())?;

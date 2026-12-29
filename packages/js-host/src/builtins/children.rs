@@ -79,13 +79,16 @@ fn end(rt: &mut Runtime, end: End) -> Value {
 }
 
 /// `[what reads, what writes, whether messages are "advanced"]`: the first two are pipes.
-fn both(rt: &mut Runtime, state: &State, channel: Channel) -> Value {
+/// With them comes the second.
+fn both(rt: &mut Runtime, state: &State, channel: Channel) -> (Value, Rc<Pipe>) {
     let roots = rt.root_table();
     let is_advanced = channel.messages == Messages::Advanced;
-    let ends = Pipe::both(channel).map(|end| roots.root(state.held.add(rt, Rc::new(end))));
+    let ends = Pipe::both(channel).map(Rc::new);
+    let writer = Rc::clone(&ends[1]);
+    let ends = ends.map(|end| roots.root(state.held.add(rt, end)));
     let ends = ends.iter().map(bmux_js::host::Rooted::value);
     let all = ends.chain([Value::Bool(is_advanced)]).collect();
-    Value::Object(rt.new_array(all))
+    (Value::Object(rt.new_array(all)), writer)
 }
 
 /// What starts something with the pipe that is the first argument. A closed one only gives an
@@ -205,7 +208,7 @@ fn spawn(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
             let pipe = pipe.map_or(Value::Null, |pipe| state.held.add(rt, Rc::new(pipe)));
             all.push(roots.root(pipe));
         }
-        let channel = channel.map_or(Value::Null, |channel| both(rt, state, channel));
+        let channel = channel.map_or(Value::Null, |channel| both(rt, state, channel).0);
         all.push(roots.root(channel));
         let all = all.iter().map(bmux_js::host::Rooted::value).collect();
         Ok(Value::Object(rt.new_array(all)))
@@ -219,7 +222,11 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
         // The channel to what started this program: that of [`both`], or `null`.
         define.now("parent", |rt, state, _| {
             let channel = state.channel.take();
-            Ok(channel.map_or(Value::Null, |channel| both(rt, state, channel)))
+            Ok(channel.map_or(Value::Null, |channel| {
+                let (ends, writer) = both(rt, state, channel);
+                state.told.go_to(&writer);
+                ends
+            }))
         });
         // `(...plan, input, time, bytes, signal)`
         define.now("finish", |rt, state, args| {

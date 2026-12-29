@@ -244,7 +244,6 @@ fn what_cannot_be_done_is_said() {
             9,
             "--experimental-test-coverage",
         ),
-        ("--test --watch a.js", 9, "--watch"),
         (
             "--test --test-rerun-failures=x a.js",
             9,

@@ -31,7 +31,7 @@ use bmux_cli_output::printable;
 use bmux_config_composition::{AppDirs, Platform};
 use bmux_js_host::{
     Access, Channel, Host, HostOptions, Limits, NativeSystem, Preload, Runner, Stop,
-    inherited_test_options, on_script_thread, usual_path,
+    inherited_test_options, inherited_watch, on_script_thread, usual_path,
 };
 use manager::Manager;
 use settings::Around;
@@ -306,6 +306,7 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         None
     });
     let mut tests = inherited_test_options(&mut env);
+    let is_watched = inherited_watch(&mut env) && channel.is_some();
     let system = Rc::new(NativeSystem::new());
     let options = HostOptions {
         argv: script_arguments(program),
@@ -320,6 +321,9 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     let mut host = Host::new(system, &options);
     if let Some(channel) = channel {
         host.connect(channel);
+    }
+    if is_watched {
+        host.tell_files();
     }
     let is_node = node.is_some();
     let node = node.unwrap_or(AsNode {
@@ -357,6 +361,7 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
             let patterns: Vec<_> = patterns.iter().cloned().map(lossy).collect();
             host.run_tests(&patterns)
         }
+        Program::Watch(what) => host.watch(what),
         Program::Inputs => {
             watch(host.interrupt_handle(), host.signals(end_prompt));
             prompt::run(&mut host, &options.env)
@@ -399,7 +404,7 @@ fn script_arguments(program: &Program) -> Vec<String> {
         }
         Program::Code { arguments, .. } | Program::Stdin { arguments, .. } => arguments,
         Program::Tests(patterns) => patterns,
-        Program::Inputs => return argv,
+        Program::Inputs | Program::Watch(_) => return argv,
     };
     argv.extend(arguments.iter().cloned().map(lossy));
     argv

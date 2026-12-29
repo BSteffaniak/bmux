@@ -255,7 +255,7 @@ fn foreign(options: &[String]) -> Option<&String> {
     let mut words = options.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            OPTION | "--workspaces" | "--include-workspace-root" | "--if-present" => {}
+            OPTION | "-ws" | "--workspaces" | "--include-workspace-root" | "--if-present" => {}
             "-w" | "--workspace" => {
                 words.next();
             }

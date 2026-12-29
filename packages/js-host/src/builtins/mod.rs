@@ -138,6 +138,10 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/shared-variables",
         include_str!("internal/shared-variables.js"),
     ),
+    (
+        "internal/watch-mode",
+        include_str!("internal/watch-mode.js"),
+    ),
     ("internal/watching", include_str!("internal/watching.js")),
     ("internal/webcrypto", include_str!("internal/webcrypto.js")),
     (

@@ -99,8 +99,7 @@ impl State {
             return Err(fail(code, message));
         }
         let source = self
-            .machine
-            .read(path)
+            .read_module(path)
             .map_err(|why| unread(&why, &file()))?;
         let source = without_mark(&source);
         let (code, said) = match format {
@@ -486,8 +485,7 @@ fn define_code(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
     rt.define_function(object, "json", 1, move |rt, _, args| {
         let name = text(rt, args, 0)?;
         let source = reader
-            .machine
-            .read(Path::new(&name))
+            .read_module(Path::new(&name))
             .map_err(|why| exception(rt, &unread(&why, &format!("'{name}'"))))?;
         reader.parse_json_file(rt, &source, &name)
     });

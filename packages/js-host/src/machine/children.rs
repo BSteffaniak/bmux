@@ -332,6 +332,7 @@ fn is_passing(error: &io::Error) -> bool {
 enum Job {
     Read(Reply<Vec<u8>>),
     Write(Vec<u8>, Reply<()>),
+    WriteUnheard(Vec<u8>),
 }
 
 /// What a pipe does.
@@ -417,6 +418,15 @@ impl Pipe {
         written.unwrap_or(0)
     }
 
+    /// Writes all of it. Nobody hears whether that worked.
+    pub fn write_unheard(&self, mut bytes: Vec<u8>) {
+        bytes.drain(..self.write_now(&bytes));
+        if !bytes.is_empty() {
+            self.unwritten.fetch_add(1, Ordering::Relaxed);
+            self.ask(Job::WriteUnheard(bytes));
+        }
+    }
+
     fn side(self) -> Option<Side> {
         match self.state.replace(Use::Closed) {
             Use::Idle(side) => Some(side),
@@ -469,6 +479,10 @@ fn serve(mut side: Side, jobs: &Receiver<Job>, quit: &AtomicBool, unwritten: &At
                 // Before the script hears of it and writes more.
                 unwritten.fetch_sub(1, Ordering::Release);
                 reply.send(written);
+            }
+            Job::WriteUnheard(bytes) => {
+                let _ = side.write(&bytes, quit);
+                unwritten.fetch_sub(1, Ordering::Release);
             }
         }
     }

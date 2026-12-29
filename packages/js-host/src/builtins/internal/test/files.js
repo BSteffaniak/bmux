@@ -30,6 +30,8 @@
     return { files: [...found].sort() };
   }
 
+  const watching = () => require("internal/watch-mode");
+
   // ---------- A file ----------
 
   // What its program tells is told here, when it is this file's turn.
@@ -50,15 +52,16 @@
       this.#options = options;
     }
     #start(file) {
-      const { cwd, execArgv, argv, env, passedOn, workers, signal } = this.#options;
+      const { cwd, execArgv, argv, env, passedOn, workers, signal, loaded } = this.#options;
       const worker = workers.indexOf(undefined) < 0 ? workers.length : workers.indexOf(undefined);
       workers[worker] = this;
       return new Promise((resolve, reject) => {
         const reader = new Reader((type, data) => this.#take(type, data, file), (message) => this.#put("test:stdout", { file, message }));
         const child = this.#child = spawn(process.execPath, [...execArgv, file, ...argv], {
-          cwd, stdio: ["ignore", "pipe", "pipe"],
-          env: { ...env, NODE_TEST_CONTEXT: "child-v8", NODE_TEST_WORKER_ID: `${worker + 1}`, BMUX_JS_TEST: ["--test-file", "", ...passedOn.flat()].join("\x1f") },
+          cwd, stdio: loaded === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", "ipc"],
+          env: { ...(loaded === undefined ? env : watching().variables(env)), NODE_TEST_CONTEXT: "child-v8", NODE_TEST_WORKER_ID: `${worker + 1}`, BMUX_JS_TEST: ["--test-file", "", ...passedOn.flat()].join("\x1f") },
         });
+        if (loaded !== undefined) child.on("message", (message) => loaded(file, watching().filesIn(message)));
         child.stdout.on("data", (bytes) => reader.take(bytes));
         child.stderr.setEncoding("utf8").on("data", (message) => this.#put("test:stderr", { file, message }));
         child.on("error", reject);
@@ -80,6 +83,7 @@
         });
       });
     }
+    get isRunning() { return this.#child !== undefined && !this.settled; }
     stop(...args) {
       this.#child?.kill();
       super.stop(...args);
@@ -160,7 +164,7 @@
     if (env !== undefined) wantObject(env, "options.env");
     if (shard !== undefined && shard !== null) wantShard(shard);
     const { unavailable } = require("internal/stand-ins");
-    for (const [name, value] of [["watch", watch], ["coverage", coverage], ["rerunFailuresFilePath", rerunFailuresFilePath]]) {
+    for (const [name, value] of [["watch\" and \"isolation", watch && isolation === "none"], ["coverage", coverage], ["rerunFailuresFilePath", rerunFailuresFilePath]]) {
       if (value) throw unavailable("test.run", ` with "${name}"`);
     }
     if (globalSetupPath !== undefined) wantString(globalSetupPath, "options.globalSetupPath");
@@ -180,29 +184,35 @@
     return stream;
   }
   // Those that are not for the file itself.
-  const ownOptions = () => (process.execArgv ?? []).filter((one) => !/^--(?:experimental-)?test(?:[-=]|$)/.test(one));
+  const ownOptions = () => (process.execArgv ?? []).filter((one) => !/^--(?:watch|(?:experimental-)?test)(?:[-=]|$)/.test(one));
 
-  // Runs what `options` say, and tells `report` of it. Returns the harness.
+  // Runs what `options` say, and tells `report` of it. Returns the function that ends it early.
   function start(options, report) {
-    const { names, skipped, only, timeout, signal, isolation = "process", concurrency = true, forceExit = false, shard, globalSetupPath: setup, cwd = process.cwd() } = options;
+    const { names, skipped, only, timeout, signal, isolation = "process", concurrency = true, forceExit = false, shard, globalSetupPath: setup, cwd = process.cwd(), watch = false } = options;
     const isApart = isolation === "process";
     if (isApart && process.env.NODE_TEST_CONTEXT !== undefined) {
       process.emitWarning("node:test run() is being called recursively within a test file. skipping running files.");
       report.ended(true);
       return undefined;
     }
-    let { files } = options;
-    if (files === undefined) {
-      const found = find(options.globPatterns ?? [], cwd);
-      if (found.missing !== undefined) throw Object.assign(new Error(`Could not find '${found.missing}'`), { missing: found.missing });
-      ({ files } = found);
+    function list() {
+      let { files } = options;
+      if (files === undefined) {
+        const found = find(options.globPatterns ?? [], cwd);
+        if (found.missing !== undefined) throw Object.assign(new Error(`Could not find '${found.missing}'`), { missing: found.missing });
+        ({ files } = found);
+      }
+      return shard ? files.filter((file, i) => i % shard.total === shard.index - 1) : files;
     }
-    if (shard) files = files.filter((file, i) => i % shard.total === shard.index - 1);
-    const harness = new Harness({
-      ...report, names: isApart ? [] : names, skipped: isApart ? [] : skipped, only: !isApart && only, timeout: isApart ? undefined : timeout,
-      file: path.resolve(cwd, files[0] ?? ""),
-    });
-    if (isApart) harness.root.concurrency = concurrency === true ? Math.max(natives.parallelism() - 1, 1) : Number(concurrency) || 1;
+    const files = list();
+    function harnessOf(first, ended) {
+      const harness = new Harness({
+        ...report, ended, names: isApart ? [] : names, skipped: isApart ? [] : skipped, only: !isApart && only, timeout: isApart ? undefined : timeout,
+        file: path.resolve(cwd, first ?? ""),
+      });
+      if (isApart) harness.root.concurrency = concurrency === true ? Math.max(natives.parallelism() - 1, 1) : Number(concurrency) || 1;
+      return harness;
+    }
     const passedOn = [
       ...names.map((one) => ["--test-name-pattern", `${one}`]), ...skipped.map((one) => ["--test-skip-pattern", `${one}`]),
       ...given.passedOn.filter(([name]) => name === "--test-update-snapshots" || name === "--experimental-test-module-mocks"),
@@ -214,28 +224,106 @@
       cwd, signal, passedOn, workers: [],
       execArgv: options.execArgv ?? ownOptions(), argv: toList(options.argv, "options.argv"), env: options.env ?? process.env,
     };
-    const work = async () => {
+    let teardown;
+    const prepare = async () => {
       await report.ready;
-      let teardown;
-      if (setup !== undefined) {
-        const module = await natives.importModule(`${pathToFileURL(path.resolve(cwd, setup))}`);
-        await module.globalSetup?.();
-        teardown = module.globalTeardown;
-      }
-      if (isApart) {
-        const { root } = harness;
-        root.subtests = files.map((file) => new FileTest(harness, file, all));
-        for (const test of root.subtests) harness.schedule(test);
-        await Promise.all(root.subtests.map((test) => test.done));
-      } else {
-        await during(harness, () => here(harness, files, cwd));
-      }
+      if (setup === undefined) return;
+      const module = await natives.importModule(`${pathToFileURL(path.resolve(cwd, setup))}`);
+      await module.globalSetup?.();
+      teardown = module.globalTeardown;
+    };
+    const apart = async (harness, those) => {
+      const { root } = harness;
+      root.subtests = those.map((file) => new FileTest(harness, file, all));
+      for (const test of root.subtests) harness.schedule(test);
+      await Promise.all(root.subtests.map((test) => test.done));
+    };
+    const failed = (error) => { process.nextTick(() => { throw error; }); };
+    if (watch) return again({ all, apart, cwd, files, harnessOf, list, prepare, report, signal, finish: () => teardown?.(), isFound: options.files === undefined, failed });
+
+    const harness = harnessOf(files[0], report.ended);
+    const work = async () => {
+      await prepare();
+      if (isApart) await apart(harness, files);
+      else await during(harness, () => here(harness, files, cwd));
       await harness.end();
       await teardown?.();
       if (forceExit) process.exit();
     };
-    work().catch((error) => { process.nextTick(() => { throw error; }); });
-    return harness;
+    work().catch(failed);
+    return () => harness.interrupt();
+  }
+
+  // Runs all files, and again those that a change concerns, until `signal` or the function it
+  // returns ends that.
+  function again({ all, apart, cwd, files, harnessOf, list, prepare, report, signal, finish, isFound, failed }) {
+    const { Watched } = watching();
+    // What each file is made of, as far as it was heard.
+    const parts = new Map();
+    let harness, isEnding = false, isRunning = false, success = true;
+    const news = new Set();
+    const whole = (file) => path.resolve(cwd, file);
+    const watched = new Watched((changed) => {
+      for (const one of changed) news.add(one);
+      // It would tell of what is no more.
+      if (isRunning) for (const test of harness.root.subtests) if (test.isRunning && isConcerned(test.name)) test.stop(new Error("The file changed while it ran"), "cancelledByParent");
+      look().catch(failed);
+    });
+    const isConcerned = (file) => news.has(whole(file)) || [...parts.get(whole(file)) ?? []].some((one) => news.has(one));
+    all.loaded = (file, loaded) => {
+      if (!parts.has(file)) parts.set(file, new Set());
+      for (const [one, stamp] of loaded) {
+        parts.get(file).add(one);
+        watched.add(one, stamp);
+      }
+    };
+    async function round(those) {
+      harness = harnessOf(those[0], (passed) => { success &&= passed; });
+      await apart(harness, those);
+      if (isEnding) return;
+      await harness.end();
+      report.tell("test:watch:drained", {});
+    }
+    async function look() {
+      if (isRunning || isEnding) return;
+      isRunning = true;
+      while (news.size > 0 && !isEnding) {
+        const before = new Set(files);
+        if (isFound) {
+          // A name that a person gave may be missing for now.
+          try { files = list(); } catch { files = []; }
+        }
+        const isLess = [...before].some((file) => !files.includes(file));
+        // As in Node, all run when one is gone.
+        const those = files.filter((file) => isLess || !before.has(file) || isConcerned(file));
+        news.clear();
+        if (those.length === 0) continue;
+        report.tell("test:watch:restarted", {});
+        await round(those);
+      }
+      isRunning = false;
+    }
+    async function end() {
+      if (isEnding) return;
+      isEnding = true;
+      watched.close();
+      if (isRunning) await harness.interrupt();
+      else await harnessOf(undefined, () => {}).end();
+      await finish();
+      report.ended(success);
+    }
+    if (isFound) watched.addTree(cwd);
+    for (const file of files) watched.add(whole(file));
+    isRunning = true;
+    // (It is there before anything runs, for who ends it now.)
+    harness = harnessOf(files[0], (passed) => { success &&= passed; });
+    prepare().then(() => (isEnding ? undefined : round(files))).then(() => {
+      isRunning = false;
+      return look();
+    }).catch(failed);
+    if (signal?.aborted) process.nextTick(() => { end().catch(failed); });
+    else signal?.addEventListener("abort", () => { end().catch(failed); }, { once: true });
+    return end;
   }
 
   // Runs all files in this program: first each is loaded, then their tests run.
@@ -262,11 +350,11 @@
     const shard = given.shard();
     if (shard !== undefined) wantShard(shard);
     const { ready, tell, ended } = toReporters();
-    let harness;
+    let stop;
     try {
-      harness = start({
+      stop = start({
         globPatterns: patterns, names: given.names(), skipped: given.skipped(), only: given.only, timeout: given.timeout, isolation: given.isolation,
-        concurrency: given.concurrency ?? true, forceExit: given.forceExit, shard, globalSetupPath: given.setup,
+        concurrency: given.concurrency ?? true, forceExit: given.forceExit, shard, globalSetupPath: given.setup, watch: given.watch,
       }, {
         tell, ready,
         ended(success) {
@@ -280,11 +368,12 @@
       process.exitCode = 1;
       return;
     }
-    if (harness === undefined) return;
+    if (stop === undefined) return;
     for (const signal of ["SIGINT", "SIGTERM"]) {
       process.once(signal, () => {
-        process.exitCode = 1;
-        harness.interrupt().then(() => setImmediate(() => process.exit(1)));
+        // When it watches, that is how it ends.
+        if (!given.watch) process.exitCode = 1;
+        stop().then(() => setImmediate(() => process.exit()));
       });
     }
   }

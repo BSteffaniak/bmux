@@ -32,6 +32,7 @@ use crate::schedule::Shapes;
 use crate::system::{Stream, System};
 use crate::timers::{Callback, Timer, Timers, delay};
 use crate::typescript::{self, Code, Unread};
+use crate::watching::Told;
 use crate::workers::Threads;
 use crate::works::Works;
 
@@ -152,6 +153,8 @@ pub struct State {
     pub evaluated_code: RefCell<Option<String>>,
     /// The options for `node:test`: names and values in turn.
     pub test_options: RefCell<Vec<String>>,
+    /// The files of modules that who started this program heard of.
+    pub told: Told,
     /// The most that scripts may hold.
     pub heap_bytes: Option<usize>,
     /// The working directory at the start.
@@ -417,6 +420,7 @@ impl Host {
             channel: RefCell::default(),
             evaluated_code: RefCell::default(),
             test_options: RefCell::default(),
+            told: Told::default(),
             heap_bytes: options.limits.heap_bytes,
             threads,
             directory: options.directory.clone(),
@@ -525,7 +529,7 @@ impl Host {
         let real = self.state.machine.program_file(path);
         let real = real.map_err(|error| refused(&error.to_string()))?;
         let url = path_to_url(&real).ok_or_else(|| refused("not a Unicode path"))?;
-        let source = self.state.machine.read(&real);
+        let source = self.state.read_module(&real);
         let source = source.map_err(|error| refused(&error.to_string()))?;
         let format = self.state.resolver.format(&real);
         let format = format.map_err(|error| refused(&error.message))?;

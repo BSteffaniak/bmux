@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -65,6 +66,8 @@ pub enum Letter {
     Parcel(Parcel),
     /// What the script printed.
     Output(Stream, Vec<u8>),
+    /// A file that the script is made of, for `--watch`.
+    File(PathBuf, Option<String>),
     /// The last one of a thread.
     End(End),
 }
@@ -77,6 +80,7 @@ impl Letter {
                 parcel.bytes.len() + buffers.sum::<usize>()
             }
             Self::Output(_, bytes) => bytes.len(),
+            Self::File(path, _) => path.as_os_str().len(),
             Self::End(_) => 0,
         };
         LETTER + more
@@ -241,6 +245,8 @@ pub struct Group {
     members: AtomicU64,
     /// The ends to send to of the `BroadcastChannel`s, by name.
     channels: Mutex<BTreeMap<String, Vec<(u64, Half)>>>,
+    /// Who started the program wants to hear which files it is made of.
+    pub is_watched: AtomicBool,
 }
 
 impl Group {

@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 
-use bmux_js_host::Preload;
+use bmux_js_host::{Preload, Watch};
 
 use crate::args::Program;
 use crate::lossy;
@@ -79,6 +79,9 @@ enum Flag {
     Tests,
     /// It is about tests.
     Test,
+    Watch,
+    /// `--watch` clears no terminal.
+    KeepOutput,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,11 +97,12 @@ enum Valued {
     Access,
     /// It is about tests.
     Test,
+    WatchPath,
+    WatchSignal,
 }
 
 const NO_DEBUGGER: &str = "it has no debugger";
 const NO_COVERAGE: &str = "nothing measures which code runs";
-const NO_WATCH: &str = "it does not watch files";
 const NO_PROFILER: &str = "it has no profiler of V8";
 const NO_HOOKS: &str = "it has no loader hooks";
 const NO_SNAPSHOT: &str = "it makes no snapshots or single programs";
@@ -144,6 +148,10 @@ fn kind(name: &str) -> Kind {
         | "--experimental-test-isolation"
         | "--test-global-setup"
         | "--test-shard" => Kind::Value(Valued::Test),
+        "--watch" => Kind::Flag(Flag::Watch),
+        "--watch-preserve-output" => Kind::Flag(Flag::KeepOutput),
+        "--watch-path" => Kind::Value(Valued::WatchPath),
+        "--watch-kill-signal" => Kind::Value(Valued::WatchSignal),
         "--test-randomize" | "--test-random-seed" => {
             Kind::Refused("it runs tests in the order they have")
         }
@@ -174,7 +182,7 @@ fn kind(name: &str) -> Kind {
         "--v8-options" | "--completion-bash" => Kind::Refused("that is about Node itself"),
         "--redirect-warnings" => Kind::Refused("it writes warnings to standard error only"),
         "--use-env-proxy" => Kind::Refused("it does not use proxies"),
-        "--jitless" => Kind::Ignored,
+        "--jitless" | "--no-watch" => Kind::Ignored,
 
         _ => kind_by_start(name),
     }
@@ -260,9 +268,6 @@ fn kind_by_start(name: &str) -> Kind {
     if starts(&["--test-coverage", "--experimental-test-coverage"]) {
         return Kind::Refused(NO_COVERAGE);
     }
-    if starts(&["--watch"]) {
-        return Kind::Refused(NO_WATCH);
-    }
     if starts(&["--cpu-prof", "--heap-prof", "--heapsnapshot", "--prof"]) {
         return Kind::Refused(NO_PROFILER);
     }
@@ -319,11 +324,15 @@ struct Reader {
     is_tests: bool,
     tests: Vec<String>,
     access: Vec<OsString>,
+    watches: bool,
+    /// Its arguments come last.
+    watch: Watch,
 }
 
 impl Reader {
     /// Reads options up to the first argument that is none.
     fn options(&mut self, left: &mut VecDeque<OsString>, place: Place) -> Result<(), String> {
+        let all: Vec<OsString> = left.iter().cloned().collect();
         while let Some(next) = left.front() {
             let text = next.to_string_lossy().into_owned();
             if text == "--" && place == Place::Line {
@@ -334,7 +343,19 @@ impl Reader {
                 return Ok(());
             }
             left.pop_front();
+            let before = left.len();
+            let is_watched = (self.watches, self.watch.paths.len());
             self.option(&text, left, place)?;
+            // The program that is watched does not watch.
+            let is_own = is_watched != (self.watches, self.watch.paths.len())
+                || text.starts_with("--watch-kill-signal")
+                || text == "--watch";
+            if place == Place::Line && !is_own {
+                let more = all.len() - before..all.len() - left.len();
+                self.watch.arguments.push(text);
+                let more = all[more].iter().cloned();
+                self.watch.arguments.extend(more.map(lossy));
+            }
         }
         Ok(())
     }
@@ -423,6 +444,8 @@ impl Reader {
                 Flag::Access => self.access.push(name.into()),
                 Flag::Tests => self.is_tests = true,
                 Flag::Test => self.tests.extend([name, String::new()]),
+                Flag::Watch => self.watches = true,
+                Flag::KeepOutput => self.watch.keeps_output = true,
             },
             Kind::Value(kind) => {
                 let value = if kind == Valued::Heap && value.is_none() {
@@ -464,6 +487,11 @@ impl Reader {
                 }
                 _ => return Err(format!("invalid value for {name}")),
             },
+            Valued::WatchPath => {
+                self.watches = true;
+                self.watch.paths.push(value);
+            }
+            Valued::WatchSignal => self.watch.signal = Some(value),
             Valued::Access => self.access.push(format!("{name}={value}").into()),
             Valued::Test => {
                 let name = name.replace("--experimental-test-isolation", "--test-isolation");
@@ -475,6 +503,35 @@ impl Reader {
         }
         Ok(())
     }
+}
+
+/// Why the program cannot be watched, if so.
+fn wrong_watch(reader: &Reader) -> Option<String> {
+    let other = if reader.is_tests {
+        if !reader.watch.paths.is_empty() {
+            return Some("--watch-path cannot be used in combination with --test".to_string());
+        }
+        let mut names = reader.tests.chunks(2).rev();
+        let isolation = names.find(|pair| pair[0] == "--test-isolation");
+        if isolation.is_some_and(|pair| pair[1] == "none") {
+            return Some(
+                "this is bmux js, which cannot do --watch with --test-isolation=none".to_string(),
+            );
+        }
+        None
+    } else if reader.code.is_some() || reader.print {
+        Some("--eval")
+    } else {
+        reader.interactive.then_some("--interactive")
+    };
+    if let Some(other) = other {
+        return Some(format!("either --watch or {other} can be used, not both"));
+    }
+    (cfg!(not(unix)) && reader.watch.paths.is_empty()).then(|| {
+        "this is bmux js, which cannot do --watch on Windows: programs cannot tell there which \
+         files they load. --watch-path works"
+            .to_string()
+    })
 }
 
 /// Reads the `arguments` after the program's name, and `NODE_OPTIONS`.
@@ -498,13 +555,32 @@ pub fn parse(arguments: &[OsString], variable: Option<&str>) -> Result<Call, Str
     let mut options = all[..all.len() - left.len()].to_vec();
     if options.last().is_some_and(|last| last == "--") {
         options.pop();
+        reader.watch.arguments.push("--".to_string());
     }
     let mut arguments: Vec<OsString> = left.into();
     let what = if reader.version {
         What::Version
     } else if reader.help {
         What::Help
+    } else if let Some(why) = wrong_watch(&reader).filter(|_| reader.watches) {
+        return Err(why);
+    } else if reader.watches && !reader.is_tests {
+        let mut watch = reader.watch;
+        watch.options = watch.arguments.len();
+        watch.arguments.extend(arguments.into_iter().map(lossy));
+        // Those are for the program that is watched.
+        for one in std::mem::take(&mut reader.variables) {
+            if let Preload::Variables(path) = one {
+                watch.files.push(path);
+            }
+        }
+        reader.requires.clear();
+        reader.imports.clear();
+        What::Run(Program::Watch(watch))
     } else if reader.is_tests {
+        if reader.watches {
+            reader.tests.extend(["--watch".to_string(), String::new()]);
+        }
         if reader.code.is_some() || reader.print {
             return Err("either --test or --eval can be used, not both".to_string());
         }
@@ -820,8 +896,6 @@ mod tests {
             "--test-randomize",
             "--inspect",
             "--inspect-brk=9229",
-            "--watch",
-            "--watch-path=x",
             "--loader=x",
             "--cpu-prof",
             "--check",
@@ -843,6 +917,72 @@ mod tests {
             all(&["--bogus=1"], None).unwrap_err(),
             "bad option: --bogus=1"
         );
+    }
+
+    #[test]
+    fn what_is_watched_does_not_watch() {
+        let watch = |arguments: &[&str]| match call(arguments).what {
+            What::Run(Program::Watch(watch)) => watch,
+            other => panic!("{arguments:?}: {other:?}"),
+        };
+        let found = watch(&[
+            "--watch",
+            "--watch-preserve-output",
+            "-r",
+            "b",
+            "--watch-kill-signal",
+            "SIGINT",
+            "a.js",
+            "--watch",
+        ]);
+        let expected = Watch {
+            arguments: ["--watch-preserve-output", "-r", "b", "a.js", "--watch"]
+                .map(str::to_string)
+                .to_vec(),
+            options: 3,
+            signal: Some("SIGINT".to_string()),
+            keeps_output: true,
+            ..Watch::default()
+        };
+        assert_eq!(found, expected);
+        let found = watch(&["--watch-path", "x", "--watch-path=y", "--", "-a.js"]);
+        assert_eq!(found.paths, ["x", "y"]);
+        assert_eq!(
+            (found.arguments, found.options),
+            (vec!["--".to_string(), "-a.js".to_string()], 1)
+        );
+        let from_outside = all(&["a.js"], Some("--watch-path=x")).unwrap().what;
+        assert!(matches!(from_outside, What::Run(Program::Watch(_))));
+        let not_watched = call(&["--no-watch", "a.js"]).what;
+        assert!(matches!(not_watched, What::Run(Program::File { .. })));
+
+        let tests = call(&["--test", "--watch", "a.js"]);
+        assert!(matches!(tests.what, What::Run(Program::Tests(_))));
+        assert_eq!(tests.tests, ["--watch", ""]);
+        for (wrong, why) in [
+            (
+                &["--watch", "-e", "1"][..],
+                "either --watch or --eval can be used, not both",
+            ),
+            (
+                &["--watch-path=x", "-i"],
+                "either --watch or --interactive can be used, not both",
+            ),
+            (
+                &["--watch-path=x", "--test"],
+                "--watch-path cannot be used in combination with --test",
+            ),
+            (
+                &["--watch-path=", "a.js"],
+                "--watch-path requires an argument",
+            ),
+            (
+                &["--watch", "--test", "--test-isolation=none"],
+                "this is bmux js, which cannot do --watch with --test-isolation=none",
+            ),
+        ] {
+            assert_eq!(all(wrong, None).unwrap_err(), why);
+        }
     }
 
     #[test]

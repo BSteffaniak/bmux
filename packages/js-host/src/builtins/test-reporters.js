@@ -67,24 +67,24 @@
         case "test:stdout":
         case "test:stderr":
           return data.message;
+        case "test:watch:drained": return this.#ofFailed();
+        case "test:watch:restarted": return `\nRestarted at ${new Date().toLocaleString()}\n`;
         case "test:interrupted":
           return `\n${inColor("yellow", "Interrupted while running:")}\n\n${data.tests.map((one) => `${indent(one.nesting)}\u26a0 ${one.name} (${near(one.file)}:${one.line}:${one.column})\n`).join("")}`;
         default: return "";
       }
     }
     _transform({ type, data }, encoding, callback) { callback(null, this.#text(type, data)); }
-    _flush(callback) {
-      if (this.#failed.length === 0) {
-        callback();
-        return;
-      }
+    _flush(callback) { callback(null, this.#ofFailed()); }
+    #ofFailed() {
+      if (this.#failed.length === 0) return "";
       let text = `\n${inColor("red", "\u2716 failing tests:")}\n`;
-      for (const data of this.#failed) {
+      for (const data of this.#failed.splice(0)) {
         text += "\n";
         if (data.file !== undefined) text += `test at ${near(data.file)}:${data.line}:${data.column}\n`;
         text += failed(data);
       }
-      callback(null, text);
+      return text;
     }
   }
   function spec(...args) { return new SpecReporter(...args); }

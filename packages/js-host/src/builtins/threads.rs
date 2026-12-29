@@ -116,60 +116,69 @@ fn send(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
 /// starts with what it is: 0 (bytes, buffers, halves, shared), 1 or 2 (what was printed there) or 3 (the
 /// code, why, and more of that).
 fn receive(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
-    let received = half_of(rt, state, args).map_or(Received::Closed, |half| half.receive());
-    let letter = match received {
-        Received::Letter(letter) => letter,
-        Received::Nothing => return Ok(Value::Undefined),
-        Received::Closed => return Ok(Value::Null),
-    };
+    let half = half_of(rt, state, args);
     let roots = rt.root_table();
-    let values = match letter {
-        Letter::Parcel(parcel) => {
-            let bytes = roots.root(rt.new_uint8_array_of(parcel.bytes)?);
-            let mut buffers = Vec::new();
-            for Buffer { bytes, max } in parcel.buffers {
-                buffers.push(roots.root(rt.new_array_buffer_of(bytes, max)?));
+    let values = loop {
+        let received = half
+            .as_ref()
+            .map_or(Received::Closed, |half| half.receive());
+        let letter = match received {
+            Received::Letter(letter) => letter,
+            Received::Nothing => return Ok(Value::Undefined),
+            Received::Closed => return Ok(Value::Null),
+        };
+        break match letter {
+            Letter::File(path, stamp) => {
+                state.tell_file(&path, stamp);
+                continue;
             }
-            let halves = parcel.ports.into_iter();
-            let halves: Vec<_> = halves
-                .map(|half| roots.root(kept(rt, state, half)))
-                .collect();
-            let mut shared = Vec::new();
-            for memory in parcel.shared {
-                shared.push(roots.root(rt.new_shared_array_buffer(memory)?));
+            Letter::Parcel(parcel) => {
+                let bytes = roots.root(rt.new_uint8_array_of(parcel.bytes)?);
+                let mut buffers = Vec::new();
+                for Buffer { bytes, max } in parcel.buffers {
+                    buffers.push(roots.root(rt.new_array_buffer_of(bytes, max)?));
+                }
+                let halves = parcel.ports.into_iter();
+                let halves: Vec<_> = halves
+                    .map(|half| roots.root(kept(rt, state, half)))
+                    .collect();
+                let mut shared = Vec::new();
+                for memory in parcel.shared {
+                    shared.push(roots.root(rt.new_shared_array_buffer(memory)?));
+                }
+                let shared = shared.iter().map(bmux_js::host::Rooted::value).collect();
+                let shared = roots.root(list(rt, shared));
+                let buffers = buffers.iter().map(bmux_js::host::Rooted::value).collect();
+                let buffers = roots.root(list(rt, buffers));
+                let halves = halves.iter().map(bmux_js::host::Rooted::value).collect();
+                let halves = roots.root(list(rt, halves));
+                vec![
+                    Value::from(0),
+                    bytes.value(),
+                    buffers.value(),
+                    halves.value(),
+                    shared.value(),
+                ]
             }
-            let shared = shared.iter().map(bmux_js::host::Rooted::value).collect();
-            let shared = roots.root(list(rt, shared));
-            let buffers = buffers.iter().map(bmux_js::host::Rooted::value).collect();
-            let buffers = roots.root(list(rt, buffers));
-            let halves = halves.iter().map(bmux_js::host::Rooted::value).collect();
-            let halves = roots.root(list(rt, halves));
-            vec![
-                Value::from(0),
-                bytes.value(),
-                buffers.value(),
-                halves.value(),
-                shared.value(),
-            ]
-        }
-        Letter::Output(stream, bytes) => {
-            let number = match stream {
-                Stream::Out => 1,
-                Stream::Err => 2,
-            };
-            vec![Value::from(number), rt.new_uint8_array_of(bytes)?]
-        }
-        Letter::End(end) => {
-            let (why, more) = match end.why {
-                Why::Told => ("", String::new()),
-                Why::Error(report) => ("error", report),
-                Why::Memory => ("memory", String::new()),
-                Why::NotStarted(why) => ("start", why),
-            };
-            let why = rt.string_value(why);
-            let more = rt.string_value(&more);
-            vec![Value::from(3), Value::from(u32::from(end.code)), why, more]
-        }
+            Letter::Output(stream, bytes) => {
+                let number = match stream {
+                    Stream::Out => 1,
+                    Stream::Err => 2,
+                };
+                vec![Value::from(number), rt.new_uint8_array_of(bytes)?]
+            }
+            Letter::End(end) => {
+                let (why, more) = match end.why {
+                    Why::Told => ("", String::new()),
+                    Why::Error(report) => ("error", report),
+                    Why::Memory => ("memory", String::new()),
+                    Why::NotStarted(why) => ("start", why),
+                };
+                let why = rt.string_value(why);
+                let more = rt.string_value(&more);
+                vec![Value::from(3), Value::from(u32::from(end.code)), why, more]
+            }
+        };
     };
     Ok(list(rt, values))
 }

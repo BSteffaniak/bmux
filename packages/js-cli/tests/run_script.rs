@@ -765,6 +765,9 @@ fn scripts_run_in_workspaces() {
              x build x",
         ),
         ("--workspaces --if-present only", "only only b"),
+        ("-ws --if-present only", "only only b"),
+        ("-w b -ws --if-present only", "only only b"),
+        ("-w b build -ws", "b build b -ws"),
         ("--if-present nothing", ""),
     ] {
         let words: Vec<&str> = arguments.split(' ').collect();

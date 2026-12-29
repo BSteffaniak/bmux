@@ -50,6 +50,7 @@
     updateSnapshots: last("--test-update-snapshots") !== undefined,
     mocksModules: last("--experimental-test-module-mocks") !== undefined,
     setup: last("--test-global-setup"),
+    watch: last("--watch") !== undefined,
     shard: () => (last("--test-shard") === undefined ? undefined : toShard(last("--test-shard"))),
     reporters: all("--test-reporter"),
     destinations: all("--test-reporter-destination"),

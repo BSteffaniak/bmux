@@ -32,6 +32,7 @@ mod system;
 mod testing;
 mod timers;
 mod typescript;
+mod watching;
 mod workers;
 mod works;
 
@@ -44,3 +45,4 @@ pub use program::Runner;
 pub use startup::Preload;
 pub use system::{NativeSystem, Stream, System, usual_path};
 pub use testing::inherited_test_options;
+pub use watching::{Watch, inherited_watch};

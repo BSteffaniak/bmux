@@ -1,0 +1,166 @@
+//! `node --watch`: runs a program again when a file changes that it is made of. What runs it is
+//! JavaScript, in `builtins/internal/watch-mode.js`. The program itself tells which files that
+//! are, over its channel, as soon as it reads one: it may never come to an end.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::sync::atomic::Ordering;
+
+use bmux_js::Value;
+use bmux_js::host::Rooted;
+
+use crate::host::{Host, State, Stop};
+use crate::machine::Failure;
+use crate::machine::children::Pipe;
+use crate::machine::files::Stat;
+use crate::machine::tasks::Task;
+use crate::machine::threads::Letter;
+
+/// By this variable a program knows that it has to tell of its files.
+const VARIABLE: &str = "BMUX_JS_WATCHED";
+
+/// Takes out of `env` that this program is to tell which files it is made of.
+pub fn inherited_watch(env: &mut Vec<(String, String)>) -> bool {
+    let at = env.iter().position(|(name, _)| name == VARIABLE);
+    at.map(|at| env.remove(at)).is_some()
+}
+
+/// The files of modules that were read, for the program that started this one.
+#[derive(Default)]
+pub struct Told {
+    files: RefCell<BTreeSet<PathBuf>>,
+    /// What writes to that program. The script may close it.
+    to: RefCell<Weak<Pipe>>,
+}
+
+impl Told {
+    /// From now on, `pipe` leads to that program.
+    pub fn go_to(&self, pipe: &Rc<Pipe>) {
+        self.to.replace(Rc::downgrade(pipe));
+    }
+}
+
+impl State {
+    /// Reads a file that the program is made of.
+    pub fn read_module(&self, path: &Path) -> Result<String, Failure> {
+        if self.threads.group.is_watched.load(Ordering::Relaxed) {
+            // Also one that cannot be read: it may be just being written.
+            let found = self.machine.stat(path, false).map(Task::now);
+            let stamp = found.ok().and_then(Result::ok).map(|stat| stamp(&stat));
+            self.tell_file(path, stamp);
+        }
+        self.machine.read(path)
+    }
+
+    /// Tells of a file that the program is made of. With `stamp`, who hears of it sees whether it
+    /// changed since then.
+    pub fn tell_file(&self, path: &Path, stamp: Option<String>) {
+        if !self.told.files.borrow_mut().insert(path.to_path_buf()) {
+            return;
+        }
+        if let Some(worker) = &self.threads.worker {
+            let letter = Letter::File(path.to_path_buf(), stamp);
+            drop(worker.control.send(letter, None));
+        } else if let Some(pipe) = self.told.to.borrow().upgrade() {
+            // The first is as Node says it.
+            let line = format!(
+                "{{\"watch:require\":[{}],\"stamp\":\"{}\"}}\n",
+                quoted(&path.to_string_lossy()),
+                stamp.unwrap_or_default()
+            );
+            pipe.write_unheard(line.into_bytes());
+        }
+    }
+}
+
+/// What differs once a file was written again: when that was, and its size.
+fn stamp(stat: &Stat) -> String {
+    let [_, (seconds, nanoseconds), ..] = stat.times;
+    let [.., size, _] = stat.numbers;
+    format!("{seconds}.{nanoseconds:09} {size}")
+}
+
+/// `text` as JSON.
+fn quoted(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c < ' ' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// What `node --watch` runs, and when again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Watch {
+    /// The arguments for `node`, without those about watching.
+    pub arguments: Vec<String>,
+    /// How many of them are options.
+    pub options: usize,
+    /// The files and directories whose changes count. Without any, those are the files that the
+    /// program is made of.
+    pub paths: Vec<String>,
+    /// Others that count: those with variables.
+    pub files: Vec<String>,
+    /// The name of the signal that ends the program (`SIGTERM`).
+    pub signal: Option<String>,
+    /// A terminal is not cleared before the program runs again.
+    pub keeps_output: bool,
+}
+
+impl Host {
+    /// Has the program tell the one that started it, over the channel, which files it is made of.
+    /// The channel has to be there ([`Host::connect`]).
+    pub fn tell_files(&mut self) {
+        let is_watched = &self.state.threads.group.is_watched;
+        is_watched.store(true, Ordering::Relaxed);
+        // Which opens the channel.
+        let process = self.process.clone();
+        let _ = self.guarded(|rt, _| {
+            let key = rt.key("channel");
+            rt.get_v(&process.value(), key)?;
+            Ok(())
+        });
+    }
+
+    /// Runs a program, and again whenever a file changes that counts, until somebody ends this
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// * The run ends early (see [`Stop`]).
+    pub fn watch(&mut self, watch: &Watch) -> Result<(), Stop> {
+        let started = self.guarded(|rt, state| {
+            let module = state.builtin(rt, "internal/watch-mode")?;
+            let key = rt.key("command");
+            let command = rt.get_v(&module, key)?;
+            let roots = rt.root_table();
+            let command = roots.root(command);
+            let lists = [&watch.arguments, &watch.paths, &watch.files].map(|all| {
+                let all = all.iter().map(|one| rt.string_value(one)).collect();
+                roots.root(Value::Object(rt.new_array(all)))
+            });
+            let signal = watch.signal.as_deref();
+            let signal = signal.map_or(Value::Undefined, |name| rt.string_value(name));
+            let mut args: Vec<_> = lists.iter().map(Rooted::value).collect();
+            #[allow(clippy::cast_precision_loss)] // There are not that many arguments.
+            args.push(Value::Number(watch.options as f64));
+            args.extend([Value::Bool(watch.keeps_output), signal]);
+            rt.call_function(&command.value(), &Value::Undefined, &args)?;
+            Ok(())
+        });
+        match started {
+            Ok(()) | Err(Stop::Handled) => self.run_event_loop(),
+            Err(stop) => Err(stop),
+        }
+    }
+}

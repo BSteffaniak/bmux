@@ -86,7 +86,7 @@ options of npm:
 
 - `bmux js run -w NAME SCRIPT` (`--workspace`) runs it in that workspace. NAME is
   its name, its directory, or one that several are in. The option can be repeated.
-- `--workspaces` runs it in all, one after the other in the order of the list. In
+- `--workspaces` (`-ws`) runs it in all, one after the other in the order of the list. In
   the directory of a workspace, it is only that one.
 - `--include-workspace-root` adds the package with the list to either.
 - `--if-present` makes it no error if there is no such script.
@@ -108,8 +108,21 @@ This `node` takes Node's options and `NODE_OPTIONS`:
 - Those that change nothing here are accepted, as `--enable-source-maps` or
   `--experimental-vm-modules`.
 - Those that ask for something that is not there end it with exit code 9:
-  `--inspect`, `--watch`, `--check`, `--loader`, `--conditions`,
+  `--inspect`, `--check`, `--loader`, `--conditions`,
   `--expose-gc` and profiles.
+
+### `node --watch`
+
+It runs a program again when a file changes that the program loaded, also one that a worker loaded
+or a file of `--env-file`. `--watch-path PATH` watches a file or all in a directory instead, and
+can be given several times. `--watch-kill-signal`, `--watch-preserve-output` and
+`--test --watch`, which runs the files of tests again that a change concerns, work as well.
+
+- After a run that failed, the files of the last one that worked count, too: Node does not notice
+  when a file that was missing comes back. Nor does it always notice a file that an editor replaces.
+- `--test --watch` says "Restarted at" only when tests run. Node says it for every change.
+- `--watch` is not there with `--test-isolation=none`, nor on Windows, where programs have no
+  channel to tell what they load. `--watch-path` works there.
 
 ### `node --test`
 
@@ -120,7 +133,7 @@ It finds, runs and reports tests as Node 24.18 does, each file in a process of i
 default), `tap`, `dot`, `junit` or a module, also several with `--test-reporter-destination`.
 
 - There is no coverage, so no `--experimental-test-coverage` and no reporter `lcov`; no
-  `--test-randomize`, `--test-rerun-failures` or `--watch`. They end with an error that says so.
+  `--test-randomize` or `--test-rerun-failures`. They end with an error that says so.
 - `mock.module()` says that it is not available. As in Node, it is only there with
   `--experimental-test-module-mocks`.
 - If a hook `after` of the file itself fails, the exit code is 1. In Node it is 0 when the file is

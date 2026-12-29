@@ -380,10 +380,7 @@ impl State {
                 return Err(fail(code, format!("{message}: {file}")));
             }
             Format::Json => {
-                let source = self
-                    .machine
-                    .read(&path)
-                    .map_err(|why| unread(&why, &file))?;
+                let source = self.read_module(&path).map_err(|why| unread(&why, &file))?;
                 self.json.borrow_mut().insert(name.to_string(), source);
                 JSON_MODULE.to_string()
             }
