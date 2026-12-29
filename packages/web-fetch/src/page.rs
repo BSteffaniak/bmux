@@ -126,6 +126,34 @@ pub struct PageFetcher<B> {
     client: FetchClient,
 }
 
+/// The asset `response` with `bytes` is for `destination`.
+fn asset(response: &Response, bytes: Vec<u8>, destination: Destination) -> Asset {
+    let internal = response.internal_response();
+    let context = match destination {
+        Destination::Image => SniffContext::Image,
+        Destination::Audio | Destination::Video => SniffContext::AudioVideo,
+        Destination::Font => SniffContext::Font,
+        Destination::Style => SniffContext::Style,
+        d if d.is_script_like() => SniffContext::Script,
+        Destination::Track => SniffContext::TextTrack,
+        _ => SniffContext::Browsing,
+    };
+    let mime_type = sniff_in_context(
+        context,
+        &SniffInput::from_headers(&internal.header_list),
+        &bytes,
+    );
+    Asset {
+        url: internal
+            .url()
+            .map_or_else(String::new, |u| u.as_str().to_string()),
+        status: response.status,
+        address: internal.address,
+        mime_type,
+        bytes,
+    }
+}
+
 impl<B: BlockingTransport> PageFetcher<B> {
     /// Fetches for the document at `document_url` (its client), over `transport`.
     #[must_use]
@@ -170,13 +198,7 @@ impl<B: BlockingTransport> PageFetcher<B> {
     ///
     /// * The network error (policy, CSP, mixed content, ORB, transport, ...).
     pub fn fetch_asset(&self, href: &str, destination: Destination) -> Result<Asset, NetworkError> {
-        let url = self.resolve(href)?;
-        let request = Request::new(url)
-            .with_destination(destination)
-            .with_mode(Mode::NoCors)
-            .with_credentials(CredentialsMode::Include)
-            .with_client(self.client.clone());
-        self.load(request, destination)
+        self.load(self.asset_request(href, destination, None)?, destination)
     }
 
     /// Fetch a subresource with a `crossorigin` attribute (`cors`).
@@ -190,13 +212,69 @@ impl<B: BlockingTransport> PageFetcher<B> {
         destination: Destination,
         credentials: CredentialsMode,
     ) -> Result<Asset, NetworkError> {
-        let url = self.resolve(href)?;
-        let request = Request::new(url)
+        self.load(
+            self.asset_request(href, destination, Some(credentials))?,
+            destination,
+        )
+    }
+
+    /// The request of an element for `href`: `no-cors` with credentials, or `cors` with
+    /// `cors` credentials (its `crossorigin` attribute).
+    fn asset_request(
+        &self,
+        href: &str,
+        destination: Destination,
+        cors: Option<CredentialsMode>,
+    ) -> Result<Request, NetworkError> {
+        Ok(Request::new(self.resolve(href)?)
             .with_destination(destination)
-            .with_mode(Mode::Cors)
-            .with_credentials(credentials)
-            .with_client(self.client.clone());
-        self.load(request, destination)
+            .with_mode(cors.map_or(Mode::NoCors, |_| Mode::Cors))
+            .with_credentials(cors.unwrap_or(CredentialsMode::Include))
+            .with_client(self.client.clone()))
+    }
+
+    /// [`Self::fetch_asset`] (or, with `cors`, [`Self::fetch_cors_asset`]) over `fetcher`,
+    /// for a host that lets the document go on meanwhile.
+    ///
+    /// The document's policies are taken as they are now.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::fetch_asset`], in the future.
+    pub fn open_asset<U: Transport + 'static>(
+        &self,
+        fetcher: &Fetcher<U>,
+        href: &str,
+        destination: Destination,
+        cors: Option<CredentialsMode>,
+    ) -> impl Future<Output = Result<Asset, NetworkError>> + Send + use<U, B> {
+        let request = self.asset_request(href, destination, cors);
+        let fetcher = fetcher.clone();
+        async move {
+            let (response, bytes) = fetcher.fetch_bytes(request?).await?;
+            Ok(asset(&response, bytes, destination))
+        }
+    }
+
+    /// Whether the document's CSP has nothing to say against an element's request for `href`,
+    /// not even in a report. Nothing is reported here: for a host that loads ahead of the
+    /// element, which must not cause what the element itself did not.
+    #[must_use]
+    pub fn admits_asset(
+        &self,
+        href: &str,
+        destination: Destination,
+        cors: Option<CredentialsMode>,
+    ) -> bool {
+        self.asset_request(href, destination, cors)
+            .is_ok_and(|request| {
+                self.client
+                    .policy_container
+                    .csp_list
+                    .check_request(&request, &self.client.origin, None)
+                    .violations
+                    .is_empty()
+            })
     }
 
     /// Fetch the document of a frame (`destination` `iframe`): the asset and its response
@@ -233,22 +311,8 @@ impl<B: BlockingTransport> PageFetcher<B> {
         headers: Option<&mut Vec<(String, String)>>,
     ) -> Result<Asset, NetworkError> {
         let (response, bytes) = self.fetcher.fetch_bytes(request)?;
-        let internal = response.internal_response();
-        let context = match destination {
-            Destination::Image => SniffContext::Image,
-            Destination::Audio | Destination::Video => SniffContext::AudioVideo,
-            Destination::Font => SniffContext::Font,
-            Destination::Style => SniffContext::Style,
-            d if d.is_script_like() => SniffContext::Script,
-            Destination::Track => SniffContext::TextTrack,
-            _ => SniffContext::Browsing,
-        };
-        let mime_type = sniff_in_context(
-            context,
-            &SniffInput::from_headers(&internal.header_list),
-            &bytes,
-        );
         if let Some(headers) = headers {
+            let internal = response.internal_response();
             headers.extend(internal.header_list.iter().map(|(name, value)| {
                 (
                     name.to_string(),
@@ -256,15 +320,7 @@ impl<B: BlockingTransport> PageFetcher<B> {
                 )
             }));
         }
-        Ok(Asset {
-            url: internal
-                .url()
-                .map_or_else(String::new, |u| u.as_str().to_string()),
-            status: response.status,
-            address: internal.address,
-            mime_type,
-            bytes,
-        })
+        Ok(asset(&response, bytes, destination))
     }
 
     /// Send a CSP violation report (see [`crate::csp_report`]) as this document's client.
