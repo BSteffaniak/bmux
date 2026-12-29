@@ -206,7 +206,7 @@ disconnect false
 if (process.send) {
   console.log("out");
   console.error("err");
-  process.send([process.argv.slice(2), process.execArgv, Object.keys(process.env).filter((k) => /CHANNEL/.test(k)), process.cwd() === require("os").tmpdir(), process.env.X]);
+  process.send([process.argv.slice(2), process.execArgv, Object.keys(process.env).filter((k) => /^NODE_CHANNEL/.test(k)), process.cwd() === require("os").tmpdir(), process.env.X]);
 } else {
   const next = ([options, ...rest]) => {
     if (!options) return;
@@ -268,7 +268,8 @@ if (process.send) {
 } else {
   const c = fork(__filename, { serialization: "advanced" });
   c.on("message", (m) => { log(m?.length === 200000 ? m.length : m); if (m?.length === 200000) c.disconnect(); }).on("disconnect", () => log("disconnect")).on("exit", (...a) => log("exit", ...a));
-  for (const one of all) log(c.send(one));
+  // (Whether there is room for more after the long one depends on what the system holds.)
+  for (const one of all) { const hasRoom = c.send(one); log(one?.length === 200000 ? typeof hasRoom : hasRoom); }
 }
 ---
 true
@@ -289,7 +290,7 @@ true
 true
 true
 true
-true
+boolean
 1
 text 😀
  
