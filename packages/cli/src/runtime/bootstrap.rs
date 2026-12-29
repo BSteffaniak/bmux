@@ -313,8 +313,7 @@ use daemon_windows::DaemonChild;
     windows,
     allow(
         clippy::needless_pass_by_ref_mut,
-        clippy::needless_pass_by_value,
-        reason = "the Unix backend configures the command and consumes the file"
+        reason = "the Unix backend configures the command"
     )
 )]
 fn spawn_daemon(
@@ -336,7 +335,7 @@ fn spawn_daemon(
     // its handles. Failure to detach is explicit; never retry attached.
     #[cfg(windows)]
     {
-        daemon_windows::spawn(command, &stderr)
+        daemon_windows::spawn(command, &stderr.into())
     }
 }
 
@@ -2465,7 +2464,7 @@ state/diagnostics/events.jsonl:
         let mut child = spawn_daemon(&mut command, stderr).unwrap();
         // The test runner's job forbids the production breakaway.
         #[cfg(windows)]
-        let mut child = daemon_windows::spawn_in_caller_job(&command, &stderr).unwrap();
+        let mut child = daemon_windows::spawn_in_caller_job(&command, &stderr.into()).unwrap();
         #[cfg(unix)]
         {
             // The actual detachment used by production shields the child from

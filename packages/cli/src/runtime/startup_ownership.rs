@@ -456,7 +456,7 @@ impl StartupOwnership {
         );
         #[cfg(windows)]
         ensure!(
-            file.metadata()?.len() == 0,
+            file.metadata()?.is_empty(),
             "unsupported Windows lifetime claim contents"
         );
         #[cfg(unix)]
@@ -573,7 +573,7 @@ impl StartupOwnership {
         let metadata = file.metadata().context("inspect runtime lifetime claim")?;
         drop(file);
         ensure!(
-            metadata.is_file() && metadata.len() == 0,
+            metadata.is_file() && metadata.is_empty(),
             "unsupported Windows lifetime claim contents"
         );
         Ok(())
