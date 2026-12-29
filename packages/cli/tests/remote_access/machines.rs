@@ -252,6 +252,20 @@ fn an_added_computer_keeps_its_identity_and_is_only_forgotten() {
     assert_eq!(run.stdout, b"a  $b", "{}", combined_output(&run));
     let run = client.run(&["remote", "exec", "ssh:desk.local", "sh", "-c", "exit 9"]);
     assert_eq!(run.status.code(), Some(9), "{}", combined_output(&run));
+    // bmux knows no key of it, so it can't be the one that was asked for.
+    let key = host.endpoint_id().to_string();
+    let run = client.run(&[
+        "remote",
+        "exec",
+        "--key",
+        &key,
+        "ssh:desk.local",
+        "touch",
+        "made",
+    ]);
+    assert_eq!(run.status.code(), Some(255), "{}", combined_output(&run));
+    assert!(combined_output(&run).contains("knows no key of it"));
+    assert!(!host.env.root().join("home/made").exists());
     // A bmux there that is killed leaves nothing running.
     let run = client.run(&[
         "remote",

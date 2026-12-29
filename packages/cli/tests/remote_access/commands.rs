@@ -247,6 +247,51 @@ fn gate14_a_command_has_its_own_streams_arguments_and_code() {
 }
 
 #[test]
+fn gate14_a_key_means_one_computer() {
+    let Pair { host, client } = pair("key", Role::Full);
+    let hosts = client.run(&["remote", "hosts", "--json"]);
+    let hosts: Value = serde_json::from_slice(&hosts.stdout).expect("the hosts are JSON");
+    let key = hosts["hosts"][0]["host_key"].as_str().expect("a key");
+    // A key, but another computer's.
+    let other = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+    let made = host.env.root().join("home/made");
+    let check = |id: &str| {
+        for (name, args) in [("key", &[key][..]), ("name", &["--key", key, ALIAS])] {
+            let id = format!("{id}-{name}");
+            let options = ["remote", "exec", "--id", &id];
+            let run = client.run(&[&options[..], args, &["echo", "here"]].concat());
+            assert_eq!(run.stdout, b"here\n", "{}", combined_output(&run));
+            let told = client.run(&[&["remote", "result"], args, &[&id, "--json"]].concat());
+            let told: Value = serde_json::from_slice(&told.stdout).expect("a result");
+            assert_eq!(told["state"], "exited", "{told}");
+        }
+        for (args, why) in [
+            (&["--key", other, ALIAS][..], "other-host"),
+            (&["--key", other, key], "other-host"),
+            (&[other], "unknown-host"),
+        ] {
+            let options = ["remote", "exec", "--result", "result.json"];
+            let run = client.run(&[&options[..], args, &["touch", "made"]].concat());
+            assert_eq!(run.status.code(), Some(255), "{}", combined_output(&run));
+            let said = written(&client);
+            assert_eq!(
+                (&said["state"], &said["why"]),
+                (&"unreachable".into(), &why.into()),
+                "{said}"
+            );
+            let told = client.run(&[&["remote", "result"], args, &["one"]].concat());
+            assert_eq!(told.status.code(), Some(255), "{}", combined_output(&told));
+        }
+        assert!(!made.exists());
+    };
+    check("direct");
+    // And through the local server's tunnel.
+    client.ok(&["server", "start", "--daemon"], "start the local server");
+    check("server");
+    client.ok(&["server", "stop"], "stop the local server");
+}
+
+#[test]
 fn gate14_a_command_that_ends_before_its_input_is_heard_to_the_end() {
     let Pair {
         host: _host,

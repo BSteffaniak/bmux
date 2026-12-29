@@ -10,7 +10,7 @@ use bmux_connections_plugin_api::{
     connection_types, connections_commands, forward_tunnels, host_types, hosting_admin_state,
     hosting_commands, hosting_identity, hosting_links, hosting_observe, hosting_state, hosts_state,
     pairing_client_commands, peer_pairing_commands, peer_trust_commands, peer_trust_state,
-    peer_trust_types, saved_host_types, saved_hosts_state, share_links,
+    peer_trust_types, pinned_tunnels, saved_host_types, saved_hosts_state, share_links,
 };
 use bmux_plugin_sdk::author::{self, Call};
 use std::time::Duration;
@@ -673,7 +673,21 @@ impl forward_tunnels::v1::ForwardTunnels for ConnectionsInstance {
     ) -> author::Result<Result<forward_tunnels::Tunnel, forward_tunnels::TunnelError>> {
         require_local_or_internal(cx).await?;
         let paths = self.config_paths()?;
-        Ok(crate::tunnels::open(&paths, &host, &target).await)
+        Ok(crate::tunnels::open(&paths, &host, None, &target).await)
+    }
+}
+
+impl pinned_tunnels::v1::PinnedTunnels for ConnectionsInstance {
+    async fn open(
+        &self,
+        cx: &Call,
+        host: String,
+        host_key: String,
+        target: String,
+    ) -> author::Result<Result<forward_tunnels::Tunnel, forward_tunnels::TunnelError>> {
+        require_local_or_internal(cx).await?;
+        let paths = self.config_paths()?;
+        Ok(crate::tunnels::open(&paths, &host, Some(&host_key), &target).await)
     }
 }
 

@@ -97,7 +97,7 @@ async fn list(paths: &bmux_config::ConfigPaths) -> Result<(Hosts, bool)> {
 
 async fn check(paths: bmux_config::ConfigPaths, name: String) -> Result<About, Unreached> {
     let asked = async {
-        let found = reach::find(&paths, &name).await?;
+        let found = reach::find(&paths, &name, None).await?;
         let stream = found.open(&paths).await?;
         let about = client::about(stream)
             .await

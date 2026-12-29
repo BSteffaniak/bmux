@@ -3,7 +3,7 @@
 use super::reach::{self, Found, READY, Unreached};
 use super::screen;
 use super::stdio::{self, To, Writer};
-use super::{flag, positional};
+use super::{flag, option, positional};
 use bmux_cli_output::printable_line;
 use bmux_error::{Result, bail, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
@@ -28,22 +28,33 @@ const UNSEEN: &str = "nobody saw how it ended, and it may still run there";
 /// Added to the signal that ended a command, as shells do.
 const SIGNALLED: i32 = 128;
 
-const USAGE: &str = "usage: bmux remote exec [--terminal] [--dir DIR] [--env NAME[=VALUE]]... \
-                     [--id ID] [--result FILE] HOST [--] COMMAND [ARG]...";
+const USAGE: &str = "usage: bmux remote exec [--terminal] [--key KEY] [--dir DIR] \
+                     [--env NAME[=VALUE]]... [--id ID] [--result FILE] HOST [--] COMMAND [ARG]...";
 
 /// What was asked for.
 #[derive(Debug, PartialEq, Eq)]
 struct Arguments {
     host: String,
+    /// The key it must have.
+    key: Option<String>,
     run: Run,
     /// The command gets a terminal there.
     terminal: bool,
     result: Option<PathBuf>,
 }
 
+/// What was given as a host's key. A wrong one is an error: it must not pass for
+/// none.
+fn host_key(key: &str) -> Result<String> {
+    reach::as_key(key).ok_or_else(|| {
+        bmux_error::err!("{key:?} is no key of a host; see host_key in `bmux remote hosts --json`")
+    })
+}
+
 /// Options come before the command, whose own words are left as they are.
 fn arguments(args: &[String], variable: impl Fn(&str) -> Option<String>) -> Result<Arguments> {
     let mut host = None;
+    let mut key = None;
     let mut run = Run::default();
     let mut terminal = false;
     let mut result = None;
@@ -74,6 +85,7 @@ fn arguments(args: &[String], variable: impl Fn(&str) -> Option<String>) -> Resu
         };
         match name {
             "--terminal" if arg == name => terminal = true,
+            "--key" => key = Some(host_key(&value()?)?),
             "--dir" => run.directory = Some(value()?),
             "--id" => run.id = value()?,
             "--result" => result = Some(value()?.into()),
@@ -106,6 +118,7 @@ fn arguments(args: &[String], variable: impl Fn(&str) -> Option<String>) -> Resu
     );
     Ok(Arguments {
         host,
+        key,
         run,
         terminal,
         result,
@@ -179,7 +192,16 @@ pub async fn exec(context: &NativeCommandContext) -> Result<i32> {
     let paths = super::paths(context);
     let here = arguments.terminal.then(screen::here).transpose();
     let mut said = match here {
-        Ok(terminal) => run(&paths, arguments.host, arguments.run, terminal).await,
+        Ok(terminal) => {
+            run(
+                &paths,
+                arguments.host,
+                arguments.key,
+                arguments.run,
+                terminal,
+            )
+            .await
+        }
         Err(error) => not_started("no-terminal", error),
     };
     if let Some(message) = &said.message {
@@ -215,11 +237,12 @@ async fn knows_no_terminal(paths: &bmux_config::ConfigPaths, found: &Found) -> b
 async fn run(
     paths: &bmux_config::ConfigPaths,
     host: String,
+    key: Option<String>,
     run: Run,
     here: Option<Terminal>,
 ) -> Said {
     let unreachable = |error: Unreached| unreachable(&error, format!("{host}: {}", error.message));
-    let found = match reach::find(paths, &host).await {
+    let found = match reach::find(paths, &host, key.as_deref()).await {
         Ok(found) => found,
         Err(error) => return self::unreachable(&error, error.message.clone()),
     };
@@ -406,14 +429,17 @@ async fn next(signal: &mut Option<Signal>) {
 
 pub async fn result(context: &NativeCommandContext) -> Result<i32> {
     let args = &context.arguments;
-    let names = positional(args, &[]);
+    let names = positional(args, &["--key"]);
     let [host, id] = names.as_slice() else {
-        bail!("usage: bmux remote result HOST ID [--json]");
+        bail!("usage: bmux remote result [--key KEY] HOST ID [--json]");
     };
+    let key = option(args, "--key")
+        .map(|key| host_key(&key))
+        .transpose()?;
     ensure!(command::valid_id(id), "{id} can't be the id of a command");
     let paths = super::paths(context);
     let asked = async {
-        let found: Found = reach::find(&paths, host)
+        let found: Found = reach::find(&paths, host, key.as_deref())
             .await
             .map_err(|error| error.message)?;
         let stream = found
@@ -530,6 +556,8 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    const KEY: &str = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+
     fn parse(args: &[&str]) -> Result<Arguments> {
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         arguments(&args, |name| (name == "TOKEN").then(|| "secret".to_owned()))
@@ -562,12 +590,15 @@ mod tests {
             "--id",
             "one",
             "--terminal",
+            "--key",
+            KEY,
             "--result",
             "/r",
             "true",
         ])
         .unwrap();
         assert!(parsed.terminal);
+        assert_eq!(parsed.key.as_deref(), Some(KEY));
         assert_eq!(parsed.host, "desk");
         assert_eq!(parsed.run.command, ["true"]);
         assert_eq!(parsed.run.directory.as_deref(), Some("/a b"));
@@ -592,6 +623,9 @@ mod tests {
             &["--dir"],
             &["--nope", "desk", "ls"],
             &["--terminal=yes", "desk", "ls"],
+            // What is no key must not pass for none.
+            &["--key", "", "desk", "ls"],
+            &["--key=desk", "desk", "ls"],
             &["desk", "-la"],
             &["--id", "a/b", "desk", "ls"],
             &["--env", "UNSET", "desk", "ls"],

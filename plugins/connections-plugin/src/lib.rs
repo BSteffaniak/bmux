@@ -49,7 +49,8 @@ use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, relay, 
 use bmux_connections_plugin_api::{
     connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_identity,
     hosting_links, hosting_observe, hosting_state, hosts_state, pairing_client_commands,
-    peer_pairing_commands, peer_trust_commands, peer_trust_state, saved_hosts_state, share_links,
+    peer_pairing_commands, peer_trust_commands, peer_trust_state, pinned_tunnels,
+    saved_hosts_state, share_links,
 };
 use bmux_plugin::owned_extensions::OwnedExtensions;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
@@ -240,6 +241,7 @@ impl Plugin for ConnectionsInstance {
             .provide::<dyn peer_trust_commands::v1::PeerTrustCommands>()
             .provide::<dyn peer_trust_state::v1::PeerTrustState>()
             .provide::<dyn forward_tunnels::v1::ForwardTunnels>()
+            .provide::<dyn pinned_tunnels::v1::PinnedTunnels>()
             .provide::<dyn share_links::v1::ShareLinks>();
         for command in [
             "connect",

@@ -28,17 +28,19 @@ fn unreachable(alias: &str, error: bmux_error::Error) -> TunnelError {
 }
 
 /// Ask saved host `alias` for `target`: the stream it opens, over this
-/// process's connection to it.
+/// process's connection to it. With a `key`, only if the host has that one: the
+/// record that is checked is the one that is dialed, and QUIC holds the host to it.
 pub async fn forwarded(
     paths: &bmux_config::ConfigPaths,
     alias: &str,
+    key: Option<&str>,
     target: &str,
 ) -> Result<Forwarded, TunnelError> {
     let connector = SavedHostConnector::new(paths.clone());
     let unreachable = |error| unreachable(alias, error);
     let known = match connector.saved(alias) {
-        Ok(Some(known)) => known,
-        Ok(None) => return Err(TunnelError::HostNotFound),
+        Ok(Some(known)) if key.is_none_or(|key| key == known.host_key) => known,
+        Ok(_) => return Err(TunnelError::HostNotFound),
         Err(error) => return Err(unreachable(error)),
     };
     if connector.is_this_machine(&known) {
@@ -80,13 +82,14 @@ pub async fn forwarded(
     }
 }
 
-/// Ask saved host `alias` for `target`, and offer the stream it opens.
+/// As [`forwarded`], and offer the stream.
 pub async fn open(
     paths: &bmux_config::ConfigPaths,
     alias: &str,
+    key: Option<&str>,
     target: &str,
 ) -> Result<Tunnel, TunnelError> {
-    let forwarded = forwarded(paths, alias, target).await?;
+    let forwarded = forwarded(paths, alias, key, target).await?;
     let datagrams = forwarded.datagrams;
     let (offer, relay) = tunnel::offer(forwarded.stream, OFFER_WAIT)
         .await

@@ -8,10 +8,11 @@ use super::status::running_server;
 use crate::commands::{self, Facts};
 use crate::connector::SavedHostConnector;
 use crate::hosts::SAVED;
+use crate::known_hosts::KnownHost;
 use crate::tunnels;
 use bmux_connections_plugin_api::forward_tunnels::{self, TunnelError};
 use bmux_connections_plugin_api::host_types::{HostError, HostProgram, HostReach};
-use bmux_connections_plugin_api::hosts_state;
+use bmux_connections_plugin_api::{hosts_state, pinned_tunnels};
 use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::rt::io::Duplex;
 use bmux_plugin_sdk::rt::process::{ChildStderr, Command, Stdio};
@@ -35,6 +36,10 @@ const SERVED_BUFFER: usize = 64 * 1024;
 pub const TOO_OLD: &str = "too-old";
 /// Of a name that no host has.
 const UNKNOWN: &str = "unknown-host";
+/// Of a host that has another key than it was asked for by.
+const OTHER: &str = "other-host";
+/// Of a host asked for by a key that has none bmux knows.
+const NO_KEY: &str = "no-key";
 
 /// Why a host can't be asked: `why` for programs, `message` for people.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +74,11 @@ pub struct Found {
 
 #[derive(Clone)]
 enum Way {
-    Saved(String),
+    Saved {
+        alias: String,
+        /// The only computer this may be, if the user said which.
+        key: Option<String>,
+    },
     Through(HostProgram),
 }
 
@@ -91,19 +100,67 @@ pub async fn serve(paths: &bmux_config::ConfigPaths, stream: impl Duplex) {
     }
 }
 
-/// The host called `name`.
-pub async fn find(paths: &bmux_config::ConfigPaths, name: &str) -> Result<Found, Unreached> {
+/// `word` as a host's key, which `remote hosts --json` writes as 64 hexadecimal
+/// digits. Such a word never means a name: a host suggests its own, and could
+/// take another's key for it.
+pub fn as_key(word: &str) -> Option<String> {
+    (word.len() == 64 && word.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| word.to_ascii_lowercase())
+}
+
+fn other(name: &str) -> Unreached {
+    Unreached::new(
+        OTHER,
+        format!("{name} is not the computer with that key; nothing was sent to it"),
+    )
+}
+
+/// The saved host `alias`, if it has the key it was asked for by, if any.
+fn saved_as(alias: &str, known: &KnownHost, key: Option<&str>) -> Result<Found, Unreached> {
+    if key.is_some_and(|key| key != known.host_key) {
+        return Err(other(alias));
+    }
+    Ok(Found {
+        key: commands::key(Some(&known.host_key), SAVED, alias),
+        way: Way::Saved {
+            alias: alias.to_owned(),
+            key: key.map(ToOwned::to_owned),
+        },
+    })
+}
+
+/// The host that `name` means: its name, or its key. With a `key` too it must be
+/// the computer that has it; no other is asked anything.
+pub async fn find(
+    paths: &bmux_config::ConfigPaths,
+    name: &str,
+    key: Option<&str>,
+) -> Result<Found, Unreached> {
     let connector = SavedHostConnector::new(paths.clone());
+    let unreadable = |error: bmux_error::Error| Unreached::from(format!("{error:#}"));
+    if let Some(named) = as_key(name) {
+        if key.is_some_and(|key| key != named) {
+            return Err(other(name));
+        }
+        let hosts = connector.saved_hosts().map_err(unreadable)?;
+        let alias = hosts.into_iter().find(|host| host.host_key == named);
+        let alias = alias.ok_or_else(|| {
+            Unreached::new(
+                UNKNOWN,
+                "no paired host has that key; see `bmux remote hosts`",
+            )
+        })?;
+        return Ok(Found {
+            key: commands::key(Some(&named), SAVED, &alias.alias),
+            way: Way::Saved {
+                alias: alias.alias,
+                key: Some(named),
+            },
+        });
+    }
     let saved = |alias: &str| {
-        connector
-            .saved(alias)
-            .map(|known| {
-                known.map(|known| Found {
-                    key: commands::key(Some(&known.host_key), SAVED, alias),
-                    way: Way::Saved(alias.to_owned()),
-                })
-            })
-            .map_err(|error| Unreached::from(format!("{error:#}")))
+        let known = connector.saved(alias).map_err(unreadable)?;
+        known.map(|known| saved_as(alias, &known, key)).transpose()
     };
     if let Some(found) = saved(name)? {
         return Ok(found);
@@ -129,6 +186,14 @@ pub async fn find(paths: &bmux_config::ConfigPaths, name: &str) -> Result<Found,
     {
         Ok(HostReach::Saved { alias }) => saved(&alias)?
             .ok_or_else(|| Unreached::new(UNKNOWN, format!("no host is named {name}"))),
+        // `ssh` checks the computer itself, by keys that are its own business.
+        Ok(HostReach::Through { .. }) if key.is_some() => Err(Unreached::new(
+            NO_KEY,
+            format!(
+                "{name} is not a paired host, so bmux knows no key of it and can't tell whether it \
+                 is the computer with that key; nothing was sent to it"
+            ),
+        )),
         Ok(HostReach::Through { name, program }) => Ok(Found {
             key: name,
             way: Way::Through(program),
@@ -157,7 +222,7 @@ impl Found {
     /// A stream for one request.
     pub async fn open(&self, paths: &bmux_config::ConfigPaths) -> Result<Stream, Unreached> {
         match &self.way {
-            Way::Saved(alias) => match open_saved(paths, alias).await {
+            Way::Saved { alias, key } => match open_saved(paths, alias, key.as_deref()).await {
                 Ok(stream) => Ok(stream),
                 Err(TunnelError::ThisMachine) => {
                     let (near, far) = switchy_async::io::duplex(SERVED_BUFFER);
@@ -167,6 +232,8 @@ impl Found {
                     }));
                     Ok(Box::new(near))
                 }
+                // It meant that computer a moment ago.
+                Err(TunnelError::HostNotFound) if key.is_some() => Err(other(alias)),
                 Err(TunnelError::HostNotFound) => Err(Unreached::new(
                     UNKNOWN,
                     format!("no saved host is named {alias}"),
@@ -187,16 +254,32 @@ impl Found {
     }
 }
 
-async fn open_saved(paths: &bmux_config::ConfigPaths, alias: &str) -> Result<Stream, TunnelError> {
+async fn open_saved(
+    paths: &bmux_config::ConfigPaths,
+    alias: &str,
+    key: Option<&str>,
+) -> Result<Stream, TunnelError> {
     let Some(mut client) = running_server(paths).await else {
-        let forwarded = tunnels::forwarded(paths, alias, command::TARGET).await?;
+        let forwarded = tunnels::forwarded(paths, alias, key, command::TARGET).await?;
         return Ok(Box::new(forwarded.stream));
     };
     let unreachable = |error: String| TunnelError::Unreachable { reason: error };
-    let tunnel =
-        forward_tunnels::client::open(&mut client, alias.to_owned(), command::TARGET.to_owned())
+    let (host, target) = (alias.to_owned(), command::TARGET.to_owned());
+    // The server looks the name up again, so it has to know the key too.
+    let tunnel = if let Some(key) = key {
+        pinned_tunnels::client::open(&mut client, host, key.to_owned(), target)
             .await
-            .map_err(|error| unreachable(error.to_string()))??;
+            .map_err(|error| {
+                unreachable(format!(
+                    "the bmux server on this machine can't open a host by its key ({error}); \
+                     restart it if it is older than this bmux"
+                ))
+            })??
+    } else {
+        forward_tunnels::client::open(&mut client, host, target)
+            .await
+            .map_err(|error| unreachable(error.to_string()))??
+    };
     let stream = connect(&tunnel)
         .await
         .map_err(|error| unreachable(error.to_string()))?;
@@ -317,6 +400,73 @@ async fn last_words(mut errors: ChildStderr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::peer_trust::{PeerHost, ensure_saved_host};
+    use switchy_fs::standard::temp_dir as tempdir;
+
+    /// Hosts by name, each with the key of a seed.
+    fn hosts(saved: &[(&str, u8)]) -> (tempdir::TempDir, bmux_config::ConfigPaths) {
+        let root = tempdir::tempdir().unwrap();
+        let at = |name| root.path().join(name);
+        let paths = bmux_config::ConfigPaths::new(at("c"), at("r"), at("d"), at("s"));
+        for (alias, seed) in saved {
+            let peer = PeerHost {
+                alias: (*alias).to_owned(),
+                host_key: key(*seed),
+                addrs: vec!["127.0.0.1:9".parse().unwrap()],
+                relay: None,
+            };
+            ensure_saved_host(&paths.state_dir, peer).unwrap();
+        }
+        (root, paths)
+    }
+
+    fn key(seed: u8) -> String {
+        rt::quic::SecretKey::from_bytes(&[seed; 32])
+            .public()
+            .to_string()
+    }
+
+    #[switchy_async::test]
+    async fn a_key_means_one_computer_whatever_it_is_called() {
+        // One calls itself by another's key.
+        let (_root, paths) = hosts(&[("desk", 1), (&key(1), 2), ("lap", 3)]);
+        let find = async |name: &str, key: Option<&str>| {
+            find(&paths, name, key).await.map(|found| match found.way {
+                Way::Saved { alias, key } => (alias, key),
+                Way::Through(program) => panic!("{program:?}"),
+            })
+        };
+        let desk = ("desk".to_owned(), Some(key(1)));
+        assert_eq!(find(&key(1), None).await.unwrap(), desk);
+        assert_eq!(find(&key(1).to_uppercase(), None).await.unwrap(), desk);
+        assert_eq!(find("desk", Some(&key(1))).await.unwrap(), desk);
+        assert_eq!(find("saved:desk", Some(&key(1))).await.unwrap(), desk);
+        assert_eq!(find("desk", None).await.unwrap().1, None);
+
+        let why = async |name: &str, key: Option<&str>| find(name, key).await.unwrap_err().why;
+        assert_eq!(why("lap", Some(&key(1))).await, OTHER);
+        assert_eq!(why(&key(1), Some(&key(3))).await, OTHER);
+        for none in [key(4), "f".repeat(64)] {
+            assert_eq!(why(&none, None).await, UNKNOWN);
+        }
+        assert_eq!(why("gone", Some(&key(1))).await, UNKNOWN);
+    }
+
+    #[switchy_async::test]
+    async fn a_name_that_changed_its_meaning_meanwhile_is_not_dialed() {
+        let (_root, paths) = hosts(&[("desk", 1)]);
+        let found = find(&paths, "desk", Some(&key(1))).await.unwrap();
+        crate::peer_trust::forget_saved_host(&paths.state_dir, "desk", &key(1)).unwrap();
+        let peer = PeerHost {
+            alias: "desk".to_owned(),
+            host_key: key(2),
+            addrs: vec!["127.0.0.1:9".parse().unwrap()],
+            relay: None,
+        };
+        ensure_saved_host(&paths.state_dir, peer).unwrap();
+        let refused = found.open(&paths).await.err().unwrap();
+        assert_eq!(refused.why, OTHER, "{}", refused.message);
+    }
 
     #[test]
     fn a_host_that_does_not_answer_is_explained() {
