@@ -5,6 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bmux_js_host::{
@@ -12,10 +15,29 @@ use bmux_js_host::{
     on_script_thread,
 };
 
+/// What a program has written. Who ends one that hangs reads it from another thread.
+type Written = Arc<Mutex<Vec<u8>>>;
+
+fn text(written: &Written) -> String {
+    let bytes = written.lock().unwrap_or_else(PoisonError::into_inner);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The time after which a program has to end, unless its own limit is longer. All of them take
+/// seconds, also on slow machines.
+const HANGS: Duration = Duration::from_secs(300);
+/// The time that it then has to do so.
+const LAST: Duration = Duration::from_secs(60);
+
+thread_local! {
+    /// The case that [`check`] runs.
+    static CASE: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
 #[derive(Default)]
 pub struct TestSystem {
-    out: RefCell<Vec<u8>>,
-    err: RefCell<Vec<u8>>,
+    out: Written,
+    err: Written,
     time: Cell<Duration>,
     /// How long each look at the clock takes.
     look: Duration,
@@ -38,7 +60,7 @@ impl System for TestSystem {
             Stream::Out => &self.out,
             Stream::Err => &self.err,
         };
-        to.borrow_mut().extend_from_slice(bytes);
+        to.lock().unwrap().extend_from_slice(bytes);
         Ok(())
     }
 
@@ -190,6 +212,13 @@ pub fn run_by(
     by: Option<By>,
     program: impl FnOnce(&mut Host) -> Result<(), Stop> + Send,
 ) -> Run {
+    let case = CASE.with_borrow(Clone::clone);
+    let test = std::thread::current().name().unwrap_or("").to_string();
+    let name = format!("{test} {case} {}", argv.join(" "));
+    // Collecting garbage all the time takes long.
+    let is_stress = std::env::var_os("BMUX_JS_GC_STRESS").is_some();
+    let hangs = limits.run_time.map_or(HANGS, |time| HANGS.max(time + LAST))
+        * if is_stress { 20 } else { 1 };
     on_script_thread(move || {
         let is_slow = argv.iter().any(|argument| argument == SLOW_CLOCK);
         let system = Rc::new(TestSystem {
@@ -216,9 +245,30 @@ pub fn run_by(
                 .and_then(|bytes| bytes.parse().ok()),
         };
         let mut host = Host::new(Rc::clone(&system) as Rc<dyn System>, &options);
+        // Not a limit of the host: the time of these programs is not that of the machine.
+        let (out, err) = (Arc::clone(&system.out), Arc::clone(&system.err));
+        let interrupt = host.interrupt_handle();
+        let (done, ended) = channel::<()>();
+        std::thread::spawn(move || {
+            let is_over = |time| ended.recv_timeout(time) != Err(RecvTimeoutError::Timeout);
+            if is_over(hangs) {
+                return;
+            }
+            let words = format!("(ended after {hangs:?}, as it hangs: {name})\n");
+            err.lock().unwrap().extend_from_slice(words.as_bytes());
+            interrupt.store(true, Ordering::Relaxed);
+            if is_over(LAST) {
+                return;
+            }
+            // Its thread waits for something itself, so nobody could go on with the tests.
+            let last = format!("\n{}{}It did not even end then.\n", text(&out), text(&err));
+            // (Not `eprint`, which tests hold back.)
+            let _ = io::Write::write_all(&mut io::stderr(), last.as_bytes());
+            std::process::exit(101);
+        });
         let result = program(&mut host);
         let code = host.finish(result);
-        let text = |bytes: &RefCell<Vec<u8>>| String::from_utf8(bytes.take()).unwrap();
+        drop(done);
         Run {
             out: text(&system.out),
             err: text(&system.err),
@@ -247,7 +297,9 @@ pub fn check(cases: &str, run: impl Fn(&str) -> Run) {
     for case in cases.split("### ").skip(1) {
         let (name, rest) = case.split_once('\n').unwrap();
         let (program, expected) = rest.split_once("---\n").unwrap();
+        CASE.set(name.to_string());
         let run = run(program);
+        CASE.take();
         if (run.out.as_str(), run.err.as_str()) != (expected, "") {
             wrong.push(format!(
                 "{name}\nprinted:\n{}{}recorded:\n{expected}",
