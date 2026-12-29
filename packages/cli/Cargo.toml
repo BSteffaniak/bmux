@@ -373,6 +373,7 @@ fail-on-warnings = [
     "bmux_keyboard/fail-on-warnings",
     "bmux_local_terminal/fail-on-warnings",
     "bmux_pane_runtime_plugin?/fail-on-warnings",
+    "bmux_path_watch/fail-on-warnings",
     "bmux_boat_plugin?/fail-on-warnings",
     "bmux_ssh_plugin?/fail-on-warnings",
     "bmux_github_machines_plugin?/fail-on-warnings",
