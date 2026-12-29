@@ -1371,6 +1371,7 @@ impl AssetLoader {
 
     /// The key [`Self::load_ahead`] keeps a load under, to ask [`Self::is_here`] with.
     #[must_use]
+    #[cfg(feature = "native")]
     pub(crate) fn awaited(
         &self,
         url: &str,
@@ -1380,11 +1381,13 @@ impl AssetLoader {
         self.ahead_key(url, destination, crossorigin)
     }
 
+    #[cfg(feature = "native")]
     pub(crate) fn is_here(&self, key: &Key) -> bool {
         self.ahead.as_ref().is_none_or(|ahead| ahead.is_here(key))
     }
 
     /// Whether the page is to wait for each load beside it now, instead of going on without.
+    #[cfg(feature = "native")]
     pub(crate) fn wait_for_loads(&self, waits: bool) {
         if let Some(ahead) = &self.ahead {
             ahead.waits.store(waits, Ordering::Release);

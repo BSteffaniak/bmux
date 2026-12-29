@@ -5,7 +5,7 @@
 //! Each load is kept here under what the element would ask for until the element takes it. The
 //! requests are the ones the element itself would send, under the same policies.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -330,6 +330,7 @@ impl Ahead {
     }
 
     /// What the module `key` imports, once it is here (also after it was taken).
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
     pub fn imports(&self, key: &Key) -> Option<Arc<[String]>> {
         lock(&self.store).imports.get(key).cloned()
     }
@@ -363,9 +364,11 @@ impl Ahead {
 }
 
 /// Loads that a layout went on without.
+#[cfg(feature = "native")]
 #[derive(Debug, Default)]
-pub struct Awaited(BTreeSet<Key>);
+pub struct Awaited(std::collections::BTreeSet<Key>);
 
+#[cfg(feature = "native")]
 impl Awaited {
     pub fn add(&mut self, key: Key) {
         self.0.insert(key);

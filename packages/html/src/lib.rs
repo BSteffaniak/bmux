@@ -64,6 +64,7 @@ mod cell_sheet;
 mod console;
 mod controls;
 mod document;
+mod early;
 pub mod frames;
 #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 mod page_memory;
@@ -105,6 +106,7 @@ pub use assets::{
 /// that supply a transport or fetch host ([`NetworkHooks`]).
 pub use bmux_web_fetch as fetch;
 pub use document::{Document, Hosted, bound_pixels};
+pub use early::EarlyLoads;
 /// The whole-document snapshot request model (`Document::snapshot`).
 pub use models::{SnapshotOffsets, SnapshotRequest, SnapshotText};
 pub use raster::{PixelRasterizer, scale_pixels};
@@ -290,13 +292,68 @@ impl HtmlEngine {
         policy: PagePolicy,
         response: &DocumentResponse,
     ) -> Result<Document, HtmlError> {
-        let assets = AssetLoader::with_network(
+        let assets = self.asset_loader(base, policy, response)?;
+        self.load_with(source, assets, false)
+    }
+
+    /// The document whose response has begun, for a host that gets its source in pieces: what
+    /// the pieces ask for loads while the rest comes ([`EarlyLoads::source_came`]), and
+    /// [`EarlyLoads::load`] makes the document once all of it is there. Only documents that
+    /// load beside their page ([`NetworkHooks::spawn`]) load anything early.
+    ///
+    /// # Errors
+    ///
+    /// * `base` is not a URL relative references can resolve against.
+    // (Without a backend there is no engine to call it on.)
+    #[cfg_attr(
+        not(any(feature = "simulator", feature = "native")),
+        allow(unreachable_code, unused_variables)
+    )]
+    pub fn begin_response(
+        &self,
+        base: Option<&str>,
+        policy: PagePolicy,
+        response: &DocumentResponse,
+    ) -> Result<EarlyLoads, HtmlError> {
+        let assets = self.asset_loader(base, policy, response)?;
+        Ok(EarlyLoads::new(self.clone(), assets))
+    }
+
+    fn asset_loader(
+        &self,
+        base: Option<&str>,
+        policy: PagePolicy,
+        response: &DocumentResponse,
+    ) -> Result<AssetLoader, HtmlError> {
+        AssetLoader::with_network(
             base,
             policy,
             Arc::clone(&self.resolver),
             &self.network,
             response,
-        )?;
+        )
+    }
+
+    /// Whether the native engine loads the documents.
+    #[cfg(feature = "native")]
+    const fn is_native(&self) -> bool {
+        matches!(self.backend, Backend::Native)
+    }
+
+    /// Whether the scripts of a document with `assets` run.
+    #[cfg(feature = "native")]
+    fn is_scripting(assets: &AssetLoader) -> bool {
+        cfg!(any(feature = "bmux_js", feature = "quickjs")) && assets.runs_scripts()
+    }
+
+    /// The document of `source`, whose loads were started already if it `is_scanned`.
+    #[cfg_attr(not(feature = "native"), allow(unused_variables))]
+    fn load_with(
+        &self,
+        source: &str,
+        assets: AssetLoader,
+        is_scanned: bool,
+    ) -> Result<Document, HtmlError> {
         let source = source.to_string();
         let hooks = self.hooks.clone();
         match &self.backend {
@@ -335,9 +392,8 @@ impl HtmlEngine {
             }
             #[cfg(feature = "native")]
             Backend::Native => Document::host("native", move || {
-                let scripting =
-                    cfg!(any(feature = "bmux_js", feature = "quickjs")) && assets.runs_scripts();
-                if assets.loads_ahead() {
+                let scripting = Self::is_scripting(&assets);
+                if assets.loads_ahead() && !is_scanned {
                     native::preload::scan(&source, &assets, scripting);
                 }
                 let page = native::NativePage::load(&source, assets.clone(), scripting);

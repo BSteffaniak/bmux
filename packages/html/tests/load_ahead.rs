@@ -126,8 +126,8 @@ impl BlockingTransport for Site {
     }
 }
 
-fn load(site: &Site, source: &str, ahead: bool, headers: &[(&str, &str)]) -> Document {
-    let hooks = NetworkHooks {
+fn engine(site: &Site, ahead: bool) -> HtmlEngine {
+    HtmlEngine::native().with_network(NetworkHooks {
         transport: Some(Arc::new(site.clone())),
         streaming: Some(Arc::new(site.clone())),
         spawn: ahead.then(|| {
@@ -136,27 +136,27 @@ fn load(site: &Site, source: &str, ahead: bool, headers: &[(&str, &str)]) -> Doc
             }) as bmux_html::Spawn
         }),
         ..NetworkHooks::default()
-    };
-    HtmlEngine::native()
-        .with_network(hooks)
-        .load_response(
-            source,
-            Some(BASE),
-            PagePolicy {
-                script: ScriptPolicy::On,
-                network: NetworkPolicy::Allow {
-                    hosts: BTreeSet::new(),
-                },
-                ..PagePolicy::default()
-            },
-            &DocumentResponse::new(
-                200,
-                headers
-                    .iter()
-                    .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
-                    .collect(),
-            ),
-        )
+    })
+}
+
+fn policy() -> PagePolicy {
+    PagePolicy {
+        script: ScriptPolicy::On,
+        network: NetworkPolicy::Allow {
+            hosts: BTreeSet::new(),
+        },
+        ..PagePolicy::default()
+    }
+}
+
+fn load(site: &Site, source: &str, ahead: bool, headers: &[(&str, &str)]) -> Document {
+    let headers = headers
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+        .collect();
+    let response = DocumentResponse::new(200, headers);
+    engine(site, ahead)
+        .load_response(source, Some(BASE), policy(), &response)
         .unwrap()
 }
 
@@ -529,5 +529,50 @@ fn a_closed_document_gives_up_its_loads() {
     while Arc::strong_count(&site.0) + 1 >= held {
         assert!(started.elapsed() < Duration::from_secs(5), "still loads");
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What a source asks for loads while the rest of it still comes, once, wherever the pieces
+/// are cut.
+#[test]
+fn a_source_that_still_comes_loads_what_it_asks_for() {
+    let source = format!(
+        "{LOG}<link rel=stylesheet href=a.css><script src=a.js></script><p>text</p>\
+         <script type=module>import './m.js'</script>"
+    );
+    let files = [
+        ("a.css", "p{margin-left:3ch}"),
+        ("a.js", "log('a')"),
+        ("m.js", "log('m')"),
+    ];
+    let whole = Site::new(&files, &[]);
+    let expected = load(&whole, &source, true, &[]);
+    text(&expected);
+    settle(&expected, is_quiet);
+    for size in [1, 7, 1000] {
+        let site = Site::new(&files, &[]);
+        let mut early = engine(&site, true)
+            .begin_response(Some(BASE), policy(), &DocumentResponse::default())
+            .unwrap();
+        let pieces: Vec<char> = source.chars().collect();
+        for piece in pieces.chunks(size) {
+            early.source_came(&piece.iter().collect::<String>());
+        }
+        let started = Instant::now();
+        while site.requests().len() < files.len() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                site.requests()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let document = early.load(&source).unwrap();
+        text(&document);
+        settle(&document, is_quiet);
+        assert_eq!(text(&document), text(&expected));
+        assert_eq!(log(&document), log(&expected));
+        assert_eq!(site.requests(), ["a.css", "a.js", "m.js"]);
+        assert_eq!(site.blocking(), Vec::<String>::new());
     }
 }

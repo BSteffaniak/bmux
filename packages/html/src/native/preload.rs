@@ -14,23 +14,45 @@ use crate::assets::AssetLoader;
 
 /// Starts to load the stylesheets, scripts (with `scripting`) and images of `source`.
 pub fn scan(source: &str, assets: &AssetLoader, scripting: bool) {
-    let mut tokenizer = Tokenizer::new(
-        Scanner {
-            assets,
-            scripting,
-            base: None,
-            templates: 0,
-            module: None,
-        },
-        TokenizerOpts::default(),
-    );
-    tokenizer.feed(source);
-    tokenizer.end();
-    while tokenizer.run() == RunResult::Script {}
+    let mut scan = Scan::new(assets.clone(), scripting);
+    scan.feed(source);
+    scan.end();
 }
 
-struct Scanner<'a> {
-    assets: &'a AssetLoader,
+/// A [`scan`] of a source that comes in pieces.
+pub struct Scan(Tokenizer<Scanner>);
+
+impl Scan {
+    pub fn new(assets: AssetLoader, scripting: bool) -> Self {
+        Self(Tokenizer::new(
+            Scanner {
+                assets,
+                scripting,
+                base: None,
+                templates: 0,
+                module: None,
+            },
+            TokenizerOpts::default(),
+        ))
+    }
+
+    pub fn feed(&mut self, piece: &str) {
+        self.0.feed(piece);
+        self.run();
+    }
+
+    fn end(&mut self) {
+        self.0.end();
+        self.run();
+    }
+
+    fn run(&mut self) {
+        while self.0.run() == RunResult::Script {}
+    }
+}
+
+struct Scanner {
+    assets: AssetLoader,
     scripting: bool,
     /// What `<base href>` says.
     base: Option<Url>,
@@ -53,7 +75,7 @@ fn is(tag: &Tag, name: &str, value: &str) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case(value))
 }
 
-impl Scanner<'_> {
+impl Scanner {
     fn url(&self, href: &str) -> Option<String> {
         let href = href.trim();
         if href.is_empty() {
@@ -76,6 +98,10 @@ impl Scanner<'_> {
         }
     }
 
+    #[cfg_attr(
+        not(any(feature = "bmux_js", feature = "quickjs")),
+        allow(clippy::unused_self, clippy::missing_const_for_fn)
+    )]
     fn load_module(&self, url: &str, crossorigin: Option<&str>) {
         #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
         let _ = self.assets.load_module_ahead(url, crossorigin);
@@ -177,7 +203,7 @@ impl Scanner<'_> {
     }
 }
 
-impl TokenSink for Scanner<'_> {
+impl TokenSink for Scanner {
     fn process_token(&mut self, token: Token<'_>, _position: Position) -> SinkResult {
         match token {
             Token::Tag(tag) if tag.kind == TagKind::Start => return self.start(&tag),
