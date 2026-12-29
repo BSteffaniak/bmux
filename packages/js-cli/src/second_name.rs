@@ -13,12 +13,14 @@
 //!
 //! What is there is only used if nobody else can have put it there, and nothing is replaced.
 
+#[cfg(any(feature = "interrupt", all(test, unix)))]
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, Metadata};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(feature = "interrupt", all(test, unix)))]
 use crate::AS_NODE;
 use crate::manager::Manager;
 
@@ -113,6 +115,7 @@ fn command_file(manager: Manager) -> String {
 }
 
 /// The option that stands for the name by which a process was started: its first argument.
+#[cfg(any(feature = "interrupt", all(test, unix)))]
 pub fn option_of(program: &OsStr) -> Option<&'static str> {
     if is_node(program) {
         return Some(AS_NODE);
@@ -124,6 +127,7 @@ pub fn option_of(program: &OsStr) -> Option<&'static str> {
 }
 
 /// Whether `program`, the first argument of a process, is the name `node`.
+#[cfg(any(feature = "interrupt", all(test, unix)))]
 pub fn is_node(program: &OsStr) -> bool {
     let name = Path::new(program).file_name().unwrap_or_default();
     // On Windows a shell leaves the ending out.
