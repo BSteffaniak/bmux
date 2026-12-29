@@ -13,7 +13,8 @@ use std::process::Command;
 use bmux_plugin::{
     ARTIFACT_RECEIPT_FILE, InstalledArtifactError, PLUGIN_SELECTION_FILE,
     discover_installed_artifacts, discover_installed_components, discover_installed_plugins,
-    read_plugin_selection, selected_version_artifacts, share_installed_plugins,
+    installed_resources, read_plugin_selection, selected_version_artifacts,
+    share_installed_plugins,
 };
 use bmux_plugin_sdk::definition::ComponentRole;
 use serde_json::{Value, json};
@@ -572,4 +573,77 @@ fn a_shared_plugin_outlives_the_installation_it_came_from() {
         .active[0]
         .verify_library()
         .unwrap();
+}
+
+/// Put resource files of `plugin_id` where an installer does.
+fn install_resources(root: &Path, plugin_id: &str, version: &str, digit: &str) -> String {
+    let name = digit.repeat(64);
+    let directory = root.join(plugin_id).join("resources").join(&name);
+    std::fs::create_dir_all(directory.join("pictures")).unwrap();
+    let declaration = format!("id = {plugin_id:?}\nname = \"Files\"\nversion = {version:?}\n");
+    std::fs::write(directory.join("plugin.toml"), declaration).unwrap();
+    std::fs::write(directory.join("pictures/one.txt"), version).unwrap();
+    name
+}
+
+#[test]
+fn resource_files_are_found_with_and_without_a_library() {
+    const PACK: &str = "example.pack";
+    let root = temp_dir();
+    installation(root.path());
+    let first = install_resources(root.path(), PACK, "1.0.0", "a");
+    let read = || discover_installed_plugins(root.path()).unwrap();
+    let active = || {
+        let found = installed_resources(root.path());
+        let versions = found.into_iter().map(|one| (one.plugin_id, one.version));
+        versions.collect::<Vec<_>>()
+    };
+    let is = |id: &str, version: &str| (id.to_owned(), version.to_owned());
+
+    // Without a selection a single version is the active one, several are an error.
+    let plugins = read();
+    let pack = plugins[PACK].as_ref().unwrap();
+    assert!(pack.active.is_empty() && pack.check_compatibility().is_ok());
+    assert_eq!(pack.active_version(), Some("1.0.0"));
+    assert_eq!(active(), [is(PACK, "1.0.0")]);
+    let second = install_resources(root.path(), PACK, "2.0.0", "b");
+    assert!(read()[PACK].is_err());
+    assert_eq!(active(), []);
+
+    // The packager's reader takes neither for a library.
+    let python = python_discover(root.path()).unwrap();
+    assert_eq!(
+        python.len(),
+        discover_installed_artifacts(root.path()).unwrap().len()
+    );
+
+    let choose = |version: &str, name: &str| {
+        let current = json!({"version": version, "components": {"resources": name}});
+        select(root.path(), PACK, &current);
+    };
+    choose("2.0.0", &second);
+    assert_eq!(active(), [is(PACK, "2.0.0")]);
+    choose("1.0.0", &first);
+    assert_eq!(active(), [is(PACK, "1.0.0")]);
+    // Neither another version's files, nor missing ones, nor a path.
+    for (version, name) in [
+        ("1.0.0", second.as_str()),
+        ("1.0.0", &"c".repeat(64)),
+        ("1.0.0", "../../example.one"),
+    ] {
+        choose(version, name);
+        assert!(read()[PACK].is_err(), "{name}");
+        assert_eq!(active(), []);
+    }
+
+    // Shared with another installation like a library.
+    choose("1.0.0", &first);
+    let to = temp_dir();
+    let shared = share_installed_plugins(root.path(), to.path(), |id| id == PACK).unwrap();
+    assert_eq!(shared, [PACK]);
+    let [there] = &installed_resources(to.path())[..] else {
+        panic!("the active version alone is shared");
+    };
+    let text = std::fs::read_to_string(there.directory.join("pictures/one.txt")).unwrap();
+    assert_eq!(text, "1.0.0");
 }

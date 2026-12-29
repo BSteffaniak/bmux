@@ -19,6 +19,22 @@
 //! still checks the library's embedded declaration. Hidden entries (an
 //! installer's `.pending-*` staging directory) are never artifacts.
 //!
+//! # Resource files
+//!
+//! A version may also have files that no component is, the same on every system,
+//! or nothing but those. They are installed as they are, with the plugin's
+//! identity in a `plugin.toml` among them:
+//!
+//! ```text
+//! ROOT/<plugin id>/resources/<archive sha256>/
+//!     plugin.toml     says at least the plugin's `id` and `version`
+//!     ...             anything else, for whoever knows what it is
+//! ```
+//!
+//! What they are for is up to whoever reads them ([`installed_resources`]); the
+//! host neither loads nor runs any. The digest is that of the archive they came
+//! in, which `bmux_plugin_repository` makes again from the files to find damage.
+//!
 //! # The active version
 //!
 //! Several versions of a plugin may be installed side by side. An installer
@@ -56,6 +72,12 @@ pub const ARTIFACT_RECEIPT_SCHEMA_VERSION: u32 = 1;
 /// The file naming a plugin's active version, in the plugin's directory.
 pub const PLUGIN_SELECTION_FILE: &str = "selection.json";
 
+/// The directory of a plugin's resource files, beside its components'.
+pub const PLUGIN_RESOURCES_DIRECTORY: &str = "resources";
+
+/// The file among a plugin's resource files that says whose they are.
+pub const PLUGIN_RESOURCES_DECLARATION: &str = "plugin.toml";
+
 /// The selection format this reader understands.
 pub const PLUGIN_SELECTION_FORMAT: u32 = 1;
 
@@ -64,6 +86,9 @@ const MAX_SELECTION_BYTES: u64 = 64 * 1024;
 
 /// The largest receipt read; receipts are small JSON documents.
 const MAX_RECEIPT_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The largest declaration of resource files read.
+const MAX_DECLARATION_BYTES: u64 = 256 * 1024;
 
 /// The most artifacts one root may hold; a larger inventory is refused.
 const MAX_INSTALLED_ARTIFACTS: usize = 4096;
@@ -205,7 +230,29 @@ pub struct InstalledArtifact {
     pub declaration: String,
 }
 
+/// One version's installed resource files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledResources {
+    pub plugin_id: String,
+    pub version: String,
+    /// The digest of the archive they came in, also their directory's name.
+    pub archive_sha256: String,
+    /// The directory they are in, laid out as in the archive.
+    pub directory: PathBuf,
+    /// The text of their `plugin.toml`.
+    pub declaration: String,
+}
+
 impl InstalledPlugin {
+    /// The active version, going by its files.
+    #[must_use]
+    pub fn active_version(&self) -> Option<&str> {
+        self.active
+            .first()
+            .map(|artifact| artifact.version.as_str())
+            .or_else(|| Some(self.resources.as_ref()?.version.as_str()))
+    }
+
     /// Refuse a version that was installed for another build of the host.
     ///
     /// # Errors
@@ -294,6 +341,9 @@ pub struct SelectedComponents {
     pub backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frontend: Option<String>,
+    /// The directory name of the version's resource files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<String>,
 }
 
 impl SelectedComponents {
@@ -305,7 +355,17 @@ impl SelectedComponents {
         }
     }
 
-    /// The named components and their directory names.
+    /// Every directory the version consists of: its place in the plugin's
+    /// directory and its name there.
+    pub fn directories(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let resources = self.resources.as_deref();
+        self.iter()
+            .map(|(component, name)| (role_name(component), name))
+            .chain(resources.map(|name| (PLUGIN_RESOURCES_DIRECTORY, name)))
+    }
+
+    /// The named components and their directory names, without the resource
+    /// files.
     pub fn iter(&self) -> impl Iterator<Item = (ComponentRole, &str)> {
         [
             (ComponentRole::Backend, self.backend.as_deref()),
@@ -334,8 +394,11 @@ pub struct InstalledPlugin {
     /// The plugin's selection, when an installer manages its versions.
     pub selection: Option<PluginSelection>,
     /// The artifacts to use, at most one per component. Empty when the
-    /// selection has no current version.
+    /// selection has no current version, and for a plugin that has only
+    /// resource files.
     pub active: Vec<InstalledArtifact>,
+    /// The active version's resource files, if it has some.
+    pub resources: Option<InstalledResources>,
 }
 
 /// The active artifacts of every plugin under `root`, by plugin id, each with
@@ -361,7 +424,7 @@ pub fn discover_installed_plugins(
     for plugin_dir in visible_directories(root)? {
         let plugin_id = directory_name(&plugin_dir);
         match read_installed_plugin(&plugin_dir) {
-            Ok(plugin) if plugin.selection.is_none() && plugin.active.is_empty() => {}
+            Ok(plugin) if plugin.selection.is_none() && plugin.active_version().is_none() => {}
             result => {
                 plugins.insert(plugin_id, result);
             }
@@ -388,7 +451,7 @@ pub fn share_installed_plugins(
     let mut shared = Vec::new();
     for (plugin_id, plugin) in discover_installed_plugins(from)? {
         let Ok(plugin) = plugin else { continue };
-        if plugin.active.is_empty() || !wanted(&plugin_id) {
+        if plugin.active_version().is_none() || !wanted(&plugin_id) {
             continue;
         }
         let directory = to.join(&plugin_id);
@@ -402,12 +465,14 @@ pub fn share_installed_plugins(
                 &artifact.declaration_path,
                 &artifact.library_path,
             ] {
-                let target = target.join(directory_name(file));
-                if fs::hard_link(file, &target).is_err() {
-                    let contents = fs::read(file).map_err(io(file))?;
-                    fs::write(&target, contents).map_err(io(&target))?;
-                }
+                share_file(file, &target.join(directory_name(file)))?;
             }
+        }
+        if let Some(resources) = &plugin.resources {
+            let target = directory
+                .join(PLUGIN_RESOURCES_DIRECTORY)
+                .join(&resources.archive_sha256);
+            share_directory(&resources.directory, &target)?;
         }
         // It says which bmux the version was built for.
         if let Some(mut selection) = plugin.selection {
@@ -423,14 +488,62 @@ pub fn share_installed_plugins(
     Ok(shared)
 }
 
+fn share_file(file: &Path, target: &Path) -> Result<(), InstalledArtifactError> {
+    if fs::hard_link(file, target).is_err() {
+        let contents = fs::read(file).map_err(io(file))?;
+        fs::write(target, contents).map_err(io(target))?;
+    }
+    Ok(())
+}
+
+fn share_directory(from: &Path, to: &Path) -> Result<(), InstalledArtifactError> {
+    fs::create_dir_all(to).map_err(io(to))?;
+    for entry in fs::read_dir_sorted(from).map_err(io(from))? {
+        let (path, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = fs::symlink_metadata(&path).map_err(io(&path))?;
+        // Resource files hold nothing else.
+        if kind.is_dir() {
+            share_directory(&path, &target)?;
+        } else if kind.is_file() {
+            share_file(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The active resource files of every plugin under `root` that has some,
+/// ordered by plugin id. Cheaper than [`discover_installed_plugins`]: nothing
+/// is read of components.
+///
+/// To notice an installation, an update, a rollback or a removal, watch `root`
+/// and each directory in it for changes (not what is below those), and call
+/// this again after one: a plugin's selection is replaced in one step.
+///
+/// What cannot be read is left out; [`discover_installed_plugins`] says why.
+#[must_use]
+pub fn installed_resources(root: &Path) -> Vec<InstalledResources> {
+    let active = |plugin_dir: &Path| match read_selection(plugin_dir).ok()? {
+        Some(selection) => version_resources(plugin_dir, &selection.current?).ok()?,
+        None => only_resources(plugin_dir).ok()?,
+    };
+    visible_directories(root)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|plugin_dir| active(plugin_dir))
+        .collect()
+}
+
 fn read_installed_plugin(plugin_dir: &Path) -> Result<InstalledPlugin, InstalledArtifactError> {
     let plugin_id = directory_name(plugin_dir);
     let selection = read_selection(plugin_dir)?;
-    let active = if let Some(selection) = &selection {
-        selection.current.as_ref().map_or_else(
-            || Ok(Vec::new()),
-            |current| version_artifacts(plugin_dir, current),
-        )?
+    let (active, resources) = if let Some(selection) = &selection {
+        match &selection.current {
+            None => (Vec::new(), None),
+            Some(current) => (
+                version_artifacts(plugin_dir, current)?,
+                version_resources(plugin_dir, current)?,
+            ),
+        }
     } else {
         let mut artifacts = Vec::new();
         collect_artifacts(plugin_dir, plugin_dir, &mut artifacts)?;
@@ -443,12 +556,13 @@ fn read_installed_plugin(plugin_dir: &Path) -> Result<InstalledPlugin, Installed
                 return Err(ambiguous(plugin_dir, component, count));
             }
         }
-        artifacts
+        (artifacts, only_resources(plugin_dir)?)
     };
     Ok(InstalledPlugin {
         plugin_id,
         selection,
         active,
+        resources,
     })
 }
 
@@ -471,14 +585,30 @@ pub fn read_plugin_selection(
 ///
 /// # Errors
 ///
-/// Returns an error when `version` names no component, or an artifact that is
-/// not installed, is invalid or states another version.
+/// Returns an error when `version` names neither a component nor resource
+/// files, or an artifact that is not installed, is invalid or states another
+/// version.
 pub fn selected_version_artifacts(
     root: &Path,
     plugin_id: &str,
     version: &SelectedVersion,
 ) -> Result<Vec<InstalledArtifact>, InstalledArtifactError> {
     version_artifacts(&plugin_directory(root, plugin_id)?, version)
+}
+
+/// The installed resource files `version` of `plugin_id` names, if it names
+/// some. Their contents are not checked.
+///
+/// # Errors
+///
+/// Returns an error when they are not installed, or belong to another plugin or
+/// version.
+pub fn selected_version_resources(
+    root: &Path,
+    plugin_id: &str,
+    version: &SelectedVersion,
+) -> Result<Option<InstalledResources>, InstalledArtifactError> {
+    version_resources(&plugin_directory(root, plugin_id)?, version)
 }
 
 fn plugin_directory(root: &Path, plugin_id: &str) -> Result<PathBuf, InstalledArtifactError> {
@@ -545,22 +675,106 @@ fn version_artifacts(
         }
         artifacts.push(artifact);
     }
-    if artifacts.is_empty() {
+    if artifacts.is_empty() && version.components.resources.is_none() {
         return Err(invalid(&selection, "the selected version has no component"));
     }
     Ok(artifacts)
 }
 
+fn version_resources(
+    plugin_dir: &Path,
+    version: &SelectedVersion,
+) -> Result<Option<InstalledResources>, InstalledArtifactError> {
+    let Some(name) = &version.components.resources else {
+        return Ok(None);
+    };
+    let selection = plugin_dir.join(PLUGIN_SELECTION_FILE);
+    if !is_digest(name) {
+        return Err(invalid(
+            &selection,
+            "plugin selection names a path, not resource files",
+        ));
+    }
+    let directory = plugin_dir.join(PLUGIN_RESOURCES_DIRECTORY).join(name);
+    if !files::is_dir(&directory) {
+        return Err(invalid(
+            &selection,
+            format!("the selected resource files {name} are not installed"),
+        ));
+    }
+    let resources = read_installed_resources(&directory)?;
+    if resources.version != version.version {
+        return Err(invalid(
+            &selection,
+            "the selected resource files state another version",
+        ));
+    }
+    Ok(Some(resources))
+}
+
+/// The resource files of a plugin without a selection, which may have only one
+/// version of them.
+fn only_resources(plugin_dir: &Path) -> Result<Option<InstalledResources>, InstalledArtifactError> {
+    let place = plugin_dir.join(PLUGIN_RESOURCES_DIRECTORY);
+    if !files::is_dir(&place) {
+        return Ok(None);
+    }
+    let mut found = visible_directories(&place)?;
+    found.retain(|directory| is_digest(&directory_name(directory)));
+    match &found[..] {
+        [] => Ok(None),
+        [only] => read_installed_resources(only).map(Some),
+        several => Err(invalid(
+            &place,
+            format!(
+                "{} versions of its resource files are installed; remove all but the one to use",
+                several.len()
+            ),
+        )),
+    }
+}
+
+fn read_installed_resources(
+    directory: &Path,
+) -> Result<InstalledResources, InstalledArtifactError> {
+    #[derive(serde::Deserialize)]
+    struct Identity {
+        id: String,
+        version: String,
+    }
+    let path = regular_file(directory, PLUGIN_RESOURCES_DECLARATION, directory)?;
+    if fs::metadata(&path).map_err(io(&path))?.len() > MAX_DECLARATION_BYTES {
+        return Err(invalid(&path, "oversized declaration of resource files"));
+    }
+    let declaration = String::from_utf8(fs::read(&path).map_err(io(&path))?)
+        .map_err(|_| invalid(&path, "declaration is not UTF-8"))?;
+    let identity: Identity = bmux_toml::from_str(&declaration)
+        .map_err(|error| invalid(&path, format!("invalid declaration: {error}")))?;
+    let plugin_dir = directory.parent().and_then(Path::parent);
+    if plugin_dir.map(directory_name).as_ref() != Some(&identity.id) {
+        return Err(invalid(&path, "declaration names another plugin"));
+    }
+    Ok(InstalledResources {
+        plugin_id: identity.id,
+        version: identity.version,
+        archive_sha256: directory_name(directory),
+        directory: directory.to_path_buf(),
+        declaration,
+    })
+}
+
 /// `<library sha256>-<declaration sha256>`, both lowercase hexadecimal.
 fn is_artifact_directory_name(name: &str) -> bool {
-    let digest = |text: &str| {
-        text.len() == 64
-            && text
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    };
     name.split_once('-')
-        .is_some_and(|(library, declaration)| digest(library) && digest(declaration))
+        .is_some_and(|(library, declaration)| is_digest(library) && is_digest(declaration))
+}
+
+/// A SHA-256 digest in lowercase hexadecimal.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn directory_name(path: &Path) -> String {
