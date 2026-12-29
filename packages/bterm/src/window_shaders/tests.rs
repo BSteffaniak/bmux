@@ -14,7 +14,11 @@ fn shown(x: f32) -> CursorShown {
 }
 
 fn shaders(configuration: &str) -> WindowShaders {
-    WindowShaders::new(bmux_toml::from_str(configuration).unwrap(), None, &[])
+    WindowShaders::new(
+        bmux_toml::from_str(configuration).unwrap(),
+        None,
+        Catalog::default(),
+    )
 }
 
 /// Waits until the shader library has read everything.
@@ -27,7 +31,7 @@ fn settled(shaders: &mut WindowShaders) {
 
 #[test]
 fn a_window_without_shaders_starts_nothing_and_asks_for_no_frame() {
-    let mut shaders = WindowShaders::new(ShaderConfiguration::default(), None, &[]);
+    let mut shaders = WindowShaders::new(ShaderConfiguration::default(), None, Catalog::default());
     let now = Instant::now();
     shaders.catch_up(now);
     assert!(shaders.library.is_none());

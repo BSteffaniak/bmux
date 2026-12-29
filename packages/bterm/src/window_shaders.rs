@@ -276,11 +276,11 @@ fn reads(package: &ShaderPackage, field: &str) -> bool {
 }
 
 impl WindowShaders {
-    /// `directory` is the user's shader directory; plugins in `packs` may ship more.
+    /// `directory` is the user's shader directory, for presets; `catalog` has all shaders.
     pub fn new(
         configuration: ShaderConfiguration,
         directory: Option<PathBuf>,
-        packs: &[PathBuf],
+        catalog: Catalog,
     ) -> Self {
         let now = Instant::now();
         let saved = directory
@@ -289,10 +289,6 @@ impl WindowShaders {
         let mut control = Control::new(configuration);
         if let Some(saved) = &saved {
             control.set_saved_presets(saved::load(saved));
-        }
-        let mut catalog = Catalog::new(directory, switchy_fs::directories::home_dir());
-        for root in packs {
-            catalog.add_plugins_in(root);
         }
         let link = Link::default();
         link.set_catalog(catalog.clone());

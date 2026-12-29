@@ -850,3 +850,58 @@ fn managed_companions_leave_remote_access_to_the_host_unless_asked() {
     input.bterm = family("/bterm.toml", "[bterm.companion]\nremote_access = true\n");
     assert_eq!(remote(&snapshot(&input)), Some(true));
 }
+
+/// Laid out as `bmux_plugin_repository` installs it.
+#[test]
+fn a_window_notices_shaders_that_are_installed_changed_and_removed() {
+    use bmux_test_support::wait::until;
+
+    let root = bmux_test_tmp::FixtureDir::create("installed-shaders").unwrap();
+    let plugin = root.path().join("installed-plugins/example.pack");
+    let versions = [
+        ("1.0.0", "a".repeat(64), "0.5"),
+        ("2.0.0", "b".repeat(64), "0.25"),
+    ];
+    let install = || {
+        for (version, digest, colour) in &versions {
+            let files = plugin.join("resources").join(digest);
+            std::fs::create_dir_all(files.join("shaders")).unwrap();
+            let declaration = format!("id = \"example.pack\"\nversion = {version:?}\n");
+            std::fs::write(files.join("plugin.toml"), declaration).unwrap();
+            let shader =
+                format!("void mainImage(out vec4 c, in vec2 at) {{ c = vec4({colour}); }}");
+            std::fs::write(files.join("shaders/packed.glsl"), shader).unwrap();
+        }
+    };
+    let select = |at: usize| {
+        let (version, digest, _) = &versions[at];
+        let selection = serde_json::json!({
+            "format": 1,
+            "plugin_id": "example.pack",
+            "current": {"version": version, "components": {"resources": digest}},
+        });
+        let new = plugin.join(".selection");
+        std::fs::write(&new, selection.to_string()).unwrap();
+        std::fs::rename(new, plugin.join("selection.json")).unwrap();
+    };
+    let catalog = inputs().resolve().unwrap().shader_catalog(root.path());
+    let library = bmux_shader_control::Library::new(catalog.clone(), || {}).unwrap();
+    let shown = || Some(library.get("packed").package?.hash);
+    let gone = || library.get("packed").error.is_some();
+    until("no shader yet", gone);
+    install();
+    select(0);
+    until("the installed shader", || !gone() && shown().is_some());
+    let first = shown();
+    select(1);
+    until("its new version", || shown() != first);
+    select(0);
+    until("the version before", || shown() == first);
+    assert_eq!(
+        catalog.find("packed").unwrap().source,
+        bmux_render_shaders::Source::Plugin("example.pack".to_owned())
+    );
+    std::fs::remove_dir_all(&plugin).unwrap();
+    until("that it is removed", gone);
+    assert!(catalog.find("packed").is_none());
+}

@@ -899,9 +899,25 @@ impl ConfigInputs {
 }
 
 impl ResolvedConfiguration {
-    /// Where the companion's plugins are, which may ship shaders.
+    /// Every shader there is for a window on the runtime that keeps its data in `data_dir`.
+    /// What is installed there counts from then on, not only what is there now.
     #[must_use]
-    pub fn shader_packs(&self) -> Vec<PathBuf> {
+    pub fn shader_catalog(&self, data_dir: &Path) -> bmux_render_shaders::Catalog {
+        let own = self.inputs.shaders_dir();
+        let home = switchy_fs::directories::home_dir();
+        let mut catalog = bmux_render_shaders::Catalog::new(Some(own), home);
+        for root in self.shader_packs() {
+            catalog.add_plugins_in(&root);
+        }
+        catalog.add_installed(
+            data_dir.join("installed-plugins"),
+            bmux_cli::shader_packs::installed,
+        );
+        catalog
+    }
+
+    /// Where the companion's plugins are, which may ship shaders.
+    fn shader_packs(&self) -> Vec<PathBuf> {
         let beside = std::env::current_exe()
             .ok()
             .and_then(|bterm| Some(bterm.parent()?.join("plugins")));

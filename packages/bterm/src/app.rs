@@ -285,7 +285,11 @@ impl<W: AttachWorker> Application<W> {
             presented_pointer: Some(bterm_native_platform::CursorIcon::Default),
             blink: crate::cursor_blink::CursorBlink::default(),
             startup_screen: Some(StartupScreen::new(std::time::Instant::now())),
-            shaders: WindowShaders::new(ShaderConfiguration::default(), None, &[]),
+            shaders: WindowShaders::new(
+                ShaderConfiguration::default(),
+                None,
+                bmux_render_shaders::Catalog::default(),
+            ),
         })
     }
 
@@ -303,7 +307,11 @@ impl<W: AttachWorker> Application<W> {
         )?;
         application.alerts = native.alerts.clone();
         application.cursor = native.cursor.clone();
-        application.shaders = WindowShaders::new(native.shaders.clone(), None, &[]);
+        application.shaders = WindowShaders::new(
+            native.shaders.clone(),
+            None,
+            bmux_render_shaders::Catalog::default(),
+        );
         application.notifier = match crate::alerts::Notifier::start() {
             Ok(notifier) => Some(notifier),
             Err(error) => {

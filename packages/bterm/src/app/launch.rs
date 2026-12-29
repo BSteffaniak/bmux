@@ -114,7 +114,7 @@ fn start(
     let settings = (sandbox.is_none())
         .then(|| crate::window_shaders::Settings::of(&configuration))
         .flatten();
-    let shader_packs = configuration.shader_packs();
+    let shader_catalog = configuration.shader_catalog(request.data_dir());
     let preference_target = request.preference_target(&configuration)?;
     let preferences = crate::zoom_preferences::PreferenceStore::for_configuration(
         &configuration,
@@ -185,7 +185,7 @@ fn start(
             gpu,
             pipeline_cache,
             shaders,
-            shader_packs,
+            shader_catalog,
             settings,
             last_shaders,
         },
@@ -230,8 +230,8 @@ struct Drawing {
     pipeline_cache: PathBuf,
     /// The user's own shaders.
     shaders: PathBuf,
-    /// Where plugins are that may ship shaders.
-    shader_packs: Vec<std::path::PathBuf>,
+    /// All there are, those of plugins included.
+    shader_catalog: bmux_render_shaders::Catalog,
     /// The shaders' settings, while the window is open.
     settings: Option<crate::window_shaders::Settings>,
     /// Where the shaders of the last window are kept.
@@ -253,7 +253,8 @@ fn run_window_prepared(
     application.palette = drawing.palette;
     application.gpu = drawing.gpu;
     application.pipeline_cache = Some(drawing.pipeline_cache);
-    application.shaders = WindowShaders::new(shaders, Some(drawing.shaders), &drawing.shader_packs);
+    application.shaders =
+        WindowShaders::new(shaders, Some(drawing.shaders), drawing.shader_catalog);
     application.shaders.remember(drawing.last_shaders);
     application.shaders.follow(drawing.settings);
     event_loop

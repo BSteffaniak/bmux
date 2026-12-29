@@ -75,6 +75,15 @@ impl RuntimeRequest {
         )
     }
 
+    /// Where the runtime keeps its data, also what is installed there.
+    #[must_use]
+    pub fn data_dir(&self) -> &std::path::Path {
+        match self {
+            Self::Managed { roots, .. } => &roots.data_dir,
+            Self::Selected(selection) => &selection.roots().data_dir,
+        }
+    }
+
     /// The selection, verifying a managed companion's whole bundle.
     ///
     /// # Errors
