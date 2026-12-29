@@ -54,6 +54,8 @@ mod task;
 pub mod time;
 mod waker;
 
+#[cfg(any(bmux_plugin_dylib, test))]
+pub use scope::{EnteredWithScopes, enter_with_scopes};
 pub use scope::{ScopeGuard, current_instance, enter_instance};
 #[cfg(bmux_plugin_dylib)]
 pub(crate) use task::spawn_owned_named;

@@ -32,6 +32,9 @@ thread_local! {
 #[must_use = "the scope is entered only while the guard lives"]
 pub struct ScopeGuard {
     previous: Option<Current>,
+    /// What the image enters with its scopes ([`enter_with_scopes`]).
+    #[cfg(any(bmux_plugin_dylib, test))]
+    _with_scopes: with_scopes::Entered,
     /// The image's own Tokio runtime, entered with the scope (dropped after the
     /// scope is restored, so nested guards unwind in order).
     #[cfg(bmux_plugin_own_tokio)]
@@ -51,6 +54,8 @@ pub(crate) fn enter(scope: Current) -> ScopeGuard {
         .flatten();
     ScopeGuard {
         previous,
+        #[cfg(any(bmux_plugin_dylib, test))]
+        _with_scopes: with_scopes::enter(),
         #[cfg(bmux_plugin_own_tokio)]
         _runtime: own_tokio::enter(),
     }
@@ -61,8 +66,101 @@ pub(crate) fn enter(scope: Current) -> ScopeGuard {
 pub(crate) fn keep() -> ScopeGuard {
     ScopeGuard {
         previous: current(),
+        _with_scopes: with_scopes::Entered::default(),
         #[cfg(bmux_plugin_own_tokio)]
         _runtime: None,
+    }
+}
+
+#[cfg(any(bmux_plugin_dylib, test))]
+pub use with_scopes::{EnteredWithScopes, enter_with_scopes};
+
+/// What a dynamic plugin's image enters with every scope, for as long as it wants.
+#[cfg(any(bmux_plugin_dylib, test))]
+mod with_scopes {
+    use std::any::Any;
+    // simulation-safe: only dynamic plugin images build this; simulations link none
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // simulation-safe: only dynamic plugin images build this; simulations link none
+    use std::sync::{Arc, PoisonError, RwLock};
+
+    type Enter = dyn Fn() -> Box<dyn Any> + Send + Sync;
+
+    // simulation-safe: only dynamic plugin images build this; simulations link none
+    static REGISTERED: RwLock<Vec<Arc<Enter>>> = RwLock::new(Vec::new());
+    /// The length of `REGISTERED`, so that a scope of an image that registered nothing, which is
+    /// nearly every one, takes no lock.
+    // simulation-safe: only dynamic plugin images build this; simulations link none
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    /// Call `enter` with every scope plug-rt enters in this image, and keep what it returns until
+    /// that scope is left. This lasts while the returned guard lives.
+    ///
+    /// The host polls the plugin's tasks and runs its entries on the host's threads. Context that
+    /// the plugin's code expects around itself, such as a runtime that the image drives for the
+    /// time of one operation, is not there unless it is entered on each of those threads.
+    ///
+    /// Several registrations are entered in the order they were made, and left in reverse.
+    /// `enter` runs at every poll, so it must be cheap and must not block.
+    #[must_use = "`enter` is called only while the guard lives"]
+    pub fn enter_with_scopes(
+        enter: impl Fn() -> Box<dyn Any> + Send + Sync + 'static,
+    ) -> EnteredWithScopes {
+        let enter: Arc<Enter> = Arc::new(enter);
+        let mut registered = REGISTERED.write().unwrap_or_else(PoisonError::into_inner);
+        registered.push(enter.clone());
+        COUNT.store(registered.len(), Ordering::Release);
+        drop(registered);
+        EnteredWithScopes { enter }
+    }
+
+    /// Ends one [`enter_with_scopes`] on drop. Scopes entered before keep what they have.
+    #[must_use = "the registration ends when this is dropped"]
+    pub struct EnteredWithScopes {
+        enter: Arc<Enter>,
+    }
+
+    impl std::fmt::Debug for EnteredWithScopes {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter
+                .debug_struct("EnteredWithScopes")
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl Drop for EnteredWithScopes {
+        fn drop(&mut self) {
+            let mut registered = REGISTERED.write().unwrap_or_else(PoisonError::into_inner);
+            registered
+                .retain(|enter| !std::ptr::addr_eq(Arc::as_ptr(enter), Arc::as_ptr(&self.enter)));
+            COUNT.store(registered.len(), Ordering::Release);
+        }
+    }
+
+    /// What one scope entered, left in reverse order on drop.
+    #[derive(Default)]
+    pub(super) struct Entered(Vec<Box<dyn Any>>);
+
+    impl Drop for Entered {
+        fn drop(&mut self) {
+            while self.0.pop().is_some() {}
+        }
+    }
+
+    pub(super) fn enter() -> Entered {
+        if COUNT.load(Ordering::Acquire) == 0 {
+            return Entered::default();
+        }
+        // The plugin's code runs without the lock: it may enter a scope itself.
+        let registered = REGISTERED
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut entered = Entered::default();
+        for enter in registered {
+            entered.0.push(enter());
+        }
+        entered
     }
 }
 

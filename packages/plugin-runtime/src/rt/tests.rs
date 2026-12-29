@@ -311,6 +311,70 @@ async fn dynamic_nested_spawns_inherit_the_scope() {
     tasks.shutdown(HANG_GUARD).await.unwrap();
 }
 
+std::thread_local! {
+    /// What the registrations of the test below entered on this thread, in order.
+    static ENTERED: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Shows its name in `ENTERED` while it lives. It must be the last one there when it goes.
+struct Shown(&'static str);
+impl Shown {
+    fn enter(name: &'static str) -> Box<dyn std::any::Any> {
+        ENTERED.with_borrow_mut(|entered| entered.push(name));
+        Box::new(Self(name))
+    }
+}
+impl Drop for Shown {
+    fn drop(&mut self) {
+        let last = ENTERED.with_borrow_mut(Vec::pop);
+        assert_eq!(last, Some(self.0), "left in reverse order");
+    }
+}
+
+#[switchy_async::test]
+async fn an_image_enters_its_own_context_with_every_scope() {
+    fn entered() -> Vec<&'static str> {
+        // Other tests of this process may enter scopes meanwhile, but on their own threads.
+        ENTERED.with_borrow(Clone::clone)
+    }
+    let (host, client) = dynamic(false);
+    let tasks = BackgroundTasks::new();
+    host.bind_scope(17, tasks.clone());
+
+    let outer = super::enter_with_scopes(|| Shown::enter("outer"));
+    let inner = super::enter_with_scopes(|| Shown::enter("inner"));
+    // A task has it at each poll, wherever the host polls it, and so has a blocking job.
+    let seen = client.spawn(17, "task", async move {
+        let first = entered();
+        switchy_async::task::yield_now().await;
+        (first, entered())
+    });
+    let both = vec!["outer", "inner"];
+    assert_eq!(seen.await.unwrap(), (both.clone(), both.clone()));
+    let job = client.spawn_blocking(17, "job", entered);
+    assert_eq!(job.await.unwrap(), both);
+    {
+        let _scope = super::enter_instance(17);
+        assert_eq!(entered(), both);
+    }
+    assert!(entered().is_empty(), "nothing stays when the scope is left");
+
+    // The guards need not end in order, and a scope keeps what it entered.
+    {
+        let _scope = super::enter_instance(17);
+        drop(outer);
+        assert_eq!(entered(), both);
+    }
+    let job = client.spawn_blocking(17, "job", entered);
+    assert_eq!(job.await.unwrap(), ["inner"]);
+    drop(inner);
+    let job = client.spawn_blocking(17, "job", entered);
+    assert!(job.await.unwrap().is_empty());
+    tasks.shutdown(HANG_GUARD).await.unwrap();
+    host.unbind_scope(17);
+}
+
 #[test]
 fn install_refuses_bundled_builds_and_reports_identity() {
     let mut guest = super::abi::PlugRtGuestV1 {
