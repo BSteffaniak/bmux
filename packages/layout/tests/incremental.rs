@@ -476,6 +476,41 @@ fn splices_make_the_boxes_a_build_makes() {
     }
 }
 
+/// Siblings that are inserted together after the same box, or first, keep their order, in
+/// whichever order they are given.
+#[test]
+fn siblings_spliced_together_keep_their_order() {
+    use bmux_layout::simple::SimpleTree;
+
+    let measurer = MonospaceMeasurer::ahem();
+    for (at, reversed) in [(0, false), (1, false), (1, true), (2, false), (2, true)] {
+        let (mut source, nodes) = markup::parse("<div><div><p>a</p><p>b</p></div></div>");
+        let host = nodes[1];
+        let mut layout = LayoutTree::new(&source);
+        layout.layout(viewport(), &measurer);
+        let style = source.style(host).cloned();
+        let mut inserted = Vec::new();
+        for (index, text) in ["one", "two", "three"].into_iter().enumerate() {
+            let block = source.element(None, style_from_css(style.as_ref(), "display:block"));
+            SimpleTree::text(&mut source, block, text);
+            source.insert(host, at + index, block);
+            inserted.push(block);
+        }
+        if reversed {
+            inserted.reverse();
+        }
+        assert!(layout.splice_children(&source, host, &inserted, &[]));
+        let incremental = layout.layout(viewport(), &measurer);
+        let mut fresh_layout = LayoutTree::new(&source);
+        let fresh = fresh_layout.layout(viewport(), &measurer);
+        assert_eq!(layout.box_tree().dump(), fresh_layout.box_tree().dump());
+        assert_eq!(
+            geometry(&incremental, &source, &inserted),
+            geometry(&fresh, &source, &inserted),
+        );
+    }
+}
+
 /// A box that starts or stops holding positioned boxes (a transform) in a document with
 /// orthogonal flows rebuilds: the positioned boxes in an orthogonal flow below it lay out
 /// in the frame of their containing block.

@@ -599,16 +599,7 @@ impl BoxTree {
         let parent_style = p.style.clone();
         let gone = self.removed_boxes(source, parent, removed)?;
         let inserting = self.insertions(source, parent_node, &parent_style, inserted)?;
-        let anchors = inserting
-            .iter()
-            .map(|&(node, _)| {
-                self.anchor(source, parent, node)
-                    .map(|anchor| match anchor {
-                        Anchor::First => None,
-                        Anchor::After(id) => Some(id),
-                    })
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let (inserting, anchors) = self.place(source, parent, inserting)?;
         self.check_splice(source, parent, &gone, &inserting, &anchors)?;
         // Remove (in place: the edits are undone if an insertion turns out not simple).
         let mut children = std::mem::take(&mut self.boxes[parent.index()].children);
@@ -778,17 +769,43 @@ impl BoxTree {
         Some(inserting)
     }
 
+    /// `inserting` in the order to insert it, and the child of `parent` each goes right after
+    /// (`None`: first). `None` when one of them has no known place.
+    fn place<S: LayoutSource + ?Sized>(
+        &self,
+        source: &S,
+        parent: BoxId,
+        inserting: Vec<(NodeKey, Insert)>,
+    ) -> Option<Placed> {
+        let mut placed = inserting
+            .into_iter()
+            .map(|inserted| {
+                let (anchor, distance) = self.anchor(source, parent, inserted.0)?;
+                let anchor = match anchor {
+                    Anchor::First => None,
+                    Anchor::After(id) => Some(id),
+                };
+                Some((distance, (inserted, anchor)))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // Each goes right after its anchor: of those with the same one, the last comes first.
+        placed.sort_by_key(|&(distance, _)| std::cmp::Reverse(distance));
+        Some(placed.into_iter().map(|(_, placed)| placed).unzip())
+    }
+
     /// Where a new child `node` of `parent` goes: after the last box of its nearest
     /// earlier sibling that has any, or first; `None` when that is not known or not a child
-    /// of `parent`.
+    /// of `parent`. With how many siblings that sibling (or the start) is before `node`.
     fn anchor<S: LayoutSource + ?Sized>(
         &self,
         source: &S,
         parent: BoxId,
         node: NodeKey,
-    ) -> Option<Anchor> {
+    ) -> Option<(Anchor, usize)> {
         let mut at = source.previous_sibling(node)?;
+        let mut distance = 0;
         while let Some(before) = at {
+            distance += 1;
             match self.boxes_of(before) {
                 [] => {
                     if let NodeData::Element(data) = source.node(before)
@@ -800,11 +817,12 @@ impl BoxTree {
                 }
                 ids => {
                     let last = *ids.last()?;
-                    return (self.get(last).parent == Some(parent)).then_some(Anchor::After(last));
+                    return (self.get(last).parent == Some(parent))
+                        .then_some((Anchor::After(last), distance));
                 }
             }
         }
-        Some(Anchor::First)
+        Some((Anchor::First, distance))
     }
 
     /// Whether the splice makes what building the children afresh makes: anonymous
@@ -1543,6 +1561,9 @@ fn insertion_point(
         |anchor| children.iter().rposition(|&c| c == anchor).map(|at| at + 1),
     )
 }
+
+/// Nodes to insert, in that order, and the box each goes right after (`None`: first).
+type Placed = (Vec<(NodeKey, Insert)>, Vec<Option<BoxId>>);
 
 /// What [`BoxTree::splice_children`] changed.
 pub(crate) struct Spliced {
