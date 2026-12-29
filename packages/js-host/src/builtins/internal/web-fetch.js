@@ -323,5 +323,5 @@
   });
   natives.extendClones(internals.clone);
 
-  return { ...classes, fetch, createObjectURL, revokeObjectURL, resolveObjectURL };
+  return { ...classes, fetch, createObjectURL, revokeObjectURL, resolveObjectURL, internals };
 })

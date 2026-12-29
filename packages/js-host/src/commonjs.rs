@@ -581,7 +581,12 @@ pub fn define_globals(rt: &mut Runtime, state: &Rc<State>) -> JsResult<()> {
             let made = if let Some(made) = made {
                 made
             } else {
-                let file = values.directory.join("[eval]");
+                let name = if values.threads.worker.is_some() {
+                    "[worker eval]"
+                } else {
+                    "[eval]"
+                };
+                let file = values.directory.join(name);
                 let file = rt.string_value(&file.to_string_lossy());
                 let made = values.loader(rt, "evaluated", &[file])?;
                 let made = rt.root_table().root(made);

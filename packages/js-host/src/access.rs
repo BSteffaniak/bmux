@@ -15,6 +15,7 @@ pub enum Access {
 
 /// What a restricted script may reach. Nothing, by default.
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)] // Each is one permission.
 pub struct Permissions {
     /// What it may read.
     pub read: Vec<Place>,
@@ -26,6 +27,8 @@ pub struct Permissions {
     pub listen: Ports,
     /// Whether it may run programs and act on other processes.
     pub child_process: bool,
+    /// Whether it may run scripts on threads, which may do what it may.
+    pub worker: bool,
     /// The person's settings restrict it, not only options of this run: errors then name the
     /// line there too.
     pub by_settings: bool,
@@ -56,6 +59,9 @@ impl Permissions {
         }
         if self.child_process {
             options.push("--allow-child-process".to_string());
+        }
+        if self.worker {
+            options.push("--allow-worker".to_string());
         }
         let mut own = Vec::new();
         if self.network {
@@ -222,6 +228,8 @@ pub enum Need {
     Listen,
     /// Running programs, and acting on other processes.
     ChildProcess,
+    /// Running scripts on threads.
+    Worker,
 }
 
 impl Need {
@@ -233,6 +241,7 @@ impl Need {
             Self::Network => "Net",
             Self::Listen => "Listen",
             Self::ChildProcess => "ChildProcess",
+            Self::Worker => "WorkerThreads",
         }
     }
 
@@ -244,6 +253,7 @@ impl Need {
             Self::Network => ("--allow-net", "allow_net"),
             Self::Listen => ("--allow-listen", "allow_listen"),
             Self::ChildProcess => ("--allow-child-process", "allow_child_process"),
+            Self::Worker => ("--allow-worker", "allow_worker"),
         }
     }
 }
@@ -272,6 +282,7 @@ impl fmt::Display for Denied {
                 Some(port) => write!(f, "Port {port} may not be served on")?,
                 None => f.write_str("A port may not be served on")?,
             },
+            (Need::Worker, None) => f.write_str("Threads may not be started")?,
             (_, None) => f.write_str("Other processes may not be started or changed")?,
         }
         write!(f, " in this restricted run. To open it: {option}")?;

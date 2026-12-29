@@ -7,6 +7,7 @@ use bmux_js_host::{Permissions, Place, Ports};
 /// What the settings of the `bmux.js` plugin say. By default, scripts may reach whatever the
 /// person who runs them may.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Each is one setting.
 pub struct Settings {
     /// `access = "restricted"`: scripts may only reach what is allowed below or by options.
     pub restricted: bool,
@@ -20,6 +21,8 @@ pub struct Settings {
     pub allow_listen: Ports,
     /// `allow_child_process`: whether they may run programs and act on other processes.
     pub allow_child_process: bool,
+    /// `allow_worker`: whether they may run others on threads.
+    pub allow_worker: bool,
     pub install: InstallSettings,
     /// The data directory of `bmux`, if that runs the command: a link in it is what scripts start
     /// to run others. No setting.
@@ -51,6 +54,7 @@ impl Settings {
             ("allow_net", self.allow_net),
             ("allow_listen", self.allow_listen != Ports::default()),
             ("allow_child_process", self.allow_child_process),
+            ("allow_worker", self.allow_worker),
         ];
         if !self.restricted {
             // Somebody who allows one thing expects that the rest is not.
@@ -74,6 +78,7 @@ impl Settings {
             network: self.allow_net,
             listen: self.allow_listen.clone(),
             child_process: self.allow_child_process,
+            worker: self.allow_worker,
             ..Permissions::default()
         }))
     }

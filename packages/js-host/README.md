@@ -79,7 +79,7 @@ There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
 `diagnostics_channel`, `events`, `fs`, `module`, `os`, `path`, `process`,
 `punycode`, `querystring`, `readline`, `readline/promises`, `stream`, `stream/consumers`, `stream/promises`,
 `stream/web`, `string_decoder`, `sys`, `timers`, `timers/promises`, `tty`,
-`url`, `util`, `vm` and
+`url`, `util`, `vm`, `worker_threads` and
 `zlib`, with and without `node:`, for `require`, `import` and
 `process.getBuiltinModule`. Each is a file in `src/builtins/`, compiled when a
 script first asks for it, so scripts that use none pay for none.
@@ -89,8 +89,8 @@ so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
-act yet: `dns`, `dns/promises`, `http2`, `perf_hooks`,
-`v8` and `worker_threads`.
+act yet: `dns`, `dns/promises`, `http2`, `perf_hooks` and
+`v8`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
 The rest cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'cluster'
@@ -501,6 +501,45 @@ out of it, to everything the program may do. To hold a script back, restrict the
 - `BROTLI_PARAM_NPOSTFIX` and `BROTLI_PARAM_NDIRECT` do nothing.
 - Streams have no `_outBuffer`, and `_handle` has only `close`, `reset` and `params`.
 
+### `worker_threads`
+
+Each `Worker` is a thread with a runtime, an event loop and memory of its own. It frees all of
+that, its files, sockets and timers before its 'exit' is told.
+
+What differs from Node:
+
+- **No memory is shared.** A `SharedArrayBuffer` in a message is a `DataCloneError`, and nothing
+  wakes an `Atomics.wait`.
+- A worker that reaches the bound of its memory ends alone, with `ERR_WORKER_OUT_OF_MEMORY`; Node
+  24 can end the whole program then. The bound is `maxOldGenerationSizeMb` and
+  `maxYoungGenerationSizeMb` together, but at least 8 MB and never more than that of the thread that
+  starts it, which is also the default. The other `resourceLimits` are only told.
+- Messages and output that nobody has taken yet may be as large together, for each channel, as the
+  memory of who sends. Then that thread ends as if its memory were full. Node has no bound.
+- `terminate()` ends what computes and waits, also `spawnSync`, `execSync`, `readSync` and long
+  work of `crypto` and `zlib`. What waits in a call of the system that nothing breaks off, such as
+  opening a pipe that nobody writes to, ends later, and so does the promise. The end of the program
+  waits for its threads 0.2 seconds at most.
+- What a thread writes to 1 and 2 with `fs` goes through its parent, too, not only
+  `process.stdout`.
+- With `SHARE_ENV`, `process.env` of the thread that starts the worker becomes another object: a
+  copy of the reference from before does not see the changes.
+- `process.chdir` in the main thread changes nothing for threads that run already.
+- Of `execArgv`, `--require` and `--import` act; no other option does or is an error. Without
+  `execArgv`, the modules that ran before the main script run in the worker, too.
+- The number of an open file is only one for the thread that opened it, but for 0, 1 and 2. In
+  others it is `EBADF`.
+- `KeyObject`s and `CryptoKey`s cannot be sent.
+- `structuredClone` does not mind what was marked with `markAsUncloneable` or
+  `markAsUntransferable`.
+- `postMessageToThread`, `moveMessagePortToContext`, `locks` and what profiles or measures a worker
+  throw `ERR_METHOD_NOT_IMPLEMENTED`.
+
+What belongs to the whole process: signals come to the main thread only, and `chdir`, `abort`,
+`umask` with a mask and the functions that change the user throw in a worker, as in Node. The
+exit code, `process.title`, the console with its counters, and warnings are those of each thread. A
+terminal that a worker set to raw mode is put right when the worker ends.
+
 ### Modules that cannot act yet
 
 These have the names of Node's, their constants, and classes that programs can
@@ -519,9 +558,6 @@ reject with it. This works:
   `startupSnapshot.isBuildingSnapshot`, and `getHeapStatistics` with what scripts hold and may hold
   (`total_heap_size`, `total_physical_size`, `total_available_size`, `used_heap_size` and
   `heap_size_limit`). Its other numbers are not known and 0.
-- **`worker_threads`**: what the main thread is told of itself,
-  `MessageChannel`, `receiveMessageOnPort` and `setEnvironmentData`. `structuredClone` does not mind what was marked with
-  `markAsUncloneable` or `markAsUntransferable`.
 
 ## Access
 
@@ -542,6 +578,7 @@ model.
 | `network`       | `fetch`, connections of `net` and `http`, looking up names but `localhost`   |
 | `listen`        | servers of `net` and `http`, each port, or all                               |
 | `child_process` | programs of `child_process`, `process.kill` of others, `os.setPriority`      |
+| `worker`        | `Worker` of `worker_threads`                                                |
 
 - `child_process` opens everything to the programs that are started: nothing restricts
   them, and a script can have them do what it may not. `child_process` warns of it when it is
@@ -549,6 +586,8 @@ model.
 - A started `bmux js` or Node is restricted as the script is. As in Node, `NODE_OPTIONS` in its
   environment says so, unless that or the arguments have a `--permission` already. Paths there are
   absolute. What Node 24 does not know (`--allow-net`, `--allow-listen`) is in `BMUX_JS_OPTIONS`.
+- A worker may do what the thread that starts it may, nothing more: its file has to be open, and
+  `env` and `execArgv` change nothing.
 - What is refused throws `ERR_ACCESS_DENIED`, with `permission` and `resource`
   as in Node, and a message that names the option and the setting that open it:
   for modules the project or package, not each file. It does not tell where a

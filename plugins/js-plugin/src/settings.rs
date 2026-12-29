@@ -41,6 +41,10 @@ pub fn read(table: Option<&Value>) -> Result<Settings, String> {
                 settings.allow_child_process = boolean(name, value)?;
                 continue;
             }
+            "allow_worker" => {
+                settings.allow_worker = boolean(name, value)?;
+                continue;
+            }
             "install_allow_sha1" => {
                 settings.install.allow_sha1 = boolean(name, value)?;
                 continue;
@@ -110,7 +114,7 @@ mod tests {
     #[test]
     fn every_setting_is_read() {
         let text = "access = 'restricted'\nallow_fs_read = ['~/a', '/b']\n\
-                    allow_fs_write = ['/c']\nallow_net = true\nallow_child_process = true\n\
+                    allow_fs_write = ['/c']\nallow_net = true\nallow_child_process = true\nallow_worker = true\n\
                     allow_listen = [80, 8443]\ninstall_allow_sha1 = true\ninstall_allow_scripts = ['a@1.0.0']";
         let all = Settings {
             data: None,
@@ -120,6 +124,7 @@ mod tests {
             allow_net: true,
             allow_listen: Ports::Only(vec![80, 8443]),
             allow_child_process: true,
+            allow_worker: true,
             install: InstallSettings {
                 allow_sha1: true,
                 allow_scripts: vec!["a@1.0.0".to_string()],

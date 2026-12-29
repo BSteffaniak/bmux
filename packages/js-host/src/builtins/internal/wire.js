@@ -11,6 +11,8 @@
   const { isArray } = Array;
   const functionText = Function.prototype.toString;
 
+  // A class of ours may write some objects its own way: `[kIsHost](object)` says which.
+  const kIsHost = Symbol("kIsHost");
   const VERSION = 15;
   const code = (text) => text.charCodeAt(0);
   const VIEWS = [["b", Int8Array], ["B", Uint8Array], ["C", Uint8ClampedArray], ["w", Int16Array], ["W", Uint16Array], ["d", Int32Array], ["D", Uint32Array], ["h", globalThis.Float16Array], ["f", Float32Array], ["F", Float64Array], ["?", DataView], ["q", BigInt64Array], ["Q", BigUint64Array]].filter(([, View]) => View);
@@ -145,6 +147,10 @@
       }
       this.#ids.set(value, this.#ids.size);
       if (isView) return this.#view(value);
+      if (this[kIsHost]?.(value)) {
+        this.#tag("\\");
+        return this.#host(value);
+      }
       if (isArray(value) && !types.isProxy(value)) return this.#array(value);
       if (types.isDate(value)) {
         this.#tag("D");
@@ -637,7 +643,7 @@
   }
 
   return {
-    Serializer, Deserializer, DefaultSerializer, DefaultDeserializer,
+    Serializer, Deserializer, DefaultSerializer, DefaultDeserializer, kIsHost,
     serialize(value) {
       const serializer = new DefaultSerializer();
       serializer.writeHeader();

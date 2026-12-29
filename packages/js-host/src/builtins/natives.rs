@@ -181,6 +181,7 @@ fn define_permissions(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
             "net" => &[Need::Network],
             "listen" => &[Need::Listen],
             "child" => &[Need::ChildProcess],
+            "worker" => &[Need::Worker],
             _ => return Ok(Value::Bool(false)),
         };
         let path = match args.get(1) {
@@ -224,6 +225,11 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let held = used.next_multiple_of(1 << 20);
         let parts = vec![number(machine::resident()), number(held), number(used)];
         Ok(list(rt, parts))
+    });
+    // Whether another thread started this one.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "isWorker", 0, move |_, _, _| {
+        Ok(Value::Bool(own.threads.worker.is_some()))
     });
     // The most that scripts may hold: all there is, without a limit.
     let own = Rc::clone(state);

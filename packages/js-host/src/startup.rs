@@ -40,6 +40,12 @@ impl Host {
     ///
     /// * The run ends early (see [`Stop`]): the program does not run then.
     pub fn preload(&mut self, all: &[Preload]) -> Result<(), Stop> {
+        let modules = all.iter();
+        let modules = modules.filter(|one| !matches!(one, Preload::Variables(_)));
+        self.state
+            .threads
+            .preload
+            .replace(modules.cloned().collect());
         for one in all {
             let done = match one {
                 Preload::Variables(path) => self.load_variables(path),

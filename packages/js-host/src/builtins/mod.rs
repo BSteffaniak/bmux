@@ -16,6 +16,7 @@ mod ports;
 mod serve;
 mod sockets;
 pub mod terminals;
+mod threads;
 mod tls;
 mod zlib;
 
@@ -70,8 +71,10 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/async-context",
         include_str!("internal/async-context.js"),
     ),
+    ("internal/broadcast", include_str!("internal/broadcast.js")),
     ("internal/compare", include_str!("internal/compare.js")),
     ("internal/copy", include_str!("internal/copy.js")),
+    ("internal/crossing", include_str!("internal/crossing.js")),
     ("internal/cursor", include_str!("internal/cursor.js")),
     ("internal/deprecate", include_str!("internal/deprecate.js")),
     ("internal/directory", include_str!("internal/directory.js")),
@@ -129,12 +132,17 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/system", include_str!("internal/system.js")),
     ("internal/terminal", include_str!("internal/terminal.js")),
     ("internal/timers", include_str!("internal/timers.js")),
+    (
+        "internal/shared-variables",
+        include_str!("internal/shared-variables.js"),
+    ),
     ("internal/watching", include_str!("internal/watching.js")),
     ("internal/webcrypto", include_str!("internal/webcrypto.js")),
     (
         "internal/web-adapters",
         include_str!("internal/web-adapters.js"),
     ),
+    ("internal/worker", include_str!("internal/worker.js")),
     ("internal/web-fetch", include_str!("internal/web-fetch.js")),
     (
         "internal/web-streams",
@@ -195,6 +203,8 @@ pub struct Builtins {
     contexts: Option<Rooted>,
     /// The functions under `net`.
     sockets: Option<Rooted>,
+    /// The functions under `worker_threads`.
+    threads: Option<Rooted>,
     /// The functions under `zlib` and the compression streams.
     zlib: Option<Rooted>,
 }
@@ -275,7 +285,12 @@ pub fn costly(name: &str) -> &'static [&'static str] {
         "net" => &["Server", "Socket", "Stream"],
         "tls" => &["SecureContext", "Server", "TLSSocket"],
         "tty" => &["ReadStream", "WriteStream"],
-        "worker_threads" => &["MessageChannel", "MessagePort", "receiveMessageOnPort"],
+        "worker_threads" => &[
+            "BroadcastChannel",
+            "MessageChannel",
+            "MessagePort",
+            "receiveMessageOnPort",
+        ],
         _ => &[],
     }
 }
@@ -411,6 +426,9 @@ impl State {
             });
             self.define_kept(rt, object, "sockets", sockets::functions, |all| {
                 &mut all.sockets
+            });
+            self.define_kept(rt, object, "threads", threads::functions, |all| {
+                &mut all.threads
             });
             // The functions of the scripts that pages and programs share.
             for (name, file, source) in [

@@ -25,7 +25,7 @@ pub use image::{Declined, HeapImage, Names};
 pub(crate) use space::FAIL_MID_RESTORE;
 use space::Space;
 use space::Traced;
-pub use space::{AdoptRegion, SpaceOptions, StrUnits};
+pub use space::{AdoptRegion, SpaceOptions, StrUnits, try_reserve};
 
 use crate::object::{
     GeneratorData, MapData, Object, ObjectKind, PrivateElement, PromiseState, Props,

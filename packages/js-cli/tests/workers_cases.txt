@@ -1,0 +1,669 @@
+const { Worker, MessageChannel, BroadcastChannel, SHARE_ENV, receiveMessageOnPort, setEnvironmentData, getEnvironmentData, markAsUntransferable, markAsUncloneable, threadId, isMainThread } = require("worker_threads");
+const shown = (value) => (value instanceof Error ? [value.constructor.name, value.name, value.code, value.message, Object.keys(value).join()] : value);
+const attempt = (act) => { try { return act(); } catch (error) { return [error.name, error.code, error.message]; } };
+// Runs code in a worker and says what is heard of it; resolves when it ended.
+function run(code, options = {}, name = "") {
+  const worker = new Worker(`const { parentPort, workerData, threadId, threadName, isMainThread, resourceLimits, getEnvironmentData, MessageChannel, BroadcastChannel, Worker, SHARE_ENV, receiveMessageOnPort } = require("worker_threads"); const tell = (...all) => parentPort.postMessage(all); ${code}`, { eval: true, ...options });
+  for (const type of ["online", "message", "messageerror", "error"]) worker.on(type, (...all) => console.log(`${name}${type}`, ...all.map(shown)));
+  worker.ended = new Promise((resolve) => worker.on("exit", (code) => { console.log(`${name}exit`, code); resolve(code); }));
+  return worker;
+}
+const heard = (target, type) => new Promise((resolve) => target.once(type, resolve));
+
+### what a worker knows of itself
+(async () => {
+  setEnvironmentData("shared", { a: 1 });
+  const worker = run("tell(isMainThread, threadName, workerData, getEnvironmentData('shared'), threadId > 0, process.argv.slice(1), process.env.X, process.env.Y, process.execArgv, require('worker_threads').parentPort === parentPort)", {
+    name: "own", argv: [1, "b"], env: { X: 7, Y: null }, execArgv: ["--no-warnings"], workerData: { map: new Map([[1, new Date(0)]]), big: 5n, list: [, 1] },
+  });
+  console.log(worker.threadId > 0, worker.threadName, worker.stdin, isMainThread, threadId);
+  await worker.ended;
+  console.log(worker.threadId, worker.threadName, worker.resourceLimits, worker.postMessage("late"), await worker.terminate());
+})();
+---
+true own null true 0
+online
+message [
+  false,
+  'own',
+  {
+    map: Map(1) { 1 => 1970-01-01T00:00:00.000Z },
+    big: 5n,
+    list: [ <1 empty item>, 1 ]
+  },
+  { a: 1 },
+  true,
+  [ '[worker eval]', '1', 'b' ],
+  '7',
+  'null',
+  [ '--no-warnings' ],
+  true
+]
+exit 0
+-1 null {} undefined undefined
+### its code has what evaluated code has
+run("tell(typeof require, typeof module, __filename, __dirname, require.main === module, typeof exports, globalThis === this, process.pid === " + process.pid + ")");
+---
+online
+message [
+  'function',
+  'object',
+  '[worker eval]',
+  '.',
+  false,
+  'object',
+  true,
+  true
+]
+exit 0
+### messages go both ways, in order
+(async () => {
+  const worker = run("parentPort.on('message', (m) => { if (m === 'end') parentPort.close(); else tell(m * 2); })");
+  for (let i = 0; i < 4; i++) worker.postMessage(i);
+  worker.postMessage("end");
+  await worker.ended;
+})();
+---
+online
+message [ 0 ]
+message [ 2 ]
+message [ 4 ]
+message [ 6 ]
+exit 0
+### a worker ends when nothing waits
+(async () => {
+  await run("setTimeout(() => console.log('timer'), 30)").ended;
+  await run("let n = 0; process.once('beforeExit', () => { n++; setTimeout(() => { n++; }, 1); }); process.on('exit', (code) => console.log('exits', code, n))").ended;
+  await run("parentPort.once('message', tell); parentPort.unref(); tell('unref')").ended;
+})();
+---
+online
+timer
+exit 0
+online
+exits 0 2
+exit 0
+online
+message [ 'unref' ]
+exit 0
+### exit codes are its own
+(async () => {
+  await run("process.exitCode = 3").ended;
+  await run("process.on('exit', (code) => console.log('exits', code)); process.exit(5); console.log('no')").ended;
+  await run("process.on('exit', () => { process.exitCode = 9; })").ended;
+  await run("setInterval(() => {}, 1000); setImmediate(() => process.exit())").ended;
+  console.log(process.exitCode);
+})();
+---
+online
+exit 3
+online
+exits 5
+exit 5
+online
+exit 9
+online
+exit 0
+undefined
+### errors
+(async () => {
+  await run("throw new TypeError('one')").ended;
+  await run("class Own extends RangeError {}; const e = new Own('two'); e.code = 'CODE'; e.f = () => 1; e.d = { a: [1] }; throw e").ended;
+  await run("setTimeout(() => { throw new Error('three', { cause: 1 }); }, 1)").ended;
+  await run("throw { a: 1 }").ended;
+  await run("throw null").ended;
+  await run("throw () => 1").ended;
+  await run("Promise.reject(new SyntaxError('four'))").ended;
+  await run("Promise.reject(5)").ended;
+  await run("process.on('exit', (code) => console.log('exits', code)); throw new Error('five')").ended;
+})();
+---
+online
+error [ 'TypeError', 'TypeError', undefined, 'one', '' ]
+exit 1
+online
+error [ 'RangeError', 'RangeError', 'CODE', 'two', 'code,d' ]
+exit 1
+online
+error [ 'Error', 'Error', undefined, 'three', '' ]
+exit 1
+online
+error { a: 1 }
+exit 1
+online
+error null
+exit 1
+online
+error [Function (anonymous)]
+exit 1
+online
+error [ 'SyntaxError', 'SyntaxError', undefined, 'four', '' ]
+exit 1
+online
+error [
+  'Error',
+  'UnhandledPromiseRejection',
+  'ERR_UNHANDLED_REJECTION',
+  'This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "5".',
+  'name,code'
+]
+exit 1
+online
+exits 1
+error [ 'Error', 'Error', undefined, 'five', '' ]
+exit 1
+### the stack of an error comes along
+(async () => {
+  const worker = new Worker("function thrower() { throw new Error('x') }\nthrower()", { eval: true });
+  const error = await heard(worker, "error");
+  console.log(error.stack.includes("Error: x\n") && /at thrower \(\[worker eval\]:1/.test(error.stack), Object.getOwnPropertyDescriptor(error, "stack").enumerable);
+})();
+---
+true false
+### code that cannot be read
+(async () => {
+  const worker = new Worker("let a b", { eval: true });
+  worker.on("online", () => console.log("online"));
+  const [error, code] = await Promise.all([heard(worker, "error"), heard(worker, "exit")]);
+  console.log(error.name, error instanceof SyntaxError, code);
+})();
+---
+online
+SyntaxError true 1
+### a file that is not there
+(async () => {
+  const worker = new Worker("/no/such/file.js");
+  const [error, code] = await Promise.all([heard(worker, "error"), heard(worker, "exit")]);
+  console.log(error.code, error.message.split("\n")[0], code);
+})();
+---
+MODULE_NOT_FOUND Cannot find module '/no/such/file.js' 1
+### a worker hears of its errors first
+(async () => {
+  await run("process.on('uncaughtException', (e, origin) => tell(e.message, origin)); setTimeout(() => {}, 20); throw new Error('mine')").ended;
+  await run("process.on('unhandledRejection', (e) => tell(e)); Promise.reject(1)").ended;
+})();
+---
+online
+message [ 'mine', 'uncaughtException' ]
+exit 0
+online
+message [ 1 ]
+exit 0
+### an error nobody listens to ends the program
+process.on("exit", (code) => console.log("code", code));
+process.on("uncaughtException", (error) => console.log("caught", error.message));
+new Worker("throw new Error('lost')", { eval: true });
+---
+caught lost
+code 0
+### terminate
+(async () => {
+  const busy = run("for (;;);", {}, "busy ");
+  await heard(busy, "online");
+  const all = [busy.terminate(), busy.terminate()];
+  console.log(busy.threadId > 0, await Promise.all(all));
+  const ticks = run("(function f() { process.nextTick(f); })()", {}, "ticks ");
+  await heard(ticks, "online");
+  console.log(await ticks.terminate());
+  const jobs = run("(async () => { for (;;) await 1; })()", {}, "jobs ");
+  await heard(jobs, "online");
+  console.log(await jobs.terminate());
+  const immediates = run("(function f() { setImmediate(f); })()", {}, "immediates ");
+  await heard(immediates, "online");
+  console.log(await immediates.terminate());
+  const idle = run("process.on('exit', () => console.log('never')); setInterval(() => {}, 1000); parentPort.on('message', () => {})", {}, "idle ");
+  await heard(idle, "online");
+  console.log(await idle.terminate());
+  try { idle.postMessage(1); } catch (error) { console.log(error.message); }
+})();
+---
+busy online
+busy exit 1
+true [ 1, 1 ]
+ticks online
+ticks exit 1
+1
+jobs online
+jobs exit 1
+1
+immediates online
+immediates exit 1
+1
+idle online
+idle exit 1
+1
+### terminate at once
+(async () => {
+  const worker = new Worker("console.log('never')", { eval: true });
+  worker.on("exit", (code) => console.log("exit", code));
+  console.log(await worker.terminate());
+})();
+---
+exit 0
+0
+### unref
+const worker = run("setInterval(() => {}, 1000)");
+worker.unref();
+worker.once("online", () => setTimeout(() => console.log("end"), 10));
+setTimeout(() => {}, 300);
+---
+online
+end
+### ref and unref give nothing back
+const worker = run("setTimeout(() => {}, 50)");
+console.log(worker.unref(), worker.ref());
+---
+undefined undefined
+online
+exit 0
+### the end of the program ends it
+const worker = run("process.on('exit', () => console.log('never')); setInterval(() => {}, 1000)");
+worker.on("online", () => setImmediate(() => process.exit()));
+---
+online
+### output
+(async () => {
+  await run("console.log('out'); console.error; process.stdout.write('written\\n'); console.log({ a: 1 }, process.stdout.isTTY, process.stdout.writable)").ended;
+  const { write } = process.stdout;
+  const lines = [];
+  process.stdout.write = (chunk) => { lines.push(String(chunk)); return true; };
+  const worker = new Worker("console.log('through')", { eval: true });
+  await heard(worker, "exit");
+  process.stdout.write = write;
+  console.log(lines);
+})();
+---
+online
+out
+written
+{ a: 1 } undefined true
+exit 0
+[ 'through\n' ]
+### output of its own
+(async () => {
+  const worker = run("console.log('a'); console.error('b'); process.stdout.write('c')", { stdout: true, stderr: true });
+  const read = async (stream) => { let text = ""; for await (const chunk of stream) { if (!Buffer.isBuffer(chunk)) console.log("no buffer"); text += chunk; } return text; };
+  console.log(await Promise.all([read(worker.stdout), read(worker.stderr)]));
+})();
+---
+online
+exit 0
+[ 'a\nc', 'b\n' ]
+### input
+(async () => {
+  const worker = run("process.stdin.on('data', (d) => console.log('got', String(d))).on('end', () => console.log('end'))", { stdin: true });
+  worker.stdin.write("one");
+  setTimeout(() => worker.stdin.end("two"), 20);
+  await worker.ended;
+  await run("process.stdin.on('data', () => {}).on('end', () => console.log('empty'))").ended;
+  console.log(run("").stdin);
+})();
+---
+online
+got one
+got two
+end
+exit 0
+online
+empty
+exit 0
+null
+online
+exit 0
+### moved buffers
+(async () => {
+  const buffer = new ArrayBuffer(8), copied = new Uint8Array([1, 2]);
+  const worker = run("parentPort.once('message', ({ buffer, copied, both }) => { new Uint8Array(buffer)[0] = 7; parentPort.postMessage({ buffer, copied, same: both[0].buffer === both[1].buffer }, [buffer]); })");
+  const shared = new ArrayBuffer(4);
+  worker.postMessage({ buffer, copied, both: [new Uint8Array(shared), new DataView(shared, 1)] }, [buffer]);
+  console.log(buffer.byteLength, buffer.detached, copied.length);
+  await worker.ended;
+  const resizable = new ArrayBuffer(2, { maxByteLength: 8 });
+  await run("workerData.resize(6); tell(workerData.byteLength, workerData.maxByteLength)", { workerData: resizable, transferList: [resizable] }).ended;
+  console.log(resizable.detached);
+})();
+---
+0 true 2
+online
+message {
+  buffer: ArrayBuffer {
+    [Uint8Contents]: <07 00 00 00 00 00 00 00>,
+    [byteLength]: 8
+  },
+  copied: Uint8Array(2) [ 1, 2 ],
+  same: true
+}
+exit 0
+online
+message [ 6, 8 ]
+exit 0
+true
+### what cannot go there
+(async () => {
+  const worker = run("parentPort.once('message', tell)");
+  const post = (value, list) => console.log(attempt(() => worker.postMessage(value, list)));
+  const { port1, port2 } = new MessageChannel(), buffer = new ArrayBuffer(4);
+  post(() => 1);
+  post(Symbol("x"));
+  post(new WeakMap());
+  post({ port2 });
+  post(1, [{}]);
+  post(1, [buffer, buffer]);
+  post({ buffer, f() {} }, [buffer]);
+  console.log(buffer.byteLength, attempt(() => new Worker("", { eval: true, workerData: () => 1 })));
+  markAsUntransferable(buffer);
+  post(buffer, [buffer]);
+  const alone = { a: 1 };
+  markAsUncloneable(alone);
+  post(alone);
+  post({ alone });
+  port1.close();
+  await heard(port2, "close");
+  post(1, [port2]);
+  worker.postMessage("last");
+  await worker.ended;
+})();
+---
+[ 'DataCloneError', 25, '() => 1 could not be cloned.' ]
+[ 'DataCloneError', 25, 'Symbol(x) could not be cloned.' ]
+[ 'DataCloneError', 25, '#<WeakMap> could not be cloned.' ]
+[
+  'DataCloneError',
+  25,
+  'Object that needs transfer was found in message but not listed in transferList'
+]
+[ 'DataCloneError', 25, 'Found invalid value in transferList.' ]
+[
+  'DataCloneError',
+  25,
+  'Transfer list contains duplicate ArrayBuffer'
+]
+[ 'DataCloneError', 25, 'f() {} could not be cloned.' ]
+4 [ 'DataCloneError', 25, '() => 1 could not be cloned.' ]
+[ 'DataCloneError', 25, 'Cannot transfer object of unsupported type.' ]
+[ 'DataCloneError', 25, 'Cannot clone object of unsupported type.' ]
+[ 'DataCloneError', 25, 'Cannot clone object of unsupported type.' ]
+[
+  'DataCloneError',
+  25,
+  'MessagePort in transfer list is already detached'
+]
+online
+message [ 'last' ]
+exit 0
+### clones of objects of the web
+(async () => {
+  const worker = run("parentPort.once('message', async ({ blob, file, error }) => tell(blob.constructor.name, blob.type, await blob.text(), file.name, file.lastModified, await file.text(), error instanceof DOMException, error.name, error.message))");
+  worker.postMessage({ blob: new Blob(["hi"], { type: "text/x" }), file: new File(["f"], "n.txt", { lastModified: 5 }), error: new DOMException("m", "AbortError") });
+  await worker.ended;
+  console.log(attempt(() => worker.postMessage(1)));
+})();
+---
+online
+message [ 'Blob', 'text/x', 'hi', 'n.txt', 5, 'f', true, 'AbortError', 'm' ]
+exit 0
+undefined
+### ports go to other threads
+(async () => {
+  const { port1, port2 } = new MessageChannel();
+  port1.postMessage("before");
+  const worker = run("parentPort.once('message', ({ port }) => { port.on('message', (m) => { port.postMessage(m + '!'); if (m === 'after') port.close(); }); })");
+  port1.on("message", (m) => console.log("port", m));
+  worker.postMessage({ port: port2 }, [port2]);
+  port1.postMessage("after");
+  await heard(port1, "close");
+  console.log("closed");
+  await worker.ended;
+})();
+---
+online
+port before!
+port after!
+closed
+exit 0
+### ports between two workers, and back
+(async () => {
+  const { port1, port2 } = new MessageChannel();
+  const one = run("workerData.port.on('message', (m) => { tell('one', m); workerData.port.close(); }); workerData.port.postMessage('from one')", { workerData: { port: port1 }, transferList: [port1] }, "one ");
+  one.removeAllListeners("exit");
+  await heard(one, "online");
+  const two = run("workerData.once('message', (m) => { tell('two', m); workerData.postMessage('from two'); })", { workerData: port2, transferList: [port2] }, "two ");
+  two.removeAllListeners("exit");
+  await Promise.all([heard(one, "message"), heard(two, "message")]);
+  const { port1: a, port2: b } = new MessageChannel();
+  const three = run("parentPort.postMessage(workerData, [workerData])", { workerData: b, transferList: [b] });
+  three.removeAllListeners("message").removeAllListeners("exit");
+  const back = await heard(three, "message");
+  back.on("message", (m) => { console.log("back", m); back.close(); });
+  a.postMessage("round");
+})();
+---
+one online
+two online
+two message [ 'two', 'from one' ]
+one message [ 'one', 'from two' ]
+online
+back round
+### the end of a thread closes its ports
+(async () => {
+  const { port1, port2 } = new MessageChannel();
+  port1.on("message", (m) => console.log(m));
+  const worker = run("workerData.postMessage('last'); workerData.on('message', () => {}); setTimeout(() => process.exit(), 10)", { workerData: port2, transferList: [port2] });
+  await heard(port1, "close");
+  console.log("closed");
+})();
+---
+online
+last
+closed
+exit 0
+### receiveMessageOnPort
+(async () => {
+  const { port1, port2 } = new MessageChannel();
+  await run("workerData.postMessage({ a: 1 }); workerData.postMessage(2)", { workerData: port2, transferList: [port2] }).ended;
+  console.log(receiveMessageOnPort(port1), receiveMessageOnPort(port1), receiveMessageOnPort(port1));
+})();
+---
+online
+exit 0
+{ message: { a: 1 } } { message: 2 } undefined
+### BroadcastChannel
+(async () => {
+  const channel = new BroadcastChannel("name"), same = new BroadcastChannel("name"), other = new BroadcastChannel("other");
+  console.log(channel.name, channel instanceof EventTarget, globalThis.BroadcastChannel === BroadcastChannel, channel);
+  const all = [];
+  same.onmessage = ({ data, target }) => { all.push(["same", data, target === same]); };
+  other.onmessage = () => console.log("never");
+  const worker = run("const c = new BroadcastChannel('name'); c.onmessage = ({ data }) => { c.postMessage('answer'); c.close(); }; tell('ready')");
+  await heard(worker, "message");
+  channel.onmessage = ({ data }) => { all.push(["heard", data]); };
+  channel.postMessage({ x: 1 });
+  await worker.ended;
+  while (all.length < 3) await new Promise(setImmediate);
+  console.log(all.map((one) => one.join()).sort());
+  for (const one of [channel, same, other]) one.close();
+  console.log(attempt(() => channel.postMessage(1)), attempt(() => new BroadcastChannel()), channel);
+})();
+---
+name true true BroadcastChannel { name: 'name', active: true }
+online
+message [ 'ready' ]
+exit 0
+[ 'heard,answer', 'same,[object Object],true', 'same,answer,true' ]
+[ 'InvalidStateError', 11, 'BroadcastChannel is closed.' ] [
+  'TypeError',
+  'ERR_MISSING_ARGS',
+  'The "name" argument must be specified'
+] BroadcastChannel { name: 'name', active: false }
+### shared variables
+(async () => {
+  process.env.BEFORE = "b";
+  await run("tell(process.env.BEFORE, 'BEFORE' in process.env); process.env.THERE = 1; delete process.env.BEFORE; tell(typeof process.env.THERE, Object.keys(process.env).includes('THERE'))", { env: SHARE_ENV }).ended;
+  console.log(process.env.THERE, process.env.BEFORE, Object.hasOwn(process.env, "BEFORE"));
+  await run("process.env.OWN = 1; tell(process.env.THERE)").ended;
+  console.log(process.env.OWN);
+})();
+---
+online
+message [ 'b', true ]
+message [ 'string', true ]
+exit 0
+1 undefined false
+online
+message [ '1' ]
+exit 0
+undefined
+### what belongs to the process
+run("for (const act of [() => process.chdir('/'), () => process.abort(), () => process.umask(0), () => typeof process.umask(), () => process.on('SIGINT', () => {}) === process, () => process.kill(process.pid, 0), () => process.connected, () => typeof process.send]) { try { tell(act()); } catch (error) { tell(error.name, error.code, error.message); } }");
+---
+online
+message [
+  'TypeError',
+  'ERR_WORKER_UNSUPPORTED_OPERATION',
+  'process.chdir() is not supported in workers'
+]
+message [
+  'TypeError',
+  'ERR_WORKER_UNSUPPORTED_OPERATION',
+  'process.abort() is not supported in workers'
+]
+message [
+  'TypeError',
+  'ERR_WORKER_UNSUPPORTED_OPERATION',
+  'Setting process.umask() is not supported in workers'
+]
+message [ 'number' ]
+message [ true ]
+message [ true ]
+message [ undefined ]
+message [ 'undefined' ]
+exit 0
+### wrong arguments
+for (const [file, options] of [["x.js"], [5], [new URL("http://a/b")], ["file:///x.js"], [new URL("file:///x"), { eval: true }], ["", { eval: true, argv: 1 }], ["", { eval: true, execArgv: 1 }], ["", { eval: true, env: 1 }], ["", { eval: true, name: 5 }]]) console.log(attempt(() => new Worker(file, options)));
+---
+[
+  'TypeError',
+  'ERR_WORKER_PATH',
+  `The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Received "x.js"`
+]
+[
+  'TypeError',
+  'ERR_INVALID_ARG_TYPE',
+  'The "filename" argument must be of type string or an instance of URL. Received type number (5)'
+]
+[
+  'TypeError',
+  'ERR_INVALID_URL_SCHEME',
+  'The URL must be of scheme file'
+]
+[
+  'TypeError',
+  'ERR_WORKER_PATH',
+  'The worker script or module filename must be an absolute path or a relative path starting with \'./\' or \'../\'. Wrap file:// URLs with `new URL`. Received "file:///x.js"'
+]
+[
+  'TypeError',
+  'ERR_INVALID_ARG_VALUE',
+  "The property 'options.eval' must be false when 'filename' is not a string. Received true"
+]
+[
+  'TypeError',
+  'ERR_INVALID_ARG_TYPE',
+  'The "options.argv" property must be an instance of Array. Received type number (1)'
+]
+[
+  'TypeError',
+  'ERR_INVALID_ARG_TYPE',
+  'The "options.execArgv" property must be an instance of Array. Received type number (1)'
+]
+[
+  'TypeError',
+  'ERR_INVALID_ARG_TYPE',
+  'The "options.env" property must be of type object or one of undefined, null, or worker_threads.SHARE_ENV. Received type number (1)'
+]
+[
+  'TypeError',
+  'ERR_INVALID_ARG_TYPE',
+  'The "options.name" property must be of type string. Received type number (5)'
+]
+### a module of an address
+(async () => {
+  const worker = new Worker(new URL("data:text/javascript,import { parentPort } from 'worker_threads'; parentPort.postMessage(typeof require + await 1);"));
+  worker.on("message", (m) => console.log(m)).on("exit", (code) => console.log(code));
+})();
+---
+undefined1
+0
+### workers of workers
+(async () => {
+  await run("const inner = new Worker(\"require('worker_threads').parentPort.postMessage(require('worker_threads').threadId)\", { eval: true }); inner.on('message', (id) => tell(id > threadId)); inner.on('exit', (code) => tell('inner', code))").ended;
+  const outer = run("new Worker('for (;;);', { eval: true }).on('online', () => tell('runs'))", {}, "outer ");
+  await heard(outer, "message");
+  console.log(await outer.terminate());
+})();
+---
+online
+message [ true ]
+message [ 'inner', 0 ]
+exit 0
+outer online
+outer message [ 'runs' ]
+outer exit 1
+1
+### memory of its own
+(async () => {
+  const worker = run("tell(resourceLimits.maxOldGenerationSizeMb, resourceLimits.maxYoungGenerationSizeMb)", { resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 8 } });
+  console.log(worker.resourceLimits.maxOldGenerationSizeMb, worker.resourceLimits.stackSizeMb);
+  await worker.ended;
+})();
+---
+64 4
+online
+message [ 64, 8 ]
+exit 0
+### many at once
+(async () => {
+  const all = Array.from({ length: 12 }, (_, i) => new Worker("const { parentPort, workerData } = require('worker_threads'); let n = 0; for (let i = 0; i < 1e5; i++) n += i % (workerData + 1); parentPort.postMessage([workerData, n]);", { eval: true, workerData: i }));
+  const answers = await Promise.all(all.map((worker) => heard(worker, "message")));
+  console.log(answers.map(([i, n]) => `${i}:${n}`).join(" "));
+})();
+
+---
+0:0 1:50000 2:99999 3:150000 4:200000 5:249996 6:299995 7:350000 8:399996 9:450000 10:499995 11:549984
+### the end of a channel comes after what was not taken
+(async () => {
+  const later = () => new Promise((resolve) => setTimeout(resolve, 50));
+  for (const code of [undefined, "workerData.postMessage(1); workerData.close()", "workerData.postMessage(1)"]) {
+    const { port1, port2 } = new MessageChannel();
+    port1.on("close", () => console.log("closed"));
+    if (code === undefined) {
+      port2.postMessage(1);
+      port2.close();
+    } else await run(code, { workerData: port2, transferList: [port2] }).ended;
+    await later();
+    console.log(receiveMessageOnPort(port1), receiveMessageOnPort(port1));
+    await later();
+  }
+  const { port1, port2 } = new MessageChannel();
+  port2.postMessage(1);
+  port1.on("close", () => console.log("own close"));
+  port1.close();
+  await later();
+  const other = new MessageChannel();
+  other.port1.on("close", () => console.log("never"));
+  other.port2.postMessage(1);
+  other.port2.close();
+})();
+---
+{ message: 1 } undefined
+closed
+online
+exit 0
+{ message: 1 } undefined
+closed
+online
+exit 0
+{ message: 1 } undefined
+closed
+own close

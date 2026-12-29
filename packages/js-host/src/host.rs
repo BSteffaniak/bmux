@@ -32,6 +32,7 @@ use crate::schedule::Shapes;
 use crate::system::{Stream, System};
 use crate::timers::{Callback, Timer, Timers, delay};
 use crate::typescript::{self, Code, Unread};
+use crate::workers::Threads;
 use crate::works::Works;
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -46,6 +47,8 @@ const MAX_CALL_DEPTH: usize = 10_000;
 const REPORT_TIME: Duration = Duration::from_secs(1);
 /// How often waiting for work on other threads looks for an interrupt.
 const WORK_INTERVAL: Duration = Duration::from_millis(20);
+/// The same where an interrupt wakes it.
+const LONG_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// Runs `f` on a thread with the native stack scripts may use, and tells the engine so.
 ///
@@ -151,6 +154,8 @@ pub struct State {
     pub heap_bytes: Option<usize>,
     /// The working directory at the start.
     pub directory: PathBuf,
+    /// This thread among those of the program.
+    pub threads: Threads,
     /// What `process.chdir` made of it.
     pub current: RefCell<PathBuf>,
     pub resolver: Resolver<ModuleFiles>,
@@ -350,25 +355,43 @@ pub struct Host {
     pub(crate) main: Option<Rooted>,
 }
 
+/// The engine for a script.
+fn runtime(machine: &Rc<Machine>, options: &HostOptions) -> Runtime {
+    let clock = Rc::clone(machine);
+    let mut rt = Runtime::new(RuntimeOptions {
+        max_heap_bytes: options.limits.heap_bytes,
+        max_call_depth: MAX_CALL_DEPTH,
+        clock: Some(Box::new(move || clock.wall_ms())),
+        time_zone: machine.time_zone(),
+        ..RuntimeOptions::default()
+    });
+    if options.gc_interval.is_some() {
+        rt.set_gc_interval(options.gc_interval);
+    }
+    rt.set_random_seed(machine.random_seed());
+    rt.set_rejection_tracking(true);
+    rt.set_stacks_replaced(true);
+    rt
+}
+
 impl Host {
     /// A host for one program.
     #[must_use]
     pub fn new(system: Rc<dyn System>, options: &HostOptions) -> Self {
-        let machine = Rc::new(Machine::new(system, &options.access, &options.directory));
-        let clock = Rc::clone(&machine);
-        let mut rt = Runtime::new(RuntimeOptions {
-            max_heap_bytes: options.limits.heap_bytes,
-            max_call_depth: MAX_CALL_DEPTH,
-            clock: Some(Box::new(move || clock.wall_ms())),
-            time_zone: machine.time_zone(),
-            ..RuntimeOptions::default()
+        Self::on_thread(system, options, Threads::new(options))
+    }
+
+    /// A host for one thread of a program.
+    pub(crate) fn on_thread(
+        system: Rc<dyn System>,
+        options: &HostOptions,
+        threads: Threads,
+    ) -> Self {
+        let machine = Rc::new(match threads.may.take() {
+            Some(may) => Machine::of_thread(system, may, &options.directory),
+            None => Machine::new(system, &options.access, &options.directory),
         });
-        if options.gc_interval.is_some() {
-            rt.set_gc_interval(options.gc_interval);
-        }
-        rt.set_random_seed(machine.random_seed());
-        rt.set_rejection_tracking(true);
-        rt.set_stacks_replaced(true);
+        let mut rt = runtime(&machine, options);
         let state = Rc::new_cyclic(|me| State {
             me: Weak::clone(me),
             listeners_of: RefCell::default(),
@@ -391,6 +414,7 @@ impl Host {
             channel: RefCell::default(),
             evaluated_code: RefCell::default(),
             heap_bytes: options.limits.heap_bytes,
+            threads,
             directory: options.directory.clone(),
             current: RefCell::new(options.directory.clone()),
             console: RefCell::default(),
@@ -557,10 +581,22 @@ impl Host {
     ///
     /// * The run ends early (see [`Stop`]).
     pub fn run_code(&mut self, code: &str) -> Result<(), Stop> {
-        self.state.evaluated_code.replace(Some(code.to_string()));
         let (script, module) = self.code_names();
+        if self.state.threads.worker.is_none() {
+            self.state.evaluated_code.replace(Some(code.to_string()));
+        }
         match self.start_code(code, &script, &module) {
             Ok(()) | Err(Stop::Handled) => self.run_event_loop(),
+            Err(stop) => Err(stop),
+        }
+    }
+
+    /// Runs the text of a module, whose address is `name`, to the end of its event loop.
+    pub(crate) fn run_module(&mut self, code: &str, name: &str) -> Result<(), Stop> {
+        let code = Rc::new(Code::plain(code.to_string()));
+        match self.start(&code, Script::Text(name), name, Some(Kind::Module)) {
+            Ok(None) | Err(Stop::Handled) => self.run_event_loop(),
+            Ok(Some(error)) => Err(Self::not_compiled(&code, error, name)),
             Err(stop) => Err(stop),
         }
     }
@@ -662,10 +698,15 @@ impl Host {
 
     /// The names of code from the command line: as a script and as a module.
     fn code_names(&self) -> (String, String) {
-        let module = path_to_url(&self.state.directory.join("[eval]"));
+        let name = if self.state.threads.worker.is_some() {
+            "[worker eval]"
+        } else {
+            "[eval]"
+        };
+        let module = path_to_url(&self.state.directory.join(name));
         (
-            "[eval]".to_string(),
-            module.map_or_else(|| "[eval]".to_string(), |url| url.href().to_string()),
+            name.to_string(),
+            module.map_or_else(|| name.to_string(), |url| url.href().to_string()),
         )
     }
 
@@ -1066,8 +1107,13 @@ impl Host {
     }
 
     fn run_rounds(&mut self) -> Result<(), Stop> {
+        let interrupt = self.rt.interrupt_handle();
         // Timers that nothing waits for are not called at the end, even when they are due.
         while self.goes_on() {
+            // Each round may be too short for the engine to look.
+            if interrupt.swap(false, Ordering::Relaxed) {
+                return Err(Stop::Interrupted);
+            }
             self.run_round()?;
             if self.state.timers.borrow().has_immediates() {
                 continue;
@@ -1132,13 +1178,19 @@ impl Host {
         let now = Instant::now();
         let start = self.state.machine.elapsed();
         let interrupt = self.rt.interrupt_handle();
+        // Who interrupts a worker also wakes it. So idle ones sleep.
+        let interval = match self.deadline {
+            _ if self.state.threads.worker.is_none() => WORK_INTERVAL,
+            Some(at) => at.saturating_duration_since(now),
+            None => LONG_INTERVAL,
+        };
         loop {
-            let left = duration.saturating_sub(now.elapsed());
-            if self.state.works.wait(left.min(WORK_INTERVAL)) {
-                return Ok(());
-            }
             if interrupt.swap(false, Ordering::Relaxed) {
                 return Err(Stop::Interrupted);
+            }
+            let left = duration.saturating_sub(now.elapsed());
+            if self.state.works.wait(left.min(interval)) {
+                return Ok(());
             }
             if self.deadline.is_some_and(|at| Instant::now() >= at) {
                 return Err(self.run_time_over());
@@ -1167,6 +1219,7 @@ impl Host {
             Err(Stop::Time(_) | Stop::Memory(_) | Stop::Interrupted)
         );
         let code = self.last_words(result);
+        self.state.threads.stop();
         self.state.machine.signals().forget_all();
         self.state.machine.restore_terminals();
         self.state.works.end(&self.rt, &self.state, !ended);
@@ -1174,6 +1227,7 @@ impl Host {
     }
 
     fn last_words(&mut self, result: Result<(), Stop>) -> u8 {
+        let is_memory = matches!(result, Err(Stop::Memory(_)));
         let (code, report) = match result {
             Ok(()) | Err(Stop::Handled) => {
                 let process = self.process.clone();
@@ -1184,6 +1238,10 @@ impl Host {
                 match code {
                     Ok(code) | Err(Stop::Exit(code)) => return code,
                     Err(Stop::Error(report)) => (1, report),
+                    Err(Stop::Memory(report)) => {
+                        self.tell_end(report, true);
+                        return 1;
+                    }
                     Err(_) => return 1,
                 }
             }
@@ -1197,10 +1255,7 @@ impl Host {
                     .to_string(),
             ),
         };
-        let _ = self
-            .state
-            .machine
-            .write(Stream::Err, format!("{report}\n").as_bytes());
+        self.tell_end(report, is_memory);
         if code == 1 || code == 13 {
             return self.exiting(code);
         }
@@ -1306,6 +1361,7 @@ fn complete_later(rt: &mut Runtime, state: &Rc<State>, prelude: Option<&Rooted>,
 /// ([`bmux_web_scripts::STREAM_CLASSES`] are too.)
 const LATE_GLOBALS: &[(&str, &str, bool)] = &[
     ("Blob", "internal/web-fetch", false),
+    ("BroadcastChannel", "internal/broadcast", false),
     ("Buffer", "buffer", false),
     ("Crypto", "internal/webcrypto", false),
     ("CustomEvent", "internal/small-globals", false),

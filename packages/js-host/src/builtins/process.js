@@ -198,7 +198,8 @@
   const signalOf = (name) => (typeof name === "string" && name.startsWith("SIG") ? system().signals[name] : undefined);
   process.on("newListener", (name) => {
     const number = signalOf(name);
-    if (number === undefined) return;
+    // Signals come to the main thread.
+    if (number === undefined || natives.isWorker()) return;
     const known = caught.get(number);
     if (known) {
       known.names.add(name);
@@ -281,7 +282,21 @@
       return true;
     }
     process.emit("uncaughtExceptionMonitor", error, origin);
-    return process.emit("uncaughtException", error, origin);
+    if (process.emit("uncaughtException", error, origin)) return true;
+    if (natives.isWorker()) {
+      // As in Node, whoever listens for the end hears of it first.
+      if (!process._exiting) {
+        process._exiting = true;
+        process.exitCode = 1;
+        try {
+          process.emit("exit", 1);
+        } catch {
+          // The first error is told.
+        }
+      }
+      require("internal/worker").failed(error);
+    }
+    return false;
   }
 
   natives.hooks({
@@ -298,11 +313,12 @@
     uncaught: (error) => uncaught(error, "uncaughtException"),
     unhandled(reason, promise) {
       if (process.emit("unhandledRejection", reason, promise)) return true;
-      if (process.listenerCount("uncaughtException") === 0 && process.listenerCount("uncaughtExceptionMonitor") === 0 && capture === null) return false;
+      if (!natives.isWorker() && process.listenerCount("uncaughtException") === 0 && process.listenerCount("uncaughtExceptionMonitor") === 0 && capture === null) return false;
       let error = reason;
       if (!(reason instanceof Error)) {
-        error = fail(Error, "ERR_UNHANDLED_REJECTION", 'This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). '
-          + `The promise rejected with the reason "${natives.inspect(reason)}".`);
+        const message = 'This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). '
+          + `The promise rejected with the reason "${natives.inspect(reason)}".`;
+        error = Object.assign(new Error(message), { name: "UnhandledPromiseRejection", code: "ERR_UNHANDLED_REJECTION" });
       }
       return uncaught(error, "unhandledRejection");
     },

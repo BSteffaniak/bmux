@@ -20,7 +20,7 @@ press Up Up
 expect --text 'Command? look'
 press Down
 expect --text 'Command? take lamp'
-press C-Left
+press M-b
 type 'the '
 resize 50x18
 expect --text 'Command? take the lamp'

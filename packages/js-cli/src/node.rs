@@ -116,7 +116,9 @@ fn kind(name: &str) -> Kind {
         "--throw-deprecation" => Kind::Flag(Flag::Set("throwDeprecation")),
         "--trace-deprecation" => Kind::Flag(Flag::Set("traceDeprecation")),
         "--trace-warnings" => Kind::Flag(Flag::Set("traceProcessWarnings")),
-        "--permission" | "--allow-net" | "--allow-child-process" => Kind::Flag(Flag::Access),
+        "--permission" | "--allow-net" | "--allow-child-process" | "--allow-worker" => {
+            Kind::Flag(Flag::Access)
+        }
         "--allow-fs-read" | "--allow-fs-write" => Kind::Value(Valued::Access),
 
         "-c" | "--check" => Kind::Refused("it does not check a file without running it"),
@@ -174,7 +176,7 @@ const WITH_VALUES: [&str; 19] = [
 ];
 
 /// Others that change nothing here.
-const WITHOUT_EFFECT: [&str; 45] = [
+const WITHOUT_EFFECT: [&str; 44] = [
     "--enable-source-maps",
     "--pending-deprecation",
     "--abort-on-uncaught-exception",
@@ -194,7 +196,6 @@ const WITHOUT_EFFECT: [&str; 45] = [
     "--allow-addons",
     "--allow-inspector",
     "--allow-wasi",
-    "--allow-worker",
     "--openssl-legacy-provider",
     "--openssl-shared-config",
     "--strip-types",

@@ -96,8 +96,14 @@ impl System for Pretend {
 
 /// The public methods of [`Machine`], and whether their description names a permission.
 fn methods() -> BTreeMap<String, bool> {
-    let source = concat!(include_str!("../machine.rs"), include_str!("files.rs"));
-    let source = source.split("impl Machine {").skip(1);
+    let sources = [
+        include_str!("../machine.rs"),
+        include_str!("files.rs"),
+        include_str!("threads.rs"),
+    ];
+    let source = sources
+        .iter()
+        .flat_map(|source| source.split("impl Machine {").skip(1));
     let mut found = BTreeMap::new();
     let mut described = String::new();
     for line in source.flat_map(str::lines).map(str::trim) {
@@ -130,6 +136,7 @@ fn methods() -> BTreeMap<String, bool> {
 fn needed(name: &str) -> Need {
     match name {
         "kill" | "set_priority" | "spawn" => Need::ChildProcess,
+        "start_thread" => Need::Worker,
         "network" | "connecting" | "look_up" => Need::Network,
         "listen" | "serve" => Need::Listen,
         "make_directory" | "make_directories" | "remove_directory" | "remove_file"
@@ -267,6 +274,13 @@ fn a_plan() -> super::children::Plan {
     }
 }
 
+fn denied(failure: Failure) -> crate::access::Denied {
+    match failure {
+        Failure::Denied(denied) => denied,
+        Failure::System(error) => panic!("not denied: {error}"),
+    }
+}
+
 #[test]
 fn every_method_that_needs_a_permission_refuses_without() {
     let system = Rc::new(Pretend {
@@ -282,10 +296,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
     machine.program_file(Path::new("/p/main.js")).unwrap();
     let other = Path::new("/p/other.js");
 
-    let failed = |failure: Failure| match failure {
-        Failure::Denied(denied) => denied,
-        Failure::System(error) => panic!("not denied: {error}"),
-    };
+    let failed = denied;
     let mut parent = 1;
     if parent == i32::try_from(std::process::id()).unwrap() {
         parent = 2;
@@ -308,6 +319,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             machine.set_priority(i32::MAX, 0).unwrap_err(),
         ),
         ("spawn", failed(machine.spawn(&a_plan()).err().unwrap())),
+        ("start_thread", machine.start_thread(|| {}).unwrap_err()),
     ];
     let refused: Vec<_> = refused.into_iter().chain(files_refused(&machine)).collect();
     assert!(system.read.borrow().is_empty());
@@ -333,6 +345,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
     assert_eq!(
         free.map(|(name, _)| name).collect::<Vec<_>>(),
         [
+            "allowance",
             "close",
             "cut_open",
             "elapsed",
@@ -345,7 +358,9 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "is_written_at_once",
             "keep",
             "may_wait",
+            "needs",
             "new",
+            "of_thread",
             "own_manifest",
             "permits",
             "priority",

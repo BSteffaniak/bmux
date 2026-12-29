@@ -17,6 +17,7 @@ pub mod signals;
 pub mod sockets;
 pub mod tasks;
 mod terminal;
+pub mod threads;
 pub mod tls;
 pub mod trust;
 pub mod watch;
@@ -89,11 +90,19 @@ impl std::fmt::Display for Failure {
 }
 
 /// The program that runs.
+#[derive(Clone)]
 struct Program {
     /// Its file, without links, if it is in one: it may always read that.
     file: Option<PathBuf>,
     /// The directory of the project it belongs to.
     project: Option<PathBuf>,
+}
+
+/// What another thread of the program may do: as much as the one that starts it.
+pub struct Allowance {
+    permissions: Option<Permissions>,
+    links: [Vec<PathBuf>; 2],
+    program: Option<Program>,
 }
 
 /// The operating system, as far as a script may use it.
@@ -113,6 +122,8 @@ pub struct Machine {
     /// Where a program that is in no file runs.
     directory: PathBuf,
     program: OnceCell<Program>,
+    /// A script started it: its file is not one that the person named.
+    is_thread: bool,
 }
 
 impl Machine {
@@ -167,10 +178,33 @@ impl Machine {
             worker: OnceCell::new(),
             directory: directory.to_path_buf(),
             program: OnceCell::new(),
+            is_thread: false,
         }
     }
 
     // ---------- What needs no permission ----------
+
+    /// The same for another thread of a program. Needs nothing.
+    pub fn of_thread(system: Rc<dyn System>, may: Allowance, directory: &Path) -> Self {
+        let machine = Self::new(system, &Access::Open, directory);
+        Self {
+            permissions: may.permissions,
+            links: may.links,
+            program: may.program.map_or_else(OnceCell::new, OnceCell::from),
+            is_thread: true,
+            ..machine
+        }
+    }
+
+    /// What the script may do, for a thread that it starts: links are not looked up again, so
+    /// what the script changed since opens nothing. Needs nothing.
+    pub fn allowance(&self) -> Allowance {
+        Allowance {
+            permissions: self.permissions.clone(),
+            links: self.links.clone(),
+            program: self.is_restricted().then(|| self.program().clone()),
+        }
+    }
 
     /// Writes to the program's own output. Needs nothing: that is what the person sees.
     pub fn write(&self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
@@ -220,8 +254,11 @@ impl Machine {
     }
 
     /// The real path of the program's file `path`, which it may read from now on. Needs nothing:
-    /// the person named it.
-    pub fn program_file(&self, path: &Path) -> io::Result<PathBuf> {
+    /// the person named it. (That of a thread has to be open.)
+    pub fn program_file(&self, path: &Path) -> Result<PathBuf, Failure> {
+        if self.is_thread {
+            return self.canonicalize(path);
+        }
         let file = self.system.canonicalize(path)?;
         if self.is_restricted() {
             // The first program stays the one that the rest belongs to.
@@ -337,6 +374,11 @@ impl Machine {
         self.permissions.is_some()
     }
 
+    /// Fails if the script may not do `need` at all. Needs nothing.
+    pub fn needs(&self, need: Need) -> Result<(), Denied> {
+        self.need(need)
+    }
+
     /// The options that restrict another run as this one (see [`Permissions::options`]). Needs
     /// nothing.
     pub fn restrictions(&self) -> Option<[String; 2]> {
@@ -352,6 +394,7 @@ impl Machine {
             (Need::Network, _) => permissions.network,
             (Need::Listen, _) => permissions.listen.holds(None),
             (Need::ChildProcess, _) => permissions.child_process,
+            (Need::Worker, _) => permissions.worker,
             (_, Some(path)) => self.reach(need, path).is_ok(),
             (Need::Read, None) => permissions.read.contains(&Place::Everywhere),
             (Need::Write, None) => permissions.write.contains(&Place::Everywhere),

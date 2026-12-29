@@ -318,6 +318,11 @@ impl Works {
         (id, self.pool.signal(id))
     }
 
+    /// What makes number `id` tell the script something, from any thread.
+    pub fn signal_of(&self, id: u64) -> Signal {
+        self.pool.signal(id)
+    }
+
     /// A number for [`Self::last`] that only [`Self::tell`] signals.
     pub fn number(&self) -> u64 {
         let id = self.next.get();

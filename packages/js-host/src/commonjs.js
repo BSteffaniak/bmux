@@ -244,9 +244,9 @@
     },
     // What modules of the code on the command line have as parameters.
     evaluated(filename) {
-      const module = new Module("[eval]", undefined);
+      const module = new Module(filename.slice(filename.lastIndexOf("[")), undefined);
       locate(module, filename);
-      return { exports: module.exports, module, require: makeRequire(module), __filename: "[eval]", __dirname: "." };
+      return { exports: module.exports, module, require: makeRequire(module), __filename: module.id, __dirname: "." };
     },
     // The values of the exports that an `import` of the file sees, `names` after the two that
     // are always there.

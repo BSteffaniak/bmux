@@ -34,6 +34,8 @@ pub struct Cli {
     pub allow_listen: Vec<String> [.long().value_name("PORT").num_args(0, 1).require_equals(true).default_missing_value(ANY)],
     /// Let a restricted script run programs and act on other processes.
     pub allow_child_process: bool [.long()],
+    /// Let a restricted script run others on threads, which may do what it may.
+    pub allow_worker: bool [.long()],
     /// With `run NAME`: let `node` be the installed Node in the script, not `bmux js`.
     pub installed_node: bool [.long()],
     /// The script file (.js, .mjs, .cjs, .jsx, or TypeScript: .ts, .mts, .cts, .tsx) and its arguments.
@@ -124,6 +126,7 @@ impl Cli {
         self.allow_net |= more.allow_net;
         self.allow_listen.extend(more.allow_listen);
         self.allow_child_process |= more.allow_child_process;
+        self.allow_worker |= more.allow_worker;
         Ok(())
     }
 
@@ -135,6 +138,7 @@ impl Cli {
             ("--allow-net", self.allow_net),
             ("--allow-listen", !self.allow_listen.is_empty()),
             ("--allow-child-process", self.allow_child_process),
+            ("--allow-worker", self.allow_worker),
         ];
         let settings = settings.permissions(around)?;
         let by_settings = settings.is_some();
@@ -169,6 +173,7 @@ impl Cli {
             });
         }
         all.child_process |= self.allow_child_process;
+        all.worker |= self.allow_worker;
         all.by_settings = by_settings;
         all.home.clone_from(&around.home);
         Ok(Access::Restricted(all))
@@ -360,7 +365,8 @@ mod tests {
         assert!(matches!(access(&[], &open), Ok(Access::Open)));
         let nothing = restricted(&["--permission"], &open);
         assert!(nothing.read.is_empty() && nothing.write.is_empty());
-        assert!(!nothing.network && !nothing.child_process && !nothing.by_settings);
+        assert!(!nothing.network && !nothing.child_process && !nothing.worker);
+        assert!(!nothing.by_settings);
         for flag in [
             "--allow-fs-read=/x",
             "--allow-fs-write=/x",
@@ -368,6 +374,7 @@ mod tests {
             "--allow-listen",
             "--allow-listen=80",
             "--allow-child-process",
+            "--allow-worker",
         ] {
             let error = access(&[flag], &open).unwrap_err();
             assert!(error.contains("needs --permission"), "{error}");
@@ -433,7 +440,7 @@ mod tests {
             let same = restricted(permission, &settings);
             assert!(same.by_settings);
             assert_eq!(same.read, [under("/home/me/data")]);
-            assert!(same.write.is_empty() && !same.network && !same.child_process);
+            assert!(same.write.is_empty() && !same.network && !same.child_process && !same.worker);
         }
         let more = restricted(
             &[
@@ -443,6 +450,7 @@ mod tests {
                 "*",
                 "--allow-net",
                 "--allow-child-process",
+                "--allow-worker",
             ],
             &settings,
         );
@@ -451,7 +459,7 @@ mod tests {
             [under("/home/me/data"), under("/work/here"), under("/there")]
         );
         assert_eq!(more.write, [Place::Everywhere]);
-        assert!(more.network && more.child_process);
+        assert!(more.network && more.child_process && more.worker);
         let error = access(&["--allow-fs-read=a*"], &settings).unwrap_err();
         assert!(error.starts_with("--allow-fs-read: 'a*'"), "{error}");
         assert!(access(&["--allow-fs-read="], &settings).is_err());

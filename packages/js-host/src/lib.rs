@@ -31,6 +31,7 @@ mod startup;
 mod system;
 mod timers;
 mod typescript;
+mod workers;
 mod works;
 
 pub use access::{Access, Permissions, Place, Ports};

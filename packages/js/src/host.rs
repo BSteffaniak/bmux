@@ -397,6 +397,30 @@ impl Runtime {
         Ok(Value::Object(g))
     }
 
+    /// An `ArrayBuffer` of bytes that are given away. It can be resized if it has a `max`.
+    ///
+    /// # Errors
+    ///
+    /// * They exceed the buffer limit.
+    pub fn new_array_buffer_of(&mut self, bytes: Vec<u8>, max: Option<usize>) -> JsResult<Value> {
+        let buffer = self.buffer_of(bytes)?;
+        if let Some(b) = self.buffer_mut(buffer) {
+            b.max_len = max;
+        }
+        Ok(Value::Object(buffer))
+    }
+
+    /// The bytes of an `ArrayBuffer`, and up to where it can be resized, which it then has no
+    /// longer: it is detached. `None` for what is none, is shared or was detached before.
+    pub fn take_array_buffer(&mut self, value: &Value) -> Option<(Vec<u8>, Option<usize>)> {
+        let Value::Object(g) = value else {
+            return None;
+        };
+        let buffer = self.buffer_mut(*g).filter(|b| !b.shared && !b.detached)?;
+        buffer.detached = true;
+        Some((std::mem::take(&mut buffer.bytes), buffer.max_len))
+    }
+
     /// The bytes viewed by a typed array or `DataView`, or held by an `ArrayBuffer`.
     #[must_use]
     pub fn view_bytes(&self, value: &Value) -> Option<Vec<u8>> {

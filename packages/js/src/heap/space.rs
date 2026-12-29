@@ -516,6 +516,20 @@ const fn cell_bytes_of<T>() -> usize {
     (HEADER + std::mem::size_of::<T>()).div_ceil(GRANULE) * GRANULE
 }
 
+/// Whether the system grants the address space that a heap needs at least, for those who want an
+/// error: a [`Runtime`](crate::Runtime) without it panics.
+///
+/// # Errors
+///
+/// * It does not; the error says why.
+pub fn try_reserve() -> Result<(), String> {
+    let reservation = ReservationOptions::new(MIN_CAGE)
+        .granule(REGION_BYTES)
+        .alignment(REGION_BYTES);
+    let cage: Result<Reservation, _> = Reservation::with_options(&reservation);
+    cage.map(drop).map_err(|error| error.to_string())
+}
+
 /// Reserves the largest cage the system grants, from `options.max_bytes` down to 64 MiB.
 fn reserve(options: SpaceOptions) -> Reservation {
     let mut size = options.max_bytes.clamp(MIN_CAGE, MAX_CAGE) / REGION_BYTES * REGION_BYTES;

@@ -277,7 +277,8 @@ impl State {
             Url::parse(referrer).ok()
         };
         // Node's modules are the same from everywhere, also where there is no working directory.
-        if base.is_none()
+        let is_other = |base: &Url| base.protocol() != "file:";
+        if base.as_ref().is_none_or(is_other)
             && let Ok(found @ Resolved::Builtin(_)) =
                 self.resolver.require(specifier, &self.directory)
         {

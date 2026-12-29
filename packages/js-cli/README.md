@@ -240,6 +240,7 @@ and keys. `--permission` closes that, and other options open parts of it again:
 | `--allow-net`           | the network                                                     |
 | `--allow-listen=PORT`   | being a server on that port; without `=PORT`, on any            |
 | `--allow-child-process` | running programs, and acting on other processes                 |
+| `--allow-worker`        | running other scripts on threads, which may do what it may      |
 
 ```sh
 bmux js --permission --allow-fs-read=. script.js
@@ -265,6 +266,7 @@ allow_fs_write = []
 allow_net = false
 allow_listen = false # or true, or a list: [3000, 8443]
 allow_child_process = false
+allow_worker = false
 install_allow_sha1 = false # see "Installing packages"
 ```
 

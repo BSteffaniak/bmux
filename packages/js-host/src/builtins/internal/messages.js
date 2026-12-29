@@ -1,5 +1,6 @@
-// `MessageChannel`, `MessagePort` and `MessageEvent`. Both ends are in this program: there are no
-// other threads.
+// `MessageChannel`, `MessagePort` and `MessageEvent`. While both ends are in this thread, messages
+// are values in its memory. An end that goes to another thread, and then its peer, have the `half` of
+// a channel of the host (`internal/crossing`).
 (function (natives, require) {
   "use strict";
   const { fail } = require("internal/errors");
@@ -39,9 +40,9 @@
   finish(MessageEvent, "MessageEvent", ["data", "origin", "lastEventId", "source", "ports"]);
 
   // An end of a channel, whichever object has it: `queue` has what came and nobody took,
-  // `{ data, ports }` or `CLOSE`. `id` is the event loop's number for it, while it has one.
+  // `{ data, ports }` or `CLOSE`, and `half` what came from another thread since. `id` is the event loop's number for it, while it has one.
   const CLOSE = { data: undefined, ports: [] };
-  const newEnd = () => ({ wrapper: undefined, peer: undefined, queue: [], id: undefined, isStarted: false, isClosed: false, isKept: false });
+  const newEnd = () => ({ wrapper: undefined, peer: undefined, half: undefined, queue: [], id: undefined, isStarted: false, isClosed: false, isKept: false });
   // Has the event loop call `deliver` once for each of what waits.
   function wake(end, count = 1) {
     if (end.id === undefined) {
@@ -56,27 +57,89 @@
     if (end.id === undefined && isKept) wake(end, 0);
     if (end.id !== undefined) natives.keepPort(end.id, isKept);
   }
+  const threads = natives.threads;
+  let crossing;
+  const cross = () => crossing ??= require("internal/crossing");
+  // Has the event loop tell of what comes from another thread.
+  function hear(end) {
+    if (end.id === undefined) wake(end, 0);
+    threads().hear(end.half, end.id);
+  }
+  // The next message, if there is one. What cannot be read is one with an `error`.
+  function next(end) {
+    if (end.queue.length > 0) return end.queue.shift();
+    if (end.half === undefined) return undefined;
+    const letter = threads().receive(end.half);
+    if (letter === undefined) return undefined;
+    if (letter === null) return CLOSE;
+    try {
+      return cross().open(letter, kit);
+    } catch (error) {
+      return { data: error, ports: [], error };
+    }
+  }
+  // Takes the end of `port` out of it, for another thread.
+  function giveHalf(port) {
+    const end = giveEnd(port);
+    if (end.id !== undefined) natives.closePort(end.id);
+    end.id = undefined;
+    if (end.half === undefined) {
+      const [here, there] = threads().pair();
+      const { peer, queue } = end;
+      for (const message of queue) if (message !== CLOSE) threads().send(here, ...cross().pack(message.data, message.ports, kit));
+      end.half = there;
+      if (peer === undefined) threads().close(here);
+      else {
+        peer.peer = undefined;
+        peer.half = here;
+        hear(peer);
+      }
+    }
+    return end.half;
+  }
+  // For `internal/crossing`.
+  const kit = {
+    isPort: (value) => endOf(value) !== undefined,
+    isClosed: (port) => endOf(port).isClosed,
+    give: giveHalf,
+    portOf(half) {
+      const end = newEnd();
+      end.half = half;
+      const port = new MessagePort(secret, end);
+      hear(end);
+      return port;
+    },
+  };
+  // Whether nothing comes any more but the end, which each port hears of, also if it did not start.
+  function isOver(end) {
+    if (end.queue.length > 0) return end.queue[0] === CLOSE;
+    return end.half !== undefined && threads().isClosed(end.half) && threads().waiting(end.half) === 1;
+  }
+  function tellEnd(end) {
+    keep(end, true);
+    wake(end);
+  }
   function send(end, message) {
     if (end.isClosed) return;
     end.queue.push(message);
-    if (message === CLOSE) keep(end, true);
-    if (end.isStarted || message === CLOSE) wake(end);
+    if (message === CLOSE && (end.isStarted || isOver(end))) tellEnd(end);
+    else if (end.isStarted) wake(end);
   }
   function deliver(end) {
-    // One that did not start hears only of the end.
-    if (!end.isStarted && end.queue[end.queue.length - 1] === CLOSE) end.queue = [CLOSE];
-    const message = end.queue.shift();
-    if (message === undefined || end.isClosed) return;
+    if (end.isClosed || !end.isStarted && !isOver(end)) return;
+    const message = next(end);
+    if (message === undefined) return;
     if (message === CLOSE) {
       end.isClosed = true;
       natives.closePort(end.id);
       end.id = undefined;
+      if (end.half !== undefined) threads().close(end.half);
       end.wrapper.dispatchEvent(new Event("close"));
       return;
     }
     const { wrapper } = end;
     const had = natives.listenersOf(wrapper, "message").length;
-    wrapper.dispatchEvent(new MessageEvent("message", { data: message.data, ports: message.ports }));
+    wrapper.dispatchEvent(new MessageEvent(message.error === undefined ? "message" : "messageerror", { data: message.data, ports: message.ports }));
     // The last may have been there for one message only.
     if (had > 0 && natives.listenersOf(wrapper, "message").length === 0) keep(end, false);
   }
@@ -84,7 +147,14 @@
     if (end.isClosed || end.queue[end.queue.length - 1] === CLOSE) return;
     const { peer } = end;
     // (What came before is still told.)
+    if (end.half !== undefined) {
+      for (let message; (message = next({ ...end, queue: [] })) !== undefined && message !== CLOSE;) end.queue.push(message);
+      threads().close(end.half);
+      end.half = undefined;
+    }
     end.peer = undefined;
+    // (One that did not start does not tell of messages.)
+    if (!end.isStarted) end.queue = [];
     send(end, CLOSE);
     if (peer !== undefined && peer.peer === end) {
       peer.peer = undefined;
@@ -126,6 +196,11 @@
       const isList = options !== null && typeof options === "object" && typeof options[Symbol.iterator] === "function";
       const list = [...((isList ? options : options?.transfer) ?? [])];
       if (list.includes(this)) throw new DOMException("Transfer list contains source port", "DataCloneError");
+      if (crossing !== undefined) crossing.checkList(list, kit);
+      if (end.half !== undefined) {
+        threads().send(end.half, ...cross().pack(message, list, kit));
+        return;
+      }
       const [data, moved] = natives.clone(message, list);
       if (end.peer !== undefined) send(end.peer, { data, ports: moved.filter((one) => endOf(one) !== undefined) });
     }
@@ -133,7 +208,9 @@
       const end = theEnd(this);
       if (end.isStarted || end.isClosed) return;
       end.isStarted = true;
-      if (end.queue.length > 0) wake(end, end.queue.length);
+      const count = end.queue.length + (end.half === undefined ? 0 : threads().waiting(end.half));
+      if (count > 0) wake(end, count);
+      if (end.queue[end.queue.length - 1] === CLOSE) keep(end, true);
     }
     close() { close(theEnd(this)); }
     ref() { keep(theEnd(this), true); }
@@ -243,8 +320,9 @@
       moved.id = undefined;
       moved.isStarted = moved.isKept = false;
       const own = endOf(made);
-      Object.assign(own, { peer: moved.peer, queue: moved.queue });
+      Object.assign(own, { peer: moved.peer, half: moved.half, queue: moved.queue });
       if (moved.peer !== undefined) moved.peer.peer = own;
+      if (own.half !== undefined) hear(own);
       if (own.queue[own.queue.length - 1] === CLOSE) wake(own);
     }];
   });
@@ -253,9 +331,12 @@
   function receiveMessageOnPort(port) {
     const end = endOf(port);
     if (end === undefined) throw fail(TypeError, "ERR_INVALID_ARG_TYPE", 'The "port" argument must be a MessagePort instance');
-    if (end.queue.length === 0 || end.queue[0] === CLOSE) return undefined;
-    return { message: end.queue.shift().data };
+    if (end.isClosed || end.queue[0] === CLOSE) return undefined;
+    const message = next(end);
+    if (message === undefined || message === CLOSE) return undefined;
+    if (!end.isStarted && isOver(end)) tellEnd(end);
+    return { message: message.data };
   }
 
-  return { MessageChannel, MessageEvent, MessagePort, receiveMessageOnPort };
+  return { kit, MessageChannel, MessageEvent, MessagePort, receiveMessageOnPort };
 })
