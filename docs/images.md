@@ -31,6 +31,32 @@ places the image at the cursor. A PNG (`f=100`) has the size it says itself,
 whatever `s=` and `v=` say. Unicode placeholders and animation are not
 supported.
 
+### Where the cursor is after an image
+
+An image moves the cursor as in the terminal its protocol comes from, so text
+after it is not drawn under it. Its rows and columns are the cells it covers,
+wholly or in part: one whose height is exactly 4 rows of cells takes 4, one a
+pixel higher 5.
+
+- **Sixel** (as xterm and foot): to the image's last row, in the column it began
+  in; a newline then begins the first row below it. With mode 8452 set
+  (`CSI ? 8452 h`), to the right of the image in its last row, or to the start of
+  the next row when the image reaches the screen's edge. With mode 80 set
+  (DECSDM, Sixel display mode), images begin at the screen's top left, and the
+  cursor does not move. An image that does not declare its height is as high as
+  its lowest pixel set.
+- **Kitty** (as kitty): to the right of the image in its last row, or to the
+  start of the next row when it reaches the edge. The cursor stays with `C=1`,
+  for Unicode placeholders (`U=1`) and relative placements (`P=`), and when the
+  image cannot be shown.
+- **iTerm2** (as iTerm2 and WezTerm): to the right of the image in its last row,
+  at most to the last column. The cursor stays with `doNotMoveCursor=1`.
+
+Moving down scrolls at the bottom of the screen or of the scroll region as
+newlines do, the image with the text. The pane's grid makes the movement, once,
+and it is part of the pane's output as ordinary control sequences, so clients
+and everything else that follows the output agree with the grid.
+
 Applications can use the implemented image operations without a bmux-specific
 API. Compatibility depends on the host terminal, protocol operations, image
 format, and build features; support for a protocol does not imply support for
