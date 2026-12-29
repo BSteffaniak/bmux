@@ -782,11 +782,9 @@ async fn reconcile_across_dropped_waits(server: &ServerEnv) {
 
     let seen = attached.state.resume_state().provider_token;
     left.rename_workspace(&mut client, "renamed").await;
-    let mut polls = 0;
     let mut dropped = 0;
     while attached.state.resume_state().provider_token == seen {
-        polls += 1;
-        let next = attached.next_event_within(polls);
+        let next = attached.next_event_within(dropped + 1);
         match switchy_async::time::timeout(PUSH_DEADLINE, next)
             .await
             .expect("the commit is pushed")
@@ -798,9 +796,9 @@ async fn reconcile_across_dropped_waits(server: &ServerEnv) {
             Some(event) => panic!("dropped {dropped} waits, then the attach ended: {event:?}"),
         }
     }
-    // The layout is read twice, each time with an answer to wait for. The rest of it holds up
-    // no wait: the streams are followed already, and the resizes go on by themselves.
-    assert!(dropped >= 2, "only {dropped} waits were dropped");
+    // The layout is read once, with an answer to wait for. The rest of it holds up no wait: the
+    // streams are followed already, and the resizes go on by themselves.
+    assert!(dropped >= 1, "no wait was dropped");
     attached.type_line(execution, "after").await;
     attached
         .apply_until(PUSH_DEADLINE, "input answer", |state| {

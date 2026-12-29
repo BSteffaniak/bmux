@@ -942,7 +942,7 @@ impl ClusterAttachSession {
             resized,
             detached: false,
         };
-        let (layout, built) = session.build_consistent_snapshot(layout).await?;
+        let (layout, built) = session.build_current_snapshot(layout).await?;
         session.ingress = ingress;
         let built = initial_snapshot_for_resume(built, layout.control_revision, resume);
         session.view_revision = built.view_revision;
@@ -1495,32 +1495,31 @@ impl ClusterAttachSession {
         assemble_cluster_snapshot(layout, &mut self.replicas, notices)
     }
 
-    /// A snapshot of `layout`, or of the layout it became if the control state changed while the
-    /// snapshot was built.
-    async fn build_consistent_snapshot(
+    /// A snapshot of `layout`, or of the layout it became if there is none of this one.
+    ///
+    /// It is shown without asking whether the control state changed meanwhile: the ingress pushes
+    /// every revision it applies, and one newer than the layout's has the session read it again.
+    async fn build_current_snapshot(
         &mut self,
-        mut layout: bmux_cluster_plugin_api::cluster_types::AttachLayout,
-    ) -> Result<
-        (
-            bmux_cluster_plugin_api::cluster_types::AttachLayout,
-            AttachProviderSnapshot,
-        ),
-        LayoutError,
-    > {
+        mut layout: AttachLayout,
+    ) -> Result<(AttachLayout, AttachProviderSnapshot), LayoutError> {
         const MAX_ATTEMPTS: usize = 4;
         for _ in 0..MAX_ATTEMPTS {
-            let built = self.build_snapshot(&layout).await;
-            let confirmed = self.read_layout(layout.tab_id.clone()).await?;
-            if confirmed.control_revision < layout.control_revision {
+            let failed = match self.build_snapshot(&layout).await {
+                Ok(built) => return Ok((layout, built)),
+                Err(failed) => failed,
+            };
+            let changed = self.read_layout(layout.tab_id.clone()).await?;
+            if changed.control_revision < layout.control_revision {
                 return Err(LayoutError::Failed(provider_reason(format!(
                     "cluster control revision regressed from {} to {} during snapshot assembly",
-                    layout.control_revision, confirmed.control_revision
+                    layout.control_revision, changed.control_revision
                 ))));
             }
-            if confirmed.control_revision == layout.control_revision {
-                return Ok((layout, built.map_err(LayoutError::Failed)?));
+            if changed.control_revision == layout.control_revision {
+                return Err(LayoutError::Failed(failed));
             }
-            layout = confirmed;
+            layout = changed;
         }
         Err(LayoutError::Failed(provider_reason(
             "cluster control state changed continuously during attach snapshot assembly"
@@ -1539,7 +1538,7 @@ impl ClusterAttachSession {
             } => Some(pane_id),
             bmux_attach_layout_protocol::AttachFocusTarget::None => None,
         };
-        let (layout, mut built) = self.build_consistent_snapshot(layout).await?;
+        let (layout, mut built) = self.build_current_snapshot(layout).await?;
         let base_scene =
             cluster_scene_from_layout(&layout, focused).map_err(LayoutError::Failed)?;
         let (scene, next_unzoomed_scene, next_zoomed_pane) =
@@ -1613,7 +1612,7 @@ impl ClusterAttachSession {
                 self.control_revision, layout.control_revision
             )));
         }
-        let (layout, built) = self.build_consistent_snapshot(layout).await?;
+        let (layout, built) = self.build_current_snapshot(layout).await?;
         let base_view_revision = self.view_revision;
         self.view_revision = AttachViewRevision(self.view_revision.0.saturating_add(1));
         self.event_sequence = AttachDeltaSequence(self.event_sequence.0.saturating_add(1));
@@ -3548,12 +3547,10 @@ mod tests {
         let read = Ok::<_, ControlServiceError>(other.clone());
         let (selected, ()) =
             switchy_async::join!(session.replace_attached_tab(other.tab_id.clone()), async {
-                for _ in 0..2 {
-                    answer(
-                        next_layout_read(&mut asked, &mut unanswered).await,
-                        encode_service_message(&read),
-                    );
-                }
+                answer(
+                    next_layout_read(&mut asked, &mut unanswered).await,
+                    encode_service_message(&read),
+                );
             });
         selected.unwrap();
         assert_eq!(session.tab_id, other.tab_id);
@@ -3576,7 +3573,9 @@ mod tests {
     #[switchy_async::test(start_paused = true)]
     async fn a_tab_that_cannot_be_shown_leaves_the_one_before_followed() {
         use bmux_cluster_plugin_api::cluster_types::ControlServiceError;
-        let (other, mut session, mut asked, _revisions) = two_tabs();
+        let (mut other, mut session, mut asked, _revisions) = two_tabs();
+        // Its view cannot be built, so the layout is read again.
+        other.rects.clear();
         let mut unanswered = Vec::new();
         let (tab_id, followed) = (session.tab_id.clone(), session.workers.followed());
         let (selected, ()) =
@@ -3636,6 +3635,100 @@ mod tests {
         let mut worker = WorkerPane::new(30, 20);
         worker.grid.process(text);
         worker.push()
+    }
+
+    /// What the renderer shows of each pane, in the layout's order.
+    fn shown(state: &mut bmux_frontend_runtime::AttachState, layout: &AttachLayout) -> Vec<String> {
+        let panes = layout.panes.iter().map(|pane| pane.pane_id.value);
+        panes
+            .map(|pane| {
+                let grid = state.buffers_mut()[&pane].terminal_grid.grid();
+                bmux_terminal_grid::visible_text(grid, 0, grid.height())
+                    .trim()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// The pane of a machine that is awake is shown as soon as its screen is there, with nothing
+    /// more asked of the cluster. The one of a machine that sleeps stays empty in its place, says
+    /// after a while that it is waited for, then that it is unreachable, and shows its screen when
+    /// it comes. No pane moves meanwhile.
+    #[switchy_async::test(start_paused = true)]
+    async fn a_sleeping_machine_holds_back_no_pane_of_another() {
+        let (other, mut session, mut asked, _revisions) = two_tabs();
+        session.machines =
+            BTreeMap::from(["node-a", "node-b"].map(|name| (name.into(), name.into())));
+        let layout = beside_a_sleeping_machine(&other);
+        let began = Instant::now();
+        let panes = ready_panes(&layout).unwrap();
+        // Both are asked for now, and following them again below changes nothing.
+        let wanted = panes.iter().map(|pane| {
+            let followed = vec![pane.followed.clone()];
+            (pane.node_id.clone(), followed)
+        });
+        session.workers.follow(wanted.collect());
+        let awake = switchy_uuid::Uuid::from_u128(14);
+        session
+            .workers
+            .answer(&execution_stream(4), awake, whole_screen(b"awake"));
+        let (built_of, built) = session
+            .build_current_snapshot(layout.clone())
+            .await
+            .unwrap();
+        // The clock stands still but for waits that nothing else ends.
+        assert_eq!(began.elapsed(), std::time::Duration::ZERO, "nothing waited");
+        while let Ok(invocation) = asked.try_recv() {
+            assert_eq!(operation(&invocation), "routes", "nothing else is asked");
+        }
+        session.adopt(&built_of, &built);
+        session.view_revision = built.view_revision;
+        session.event_sequence = built.event_sequence;
+        let mut state = bmux_frontend_runtime::AttachState::from_snapshot(&built).unwrap();
+        let scene = session.scene.clone();
+        assert_eq!(shown(&mut state, &layout), ["awake", ""]);
+
+        let mut said = vec![String::new()];
+        while said.last().is_none_or(|last| last != "back") {
+            let change = session.next_change().await.unwrap();
+            let Some(bmux_client::AttachProviderEvent::Delta(delta)) = change else {
+                continue;
+            };
+            assert!(
+                delta.changes.iter().all(|change| matches!(
+                    change,
+                    bmux_client::AttachProviderChange::StreamFrame(_)
+                )),
+                "no pane moves"
+            );
+            state.apply_delta(&delta).unwrap();
+            let [first, second] = shown(&mut state, &layout).try_into().unwrap();
+            assert_eq!(first, "awake");
+            let second = second.lines().next().unwrap_or_default().trim().to_string();
+            if said.last().is_none_or(|last| *last == second) {
+                // An update that changes nothing one sees.
+                continue;
+            }
+            said.push(second);
+            if said.len() == 2 {
+                // The one that is awake goes on answering.
+                session
+                    .workers
+                    .answer(&execution_stream(4), awake, whole_screen(b"awake"));
+            }
+            if said.len() == 3 {
+                // The machine wakes.
+                let asleep = switchy_uuid::Uuid::from_u128(15);
+                session
+                    .workers
+                    .answer(&execution_stream(5), asleep, whole_screen(b"back"));
+            }
+        }
+        assert_eq!(
+            said,
+            ["", "waiting for node-b", "node-b is unreachable", "back"]
+        );
+        assert_eq!(session.scene, scene);
     }
 
     /// What is typed into a pane whose screen is about to come waits for it, and is refused only
