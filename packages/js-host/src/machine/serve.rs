@@ -23,7 +23,7 @@ use switchy_async::net_runtime::time::{Sleep, sleep};
 
 use super::disk;
 use super::exchange::{After, Event, Exchange, PIECE, Rules};
-use super::sockets::{Held, Listening, Socket, Sockets, Weighed, pause, portion};
+use super::sockets::{Held, Listening, Socket, Sockets, Weighed, pause};
 use super::tasks::Signal;
 use super::tls::{Facts, Session, Side};
 use super::wire::{Handshake, Wire};
@@ -389,7 +389,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 self.written = 0;
                 continue;
             }
-            match ready!(Pin::new(&mut self.stream).poll_write(cx, portion(rest)))? {
+            match ready!(Pin::new(&mut self.stream).poll_write(cx, rest))? {
                 0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
                 written => self.written += written,
             }

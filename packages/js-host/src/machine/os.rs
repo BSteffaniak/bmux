@@ -6,42 +6,6 @@ use std::io;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
-/// Has `socket` give up when nobody answers its first attempt to connect. (Windows 10 has it since
-/// version 1709; on others it goes on as usual.)
-#[cfg(windows)]
-pub fn connect_in_one_attempt(socket: &socket2::Socket) {
-    use std::os::windows::io::AsRawSocket as _;
-    use windows_sys::Win32::Networking::WinSock::{
-        SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_PARAMETERS,
-        WSAIoctl,
-    };
-    let wanted = TCP_INITIAL_RTO_PARAMETERS {
-        // (That of the system.)
-        Rtt: 0,
-        #[allow(clippy::cast_possible_truncation)] // The field is a byte, as in C.
-        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
-    };
-    let Ok(socket) = usize::try_from(socket.as_raw_socket()) else {
-        return;
-    };
-    let mut written = 0;
-    // SAFETY: the socket is open; `wanted` is what this code reads, with its size; nothing is
-    // written but the number, and nothing goes on after the call.
-    unsafe {
-        WSAIoctl(
-            socket,
-            SIO_TCP_INITIAL_RTO,
-            (&raw const wanted).cast(),
-            u32::try_from(size_of::<TCP_INITIAL_RTO_PARAMETERS>()).unwrap_or(0),
-            std::ptr::null_mut(),
-            0,
-            &raw mut written,
-            std::ptr::null_mut(),
-            None,
-        );
-    }
-}
-
 /// Memory in bytes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Memory {
