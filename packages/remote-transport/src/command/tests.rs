@@ -17,6 +17,8 @@ use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream, dup
 use switchy_fs::standard::temp_dir::{TempDir, tempdir};
 use switchy_uuid::Uuid;
 
+mod terminal;
+
 /// Only a guard against a hang.
 const HANG: Duration = Duration::from_secs(30);
 
@@ -110,6 +112,7 @@ async fn rest(output: &mut Output<DuplexStream>) -> (Said, Ending) {
         match output.next().await.unwrap() {
             Event::Output(bytes) => said.output.extend(bytes),
             Event::Error(bytes) => said.error.extend(bytes),
+            Event::Alive => {}
             Event::Ended(ending) => return (said, ending),
         }
     }
@@ -730,12 +733,21 @@ proptest! {
     /// Whatever a device sends, before or after its command started, the host
     /// ends the command, says so on record, and serves the next.
     #[test]
-    fn a_host_outlives_any_device(started in any::<bool>(), bytes in hostile()) {
+    fn a_host_outlives_any_device(
+        started in any::<bool>(),
+        terminal in any::<bool>(),
+        bytes in hostile(),
+    ) {
         block_on(async {
             let world = World::new();
             let mut stream = world.stream();
             if started {
-                let ask = super::Ask::Run(run("hostile", &["cat"]));
+                let run = run("hostile", &["cat"]);
+                let ask = if terminal {
+                    super::Ask::Terminal { run, terminal: super::Terminal::default() }
+                } else {
+                    super::Ask::Run(run)
+                };
                 let ask = Frame::json(Kind::Ask, &ask).unwrap();
                 write_frame(&mut stream, &ask).await.unwrap();
             }
@@ -756,16 +768,26 @@ proptest! {
 
     /// Whatever a host sends, the device neither hangs nor panics.
     #[test]
-    fn a_device_outlives_any_host(started in any::<bool>(), bytes in hostile()) {
+    fn a_device_outlives_any_host(
+        started in any::<bool>(),
+        terminal in any::<bool>(),
+        bytes in hostile(),
+    ) {
         block_on(async {
             let (near, mut far) = duplex(1 << 20);
             if started {
-                let answer = Frame::json(Kind::Answer, &super::Answer::Started(super::host::about(true))).unwrap();
+                let answer = Frame::json(Kind::Answer, &super::Answer::Started(super::host::about(true, None))).unwrap();
                 write_frame(&mut far, &answer).await.unwrap();
             }
             far.write_all(&bytes).await.unwrap();
             far.shutdown().await.unwrap();
-            if let Ok(Ok((_input, mut output))) = client::run(near, run("x", &["y"])).await {
+            let run = run("x", &["y"]);
+            let running = if terminal {
+                client::run_on_terminal(near, run, super::Terminal::default()).await
+            } else {
+                client::run(near, run).await
+            };
+            if let Ok(Ok((_input, mut output))) = running {
                 while let Ok(event) = output.next().await {
                     if matches!(event, Event::Ended(_)) {
                         break;
@@ -793,6 +815,10 @@ fn what_is_new_is_passed_over() {
         serde_json::from_str::<super::Ask>(ask).unwrap(),
         super::Ask::Run(run("a", &["b"]))
     );
+    // An older host does not say what it has.
+    let about = r#"{"system":"x","processor":"y","version":"1","may-run":true}"#;
+    let about: super::About = serde_json::from_str(about).unwrap();
+    assert!(!about.terminal && about.role.is_none());
     let refused = r#"{"answer":"refused","why":"tired","message":"later"}"#;
     assert_eq!(
         serde_json::from_str::<super::Answer>(refused).unwrap(),

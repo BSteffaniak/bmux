@@ -1,7 +1,10 @@
 //! The asking side: one request on a stream a host serves (see [`super`]).
 use super::halves::{Reading, Writing, split};
 use super::wire::{Frame, FrameReader, Kind, MAX_DATA, write_frame};
-use super::{About, Answer, Ask, Ending, INPUT_WINDOW, Outcome, Refused, Run, Stop};
+use super::{
+    About, Answer, Ask, Ending, INPUT_WINDOW, OUTPUT_WINDOW, Outcome, Refused, Run, Size, Stop,
+    Terminal,
+};
 use bmux_plugin_runtime::rt;
 use bmux_plugin_runtime::rt::io::Duplex;
 use std::io;
@@ -71,7 +74,31 @@ pub async fn run<S: Duplex>(
     stream: S,
     run: Run,
 ) -> io::Result<Result<(Input, Output<S>), Refused>> {
-    let (answer, read, mut write) = ask(stream, &Ask::Run(run)).await?;
+    start(stream, &Ask::Run(run)).await
+}
+
+/// Run a command on a terminal of its own there: what it writes comes as
+/// [`Event::Output`], and [`Input::screen`] must say what of it was shown.
+///
+/// A host that knows no terminals refuses with [`Why::Invalid`](super::Why):
+/// [`About::terminal`] tells it from other reasons.
+///
+/// # Errors
+///
+/// * As [`run`]
+pub async fn run_on_terminal<S: Duplex>(
+    stream: S,
+    run: Run,
+    terminal: Terminal,
+) -> io::Result<Result<(Input, Output<S>), Refused>> {
+    start(stream, &Ask::Terminal { run, terminal }).await
+}
+
+async fn start<S: Duplex>(
+    stream: S,
+    command: &Ask,
+) -> io::Result<Result<(Input, Output<S>), Refused>> {
+    let (answer, read, mut write) = ask(stream, command).await?;
     let about = match answer {
         Answer::Started(about) => about,
         Answer::Refused(refused) => return Ok(Err(refused)),
@@ -88,15 +115,19 @@ pub async fn run<S: Duplex>(
         let _ = write.shutdown().await;
     }));
     let credit = Arc::new(Semaphore::new(INPUT_WINDOW));
+    let room =
+        matches!(command, Ask::Terminal { .. }).then(|| Arc::new(Semaphore::new(OUTPUT_WINDOW)));
     Ok(Ok((
         Input {
             stopper: Stopper(frames.clone()),
+            room: room.clone(),
             credit: Arc::clone(&credit),
         },
         Output {
             read,
             about,
             credit,
+            room,
             _frames: frames,
         },
     )))
@@ -111,6 +142,7 @@ fn gone() -> io::Error {
 pub struct Input {
     stopper: Stopper,
     credit: Arc<Semaphore>,
+    room: Option<Arc<Semaphore>>,
 }
 
 impl Input {
@@ -148,6 +180,53 @@ impl Input {
     pub fn stopper(&self) -> Stopper {
         self.stopper.clone()
     }
+
+    /// The terminal the command runs on; `None` when it has none.
+    #[must_use]
+    pub fn screen(&self) -> Option<Screen> {
+        Some(Screen {
+            stopper: self.stopper(),
+            room: self.room.clone()?,
+        })
+    }
+}
+
+/// The terminal a command runs on, as this end sees it.
+#[derive(Clone)]
+pub struct Screen {
+    stopper: Stopper,
+    /// Output the host may still send.
+    room: Arc<Semaphore>,
+}
+
+impl Screen {
+    /// This end has another size now.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Input::write`]
+    pub async fn resize(&self, size: Size) -> io::Result<()> {
+        self.stopper.send(Frame::resize(size)).await
+    }
+
+    /// `bytes` more of the output were shown: the host may send as many again.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Input::write`]
+    pub async fn shown(&self, bytes: usize) -> io::Result<()> {
+        self.room.add_permits(bytes);
+        self.stopper.send(Frame::credit(bytes)).await
+    }
+
+    /// Ask whether the host is still there: it answers [`Event::Alive`].
+    ///
+    /// # Errors
+    ///
+    /// * As [`Input::write`]
+    pub async fn ping(&self) -> io::Result<()> {
+        self.stopper.send(Frame::new(Kind::Ping, Vec::new())).await
+    }
 }
 
 /// Asks that a running command ends.
@@ -177,6 +256,8 @@ pub enum Event {
     Output(Vec<u8>),
     /// It wrote to its error output.
     Error(Vec<u8>),
+    /// The host is there ([`Screen::ping`]).
+    Alive,
     /// It ended; nothing follows.
     Ended(Ending),
 }
@@ -186,6 +267,7 @@ pub struct Output<S> {
     read: Frames<S>,
     about: About,
     credit: Arc<Semaphore>,
+    room: Option<Arc<Semaphore>>,
     /// The stream stays open for as long as this is read.
     _frames: mpsc::BoundedSender<Frame>,
 }
@@ -213,7 +295,11 @@ impl<S: Duplex> Output<S> {
                     self.credit.add_permits(frame.credited()?.min(room));
                     continue;
                 }
-                Kind::Output => Ok(Event::Output(frame.payload)),
+                Kind::Output => {
+                    self.take(frame.payload.len())?;
+                    Ok(Event::Output(frame.payload))
+                }
+                Kind::Pong => Ok(Event::Alive),
                 Kind::Error => Ok(Event::Error(frame.payload)),
                 Kind::End => {
                     self.credit.close();
@@ -222,6 +308,20 @@ impl<S: Duplex> Output<S> {
                 _ => Err(unexpected()),
             };
         }
+    }
+}
+
+impl<S> Output<S> {
+    /// A host that sends more than there is room for would fill the memory.
+    fn take(&self, bytes: usize) -> io::Result<()> {
+        let Some(room) = &self.room else {
+            return Ok(());
+        };
+        let bytes = u32::try_from(bytes).map_err(|_| unexpected())?;
+        room.try_acquire_many(bytes)
+            .map_err(|_| unexpected())?
+            .forget();
+        Ok(())
     }
 }
 

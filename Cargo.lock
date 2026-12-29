@@ -7850,6 +7850,7 @@ dependencies = [
  "async-trait",
  "bmux_error",
  "bmux_plugin_runtime",
+ "bmux_pty",
  "bmux_test_support",
  "proptest",
  "redb",

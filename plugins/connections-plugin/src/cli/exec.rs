@@ -222,6 +222,7 @@ async fn relay<S: rt::io::Duplex>(input: Input, mut output: Output<S>) -> std::i
             let (to, bytes) = match output.next().await? {
                 Event::Output(bytes) => (To::Output, bytes),
                 Event::Error(bytes) => (To::Error, bytes),
+                Event::Alive => continue,
                 Event::Ended(ending) => {
                     writer.finish().await;
                     return Ok(ending);

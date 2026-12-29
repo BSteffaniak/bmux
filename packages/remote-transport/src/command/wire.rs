@@ -1,4 +1,5 @@
 //! Frames of the command protocol (see [`super`]).
+use super::Size;
 use std::io;
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
@@ -19,24 +20,30 @@ pub enum Kind {
     Input = 2,
     InputEnd = 3,
     Stop = 4,
+    Resize = 5,
+    Ping = 6,
     Answer = 16,
     Credit = 17,
     Output = 18,
     Error = 19,
     End = 20,
+    Pong = 21,
 }
 
 impl Kind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Ask,
         Self::Input,
         Self::InputEnd,
         Self::Stop,
+        Self::Resize,
+        Self::Ping,
         Self::Answer,
         Self::Credit,
         Self::Output,
         Self::Error,
         Self::End,
+        Self::Pong,
     ];
 
     fn from_wire(byte: u8) -> Option<Self> {
@@ -49,8 +56,8 @@ impl Kind {
         match self {
             Self::Ask => MAX_ASK,
             Self::Input | Self::Output | Self::Error => MAX_DATA,
-            Self::InputEnd => 0,
-            Self::Credit => 4,
+            Self::InputEnd | Self::Ping | Self::Pong => 0,
+            Self::Credit | Self::Resize => 4,
             Self::Stop | Self::Answer | Self::End => MAX_JSON,
         }
     }
@@ -88,7 +95,30 @@ impl Frame {
         Ok(Self::new(kind, payload))
     }
 
-    /// A credit of `bytes` more of input.
+    /// A terminal's new size.
+    #[must_use]
+    pub fn resize(size: Size) -> Self {
+        let mut payload = size.columns.to_be_bytes().to_vec();
+        payload.extend(size.rows.to_be_bytes());
+        Self::new(Kind::Resize, payload)
+    }
+
+    /// The size a resize gives.
+    ///
+    /// # Errors
+    ///
+    /// * [`io::ErrorKind::InvalidData`] when the payload is no size
+    pub fn resized(&self) -> io::Result<Size> {
+        let [a, b, c, d] = *self.payload.as_slice() else {
+            return Err(invalid("a size is unreadable"));
+        };
+        Ok(Size {
+            columns: u16::from_be_bytes([a, b]),
+            rows: u16::from_be_bytes([c, d]),
+        })
+    }
+
+    /// A credit of `bytes` more.
     #[must_use]
     pub fn credit(bytes: usize) -> Self {
         let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);

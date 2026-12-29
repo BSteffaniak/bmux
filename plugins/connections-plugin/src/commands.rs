@@ -107,7 +107,7 @@ mod tests {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let facts = Facts::open(root.path()).unwrap();
         assert!(facts.all().unwrap().is_empty());
-        let mut about = bmux_remote_transport::command::host::about(true);
+        let mut about = bmux_remote_transport::command::host::about(true, None);
         facts.learn("key", &about).unwrap();
         about.may_run = false;
         facts.learn("key", &about).unwrap();
