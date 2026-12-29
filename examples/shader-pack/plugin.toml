@@ -1,0 +1,4 @@
+description = "A warm evening light and a sheet of paper, for bterm"
+id          = "example.shader_pack"
+name        = "Example shaders"
+version     = "1.0.0"

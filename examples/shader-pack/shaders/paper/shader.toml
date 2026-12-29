@@ -1,0 +1,36 @@
+# A sheet of paper under the text. Written for this example.
+[shader]
+author      = "bmux"
+description = "A sheet of rough paper under the text"
+license     = "MPL-2.0"
+name        = "paper"
+version     = "1"
+
+[[parameter]]
+default = 0.06
+max     = 0.3
+min     = 0.0
+name    = "roughness"
+type    = "float"
+
+[[parameter]]
+default = 2.0
+max     = 8.0
+min     = 0.5
+name    = "grain"
+type    = "float"
+unit    = "px"
+
+[[asset]]
+name  = "fibres"
+noise = 128
+seed  = 7
+
+[[pass]]
+inputs = ["composition", { address = "repeat", from = "fibres" }]
+reach  = 0
+source = "paper.wgsl"
+
+[presets.newsprint]
+about  = "Coarser, as in a daily paper"
+values = { grain = 4.0, roughness = 0.14 }
