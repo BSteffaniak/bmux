@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use bmux_pty::{PtyCommand, PtyEvent, PtySize};
 use bmux_test_tmp::FixtureDir;
 
 const OWN: &str = env!("CARGO_BIN_EXE_bmux-js");
@@ -527,5 +528,50 @@ fn signals_are_passed_on() {
         let (code, out, _) = ended(&child.wait_with_output().unwrap());
         assert_eq!(code, end, "{signal}: {out}");
         assert!(out.ends_with(expected), "{signal}: {out}");
+    }
+}
+
+/// Ctrl-C in a terminal goes to all that runs there, so nothing passes it on once more.
+#[test]
+fn an_interrupt_of_the_terminal_comes_once() {
+    let place = Place::new("terminal");
+    place.write(
+        "p/count.js",
+        "let count = 0;
+         process.on('SIGINT', () => count++);
+         console.log('ready');
+         setTimeout(() => { console.log('heard', String(count)); process.exit(5); }, 700);",
+    );
+    place.write(
+        "p/package.json",
+        r#"{"scripts": {
+            "count": "node count.js",
+            "die": "node -e \"console.log('ready'); setTimeout(() => {}, 100000)\"",
+            "postdie": "echo more"
+        }}"#,
+    );
+    for (name, code, signal) in [("count", Some(5), None), ("die", None, Some(2))] {
+        let command = PtyCommand::new(OWN)
+            .args(["run", name])
+            .env("HOME", place.path(""))
+            .env("NO_COLOR", "1")
+            .current_dir(place.path("p"));
+        let mut child = command.spawn(PtySize::new(80, 24)).unwrap();
+        let mut out = String::new();
+        let mut is_pressed = false;
+        let end = loop {
+            match child.next_event_timeout(Duration::from_secs(30)) {
+                Some(PtyEvent::Output(bytes)) => out += &String::from_utf8_lossy(&bytes),
+                Some(PtyEvent::Exited(end)) => break end,
+                other => panic!("{other:?}: {out}"),
+            }
+            if !is_pressed && out.contains("ready\r\n") {
+                is_pressed = true;
+                child.writer().unwrap().write(*b"\x03").unwrap();
+            }
+        };
+        assert_eq!((end.code(), end.signal()), (code, signal), "{out}");
+        assert_eq!(out.contains("heard 1"), name == "count", "{out}");
+        assert!(!out.contains("echo more"), "{out}");
     }
 }

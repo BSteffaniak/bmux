@@ -6607,6 +6607,7 @@ dependencies = [
  "bmux_js_host",
  "bmux_js_install",
  "bmux_keyboard",
+ "bmux_pty",
  "bmux_terminal",
  "bmux_test_tmp",
  "bmux_text_edit",
