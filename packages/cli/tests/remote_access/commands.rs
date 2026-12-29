@@ -107,6 +107,30 @@ fn family_of(
     (child, pids)
 }
 
+/// A command that leaves a `sleep` in a session of its own and says its process id. It fails if
+/// that did not start, so that a missing program does not look like work that bmux ended. macOS
+/// has no `setsid`.
+const DETACH: &str = r#"
+started=$(mktemp) || exit
+detach() {
+    if command -v setsid >/dev/null; then exec setsid "$@"; fi
+    exec perl -MPOSIX -e 'setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"' "$@"
+}
+detach sh -c 'echo $$ >"$0"; exec sleep 1000' "$started" </dev/null >/dev/null 2>"$started.err" &
+tries=0
+until [ -s "$started" ] || [ $tries = 100 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+done
+cat "$started"
+if [ ! -s "$started" ]; then
+    echo "the work to detach did not start: $(cat "$started.err")" >&2
+    code=1
+fi
+rm -f "$started" "$started.err"
+exit ${code:-0}
+"#;
+
 fn runs(pid: u32) -> bool {
     // A zombie runs no more.
     let output = Command::new("ps")
@@ -456,16 +480,7 @@ fn gate14_cancelling_ends_everything_the_command_started() {
     let known = ended(&client, "killed");
     assert_eq!(known["stopped"], "connection-lost", "{known}");
     // Work that was detached goes on.
-    let detached = client.ok(
-        &exec(&[
-            ALIAS,
-            "sh",
-            "-c",
-            "setsid sleep 1000 </dev/null >/dev/null 2>&1 & echo $!",
-        ]),
-        "detach some work",
-    );
-    // `setsid` may have forked: the sleep itself is looked for.
+    let detached = client.ok(&exec(&[ALIAS, "sh", "-c", DETACH]), "detach some work");
     let pid: u32 = detached.trim().parse().expect("a process id");
     assert!(runs(pid), "the detached work was ended");
     signal(pid, "KILL");
