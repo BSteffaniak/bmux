@@ -294,16 +294,143 @@ async fn wait_for_text<F>(
     );
 }
 
+/// A new session's only pane, with `client` attached to it.
+async fn attached_pane(
+    server: &support::ServerEnv,
+    client: &mut bmux_client::BmuxClient,
+) -> (switchy_uuid::Uuid, switchy_uuid::Uuid) {
+    use bmux_contexts_plugin_api::contexts_commands;
+    use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
+        SessionSelector, client as attach,
+    };
+    use bmux_pane_runtime_plugin_api::pane_runtime_state::client as pane_state;
+    // Creating a context starts its session's runtime in the library.
+    let created = guarded(
+        server,
+        "create-context",
+        contexts_commands::client::create_context(
+            client,
+            Some("dynamic-panes".to_string()),
+            std::collections::BTreeMap::new(),
+        ),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("create-context refused: {error:?}"));
+    let session = created
+        .session_id
+        .expect("a created context runs a session");
+    let pane = guarded(
+        server,
+        "list-panes",
+        pane_state::list_panes(client, Some(session)),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("list-panes refused: {error:?}"))
+    .panes[0]
+        .id;
+
+    let grant = guarded(
+        server,
+        "attach-session",
+        attach::attach_session(
+            client,
+            SessionSelector {
+                id: Some(session),
+                name: None,
+            },
+            true,
+        ),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("attach-session refused: {error:?}"));
+    guarded(
+        server,
+        "attach-open",
+        attach::attach_open(client, session, grant.token),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("attach-open refused: {error:?}"));
+    (session, pane)
+}
+
+/// A program that asked hears of the pane's colors once they stay: a task of the library's own
+/// waits for that, which only runs on the runtime the host lends it.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dynamic_pane_runtime_tells_programs_the_colors_once_they_stay() {
+    use bmux_pane_runtime_plugin_api::attach_runtime_commands::client as attach;
+    use bmux_pane_runtime_plugin_api::attach_terminal_colors_v1::{
+        TerminalColors, client as colors,
+    };
+    use bmux_pane_runtime_plugin_api::pane_runtime_commands::client as panes;
+    use bmux_pane_runtime_plugin_api::pane_runtime_state::client as pane_state;
+    let mut server = dynamic_env_with(
+        "foundational-pane-colors",
+        &[("plugins/pane-runtime-plugin", "bmux.pane_runtime")],
+        "[general]\ndefault_shell = '/bin/sh'\n",
+    );
+    server.start();
+    let mut client = connect(&server, "foundational-pane-colors-test").await;
+    let (session, pane) = attached_pane(&server, &mut client).await;
+    // The pane goes by the colors of the client that uses its session: one with a view of it.
+    guarded(
+        &server,
+        "attach-set-viewport",
+        attach::attach_set_viewport(&mut client, session, 100, 30, 0, 0, 0, 0, 8, 16),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("attach-set-viewport refused: {error:?}"));
+    let program = b"stty -icanon -echo; printf '\\033[?2031hready'; exec cat -v\n".to_vec();
+    guarded(
+        &server,
+        "pane-direct-input",
+        panes::pane_direct_input(&mut client, session, pane, program),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("pane-direct-input refused: {error:?}"));
+    // What `cat -v` shows of the news: 2 is light, 1 is dark.
+    for (background, shown) in [
+        (None, "ready"),
+        (Some("#fafaf0"), "^[[?997;2n"),
+        (Some("#101018"), "^[[?997;1n"),
+    ] {
+        if let Some(background) = background {
+            let shown_in = TerminalColors {
+                foreground: None,
+                background: Some(background.to_owned()),
+                cursor: None,
+                palette: Vec::new(),
+                chosen: true,
+            };
+            guarded(
+                &server,
+                "report-colors",
+                colors::report_colors(&mut client, shown_in),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("report-colors refused: {error:?}"));
+        }
+        wait_for_text(&server, &mut client, "pane screen", shown, |client| {
+            Box::pin(async move {
+                pane_state::pane_screen_text(client, session, pane)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|screen| screen.text)
+            })
+        })
+        .await;
+    }
+    let loaded = loaded_dynamic(&server.log_dir, "bmux.pane_runtime");
+    assert!(loaded, "the server did not load the library");
+    server.finish();
+}
+
 /// The pane runtime served as a dynamic library by a real server: creating a
 /// context starts its session's program in the library, input sent to the
 /// attached pane reaches it, and a program's session runs a program whose
 /// output the library's screen shows and which reads the input it is sent.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_real_server_runs_panes_through_a_dynamic_pane_runtime() {
-    use bmux_contexts_plugin_api::contexts_commands;
-    use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
-        SessionSelector, client as attach,
-    };
     use bmux_pane_runtime_plugin_api::pane_runtime_commands::client as panes;
     use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
         TerminalProgramOptions, client as programs,
@@ -318,53 +445,7 @@ async fn a_real_server_runs_panes_through_a_dynamic_pane_runtime() {
     server.start();
     let mut client = connect(&server, "foundational-pane-runtime-test").await;
 
-    // Creating a context starts its session's runtime in the library.
-    let created = guarded(
-        &server,
-        "create-context",
-        contexts_commands::client::create_context(
-            &mut client,
-            Some("dynamic-panes".to_string()),
-            std::collections::BTreeMap::new(),
-        ),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("create-context refused: {error:?}"));
-    let session = created
-        .session_id
-        .expect("a created context runs a session");
-    let pane = guarded(
-        &server,
-        "list-panes",
-        pane_state::list_panes(&mut client, Some(session)),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("list-panes refused: {error:?}"))
-    .panes[0]
-        .id;
-
-    // Input sent to the attached pane reaches its program (`cat` echoes it).
-    let grant = guarded(
-        &server,
-        "attach-session",
-        attach::attach_session(
-            &mut client,
-            SessionSelector {
-                id: Some(session),
-                name: None,
-            },
-            true,
-        ),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("attach-session refused: {error:?}"));
-    guarded(
-        &server,
-        "attach-open",
-        attach::attach_open(&mut client, session, grant.token),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("attach-open refused: {error:?}"));
+    let (session, pane) = attached_pane(&server, &mut client).await;
     guarded(
         &server,
         "pane-direct-input",
