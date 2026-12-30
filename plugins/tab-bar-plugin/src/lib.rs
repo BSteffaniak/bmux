@@ -2940,6 +2940,48 @@ mod tests {
     }
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_of_any_length_shows() {
+        let resources = populated_resources(1);
+        let presentation = install_on(None, &resources).await.unwrap();
+        let ui = presentation.handle();
+        let mut failed = Vec::new();
+        for (id, (title, body)) in (1..).zip([
+            ("Too slow?", Some("It gets 11 of 30 frames a second.")),
+            ("crt (off-axis) runs slowly on this screen", None),
+            (
+                "crt (off-axis) runs slowly on this screen",
+                Some("It gets 11 of 30 frames a second."),
+            ),
+            ("One\ntwo", Some("three\n\nfour")),
+        ]) {
+            let mut question = asked(id, title);
+            question.body = body.map(Into::into);
+            ui.update(|companion| {
+                companion
+                    .question
+                    .replace(&questions_list::QuestionSnapshot {
+                        questions: vec![question],
+                    });
+            });
+            let shown = owner_text_runs(&resources, "question").concat();
+            let last = title.split_whitespace().last().unwrap();
+            // Without its metadata the card was refused at first.
+            let selectable = resources
+                .surfaces
+                .owner_snapshot(OWNER)
+                .is_some_and(|owner| {
+                    owner.surfaces.iter().any(|surface| {
+                        surface.id.local_id == "question" && surface.metadata.is_some()
+                    })
+                });
+            if !selectable || !shown.contains(last) || !shown.contains("Make it lighter") {
+                failed.push((title, body));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn toasts_start_below_a_question() {
         let resources = populated_resources(1);
         let presentation = install_on(None, &resources).await.unwrap();

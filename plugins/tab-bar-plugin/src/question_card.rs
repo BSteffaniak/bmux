@@ -116,7 +116,8 @@ fn choice_rows(question: &Question, keyboard: Option<usize>, styles: &Styles) ->
         let row = Element::text(format!(" \u{203a} {}", choice.label), style)
             .width(Length::Fill)
             .background(style)
-            .key(index.to_string())
+            // Not a bare number: lines without a key are known by their position.
+            .key(format!("choice.{index}"))
             .id(format!("choice.{index}"))
             .role("button")
             .on_activate(Msg::Answer(question.id, Some(choice.id.clone())))
