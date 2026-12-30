@@ -15,7 +15,7 @@ pub mod sockets;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use bmux_web_api::{
@@ -99,9 +99,9 @@ fn decode_image(bytes: &[u8]) -> Option<RasterImage> {
 }
 
 /// Makes the page of a frame's document with the same backend as its parent: its HTML
-/// source, parsed to the end (the web platform runs its scripts), under `assets`, with at
-/// most the bytes of memory given for its document.
-pub type FramePages = Rc<dyn Fn(&str, AssetLoader, u64) -> SharedPage>;
+/// source, under `assets`, with at most the bytes of memory given for its document. If its
+/// scripts run, the parser waits at the first one; otherwise the document is complete.
+pub type FramePages = Rc<dyn Fn(&str, AssetLoader, bool, u64) -> SharedPage>;
 
 impl PageHost {
     /// What a frame shows: its `srcdoc`, or its `src` fetched (and refused when its framing
@@ -291,17 +291,16 @@ pub struct PageHost {
     pub network: requests::Requests,
     /// What the document of a frame held once loaded, which counts apart (as long as its
     /// page shows the frame).
-    pub loaded_bytes: u64,
+    pub loaded_bytes: Cell<u64>,
     /// A geometry query laid the changed document out during a turn, so the host's last
     /// layout is stale even though the page no longer needs one.
     pub relaid: Cell<bool>,
     /// The document URL after same-document navigations.
     pub url: RefCell<Option<String>>,
-    /// Scripts run while the parser was paused at them.
-    pub parser_ran: RefCell<std::collections::BTreeSet<NodeId>>,
-    /// Whether `query_selector_all(document, "script")` leaves out `parser_ran` (only
-    /// during the document script pass).
-    pub hide_parser_ran: Cell<bool>,
+    /// The parser waits for a script.
+    pub is_parsing: Cell<bool>,
+    /// What counts the memory of a frame's document as long as its page shows it.
+    pub held: Option<Weak<MemoryShare>>,
 }
 
 impl PageHost {
@@ -354,7 +353,7 @@ impl PageHost {
     fn memory_bytes(&self) -> u64 {
         let requests = self.requests.borrow().len() * size_of::<ScriptRequest>();
         let document = self.page.borrow().memory_bytes();
-        document.saturating_sub(self.loaded_bytes)
+        document.saturating_sub(self.loaded_bytes.get())
             + self.images.borrow().bytes as u64
             + self.canvas_bytes.get()
             + self.blob_bytes.get()
@@ -766,20 +765,6 @@ impl WebHost for PageHost {
     }
 
     fn query_selector_all(&self, root: NodeId, selector: &str) -> Result<Vec<NodeId>, String> {
-        // The platform's document script pass skips scripts the parser already ran.
-        if self.hide_parser_ran.get() && selector == "script" {
-            let ran = self.parser_ran.borrow();
-            let page = self.page.borrow();
-            return page
-                .query_selector_all_in(root, selector)
-                .map(|found| {
-                    found
-                        .into_iter()
-                        .filter(|node| !ran.contains(node))
-                        .collect()
-                })
-                .map_err(|error| error.message);
-        }
         self.page
             .borrow()
             .query_selector_all_in(root, selector)
@@ -1012,13 +997,18 @@ impl WebHost for PageHost {
         if !self.may_grow(FRAME_BYTES as usize) {
             return None;
         }
-        let page = pages(&source, assets.clone(), self.memory.page.left());
+        let page = pages(
+            &source,
+            assets.clone(),
+            scripts && assets.runs_scripts(),
+            self.memory.page.left(),
+        );
         // The document as it loads counts while the page shows it, with scripts or without;
         // what it grows by, while its scripts are there.
         let loaded = page.borrow().memory_bytes();
-        let held = MemoryShare::new(Rc::clone(&self.memory.page));
+        let held = Rc::new(MemoryShare::new(Rc::clone(&self.memory.page)));
         held.count(u64::from(FRAME_BYTES) + loaded);
-        let frame = self.show_frame(element, &page, Rc::new(held));
+        let frame = self.show_frame(element, &page, Rc::clone(&held));
         let network = requests::Requests::new(
             self.limits.max_asset_bytes,
             assets.wake_host(),
@@ -1050,14 +1040,14 @@ impl WebHost for PageHost {
             blobs: RefCell::new(BTreeMap::new()),
             blob_bytes: Cell::new(0),
             network,
-            loaded_bytes: loaded,
+            loaded_bytes: Cell::new(loaded),
             #[cfg(feature = "canvas")]
             canvases: RefCell::new(BTreeMap::new()),
             canvas_sizes: RefCell::new(BTreeMap::new()),
             relaid: Cell::new(false),
             url: RefCell::new(None),
-            parser_ran: RefCell::new(std::collections::BTreeSet::new()),
-            hide_parser_ran: Cell::new(false),
+            is_parsing: Cell::new(false),
+            held: Some(Rc::downgrade(&held)),
         });
         Some(FrameDocument {
             host,
@@ -1228,7 +1218,42 @@ impl WebHost for PageHost {
         self.assets.allow_cssom_style(node.0, text);
     }
 
+    fn next_parser_script(&self) -> Option<NodeId> {
+        if self.held.is_some() {
+            let mut page = self.page.borrow_mut();
+            let limit = page.memory_bytes().saturating_add(self.memory.page.left());
+            page.set_memory_limit(limit);
+        }
+        let next = self.page.borrow_mut().next_parser_script();
+        let was_parsing = self.is_parsing.replace(next.is_some());
+        if next.is_some() || was_parsing {
+            // What the parser put in up to here applies from now on.
+            crate::apply_document_metadata(
+                &*self.page.borrow(),
+                &self.assets,
+                crate::MetadataUntil::End,
+            );
+            if let Some(held) = self.held.as_ref().and_then(Weak::upgrade) {
+                let loaded = self.page.borrow().memory_bytes();
+                self.loaded_bytes.set(loaded);
+                held.count(u64::from(FRAME_BYTES) + loaded);
+                self.memory.count(self.memory_bytes());
+            }
+        }
+        next
+    }
+
+    fn parser_write(&self, markup: &str) {
+        if self.may_grow(markup.len()) {
+            self.page.borrow_mut().parser_write(markup);
+        }
+    }
+
     fn script_starting(&self, node: NodeId) {
+        if self.is_parsing.get() {
+            // `next_parser_script` applied it.
+            return;
+        }
         crate::apply_document_metadata(
             &*self.page.borrow(),
             &self.assets,
@@ -1739,14 +1764,14 @@ impl QuickJs {
             blobs: RefCell::new(BTreeMap::new()),
             blob_bytes: Cell::new(0),
             network,
-            loaded_bytes: 0,
+            loaded_bytes: Cell::new(0),
             #[cfg(feature = "canvas")]
             canvases: RefCell::new(BTreeMap::new()),
             canvas_sizes: RefCell::new(BTreeMap::new()),
             relaid: Cell::new(false),
             url: RefCell::new(None),
-            parser_ran: RefCell::new(std::collections::BTreeSet::new()),
-            hide_parser_ran: Cell::new(false),
+            is_parsing: Cell::new(false),
+            held: None,
         });
         let platform =
             WebPlatform::new(Rc::clone(&host) as Rc<dyn WebHost>, limits).map_err(|message| {
@@ -1805,151 +1830,7 @@ impl QuickJs {
     }
 }
 
-/// Buffers `document.write` output while a parser-inserted script runs, so it can go to
-/// the parser's insertion point; outside parsing, writes behave as before.
-const PARSER_WRITE_SHIM: &str = r"(() => {
-  const d = document;
-  const write = d.write;
-  let buffer = null;
-  globalThis.__bmuxParserWrites = {
-    begin() { buffer = []; },
-    end() { const text = buffer ? buffer.join('') : ''; buffer = null; return text; },
-  };
-  d.write = function (...parts) {
-    if (buffer) buffer.push(parts.join('')); else write.apply(this, parts);
-  };
-  d.writeln = function (...parts) { d.write(parts.join('') + '\n'); };
-})()";
-
-/// Whether a script element is a parser-blocking classic script (run at its parser pause).
-fn parser_blocking(page: &dyn Page, node: NodeId) -> bool {
-    let kind = page
-        .attribute(node, "type")
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let classic = kind.is_empty()
-        || matches!(
-            kind.as_str(),
-            "text/javascript"
-                | "application/javascript"
-                | "application/ecmascript"
-                | "text/ecmascript"
-                | "text/jscript"
-                | "application/x-javascript"
-        );
-    let language = page.attribute(node, "language").unwrap_or_default();
-    classic
-        && (language.is_empty() || language.to_ascii_lowercase().starts_with("javascript"))
-        && page.attribute(node, "nomodule").is_none()
-        && page.attribute(node, "async").is_none()
-        && !(page.attribute(node, "defer").is_some() && page.attribute(node, "src").is_some())
-}
-
 impl QuickJs {
-    /// Run the parser-blocking scripts of a page that parses incrementally, each when the
-    /// parser reaches it, sending its `document.write` output to the parser.
-    fn run_parser_scripts(&mut self) -> Result<(), HtmlError> {
-        let mut shimmed = false;
-        let mut stepped = false;
-        loop {
-            let next = self.host.page.borrow_mut().next_parser_script();
-            // Elements the parser inserted up to here: `<meta>` policies apply from now on.
-            // (A page parsed up front, which never pauses, applies them script by script in
-            // the document script pass instead.)
-            if next.is_some() || stepped {
-                crate::apply_document_metadata(
-                    &*self.host.page.borrow(),
-                    &self.host.assets,
-                    crate::MetadataUntil::End,
-                );
-            }
-            stepped = true;
-            let Some(node) = next else {
-                return Ok(());
-            };
-            // (One in the contents of a template, or that a script before took out.)
-            if !self.host.page.borrow().is_connected(node) {
-                continue;
-            }
-            self.evaluate_quietly("__bmux.refreshEvalGuard()")?;
-            let (source, name) = {
-                let page = self.host.page.borrow();
-                let import_map = page
-                    .attribute(node, "type")
-                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("importmap"));
-                if import_map {
-                    // Import maps reach the module loader only through the document script
-                    // pass: the remaining scripts run there, after parsing finishes.
-                    drop(page);
-                    while self.host.page.borrow_mut().next_parser_script().is_some() {}
-                    return Ok(());
-                }
-                if !parser_blocking(&*page, node) {
-                    continue;
-                }
-                if let Some(src) = page.attribute(node, "src") {
-                    let url = self.host.assets.resolve_href(&src);
-                    let crossorigin = page.attribute(node, "crossorigin");
-                    match self.host.assets.fetch_element(
-                        &url,
-                        bmux_web_fetch::Destination::Script,
-                        crossorigin.as_deref(),
-                    ) {
-                        // Valid UTF-8 (nearly every script) becomes the text without a copy.
-                        Ok(bytes) => (
-                            String::from_utf8(bytes).unwrap_or_else(|e| {
-                                String::from_utf8_lossy(e.as_bytes()).into_owned()
-                            }),
-                            url,
-                        ),
-                        // The document script pass reports the failure.
-                        Err(_) => continue,
-                    }
-                } else {
-                    let text = page.text_content(node);
-                    let nonce = page.attribute(node, "nonce").unwrap_or_default();
-                    // A refused script is left to the document script pass, which reports
-                    // the refusal; one that runs here reports here (report-only violations).
-                    if !self.host.assets.permits_inline(
-                        bmux_web_fetch::csp::InlineType::Script,
-                        &nonce,
-                        &text,
-                    ) || !self.host.allows_inline_script(node, &text)
-                    {
-                        continue;
-                    }
-                    (text, format!("{}#inline-{}", self.platform.url(), node.0))
-                }
-            };
-            if !shimmed {
-                self.evaluate_quietly(PARSER_WRITE_SHIM)?;
-                shimmed = true;
-            }
-            #[allow(clippy::cast_precision_loss)]
-            // Node ids stay far below 2^53.
-            let id = node.0 as f64;
-            let external = self.host.page.borrow().attribute(node, "src").is_some();
-            self.evaluate_quietly(&format!(
-                "__bmux.markRun({id}); __bmux.setCurrentScript({id}); __bmuxParserWrites.begin()"
-            ))?;
-            self.host.parser_ran.borrow_mut().insert(node);
-            // An uncaught exception is reported by the platform (an `error` event, then the
-            // console); a resource bound stops scripts as in its own script turns.
-            let ok = self
-                .platform
-                .run_classic_script(&source, &name)
-                .map_err(|error| stopped(&error))?;
-            let written = self.evaluate_quietly(&format!(
-                "__bmux.setCurrentScript(-1); __bmux.scriptDone({id}, {ok}, {external}); \
-                 __bmuxParserWrites.end()"
-            ))?;
-            if !written.is_empty() && self.host.may_grow(written.len()) {
-                self.host.page.borrow_mut().parser_write(&written);
-            }
-        }
-    }
-
     fn evaluate_quietly(&mut self, source: &str) -> Result<String, HtmlError> {
         Ok(self
             .platform
@@ -1961,12 +1842,7 @@ impl QuickJs {
 
 impl ScriptEngine for QuickJs {
     fn run_document_scripts(&mut self) -> Result<Dirty, HtmlError> {
-        self.run_parser_scripts()?;
-        self.host
-            .hide_parser_ran
-            .set(!self.host.parser_ran.borrow().is_empty());
         let result = self.platform.run_document_scripts();
-        self.host.hide_parser_ran.set(false);
         crate::apply_document_metadata(
             &*self.host.page.borrow(),
             &self.host.assets,

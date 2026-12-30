@@ -352,6 +352,58 @@ macro_rules! frames_suite {
             }
 
             #[test]
+            fn scripts_of_frames_run_as_their_document_is_parsed() {
+                let document = load(
+                    r#"<body><iframe id=f srcdoc="<body><p>1</p><script>
+                    top.seen = [document.querySelectorAll('p').length, document.readyState];
+                    document.write('<p>2</p><scr' + 'ipt>top.seen.push(document.querySelectorAll(`p`).length); document.write(`<p>3</p>`)</scr' + 'ipt><p>4</p>');
+                    </script><p>5</p><script>top.seen.push(document.querySelectorAll('p').length); </script></body>"></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(
+                        &document,
+                        "seen.join() + ' ' + [...f.contentDocument.querySelectorAll('p')].map((p) => p.textContent).join('')"
+                    ),
+                    "1,loading,2,5 12345"
+                );
+            }
+
+            /// The rest of the document is neither parsed nor run then.
+            #[test]
+            fn scripts_may_take_out_the_frame_that_is_parsed() {
+                for remove in [
+                    "top.document.querySelector('#outer').remove()",
+                    "parent.document.querySelector('#inner').remove()",
+                    "top.document.body.textContent = ''",
+                ] {
+                    let document = load("<body></body>");
+                    let script = format!(
+                        "window.log = [];
+                        const inner = `<script>top.log.push('in'); {remove}; top.log.push('still'); document.write('<p>x</p>')<\\/script><script>top.log.push('no')<\\/script>`;
+                        window.innerText_ = inner;
+                        const f = document.createElement('iframe');
+                        f.id = 'outer';
+                        f.srcdoc = `<body><script>const i = document.createElement('iframe'); i.id = 'inner'; i.srcdoc = top.innerText_; i.onload = () => top.log.push('load'); document.body.append(i)<\\/script></body>`;
+                        document.body.append(f);"
+                    );
+                    eval(&document, &script);
+                    settle(&document);
+                    assert_eq!(eval(&document, "log.join()"), "in,still", "{remove}");
+                }
+            }
+
+            #[test]
+            fn a_document_is_whole_though_its_scripts_do_not_run() {
+                let document = load(
+                    r#"<body><iframe id=f sandbox="allow-same-origin" srcdoc="<script>1</script><p>1</p><script>2</script><p>2</p>"></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(&document, "f.contentDocument.querySelectorAll('p').length"),
+                    "2"
+                );
+            }
+
+            #[test]
             fn frames_put_in_later_are_sandboxed() {
                 let document = load("<body></body>");
                 eval(

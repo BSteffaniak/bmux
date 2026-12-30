@@ -527,6 +527,16 @@ pub trait WebHost {
         let _ = (node, source);
         true
     }
+    /// Parses on to the next script of a document that is parsed as its scripts run, and
+    /// applies what the elements up to there declare. `None` at the end, and for a document
+    /// parsed before.
+    fn next_parser_script(&self) -> Option<NodeId> {
+        None
+    }
+    /// Puts `markup` (`document.write`) in front of what is still to be parsed.
+    fn parser_write(&self, markup: &str) {
+        let _ = markup;
+    }
     /// The document script pass is about to run the script element `node`: the host applies
     /// what the document declared before it (`<meta>` CSP, `<base>`). The default does
     /// nothing.

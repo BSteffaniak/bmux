@@ -457,14 +457,34 @@ fn run_one_script<'js, R: JsRuntime<'js>>(
     node: NodeId,
     classic: bool,
 ) -> JsResult<()> {
-    let id = rt.number(number(node));
+    let ok = start_script(rt, state, node, classic)?;
+    finish_script(rt, state, node, classic, ok)
+}
+
+/// Runs a script element; returns whether it ran without an uncaught exception.
+fn start_script<'js, R: JsRuntime<'js>>(
+    rt: &R,
+    state: &Rc<State>,
+    node: NodeId,
+    classic: bool,
+) -> JsResult<bool> {
     // Policies the document declared before this script now govern it (and `eval`).
     state.host.script_starting(node);
     engine_call(rt, "refreshEvalGuard", Vec::new())?;
     if classic {
-        engine_call(rt, "setCurrentScript", vec![id])?;
+        engine_call(rt, "setCurrentScript", vec![rt.number(number(node))])?;
     }
-    let ok = run_script_element(rt, state, node);
+    Ok(run_script_element(rt, state, node))
+}
+
+/// What follows [`start_script`], once the script's microtasks ran if they do in between.
+fn finish_script<'js, R: JsRuntime<'js>>(
+    rt: &R,
+    state: &Rc<State>,
+    node: NodeId,
+    classic: bool,
+    ok: bool,
+) -> JsResult<()> {
     if classic {
         engine_call(rt, "setCurrentScript", vec![rt.number(-1.0)])?;
     }
@@ -477,6 +497,61 @@ fn run_one_script<'js, R: JsRuntime<'js>>(
     Ok(())
 }
 
+/// Parses `state`'s document on to a script that runs before the parser goes on: a classic one
+/// that is neither `async` nor `defer`, or an import map. Returns whether it is a classic one.
+fn next_blocking_script(state: &State) -> Option<(NodeId, bool)> {
+    let host = &state.host;
+    while let Some(node) = host.next_parser_script() {
+        // (One in the contents of a template, or that a script before took out.)
+        if !host.is_connected(node) {
+            continue;
+        }
+        match script_kind(&**host, node) {
+            ScriptKind::ImportMap => return Some((node, false)),
+            ScriptKind::Classic
+                if host.attribute(node, "src").is_none()
+                    || (host.attribute(node, "async").is_none()
+                        && host.attribute(node, "defer").is_none()) =>
+            {
+                return Some((node, true));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Starts the script that the parser waits for (see [`start_script`]); `None` if it ran before.
+fn start_parser_script<'js, R: JsRuntime<'js>>(
+    rt: &R,
+    state: &Rc<State>,
+    node: NodeId,
+    classic: bool,
+) -> JsResult<Option<bool>> {
+    let was = engine_call(rt, "markRun", vec![rt.number(number(node))])?;
+    if rt.to_bool(&was) {
+        return Ok(None);
+    }
+    engine_call(rt, "startWrites", Vec::new())?;
+    start_script(rt, state, node, classic).map(Some)
+}
+
+/// What follows [`start_parser_script`]: the parser gets what the script wrote.
+fn finish_parser_script<'js, R: JsRuntime<'js>>(
+    rt: &R,
+    state: &Rc<State>,
+    node: NodeId,
+    classic: bool,
+    ok: bool,
+) -> JsResult<()> {
+    let written = engine_call(rt, "takeWrites", Vec::new())?;
+    let written = rt.to_string(&written)?;
+    if !written.is_empty() {
+        state.host.parser_write(&written);
+    }
+    finish_script(rt, state, node, classic, ok)
+}
+
 /// The parser's script pass for a frame document, within the current turn (in the frame's
 /// realm): classic scripts in order, then `async`, then `interactive`, then deferred and
 /// module scripts (the caller fires `loaded`).
@@ -486,6 +561,14 @@ fn run_one_script<'js, R: JsRuntime<'js>>(
 /// * A script hit a resource bound.
 pub fn run_scripts_in<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
     let host = &state.host;
+    while let Some((node, classic)) = next_blocking_script(state) {
+        if let Some(ok) = start_parser_script(rt, state, node, classic)? {
+            finish_parser_script(rt, state, node, classic, ok)?;
+        }
+        if state.fault.borrow().is_some() || !crate::frames::is_open(state) {
+            return Ok(());
+        }
+    }
     let scripts = host
         .query_selector_all(host.document(), "script")
         .unwrap_or_default();
@@ -970,6 +1053,13 @@ impl<E: JsEngine> WebPlatform<E> {
     /// * Scripts stopped (a bound was exceeded).
     pub fn run_document_scripts(&mut self) -> Result<(), Stopped> {
         self.check_running()?;
+        while let Some((node, classic)) = next_blocking_script(&self.state) {
+            let started = self.turn(|rt, state| start_parser_script(rt, state, node, classic))?;
+            // Its microtasks ran, and could still write to the parser.
+            if let Some(ok) = started {
+                self.turn(|rt, state| finish_parser_script(rt, state, node, classic, ok))?;
+            }
+        }
         let scripts = {
             let host = &self.state.host;
             host.query_selector_all(host.document(), "script")
@@ -1083,24 +1173,6 @@ impl<E: JsEngine> WebPlatform<E> {
         })?;
         let failure = error.borrow_mut().take();
         Ok(failure.map_or(Ok(text), Err))
-    }
-
-    /// Run `source` as the classic script of a `<script>` element, named `name` in stack
-    /// traces (its URL, or the document URL with an `#inline-<node>` fragment for inline
-    /// scripts). An uncaught exception is reported as HTML does (an `error` event at the
-    /// window, then the console unless canceled); returns whether it ran without one.
-    ///
-    /// # Errors
-    ///
-    /// * Scripts stopped (a bound was exceeded).
-    pub fn run_classic_script(&mut self, source: &str, name: &str) -> Result<bool, Stopped> {
-        self.turn(|rt, state| match rt.eval_script(source, name) {
-            Ok(_) => Ok(true),
-            Err(error) => {
-                report_exception(rt, state, error);
-                Ok(false)
-            }
-        })
     }
 
     /// Advance document time to `now`: run due timers and animation frames.

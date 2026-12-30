@@ -431,6 +431,7 @@ fn start<'js, R: JsRuntime<'js>>(rt: &R, parent: &Rc<State>, element: NodeId) ->
         return Ok(Started::Empty);
     };
     let Some(realm) = rt.create_realm() else {
+        finish_parsing(&*document.host);
         return Ok(Started::Unsupported);
     };
     let child = new_state(parent, document, realm, element);
@@ -440,6 +441,7 @@ fn start<'js, R: JsRuntime<'js>>(rt: &R, parent: &Rc<State>, element: NodeId) ->
         parent
             .host
             .log(ConsoleLevel::Error, format!("cannot start a frame: {text}"));
+        finish_parsing(&*child.host);
         return Ok(Started::Empty);
     }
     parent
@@ -447,8 +449,17 @@ fn start<'js, R: JsRuntime<'js>>(rt: &R, parent: &Rc<State>, element: NodeId) ->
         .children
         .borrow_mut()
         .insert(element, Some(Rc::clone(&child)));
-    in_realm(rt, realm, || run_document(rt, &child))?;
+    let ran = in_realm(rt, realm, || run_document(rt, &child));
+    if is_open(&child) {
+        finish_parsing(&*child.host);
+    }
+    ran?;
     Ok(Started::Loaded(child))
+}
+
+/// Parses a document whose scripts do not run, or were stopped, to the end.
+fn finish_parsing(host: &dyn crate::WebHost) {
+    while host.next_parser_script().is_some() {}
 }
 
 /// The URL of `state`'s document without its fragment.

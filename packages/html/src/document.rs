@@ -133,6 +133,8 @@ impl Hosted {
             self.script(|engine| engine.laid_out(viewport));
         }
         self.script(|engine| engine.run_document_scripts());
+        // Scripts that were stopped do not keep the rest of the document away.
+        crate::finish_parsing(self);
         process_requests(self);
     }
 

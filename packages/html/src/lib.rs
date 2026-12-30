@@ -312,10 +312,14 @@ impl HtmlEngine {
                     );
                     #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
                     let frames: Option<quickjs::FramePages> = Some(std::rc::Rc::new(
-                        move |source: &str, assets: AssetLoader, _memory: u64| {
-                            let page =
-                                simulator::SimulatorPage::load(source, assets.clone(), &options);
-                            apply_document_metadata(&page, &assets, MetadataUntil::End);
+                        move |source: &str, assets: AssetLoader, scripting: bool, _: u64| {
+                            let load = if scripting {
+                                simulator::SimulatorPage::load_pausing
+                            } else {
+                                simulator::SimulatorPage::load
+                            };
+                            let page = load(source, assets.clone(), &options);
+                            apply_frame_metadata(&page, &assets, scripting);
                             let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                             page
                         },
@@ -337,12 +341,14 @@ impl HtmlEngine {
                     document::Hosted::new(page, Some(raster::default_rasterizer()), assets);
                 #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
                 let frames: Option<quickjs::FramePages> = Some(std::rc::Rc::new(
-                    |source: &str, assets: AssetLoader, memory: u64| {
-                        // Parsed to the end: the web platform runs the frame's scripts.
-                        let mut page =
-                            native::NativePage::load_within(source, assets.clone(), false, memory);
-                        while page.next_parser_script().is_some() {}
-                        apply_document_metadata(&page, &assets, MetadataUntil::End);
+                    |source: &str, assets: AssetLoader, scripting: bool, memory: u64| {
+                        let page = native::NativePage::load_within(
+                            source,
+                            assets.clone(),
+                            scripting,
+                            memory,
+                        );
+                        apply_frame_metadata(&page, &assets, scripting);
                         let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                         page
                     },
@@ -424,6 +430,21 @@ fn start_scripts(
             Err(error) => hosted.log_error(&error.message),
         }
     }
+}
+
+/// [`apply_document_metadata`] for a frame, whose parser waits at the first script if
+/// `scripting`.
+#[cfg(all(
+    any(feature = "simulator", feature = "native"),
+    any(feature = "bmux_js", feature = "quickjs")
+))]
+fn apply_frame_metadata(page: &dyn seams::Page, assets: &AssetLoader, scripting: bool) {
+    let until = if scripting {
+        MetadataUntil::FirstScript
+    } else {
+        MetadataUntil::End
+    };
+    apply_document_metadata(page, assets, until);
 }
 
 /// Finish the parse that waits for scripts if no engine is there to drive it on.

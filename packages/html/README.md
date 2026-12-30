@@ -136,12 +136,12 @@ engine crates, with no third-party engine code (`src/native/`):
 
 * **Parsing and scripts.** Sources parse as UTF-8 text through a sink that owns
   the arena, so a parse can stop at each parser-inserted `</script>`. With
-  scripts on, the QuickJS engine drives it (`Page::next_parser_script`): each
-  parser-blocking classic script (inline or external) runs at its pause, with
-  `document.currentScript`, and its `document.write` output goes to the
-  parser's insertion point (`Page::parser_write`); `async`, `defer` and module
-  scripts run in the platform's document pass afterwards. An import map ends
-  parse-time execution (the module loader only sees import maps in that pass).
+  scripts on, the web platform drives it, for a page and its frames alike
+  (`WebHost::next_parser_script`): each parser-blocking classic script (inline
+  or external) and each import map runs at its pause, with
+  `document.currentScript`, and what `document.write` got goes to the parser's
+  insertion point once the script ends (`WebHost::parser_write`); `async`,
+  `defer` and module scripts run in the platform's document pass afterwards.
 * **Style.** The UA sheet, the cell sheet (`cell_sheet.rs`),
   `<style>` and `<link rel=stylesheet>` (fetched through the `AssetLoader`,
   with `@import`) in document order, `style` attributes and the HTML

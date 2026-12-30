@@ -2444,6 +2444,7 @@
   // ---------- document ----------
   let activeId = -1;
   let currentScript = null;
+  let writes = null;
   let readyState = "loading";
   let pageHidden = false;
 
@@ -2663,6 +2664,7 @@
     writeln(...text) { this._write(text, "Document writeln", "\n"); }
     _write(text, sink, end) {
       const html = text.map((t) => trusted("TrustedHTML", t, sink)).join("") + end;
+      if (writes !== null && this[ID] === mainDocument) { writes += html; return; }
       const b = this.body;
       if (!b) return;
       const holder = this.createElement("div");
@@ -4785,6 +4787,9 @@
       if (frames.length && !pageHidden) return now;
       return timerQueue.length > 0 ? timerQueue[0].at : -1;
     },
+    // What the script the parser waits for writes goes to the parser.
+    startWrites() { writes = ""; },
+    takeWrites() { const text = writes; writes = null; return text || ""; },
     setCurrentScript(id) { currentScript = id < 0 ? null : wrap(id); },
     // Marks a script started; whether it already was.
     markRun(id) { const was = ran.has(id); ran.add(id); return was; },
