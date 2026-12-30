@@ -398,11 +398,14 @@ impl<'a> Person<'a> {
             .await?;
         // A tab nothing was typed into shows no more than the last one did.
         if let Some(left) = left.filter(|_| other.is_some()).map(|line| answer(line)) {
+            // A border may touch what the shell shows.
+            let drawn = |letter: char| !letter.is_alphanumeric();
             let shows_left = || {
                 let lines = window.lines();
-                lines
-                    .iter()
-                    .any(|line| line.split_whitespace().any(|word| word == left))
+                lines.iter().any(|line| {
+                    line.split_whitespace()
+                        .any(|word| word.trim_matches(drawn) == left)
+                })
             };
             if !wait(|| !shows_left()).await {
                 self.wrong(
