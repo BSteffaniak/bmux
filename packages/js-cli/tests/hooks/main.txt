@@ -1,0 +1,11 @@
+--require ./trace.cjs main/script.cjs
+--require ./trace.cjs main/plain.js
+--require ./trace.cjs main/module.mjs
+--require ./trace.cjs main/typed.ts
+--require ./trace.cjs main/changed.cjs
+--require ./trace.cjs main/changed.mjs
+--require ./trace.cjs main/typed/x.js
+--require ./trace.cjs main/worker.cjs
+--import ./trace.mjs main/script.cjs
+--import ./trace.mjs --eval require("./main/plain.js");import("./main/module.mjs")
+--import ./trace.mjs --input-type=module --eval await(import("./main/plain.js"));console.log(import.meta.resolve("./x").slice(-8))

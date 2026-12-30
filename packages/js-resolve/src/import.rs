@@ -18,17 +18,35 @@ impl<F: Files> Resolver<F> {
     ///
     /// * It names nothing, or a package on the way there cannot be used.
     pub fn import(&self, specifier: &str, referrer: &Url) -> Result<Resolved, Error> {
+        self.import_by(specifier, referrer, By::Import)
+    }
+
+    /// [`Self::import`] with other conditions for the `exports` of packages than usual.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::import`].
+    pub fn import_with(
+        &self,
+        specifier: &str,
+        referrer: &Url,
+        conditions: &[String],
+    ) -> Result<Resolved, Error> {
+        self.import_by(specifier, referrer, By::Conditions(conditions))
+    }
+
+    fn import_by(&self, specifier: &str, referrer: &Url, by: By<'_>) -> Result<Resolved, Error> {
         let from = names::url_to_path(referrer)
             .map_err(|message| Error::new(Code::UnsupportedUrl, message))?;
         let found = if is_path(specifier) {
             let url = referrer.join(specifier);
             Found::Url(url.map_err(|_| invalid_specifier(specifier, "is no path", &from))?)
         } else if specifier.starts_with('#') {
-            self.imported(specifier, &from, By::Import)?
+            self.imported(specifier, &from, by)?
         } else if let Ok(url) = Url::parse(specifier) {
             Found::Url(url)
         } else {
-            self.package_import(specifier, &from, By::Import)?
+            self.package_import(specifier, &from, by)?
         };
         let url = match found {
             Found::Builtin(name) => return Ok(Resolved::Builtin(name)),
@@ -80,7 +98,7 @@ impl<F: Files> Resolver<F> {
         &self,
         specifier: &str,
         from: &Path,
-        by: By,
+        by: By<'_>,
     ) -> Result<Found, Error> {
         if builtin::is_builtin(specifier) {
             return Ok(Found::Builtin(specifier.to_string()));

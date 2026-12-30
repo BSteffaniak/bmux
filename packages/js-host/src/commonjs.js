@@ -4,7 +4,7 @@
 // the functions the host calls.
 (function (natives, process) {
   "use strict";
-  const { resolve, directories, directory, isBuiltin, builtin, compile, compileText, json, run, runModule, failure, wasInterrupted } = natives;
+  const { resolve, directories, directory, isBuiltin, builtin, compile, compileText, json, run, runModule, failure, wasInterrupted, compileGiven, givenJson, placeOf, urlToPath } = natives;
   // Built-ins as they are now: scripts may replace them later.
   const { create, defineProperty, hasOwn } = Object;
   const { isArray } = Array;
@@ -16,6 +16,10 @@
   const hidden = (object, name, value) => defineProperty(object, name, { value, writable: true, enumerable: false, configurable: true });
 
   const parents = Symbol("parent");
+  // What hooks said of a module that is about to run: `{ url, format, text }`.
+  const given = Symbol("given");
+  // How they are asked (`asked` in builtins/internal/module-hooks.js), while there are any.
+  let hooks;
 
   function Module(id = "", parent) {
     this.id = id;
@@ -65,7 +69,7 @@
     let from = options?.paths;
     if (from === undefined) {
       try {
-        return resolve(request, parent?.filename ?? "");
+        return resolve(request, parent?.filename ?? "", options?.conditions);
       } catch (error) {
         throw missing(error);
       }
@@ -91,18 +95,55 @@
   };
 
   Module._load = function (request, parent, isMain) {
+    if (hooks !== undefined) return loadHooked(request, parent, isMain);
     const filename = Module._resolveFilename(request, parent, isMain);
     return loadFile(filename, parent);
   };
 
-  function loadFile(filename, parent) {
+  function placeByHooks(asked, request, parent, isMain, options) {
+    const own = parent?.filename ? placeOf(parent.filename)[0] : undefined;
+    return asked.required(request, own, (name, conditions) => {
+      if (conditions !== undefined) options = { ...options, conditions };
+      return Module._resolveFilename(name, parent, isMain, options);
+    });
+  }
+
+  function loadHooked(request, parent, isMain) {
+    // They go on for this module if they end while it is being found.
+    const asked = hooks;
+    const place = placeByHooks(asked, request, parent, isMain);
+    const { filename } = place;
+    if (Module._cache[filename] !== undefined) return loadFile(filename, parent);
+    const loaded = asked.loadRequired(place);
+    if (loaded.format === "builtin" && isBuiltin(filename)) return builtin(filename);
+    return loadFile(filename, parent, loaded);
+  }
+
+  // Runs what hooks gave for a file.
+  function runGiven(module, filename, { url, format, text }) {
+    if (format === "json") {
+      module.exports = givenJson(filename, text);
+      return;
+    }
+    if (format === "commonjs" && module._compile !== compileModule) {
+      module._compile(text, filename);
+      return;
+    }
+    const body = compileGiven(filename, url, format ?? "", text);
+    if (body !== undefined) execute(module, filename, body);
+    else module.exports = moduleExports(runModule(filename, module[parents]?.filename ?? filename, url), filename, url);
+  }
+
+  // `said`: what hooks said of it, or `true` if it is a script whatever its name says.
+  function loadFile(filename, parent, said) {
     const cached = Module._cache[filename];
     if (cached !== undefined && !(cached.loaded === false && wasInterrupted(filename))) {
       adopt(parent, cached, true);
       return cached.exports;
     }
-    if (isBuiltin(filename)) return builtin(filename);
+    if (said === undefined && isBuiltin(filename)) return builtin(filename);
     const module = new Module(filename, parent);
+    if (said !== undefined) hidden(module, given, said);
     start(module, () => module.load(filename));
     return module.exports;
   }
@@ -137,7 +178,7 @@
     let known = ".js";
     for (let at = name.indexOf(".", 1); at !== -1; at = name.indexOf(".", at + 1)) {
       const extension = slice(name, at);
-      if (typeof Module._extensions[extension] === "function") {
+      if (typeof Module._extensions[extension] === "function" && this[given] !== true) {
         known = extension;
         break;
       }
@@ -155,6 +196,7 @@
   Module.prototype._compile = function (content, filename) {
     return execute(this, filename, compileText(`${content}`, filename));
   };
+  const compileModule = Module.prototype._compile;
 
   defineProperty(Module.prototype, "parent", {
     get() { return this[parents]; },
@@ -173,6 +215,7 @@
     }
     require.resolve = function resolve(request, options) {
       wantString(request, "request");
+      if (hooks !== undefined) return placeByHooks(hooks, request, module, false, options).filename;
       return Module._resolveFilename(request, module, false, options);
     };
     require.resolve.paths = function paths(request) {
@@ -185,22 +228,24 @@
     return require;
   }
 
+  const isGiven = (module) => typeof module[given] === "object";
   Module._extensions[".js"] = function (module, filename) {
+    if (isGiven(module)) return runGiven(module, filename, module[given]);
     const body = compile(filename);
     if (body !== undefined) execute(module, filename, body);
     else module.exports = moduleExports(runModule(filename, module[parents]?.filename ?? filename), filename);
   };
   Module._extensions[".json"] = function (module, filename) {
-    module.exports = json(filename);
+    module.exports = isGiven(module) ? givenJson(filename, module[given].text) : json(filename);
   };
   Module._extensions[".node"] = function (module, filename) {
     throw failure("Error", "ERR_DLOPEN_FAILED", `Native code cannot be loaded: '${filename}'`);
   };
 
   // What `require` returns for an ES module: its namespace, or what it exports for this.
-  function moduleExports(namespace, filename) {
+  function moduleExports(namespace, filename, url) {
     if (hasOwn(namespace, "module.exports")) return namespace["module.exports"];
-    if (hasOwn(namespace, "default") && !hasOwn(namespace, "__esModule")) return runModule(filename, undefined);
+    if (hasOwn(namespace, "default") && !hasOwn(namespace, "__esModule")) return runModule(filename, undefined, url);
     return namespace;
   }
 
@@ -231,6 +276,9 @@
       locate(module, filename);
       Module._cache[filename] = module;
     },
+    setHooks(asked) {
+      hooks = asked;
+    },
     // For Node's `module`.
     parts() {
       return {
@@ -251,7 +299,7 @@
     // The values of the exports that an `import` of the file sees, `names` after the two that
     // are always there.
     importValues(filename, names) {
-      const exports = loadFile(filename, undefined);
+      const exports = loadFile(filename, undefined, hooks === undefined ? undefined : true);
       const values = [exports, exports];
       const some = exports !== null && (typeof exports === "object" || typeof exports === "function");
       for (let i = 0; i < names.length; i++) {

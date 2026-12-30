@@ -26,10 +26,10 @@ use crate::typescript::{self, Code, Unread};
 const JSON_MODULE: &str = "export default import.meta.json;";
 
 /// Stands before a module that is written in its own name.
-const DATA: &str = "data:";
+pub const DATA: &str = "data:";
 
 /// Stands before the names of Node's modules.
-const BUILTIN: &str = "node:";
+pub const BUILTIN: &str = "node:";
 
 /// Stands after such a name for a module without its costly exports (see [`builtins::costly`]).
 const CHEAP: &str = "?cheap";
@@ -167,7 +167,14 @@ impl ModuleHost for Modules {
             let url = Url::parse(specifier).ok();
             return Ok(url.map_or_else(|| specifier.to_string(), Url::into_string));
         }
-        match self.0.resolve(specifier, referrer).map_err(failure)? {
+        let found = match self.0.resolve(specifier, referrer, None) {
+            // One that hooks loaded before.
+            Err(_) if self.0.virtual_names.borrow().contains(specifier) => {
+                return Ok(specifier.to_string());
+            }
+            found => found.map_err(failure)?,
+        };
+        match found {
             Resolved::File { url, .. } => Ok(url.into_string()),
             Resolved::Builtin(name) => match builtins::names(&name) {
                 Some(_) => Ok(format!("{BUILTIN}{name}")),
@@ -223,7 +230,7 @@ impl ModuleHost for Modules {
 }
 
 /// Whether the module `url` may be imported with `attributes`.
-fn check_attributes(
+pub fn check_attributes(
     url: &str,
     attributes: &[(Rc<str>, Rc<str>)],
     is_json: bool,
@@ -315,16 +322,33 @@ pub fn exception(rt: &mut Runtime, failure: &ModuleFailure) -> Throw {
 }
 
 impl State {
-    /// What `specifier` names in the module or script `referrer`.
-    fn resolve(&self, specifier: &str, referrer: &str) -> Result<Resolved, Error> {
+    /// What `specifier` names in the module or script `referrer`, in packages by `conditions` if
+    /// they are not the usual ones.
+    pub fn resolve(
+        &self,
+        specifier: &str,
+        referrer: &str,
+        conditions: Option<&[String]>,
+    ) -> Result<Resolved, Error> {
         let files = self.resolver.files();
-        files.search(specifier, || self.find(specifier, referrer))
+        files.search(specifier, || self.find(specifier, referrer, conditions))
     }
 
-    /// What `require(specifier)` names in the file `from`.
-    pub fn resolve_required(&self, specifier: &str, from: &Path) -> Result<Resolved, Error> {
+    /// What `require(specifier)` names in the file `from`, with `conditions` as for
+    /// [`Self::resolve`].
+    pub fn resolve_required(
+        &self,
+        specifier: &str,
+        from: &Path,
+        conditions: Option<&[String]>,
+    ) -> Result<Resolved, Error> {
         let files = self.resolver.files();
-        files.search(specifier, || self.resolver.require(specifier, from))
+        files.search(specifier, || {
+            conditions.map_or_else(
+                || self.resolver.require(specifier, from),
+                |conditions| self.resolver.require_with(specifier, from, conditions),
+            )
+        })
     }
 
     /// The module of Node that `specifier` names, or that there is none with that name.
@@ -336,9 +360,14 @@ impl State {
         }
     }
 
-    fn find(&self, specifier: &str, referrer: &str) -> Result<Resolved, Error> {
+    fn find(
+        &self,
+        specifier: &str,
+        referrer: &str,
+        conditions: Option<&[String]>,
+    ) -> Result<Resolved, Error> {
         // A module in a URL is nowhere: it knows Node's modules and whole URLs.
-        if referrer.starts_with(DATA) {
+        if referrer.starts_with(DATA) || self.virtual_names.borrow().contains(referrer) {
             if let Some(found) = self.find_builtin(specifier) {
                 return found;
             }
@@ -373,7 +402,10 @@ impl State {
             message: format!("Cannot resolve '{specifier}' from '{referrer}'"),
             url: None,
         })?;
-        let found = self.resolver.import(specifier, &base);
+        let found = conditions.map_or_else(
+            || self.resolver.import(specifier, &base),
+            |conditions| self.resolver.import_with(specifier, &base, conditions),
+        );
         if let Err(error) = &found
             && matches!(
                 error.code,
@@ -406,7 +438,13 @@ impl State {
     }
 
     /// The JavaScript of a module that `referrer` imports.
-    fn fetch(&self, name: &str, referrer: &str) -> Result<String, ModuleFailure> {
+    pub fn fetch(&self, name: &str, referrer: &str) -> Result<String, ModuleFailure> {
+        // A `require` by hooks brought it.
+        let given = self.given_modules.borrow_mut().remove(name);
+        if let Some(code) = given {
+            self.compile_next(name, &code);
+            return Ok(code.javascript().to_string());
+        }
         if let Some(url) = name.strip_prefix(REQUIRED) {
             let url = quoted(url);
             return Ok(format!(
@@ -439,8 +477,7 @@ impl State {
             }
             Format::Json => {
                 let source = self.read_module(&path).map_err(|why| unread(&why, &file))?;
-                self.json.borrow_mut().insert(name.to_string(), source);
-                JSON_MODULE.to_string()
+                return Ok(self.json_module(name, source));
             }
             Format::JavaScript(_) | Format::TypeScript(_) => {
                 let program = self.program(&path, referrer)?;
@@ -459,39 +496,21 @@ impl State {
 
     /// The JavaScript of the module `name`, a `data:` URL with `rest` after that.
     fn fetch_data(&self, name: &str, rest: &str) -> Result<String, ModuleFailure> {
-        let (about, body) = rest.split_once(',').ok_or_else(|| ModuleFailure {
-            class: "TypeError",
-            message: format!("Invalid URL: {name}"),
-            code: Some("ERR_INVALID_URL"),
-        })?;
-        let body = body.split_once('#').map_or(body, |(body, _)| body);
-        let mut bytes = switchy_url::percent::decode(body.as_bytes()).into_owned();
-        let mut about = about
-            .split(';')
-            .map(|part| part.trim().to_ascii_lowercase());
-        let kind = about.next().unwrap_or_default();
-        if about.next_back().is_some_and(|last| last == "base64") {
-            let units = bytes.iter().map(|byte| u16::from(*byte));
-            bytes = from_base64(units, usize::MAX);
+        let (text, is_json) = read_data(name, rest)?;
+        if is_json {
+            return Ok(self.json_module(name, text));
         }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        let source = match kind.as_str() {
-            "text/javascript" | "application/javascript" => text,
-            "application/json" => {
-                self.json.borrow_mut().insert(name.to_string(), text);
-                JSON_MODULE.to_string()
-            }
-            other => {
-                return Err(ModuleFailure {
-                    class: "RangeError",
-                    message: format!("Unknown module format: {other} for URL {name}"),
-                    code: Some("ERR_UNKNOWN_MODULE_FORMAT"),
-                });
-            }
-        };
-        let code = Rc::new(Code::plain(source.clone()));
+        let code = Rc::new(Code::plain(text.clone()));
         self.compile_next(name, &code);
-        Ok(source)
+        Ok(text)
+    }
+
+    /// The JavaScript of the module `name`, which is the JSON `text`.
+    pub fn json_module(&self, name: &str, text: String) -> String {
+        self.json.borrow_mut().insert(name.to_string(), text);
+        let code = Rc::new(Code::plain(JSON_MODULE.to_string()));
+        self.compile_next(name, &code);
+        JSON_MODULE.to_string()
     }
 
     pub fn typescript_module(&self, path: &Path, source: &str) -> Result<Code, ModuleFailure> {
@@ -508,6 +527,35 @@ impl State {
             },
             Unread::Syntax(error) => self.syntax_failure(&error, &path.to_string_lossy(), source),
         }
+    }
+}
+
+/// What is in the module `name`, a `data:` URL with `rest` after that, and whether it is JSON.
+pub fn read_data(name: &str, rest: &str) -> Result<(String, bool), ModuleFailure> {
+    let (about, body) = rest.split_once(',').ok_or_else(|| ModuleFailure {
+        class: "TypeError",
+        message: format!("Invalid URL: {name}"),
+        code: Some("ERR_INVALID_URL"),
+    })?;
+    let body = body.split_once('#').map_or(body, |(body, _)| body);
+    let mut bytes = switchy_url::percent::decode(body.as_bytes()).into_owned();
+    let mut about = about
+        .split(';')
+        .map(|part| part.trim().to_ascii_lowercase());
+    let kind = about.next().unwrap_or_default();
+    if about.next_back().is_some_and(|last| last == "base64") {
+        let units = bytes.iter().map(|byte| u16::from(*byte));
+        bytes = from_base64(units, usize::MAX);
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    match kind.as_str() {
+        "text/javascript" | "application/javascript" => Ok((text, false)),
+        "application/json" => Ok((text, true)),
+        other => Err(ModuleFailure {
+            class: "RangeError",
+            message: format!("Unknown module format: {other} for URL {name}"),
+            code: Some("ERR_UNKNOWN_MODULE_FORMAT"),
+        }),
     }
 }
 
@@ -546,7 +594,11 @@ pub fn import_meta(state: &Rc<State>, rt: &mut Runtime, meta: Gc, name: &str) ->
     let resolve = rt.create_function("resolve", 1, move |rt, _, args| {
         let specifier = rt.to_string(&args.first().cloned().unwrap_or_default())?;
         let specifier = rt.string_text(specifier);
-        let url = match state.resolve(&specifier, &referrer) {
+        let hooks = state.module_hooks.borrow().clone();
+        if let Some(hooks) = hooks {
+            return state.hooked_place(rt, &hooks, &specifier, &referrer);
+        }
+        let url = match state.resolve(&specifier, &referrer, None) {
             Ok(Resolved::File { url, .. }) => url.into_string(),
             Ok(Resolved::Builtin(name)) => format!("node:{name}"),
             // It need not be there.

@@ -84,6 +84,7 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     define_process(rt, state, natives);
     define_signals(rt, state, natives);
     define_modules(rt, state, natives);
+    crate::hooks::define(rt, state, natives);
 }
 
 /// Facts of the machine.

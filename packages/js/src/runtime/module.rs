@@ -10,7 +10,7 @@ use crate::bytecode::FunctionCode;
 use crate::compiler::Compiler;
 use crate::heap::{Env, EnvSlots, Heap};
 use crate::module::{
-    Attributes, Loader, ModuleFailure, ModuleInfo, NamespaceData, NsBinding, RunNow,
+    Attributes, Loader, ModuleFailure, ModuleHooks, ModuleInfo, NamespaceData, NsBinding, RunNow,
 };
 use crate::object::{NativeImpl, Object, ObjectKind, PromiseState};
 use crate::parser::{ParseOptions, parse};
@@ -18,6 +18,8 @@ use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Val, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
+    /// What it imports is still being looked for.
+    Loading,
     Unlinked,
     Linked,
     Evaluating,
@@ -74,6 +76,8 @@ pub struct Modules {
     async_counter: u64,
     /// `HostGetImportMetaProperties` (see [`Runtime::set_import_meta_hook`]).
     meta_hook: Option<ImportMetaHook>,
+    /// See [`Runtime::set_module_hooks`].
+    pub(super) hooks: Option<Rc<dyn ModuleHooks>>,
 }
 
 impl Modules {
@@ -135,6 +139,9 @@ impl Runtime {
         referrer: &str,
         names: Option<&[String]>,
     ) -> Result<usize, JsError> {
+        if let Some(hooks) = self.modules.hooks.clone() {
+            return self.load_hooked(&*hooks, specifier, attributes, referrer);
+        }
         let realm = super::Realm(self.realm);
         let type_error = |message| ModuleFailure {
             class: "TypeError",
@@ -167,9 +174,29 @@ impl Runtime {
                 },
             };
         match loaded {
-            Ok((name, source)) => self.load_module(&name, &source),
+            Ok((name, source)) => self.load_module(&name, "", &source),
             Err(failure) => Err(self.loader_error(&failure)),
         }
+    }
+
+    /// [`Self::load_import`] while there are hooks.
+    fn load_hooked(
+        &mut self,
+        hooks: &dyn ModuleHooks,
+        specifier: &str,
+        attributes: Option<&Attributes>,
+        referrer: &str,
+    ) -> Result<usize, JsError> {
+        let attributes = attributes.map_or(&[][..], |all| all);
+        let found = hooks.resolve(self, specifier, attributes, referrer);
+        let (name, kind) = found.map_err(|throw| self.js_error_from(throw))?;
+        let key = (self.realm, module_key(&name, &kind));
+        if let Some(&module) = self.modules.by_name.get(&key) {
+            return Ok(module);
+        }
+        let source = hooks.fetch(self, &name, referrer);
+        let source = source.map_err(|throw| self.js_error_from(throw))?;
+        self.load_module(&name, &kind, &source)
     }
 
     fn module_error(&mut self, msg: &str) -> Throw {
@@ -210,8 +237,10 @@ impl Runtime {
     }
 
     /// Parses, compiles and records a module and (recursively) its dependencies.
-    fn load_module(&mut self, name: &str, source: &str) -> Result<usize, JsError> {
-        if let Some(&i) = self.modules.by_name.get(&(self.realm, name.to_string())) {
+    /// `kind` is what hooks tell it from others of its name by.
+    fn load_module(&mut self, name: &str, kind: &str, source: &str) -> Result<usize, JsError> {
+        let key = (self.realm, module_key(name, kind));
+        if let Some(&i) = self.modules.by_name.get(&key) {
             return Ok(i);
         }
         let cache = self.module_code_cache.clone().filter(|c| c.accepts(source));
@@ -259,7 +288,7 @@ impl Runtime {
             env: None,
             namespace: None,
             meta: None,
-            status: Status::Unlinked,
+            status: Status::Loading,
             imports: vec![ImportBinding::Unresolved; nimports],
             error: None,
             dfs_index: 0,
@@ -270,11 +299,13 @@ impl Runtime {
             async_parents: Vec::new(),
             pending_deps: 0,
         });
-        self.modules
-            .by_name
-            .insert((self.realm, name.to_string()), idx);
+        self.modules.by_name.insert(key, idx);
         match self.load_requests(idx, name, requests) {
-            Ok(requested) => self.modules.records[idx].requested = requested,
+            Ok(requested) => {
+                let record = &mut self.modules.records[idx];
+                record.requested = requested;
+                record.status = Status::Unlinked;
+            }
             Err(error) => {
                 // Neither this module nor what loaded since (which may import it) can link, so
                 // the next import of them must load them again.
@@ -568,7 +599,7 @@ impl Runtime {
                     .map_or(Ok(index), |e| Err(Throw::Value(e)));
             }
             Status::Evaluating => return Ok(index),
-            Status::Unlinked | Status::Linked => {}
+            Status::Loading | Status::Unlinked | Status::Linked => {}
         }
         {
             let r = &mut self.modules.records[m];
@@ -786,7 +817,7 @@ impl Runtime {
 
     fn start_module_promise(&mut self, source: &str, name: &str) -> Result<Gc, JsError> {
         self.enter_host_call();
-        let m = self.load_module(name, source)?;
+        let m = self.load_module(name, "", source)?;
         if let Err(t) = self.link(m) {
             return Err(self.js_error_from(t));
         }
@@ -827,7 +858,7 @@ impl Runtime {
                 }),
             };
             match source {
-                Ok(source) => self.load_module(name, &source)?,
+                Ok(source) => self.load_module(name, "", &source)?,
                 Err(failure) => return Err(self.loader_error(&failure)),
             }
         };
@@ -864,7 +895,7 @@ impl Runtime {
         let mut order = std::collections::VecDeque::from([(root, None)]);
         while let Some((m, importer)) = order.pop_front() {
             let r = &records[m];
-            if r.status == Status::Evaluating {
+            if matches!(r.status, Status::Evaluating | Status::Loading) {
                 return Some(RunNow::Running {
                     module: name(m),
                     importer: importer.map(name),
@@ -1093,6 +1124,14 @@ impl Runtime {
             None => true,
         }
     }
+}
+
+/// What a module is found by.
+fn module_key(name: &str, kind: &str) -> String {
+    if kind.is_empty() {
+        return name.to_string();
+    }
+    format!("{name}\0{kind}")
 }
 
 fn dynamic_import_job(

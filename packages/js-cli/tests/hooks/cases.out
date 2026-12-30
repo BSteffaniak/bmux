@@ -1,0 +1,199 @@
+# registering
+TypeError undefined Cannot destructure property 'resolve' of 'hooks' as it is undefined.
+TypeError undefined Cannot destructure property 'resolve' of 'hooks' as it is null.
+TypeError ERR_INVALID_ARG_TYPE The "hooks.resolve" property must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "hooks.load" property must be of type function. Received type string ('a')
+1 registerHooks ModuleHooks [ 'resolve', 'load' ] undefined undefined
+# what hooks see
+  resolve ./b.cjs from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/b.cjs undefined
+  load F/b.cjs ModuleLoadContext commonjs format,importAttributes,conditions: format,source commonjs String
+  resolve ./a.cjs from F/b.cjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/a.cjs undefined
+  load F/a.cjs ModuleLoadContext commonjs format,importAttributes,conditions: format,source commonjs String
+require ./b.cjs => {"b":2}
+  resolve ./m.mjs from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/m.mjs undefined
+  load F/m.mjs ModuleLoadContext module format,importAttributes,conditions: format,source module String
+require ./m.mjs => {"__esModule":true,"default":"module","url":"F/m.mjs"}
+  resolve ./j.json from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/j.json undefined
+  load F/j.json ModuleLoadContext json format,importAttributes,conditions: format,source json String
+require ./j.json => {"json":true}
+  resolve fs from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: node:fs undefined
+  load node:fs ModuleLoadContext builtin format,importAttributes,conditions: format,source builtin undefined
+require fs => object
+  resolve node:path from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: node:path builtin
+  load node:path ModuleLoadContext builtin format,importAttributes,conditions: format,source builtin undefined
+require node:path => object
+  resolve ./t.cts from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/t.cts undefined
+  load F/t.cts ModuleLoadContext commonjs-typescript format,importAttributes,conditions: format,source commonjs-typescript String
+require ./t.cts => {"a":1}
+  resolve ./t.mts from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/t.mts undefined
+  load F/t.mts ModuleLoadContext module-typescript format,importAttributes,conditions: format,source module-typescript String
+require ./t.mts => {"__esModule":true,"default":1}
+  resolve ./plainm.js from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/plainm.js undefined
+  load F/plainm.js ModuleLoadContext undefined format,importAttributes,conditions: format,source undefined String
+require ./plainm.js => {"plain":"module"}
+  resolve ./plain.js from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/plain.js undefined
+  load F/plain.js ModuleLoadContext undefined format,importAttributes,conditions: format,source undefined String
+require ./plain.js => {"plain":1}
+  resolve ./x.foo from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/x.foo undefined
+  load F/x.foo ModuleLoadContext undefined format,importAttributes,conditions: format,source undefined String
+require ./x.foo => {"x":1}
+  resolve pkg from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/r.cjs undefined
+  load F/r.cjs ModuleLoadContext commonjs format,importAttributes,conditions: format,source commonjs String
+require pkg => required
+  resolve ./deep.mjs from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/deep.mjs undefined
+  load F/deep.mjs ModuleLoadContext module format,importAttributes,conditions: format,source module String
+  resolve ./plain.js from F/deep.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/plain.js null
+  load F/plain.js ModuleLoadContext null format,importAttributes,conditions: format,responseURL,source commonjs Buffer
+  resolve ./a.cjs from F/deep.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/a.cjs commonjs
+  load F/a.cjs ModuleLoadContext commonjs format,importAttributes,conditions: format,responseURL,source commonjs Buffer
+require ./deep.mjs => {"__esModule":true,"default":1}
+  resolve ./b.cjs?i from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/b.cjs?i commonjs
+  load F/b.cjs?i ModuleLoadContext commonjs format,importAttributes,conditions: format,responseURL,source commonjs Buffer
+import ./b.cjs?i => true
+  resolve ./m.mjs?i from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/m.mjs?i module
+  load F/m.mjs?i ModuleLoadContext module format,importAttributes,conditions: format,responseURL,source module Buffer
+import ./m.mjs?i => true
+  resolve ./deep.mjs?i from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/deep.mjs?i module
+  load F/deep.mjs?i ModuleLoadContext module format,importAttributes,conditions: format,responseURL,source module Buffer
+  resolve ./plain.js from F/deep.mjs?i parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/plain.js null
+  resolve ./a.cjs from F/deep.mjs?i parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/a.cjs commonjs
+import ./deep.mjs?i => true
+  resolve ./plain.js?i from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/plain.js?i null
+  load F/plain.js?i ModuleLoadContext null format,importAttributes,conditions: format,responseURL,source commonjs Buffer
+import ./plain.js?i => true
+  resolve ./plainm.js?i from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/plainm.js?i null
+  load F/plainm.js?i ModuleLoadContext null format,importAttributes,conditions: format,responseURL,source module Buffer
+import ./plainm.js?i => false
+  resolve fs from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: node:fs builtin
+  load node:fs ModuleLoadContext builtin format,importAttributes,conditions: format,responseURL,source builtin undefined
+import fs => true
+  resolve node:path from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: node:path undefined
+  load node:path ModuleLoadContext undefined format,importAttributes,conditions: format,responseURL,source builtin undefined
+import node:path => true
+  resolve ./t.cts?i from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/t.cts?i commonjs-typescript
+  load F/t.cts?i ModuleLoadContext commonjs-typescript format,importAttributes,conditions: format,responseURL,source commonjs-typescript Buffer
+import ./t.cts?i => true
+  resolve ./t.mts?i from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/t.mts?i module-typescript
+  load F/t.mts?i ModuleLoadContext module-typescript format,importAttributes,conditions: format,responseURL,source module-typescript Buffer
+import ./t.mts?i => true
+  resolve pkg from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/i.mjs module
+  load F/i.mjs ModuleLoadContext module format,importAttributes,conditions: format,responseURL,source module Buffer
+import pkg => true
+  resolve data:text/javascript,export default 2 from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: data:text/javascript,export default 2 undefined
+  load data:text/javascript,export default 2 ModuleLoadContext undefined format,importAttributes,conditions: format,responseURL,source module Buffer
+import data:text/javascript,export default 2 => true
+  resolve ./j.json?i from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {"type":"json"}: F/j.json?i json
+  load F/j.json?i ModuleLoadContext json format,importAttributes,conditions: format,responseURL,source json Buffer
+import json => {"default":{"json":true}}
+  resolve pkg from F/cases.mjs parentURL,importAttributes,conditions require,node,node-addons,module-sync undefined: F/r.cjs undefined
+require.resolve => D/r.cjs
+  resolve pkg from F/cases.mjs parentURL,importAttributes,conditions node,import,module-sync,node-addons {}: F/i.mjs module
+import.meta.resolve => F/i.mjs
+# chains
+  C resolves, sees undefined
+  B resolves, sees C
+  A resolves, sees CB
+  C loads, sees undefined
+  B loads, sees C
+  A loads, sees CB
+last first => {"a":1}
+next without context => {"a":1,"default":{"a":1},"module.exports":{"a":1}}
+the middle one answers => {"a":1}
+  once
+# formats
+commonjs, require => [1,"function","our:1/r","our:1/r","our:1","our:1/r","our:1",false,false]
+commonjs, import => {"default":[1,"function","our:1/i","our:1/i","our:1","our:1/i","our:1",false,false],"module.exports":[1,"function","our:1/i","our:1/i","our:1","our:1/i","our:1",false,false]}
+typescript, require => {"a":1}
+typescript, import => {"a":1,"default":{"a":1},"module.exports":{"a":1}}
+typescript module, require => {"__esModule":true,"default":1}
+typescript module, import => {"default":1}
+module, require => {"__esModule":true,"b":2,"default":1}
+module, import => {"b":2,"default":1}
+resolved format, require => {"__esModule":true,"default":1}
+resolved format, import => {"default":1}
+module.exports of a module => 5
+import.meta => {"default":"main,resolve,urlour:metaour:xnode:fs"}
+Buffer => {"b":1}
+Uint8Array => {"b":1}
+ArrayBuffer => {"b":1}
+with mark => {"b":1}
+with program => {"b":1}
+json, import => {"default":[1]}
+json, require => [1]
+no format, script => {"a":1}
+no format, module => {"a":1}
+unknown format, require => {"a":1}
+extension says other, require => {"a":1}
+extension says other, import => {"a":1,"default":{"a":1},"module.exports":{"a":1}}
+node: replaced => {"fake":1}
+node: elsewhere => [{"a":1},"function"]
+# what modules import by hooks
+our:/app/main => {"default":"our:/app/part.mjs"}
+our:relative !! TypeError ERR_UNSUPPORTED_RESOLVE_REQUEST Failed to resolve module specifier "./x.mjs" from "our:relative": Invalid relative URL or base scheme is not hierarchical.
+our:required => required
+loaded before => {"default":"our:/app/part.mjs"}
+only load => {"default":[null,{}]}
+# attributes
+a type of a hook => {"default":"exports.x = 1;"}
+two types => ["{ \"json\": true }",{"json":true}]
+a type of none !! TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute "type" with value "other" is not supported in F/m.mjs?none
+   { type: 'json' }
+given by resolve => {"default":{"json":true}}
+# other parents and conditions
+parent => {"a":"deeper","default":{"a":"deeper"},"module.exports":{"a":"deeper"}}
+parent, require => {"a":1}
+conditions, require => D/mine.cjs
+# loading in hooks
+{"a":1} 1
+# failures
+resolve gives nothing, require !! TypeError undefined Cannot read properties of undefined (reading 'shortCircuit')
+resolve gives nothing, import !! TypeError undefined Cannot read properties of undefined (reading 'shortCircuit')
+resolve gives null, require !! TypeError undefined Cannot read properties of null (reading 'shortCircuit')
+resolve gives null, import !! TypeError undefined Cannot read properties of null (reading 'shortCircuit')
+resolve gives empty, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got undefined.
+resolve gives empty, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got undefined.
+resolve gives no url, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "resolve" hook but got undefined.
+resolve gives no url, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "resolve" hook but got undefined.
+resolve gives url 5, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "resolve" hook but got type number (5).
+resolve gives url 5, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "resolve" hook but got type number (5).
+resolve gives format 5, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string to be returned for the "format" from the "resolve" hook but got type number (5).
+resolve gives format 5, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string to be returned for the "format" from the "resolve" hook but got type number (5).
+resolve gives no shortCircuit, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got undefined.
+resolve gives no shortCircuit, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got undefined.
+resolve gives shortCircuit false, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got type boolean (false).
+resolve gives shortCircuit false, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got type boolean (false).
+resolve gives promise, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got undefined.
+resolve gives promise, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got undefined.
+load gives nothing, require !! TypeError undefined Cannot read properties of undefined (reading 'shortCircuit')
+load gives nothing, import !! TypeError undefined Cannot read properties of undefined (reading 'shortCircuit')
+load gives empty, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "load" hook but got undefined.
+load gives empty, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "load" hook but got undefined.
+load gives no source, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "load" hook but got undefined.
+load gives no source, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "load" hook but got undefined.
+load gives source 5, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "load" hook but got type number (5).
+load gives source 5, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "load" hook but got type number (5).
+load gives source null, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "load" hook but got null.
+load gives source null, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "load" hook but got null.
+load gives format null, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string to be returned for the "format" from the "load" hook but got null.
+load gives format null, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string to be returned for the "format" from the "load" hook but got null.
+load gives no shortCircuit, require !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "load" hook but got undefined.
+load gives no shortCircuit, import !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "load" hook but got undefined.
+throws error, require !! RangeError undefined mine
+throws error, import !! RangeError undefined mine
+throws null, require !! undefined undefined null
+throws null, import !! undefined undefined null
+unknown format !! RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: nonsense for URL our:fu
+no format !! RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: undefined for URL our:fn
+no such built-in module !! Error ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: our:fb
+no URL !! TypeError ERR_INVALID_URL Invalid URL
+https !! Error ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file and data are supported by the default ESM loader. Received protocol 'https:'
+nowhere !! Error MODULE_NOT_FOUND Cannot find module './nowhere.cjs'
+nowhere, import !! Error ERR_MODULE_NOT_FOUND Cannot find module 'D/nowhere.cjs' imported from D/cases.mjs
+nowhere, load !! Error ENOENT ENOENT: no such file or directory, open 'D/nowhere.mjs'
+nowhere, load, require !! Error ENOENT ENOENT: no such file or directory, open 'D/nowhere.mjs'
+import.meta.resolve nowhere => F/nowhere.mjs
+require.resolve nowhere !! Error MODULE_NOT_FOUND Cannot find module './nowhere.mjs'
+throws in the module !! RangeError undefined x
+and works later => {"now":1}
+syntax => SyntaxError
+our:1/r our:1/i our:2/r our:2/i our:3/r our:4/r our:5/r our:exports our:Buffer our:Uint8Array our:ArrayBuffer our:with mark our:with program our:a.json our:nofs our:nofm our:unknown our:6/r our:6/i our:required our:throws

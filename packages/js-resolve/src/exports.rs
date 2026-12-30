@@ -38,7 +38,7 @@ struct Lookup<'a> {
     /// In `imports`, whose targets may be other packages.
     internal: bool,
     from: &'a Path,
-    by: By,
+    by: By<'a>,
 }
 
 impl<F: Files> Resolver<F> {
@@ -49,7 +49,7 @@ impl<F: Files> Resolver<F> {
         exports: &Json,
         subpath: &str,
         from: &Path,
-        by: By,
+        by: By<'_>,
     ) -> Result<Url, Error> {
         let not_exported = || {
             let file = package.file();
@@ -87,7 +87,7 @@ impl<F: Files> Resolver<F> {
     }
 
     /// What the package of `from` calls `name`, which starts with `#`.
-    pub(crate) fn imported(&self, name: &str, from: &Path, by: By) -> Result<Found, Error> {
+    pub(crate) fn imported(&self, name: &str, from: &Path, by: By<'_>) -> Result<Found, Error> {
         if name == "#" || name.ends_with('/') {
             return Err(invalid_specifier(
                 name,
@@ -270,7 +270,10 @@ fn entry<'a>(entries: &'a Json, name: &'a str) -> Option<(&'a str, &'a Json, Opt
     best
 }
 
-fn holds(condition: &str, by: By) -> bool {
+fn holds(condition: &str, by: By<'_>) -> bool {
+    if let By::Conditions(all) = by {
+        return condition == "default" || all.iter().any(|one| one == condition);
+    }
     match condition {
         "default" | "node" | "module-sync" => true,
         "import" => by == By::Import,

@@ -296,7 +296,24 @@ What else differs from Node:
 **`module`**
 
 - Compiled code is not kept (`enableCompileCache()` says it is disabled), and
-  loader hooks (`register`) do not exist.
+  loader hooks in a thread (`register`) do not exist.
+- `registerHooks` works for `require`, `import`, `require.resolve`,
+  `import.meta.resolve` and, from `--require` and `--import`, for the program itself.
+  - What a hook loads for itself goes past it, to those that do not run just then. In
+    Node such a hook calls itself again. Only a module that waits for that hook cannot be
+    required in it (`ERR_REQUIRE_CYCLE_MODULE`).
+  - A main `.js` file that proves to be an ES module goes through the hooks once, not
+    twice. A relative name that the same directory required before goes through them
+    again.
+  - `format: 'json'` is JSON for `require` as well, whatever the file is called.
+  - Sources are text in UTF-8. There are no hooks for WebAssembly and addons, which
+    cannot be loaded without them either.
+  - `context.conditions` that a hook changes count for `import` as well.
+  - Hooks open nothing: in a restricted run, what they name is read with the permissions
+    of the script, and what they give as source has these, too.
+  - With `--watch`, files that the default steps read are watched, but not those that a
+    hook reads itself.
+  - Nothing is asked for modules, and nothing kept, while there are no hooks.
 
 **`os`**
 

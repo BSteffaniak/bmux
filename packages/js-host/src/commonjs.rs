@@ -18,6 +18,7 @@ use bmux_js_resolve::{
 use crate::host::{State, position, syntax_report, without_mark};
 use crate::modules::{exception, failure, unread};
 use crate::typescript::{self, Code};
+use switchy_url::Url;
 
 const LOADER: &str = include_str!("commonjs.js");
 /// The name of the loader, which stack traces leave out.
@@ -367,6 +368,9 @@ fn install(rt: &mut Runtime, state: &Rc<State>) -> JsResult<Rooted> {
     let natives = roots.root(Value::Object(rt.new_object()));
     define_names(rt, state, &natives);
     define_code(rt, state, &natives);
+    if let Value::Object(object) = natives.value() {
+        crate::hooks::define_given(rt, state, object);
+    }
     let loader = match rt.eval_script(LOADER, LOADER_NAME) {
         Ok(loader) => roots.root(loader),
         Err(error) => return Err(state.thrown(rt, error)),
@@ -392,7 +396,23 @@ fn define_names(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
         let from = resolver
             .directory
             .join(if from.is_empty() { "[eval]" } else { &from });
-        match resolver.resolve_required(&name, &from) {
+        // A path beside a module that is in no file leads nowhere.
+        if name.starts_with('.')
+            && resolver
+                .virtual_names
+                .borrow()
+                .contains(&text(rt, args, 1)?)
+        {
+            let message = format!("Cannot find module '{name}'");
+            return Err(error(rt, "Error", "MODULE_NOT_FOUND", message));
+        }
+        let conditions = match args.get(2) {
+            None | Some(Value::Undefined) => None,
+            Some(list) => Some(crate::hooks::texts(rt, list)?),
+        };
+        let conditions: Option<Vec<String>> =
+            conditions.map(|list| list.into_iter().flatten().collect());
+        match resolver.resolve_required(&name, &from, conditions.as_deref()) {
             Ok(Resolved::Builtin(_)) => Ok(rt.string_value(&name)),
             Ok(Resolved::File { path, .. }) => Ok(rt.string_value(&path.to_string_lossy())),
             Err(error) => Err(exception(rt, &failure(error))),
@@ -514,13 +534,12 @@ fn define_code(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
     let modules = Rc::clone(state);
     rt.define_function(object, "runModule", 2, move |rt, _, args| {
         let name = text(rt, args, 0)?;
-        match args.get(1) {
-            Some(Value::Undefined) | None => modules.run_module(rt, &name, None),
-            Some(_) => {
-                let from = text(rt, args, 1)?;
-                modules.run_module(rt, &name, Some(&from))
-            }
-        }
+        let mut word = |at: usize| match args.get(at) {
+            Some(Value::Undefined) | None => Ok(None),
+            Some(_) => text(rt, args, at).map(Some),
+        };
+        let (from, url) = (word(1)?, word(2)?);
+        modules.run_module(rt, &name, from.as_deref(), url)
     });
 }
 
@@ -528,8 +547,15 @@ impl State {
     /// Runs the ES module in the file `path` for a `require` in `from`; returns its namespace.
     /// Without `from`, returns the namespace of the module that says of itself that it is one,
     /// which compilers look for before they take the default export for the whole module.
-    fn run_module(&self, rt: &mut Runtime, path: &str, from: Option<&str>) -> JsResult<Value> {
-        let url = path_to_url(Path::new(path)).map(|url| url.href().to_string());
+    /// `url` is that of the file, if hooks say another.
+    fn run_module(
+        &self,
+        rt: &mut Runtime,
+        path: &str,
+        from: Option<&str>,
+        url: Option<String>,
+    ) -> JsResult<Value> {
+        let url = url.or_else(|| path_to_url(Path::new(path)).map(Url::into_string));
         let url = url.unwrap_or_else(|| path.to_string());
         let name = if from.is_some() {
             url

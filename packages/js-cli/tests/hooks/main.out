@@ -1,0 +1,64 @@
+# --require ./trace.cjs main/script.cjs
+resolve D/main/script.cjs undefined require F/main/script.cjs undefined
+load F/main/script.cjs commonjs require commonjs
+resolve ../plain.js F/main/script.cjs require F/plain.js undefined
+load F/plain.js undefined require undefined
+script true { plain: 1 }
+# --require ./trace.cjs main/plain.js
+resolve D/main/plain.js undefined require F/main/plain.js undefined
+load F/main/plain.js undefined require undefined
+plain object
+# --require ./trace.cjs main/module.mjs
+resolve F/main/module.mjs undefined node F/main/module.mjs module
+load F/main/module.mjs module node module
+resolve ../plain.js F/main/module.mjs node F/plain.js null
+load F/plain.js null node commonjs
+resolve ../plainm.js F/main/module.mjs node F/plainm.js null
+load F/plainm.js null node module
+module true 1
+# --require ./trace.cjs main/typed.ts
+resolve D/main/typed.ts undefined require F/main/typed.ts undefined
+load F/main/typed.ts typescript require typescript
+typed 1
+# --require ./trace.cjs main/changed.cjs
+resolve D/main/changed.cjs undefined require F/main/changed.cjs undefined
+load F/main/changed.cjs commonjs require commonjs
+changed
+# --require ./trace.cjs main/changed.mjs
+resolve F/main/changed.mjs undefined node F/main/changed.mjs module
+load F/main/changed.mjs module node module
+changed
+# --require ./trace.cjs main/typed/x.js
+resolve F/main/typed/x.js undefined node F/main/typed/x.js module
+load F/main/typed/x.js module node module
+in a package true
+# --require ./trace.cjs main/worker.cjs
+resolve D/main/worker.cjs undefined require F/main/worker.cjs undefined
+load F/main/worker.cjs commonjs require commonjs
+resolve worker_threads F/main/worker.cjs require node:worker_threads undefined
+load node:worker_threads builtin require builtin
+resolve D/main/plain.js undefined require F/main/plain.js undefined
+load F/main/plain.js undefined require undefined
+plain object
+# --import ./trace.mjs main/script.cjs
+resolve F/main/script.cjs undefined node F/main/script.cjs commonjs
+load F/main/script.cjs commonjs node commonjs
+resolve ../plain.js F/main/script.cjs require F/plain.js undefined
+load F/plain.js undefined require undefined
+script true { plain: 1 }
+# --import ./trace.mjs --eval require("./main/plain.js");import("./main/module.mjs")
+resolve ./main/plain.js F/[eval] require F/main/plain.js undefined
+load F/main/plain.js undefined require undefined
+plain object
+resolve ./main/module.mjs F/[eval] node F/main/module.mjs module
+load F/main/module.mjs module node module
+resolve ../plain.js F/main/module.mjs node F/plain.js null
+load F/plain.js null node commonjs
+resolve ../plainm.js F/main/module.mjs node F/plainm.js null
+load F/plainm.js null node module
+module false 1
+# --import ./trace.mjs --input-type=module --eval await(import("./main/plain.js"));console.log(import.meta.resolve("./x").slice(-8))
+resolve ./main/plain.js F/[eval] node F/main/plain.js null
+load F/main/plain.js null node commonjs
+plain object
+/hooks/x

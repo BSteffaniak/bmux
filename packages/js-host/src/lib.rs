@@ -20,6 +20,7 @@ mod copies;
 mod data;
 mod digests;
 mod held;
+mod hooks;
 mod host;
 pub mod inspect;
 mod machine;

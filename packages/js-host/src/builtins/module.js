@@ -4,6 +4,8 @@
   const { invalidValue, wantString } = require("internal/errors");
   const { Module, createRequire } = natives.loader();
 
+  Module.registerHooks = function (hooks) { return require("internal/module-hooks").registerHooks(hooks); };
+  Object.defineProperty(Module.registerHooks, "name", { value: "registerHooks" });
   Module.builtinModules = Object.freeze(natives.moduleNames());
   Module.isBuiltin = function isBuiltin(name) { return typeof name === "string" && natives.isBuiltin(name); };
   Module.createRequire = function (filename) {

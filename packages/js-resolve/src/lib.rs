@@ -109,9 +109,11 @@ pub enum Format {
 
 /// Who asks: they choose other files of packages, and `require` tries extensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum By {
+enum By<'a> {
     Import,
     Require,
+    /// Someone for whom these conditions hold.
+    Conditions(&'a [String]),
 }
 
 /// Finds modules, and keeps the `package.json` files it read.

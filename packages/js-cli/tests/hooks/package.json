@@ -1,0 +1,1 @@
+{ "name": "pkg", "exports": { "mine": "./mine.cjs", "import": "./i.mjs", "require": "./r.cjs" } }

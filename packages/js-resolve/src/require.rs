@@ -19,6 +19,24 @@ impl<F: Files> Resolver<F> {
     ///
     /// * It names nothing, or a package on the way there cannot be used.
     pub fn require(&self, specifier: &str, from: &Path) -> Result<Resolved, Error> {
+        self.require_by(specifier, from, By::Require)
+    }
+
+    /// [`Self::require`] with other conditions for the `exports` of packages than usual.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::require`].
+    pub fn require_with(
+        &self,
+        specifier: &str,
+        from: &Path,
+        conditions: &[String],
+    ) -> Result<Resolved, Error> {
+        self.require_by(specifier, from, By::Conditions(conditions))
+    }
+
+    fn require_by(&self, specifier: &str, from: &Path, by: By<'_>) -> Result<Resolved, Error> {
         if let Some(name) = specifier.strip_prefix("node:") {
             return builtin_with_scheme(name);
         }
@@ -29,10 +47,10 @@ impl<F: Files> Resolver<F> {
             let beside = from.parent().unwrap_or(from);
             self.path(&beside.join(specifier), specifier)?
         } else {
-            match self.package_require(specifier, from)? {
+            match self.package_require(specifier, from, by)? {
                 Some(Found::Builtin(name)) => return Ok(Resolved::Builtin(name)),
                 Some(Found::Url(url)) => Some(self.exported_file(&url, from)?),
-                None => self.in_node_modules(specifier, from)?,
+                None => self.in_node_modules(specifier, from, by)?,
             }
         };
         file.and_then(|file| {
@@ -45,13 +63,18 @@ impl<F: Files> Resolver<F> {
 
     /// What the package of `from` itself says about `specifier`: in `imports`, or in `exports`
     /// if this is its own name.
-    fn package_require(&self, specifier: &str, from: &Path) -> Result<Option<Found>, Error> {
+    fn package_require(
+        &self,
+        specifier: &str,
+        from: &Path,
+        by: By<'_>,
+    ) -> Result<Option<Found>, Error> {
         let Some(package) = self.package_of(from)? else {
             return Ok(None);
         };
         if specifier.starts_with('#') && package.imports.is_some() {
             return self
-                .imported(specifier, from, By::Require)
+                .imported(specifier, from, by)
                 .map(Some)
                 .map_err(required);
         }
@@ -60,13 +83,18 @@ impl<F: Files> Resolver<F> {
             && (rest.is_empty() || rest.starts_with('/'))
         {
             return self
-                .exported(&package, exports, &format!(".{rest}"), from, By::Require)
+                .exported(&package, exports, &format!(".{rest}"), from, by)
                 .map(|url| Some(Found::Url(url)));
         }
         Ok(None)
     }
 
-    fn in_node_modules(&self, specifier: &str, from: &Path) -> Result<Option<PathBuf>, Error> {
+    fn in_node_modules(
+        &self,
+        specifier: &str,
+        from: &Path,
+        by: By<'_>,
+    ) -> Result<Option<PathBuf>, Error> {
         let name = package_name(specifier);
         for directory in from.ancestors().skip(1) {
             let modules = directory.join(NODE_MODULES);
@@ -78,7 +106,7 @@ impl<F: Files> Resolver<F> {
                 && let Some(exports) = &package.exports
             {
                 let subpath = format!(".{rest}");
-                let url = self.exported(&package, exports, &subpath, from, By::Require)?;
+                let url = self.exported(&package, exports, &subpath, from, by)?;
                 return self.exported_file(&url, from).map(Some);
             }
             if let Some(file) = self.path(&modules.join(specifier), specifier)? {

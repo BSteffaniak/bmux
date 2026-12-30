@@ -234,6 +234,12 @@ pub struct State {
     pub running: RefCell<BTreeSet<PathBuf>>,
     /// Those that were stopped, and so are neither run nor failed.
     pub interrupted: RefCell<BTreeSet<PathBuf>>,
+    /// The functions of `internal/module-hooks.js`, while there are hooks.
+    pub module_hooks: RefCell<Option<Rooted>>,
+    /// ES modules by hooks that `require` runs now, by URL.
+    pub given_modules: RefCell<BTreeMap<String, Rc<Code>>>,
+    /// The names of modules by hooks that are in no file.
+    pub virtual_names: RefCell<BTreeSet<String>>,
     /// The main module's name.
     pub main: RefCell<String>,
     /// The last output did not end its line.
@@ -451,6 +457,9 @@ impl Host {
             origins: RefCell::default(),
             unreadable: RefCell::default(),
             json: RefCell::default(),
+            module_hooks: RefCell::default(),
+            given_modules: RefCell::default(),
+            virtual_names: RefCell::default(),
             json_parse: RefCell::default(),
             commonjs: RefCell::default(),
             plain_main: RefCell::default(),
@@ -543,6 +552,10 @@ impl Host {
         let real = self.state.machine.program_file(path);
         let real = real.map_err(|error| refused(&error.to_string()))?;
         let url = path_to_url(&real).ok_or_else(|| refused("not a Unicode path"))?;
+        let hooks = self.state.module_hooks.borrow().clone();
+        if let Some(hooks) = hooks {
+            return self.run_hooked(&hooks, &real, url.href());
+        }
         let source = self.state.read_module(&real);
         let source = source.map_err(|error| refused(&error.to_string()))?;
         let format = self.state.resolver.format(&real);
@@ -591,6 +604,27 @@ impl Host {
             Ok(None) | Err(Stop::Handled) => {}
             Ok(Some(error)) => return Err(Self::not_compiled(&code, error, &script)),
             Err(stop) => return Err(stop),
+        }
+        self.run_event_loop()
+    }
+
+    /// Runs the main file as hooks that ran before it say.
+    fn run_hooked(&mut self, hooks: &Rooted, path: &Path, url: &str) -> Result<(), Stop> {
+        let found = self.guarded(|rt, state| {
+            let found = state.hooked_main(rt, hooks, path, url);
+            found.map_err(JsError::from)
+        });
+        let program = match found {
+            Ok((script, url, Some(program))) => Some((script, url, program)),
+            Ok((_, _, None)) | Err(Stop::Handled) => None,
+            Err(stop) => return Err(stop),
+        };
+        if let Some((script, url, commonjs::Program { code, kind })) = program {
+            match self.start(&code, Script::File(&script), &url, Some(kind)) {
+                Ok(None) | Err(Stop::Handled) => {}
+                Ok(Some(error)) => return Err(Self::not_compiled(&code, error, &script)),
+                Err(stop) => return Err(stop),
+            }
         }
         self.run_event_loop()
     }

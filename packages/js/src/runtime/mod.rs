@@ -1427,6 +1427,13 @@ impl Runtime {
         self.module_loader = Some(crate::module::Loader::Steps(host));
     }
 
+    /// Sets what is asked about modules instead of the host, for `import` and `import()`, until
+    /// this is called with `None`. Modules that are loaded stay. [`Runtime::run_module_now`]
+    /// asks the host for the module itself, and these for what it imports.
+    pub fn set_module_hooks(&mut self, hooks: Option<Rc<dyn crate::module::ModuleHooks>>) {
+        self.modules.hooks = hooks;
+    }
+
     /// Caches compiled classic scripts in `cache` (see [`Runtime::eval_script`]).
     pub fn set_script_code_cache(&mut self, cache: Option<Rc<dyn ModuleCodeCache>>) {
         self.script_code_cache = cache;

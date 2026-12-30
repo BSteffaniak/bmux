@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
-use crate::Realm;
 use crate::bytecode::FunctionCode;
-use crate::value::{Atom, Gc, Value};
+use crate::value::{Atom, Gc, JsResult, Value};
+use crate::{Realm, Runtime};
 
 /// Finds modules in two steps, so that a module that is there already is not read again for each
 /// import of it (see [`Runtime::set_module_host`](crate::Runtime::set_module_host)).
@@ -51,6 +51,31 @@ pub trait ModuleHost {
     ///
     /// * It cannot be had: what the import throws.
     fn fetch(&mut self, realm: Realm, name: &str, referrer: &str) -> Result<String, ModuleFailure>;
+}
+
+/// What is asked instead of the [`ModuleHost`] while there is one, by functions that may run
+/// scripts (see [`Runtime::set_module_hooks`](crate::Runtime::set_module_hooks)).
+pub trait ModuleHooks {
+    /// The name of the module that `referrer` imports as `specifier`, and what else it is known
+    /// by: modules with the same name and another second text are different ones.
+    ///
+    /// # Errors
+    ///
+    /// * What the import throws.
+    fn resolve(
+        &self,
+        rt: &mut Runtime,
+        specifier: &str,
+        attributes: &[(Rc<str>, Rc<str>)],
+        referrer: &str,
+    ) -> JsResult<(String, String)>;
+
+    /// The source of the module that was resolved last.
+    ///
+    /// # Errors
+    ///
+    /// * What the import throws.
+    fn fetch(&self, rt: &mut Runtime, name: &str, referrer: &str) -> JsResult<String>;
 }
 
 /// The error an import throws when its module cannot be found or read.
