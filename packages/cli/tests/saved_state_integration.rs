@@ -1200,5 +1200,15 @@ async fn a_server_brings_back_what_another_builds_server_saved() {
     drop(client);
     env.stop();
     assert!(entry("b").to_string().len() > left.to_string().len());
+
+    // What it brought back is its own now. Nobody looks at it yet.
+    start(&mut env, "b");
+    let mut client = connect(&env).await;
+    for (_, clients) in &mut both {
+        *clients = 0;
+    }
+    assert_eq!(members(&mut client).await, both);
+    assert_eq!(pane_ids(&mut client, session).await, two);
+    drop(client);
     env.finish();
 }

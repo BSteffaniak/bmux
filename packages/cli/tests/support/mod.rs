@@ -199,7 +199,16 @@ fn unresolved_executions(domain: &Path) -> std::io::Result<bool> {
     let mut others = Vec::new();
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("launch-") && name.ends_with(".json") {
+        if name == "targets" {
+            // Each managed server's own domain.
+            for target in std::fs::read_dir(entry.path())? {
+                if unresolved_executions(&target?.path())? {
+                    return Ok(true);
+                }
+            }
+        } else if name == "owner.lock" || name == "managed-target.json" {
+            // Who owns a domain, not something that ran in it.
+        } else if name.starts_with("launch-") && name.ends_with(".json") {
             let record: serde_json::Value = serde_json::from_slice(&std::fs::read(entry.path())?)?;
             let receipt = &record["receipt"];
             match (
