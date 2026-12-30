@@ -1,0 +1,31 @@
+const js = "data:text/javascript,export default 1", json = "data:application/json,{\"a\":1}";
+const text = (code) => `data:text/javascript,${encodeURIComponent(code)}`;
+const show = async (name, load) => {
+  try {
+    console.log(name, "=>", (await load()).default);
+  } catch (error) {
+    console.log(name, "!!", error.constructor.name, error.code, error.message);
+  }
+};
+const cases = {
+  none: [js, undefined], empty: [js, {}], "no with": [js, { assert: { type: "json" } }], "empty with": [js, { with: {} }],
+  "undefined with": [js, { with: undefined }], symbol: [js, { with: { [Symbol("a")]: 1 } }],
+  json: [json, { with: { type: "json" } }], "text as json": [js, { with: { type: "json" } }],
+  "fs as json": ["node:fs", { with: { type: "json" } }], css: [js, { with: { type: "css" } }],
+  "no type": [js, { with: { type: "" } }], unknown: [`${js}//1`, { with: { b: "1", a: "2" } }],
+  "unknown and json": ["data:application/json,[1]", { with: { b: "1", type: "json" } }],
+  null: [js, null], number: [js, 1], "with null": [js, { with: null }], "with text": [js, { with: "json" }],
+  "value 1": [js, { with: { type: 1 } }], getter: [js, { with: { get type() { throw new RangeError("get"); } } }],
+};
+for (const [name, [url, options]] of Object.entries(cases)) await show(name, () => import(url, options));
+await show("name first", () => import({ toString() { throw new RangeError("name"); } }, null));
+const from = JSON.stringify(`${json}#`), other = JSON.stringify(`${js}//2`);
+const declarations = [
+  `export { default } from ${from} with { type: "json" }`, `export { default } from ${from}\nwith { "type": "json", }`,
+  `import a from ${from} with { type: "json" }; import * as b from ${from} with { "type": 'json' }; export default a === b.default`,
+  `import a from ${other} with {}; export default a`, `import ${other} with { type: "json" }`, `export * from ${JSON.stringify(`${js}//3`)} with { if: "1" }`,
+  `export * as a from ${other} with { type: "text" }`,
+];
+for (const code of declarations) await show(code.replaceAll(/"data.*?[^\\]"/g, "X"), () => import(text(code)));
+const wrong = ["{ type: 'json', 'type': 'json' }", "{ 1: 'a' }", "{ a: 1 }", "{ [a]: 'b' }", "'json'", "\n(a) {}"];
+for (const code of wrong) console.log(code, await import(text(`import a from ${other} with ${code}`)).catch((error) => error.name));

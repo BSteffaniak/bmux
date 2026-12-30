@@ -39,8 +39,8 @@ whole run, and time for one turn. Every host needs a thread with
   strategies, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream` and
   `DecompressionStream`. They are compiled when a script first asks for one.
 - Modules from files: relative, absolute and `file:` specifiers, static and
-  dynamic, and JSON modules (with or without `with { type: 'json' }`: the engine
-  drops import attributes). `import.meta` has `url`, `filename`, `dirname`,
+  dynamic, and JSON modules (with or without `with { type: 'json' }`; other
+  attributes are errors, as in Node, also where a module is loaded already). `import.meta` has `url`, `filename`, `dirname`,
   `main` and `resolve()`.
 - Packages in `node_modules`, `#` names and a package's own name, found by Node's
   rules ([`bmux_js_resolve`](../js-resolve/README.md)). Nothing is installed.

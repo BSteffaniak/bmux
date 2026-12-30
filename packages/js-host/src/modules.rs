@@ -198,9 +198,61 @@ impl ModuleHost for Modules {
         format!("{name}{CHEAP}")
     }
 
+    fn check(
+        &mut self,
+        name: &str,
+        attributes: &[(Rc<str>, Rc<str>)],
+        _: &str,
+    ) -> Result<(), ModuleFailure> {
+        let is_json = match name.strip_prefix(DATA) {
+            Some(rest) => rest
+                .split([';', ','])
+                .next()
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json")),
+            None => {
+                !name.starts_with(BUILTIN)
+                    && self.0.resolver.format(Path::new(&shown(name))).ok() == Some(Format::Json)
+            }
+        };
+        check_attributes(name, attributes, is_json)
+    }
+
     fn fetch(&mut self, _: Realm, name: &str, referrer: &str) -> Result<String, ModuleFailure> {
         self.0.fetch(name, referrer)
     }
+}
+
+/// Whether the module `url` may be imported with `attributes`.
+fn check_attributes(
+    url: &str,
+    attributes: &[(Rc<str>, Rc<str>)],
+    is_json: bool,
+) -> Result<(), ModuleFailure> {
+    let fail = |message, code| {
+        Err(ModuleFailure {
+            class: "TypeError",
+            message,
+            code: Some(code),
+        })
+    };
+    let is_type = |key: &str| key == "type";
+    let mut others = attributes.iter().filter(|(key, _)| !is_type(key));
+    let mut unknown = attributes
+        .iter()
+        .filter(|(key, value)| is_type(key) && **value != *"json");
+    if let Some((key, value)) = others.next().or_else(|| unknown.next()) {
+        return fail(
+            format!("Import attribute \"{key}\" with value \"{value}\" is not supported in {url}"),
+            "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+        );
+    }
+    if !is_json && !attributes.is_empty() {
+        return fail(
+            format!("Module \"{url}\" is not of type \"json\""),
+            "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+        );
+    }
+    Ok(())
 }
 
 /// Why `error` ends an import.

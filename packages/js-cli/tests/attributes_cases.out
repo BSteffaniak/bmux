@@ -1,0 +1,35 @@
+none => 1
+empty => 1
+no with => 1
+empty with => 1
+undefined with => 1
+symbol => 1
+json => { a: 1 }
+text as json !! TypeError ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE Module "data:text/javascript,export default 1" is not of type "json"
+fs as json !! TypeError ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE Module "node:fs" is not of type "json"
+css !! TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute "type" with value "css" is not supported in data:text/javascript,export default 1
+no type !! TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute "type" with value "" is not supported in data:text/javascript,export default 1
+unknown !! TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute "b" with value "1" is not supported in data:text/javascript,export default 1//1
+unknown and json !! TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute "b" with value "1" is not supported in data:application/json,[1]
+null !! TypeError undefined The second argument to import() must be an object
+number !! TypeError undefined The second argument to import() must be an object
+with null !! TypeError undefined The 'with' option must be an object
+with text !! TypeError undefined The 'with' option must be an object
+value 1 !! TypeError undefined Import attribute value must be a string
+getter !! RangeError undefined get
+name first !! RangeError undefined name
+export { default } from X with { type: "json" } => { a: 1 }
+export { default } from X
+with { "type": "json", } => { a: 1 }
+import a from X with { type: "json" }; import * as b from X with { "type": 'json' }; export default a === b.default => true
+import a from X with {}; export default a => 1
+import X with { type: "json" } !! TypeError ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE Module "data:text/javascript,export default 1//2" is not of type "json"
+export * from X with { if: "1" } !! TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute "if" with value "1" is not supported in data:text/javascript,export default 1//3
+export * as a from X with { type: "text" } !! TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute "type" with value "text" is not supported in data:text/javascript,export default 1//2
+{ type: 'json', 'type': 'json' } SyntaxError
+{ 1: 'a' } SyntaxError
+{ a: 1 } SyntaxError
+{ [a]: 'b' } SyntaxError
+'json' SyntaxError
+
+(a) {} SyntaxError

@@ -1542,9 +1542,11 @@ define_instrs! {
     ImportMeta {
         dst: Reg,
     },
+    /// `options` is `src` itself if there are none.
     DynamicImport {
         dst: Reg,
         src: Reg,
+        options: Reg,
     },
     /// Reads a module import binding (constant index of the import record).
     GetImport {

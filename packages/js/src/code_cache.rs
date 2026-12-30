@@ -42,7 +42,7 @@ use crate::string::ConstStr;
 use crate::value::Atom;
 
 /// The format version written first; bytes with another version are rejected.
-const VERSION: u32 = 17;
+const VERSION: u32 = 18;
 
 struct Writer<'a> {
     out: Vec<u8>,
@@ -709,6 +709,15 @@ impl Writer<'_> {
         self.len(info.requests.len());
         for r in &info.requests {
             self.text(r);
+        }
+        self.len(info.attributes.len());
+        for (request, all) in &info.attributes {
+            self.len(*request);
+            self.len(all.len());
+            for (key, value) in &**all {
+                self.text(key);
+                self.text(value);
+            }
         }
         self.len(info.imports.len());
         for (req, name) in &info.imports {
@@ -1426,6 +1435,18 @@ impl Loader<'_> {
             requests.push(Rc::from(self.text()?));
         }
         let n = self.len()?;
+        let mut attributes = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            let request = self.len()?;
+            let n = self.len()?;
+            let mut all = Vec::with_capacity(n.min(1 << 16));
+            for _ in 0..n {
+                let key = Rc::from(self.text()?);
+                all.push((key, Rc::from(self.text()?)));
+            }
+            attributes.push((request, all.into()));
+        }
+        let n = self.len()?;
         let mut imports = Vec::with_capacity(n.min(1 << 16));
         for _ in 0..n {
             imports.push((self.len()?, self.opt_atom()?));
@@ -1455,6 +1476,7 @@ impl Loader<'_> {
             env_names,
             env_flags,
             requests,
+            attributes,
             imports,
             local_exports,
             indirect_exports,
@@ -1690,7 +1712,7 @@ mod tests {
 
     #[test]
     fn modules_round_trip_with_their_records() {
-        let src = "import d, { a as b } from './x.js'; export * from './y.js'; \
+        let src = "import d, { a as b } from './x.js'; export * from './y.js' with { type: 'json', 'a b': 'c' }; \
                    export { b as c }; export function f() { return d + b; } export const k = 1;";
         let arena = crate::arena::Arena::new();
         let program = parse(
@@ -1712,6 +1734,8 @@ mod tests {
         let (back, back_info) = deserialize_module(&bytes, &mut fresh, src).unwrap();
         assert_eq!(serialize_module(&back, &back_info, &fresh), bytes);
         assert_eq!(back_info.requests, info.requests);
+        assert_eq!(back_info.attributes, info.attributes);
+        assert_eq!(info.attributes_of(1).unwrap().len(), 2);
         assert!(deserialize(&bytes, &mut fresh, src).is_none());
     }
 

@@ -2855,9 +2855,10 @@ impl Runtime {
                     let v = self.import_meta(&code)?;
                     r!(dst) = Val::from(v);
                 }
-                Instr::DynamicImport { dst, src } => {
+                Instr::DynamicImport { dst, src, options } => {
                     let s = r!(src).get();
-                    let v = self.dynamic_import(&s, &code);
+                    let options = (options != src).then(|| r!(options).get());
+                    let v = self.dynamic_import(&s, options.as_ref(), &code);
                     r!(dst) = Val::from(v);
                 }
                 Instr::GetImport { dst, idx } => {

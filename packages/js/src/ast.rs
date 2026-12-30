@@ -782,13 +782,22 @@ pub enum ImportSpec<'a> {
     },
 }
 
+/// What a declaration imports from: `"name" with { key: "value" }`.
+#[derive(Debug, Clone, Copy)]
+pub struct ModuleSource<'a> {
+    /// The module request.
+    pub name: Name<'a>,
+    /// Its attributes: keys and values.
+    pub attributes: &'a [(Name<'a>, Name<'a>)],
+}
+
 /// `import ... from "source"` or `import "source"`.
 #[derive(Debug, Clone, Copy)]
 pub struct ImportDecl<'a> {
     /// Specifiers.
     pub specifiers: &'a [ImportSpec<'a>],
     /// The module request.
-    pub source: Name<'a>,
+    pub source: ModuleSource<'a>,
     /// Source range.
     pub span: Span,
 }
@@ -814,9 +823,9 @@ pub enum ExportDecl<'a> {
     /// `export { a as b };`
     Named(&'a [ExportSpec<'a>]),
     /// `export { a as b } from "m";`
-    NamedFrom(&'a [ExportSpec<'a>], Name<'a>),
+    NamedFrom(&'a [ExportSpec<'a>], ModuleSource<'a>),
     /// `export * from "m";`
-    All(Name<'a>),
+    All(ModuleSource<'a>),
     /// `export * as ns from "m";`
-    AllAs(Name<'a>, Name<'a>),
+    AllAs(Name<'a>, ModuleSource<'a>),
 }

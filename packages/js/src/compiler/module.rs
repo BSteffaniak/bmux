@@ -3,18 +3,32 @@
 use std::rc::Rc;
 
 use super::{BindKind, Binding, CResult, Compiler, Loc, ScopeKind, stmt};
-use crate::ast::{ExportDecl, FunctionKind, ImportSpec, Name, Program, Stmt};
+use crate::ast::{ExportDecl, FunctionKind, ImportSpec, ModuleSource, Name, Program, Stmt};
 use crate::bytecode::{Code, Instr};
 use crate::module::ModuleInfo;
 use crate::string::ConstStr;
 use crate::value::Atom;
 
-fn request_index(requests: &mut Vec<Rc<str>>, s: &Name<'_>) -> usize {
-    if let Some(i) = requests.iter().position(|r| **r == **s) {
-        return i;
+fn request_index(info: &mut ModuleInfo, source: &ModuleSource<'_>) -> usize {
+    let same = |(at, name): (usize, &Rc<str>)| {
+        let attributes = info.attributes_of(at).into_iter().flat_map(|all| &**all);
+        **name == *source.name
+            && attributes.map(|(key, value)| (&**key, &**value)).eq(source
+                .attributes
+                .iter()
+                .map(|(key, value)| (&**key, &**value)))
+    };
+    if let Some(at) = info.requests.iter().enumerate().position(same) {
+        return at;
     }
-    requests.push(Rc::from(&**s));
-    requests.len() - 1
+    let at = info.requests.len();
+    info.requests.push(Rc::from(&*source.name));
+    if !source.attributes.is_empty() {
+        let all = source.attributes.iter();
+        let all = all.map(|(key, value)| (Rc::from(&**key), Rc::from(&**value)));
+        info.attributes.push((at, all.collect()));
+    }
+    at
 }
 
 impl<'s> Compiler<'_, 's> {
@@ -37,7 +51,7 @@ impl<'s> Compiler<'_, 's> {
         for s in program.body {
             match s {
                 Stmt::Import(d) => {
-                    let req = request_index(&mut info.requests, &d.source);
+                    let req = request_index(&mut info, &d.source);
                     for spec in d.specifiers {
                         let (local, imported) = match spec {
                             ImportSpec::Default(l) => (*l, Some(self.atoms.intern_str("default"))),
@@ -56,7 +70,7 @@ impl<'s> Compiler<'_, 's> {
                     | ExportDecl::All(src)
                     | ExportDecl::AllAs(_, src),
                 ) => {
-                    request_index(&mut info.requests, src);
+                    request_index(&mut info, src);
                 }
                 _ => {}
             }
@@ -132,7 +146,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
                     }
                 }
                 ExportDecl::NamedFrom(specs, src) => {
-                    let req = request_index(&mut info.requests, src);
+                    let req = request_index(&mut info, src);
                     for sp in *specs {
                         let ex = self.atoms.intern_str(&sp.exported);
                         let imported = if &*sp.local == "*" {
@@ -144,11 +158,11 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
                     }
                 }
                 ExportDecl::All(src) => {
-                    let req = request_index(&mut info.requests, src);
+                    let req = request_index(&mut info, src);
                     info.star_exports.push(req);
                 }
                 ExportDecl::AllAs(name, src) => {
-                    let req = request_index(&mut info.requests, src);
+                    let req = request_index(&mut info, src);
                     let ex = self.atoms.intern_str(name);
                     info.indirect_exports.push((ex, req, None));
                 }

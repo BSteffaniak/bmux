@@ -781,11 +781,16 @@ impl<'s> Compiler<'_, 's> {
             Expr::ImportCall(src, opts, _) => {
                 let r = self.reg();
                 self.expr(src, r)?;
+                let mut options = r;
                 if let Some(o) = opts {
-                    let t = self.reg();
-                    self.expr(o, t)?;
+                    options = self.reg();
+                    self.expr(o, options)?;
                 }
-                self.emit(Instr::DynamicImport { dst, src: r });
+                self.emit(Instr::DynamicImport {
+                    dst,
+                    src: r,
+                    options,
+                });
             }
             Expr::PrivateIn(n, obj, _) => {
                 let o = self.reg();

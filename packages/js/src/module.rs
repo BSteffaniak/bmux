@@ -28,6 +28,22 @@ pub trait ModuleHost {
         name
     }
 
+    /// Checks the attributes of an import of the module `name` by `referrer`
+    /// (`with { key: "value" }`). Not asked for imports without.
+    ///
+    /// # Errors
+    ///
+    /// * The module may not be imported with them: what the import throws.
+    fn check(
+        &mut self,
+        name: &str,
+        attributes: &[(Rc<str>, Rc<str>)],
+        referrer: &str,
+    ) -> Result<(), ModuleFailure> {
+        let _ = (name, attributes, referrer);
+        Ok(())
+    }
+
     /// The source of the module `name`, which `referrer` is the first to import. Another import
     /// asks again if the module or what it imports cannot be loaded.
     ///
@@ -66,6 +82,9 @@ pub enum RunNow {
     },
 }
 
+/// What stands after `with` in an import: keys and values.
+pub(crate) type Attributes = Rc<[(Rc<str>, Rc<str>)]>;
+
 /// How a runtime finds modules.
 pub(crate) enum Loader {
     /// Finds and reads in one step. Failures are `TypeError`s, as HTML reports those of fetches.
@@ -98,8 +117,11 @@ pub struct ModuleInfo {
     pub env_names: Vec<Atom>,
     /// Environment slot flags (bit 0 const, bit 1 lexical).
     pub env_flags: Vec<u8>,
-    /// Module specifiers in source order (deduplicated).
+    /// Module specifiers in source order (deduplicated, but one with other attributes counts as
+    /// another).
     pub requests: Vec<Rc<str>>,
+    /// The attributes of those requests (by index) that have any.
+    pub attributes: Vec<(usize, Attributes)>,
     /// Import bindings: (request index, imported name or `None` for a namespace import).
     pub imports: Vec<(usize, Option<Atom>)>,
     /// Local exports: (exported name, local binding name).
@@ -117,6 +139,12 @@ pub struct ModuleInfo {
 }
 
 impl ModuleInfo {
+    /// The attributes of the request `index`.
+    pub(crate) fn attributes_of(&self, index: usize) -> Option<&Attributes> {
+        let mut all = self.attributes.iter();
+        all.find_map(|(request, all)| (*request == index).then_some(all))
+    }
+
     /// What the module imports by name from its request `index`; `None` if that can be all.
     pub(crate) fn names_from(&self, index: usize) -> Option<Vec<Atom>> {
         if self.star_exports.contains(&index) {

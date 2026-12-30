@@ -2,8 +2,8 @@
 
 use super::{Label, Parser, ScopeKind};
 use crate::ast::{
-    Block, ExportDecl, ExportSpec, Expr, ForHead, ForInit, ImportDecl, ImportSpec, Name, Pattern,
-    Stmt, SwitchCase, VarDecl, VarKind,
+    Block, ExportDecl, ExportSpec, Expr, ForHead, ForInit, ImportDecl, ImportSpec, ModuleSource,
+    Name, Pattern, Stmt, SwitchCase, VarDecl, VarKind,
 };
 use crate::lexer::{Punct, SyntaxError, Token, TokenKind};
 
@@ -952,7 +952,7 @@ impl<'a> Parser<'a> {
         self.parse_statement_list_item()
     }
 
-    fn module_specifier(&mut self) -> Result<Name<'a>, SyntaxError> {
+    fn module_string(&mut self) -> Result<Name<'a>, SyntaxError> {
         let TokenKind::String { value, .. } = &self.tok.kind else {
             return self.unexpected();
         };
@@ -961,21 +961,34 @@ impl<'a> Parser<'a> {
         Ok(s)
     }
 
-    fn skip_import_attributes(&mut self) -> Result<(), SyntaxError> {
-        if self.is_kw("with") && !self.tok.newline_before {
-            self.advance()?;
-            self.expect(Punct::LBrace)?;
-            while !self.eat(Punct::RBrace)? {
-                self.advance()?;
-                self.expect(Punct::Colon)?;
-                self.module_specifier()?;
-                if !self.eat(Punct::Comma)? {
-                    self.expect(Punct::RBrace)?;
-                    break;
-                }
+    /// `FromClause` and `WithClause`.
+    fn module_source(&mut self) -> Result<ModuleSource<'a>, SyntaxError> {
+        let name = self.module_string()?;
+        let attributes = self.import_attributes()?;
+        Ok(ModuleSource { name, attributes })
+    }
+
+    fn import_attributes(&mut self) -> Result<&'a [(Name<'a>, Name<'a>)], SyntaxError> {
+        if !self.eat_kw("with")? {
+            return Ok(&[]);
+        }
+        let mut all: Vec<(Name<'a>, Name<'a>)> = Vec::new();
+        self.expect(Punct::LBrace)?;
+        while !self.eat(Punct::RBrace)? {
+            let at = self.start();
+            let (key, _) = self.module_export_name()?;
+            self.expect(Punct::Colon)?;
+            let value = self.module_string()?;
+            if all.iter().any(|(other, _)| *other == key) {
+                return self.error(format!("duplicate import attribute `{key}`"), at);
+            }
+            all.push((key, value));
+            if !self.eat(Punct::Comma)? {
+                self.expect(Punct::RBrace)?;
+                break;
             }
         }
-        Ok(())
+        Ok(self.arena.alloc_slice(&all))
     }
 
     /// `ModuleExportName`: an identifier name or a string literal (well-formed Unicode).
@@ -1009,8 +1022,7 @@ impl<'a> Parser<'a> {
         self.advance()?;
         let mut specifiers = self.take_vec();
         if matches!(self.tok.kind, TokenKind::String { .. }) {
-            let source = self.module_specifier()?;
-            self.skip_import_attributes()?;
+            let source = self.module_source()?;
             self.semicolon()?;
             return Ok(Stmt::Import(self.alloc(ImportDecl {
                 specifiers: self.slice(specifiers),
@@ -1067,8 +1079,7 @@ impl<'a> Parser<'a> {
             return self.unexpected();
         }
         self.advance()?;
-        let source = self.module_specifier()?;
-        self.skip_import_attributes()?;
+        let source = self.module_source()?;
         self.semicolon()?;
         Ok(Stmt::Import(self.alloc(ImportDecl {
             specifiers: self.slice(specifiers),
@@ -1094,12 +1105,11 @@ impl<'a> Parser<'a> {
                 let (name, _) = self.module_export_name()?;
                 self.add_export(&name, at)?;
                 self.expect_kw("from")?;
-                ExportDecl::AllAs(name, self.module_specifier()?)
+                ExportDecl::AllAs(name, self.module_source()?)
             } else {
                 self.expect_kw("from")?;
-                ExportDecl::All(self.module_specifier()?)
+                ExportDecl::All(self.module_source()?)
             };
-            self.skip_import_attributes()?;
             self.semicolon()?;
             decl
         } else if self.eat(Punct::LBrace)? {
@@ -1128,8 +1138,7 @@ impl<'a> Parser<'a> {
             }
             if self.is_kw("from") {
                 self.advance()?;
-                let source = self.module_specifier()?;
-                self.skip_import_attributes()?;
+                let source = self.module_source()?;
                 self.semicolon()?;
                 ExportDecl::NamedFrom(
                     self.slice(specs.into_iter().map(|(s, _)| s).collect()),

@@ -9,7 +9,9 @@ use crate::atoms::symbols;
 use crate::bytecode::FunctionCode;
 use crate::compiler::Compiler;
 use crate::heap::{Env, EnvSlots, Heap};
-use crate::module::{Loader, ModuleFailure, ModuleInfo, NamespaceData, NsBinding, RunNow};
+use crate::module::{
+    Attributes, Loader, ModuleFailure, ModuleInfo, NamespaceData, NsBinding, RunNow,
+};
 use crate::object::{NativeImpl, Object, ObjectKind, PromiseState};
 use crate::parser::{ParseOptions, parse};
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Val, Value};
@@ -129,6 +131,7 @@ impl Runtime {
     fn load_import(
         &mut self,
         specifier: &str,
+        attributes: Option<&Attributes>,
         referrer: &str,
         names: Option<&[String]>,
     ) -> Result<usize, JsError> {
@@ -138,24 +141,31 @@ impl Runtime {
             message,
             code: None,
         };
-        let loaded = match &mut self.module_loader {
-            None => Err(type_error(format!("no module loader for '{specifier}'"))),
-            Some(Loader::Whole(load)) => load(realm, specifier, referrer).map_err(type_error),
-            Some(Loader::Steps(host)) => match host.resolve(realm, specifier, referrer) {
-                Ok(name) => {
-                    let name = match names {
-                        Some(names) => host.narrow(name, names),
-                        None => name,
-                    };
-                    if let Some(&module) = self.modules.by_name.get(&(self.realm, name.clone())) {
-                        return Ok(module);
+        let loaded =
+            match &mut self.module_loader {
+                None => Err(type_error(format!("no module loader for '{specifier}'"))),
+                Some(Loader::Whole(load)) => load(realm, specifier, referrer).map_err(type_error),
+                Some(Loader::Steps(host)) => match host
+                    .resolve(realm, specifier, referrer)
+                    .and_then(|name| match attributes {
+                        Some(all) => host.check(&name, all, referrer).map(|()| name),
+                        None => Ok(name),
+                    }) {
+                    Ok(name) => {
+                        let name = match names {
+                            Some(names) => host.narrow(name, names),
+                            None => name,
+                        };
+                        if let Some(&module) = self.modules.by_name.get(&(self.realm, name.clone()))
+                        {
+                            return Ok(module);
+                        }
+                        let source = host.fetch(realm, &name, referrer);
+                        source.map(|source| (name, source))
                     }
-                    let source = host.fetch(realm, &name, referrer);
-                    source.map(|source| (name, source))
-                }
-                Err(failure) => Err(failure),
-            },
-        };
+                    Err(failure) => Err(failure),
+                },
+            };
         match loaded {
             Ok((name, source)) => self.load_module(&name, &source),
             Err(failure) => Err(self.loader_error(&failure)),
@@ -289,12 +299,14 @@ impl Runtime {
     ) -> Result<Vec<usize>, JsError> {
         let mut requested = Vec::with_capacity(requests.len());
         for (at, spec) in requests.into_iter().enumerate() {
-            let names = self.modules.records[module].info.names_from(at);
+            let info = &self.modules.records[module].info;
+            let attributes = info.attributes_of(at).cloned();
+            let names = info.names_from(at);
             let names: Option<Vec<_>> = names.map(|names| {
                 let names = names.into_iter();
                 names.map(|name| self.export_name(name)).collect()
             });
-            requested.push(self.load_import(&spec, name, names.as_deref())?);
+            requested.push(self.load_import(&spec, attributes.as_ref(), name, names.as_deref())?);
         }
         Ok(requested)
     }
@@ -955,10 +967,52 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn dynamic_import(&mut self, specifier: &Value, code: &FunctionCode) -> Value {
+    /// The attributes in the second argument of `import()`: keys and values in turn.
+    fn attributes_in(&mut self, options: &Value) -> JsResult<Vec<Value>> {
+        if matches!(options, Value::Undefined) {
+            return Ok(Vec::new());
+        }
+        let Value::Object(options) = options else {
+            return self.type_error("The second argument to import() must be an object");
+        };
+        let key = self.key("with");
+        let all = match self.get(*options, key)? {
+            Value::Undefined => return Ok(Vec::new()),
+            Value::Object(all) => all,
+            _ => return self.type_error("The 'with' option must be an object"),
+        };
+        let mut found = Vec::new();
+        for key in self.own_property_keys(all)? {
+            if matches!(key, PropertyKey::Atom(atom) if self.atoms.is_symbol(atom)) {
+                continue;
+            }
+            let own = self.get_own_property(all, key)?;
+            if own.is_none_or(|own| own.enumerable != Some(true)) {
+                continue;
+            }
+            let value = self.get(all, key)?;
+            if !matches!(value, Value::String(_)) {
+                return self.type_error("Import attribute value must be a string");
+            }
+            found.push(self.key_to_value(key));
+            found.push(value);
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn dynamic_import(
+        &mut self,
+        specifier: &Value,
+        options: Option<&Value>,
+        code: &FunctionCode,
+    ) -> Value {
         let p = self.new_promise_object();
-        let spec = match self.to_string(specifier) {
-            Ok(s) => s,
+        let read = self.to_string(specifier).and_then(|specifier| {
+            let attributes = options.map(|options| self.attributes_in(options));
+            Ok((specifier, attributes.transpose()?.unwrap_or_default()))
+        });
+        let (spec, attributes) = match read {
+            Ok(read) => read,
             Err(Throw::Value(e)) => {
                 self.reject_promise(p, e);
                 return Value::Object(p);
@@ -973,13 +1027,9 @@ impl Runtime {
             Rc::from(referrer.unwrap_or_else(|| code.script_name()))
         };
         let string_value = Value::string_in(&referrer, &mut self.heap);
-        let job = self.native_fn_with(
-            "",
-            0,
-            NativeImpl::Builtin(dynamic_import_job),
-            false,
-            vec![Value::Object(p), Value::String(spec), string_value],
-        );
+        let mut data = vec![Value::Object(p), Value::String(spec), string_value];
+        data.extend(attributes);
+        let job = self.native_fn_with("", 0, NativeImpl::Builtin(dynamic_import_job), false, data);
         self.enqueue_callback(Value::Object(job), Vec::new());
         Value::Object(p)
     }
@@ -1059,7 +1109,14 @@ fn dynamic_import_job(
     };
     let spec = rt.display_value(&spec);
     let referrer = rt.display_value(&referrer);
-    let result = match rt.load_import(&spec, &referrer, None) {
+    let mut attributes = Vec::new();
+    while let key @ Value::String(_) = super::native_data(rt, 3 + 2 * attributes.len()) {
+        let value = super::native_data(rt, 4 + 2 * attributes.len());
+        let (key, value) = (rt.display_value(&key), rt.display_value(&value));
+        attributes.push((Rc::from(key), Rc::from(value)));
+    }
+    let attributes = (!attributes.is_empty()).then(|| Attributes::from(attributes));
+    let result = match rt.load_import(&spec, attributes.as_ref(), &referrer, None) {
         Err(JsError::Syntax(e)) => rt.compile_error(&e),
         Err(JsError::Thrown { value, .. }) => Err(Throw::Value(value)),
         Err(JsError::Terminated(t)) => return Err(Throw::Terminate(t)),

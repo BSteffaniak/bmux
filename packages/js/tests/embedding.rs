@@ -194,6 +194,21 @@ impl ModuleHost for Files {
         Ok(name.trim_start_matches("./").to_string())
     }
 
+    fn check(
+        &mut self,
+        name: &str,
+        attributes: &[(Rc<str>, Rc<str>)],
+        referrer: &str,
+    ) -> Result<(), ModuleFailure> {
+        let all = attributes.iter();
+        let all: Vec<_> = all.map(|(key, value)| format!("{key}={value}")).collect();
+        let all = all.join("&");
+        self.fetched
+            .borrow_mut()
+            .push(format!("{referrer} -> {name}?{all}"));
+        Ok(())
+    }
+
     fn fetch(&mut self, _: Realm, name: &str, _: &str) -> Result<String, ModuleFailure> {
         self.fetched.borrow_mut().push(name.to_string());
         match name {
@@ -239,6 +254,54 @@ fn a_module_host_reads_each_module_once() {
     rt.eval_module(source, "again").unwrap();
     assert_eq!(global(&mut rt, "a"), "2");
     assert_eq!(fetched.take(), ["a", "b", "c"]);
+}
+
+#[test]
+fn a_module_host_is_asked_about_attributes() {
+    let mut rt = runtime();
+    let fetched = Rc::new(RefCell::new(Vec::new()));
+    rt.set_module_host(Box::new(Files {
+        there: Rc::new(Cell::new(true)),
+        fetched: Rc::clone(&fetched),
+    }));
+    let source = "import { c } from 'c' with { type: 'x', 'a b': 'y', };
+        import * as same from 'c'\nwith { 'type': 'x', 'a b': 'y' };
+        import 'c' with {};";
+    let source = format!(
+        "{source} export * from 'c' with {{ if: 'z' }};
+         await import('c', {{ with: {{ get type() {{ return 'd'; }}, 1: '', [Symbol()]: 1 }} }});
+         globalThis.errors = [];
+         for (const options of [null, 1, {{ with: null }}, {{ with: {{ a: 1 }} }}]) {{
+             await import('c', options).catch((e) => errors.push(e.name, e.message));
+         }}
+         await import('c', {{}});
+         errors = errors.join('; ');"
+    );
+    rt.eval_module(&source, "main").unwrap();
+    let expected = [
+        "main -> c?type=x&a b=y",
+        "c",
+        "main -> c?if=z",
+        "main -> c?1=&type=d",
+    ];
+    assert_eq!(fetched.take(), expected);
+    let errors = rt.get_global("errors").unwrap();
+    assert_eq!(
+        rt.display_value(&errors),
+        "TypeError; The second argument to import() must be an object; \
+         TypeError; The second argument to import() must be an object; \
+         TypeError; The 'with' option must be an object; \
+         TypeError; Import attribute value must be a string"
+    );
+    for source in [
+        "import 'c' with { a: 'b', 'a': 'c' };",
+        "import 'c' with { a: 1 };",
+        "import 'c' with { 1: 'a' };",
+        "import 'c'\nwith ({}) {}",
+    ] {
+        let result = rt.eval_module(source, source);
+        assert!(matches!(result, Err(JsError::Syntax(_))), "{source}");
+    }
 }
 
 #[test]
