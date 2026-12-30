@@ -1092,7 +1092,9 @@ fn new_ending(before: &[String], lines: &[String], shortest: usize) -> Option<En
                 if open && line.variable && index + 1 < count {
                     ".*"
                 } else if index == 0 {
-                    line.regex.trim_start()
+                    // Without the padding of a number, too, which is ` +`.
+                    let regex = line.regex.as_str();
+                    regex.strip_prefix(" +").unwrap_or(regex).trim_start()
                 } else {
                     &line.regex
                 }

@@ -363,6 +363,14 @@ fn zoom_and_floating_panes_warn() {
 }
 
 #[test]
+fn an_ending_may_begin_with_a_padded_number() {
+    // As `wc -c` shows it on macOS.
+    let shown = ["       8".to_string(), "$".to_string()];
+    let ending = new_ending(&[], &shown, 2).unwrap();
+    assert_eq!(ending.regex, "\\d+\\n\\$");
+}
+
+#[test]
 fn a_pattern_leaves_open_what_differs_from_run_to_run() {
     for (line, regex) in [
         ("pid: 12345", "pid: \\d+"),
