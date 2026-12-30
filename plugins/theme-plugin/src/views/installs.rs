@@ -1,7 +1,7 @@
 //! Says so when a theme in use is removed with its package.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bmux_marketplace_plugin_api::marketplace_installed_v1::STATE_KIND;
@@ -10,6 +10,7 @@ use bmux_plugin_sdk::rt::time::sleep;
 use bmux_plugin_sdk::{HostConnectionInfo, HostEventSubscription, PluginHostServices};
 use bmux_tab_bar_plugin_api::notifications;
 use bmux_tab_bar_plugin_api::status_items_list::Severity;
+use switchy_thread::sync::Mutex;
 
 use crate::panel::title_of;
 
