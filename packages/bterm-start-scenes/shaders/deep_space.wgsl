@@ -19,11 +19,11 @@ fn field(p: vec2f, scale: f32, share: f32, rush: vec2f) -> vec3f {
             var d = q - at - place;
             let along = dot(d, way);
             d -= way * along * (1.0 - 1.0 / long);
-            let size = 0.018 + 0.075 * pow(kind, 9.0);
+            let size = 0.016 + 0.030 * pow(kind, 9.0);
             let r = length(d) / size;
             let twinkle = 0.78 + 0.22 * sin(frame.time * (0.8 + kind * 1.7) + kind * 90.0);
             let hue = mix(vec3f(1.0, 0.72, 0.50), vec3f(0.62, 0.78, 1.0), hash(at + 5.5));
-            light += hue * exp(-r * r) * (0.25 + 3.0 * pow(kind, 6.0)) * twinkle / sqrt(long);
+            light += hue * exp(-r * r) * (0.25 + 2.6 * pow(kind, 6.0)) * twinkle / sqrt(long);
         }
     }
     return light;
@@ -36,7 +36,7 @@ fn sky(in: Whole) -> @location(0) vec4f {
 
     // Weight bends light: around the pointer, and in the rings that touches send out.
     let hand = p - (frame.pointer - frame.size * 0.5) / frame.size.y;
-    let pull = 0.0011 / (dot(hand, hand) + 0.012);
+    let pull = 0.0009 * smoothstep(0.0, 0.05, length(hand)) / (dot(hand, hand) + 0.012);
     p -= normalize(hand + vec2f(0.00001)) * pull * frame.dawn;
     p += rings(pixel, 1.0, 0.55, 42.0) * 0.022;
 
@@ -52,9 +52,9 @@ fn sky(in: Whole) -> @location(0) vec4f {
     let river = exp(-pow(tilt.y * 2.1 + warp.x * 0.9, 2.0));
     let thick = river * smoothstep(0.26, 0.80, gas);
     var color = frame.night.rgb * (0.7 + 0.5 * river);
-    color += mix(frame.high.rgb, frame.low.rgb, smoothstep(0.35, 0.70, cloud(tilt * 1.9 + 60.0))) * thick * 0.55;
-    color += frame.warm.rgb * pow(thick, 3.0) * 0.55;
-    color *= 1.0 - 0.75 * river * smoothstep(0.46, 0.66, lanes);
+    color += mix(frame.high.rgb, frame.low.rgb, smoothstep(0.35, 0.70, cloud(tilt * 1.9 + 60.0))) * thick * thick * 0.42;
+    color += vec3f(0.95, 0.30, 0.16) * pow(thick, 4.0) * 0.20;
+    color *= 1.0 - 0.75 * river * smoothstep(0.40, 0.62, lanes);
 
     color += field(p + frame.view.xy * 0.05, 34.0, 0.34 + 0.4 * river, rush * 0.4) * 0.35;
     color += field(p + frame.view.xy * 0.11, 15.0, 0.34, rush * 0.8) * 0.85;

@@ -84,16 +84,16 @@ fn stand(offset: f32, face: f32) -> [f32; 3] {
     if offset >= 0.0 {
         // Ahead: small, up in the distance.
         [
-            0.86 + first * (3.9 + aside * 1.2) + more * 4.6,
-            0.02 - first * (2.6 + aside * 0.9) - more * 0.8,
-            -2.55 - first * 8.4 - more * 6.0,
+            0.86 - first * (2.7 - aside * 0.3) + more * 3.6,
+            0.02 - first * (2.75 + aside * 0.2) + more * 0.1,
+            -2.55 - first * 7.2 - more * 7.0,
         ]
     } else {
         // Behind: it goes by, close, to the lower left.
         [
-            0.86 - first * 6.4 - more * 2.0,
-            0.02 + first * 2.3 + more * 0.6,
-            -2.55 - first * 5.6 - more * 9.0,
+            0.86 - first * 4.6 - more * 5.0,
+            0.02 + first * 2.9 + more * 3.0,
+            -2.55 - first * 2.6 - more * 2.0,
         ]
     }
 }
