@@ -42,7 +42,9 @@ use crate::ast::{
 pub type ImportMap = BTreeMap<String, ImportInfo>;
 
 type OwnTypeMap = BTreeMap<String, BTreeSet<String>>;
-type NonEqTypeSet = BTreeSet<String>;
+/// Interface and name of each type that cannot derive `Eq`: two interfaces may give the same name
+/// to different types.
+type NonEqTypeSet = BTreeSet<(String, String)>;
 
 /// The primitive each visible `newtype` wraps: this schema's by interface
 /// name, and each import's by alias (an imported type name resolves to the
@@ -327,10 +329,11 @@ fn emit_interface_types(
         own_types,
         newtypes,
     };
+    let is_non_eq = |name: &String| non_eq_types.contains(&(iface.name.clone(), name.clone()));
     for item in &iface.items {
         match item {
-            InterfaceItem::Record(r) => emit_record(r, types, non_eq_types, out),
-            InterfaceItem::Variant(v) => emit_variant(v, types, non_eq_types, out),
+            InterfaceItem::Record(r) => emit_record(r, types, is_non_eq(&r.name), out),
+            InterfaceItem::Variant(v) => emit_variant(v, types, is_non_eq(&v.name), out),
             InterfaceItem::Enum(e) => emit_enum(e, out),
             InterfaceItem::Flags(f) => emit_flags(f, out),
             InterfaceItem::Newtype(n) => emit_newtype(n, types, out),
@@ -386,7 +389,8 @@ fn non_eq_type_set(schema: &Schema, imports: &ImportMap) -> NonEqTypeSet {
         changed = false;
         for iface in &schema.interfaces {
             for item in &iface.items {
-                let reaches = |ty: &TypeRef| type_contains_non_eq(ty, &non_eq, &imported);
+                let reaches =
+                    |ty: &TypeRef| type_contains_non_eq(ty, &iface.name, &non_eq, &imported);
                 let (name, has_non_eq) = match item {
                     InterfaceItem::Record(record) => (
                         &record.name,
@@ -410,7 +414,7 @@ fn non_eq_type_set(schema: &Schema, imports: &ImportMap) -> NonEqTypeSet {
                     | InterfaceItem::Command(_)
                     | InterfaceItem::Events(_) => continue,
                 };
-                if has_non_eq && non_eq.insert(name.clone()) {
+                if has_non_eq && non_eq.insert((iface.name.clone(), name.clone())) {
                     changed = true;
                 }
             }
@@ -419,12 +423,13 @@ fn non_eq_type_set(schema: &Schema, imports: &ImportMap) -> NonEqTypeSet {
     non_eq
 }
 
-/// Whether a float or handle reaches `ty`. `non_eq_types` holds this schema's
+/// Whether a float or handle reaches `ty`, used in `iface`. `non_eq_types` holds this schema's
 /// non-`Eq` types found so far; `imported` holds each import alias's. A
 /// qualified name whose alias is not an import names another interface of this
 /// schema.
 fn type_contains_non_eq(
     ty: &TypeRef,
+    iface: &str,
     non_eq_types: &NonEqTypeSet,
     imported: &BTreeMap<&str, NonEqTypeSet>,
 ) -> bool {
@@ -437,20 +442,22 @@ fn type_contains_non_eq(
         | TypeRef::Own(_)
         | TypeRef::Borrow(_) => true,
         TypeRef::Primitive(_) | TypeRef::Unit => false,
-        TypeRef::Named(name) => non_eq_types.contains(name),
-        TypeRef::Qualified { alias, name } => imported
-            .get(alias.as_str())
-            .map_or_else(|| non_eq_types.contains(name), |types| types.contains(name)),
+        TypeRef::Named(name) => non_eq_types.contains(&(iface.to_owned(), name.clone())),
+        // An imported type is named without its interface.
+        TypeRef::Qualified { alias, name } => imported.get(alias.as_str()).map_or_else(
+            || non_eq_types.contains(&(alias.clone(), name.clone())),
+            |types| types.iter().any(|(_, imported)| imported == name),
+        ),
         TypeRef::Option(inner) | TypeRef::List(inner) => {
-            type_contains_non_eq(inner, non_eq_types, imported)
+            type_contains_non_eq(inner, iface, non_eq_types, imported)
         }
         TypeRef::Map(key, value) | TypeRef::Result(key, value) => {
-            type_contains_non_eq(key, non_eq_types, imported)
-                || type_contains_non_eq(value, non_eq_types, imported)
+            type_contains_non_eq(key, iface, non_eq_types, imported)
+                || type_contains_non_eq(value, iface, non_eq_types, imported)
         }
         TypeRef::Tuple(items) => items
             .iter()
-            .any(|item| type_contains_non_eq(item, non_eq_types, imported)),
+            .any(|item| type_contains_non_eq(item, iface, non_eq_types, imported)),
     }
 }
 
@@ -605,7 +612,7 @@ struct TypeScope<'a> {
     newtypes: NewtypeScope<'a>,
 }
 
-fn emit_record(r: &RecordDef, types: TypeScope<'_>, non_eq_types: &NonEqTypeSet, out: &mut String) {
+fn emit_record(r: &RecordDef, types: TypeScope<'_>, non_eq: bool, out: &mut String) {
     let TypeScope {
         imports, own_types, ..
     } = types;
@@ -613,7 +620,7 @@ fn emit_record(r: &RecordDef, types: TypeScope<'_>, non_eq_types: &NonEqTypeSet,
     let secret = r.fields.iter().any(|field| field.secret);
     let debug = if secret { "" } else { "Debug, " };
     emit_docs(&r.docs, "    ", out);
-    if non_eq_types.contains(&r.name) {
+    if non_eq {
         let _ = writeln!(
             out,
             "    #[derive({debug}Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]"
@@ -1035,12 +1042,7 @@ fn emit_docs(docs: &[String], indent: &str, out: &mut String) {
     }
 }
 
-fn emit_variant(
-    v: &VariantDef,
-    types: TypeScope<'_>,
-    non_eq_types: &NonEqTypeSet,
-    out: &mut String,
-) {
+fn emit_variant(v: &VariantDef, types: TypeScope<'_>, non_eq: bool, out: &mut String) {
     let TypeScope {
         imports, own_types, ..
     } = types;
@@ -1051,7 +1053,7 @@ fn emit_variant(
         .any(|case| case.payload.iter().any(|field| field.secret));
     let debug = if secret { "" } else { "Debug, " };
     emit_docs(&v.docs, "    ", out);
-    if non_eq_types.contains(&v.name) {
+    if non_eq {
         let _ = writeln!(
             out,
             "    #[derive({debug}Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]"
@@ -3330,7 +3332,8 @@ mod tests {
                           variant reply { scored(judge.measured), empty }\n\
                           record sibling { score: shared.reading }\n\
                         }\n\
-                        interface shared { record reading { value: f64 } }";
+                        interface shared { record reading { value: f64 } }\n\
+                        interface other { record namesake { inner: reading } record reading { text: string } }";
         let imported_src = "plugin bmux.judge version 1;\n\
                             interface judging {\n\
                               record measured { value: f64 }\n\
@@ -3372,11 +3375,14 @@ mod tests {
                     derive(name)
                 );
             }
-            assert!(
-                derive("Plain").contains("PartialEq, Eq,"),
-                "Plain holds only Eq fields: {}",
-                derive("Plain")
-            );
+            // `Namesake` holds the `reading` of its own interface.
+            for name in ["Plain", "Namesake"] {
+                assert!(
+                    derive(name).contains("PartialEq, Eq,"),
+                    "{name} holds only Eq fields: {}",
+                    derive(name)
+                );
+            }
         }
     }
 
