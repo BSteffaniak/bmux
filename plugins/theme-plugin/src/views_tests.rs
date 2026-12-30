@@ -1117,7 +1117,7 @@ mod looks {
         let view = plugin.view(&host(&a)).expect("view");
         block(async {
             let mut preview = view.state.preview.lock().await;
-            preview.as_mut().expect("preview").expires_at = std::time::Instant::now();
+            preview.as_mut().expect("preview").expires_at = switchy_time::Instant::now();
         });
         let services =
             crate::tests::routed_services(bmux_plugin::test_support::test_service_router());

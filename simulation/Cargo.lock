@@ -1972,7 +1972,6 @@ dependencies = [
 name = "bmux_shaders_plugin_api"
 version = "0.0.1-alpha.5"
 dependencies = [
- "bmux_attach_input_protocol",
  "bmux_codec",
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -2242,12 +2241,15 @@ dependencies = [
  "bmux_presentation_scene",
  "bmux_scene_protocol",
  "bmux_shaders_plugin_api",
+ "bmux_snapshot_plugin_api",
+ "bmux_terminal_protocol",
  "bmux_text_edit",
  "bmux_theme_plugin_api",
  "bmux_toml",
  "serde",
  "serde_json",
  "switchy_async",
+ "switchy_env",
  "switchy_fs",
  "switchy_log",
  "switchy_process",

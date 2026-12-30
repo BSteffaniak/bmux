@@ -23,8 +23,8 @@ use bmux_attach_input_protocol::kept::KeptPresentation;
 use bmux_clients_plugin_api::clients_run_v1;
 use bmux_plugin_sdk::author::{self, Activation, Call};
 use bmux_shaders_plugin_api::shaders_chosen_v1::{Choice, Chosen};
-use switchy_thread::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+use switchy_thread::sync::atomic::Ordering;
 use switchy_uuid::Uuid;
 
 impl View {

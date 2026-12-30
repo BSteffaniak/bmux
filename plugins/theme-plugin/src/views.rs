@@ -963,7 +963,10 @@ impl View {
             .published_shaders
             .lock()
             .map_err(|_| "shader publication cache poisoned")?;
-        if self.closed.load(switchy_thread::sync::atomic::Ordering::Acquire) {
+        if self
+            .closed
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
+        {
             return Ok(());
         }
         let choice = Choice { chosen };

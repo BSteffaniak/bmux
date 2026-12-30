@@ -18,7 +18,7 @@ mod tests;
 mod view;
 
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use bmux_attach_input_protocol::kept::{KeptPresentation, follow_state};
@@ -37,6 +37,7 @@ use bmux_shaders_plugin_api::shaders_watch_v1::{self as shaders, Look as Effect}
 use bmux_shaders_plugin_api::{shaders_late_state_v1 as late_state, shaders_late_v1 as late};
 use switchy_async::sync::{Notify, mpsc};
 use switchy_log::{debug, warn};
+use switchy_thread::sync::Mutex;
 use switchy_uuid::Uuid;
 
 use crate::control_contract::appearance_v1::client as themes;
@@ -634,7 +635,7 @@ impl Work {
         let Some(preview) = &self.preview else {
             return;
         };
-        self.leased = std::time::Instant::now();
+        self.leased = switchy_time::Instant::now();
         let renewed = match self.control() {
             Ok(mut control) => control::renew_preview(&mut control, preview.token)
                 .await

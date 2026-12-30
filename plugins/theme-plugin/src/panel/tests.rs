@@ -324,7 +324,7 @@ fn what_was_typed_before_the_themes_arrived_finds_them() {
     test.asked = asked;
     test.screen.show();
     test.press(&["h", "a", "r", "b"]);
-    test.screen.take(some_themes(), true);
+    test.screen.take(some_themes(), None, true);
     assert_eq!(test.screen.now.theme, "harbor");
     test.press(&["enter"]);
     let asked = test.asked();
