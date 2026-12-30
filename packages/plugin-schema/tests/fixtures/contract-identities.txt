@@ -275,8 +275,10 @@ plugins/theme-plugin-api/bpdl/theme-settings.bpdl theme-settings-types 2dbce003d
 plugins/theme-plugin-api/bpdl/theme-settings.bpdl theme-settings-form ab25f4d0ae1f001a5bbfd9d648fe4c9753c97fe9f652e06d612944b3f3d0bdc3
 plugins/theme-plugin-api/bpdl/theme-settings.bpdl theme-settings-commands 8011705b0a285a6493eefc2196a94d4649c366f501cb6d3f032c58bdec0b41e8
 plugins/theme-plugin/bpdl/theme-plugin.bpdl theme-state 39f0c6f53db098043cfcbc02cffe58396dcdcab4ebbbf86852c6f1dda99b245a
+plugins/theme-plugin/bpdl/theme-plugin.bpdl theme-state-v2 220b63baffe80afcb7dea3f0e2f2aeb69e3496db9a93b7476a2885580703457d
 plugins/theme-plugin/bpdl/theme-plugin.bpdl theme-control-v1 263c203111698b4a7b62c3a051bf7c2a5181b02aee46d505225f562807996c70
 plugins/theme-plugin/bpdl/theme-plugin.bpdl appearance-v1 d374452c62565e6830daba2ea8e020dae1e6d186c81c4a8c456028311fdb891f
+plugins/theme-plugin/bpdl/theme-plugin.bpdl appearance-v2 32d4a5293363e8e5e091238b1fa21cde49a2c6be720d33f550ba9677b8873a1d
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-state b69080a80eb280b3041320c62c4bb43885f055a42ff0cb11ea1108e069c0d156
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-commands 4ea9850c2819369330f297cde81de4472f332be0db7849d6c835f4a03ce422e5
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-activation-v1 861ee1b55624322946ba2d2d99f7ca5a315bdab6ae481e1a057435acaac5c231

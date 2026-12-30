@@ -7,7 +7,8 @@ use super::screen::*;
 use super::view::Frame;
 use super::*;
 use crate::ThemeSelection;
-use crate::control_contract::appearance_v1::{BorderChanges, Borders, Colors, Entry, Line};
+use crate::control_contract::appearance_v1::{Borders, Colors, Line, LineChange};
+use crate::control_contract::appearance_v2::{Changes, Entry};
 use crate::control_contract::theme_control_v1::Snapshot;
 
 const NONE: AttachInputModifiers = AttachInputModifiers {
@@ -51,6 +52,7 @@ fn theme(name: &str, light: bool) -> Entry {
             tab: "#3080d0".to_owned(),
         },
         mode: "#5fff87".to_owned(),
+        palette: Vec::new(),
         borders: Borders {
             focused: line("#c04080"),
             unfocused: line("#707070"),
@@ -76,7 +78,7 @@ fn some_themes() -> Gallery {
                 name: "aurora".to_owned(),
             },
         },
-        changes: BorderChanges::default(),
+        changes: Changes::default(),
         window_only: false,
         reduced_motion: false,
     }
@@ -183,6 +185,36 @@ fn moving_shows_a_look_and_escape_puts_back_what_was_there() {
 }
 
 #[test]
+fn choosing_a_theme_colors_the_panes_unless_they_are_told_not_to() {
+    let mut test = Test::new();
+    assert!(!test.screen.panes(), "nothing changed: the panes stay");
+    test.press(&["right"]);
+    assert_eq!(test.last_shown().changes.panes, Some(true));
+    test.press(&["left"]);
+    assert_eq!(test.last_shown().changes, Changes::default());
+    test.press(&["enter"]);
+    assert_eq!(test.asked(), [Ask::Restore], "back where it was: nothing");
+
+    let mut test = Test::new();
+    test.press(&["right", "ctrl+b"]);
+    assert_eq!(test.last_shown().changes.panes, Some(false));
+    test.press(&["right"]);
+    let shown = test.last_shown().changes.panes;
+    assert_eq!(shown, Some(false), "what was said holds for the next theme");
+
+    // One row of the borders, which taking back their changes leaves alone.
+    let mut test = Test::new();
+    test.press(&["tab", "right", "down", "down", "down", "left"]);
+    let changes = test.last_shown().changes;
+    assert_eq!(changes.panes, Some(true));
+    assert_ne!(changes.focused, LineChange::default());
+    test.press(&["ctrl+r"]);
+    let changes = test.last_shown().changes;
+    assert_eq!(changes.panes, Some(true));
+    assert_eq!(changes.focused, LineChange::default());
+}
+
+#[test]
 fn enter_keeps_once() {
     let mut test = Test::new();
     test.press(&["right", "ctrl+t"]);
@@ -274,20 +306,20 @@ fn borders_change_and_go_back_to_the_themes_own() {
     assert_eq!(shown.changes.focused.style.as_deref(), Some("thick"));
     assert_eq!(shown.changes.unfocused.style, None);
     test.press(&["left", "left", "left"]);
-    assert_eq!(test.last_shown().changes, BorderChanges::default());
+    assert_eq!(test.last_shown().changes, Changes::default());
     // Another gradient, between two colors.
     test.press(&["down", "down", "right", "right"]);
     let line = test.last_shown().changes.focused;
     assert_eq!(line.gradient_from.as_deref(), Some("#c04080"));
     assert_eq!(line.gradient_to.as_deref(), Some("#3080d0"));
-    assert_eq!(test.screen.rows().len(), 7);
+    assert_eq!(test.screen.rows().len(), 8);
     // A plain color must not stay hidden behind the gradient.
     test.press(&["up", "right"]);
     let line = test.last_shown().changes.focused;
     assert_eq!(line.color.as_deref(), Some("#c04080"));
     assert_eq!(line.gradient_from.as_deref(), Some(""));
     test.press(&["ctrl+r"]);
-    assert_eq!(test.last_shown().changes, BorderChanges::default());
+    assert_eq!(test.last_shown().changes, Changes::default());
 }
 
 #[test]
@@ -302,7 +334,7 @@ fn a_color_is_typed_moved_and_undone() {
     assert_ne!(test.last_shown(), shown);
     test.press(&["esc"]);
     assert!(test.screen.picking.is_none());
-    assert_eq!(test.last_shown().changes, BorderChanges::default());
+    assert_eq!(test.last_shown().changes, Changes::default());
 }
 
 #[test]
@@ -400,6 +432,16 @@ fn everything_fits_at_every_size() {
             assert!(!drawn.is_empty(), "{size:?}, {state}");
         }
     }
+    for size in [(160, 48), (100, 30), (84, 24)] {
+        let text = Test::new().drawn(size);
+        for shown in [
+            "This window",
+            "Use this look",
+            "Panes use the theme's colors",
+        ] {
+            assert!(text.contains(shown), "{size:?}: {shown}");
+        }
+    }
     let text = Test::new().drawn((160, 48));
     for shown in [
         "Appearance",
@@ -412,17 +454,6 @@ fn everything_fits_at_every_size() {
     }
     // Too small for it.
     assert_eq!(Test::new().drawn((30, 8)), "");
-}
-
-#[test]
-fn a_light_look_says_that_panes_stay_as_they_are() {
-    for size in [(160, 48), (100, 30), (60, 20)] {
-        assert!(!Test::new().drawn(size).contains(" background"), "{size:?}");
-        let mut test = Test::new();
-        test.cx = ViewCx::sized(size.0, size.1);
-        test.press(&["p", "a", "p", "e", "r"]);
-        assert!(test.drawn(size).contains(" background"), "{size:?}");
-    }
 }
 
 #[test]

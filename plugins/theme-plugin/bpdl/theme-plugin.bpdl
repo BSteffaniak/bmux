@@ -67,6 +67,25 @@ interface theme-state {
     @access(owner-local) query active-appearance-for-scope(scope: string, attributes: map<string, string>) -> appearance;
 }
 
+// theme-state's appearance with the colors that stand in for the terminal's
+// own, read together so that a window never shows one without the other.
+@capability(THEME_READ)
+@access(observe)
+interface theme-state-v2 {
+    // As #rrggbb; what is left out stays the terminal's.
+    record terminal-colors {
+        foreground: string?, background: string?, cursor: string?,
+        selection-background: string?,
+        // The ANSI colors in order, none or 16.
+        palette: list<string>,
+    }
+    record look { appearance: theme-state.appearance, terminal: terminal-colors }
+
+    query active-look() -> look;
+    // As theme-state's active-appearance-for-cwd.
+    @access(owner-local) query active-look-for-cwd(cwd: string) -> look;
+}
+
 @capability(THEME_CONTROL)
 @access(manage)
 interface theme-control-v1 {
@@ -183,11 +202,62 @@ interface appearance-v1 {
     command delete-theme(name: string) -> result<unit, string>;
 }
 
+// appearance-v1's looks with the colors of the panes. Favorites and theme
+// files are changed through appearance-v1.
+@capability(THEME_CONTROL)
+@access(manage)
+interface appearance-v2 {
+    record changes {
+        focused: appearance-v1.line-change, unfocused: appearance-v1.line-change, zoomed: appearance-v1.line-change,
+        // Whether panes are drawn in the theme's colors instead of the
+        // terminal's own. Nobody chose while there is nothing: they are not.
+        panes: bool?,
+    }
+
+    // As appearance-v1's.
+    record entry {
+        name: string,
+        description: string,
+        own: bool,
+        animated: bool,
+        effects: bool,
+        colors: appearance-v1.colors,
+        // The ANSI colors of its panes, or none for the terminal's.
+        palette: list<string>,
+        mode: string,
+        borders: appearance-v1.borders,
+    }
+
+    record gallery {
+        themes: list<entry>,
+        configured: entry,
+        favorites: list<string>,
+        current: theme-control-v1.snapshot,
+        changes: changes,
+        window-only: bool,
+        reduced-motion: bool,
+    }
+
+    record window {
+        id: string,
+        window-only: bool,
+        selection: theme-control-v1.selection,
+        changes: changes,
+    }
+
+    @access(observe) command gallery() -> result<gallery, string>;
+    @access(observe) command window() -> result<window, string>;
+    @access(input) command show(token: u64, selection: theme-control-v1.selection, changes: changes, draft: appearance-v1.draft?) -> result<unit, string>;
+    command keep(token: u64, selection: theme-control-v1.selection, changes: changes, window-only: bool) -> result<theme-control-v1.snapshot, string>;
+}
+
 /// What `bmux.theme` provides to and requires from the host and other plugins.
 world theme {
     provide theme-state;
+    provide theme-state-v2;
     provide theme-control-v1;
     provide appearance-v1;
+    provide appearance-v2;
     // Keys and the pointer on the panel in each attached client.
     provide capability bmux.theme.panel;
     require capability bmux.storage;

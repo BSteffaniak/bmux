@@ -102,6 +102,8 @@ async fn serve(plugin: &ThemePlugin, context: NativeServiceContext) -> ServiceRe
         control_contract::theme_state::v1::dispatch(plugin, call, context).await
     } else if context.request.service.interface_id == "appearance-v1" {
         control_contract::appearance_v1::v1::dispatch(plugin, call, context).await
+    } else if context.request.service.interface_id == "appearance-v2" {
+        control_contract::appearance_v2::v1::dispatch(plugin, call, context).await
     } else {
         control_contract::theme_control_v1::v1::dispatch(plugin, call, context).await
     };
@@ -853,23 +855,23 @@ fn an_expired_preview_with_no_owner_call_is_restored() {
 
 mod looks {
     use super::*;
-    use control_contract::appearance_v1::client::{
-        DeleteThemeRequest, KeepRequest, SaveThemeRequest, ShowRequest,
-    };
-    use control_contract::appearance_v1::{BorderChanges, Draft, Gallery, LineChange};
+    use control_contract::appearance_v1::client::{DeleteThemeRequest, SaveThemeRequest};
+    use control_contract::appearance_v1::{Draft, LineChange};
+    use control_contract::appearance_v2::client::{KeepRequest, ShowRequest};
+    use control_contract::appearance_v2::{Changes, Gallery};
     use control_contract::theme_control_v1::client::{BeginPreviewRequest, CancelPreviewRequest};
 
     fn preset(name: &str) -> ThemeSelection {
         ThemeSelection::Preset { name: name.into() }
     }
 
-    fn thick() -> BorderChanges {
-        BorderChanges {
+    fn thick() -> Changes {
+        Changes {
             focused: LineChange {
                 style: Some("thick".into()),
                 ..LineChange::default()
             },
-            ..BorderChanges::default()
+            ..Changes::default()
         }
     }
 
@@ -889,7 +891,7 @@ mod looks {
         plugin: &ThemePlugin,
         context: &NativeServiceContext,
         token: u64,
-        (selection, changes): (ThemeSelection, BorderChanges),
+        (selection, changes): (ThemeSelection, Changes),
         draft: Option<Draft>,
     ) -> Result<(), String> {
         let request = ShowRequest {
@@ -898,13 +900,13 @@ mod looks {
             changes,
             draft,
         };
-        invoke(plugin, context, "appearance-v1", "show", &request)
+        invoke(plugin, context, "appearance-v2", "show", &request)
     }
 
     fn keep(
         plugin: &ThemePlugin,
         context: &NativeServiceContext,
-        (selection, changes): (ThemeSelection, BorderChanges),
+        (selection, changes): (ThemeSelection, Changes),
         window_only: bool,
     ) {
         let token = begin(plugin, context);
@@ -915,13 +917,13 @@ mod looks {
             window_only,
         };
         let kept: Result<Snapshot, String> =
-            invoke(plugin, context, "appearance-v1", "keep", &request);
+            invoke(plugin, context, "appearance-v2", "keep", &request);
         kept.expect("kept");
     }
 
     fn gallery(plugin: &ThemePlugin, context: &NativeServiceContext) -> Gallery {
         let gallery: Result<Gallery, String> =
-            invoke(plugin, context, "appearance-v1", "gallery", &());
+            invoke(plugin, context, "appearance-v2", "gallery", &());
         gallery.expect("gallery")
     }
 
@@ -1012,12 +1014,7 @@ mod looks {
         for window in [&a, &b] {
             current(&plugin, window);
         }
-        keep(
-            &plugin,
-            &own,
-            (preset("paper"), BorderChanges::default()),
-            true,
-        );
+        keep(&plugin, &own, (preset("paper"), Changes::default()), true);
         assert!(preferences.lock().expect("preferences").is_empty());
         let before = shown(&plugin, &own);
 
@@ -1040,8 +1037,51 @@ mod looks {
         assert_eq!(all.changes, thick());
         assert!(!all.window_only);
         let one = gallery(&plugin, &own);
-        assert_eq!(one.changes, BorderChanges::default());
+        assert_eq!(one.changes, Changes::default());
         assert!(one.window_only);
+    }
+
+    /// A panel that does not know the switch of the panes' colors changes the borders only, and
+    /// what was stored before there was one still counts.
+    #[test]
+    fn the_first_panel_leaves_the_panes_switch_alone() {
+        use control_contract::appearance_v1::{BorderChanges, Window, client};
+        let preferences = Preferences::default();
+        let _router = install_test_service_router(router(&preferences, &Arc::new(Mutex::new(0))));
+        let plugin = activated();
+        let a = context(1);
+        current(&plugin, &a);
+        let panes = Changes {
+            panes: Some(true),
+            ..Changes::default()
+        };
+        keep(&plugin, &a, (preset("ember"), panes), false);
+        let token = begin(&plugin, &a);
+        let old: Result<Window, String> = invoke(&plugin, &a, "appearance-v1", "window", &());
+        let BorderChanges {
+            unfocused, zoomed, ..
+        } = old.expect("window").changes;
+        let request = client::KeepRequest {
+            token,
+            selection: preset("ember"),
+            changes: BorderChanges {
+                focused: thick().focused,
+                unfocused,
+                zoomed,
+            },
+            window_only: false,
+        };
+        let kept: Result<Snapshot, String> = invoke(&plugin, &a, "appearance-v1", "keep", &request);
+        kept.expect("kept");
+        let both = gallery(&plugin, &a).changes;
+        assert_eq!(both.panes, Some(true));
+        assert_eq!(both.focused, thick().focused);
+
+        let stored = serde_json::to_value(thick()).expect("json");
+        let mut before = stored.as_object().expect("record").clone();
+        before.remove("panes");
+        let read: Changes = serde_json::from_value(before.into()).expect("without the switch");
+        assert_eq!(read, thick());
     }
 
     #[test]
@@ -1059,9 +1099,9 @@ mod looks {
             color: Some("red".into()),
             ..LineChange::default()
         };
-        let refused = BorderChanges {
+        let refused = Changes {
             zoomed: refused,
-            ..BorderChanges::default()
+            ..Changes::default()
         };
         show(&plugin, &a, token, (preset("aurora"), refused), None).expect_err("not a color");
         let cancelled: Result<(), String> = invoke(
@@ -1090,17 +1130,12 @@ mod looks {
             &plugin,
             &b,
             token,
-            (preset("moss"), BorderChanges::default()),
+            (preset("moss"), Changes::default()),
             None,
         )
         .expect("shown");
         let trying = shown(&plugin, &b);
-        keep(
-            &plugin,
-            &a,
-            (preset("dune"), BorderChanges::default()),
-            false,
-        );
+        keep(&plugin, &a, (preset("dune"), Changes::default()), false);
         assert_eq!(shown(&plugin, &b), trying);
         let cancelled: Result<(), String> = invoke(
             &plugin,
@@ -1133,7 +1168,7 @@ mod looks {
         };
         draft.colors.foreground = "#ffffff".into();
         let token = begin(&plugin, &a);
-        let plain = BorderChanges::default;
+        let plain = Changes::default;
         show(
             &plugin,
             &a,

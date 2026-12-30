@@ -7,9 +7,8 @@ use bmux_plugin_ui_kit::{Paint, Palette, on, text::width};
 use bmux_scene_protocol::glyphs::{BorderGlyphSet, border_glyphs_corners};
 use bmux_scene_protocol::scene_protocol::BorderGlyphs;
 
-use crate::control_contract::appearance_v1::{
-    BorderChanges, Borders, Colors, Entry, Line, LineChange,
-};
+use crate::control_contract::appearance_v1::{Borders, Colors, Line, LineChange};
+use crate::control_contract::appearance_v2::{Changes, Entry};
 
 /// The border styles to choose from, with their names in a theme file.
 pub const STYLES: [(&str, &str, BorderGlyphs); 10] = [
@@ -157,7 +156,7 @@ fn changed(line: &Line, change: &LineChange) -> Line {
 }
 
 /// The borders of a look: the theme's with the changes to them.
-pub fn borders(theme: &Borders, changes: &BorderChanges) -> Borders {
+pub fn borders(theme: &Borders, changes: &Changes) -> Borders {
     Borders {
         focused: changed(&theme.focused, &changes.focused),
         unfocused: changed(&theme.unfocused, &changes.unfocused),
@@ -207,8 +206,15 @@ impl Mini {
         }
     }
 
-    pub fn of(entry: &Entry, changes: &BorderChanges) -> Self {
-        Self::new(&entry.colors, &entry.mode, borders(&entry.borders, changes))
+    pub fn of(entry: &Entry, changes: &Changes) -> Self {
+        let mini = Self::new(&entry.colors, &entry.mode, borders(&entry.borders, changes));
+        // Red and green as programs get them.
+        let ansi = |at: usize| entry.palette.get(at).and_then(|text| color(text));
+        Self {
+            bad: ansi(1).unwrap_or(mini.bad),
+            good: ansi(2).unwrap_or(mini.good),
+            ..mini
+        }
     }
 
     pub const fn is_light(&self) -> bool {
@@ -336,7 +342,9 @@ impl Mini {
         let shown = lines
             .iter()
             .enumerate()
-            .filter(|(at, _)| !skipped.contains(at))
+            // One row short of the code with its command: the code alone.
+            .filter(|(at, _)| !skipped.contains(at) || (rows == 4 && matches!(at, 1..=3)))
+            .filter(|(at, _)| !(focused && rows == 4 && *at == 0))
             .map(|(_, line)| line);
         for (y, line) in (inside.y..inside.y + inside.h).zip(shown) {
             let mut x = inside.x;

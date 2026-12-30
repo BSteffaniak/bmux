@@ -18,9 +18,8 @@ use switchy_async::sync::mpsc;
 use super::mini::{self, Mini, STYLES, style_index};
 use super::view::{self, Frame};
 use crate::ThemeSelection;
-use crate::control_contract::appearance_v1::{
-    BorderChanges, Borders, Colors, Draft, Entry, Gallery, Line, LineChange,
-};
+use crate::control_contract::appearance_v1::{Borders, Colors, Draft, Line, LineChange};
+use crate::control_contract::appearance_v2::{Changes, Entry, Gallery};
 
 /// What the panel's task is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,14 +44,14 @@ pub enum Ask {
 pub struct Look {
     /// Empty for what the configuration names.
     pub theme: String,
-    pub changes: BorderChanges,
+    pub changes: Changes,
     pub draft: Option<Draft>,
     pub window_only: bool,
 }
 
 impl Look {
     /// The look a window has kept.
-    pub fn kept(selection: &ThemeSelection, changes: BorderChanges, window_only: bool) -> Self {
+    pub fn kept(selection: &ThemeSelection, changes: Changes, window_only: bool) -> Self {
         Self {
             theme: match selection {
                 ThemeSelection::Configured => String::new(),
@@ -143,7 +142,7 @@ impl Pane {
         }
     }
 
-    pub const fn change(self, changes: &BorderChanges) -> &LineChange {
+    pub const fn change(self, changes: &Changes) -> &LineChange {
         match self {
             Self::Focused => &changes.focused,
             Self::Others => &changes.unfocused,
@@ -151,7 +150,7 @@ impl Pane {
         }
     }
 
-    const fn change_mut(self, changes: &mut BorderChanges) -> &mut LineChange {
+    const fn change_mut(self, changes: &mut Changes) -> &mut LineChange {
         match self {
             Self::Focused => &mut changes.focused,
             Self::Others => &mut changes.unfocused,
@@ -171,6 +170,8 @@ pub enum Row {
     From,
     To,
     Axis,
+    /// The panes' own colors, not a border's.
+    Inside,
 }
 
 impl Row {
@@ -183,6 +184,7 @@ impl Row {
             Self::From => "From",
             Self::To => "To",
             Self::Axis => "Direction",
+            Self::Inside => "Inside",
         }
     }
 }
@@ -194,7 +196,7 @@ pub const AXES: [(&str, &str); 3] = [
 ];
 
 /// Settings the search finds, by these words.
-pub const SETTINGS: [(&str, &str, Row); 4] = [
+pub const SETTINGS: [(&str, &str, Row); 5] = [
     (
         "Border style",
         "pane line rounded thick double dashed",
@@ -203,6 +205,11 @@ pub const SETTINGS: [(&str, &str, Row); 4] = [
     ("Border color", "pane line", Row::Color),
     ("Border gradient", "pane line fade direction", Row::Gradient),
     ("Border of a zoomed pane", "line style color", Row::Pane),
+    (
+        "Colors of the panes",
+        "background text terminal theme inside",
+        Row::Inside,
+    ),
 ];
 
 /// A color a theme's editor changes.
@@ -349,7 +356,7 @@ pub struct Picking {
 /// The look before a color was picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Before {
-    Changes(BorderChanges),
+    Changes(Changes),
     Colors(Colors),
 }
 
@@ -405,6 +412,8 @@ pub enum Msg {
     PickAt(Part, f64),
     PickBy(Part, i16),
     WindowOnly(bool),
+    /// Whether panes use the theme's colors.
+    Panes(bool),
     Do(Command),
     Yes,
     No,
@@ -426,6 +435,15 @@ pub enum Command {
     Save,
     Fix,
     PickDone,
+}
+
+/// What says whether panes use the theme's colors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanesBy {
+    /// Choosing a theme does.
+    Theme,
+    /// The switch did.
+    Switch,
 }
 
 pub struct Screen {
@@ -450,6 +468,7 @@ pub struct Screen {
     pub top: usize,
     pub pane: Pane,
     pub row: Row,
+    panes_by: PanesBy,
     pub editor: Option<Editor>,
     pub picking: Option<Picking>,
     pub dialog: Option<Dialog>,
@@ -474,6 +493,7 @@ impl Screen {
             top: 0,
             pane: Pane::default(),
             row: Row::Style,
+            panes_by: PanesBy::Theme,
             editor: None,
             picking: None,
             dialog: None,
@@ -505,6 +525,7 @@ impl Screen {
         );
         if opened {
             self.now = self.kept.clone();
+            self.panes_by = PanesBy::Theme;
         }
         self.gallery = Some(Arc::new(gallery));
         self.top = usize::MAX;
@@ -541,7 +562,7 @@ impl Screen {
         let words = self.words();
         self.all()
             .filter(|entry| {
-                let light = || Mini::of(entry, &BorderChanges::default()).is_light();
+                let light = || Mini::of(entry, &Changes::default()).is_light();
                 match self.filter {
                     Filter::All => true,
                     Filter::Dark => !light(),
@@ -554,7 +575,7 @@ impl Screen {
                     return true;
                 }
                 let kind = |is, word: &'static str| if is { word } else { "" };
-                let light = Mini::of(entry, &BorderChanges::default()).is_light();
+                let light = Mini::of(entry, &Changes::default()).is_light();
                 let about = format!(
                     "{} {} {} {} {}",
                     title(entry),
@@ -614,7 +635,7 @@ impl Screen {
     pub fn mini(&self) -> Option<Mini> {
         let entry = self.chosen()?;
         let edited = |colors: &Colors| {
-            let mut borders = mini::borders(&entry.borders, &BorderChanges::default());
+            let mut borders = mini::borders(&entry.borders, &Changes::default());
             borders.focused.color.clone_from(&colors.border);
             borders
                 .focused
@@ -670,9 +691,16 @@ impl Screen {
                 Row::From,
                 Row::To,
                 Row::Axis,
+                Row::Inside,
             ]
         } else {
-            &[Row::Pane, Row::Style, Row::Color, Row::Gradient]
+            &[
+                Row::Pane,
+                Row::Style,
+                Row::Color,
+                Row::Gradient,
+                Row::Inside,
+            ]
         }
     }
 
@@ -727,8 +755,33 @@ impl Screen {
     fn choose(&mut self, name: String) {
         self.setting = None;
         if self.now.theme != name {
+            // Whoever never chose a theme here keeps their panes; choosing one means all of it.
+            if self.panes_by == PanesBy::Theme && self.kept.changes.panes.is_none() {
+                self.now.changes.panes = (name != self.kept.theme).then_some(true);
+            }
             self.now.theme = name;
             self.preview();
+        }
+    }
+
+    /// Whether panes use the theme's colors.
+    pub fn panes(&self) -> bool {
+        self.now.changes.panes == Some(true)
+    }
+
+    fn set_panes(&mut self, themed: bool) {
+        if self.panes() != themed {
+            self.panes_by = PanesBy::Switch;
+            self.now.changes.panes = Some(themed);
+            self.preview();
+        }
+    }
+
+    /// The changes without those to the borders.
+    fn unbordered(&self) -> Changes {
+        Changes {
+            panes: self.now.changes.panes,
+            ..Changes::default()
         }
     }
 
@@ -789,7 +842,7 @@ impl Screen {
                 self.editor.is_none() && chosen.is_some_and(|entry| !entry.name.is_empty())
             }
             Command::Delete => self.editor.is_none() && chosen.is_some_and(|entry| entry.own),
-            Command::Reset => self.now.changes != BorderChanges::default(),
+            Command::Reset => self.now.changes != self.unbordered(),
             Command::Save => self.editor.is_some(),
             Command::Fix => self.fixed().is_some(),
             Command::PickDone => self.picking.is_some(),
@@ -838,7 +891,7 @@ impl Screen {
                 });
             }
             Command::Reset => {
-                self.now.changes = BorderChanges::default();
+                self.now.changes = self.unbordered();
                 self.picking = None;
                 self.row = Row::Style;
                 self.preview();
@@ -1137,6 +1190,7 @@ impl Screen {
                 let at = AXES.iter().position(|(name, _)| *name == axis);
                 self.set_axis(step(at.unwrap_or(0), AXES.len()));
             }
+            Row::Inside => self.set_panes(by < 0),
         }
     }
 
@@ -1297,6 +1351,10 @@ impl Screen {
                 self.now.window_only = !self.now.window_only;
                 return true;
             }
+            "b" => {
+                self.set_panes(!self.panes());
+                return true;
+            }
             "l" if self.section == Section::Themes && self.editor.is_none() => {
                 let at = Filter::ALL.iter().position(|kind| *kind == self.filter);
                 self.set_filter(Filter::ALL[(at.unwrap_or(0) + 1) % Filter::ALL.len()]);
@@ -1397,7 +1455,7 @@ impl Screen {
                     self.row = Row::Gradient;
                     self.set_gradient(0);
                 }
-                Row::Pane => {}
+                Row::Pane | Row::Inside => {}
             },
             "home" | "end" | "pageup" | "pagedown" => {}
             _ => return false,
@@ -1591,6 +1649,10 @@ impl PluginUi for Screen {
                 }
             }
             Msg::WindowOnly(only) => self.now.window_only = only,
+            Msg::Panes(themed) => {
+                self.row = Row::Inside;
+                self.set_panes(themed);
+            }
             Msg::Do(command) => self.run(command),
             Msg::Yes => self.answer(true),
             Msg::No => self.answer(false),

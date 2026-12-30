@@ -13,12 +13,15 @@ use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::HostConnectionInfo;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_shaders_plugin_api::shaders_theme_v1::{self, ThemeShaders};
-use control_contract::appearance_v1::BorderChanges;
+use control_contract::appearance_v2::Changes;
 use control_contract::provides::appearance_v1::v1::AppearanceV1;
+use control_contract::provides::appearance_v2::v1::AppearanceV2;
 use control_contract::provides::theme_control_v1::v1::ThemeControlV1;
 use control_contract::provides::theme_state::v1::ThemeState;
+use control_contract::provides::theme_state_v2::v1::ThemeStateV2;
 use control_contract::theme_control_v1::Snapshot;
 use control_contract::theme_state::Appearance;
+use control_contract::theme_state_v2::Look;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use switchy_thread::sync::Mutex;
@@ -103,7 +106,7 @@ struct View {
     /// not the plugin's, the owner's next call brings the view up to date.
     settings: Mutex<Option<bmux_toml::Value>>,
     /// Border changes this view keeps for itself; otherwise those of all windows.
-    changes: Mutex<Option<BorderChanges>>,
+    changes: Mutex<Option<Changes>>,
     /// Another look was chosen for all windows while this view had a preview.
     behind: switchy_thread::sync::atomic::AtomicBool,
 }
@@ -251,7 +254,7 @@ impl ThemePlugin {
         &self,
         cx: &Call,
         target: Option<ConfigScopeTarget>,
-    ) -> author::Result<Appearance> {
+    ) -> author::Result<super::RuntimeAppearance> {
         let host = self.host(cx)?;
         if host.caller_client_id.is_none() {
             return host
@@ -269,7 +272,7 @@ impl ThemePlugin {
         view.publish().await;
         view.effective()
             .await
-            .map(|theme| Appearance::from(theme.appearance))
+            .map(|theme| theme.appearance)
             .map_err(author::Error::failed)
     }
 
@@ -380,8 +383,10 @@ impl ThemePlugin {
 impl Plugin for ThemePlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn ThemeState>()
+            .provide::<dyn ThemeStateV2>()
             .provide::<dyn ThemeControlV1>()
             .provide::<dyn AppearanceV1>()
+            .provide::<dyn AppearanceV2>()
             // Each attachment keeps an instance for its panel.
             .extend::<presentation_v1::Point>()
             .commands::<dyn control_contract::Commands>()
@@ -494,7 +499,7 @@ impl control_contract::Commands for ThemePlugin {
 
 impl ThemeState for ThemePlugin {
     async fn active_appearance(&self, cx: &Call) -> author::Result<Appearance> {
-        self.appearance(cx, None).await
+        self.appearance(cx, None).await.map(Into::into)
     }
 
     async fn active_appearance_for_cwd(
@@ -504,6 +509,7 @@ impl ThemeState for ThemePlugin {
     ) -> author::Result<Appearance> {
         self.appearance(cx, Some(ConfigScopeTarget::with_cwd("pane", cwd)))
             .await
+            .map(Into::into)
     }
 
     async fn active_appearance_for_scope(
@@ -520,6 +526,19 @@ impl ThemeState for ThemePlugin {
             }),
         )
         .await
+        .map(Into::into)
+    }
+}
+
+impl ThemeStateV2 for ThemePlugin {
+    async fn active_look(&self, cx: &Call) -> author::Result<Look> {
+        self.appearance(cx, None).await.map(Into::into)
+    }
+
+    async fn active_look_for_cwd(&self, cx: &Call, cwd: String) -> author::Result<Look> {
+        self.appearance(cx, Some(ConfigScopeTarget::with_cwd("pane", cwd)))
+            .await
+            .map(Into::into)
     }
 }
 
@@ -1263,7 +1282,7 @@ fn check_theme(host: &ThemeHost) -> Result<(), String> {
 fn resolve_baseline_appearance(
     host: &ThemeHost,
     target: Option<ConfigScopeTarget>,
-) -> Result<Appearance, String> {
+) -> Result<super::RuntimeAppearance, String> {
     let settings = if let Some(target) = target {
         scoped_theme_settings_for_target(host, target)?
     } else {
@@ -1271,8 +1290,7 @@ fn resolve_baseline_appearance(
     };
     let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
     let selection = baseline_selection(host, &settings, &catalog)?;
-    resolve_live_selection(host, &catalog, &selection, &settings)
-        .map(|theme| Appearance::from(theme.appearance))
+    resolve_live_selection(host, &catalog, &selection, &settings).map(|theme| theme.appearance)
 }
 
 /// Release the external settings providers a detached view displayed,

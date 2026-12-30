@@ -4,7 +4,9 @@ use bmux_color::{Rgb, mix};
 use bmux_plugin::{BorderGlyphs, ExtensionRect as Rect};
 use bmux_plugin_ui::{Element, Layer, ViewCx};
 use bmux_plugin_ui_kit::card::{Grid, ring};
-use bmux_plugin_ui_kit::control::{Button, arrange, buttons, choice, field, scrollbar};
+use bmux_plugin_ui_kit::control::{
+    Button, arrange_block, buttons, choice, field, place_buttons, scrollbar, switch,
+};
 use bmux_plugin_ui_kit::picker::readability;
 use bmux_plugin_ui_kit::text::{fit, width, wrap};
 use bmux_plugin_ui_kit::{Paint, Palette, Placed, hover, kept_hover, on};
@@ -15,7 +17,8 @@ use super::screen::{
     AXES, Command, Dialog, Editor, Filter, Msg, Pane, Picking, Question, Role, Row, SETTINGS,
     Screen, Section, Spot, title, window,
 };
-use crate::control_contract::appearance_v1::{Colors, Entry, Line};
+use crate::control_contract::appearance_v1::{Colors, Line};
+use crate::control_contract::appearance_v2::Entry;
 
 /// The length of a short list.
 #[allow(clippy::cast_possible_truncation)] // Settings, styles and colors: a handful of each.
@@ -74,7 +77,10 @@ impl Frame {
             Size::Small
         };
         let (w, h, inner) = if size == Size::Wide {
-            let (w, h) = ((cx.width - 4).min(172), (cx.height - 2).min(52));
+            // Up to the frame of the panes, or well inside it: a thin strip of them beside the
+            // panel would show cut words.
+            let w = if cx.width < 184 { cx.width - 2 } else { 172 };
+            let h = (cx.height - 2).min(52);
             (w, h, Rect::new(1, 1, w - 2, h - 2))
         } else {
             (cx.width, cx.height, Rect::new(0, 0, cx.width, cx.height))
@@ -104,6 +110,14 @@ impl Frame {
             Size::Medium => (24, 6),
             Size::Small => (25, 4),
         };
+        let gap = u16::from(size == Size::Wide);
+        let body = Rect::new(x, y + body, cells, foot.saturating_sub(y + body + above));
+        // Whole rows of cards, a bit lower or higher than usual to end where the body does.
+        let lower = u16::from(size == Size::Wide);
+        let rows = ((body.h + gap) / (high - lower + RING + gap)).max(1);
+        let high = ((body.h + gap) / rows)
+            .saturating_sub(RING + gap)
+            .clamp(high - lower, high + 4);
         // As many cards as fit, which then share what is left.
         let columns = (cells.saturating_sub(1) / (least + RING)).max(1);
         let wide = (cells.saturating_sub(1) / columns)
@@ -118,11 +132,11 @@ impl Frame {
             head: Rect::new(x, y + head, cells, 1),
             search: Rect::new(x, y + search, cells.saturating_sub(filters + 2), field),
             filters: Rect::new(x + cells - filters, y + search + field / 2, filters, 1),
-            body: Rect::new(x, y + body, cells, foot.saturating_sub(y + body + above)),
+            body,
             stage: (stage > 0).then(|| Rect::new(inner.x + inner.w - stage, y, stage, inner.h)),
             footer: Rect::new(x, foot, cells, 1),
             card: (wide, high),
-            gap: u16::from(size == Size::Wide),
+            gap,
         }
     }
 
@@ -143,7 +157,8 @@ impl Frame {
             self.body.y + found,
             // The last column is the scrollbar's.
             self.body.w.saturating_sub(1),
-            self.body.h - found,
+            // The gap below the last row needs no room.
+            self.body.h - found + self.gap,
         );
         let card = (self.card.0 + RING, self.card.1 + RING + self.gap);
         Grid::new(area, card, themes)
@@ -421,14 +436,10 @@ fn gallery(
     let themes = screen.themes();
     let spot = screen.spot();
     found_settings(&settings, spot.as_ref(), look, frame.body, parts);
-    if let Some(entry) = screen.chosen()
-        && frame.stage.is_none()
-        && let Some(note) = panes_note(&entry.colors, frame.body.w.saturating_sub(2))
-    {
-        let row = Rect::new(frame.body.x, frame.search.y + 1, frame.body.w, 1);
-        let mut out = Paint::new();
-        out.text_to(2, 0, row.w, note, on(look.muted, bg));
-        parts.push((row, out.done()));
+    if frame.stage.is_none() {
+        let cells = frame.body.w.saturating_sub(2).min(36);
+        let row = Rect::new(frame.body.x + 2, frame.search.y + 1, cells, 1);
+        panes_switch(screen, look, bg, row, parts);
     }
     let grid = frame.grid(settings.len(), themes.len());
     if themes.is_empty() {
@@ -449,6 +460,10 @@ fn gallery(
     }
     let first = top(screen, &grid);
     for (at, cells) in grid.visible(first) {
+        // No cut rows, but for one that would be the only one.
+        if cells.h < frame.card.1 + RING && cells.y > frame.body.y + Frame::found(settings.len()) {
+            break;
+        }
         let entry = themes[at];
         let chosen = spot == Some(Spot::Theme(at));
         parts.push((cells, draw_card(screen, look, frame, (at, entry), chosen)));
@@ -549,18 +564,27 @@ fn draw_card(
         .role("option")
 }
 
-/// The background panes have when nothing configures one, as they report it to programs.
-const PANES: Rgb = Rgb::new(0x1a, 0x1a, 0x1a);
-
-/// What a card's ground must not promise: a theme does not paint what is inside the panes.
-/// Said only when that differs clearly.
-fn panes_note(colors: &Colors, cells: u16) -> Option<&'static str> {
-    let ground = Rgb::from_hex(&colors.background).ok()?;
-    let (long, short) = (
-        "Panes keep your terminal's background",
-        "Panes keep their own background",
+/// The switch of whether panes use the theme's colors, in one row.
+fn panes_switch(screen: &Screen, look: &Palette, under: Rgb, at: Rect, parts: &mut Parts) {
+    let is_on = screen.panes();
+    let mut out = Paint::new();
+    let x = switch(&mut out, 0, 0, is_on, look, under);
+    let color = if is_on { look.fg } else { look.muted };
+    out.text_to(
+        x + 1,
+        0,
+        at.w,
+        "Panes use the theme's colors",
+        on(color, under),
     );
-    (ground.contrast_ratio(PANES) >= 3.0).then(|| if width(long) <= cells { long } else { short })
+    out.text_before(at.w, 0, "^B", on(look.faint, under));
+    parts.push((
+        at,
+        hover(out.done(), look.hover)
+            .key("panes")
+            .on_click(Msg::Panes(!is_on))
+            .role("switch"),
+    ));
 }
 
 /// The look on show, large, with what there is to say about it and to do with it.
@@ -571,13 +595,15 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
         return;
     };
     let mut some = actions(screen, entry);
-    let below = arrange(&some, inside.w).last().map_or(0, |(_, y, _)| y + 1);
+    let places = arrange_block(&some, inside.w);
+    let below = places.last().map_or(0, |(_, y, _)| y + 1);
     // Below it: the name, what there is to say, and the colors.
     let room = inside.h.saturating_sub(below + few(SHOWN.len()) + 8);
     let high = if size == Size::Wide {
         room.clamp(15, 17)
     } else {
-        10
+        let more = u16::from(entry.animated || entry.effects);
+        inside.h.saturating_sub(below + 9 + more).clamp(6, 10)
     };
     let mut out = Paint::new();
     mini.draw(&mut out, Rect::new(0, 0, inside.w, high));
@@ -585,10 +611,9 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
         .editor
         .as_ref()
         .map_or(&entry.colors, |editor| &editor.colors);
-    if let Some(note) = panes_note(colors, inside.w) {
-        out.text_to(0, high, inside.w, note, on(look.muted, bg));
-    }
-    let mut y = high + if size == Size::Wide { 2 } else { 1 };
+    // Among the borders it is a row of theirs.
+    let switched = screen.section == Section::Themes;
+    let mut y = high + 2;
     let x = if screen.is_kept(entry) {
         out.text(0, y, "● ", on(look.accent, bg))
     } else {
@@ -630,9 +655,11 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
     }
     y += 1;
     let last = inside.h.saturating_sub(below + 1);
+    // Without the list of sections the choice of windows is here.
+    let windows = if size == Size::Medium { 2 } else { 0 };
     if screen.editor.is_some() {
         // They are all beside it.
-    } else if y + few(SHOWN.len()) <= last {
+    } else if y + few(SHOWN.len()) + windows <= last {
         for role in SHOWN {
             role_line(&mut out, y, inside.w, role, colors, look);
             y += 1;
@@ -642,6 +669,10 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
         y += 1;
     }
     parts.push((inside, out.done()));
+    if switched {
+        let row = Rect::new(inside.x, inside.y + high, inside.w, 1);
+        panes_switch(screen, look, bg, row, parts);
+    }
     if size == Size::Medium && y + 2 <= last {
         let options = [
             ("All windows", Msg::WindowOnly(false)),
@@ -660,7 +691,7 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
         inside.w,
         below,
     );
-    buttons(&some, look, row, parts);
+    place_buttons(&some, &places, look, row, parts);
 }
 
 /// The colors that say most about a look.
@@ -676,14 +707,7 @@ const SHOWN: [Role; 8] = [
 ];
 
 /// A color with its name, and how well it can be read.
-fn role_line(
-    out: &mut Paint,
-    y: u16,
-    cells: u16,
-    role: Role,
-    colors: &crate::control_contract::appearance_v1::Colors,
-    look: &Palette,
-) {
+fn role_line(out: &mut Paint, y: u16, cells: u16, role: Role, colors: &Colors, look: &Palette) {
     let bg = look.raised;
     if let Ok(color) = Rgb::from_hex(role.of(colors)) {
         tile(out, Rect::new(0, y, 3, 1), color, bg);
@@ -692,8 +716,7 @@ fn role_line(
     if let Some((ratio, enough)) = role.contrast(colors) {
         let (word, _) = readability(ratio);
         let color = if enough { look.muted } else { look.bad };
-        let word = out.text_before(cells, y, word, on(color, bg));
-        out.text_before(word - 1, y, &format!("{ratio:.1}"), on(look.faint, bg));
+        out.text_before(cells, y, word, on(color, bg));
     }
 }
 
@@ -709,13 +732,7 @@ fn tile(out: &mut Paint, at: Rect, color: Rgb, under: Rgb) {
     }
 }
 
-fn swatches(
-    out: &mut Paint,
-    y: u16,
-    cells: u16,
-    colors: &crate::control_contract::appearance_v1::Colors,
-    bg: Rgb,
-) {
+fn swatches(out: &mut Paint, y: u16, cells: u16, colors: &Colors, bg: Rgb) {
     let wide = cells / 8;
     for (x, role) in (0..).step_by(usize::from(wide)).zip(SHOWN) {
         if let Ok(color) = Rgb::from_hex(role.of(colors)) {
@@ -919,6 +936,14 @@ fn draw_row(
                 (at, bg),
                 parts,
             );
+        }
+        Row::Inside => {
+            let options = [
+                ("Theme's colors", Msg::Panes(true)),
+                ("Terminal's own", Msg::Panes(false)),
+            ];
+            let chosen = usize::from(!screen.panes());
+            choice(&options, chosen, focused, look, (at, bg), parts);
         }
     }
 }
@@ -1225,7 +1250,12 @@ fn draw_role(
     }
     if let Some((ratio, enough)) = role.contrast(&editor.colors) {
         let (word, _) = readability(ratio);
-        let said = format!("{ratio:.1} {word}");
+        let exact = format!("contrast {ratio:.1}, {word}");
+        let said = if chosen && 32 + width(&exact) < cells {
+            exact
+        } else {
+            word.to_owned()
+        };
         let color = if enough { look.faint } else { look.bad };
         if 32 + width(&said) < cells {
             out.text_before(cells - 1, 0, &said, on(color, bg));

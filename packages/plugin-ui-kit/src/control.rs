@@ -46,8 +46,9 @@ impl<Msg: Clone> Button<Msg> {
         width(&self.label) + key + 4
     }
 
+    /// As wide as `cells`, with the label in its middle.
     #[must_use]
-    pub fn draw(&self, look: &Palette) -> Element<Msg> {
+    pub fn draw(&self, look: &Palette, cells: u16) -> Element<Msg> {
         let (fg, bg, key) = if self.primary {
             (
                 look.on_accent,
@@ -58,8 +59,9 @@ impl<Msg: Clone> Button<Msg> {
             (look.fg, look.line, look.muted)
         };
         let mut out = Paint::new();
-        out.fill(Rect::new(0, 0, self.width(), 1), bg);
-        let end = out.text(2, 0, self.label.as_str(), on(fg, bg).bold());
+        out.fill(Rect::new(0, 0, cells, 1), bg);
+        let start = 2 + cells.saturating_sub(self.width()) / 2;
+        let end = out.text(start, 0, self.label.as_str(), on(fg, bg).bold());
         out.text(end + 1, 0, self.key, on(key, bg));
         hover(out.done(), lighten(bg, 0.14))
             .on_activate(self.msg.clone())
@@ -87,20 +89,65 @@ pub fn arrange<Msg: Clone>(buttons: &[Button<Msg>], cells: u16) -> Vec<(u16, u16
         .collect()
 }
 
-/// Draw `buttons` from the top of `at`; returns the rows they take.
+/// As [`arrange`], filling `cells`: the first button alone, the others beside each other below
+/// it, or below each other where they don't fit.
+#[must_use]
+pub fn arrange_block<Msg: Clone>(buttons: &[Button<Msg>], cells: u16) -> Vec<(u16, u16, u16)> {
+    let others = u16::try_from(buttons.len().saturating_sub(1)).unwrap_or(u16::MAX);
+    let least = buttons
+        .iter()
+        .skip(1)
+        .map(|button| button.width() + 1)
+        .sum::<u16>();
+    let beside = others > 0 && least <= cells + 1;
+    let (mut x, mut y) = (0, 2);
+    let mut free = (cells + 1).saturating_sub(least);
+    let mut left = others;
+    buttons
+        .iter()
+        .enumerate()
+        .map(|(index, button)| {
+            if index == 0 {
+                return (0, 0, cells);
+            }
+            if !beside {
+                y += 2;
+                return (0, y - 2, cells);
+            }
+            let more = free / left.max(1);
+            free -= more;
+            left -= 1;
+            let wide = button.width() + more;
+            x += wide + 1;
+            (x - wide - 1, y, wide)
+        })
+        .collect()
+}
+
+/// Draw `buttons` from the top of `at` as [`arrange`] has them; returns the rows they take.
 pub fn buttons<Msg: Clone>(
     buttons: &[Button<Msg>],
     look: &Palette,
     at: Rect,
     parts: &mut Placed<Msg>,
 ) -> u16 {
-    let places = arrange(buttons, at.w);
-    for (button, (x, y, wide)) in buttons.iter().zip(&places) {
+    place_buttons(buttons, &arrange(buttons, at.w), look, at, parts)
+}
+
+/// Draw `buttons` at `places` in `at`; returns the rows they take.
+pub fn place_buttons<Msg: Clone>(
+    buttons: &[Button<Msg>],
+    places: &[(u16, u16, u16)],
+    look: &Palette,
+    at: Rect,
+    parts: &mut Placed<Msg>,
+) -> u16 {
+    for (button, (x, y, wide)) in buttons.iter().zip(places) {
         if *y < at.h {
             // Its place is in its name: a dialog may have the same button as what is under it.
             let at = Rect::new(at.x + x, at.y + y, *wide, 1);
             let key = format!("button-{}-{}-{}", at.x, at.y, button.label);
-            parts.push((at, button.draw(look).key(key)));
+            parts.push((at, button.draw(look, *wide).key(key)));
         }
     }
     places.last().map_or(0, |(_, y, _)| y + 1)
@@ -246,6 +293,21 @@ pub fn scrollbar<Msg>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_of_buttons_fills_its_width() {
+        let some = ["Use this look", "Favorite", "Edit"].map(|label| Button::new(label, "", ()));
+        let places = arrange_block(&some, 40);
+        assert_eq!(places[0], (0, 0, 40));
+        assert_eq!((places[1].1, places[2].1), (2, 2));
+        assert_eq!(places[1].0 + places[1].2 + 1, places[2].0);
+        assert_eq!(places[2].0 + places[2].2, 40);
+        assert_eq!(
+            arrange_block(&some, 18),
+            [(0, 0, 18), (0, 2, 18), (0, 4, 18)]
+        );
+        assert_eq!(arrange_block(&some[..1], 40), [(0, 0, 40)]);
+    }
 
     #[test]
     fn buttons_wrap_to_the_next_row() {

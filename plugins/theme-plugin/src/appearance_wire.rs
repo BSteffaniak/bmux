@@ -1,5 +1,6 @@
 //! Exhaustive neutral-state to generated wire conversion at the service boundary.
 use crate::control_contract::theme_state as wire;
+use crate::control_contract::theme_state_v2::{Look, TerminalColors};
 use bmux_appearance as runtime;
 
 macro_rules! record_conversion {
@@ -126,6 +127,28 @@ impl From<runtime::RuntimeAppearancePatch> for wire::AppearancePatch {
                 .into_iter()
                 .map(|(key, value)| (key, value.into()))
                 .collect(),
+        }
+    }
+}
+
+impl From<runtime::RuntimeAppearance> for Look {
+    fn from(value: runtime::RuntimeAppearance) -> Self {
+        let runtime::RuntimeTerminalColors {
+            foreground,
+            background,
+            cursor,
+            selection_background,
+            palette,
+        } = value.terminal.clone();
+        Self {
+            appearance: value.into(),
+            terminal: TerminalColors {
+                foreground,
+                background,
+                cursor,
+                selection_background,
+                palette,
+            },
         }
     }
 }

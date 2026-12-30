@@ -58,7 +58,7 @@ pub use control_contract::theme_state::SERVICE_CONTRACT;
 /// to `theme-state` and this compact interface identity. Successful responses
 /// must pass `service_contract::decode_response` before appearance decoding.
 /// Generated clients perform these steps automatically.
-pub use control_contract::{theme_control_v1, theme_state};
+pub use control_contract::{theme_control_v1, theme_state, theme_state_v2};
 
 const STORAGE_SELECTED_APPEARANCE: &str = "selected_theme";
 // Picker values are namespaced separately from catalog names.
@@ -835,6 +835,9 @@ struct ThemeConfig {
     background: Option<String>,
     cursor: Option<String>,
     selection_background: Option<String>,
+    /// The 16 ANSI colors, for panes drawn in the theme's colors.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    palette: Vec<String>,
     border: BorderColors,
     status: StatusColors,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -969,6 +972,7 @@ impl Default for ThemeConfig {
             background: None,
             cursor: None,
             selection_background: None,
+            palette: Vec::new(),
             border: BorderColors::default(),
             status: StatusColors::default(),
             content_effects: BTreeMap::new(),
@@ -1076,6 +1080,8 @@ struct ResolvedTheme {
     /// stored (see `providers`).
     configured_provider_settings: BTreeMap<String, ThemeSettingsPayload>,
     appearance: RuntimeAppearance,
+    /// The ANSI colors the theme writes; empty when it writes none.
+    palette: Vec<String>,
     plugins: BTreeMap<String, bmux_toml::Value>,
     settings: ThemeSettingsConfig,
 }
@@ -2352,6 +2358,15 @@ fn active_stack_from_requested(
     }
 }
 
+/// The ANSI colors of the last of `themes` that writes any.
+fn stack_palette<'a>(themes: impl DoubleEndedIterator<Item = &'a ThemeConfig>) -> Vec<String> {
+    themes
+        .rev()
+        .find(|theme| !theme.palette.is_empty())
+        .map(|theme| theme.palette.clone())
+        .unwrap_or_default()
+}
+
 fn resolve_theme_stack(catalog: &[ThemeCatalogEntry], stack: &[String]) -> Option<ResolvedTheme> {
     if stack.is_empty() {
         return None;
@@ -2366,6 +2381,7 @@ fn resolve_theme_stack(catalog: &[ThemeCatalogEntry], stack: &[String]) -> Optio
     Some(ResolvedTheme {
         configured_provider_settings: BTreeMap::new(),
         appearance,
+        palette: stack_palette(stack.iter().filter_map(|name| theme_by_name(catalog, name))),
         plugins,
         settings: theme_settings,
     })
@@ -2492,7 +2508,13 @@ fn resolve_split_theme_stack(
     let mut appearance = RuntimeAppearance::default();
     let mut plugins = BTreeMap::new();
     let mut theme_settings = ThemeSettingsConfig::default();
-    for name in filter_existing_theme_names(catalog, appearance_stack) {
+    let appearance_stack = filter_existing_theme_names(catalog, appearance_stack);
+    let palette = stack_palette(
+        appearance_stack
+            .iter()
+            .filter_map(|name| theme_by_name(catalog, name)),
+    );
+    for name in appearance_stack {
         let theme = theme_by_name(catalog, &name)?;
         apply_theme_appearance_layer(&mut appearance, theme);
         apply_theme_plugin_layer(&mut plugins, &appearance_only_plugin_extensions(theme));
@@ -2505,6 +2527,7 @@ fn resolve_split_theme_stack(
     Some(ResolvedTheme {
         configured_provider_settings: BTreeMap::new(),
         appearance,
+        palette,
         plugins,
         settings: theme_settings,
     })

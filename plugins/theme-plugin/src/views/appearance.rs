@@ -6,8 +6,10 @@
 //! client; a view that kept a look of its own stays as it is.
 
 use super::{ThemePlugin, View, default_snapshot, select_default};
-use crate::control_contract::appearance_v1::{BorderChanges, Draft, Gallery, Window};
+use crate::control_contract::appearance_v1::{self, Draft};
+use crate::control_contract::appearance_v2::{Changes, Entry, Gallery, Window};
 use crate::control_contract::provides::appearance_v1::v1::AppearanceV1;
+use crate::control_contract::provides::appearance_v2::v1::AppearanceV2;
 use crate::control_contract::theme_control_v1::Snapshot;
 use crate::looks::{self, Overrides};
 use crate::panel::{Opened, Shown};
@@ -27,7 +29,7 @@ impl View {
         host.look.borders = None;
     }
 
-    fn set_changes(&self, changes: Option<BorderChanges>) {
+    fn set_changes(&self, changes: Option<Changes>) {
         *self.changes.lock().unwrap_or_else(PoisonError::into_inner) = changes;
     }
 
@@ -114,7 +116,7 @@ impl ThemePlugin {
         &self,
         host: &ThemeHost,
         selection: ThemeSelection,
-        changes: BorderChanges,
+        changes: Changes,
     ) -> Result<(), String> {
         let default = Arc::clone(&self.default);
         host.blocking("theme-make-default", move |host| {
@@ -129,6 +131,21 @@ impl ThemePlugin {
             Ok(())
         })
         .await?
+    }
+
+    /// Border changes from a caller that does not know of the panes' colors: those stay.
+    async fn with_kept_panes(
+        &self,
+        cx: &Call,
+        changes: appearance_v1::BorderChanges,
+    ) -> author::Result<Result<Changes, String>> {
+        let kept = AppearanceV2::window(self, cx).await?;
+        Ok(kept.map(|kept| Changes {
+            focused: changes.focused,
+            unfocused: changes.unfocused,
+            zoomed: changes.zoomed,
+            panes: kept.changes.panes,
+        }))
     }
 
     /// Mount the panel on the attachment that keeps this instance.
@@ -181,6 +198,27 @@ impl ThemePlugin {
     }
 }
 
+fn without_palette(entry: Entry) -> appearance_v1::Entry {
+    appearance_v1::Entry {
+        name: entry.name,
+        description: entry.description,
+        own: entry.own,
+        animated: entry.animated,
+        effects: entry.effects,
+        colors: entry.colors,
+        mode: entry.mode,
+        borders: entry.borders,
+    }
+}
+
+fn only_borders(changes: Changes) -> appearance_v1::BorderChanges {
+    appearance_v1::BorderChanges {
+        focused: changes.focused,
+        unfocused: changes.unfocused,
+        zoomed: changes.zoomed,
+    }
+}
+
 /// Everything the gallery shows, for the window `view` belongs to.
 fn gallery(
     host: &ThemeHost,
@@ -229,7 +267,7 @@ fn gallery(
     })
 }
 
-impl AppearanceV1 for ThemePlugin {
+impl AppearanceV2 for ThemePlugin {
     async fn gallery(&self, cx: &Call) -> author::Result<Result<Gallery, String>> {
         let (view, host, _operation) = self.enter_control(cx).await?;
         let current = view
@@ -280,7 +318,7 @@ impl AppearanceV1 for ThemePlugin {
         cx: &Call,
         token: u64,
         selection: ThemeSelection,
-        changes: BorderChanges,
+        changes: Changes,
         draft: Option<Draft>,
     ) -> author::Result<Result<(), String>> {
         if let Err(error) = looks::check_changes(&changes) {
@@ -299,7 +337,7 @@ impl AppearanceV1 for ThemePlugin {
         cx: &Call,
         token: u64,
         selection: ThemeSelection,
-        changes: BorderChanges,
+        changes: Changes,
         window_only: bool,
     ) -> author::Result<Result<Snapshot, String>> {
         if let Err(error) = looks::check_changes(&changes) {
@@ -339,6 +377,62 @@ impl AppearanceV1 for ThemePlugin {
             self.spread_default(Some(view.owner)).await;
         }
         Ok(result)
+    }
+}
+
+/// The looks without the colors of the panes, for a panel that does not know them.
+impl AppearanceV1 for ThemePlugin {
+    async fn gallery(&self, cx: &Call) -> author::Result<Result<appearance_v1::Gallery, String>> {
+        let gallery = AppearanceV2::gallery(self, cx).await?;
+        Ok(gallery.map(|gallery| appearance_v1::Gallery {
+            themes: gallery.themes.into_iter().map(without_palette).collect(),
+            configured: without_palette(gallery.configured),
+            favorites: gallery.favorites,
+            current: gallery.current,
+            changes: only_borders(gallery.changes),
+            window_only: gallery.window_only,
+            reduced_motion: gallery.reduced_motion,
+        }))
+    }
+
+    async fn window(&self, cx: &Call) -> author::Result<Result<appearance_v1::Window, String>> {
+        let window = AppearanceV2::window(self, cx).await?;
+        Ok(window.map(|window| appearance_v1::Window {
+            id: window.id,
+            window_only: window.window_only,
+            selection: window.selection,
+            changes: only_borders(window.changes),
+        }))
+    }
+
+    async fn show(
+        &self,
+        cx: &Call,
+        token: u64,
+        selection: ThemeSelection,
+        changes: appearance_v1::BorderChanges,
+        draft: Option<Draft>,
+    ) -> author::Result<Result<(), String>> {
+        match self.with_kept_panes(cx, changes).await? {
+            Ok(changes) => AppearanceV2::show(self, cx, token, selection, changes, draft).await,
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    async fn keep(
+        &self,
+        cx: &Call,
+        token: u64,
+        selection: ThemeSelection,
+        changes: appearance_v1::BorderChanges,
+        window_only: bool,
+    ) -> author::Result<Result<Snapshot, String>> {
+        match self.with_kept_panes(cx, changes).await? {
+            Ok(changes) => {
+                AppearanceV2::keep(self, cx, token, selection, changes, window_only).await
+            }
+            Err(error) => Ok(Err(error)),
+        }
     }
 
     async fn set_favorite(

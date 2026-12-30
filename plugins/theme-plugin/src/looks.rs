@@ -3,16 +3,16 @@
 
 use std::path::PathBuf;
 
-use bmux_appearance::{RuntimeAppearance, RuntimeContentBlendPatch};
+use bmux_appearance::{RuntimeAppearance, RuntimeContentBlendPatch, RuntimeTerminalColors};
 use bmux_color::{Rgb, ensure_contrast, mix};
 use bmux_plugin::HostRuntimeApi as _;
 use bmux_plugin_sdk::{StorageGetRequest, StorageSetRequest, storage_key};
+use bmux_terminal_protocol::DEFAULT_ANSI;
 use bmux_toml::edit::Document;
 use switchy_log::warn;
 
-use crate::control_contract::appearance_v1::{
-    BorderChanges, Borders, Colors, Draft, Entry, Line, LineChange,
-};
+use crate::control_contract::appearance_v1::{Borders, Colors, Draft, Line, LineChange};
+use crate::control_contract::appearance_v2::{Changes, Entry};
 use crate::{
     ResolvedTheme, ThemeCatalogEntry, ThemeConfig, ThemeHost, ThemePluginSettings, ThemeSelection,
     bundled_theme_presets, presets, resolve_live_selection, resolve_theme_stack,
@@ -29,7 +29,7 @@ const READABLE: f64 = 3.0;
 #[derive(Debug, Clone, Default)]
 pub struct Overrides {
     /// Instead of the border changes of all windows.
-    pub borders: Option<BorderChanges>,
+    pub borders: Option<Changes>,
     /// Instead of the theme it is named after.
     pub draft: Option<Draft>,
     /// The attachment did not ask for it: another window chose the look.
@@ -50,6 +50,9 @@ pub fn resolve(
         .clone()
         .unwrap_or_else(|| stored_changes(host));
     change_borders(&mut theme, &changes);
+    if changes.panes == Some(true) {
+        theme.appearance.terminal = terminal_colors(&theme);
+    }
     make_modes_readable(&mut theme.appearance);
     Ok(theme)
 }
@@ -68,7 +71,7 @@ macro_rules! nothing {
 nothing! {
     Line { style, color, gradient_from, gradient_to, gradient_axis }
     LineChange { style, color, gradient_from, gradient_to, gradient_axis }
-    BorderChanges { focused, unfocused, zoomed }
+    Changes { focused, unfocused, zoomed, panes }
 }
 
 /// The least luminance of a light bar.
@@ -87,11 +90,12 @@ fn make_modes_readable(look: &mut RuntimeAppearance) {
     if bar.relative_luminance() < LIGHT {
         return;
     }
+    let own_text = look.terminal.is_empty();
     for mode in look.modes.values_mut() {
-        // Panes keep the terminal's own text, which is mostly light: over a wash of this ground
-        // it would be lost.
+        // Panes that keep the terminal's own text mostly have a light one: over a wash of this
+        // ground it would be lost.
         for effect in mode.content_effects.values_mut() {
-            if effect.background_blend != RuntimeContentBlendPatch::default() {
+            if own_text && effect.background_blend != RuntimeContentBlendPatch::default() {
                 effect.enabled = Some(false);
             }
         }
@@ -109,12 +113,57 @@ fn make_modes_readable(look: &mut RuntimeAppearance) {
     }
 }
 
+/// What panes are drawn in for `theme` where a program chose no color itself.
+fn terminal_colors(theme: &ResolvedTheme) -> RuntimeTerminalColors {
+    let look = &theme.appearance;
+    RuntimeTerminalColors {
+        foreground: Some(look.foreground.clone()),
+        background: Some(look.background.clone()),
+        cursor: Some(look.cursor.clone()),
+        selection_background: Some(look.selection_background.clone()),
+        palette: palette(theme),
+    }
+}
+
+/// The ANSI colors of the panes: those the theme writes; for a light one that writes none, the
+/// usual ones as dark as its ground needs. A dark theme leaves the terminal's.
+fn palette(theme: &ResolvedTheme) -> Vec<String> {
+    let look = &theme.appearance;
+    let written = &theme.palette;
+    if written.len() == 16 && written.iter().all(|color| Rgb::from_hex(color).is_ok()) {
+        return written.clone();
+    }
+    let color = |text: &String| Rgb::from_hex(text).ok();
+    let (Some(ground), Some(text)) = (color(&look.background), color(&look.foreground)) else {
+        return Vec::new();
+    };
+    if ground.relative_luminance() < LIGHT {
+        return Vec::new();
+    }
+    DEFAULT_ANSI
+        .iter()
+        .enumerate()
+        .map(|(index, [r, g, b])| {
+            let color = match index {
+                // The grays keep their order from black to white, all of them on this ground.
+                0 => text,
+                8 => mix(ground, text, 0.25),
+                7 => mix(ground, text, 0.35),
+                15 => mix(ground, text, 0.45),
+                _ => Rgb::new(*r, *g, *b),
+            };
+            let least = if index < 8 { 4.5 } else { READABLE };
+            ensure_contrast(color, ground, least).to_hex()
+        })
+        .collect()
+}
+
 /// The border changes of all windows.
-pub fn stored_changes(host: &ThemeHost) -> BorderChanges {
+pub fn stored_changes(host: &ThemeHost) -> Changes {
     read(host, storage_key!("border_changes"))
 }
 
-pub fn store_changes(host: &ThemeHost, changes: &BorderChanges) -> Result<(), String> {
+pub fn store_changes(host: &ThemeHost, changes: &Changes) -> Result<(), String> {
     write(host, storage_key!("border_changes"), changes)
 }
 
@@ -258,13 +307,14 @@ pub fn entry(name: &str, description: Option<&String>, own: bool, theme: &Resolv
         effects: !theme.appearance.content_effects.is_empty()
             || theme.plugins.keys().any(|plugin| plugin != DECORATION),
         colors: colors(theme),
+        palette: palette(theme),
         mode: look.for_mode("insert").status.mode_indicator,
         borders: borders(theme),
     }
 }
 
-fn change_borders(theme: &mut ResolvedTheme, changes: &BorderChanges) {
-    if *changes == BorderChanges::default() {
+fn change_borders(theme: &mut ResolvedTheme, changes: &Changes) {
+    if *changes == Changes::default() {
         return;
     }
     // Changing one border must not turn the others into the decoration plugin's defaults.
@@ -313,7 +363,7 @@ fn change_borders(theme: &mut ResolvedTheme, changes: &BorderChanges) {
 }
 
 /// Refuse changes that would draw something else than what they say.
-pub fn check_changes(changes: &BorderChanges) -> Result<(), String> {
+pub fn check_changes(changes: &Changes) -> Result<(), String> {
     let check = |change: &LineChange| {
         for color in [&change.color, &change.gradient_from, &change.gradient_to]
             .into_iter()
@@ -547,13 +597,13 @@ mod tests {
     fn a_border_change_replaces_only_what_it_names() {
         let mut theme = resolved(bundled("cyberpunk").expect("bundled"));
         let before = borders(&theme);
-        let changes = BorderChanges {
+        let changes = Changes {
             focused: LineChange {
                 style: Some("double".to_owned()),
                 gradient_to: Some("#00ff00".to_owned()),
                 ..LineChange::default()
             },
-            ..BorderChanges::default()
+            ..Changes::default()
         };
         change_borders(&mut theme, &changes);
         let after = borders(&theme);
@@ -567,12 +617,12 @@ mod tests {
     #[test]
     fn a_theme_without_borders_keeps_the_plain_ones_it_shows() {
         let mut theme = resolved("");
-        let changes = BorderChanges {
+        let changes = Changes {
             focused: LineChange {
                 style: Some("thick".to_owned()),
                 ..LineChange::default()
             },
-            ..BorderChanges::default()
+            ..Changes::default()
         };
         change_borders(&mut theme, &changes);
         let after = borders(&theme);
@@ -639,12 +689,12 @@ mod tests {
 
     #[test]
     fn colors_that_are_none_are_refused() {
-        let change = |color: &str| BorderChanges {
+        let change = |color: &str| Changes {
             zoomed: LineChange {
                 color: Some(color.to_owned()),
                 ..LineChange::default()
             },
-            ..BorderChanges::default()
+            ..Changes::default()
         };
         assert!(check_changes(&change("#12345")).is_err());
         assert!(check_changes(&change("#123456")).is_ok());

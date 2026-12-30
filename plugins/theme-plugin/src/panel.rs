@@ -30,8 +30,8 @@ use bmux_plugin_ui_kit::Palette;
 use switchy_async::sync::{Notify, mpsc};
 use switchy_log::warn;
 
-use crate::control_contract::appearance_v1::Window;
-use crate::control_contract::appearance_v1::{Gallery, client as looks};
+use crate::control_contract::appearance_v1::client as themes;
+use crate::control_contract::appearance_v2::{Gallery, Window, client as looks};
 use crate::control_contract::theme_control_v1::client as control;
 use crate::{
     CONFIGURED_SELECTION, PendingRestores, PickerControl, PickerInputs, PickerPreviewGuard,
@@ -142,10 +142,11 @@ impl Shown {
         )?;
         let screen = self.screen.handle();
         let themed = Arc::clone(&self.themed);
+        let far = over_ssh(|name| switchy_env::var_os(name).is_some());
         Ok(async move {
             loop {
                 let look = Palette::from_appearance(&theme.borrow_and_update());
-                if !fade(&screen, look, &mut theme).await && theme.changed().await.is_err() {
+                if !fade(&screen, look, far, &mut theme).await && theme.changed().await.is_err() {
                     return;
                 }
                 themed.notify_one();
@@ -154,10 +155,20 @@ impl Shown {
     }
 }
 
-/// Bring the panel to `look`. Returns whether another theme came meanwhile.
+/// Whether the terminal is at the other end of an ssh connection. Such a one takes everything at
+/// once and shows it when it gets there: a fade over a slow link would only delay its end, and
+/// nothing here could tell. A terminal that is slow itself is written to only when it is ready.
+fn over_ssh(set: impl Fn(&str) -> bool) -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .into_iter()
+        .any(set)
+}
+
+/// Bring the panel to `look`, at once when the terminal is `far`. Returns whether another theme came meanwhile.
 async fn fade(
     screen: &UiHandle<Screen>,
     look: Palette,
+    far: bool,
     theme: &mut switchy_async::sync::watch::Receiver<Arc<bmux_appearance::RuntimeAppearance>>,
 ) -> bool {
     let Some((from, moves)) = screen.read(|screen| {
@@ -165,7 +176,7 @@ async fn fade(
             .gallery
             .as_ref()
             .is_none_or(|gallery| gallery.reduced_motion);
-        (screen.look, screen.open && !screen.hidden && !still)
+        (screen.look, screen.open && !screen.hidden && !still && !far)
     }) else {
         return false;
     };
@@ -496,7 +507,7 @@ impl Work {
             },
             Ask::Favorite(name, favorite) => {
                 let done = match self.control() {
-                    Ok(mut control) => looks::set_favorite(&mut control, name, favorite)
+                    Ok(mut control) => themes::set_favorite(&mut control, name, favorite)
                         .await
                         .map_err(text)
                         .and_then(|done| done),
@@ -526,7 +537,7 @@ impl Work {
             },
             Ask::Delete(name) => {
                 let done = match self.control() {
-                    Ok(mut control) => looks::delete_theme(&mut control, name)
+                    Ok(mut control) => themes::delete_theme(&mut control, name)
                         .await
                         .map_err(text)
                         .and_then(|done| done),
@@ -575,7 +586,7 @@ impl Work {
 
     async fn save(&mut self, name: &str, replace: bool, mut look: Look) -> Result<(), String> {
         let draft = look.draft.take().ok_or("there is nothing to save")?;
-        looks::save_theme(&mut self.control()?, name.to_owned(), draft, replace)
+        themes::save_theme(&mut self.control()?, name.to_owned(), draft, replace)
             .await
             .map_err(text)??;
         name.clone_into(&mut look.theme);
