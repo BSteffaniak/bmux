@@ -212,14 +212,16 @@
     return (path) => {
       if (onWindows) path = path.replaceAll("\\", "/");
       const relative = path.startsWith("./");
-      const all = [];
+      const all = [], isWhole = path.startsWith("/");
       for (const name of path.split("/")) {
         if (name === ".." && all.length > 0 && all.at(-1) !== "..") all.pop();
         else if (name !== "" && (name !== "." || !relative)) all.push(name);
       }
       return patterns.some(({ root, parts, text }) => {
         if (path === text) return true;
-        if (!path.startsWith(root) || (root === "" && path.startsWith("/")) || text.startsWith("./") !== relative) return false;
+        if (!path.startsWith(root) || text.startsWith("./") !== relative) return false;
+        // (`**` stands for the root, too.)
+        if (root === "" && isWhole) return parts[0] === ANY && matchesParts(parts, ["", ...all], 0, 0);
         return matchesParts(parts, root.length > 1 ? all.slice(1) : all, 0, 0);
       });
     };

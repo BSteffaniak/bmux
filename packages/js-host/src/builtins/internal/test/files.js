@@ -127,7 +127,9 @@
       this.flush();
       // Only a file without tests, or that failed itself, is a test.
       if (this.#tests > 0 && this.error === null) return;
-      this.number = ++this.parent.count;
+      this.parent.count++;
+      // (As Node has it: its number among the files, whatever the tests before it have.)
+      this.number = this.parent.subtests.indexOf(this) + 1;
       super.report();
     }
   }

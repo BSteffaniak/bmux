@@ -275,6 +275,13 @@ match './a' 'a' false false false
 match 'a' './a' false false false
 match '/a' 'a' false false false
 match '/a/b' '/*/b' true true true
+match '/a/b' '**/b' true true true
+match '/' '**' true true true
+match '/a' '**/*' true true true
+match '/' '**/*' false false false
+match '/a/b' 'a/b' false false false
+match '/a/b' '*/b' false false false
+match '/a/.x/b' '**/b' false false false
 match 'a/b' '*' false false false
 match 'a\\b' 'a/b' false false true
 match 'a/b' 'a\\b' true true true
