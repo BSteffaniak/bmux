@@ -164,8 +164,10 @@ default), `tap`, `dot`, `junit` or a module, also several with `--test-reporter-
 
 - There is no coverage, so no `--experimental-test-coverage` and no reporter `lcov`; no
   `--test-randomize` or `--test-rerun-failures`. They end with an error that says so.
-- `mock.module()` says that it is not available. As in Node, it is only there with
-  `--experimental-test-module-mocks`.
+- `mock.module()` is only there with `--experimental-test-module-mocks`, as in Node, but there
+  are no warnings that it is experimental and that `defaultExport` and `namedExports` are old.
+  Exports of a mocked ES module may have names that are no identifiers, and a specifier with a
+  `?` is mocked as well.
 - If a hook `after` of the file itself fails, the exit code is 1. In Node it is 0 when the file is
   run without `--test`.
 - What a file told before it called `process.exit()` is reported; Node loses some of it.

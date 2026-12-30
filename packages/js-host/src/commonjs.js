@@ -112,7 +112,8 @@
     // They go on for this module if they end while it is being found.
     const asked = hooks;
     const place = placeByHooks(asked, request, parent, isMain);
-    const { filename } = place;
+    const { filename, mock } = place;
+    if (mock !== undefined) return mock.exports();
     if (Module._cache[filename] !== undefined) return loadFile(filename, parent);
     const loaded = asked.loadRequired(place);
     if (loaded.format === "builtin" && isBuiltin(filename)) return builtin(filename);

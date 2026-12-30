@@ -1,8 +1,9 @@
 // `mock` of `node:test`: functions that note their calls, in the place of others.
-(function (natives, require) {
+(function (natives, require, process) {
   "use strict";
-  const { fail, invalidType, invalidValue, wantFunction, wantInteger, wantObject } = require("internal/errors");
-  const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf } = Object;
+  const { invalidType, invalidValue, wantBoolean, wantFunction, wantInteger, wantObject } = require("internal/errors");
+  const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf, hasOwn } = Object;
+  const keep = Symbol("keep");
   const { Error, Proxy } = globalThis;
 
   // What notes how something is used, and gives it another behavior for a while: `next()` is the
@@ -112,9 +113,36 @@
     return times;
   }
 
+  class MockModuleContext {
+    #mock;
+    constructor(mock) { this.#mock = mock; }
+    restore() { this.#mock.restore(); }
+  }
+
+  // What a module exports instead, from the options of `mock.module()`.
+  function toExports(options) {
+    wantObject(options, "options");
+    const { cache = false } = options;
+    wantBoolean(cache, "options.cache");
+    if (options.exports !== undefined) {
+      wantObject(options.exports, "options.exports");
+      for (const old of ["namedExports", "defaultExport"]) if (hasOwn(options, old)) throw invalidValue("options.exports", options.exports, `cannot be used with 'options.${old}'`);
+    }
+    const given = options.exports ?? options.namedExports ?? {};
+    if (options.exports === undefined) wantObject(given, "options.namedExports");
+    // Getters stay what they are.
+    const named = {};
+    for (const name of Object.keys(given)) defineProperty(named, name, getOwnPropertyDescriptor(given, name));
+    const of = options.exports === undefined ? options : named, name = options.exports === undefined ? "defaultExport" : "default";
+    const hasDefault = hasOwn(of, name), byDefault = of[name];
+    if (options.exports !== undefined) delete named.default;
+    return { named, hasDefault, byDefault, isCached: cache };
+  }
+
   class MockTracker {
     #contexts = [];
     #timers;
+    [keep](context) { this.#contexts.push(context); }
 
     get timers() {
       const { MockTimers } = require("internal/test/timers");
@@ -217,7 +245,16 @@
   }
   if (require("internal/test/options").mocksModules) {
     defineProperty(MockTracker.prototype, "module", {
-      value: function module() { throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", "mock.module() is not available in bmux js: it cannot replace modules"); },
+      value: function module(specifier, options = {}) {
+        if (typeof specifier !== "string" && !(specifier instanceof URL)) throw invalidType("specifier", ["string", "URL"], specifier);
+        const how = toExports(options);
+        const file = require("internal/test/places").placeOf(module)?.file;
+        const { pathToFileURL } = require("url");
+        const from = file === undefined || file.startsWith("[") ? pathToFileURL(`${process.cwd()}/[eval]`) : URL.canParse(file) && !require("path").isAbsolute(file) ? file : pathToFileURL(file);
+        const context = new MockModuleContext(require("internal/module-hooks").mockModule(`${specifier}`, `${from}`, how));
+        this[keep](context);
+        return context;
+      },
       writable: true, configurable: true,
     });
   }

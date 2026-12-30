@@ -1,0 +1,54 @@
+1 module
+no args !! TypeError ERR_INVALID_ARG_TYPE The "specifier" argument must be of type string or an instance of URL. Received undefined
+5 !! TypeError ERR_INVALID_ARG_TYPE The "specifier" argument must be of type string or an instance of URL. Received type number (5)
+opts !! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+cache !! TypeError ERR_INVALID_ARG_TYPE The "options.cache" property must be of type boolean. Received type number (1)
+named !! TypeError ERR_INVALID_ARG_TYPE The "options.namedExports" property must be of type object. Received type number (1)
+nowhere !! Error ERR_MODULE_NOT_FOUND Cannot find module 'D/nowhere.mjs' imported from D/cases.mjs
+before => {"a":1,"d":"real"}
+mock mjs => ["MockModuleContext",[],"function"]
+same twice !! Error ERR_INVALID_STATE Invalid state: Cannot mock 'F/m.mjs'. The module is already mocked.
+user => {"a":2,"d":"mocked"}
+direct => {"a":2,"default":"mocked","f":"function"}
+again same => false
+require !! Error undefined Cannot create mock because named exports cannot be applied to the provided default export.
+restore => undefined
+twice => undefined
+after => {"a":1,"d":"real"}
+direct after => {"a":1,"default":"real"}
+cached => [true,{"a":3}]
+cjs => [{"x":1,"a":5},true,{"x":1,"a":5}]
+cjs import => {"a":5,"default":{"x":1,"a":5},"module.exports":{"x":1,"a":5}}
+cjs named only => {"a":5}
+cjs named only import => {"a":5,"default":{"a":5},"module.exports":{"a":5}}
+cjs default prim !! Error undefined Cannot create mock because named exports cannot be applied to the provided default export.
+cjs default fn !! Error undefined Cannot create mock because named exports cannot be applied to the provided default export.
+builtin => [{"d":1,"readFile":6},{"d":1,"readFile":6},{"default":{"d":1,"readFile":6},"module.exports":{"d":1,"readFile":6},"readFile":6},{"default":{"d":1,"readFile":6},"module.exports":{"d":1,"readFile":6},"readFile":6}]
+builtin after => ["function","function"]
+builtin bare => [{"cpus":6},{"cpus":6},{"cpus":6,"default":{"cpus":6},"module.exports":{"cpus":6}}]
+json => [{"b":1},{"b":1}]
+getters => [1,2]
+reset => {"a":1,"default":"real"}
+no options => [{},{"a":1,"f":"function"}]
+exports opt => {"a":7,"default":8}
+resolve => ["F/m.mjs?node-test-mock=N","F/c.cjs?node-test-mock=N","D/c.cjs"]
+both opts !! TypeError ERR_INVALID_ARG_VALUE The property 'options.exports' cannot be used with 'options.namedExports'. Received {}
+both opts2 !! TypeError ERR_INVALID_ARG_VALUE The property 'options.exports' cannot be used with 'options.defaultExport'. Received {}
+exports 1 !! TypeError ERR_INVALID_ARG_TYPE The "options.exports" property must be of type object. Received type number (1)
+exports null !! TypeError ERR_INVALID_ARG_TYPE The "options.exports" property must be of type object. Received null
+options null !! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+default undefined => true
+exports default cjs => [5,{"default":5,"module.exports":5}]
+exports default obj cjs => [{"b":2},true,{"b":2}]
+null default !! Error undefined Cannot create mock because named exports cannot be applied to the provided default export.
+odd names cjs => [{"a-b":1,"await":3,"class":2,"default":{"a-b":1,"class":2,"await":3},"module.exports":{"a-b":1,"class":2,"await":3}},{"a-b":1,"class":2,"await":3}]
+already loaded cjs => [{"a":7},{"a":1,"f":"function"}]
+cache cjs => [{"a":3},1,2,2]
+no cache cjs => [{"a":4},1,2,3]
+order => ["made","a","loaded"]
+symbol/inherited => {"e":2}
+package missing !! Error ERR_MODULE_NOT_FOUND Cannot find package 'nopkg' imported from D/cases.mjs
+dispose => ["undefined","constructor,restore"]
+require in import => [5]
+require esm named => [{"a":5},false]
+mock after import static => [1,5]

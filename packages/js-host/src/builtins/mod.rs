@@ -198,6 +198,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/test/files.js"),
     ),
     (
+        "internal/test/places",
+        include_str!("internal/test/places.js"),
+    ),
+    (
         "internal/test/mocks",
         include_str!("internal/test/mocks.js"),
     ),

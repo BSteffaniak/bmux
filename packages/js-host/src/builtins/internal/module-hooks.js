@@ -5,7 +5,7 @@
   "use strict";
   const { fail, described, invalidType } = require("internal/errors");
   const { Buffer } = require("buffer");
-  const { assign, keys } = Object;
+  const { assign, defineProperty, getOwnPropertyDescriptor, hasOwn, keys } = Object;
 
   const ids = Symbol("kModuleHooksIdKey");
   let made = 0;
@@ -20,8 +20,13 @@
     }
     deregister() {
       registered.delete(this);
-      if (registered.size === 0 && thread === undefined) natives.setModuleHooks(undefined);
+      unused();
     }
+  }
+
+  // Nobody is asked any more if there is nobody left.
+  function unused() {
+    if (registered.size === 0 && mocks.size === 0 && thread === undefined) natives.setModuleHooks(undefined);
   }
 
   function registerHooks(hooks) {
@@ -30,7 +35,7 @@
     if (load !== undefined && typeof load !== "function") throw invalidType("hooks.load", "function", load);
     const one = new ModuleHooks(resolve, load);
     registered.set(one, 0);
-    if (registered.size === 1 && thread === undefined) natives.setModuleHooks(asked);
+    natives.setModuleHooks(asked);
     return one;
   }
 
@@ -138,7 +143,7 @@
     // Nobody waits for its end.
     worker.unref();
     thread = { port: port1, state, worker, asked: 0 };
-    if (registered.size === 0) natives.setModuleHooks(asked);
+    natives.setModuleHooks(asked);
     return thread;
   }
 
@@ -181,6 +186,79 @@
     ask(["register", `${name}`, `${parentURL ?? "data:"}`, options?.data], options?.transferList);
   }
 
+  // --- Mocks of `node:test` ----------------------------------------------------------------------
+
+  // By the URLs of what they stand for.
+  const mocks = new Map();
+  // The key of the global function that gives a mocked module its values, by its URL.
+  const VALUES = Symbol.for("bmux.js.mocked");
+  const mocked = new Map();
+
+  class ModuleMock {
+    // `named` has the exports with names, and `hasDefault` says whether `byDefault` is one, too.
+    constructor(url, isModule, { named, hasDefault, byDefault, isCached }) {
+      assign(this, { url, isModule, named, hasDefault, byDefault, isCached, uses: 0 });
+      mocks.set(url, this);
+      natives.setModuleHooks(asked);
+    }
+    restore() {
+      if (mocks.get(this.url) !== this) return;
+      mocks.delete(this.url);
+      unused();
+    }
+    // The URL for the next `import`.
+    next() {
+      const url = new URL(this.url);
+      url.searchParams.set("node-test-mock", `${this.id ??= ModuleMock.made++}${this.isCached ? "" : `-${this.uses++}`}`);
+      mocked.set(url.href, this);
+      return url.href;
+    }
+    // What `require` gives.
+    exports() {
+      if (this.isCached && this.required) return this.required.exports;
+      const exports = this.hasDefault ? this.byDefault : {};
+      const names = keys(this.named);
+      if (names.length > 0 && (exports === null || typeof exports !== "object")) throw new Error("Cannot create mock because named exports cannot be applied to the provided default export.");
+      for (const name of names) defineProperty(exports, name, getOwnPropertyDescriptor(this.named, name));
+      this.required = { exports };
+      return exports;
+    }
+    // The code for `import`.
+    source(url) {
+      const names = keys(this.named).filter((name) => name !== "default");
+      if (this.hasDefault || !this.isModule) names.push("default");
+      if (!this.isModule) names.push("module.exports");
+      if (!hasOwn(globalThis, VALUES)) {
+        const value = (url) => {
+          const mock = mocked.get(url);
+          mocked.delete(url);
+          return mock.values();
+        };
+        defineProperty(globalThis, VALUES, { value, configurable: true });
+      }
+      const all = names.map((name, at) => [`v${at}`, JSON.stringify(name)]);
+      return `const all = globalThis[Symbol.for("bmux.js.mocked")](${JSON.stringify(url)});
+${all.map(([own, name]) => `const ${own} = all[${name}];\n`).join("")}export { ${all.map((pair) => pair.join(" as ")).join(", ")} };`;
+    }
+    values() {
+      const values = { __proto__: null };
+      const from = this.isModule ? this.named : this.exports();
+      for (const name of keys(this.named)) values[name] = from[name];
+      if (this.isModule) values.default = this.byDefault;
+      else values.default = values["module.exports"] = from;
+      return values;
+    }
+  }
+  ModuleMock.made = 0;
+
+  // `parentURL` is the script that names the module.
+  function mockModule(name, parentURL, how) {
+    const { url, format } = placeByHost(name, { parentURL });
+    if (mocks.has(url)) throw fail(Error, "ERR_INVALID_STATE", `Invalid state: Cannot mock '${url}'. The module is already mocked.`);
+    const kind = url.startsWith("node:") ? "builtin" : format ?? natives.readImport(url, undefined)?.[1];
+    return new ModuleMock(url, !["builtin", "commonjs", "commonjs-typescript", "json"].includes(kind), how);
+  }
+
   // How the host and `commonjs.js` ask.
   const asked = {
     // `attributes`: names and values in turn. What a module is known by, if its URL is not enough.
@@ -190,10 +268,13 @@
       const { url, format, importAttributes = wanted } = place(name, parentURL, wanted);
       if (!URL.canParse(url)) throw assign(fail(TypeError, "ERR_INVALID_URL", "Invalid URL"), { input: url });
       found = { url, format, importAttributes };
+      const mock = mocks.get(url);
+      if (mock !== undefined) return [mock.next(), ""];
       const type = importAttributes?.type;
       return [url, type === undefined || type === "json" ? "" : `${type}`];
     },
     load(url) {
+      if (mocked.has(url)) return ["module", mocked.get(url).source(url)];
       const [format, text] = loaded(url, found);
       if (!["builtin", "commonjs", "commonjs-typescript", "json", "module", "module-typescript"].includes(format)) {
         throw fail(RangeError, "ERR_UNKNOWN_MODULE_FORMAT", `Unknown module format: ${format} for URL ${url}`);
@@ -203,7 +284,8 @@
     // For `import.meta.resolve`.
     where(name, parentURL) {
       try {
-        return place(name, parentURL, { __proto__: null }).url;
+        const { url } = place(name, parentURL, { __proto__: null });
+        return mocks.get(url)?.next() ?? url;
       } catch (error) {
         // It need not be there.
         if (error?.code === "ERR_MODULE_NOT_FOUND" && typeof error.url === "string") return error.url;
@@ -217,7 +299,7 @@
         const [url, format] = natives.placeOf(find(name, changed(conditions, forRequire)));
         return { __proto__: null, url, format, importAttributes: undefined };
       }, checkedPlace);
-      return { url, format, filename: natives.urlToPath(url) ?? url };
+      return { url, format, filename: natives.urlToPath(url) ?? url, mock: mocks.get(url) };
     },
     loadRequired({ url, format, filename }) {
       const context = new ModuleLoadContext(format ?? natives.formatOf(filename), undefined, forRequire());
@@ -243,5 +325,5 @@
   };
 
   const crossing = () => require("internal/messages").cross();
-  return { crossing, isBytes, placeByHost, register, registerHooks, sourceByHost };
+  return { crossing, isBytes, mockModule, placeByHost, register, registerHooks, sourceByHost };
 })
