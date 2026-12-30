@@ -967,6 +967,63 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn messages_say_where_they_come_from() {
+                let source = [
+                    "<!doctype html>",
+                    "<body><p>x</p>",
+                    "<script>console.log('one'); window.say = (what) =>",
+                    "  console.log(what);",
+                    "</script>",
+                    "<p>y</p><script>",
+                    "",
+                    "say('two');",
+                    "onerror = (message, file, line) => { window.seen = file + ':' + line; };",
+                    "const fail = () => { null.x; };",
+                    "document.write('<script>\\nconsole.warn(\"written\")<\\/script>\\n\\n');",
+                    "</script>",
+                    "<script>",
+                    "Promise.reject(new Error('later')); console.error('three');",
+                    "fail();",
+                    "</script></body>",
+                ];
+                for ends in ["\n", "\r\n"] {
+                    let document = engine()
+                        .load(&source.join(ends), Some("https://app.test/page.html"), PagePolicy::default())
+                        .unwrap();
+                    let places: Vec<String> = document
+                        .take_console()
+                        .unwrap()
+                        .iter()
+                        .map(|message| {
+                            let text: String = message.text.chars().take_while(|&c| c != '\n').collect();
+                            let place = message.source.as_ref().map(|place| format!("{}:{}", place.url, place.line));
+                            format!("{text} @{}", place.unwrap_or_default())
+                        })
+                        .collect();
+                    let known = stringify!($name) == "native" && cfg!(feature = "bmux_js");
+                    let expected = [
+                        ("one", 3),
+                        // (Where it is logged, not who asked for it.)
+                        ("two", 4),
+                        ("written", 2),
+                        ("three", 14),
+                        ("Uncaught TypeError: Cannot read properties of null (reading 'x')", 10),
+                        ("Uncaught (in promise) Error: later", 14),
+                    ];
+                    if known {
+                        let expected: Vec<String> = expected
+                            .iter()
+                            .map(|(text, line)| format!("{text} @https://app.test/page.html:{line}"))
+                            .collect();
+                        assert_eq!(places, expected);
+                        assert_eq!(eval(&document, "seen"), "https://app.test/page.html:10");
+                    } else {
+                        assert_eq!(places.len(), expected.len(), "{places:?}");
+                    }
+                }
+            }
+
+            #[test]
             fn runaway_scripts_are_interrupted_and_then_stopped() {
                 let log = Arc::new(Log::default());
                 let policy = PagePolicy {

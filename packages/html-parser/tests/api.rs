@@ -323,3 +323,45 @@ fn the_first_of_many_attributes_with_a_name_counts() {
     assert_eq!(html.matches("=\"1\"").count(), 102);
     assert_eq!(html.matches("=\"2\"").count(), 0);
 }
+
+#[test]
+fn a_script_knows_the_line_it_ends_on() {
+    let opts = || {
+        let mut opts = ParseOpts::default();
+        opts.tree_builder.scripting_enabled = true;
+        opts
+    };
+    let page = "<p>1\n<script>\n3</script>\n<script>4</script>\n\n<p>\n<script>7\n8</script>\n";
+    for page in [page.to_string(), page.replace('\n', "\r\n")] {
+        let mut parser = Parser::new(Dom::new(), opts());
+        assert!(matches!(parser.feed_str(&page), ParseStatus::Script(_)));
+        // What nobody asks for is counted with the next one.
+        parser.document_write("\n\n<script>\n</script>\n\n");
+        assert!(matches!(parser.resume(), ParseStatus::Script(_)));
+        assert_eq!(parser.line(), None);
+        parser.document_write("\n<script>\n</script>\n");
+        assert!(matches!(parser.resume(), ParseStatus::Script(_)));
+        assert_eq!(parser.line(), None);
+        assert!(matches!(parser.resume(), ParseStatus::Script(_)));
+        assert_eq!(parser.line(), Some(4));
+        assert_eq!(parser.line(), Some(4));
+        assert!(matches!(parser.resume(), ParseStatus::Script(_)));
+        assert_eq!(parser.line(), Some(8));
+    }
+    // In parts, the tokenizer drops what it is done with now and then.
+    let text = "text\r\n".repeat(5_000);
+    let page = format!("{text}<script></script>{text}<p>\n<script>\n</script>");
+    for size in [1, 7, 5_000, 100_000] {
+        let mut parser = Parser::new(Dom::new(), opts());
+        let mut lines = Vec::new();
+        for piece in page.as_bytes().chunks(size) {
+            let mut status = parser.feed_str(std::str::from_utf8(piece).unwrap());
+            while matches!(status, ParseStatus::Script(_)) {
+                lines.push(parser.line());
+                parser.document_write("\n\n");
+                status = parser.resume();
+            }
+        }
+        assert_eq!(lines, [Some(5_001), Some(10_003)], "in pieces of {size}");
+    }
+}

@@ -1092,6 +1092,19 @@ pub struct ConsoleMessage {
     pub level: ConsoleLevel,
     /// The formatted message.
     pub text: String,
+    /// Where in the page's scripts it comes from, if that is known.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub source: Option<ScriptPlace>,
+}
+
+/// A line of a script.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScriptPlace {
+    /// The address of the script, or of the document it is in.
+    pub url: String,
+    /// Counted from 1: in the document for a script in its source, in the script for others.
+    pub line: u32,
 }
 
 /// The result of dispatching one input event.

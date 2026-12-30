@@ -350,6 +350,43 @@ pub struct Tokenizer<S> {
     /// Where the current processing instruction token was created; EOF errors inside it are
     /// reported there.
     pi_start: usize,
+    lines: Lines,
+}
+
+/// The line breaks of the source up to a place, counted when asked for.
+#[derive(Debug, Clone, Copy, Default)]
+struct Lines {
+    /// Those before `counted`, without those of inserted text.
+    breaks: usize,
+    /// An offset in the input.
+    counted: usize,
+    /// Where the text that was inserted last ends in the input.
+    inserted: usize,
+}
+
+impl Lines {
+    fn count(&mut self, input: &str, to: usize) {
+        let from = self.counted.max(self.inserted);
+        if let Some(text) = input.get(from..to) {
+            self.breaks += text.bytes().filter(|&byte| byte == b'\n').count();
+        }
+        self.counted = self.counted.max(to);
+    }
+
+    /// `length` bytes were inserted at `at`.
+    const fn insert(&mut self, at: usize, length: usize) {
+        self.inserted = if at < self.inserted {
+            self.inserted + length
+        } else {
+            at + length
+        };
+    }
+
+    /// The input lost its first `bytes`.
+    const fn drain(&mut self, bytes: usize) {
+        self.counted = self.counted.saturating_sub(bytes);
+        self.inserted = self.inserted.saturating_sub(bytes);
+    }
 }
 
 impl<S: TokenSink> Tokenizer<S> {
@@ -391,6 +428,7 @@ impl<S: TokenSink> Tokenizer<S> {
             ck_col: 1,
             checked_until: 0,
             pi_start: 0,
+            lines: Lines::default(),
         }
     }
 
@@ -428,12 +466,22 @@ impl<S: TokenSink> Tokenizer<S> {
         append_normalized(&mut normalized, chunk, &mut last_was_cr);
         if self.reconsume {
             // The current character has not really been consumed yet.
-            self.input.insert_str(self.cur_start, &normalized);
             self.reconsume = false;
             self.pos = self.cur_start;
-        } else {
-            self.input.insert_str(self.pos, &normalized);
         }
+        self.lines.count(&self.input, self.pos);
+        self.input.insert_str(self.pos, &normalized);
+        self.lines.insert(self.pos, normalized.len());
+    }
+
+    /// The line of the source, counted from 1, that the tokenizer is on. `None` inside text that
+    /// was inserted. Each part of the source is counted once.
+    pub fn line(&mut self) -> Option<u32> {
+        if self.lines.inserted > 0 && self.pos <= self.lines.inserted {
+            return None;
+        }
+        self.lines.count(&self.input, self.pos);
+        u32::try_from(self.lines.breaks + 1).ok()
     }
 
     /// Mark the end of the input; the next [`Tokenizer::run`] finishes tokenizing.
@@ -476,7 +524,9 @@ impl<S: TokenSink> Tokenizer<S> {
         if self.exact_errors {
             self.position_at(keep_from);
         }
+        self.lines.count(&self.input, keep_from);
         self.input.drain(..keep_from);
+        self.lines.drain(keep_from);
         self.pos -= keep_from;
         self.cur_start = self.cur_start.saturating_sub(keep_from);
         self.ck_pos = self.ck_pos.saturating_sub(keep_from);

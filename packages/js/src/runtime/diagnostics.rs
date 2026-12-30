@@ -283,6 +283,21 @@ impl Runtime {
         self.traces.hidden.insert(std::sync::Arc::from(name));
     }
 
+    /// The name of the innermost running script and its line, counted from 1, without scripts
+    /// whose name starts with `host`, hidden ones and code from `eval`.
+    pub fn caller_place(&mut self, host: &str) -> Option<(String, u32)> {
+        let frame = self.frames.iter().rev().find(|frame| {
+            let name = frame.code.script_name();
+            !name.is_empty()
+                && &**name != "eval"
+                && !name.starts_with(host)
+                && !self.traces.hidden.contains(name)
+        })?;
+        let (code, pc) = (frame.code.clone(), to_u32(frame.pc.saturating_sub(1)));
+        let (line, _) = self.code_position(&code, pc)?;
+        Some((code.script_name().to_string(), line))
+    }
+
     /// Captures the active frames for an error created now. With `skip_to`, frames above and
     /// including the topmost call of that function are left out (`Error.captureStackTrace`).
     pub(crate) fn capture_stack(&self, skip_to: Option<Gc>) -> ErrorStack {

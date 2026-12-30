@@ -98,11 +98,19 @@
   // `onerror` gets the legacy five arguments), and the console unless a listener canceled it.
   // An exception in a listener for that event is only logged. Never throws.
   let reportingError = false;
+  // The first place in a script of the page that `error`'s stack names.
   function errorLocation(error) {
-    let stack = "";
-    try { stack = error && typeof error.stack === "string" ? error.stack : ""; } catch (e) {}
-    const m = /\(?((?:[a-z][a-z0-9+.-]*:)?[^\s()]+):(\d+):(\d+)\)?/i.exec(stack);
-    return m ? { filename: m[1], lineno: Number(m[2]), colno: Number(m[3]) } : { filename: "", lineno: 0, colno: 0 };
+    try {
+      const stack = error && typeof error.stack === "string" ? error.stack : "";
+      for (const line of stack.split("\n")) {
+        if (line.length > 4096 || !/^\s*at /.test(line)) continue;
+        const m = /(?:^\s*at |\()([^\s()]+):(\d+):(\d+)\)?$/.exec(line);
+        if (m === null || m[1].startsWith("bmux:")) continue;
+        const [filename, lineno] = H.scriptPlace(m[1], Number(m[2]));
+        return { filename, lineno: Number(lineno), colno: Number(m[3]) };
+      }
+    } catch (e) {}
+    return { filename: "", lineno: 0, colno: 0 };
   }
   // `String(error)` and the top of its stack. V8-style stacks (bmux_js) repeat the header on
   // their first lines and QuickJS's do not, so only the frame lines are appended.
@@ -125,10 +133,10 @@
       message = text = "unprintable exception";
     }
     let canceled = false;
+    const where = errorLocation(error);
     if (!reportingError && typeof G.dispatchEvent === "function") {
       reportingError = true;
       try {
-        const where = errorLocation(error);
         const ev = new ErrorEvent("error", { cancelable: true, message, filename: where.filename, lineno: where.lineno, colno: where.colno, error });
         ev.isTrusted = true;
         canceled = !fire(G, ev);
@@ -138,7 +146,7 @@
         reportingError = false;
       }
     }
-    if (!canceled) H.log(3, "Uncaught " + text);
+    if (!canceled) H.log(3, "Uncaught " + text, where.filename, where.lineno);
   }
 
   // Custom element definitions by name and by constructor, and the element
@@ -4657,7 +4665,8 @@
       } catch (e) {
         text = "unprintable rejection";
       }
-      H.log(3, "Uncaught (in promise) " + text);
+      const where = errorLocation(reason);
+      H.log(3, "Uncaught (in promise) " + text, where.filename, where.lineno);
     }
   }
 

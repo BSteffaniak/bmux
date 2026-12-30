@@ -195,6 +195,11 @@ impl PausingParser {
         self.parser.document_write(markup);
     }
 
+    /// The line that the script the parser waits for ends on (see [`Parser::line`]).
+    pub fn line(&mut self) -> Option<u32> {
+        self.parser.line()
+    }
+
     /// Continue to the next script pause (its element), or the end of what came (`None`):
     /// that of the document if it is [`Self::done`].
     pub fn resume(&mut self, dom: &mut Arena) -> Option<Id> {

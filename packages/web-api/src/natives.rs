@@ -1361,6 +1361,14 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     });
 
     // ---- window ----
+    // scriptPlace(name, line) -> [address, line]
+    native!("scriptPlace", |s, rt, a| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // A line from a stack trace.
+        let line = a.number(1)? as u32;
+        let (url, line) = s.host.script_place(&a.string(0)?, line);
+        JsResult::Ok(vec![url, line.to_string()])
+    });
     native!("log", |s, rt, a| {
         #[allow(clippy::cast_possible_truncation)]
         // A small level code from the prelude.
@@ -1370,7 +1378,18 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             3 => ConsoleLevel::Error,
             _ => ConsoleLevel::Info,
         };
-        s.host.log(level, a.string(1)?);
+        // (level, text) from where the page called, or (level, text, file, line).
+        let place = match a.opt_string(2)? {
+            Some(file) if !file.is_empty() => {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                // A line that `scriptPlace` or a stack trace gave.
+                let line = a.number(3)? as u32;
+                Some((file, line))
+            }
+            Some(_) => None,
+            None => rt.caller_place(),
+        };
+        s.host.log_at(level, a.string(1)?, place);
         JsResult::Ok(())
     });
     native!("resolve", |s, rt, a| JsResult::Ok(

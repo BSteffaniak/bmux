@@ -456,6 +456,16 @@ pub trait WebHost {
 
     /// Log a console message.
     fn log(&self, level: ConsoleLevel, text: String);
+    /// [`Self::log`] of something from the script `name` at `line`, as stack traces have them.
+    fn log_at(&self, level: ConsoleLevel, text: String, place: Option<(String, u32)>) {
+        let _ = place;
+        self.log(level, text);
+    }
+    /// The address and line people know for `line` of the script `name` in stack traces: for a
+    /// script in the document's source, those of the document.
+    fn script_place(&self, name: &str, line: u32) -> (String, u32) {
+        (name.to_string(), line)
+    }
     /// The document's base URL.
     fn base_url(&self) -> String;
     /// Resolve `href` against the document base.

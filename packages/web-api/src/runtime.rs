@@ -566,6 +566,13 @@ pub trait JsRuntime<'js>: Sized + 'js {
         self.current_realm()
     }
 
+    /// The name and line of the page's script that called the running native, at whatever depth:
+    /// scripts named `bmux:` are not the page's. `None` if there is none, or the engine does not
+    /// tell.
+    fn caller_place(&self) -> Option<(String, u32)> {
+        None
+    }
+
     /// `object[key]` for a key that is a script value (a symbol).
     ///
     /// # Errors

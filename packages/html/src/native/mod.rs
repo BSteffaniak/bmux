@@ -3173,6 +3173,10 @@ impl Page for NativePage {
         self.is_held = is_held;
     }
 
+    fn parser_line(&mut self) -> Option<u32> {
+        self.parser.as_mut()?.line()
+    }
+
     fn next_parser_script(&mut self) -> Option<NodeId> {
         if let Some(script) = self.pending_script.take() {
             return Some(ext(script));

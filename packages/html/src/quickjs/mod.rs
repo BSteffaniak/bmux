@@ -28,7 +28,7 @@ use crate::console::{ConsoleBuffer, bounded};
 use crate::models::{
     Activation, CellPoint, ConsoleLevel, ConsoleMessage, Dirty, DispatchFlags, DispatchInit,
     DispatchStep, ErrorKind, EventTargetId, HtmlError, ListenOptions, NodeId, NodeInit, PixelSize,
-    QualifiedAttribute, RasterImage, ResourceLimits, ScriptProgress, Viewport,
+    QualifiedAttribute, RasterImage, ResourceLimits, ScriptPlace, ScriptProgress, Viewport,
 };
 use crate::page_memory::{MemoryShare, PageMemory};
 use crate::script::ScriptHooks;
@@ -272,6 +272,14 @@ impl Waits {
     }
 }
 
+/// Where a script is in the source of its document. The parser tells where it ends; where it
+/// starts is only worked out for a script that logs.
+#[derive(Debug, Clone, Copy)]
+pub enum ScriptLine {
+    EndsOn(u32),
+    StartsOn(u32),
+}
+
 /// The document as the web platform sees it.
 pub struct PageHost {
     pub waits: Waits,
@@ -317,6 +325,8 @@ pub struct PageHost {
     pub relaid: Cell<bool>,
     /// The document URL after same-document navigations.
     pub url: RefCell<Option<String>>,
+    /// The lines of the scripts in the document's source.
+    pub script_lines: RefCell<BTreeMap<NodeId, ScriptLine>>,
     /// The parser waits for a script.
     pub is_parsing: Cell<bool>,
     /// What counts the memory of a frame's document as long as its page shows it.
@@ -324,8 +334,43 @@ pub struct PageHost {
 }
 
 impl PageHost {
+    /// The line of the document that the text of the inline script `node` starts on; 1 for one
+    /// that is not in its source.
+    fn first_line(&self, node: NodeId) -> u32 {
+        let mut lines = self.script_lines.borrow_mut();
+        let Some(line) = lines.get_mut(&node) else {
+            return 1;
+        };
+        let start = match *line {
+            ScriptLine::StartsOn(start) => start,
+            ScriptLine::EndsOn(end) => {
+                let text = self.page.borrow().text_content(node);
+                let breaks = text.bytes().filter(|&byte| byte == b'\n').count();
+                let breaks = u32::try_from(breaks).unwrap_or(u32::MAX);
+                end.saturating_sub(breaks).max(1)
+            }
+        };
+        *line = ScriptLine::StartsOn(start);
+        start
+    }
+
     fn crossorigin(&self, node: NodeId) -> Option<String> {
         self.page.borrow().attribute(node, "crossorigin")
+    }
+
+    /// The `srcdoc`, `src` (unless it is blank) and `sandbox` of `element` if it is an `<iframe>`.
+    fn frame_attributes(&self, element: NodeId) -> Option<[Option<String>; 3]> {
+        let page = self.page.borrow();
+        let is_frame =
+            (page.tag_name(element)).is_some_and(|tag| tag.eq_ignore_ascii_case("iframe"));
+        is_frame.then(|| {
+            let src = page.attribute(element, "src");
+            [
+                page.attribute(element, "srcdoc"),
+                src.filter(|src| !src.trim().is_empty()),
+                page.attribute(element, "sandbox"),
+            ]
+        })
     }
 
     /// Show `page` (a frame's document) in the `<iframe>` `element`, under a new frame id
@@ -941,7 +986,30 @@ impl WebHost for PageHost {
     }
 
     fn log(&self, level: ConsoleLevel, text: String) {
-        let message = bounded(ConsoleMessage { level, text });
+        self.log_at(level, text, None);
+    }
+
+    fn script_place(&self, name: &str, line: u32) -> (String, u32) {
+        let Some((url, node)) = name.rsplit_once("#inline-") else {
+            return (name.to_string(), line);
+        };
+        let start = (node.parse().ok()).map_or(1, |node| self.first_line(NodeId(node)));
+        (
+            url.to_string(),
+            start.saturating_add(line.saturating_sub(1)),
+        )
+    }
+
+    fn log_at(&self, level: ConsoleLevel, text: String, place: Option<(String, u32)>) {
+        let source = place.map(|(name, line)| {
+            let (url, line) = self.script_place(&name, line);
+            ScriptPlace { url, line }
+        });
+        let message = bounded(ConsoleMessage {
+            level,
+            text,
+            source,
+        });
         if let Some(sink) = &self.hooks.console {
             sink.message(self.assets.base(), &message);
         }
@@ -978,21 +1046,7 @@ impl WebHost for PageHost {
 
     fn open_frame(&self, element: NodeId, within: &[String]) -> Option<FrameDocument> {
         let pages = self.frame_pages.as_ref()?;
-        let (srcdoc, src, sandbox) = {
-            let page = self.page.borrow();
-            if !page
-                .tag_name(element)
-                .is_some_and(|tag| tag.eq_ignore_ascii_case("iframe"))
-            {
-                return None;
-            }
-            (
-                page.attribute(element, "srcdoc"),
-                page.attribute(element, "src")
-                    .filter(|src| !src.trim().is_empty()),
-                page.attribute(element, "sandbox"),
-            )
-        };
+        let [srcdoc, src, sandbox] = self.frame_attributes(element)?;
         let (scripts, opaque) = sandbox_flags(sandbox.as_deref());
         // `srcdoc` wins over `src`; a frame with neither (or `about:blank`) is an empty
         // document. Both inherit the parent's origin and policies.
@@ -1070,6 +1124,7 @@ impl WebHost for PageHost {
             canvas_sizes: RefCell::new(BTreeMap::new()),
             relaid: Cell::new(false),
             url: RefCell::new(None),
+            script_lines: RefCell::new(BTreeMap::new()),
             is_parsing: Cell::new(false),
             held: Some(Rc::downgrade(&held)),
         });
@@ -1295,6 +1350,12 @@ impl WebHost for PageHost {
         let next = self.page.borrow_mut().next_parser_script();
         let is_parsing = next.is_some() || self.page.borrow().awaits_source();
         let was_parsing = self.is_parsing.replace(is_parsing);
+        if let Some(script) = next
+            && let Some(line) = self.page.borrow_mut().parser_line()
+        {
+            let end = ScriptLine::EndsOn(line);
+            self.script_lines.borrow_mut().insert(script, end);
+        }
         if next.is_some() || was_parsing {
             // What the parser put in up to here applies from now on.
             crate::apply_document_metadata(
@@ -1851,6 +1912,7 @@ impl QuickJs {
             canvas_sizes: RefCell::new(BTreeMap::new()),
             relaid: Cell::new(false),
             url: RefCell::new(None),
+            script_lines: RefCell::new(BTreeMap::new()),
             is_parsing: Cell::new(false),
             held: None,
         });

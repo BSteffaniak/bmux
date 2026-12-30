@@ -12,6 +12,9 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 /// The text of one message, in bytes: the rest is cut off, with a note.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
+/// The address of the script of a message, in bytes: the rest is cut off.
+const MAX_URL_BYTES: usize = 2048;
+
 /// The latest console messages of a page.
 #[derive(Debug, Default)]
 pub struct ConsoleBuffer {
@@ -23,13 +26,13 @@ pub struct ConsoleBuffer {
 impl ConsoleBuffer {
     /// Keeps `message` (from [`bounded`]), dropping the oldest ones past the bounds.
     pub fn push(&mut self, message: ConsoleMessage) {
-        self.bytes += message.text.len();
+        self.bytes += bytes_of(&message);
         self.messages.push_back(message);
         while self.messages.len() > MAX_MESSAGES || self.bytes > MAX_BYTES {
             let Some(oldest) = self.messages.pop_front() else {
                 break;
             };
-            self.bytes -= oldest.text.len();
+            self.bytes -= bytes_of(&oldest);
         }
     }
 
@@ -40,8 +43,21 @@ impl ConsoleBuffer {
     }
 }
 
-/// `message` with its text cut to the length a page's messages may have.
+fn bytes_of(message: &ConsoleMessage) -> usize {
+    message.text.len() + message.source.as_ref().map_or(0, |place| place.url.len())
+}
+
+/// `message` with its text and address cut to the length a page's messages may have.
 pub fn bounded(mut message: ConsoleMessage) -> ConsoleMessage {
+    if let Some(place) = &mut message.source
+        && place.url.len() > MAX_URL_BYTES
+    {
+        place
+            .url
+            .truncate(place.url.floor_char_boundary(MAX_URL_BYTES));
+        place.url.push('…');
+        place.url.shrink_to_fit();
+    }
     let length = message.text.len();
     if length > MAX_MESSAGE_BYTES {
         let end = message.text.floor_char_boundary(MAX_MESSAGE_BYTES);
@@ -61,6 +77,7 @@ mod tests {
         ConsoleMessage {
             level: ConsoleLevel::Info,
             text,
+            source: None,
         }
     }
 

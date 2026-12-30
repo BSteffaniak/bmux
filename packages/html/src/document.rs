@@ -241,7 +241,11 @@ impl Hosted {
     }
 
     pub(crate) fn log(&mut self, level: ConsoleLevel, text: String) {
-        let message = bounded(ConsoleMessage { level, text });
+        let message = bounded(ConsoleMessage {
+            level,
+            text,
+            source: None,
+        });
         if let Some(sink) = &self.hooks.console {
             sink.message(self.assets.base(), &message);
         }

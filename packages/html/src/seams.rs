@@ -925,6 +925,12 @@ pub trait Page: StyleEngine + LayoutEngine {
         let _ = is_held;
     }
 
+    /// The line of the source, counted from 1, that the script [`Self::next_parser_script`] gave
+    /// ends on, if the backend knows (the default does not).
+    fn parser_line(&mut self) -> Option<u32> {
+        None
+    }
+
     /// Insert markup at the paused parser's insertion point (`document.write` from a
     /// parser-inserted script). The default ignores it.
     fn parser_write(&mut self, markup: &str) {

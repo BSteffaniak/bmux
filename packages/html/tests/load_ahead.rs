@@ -1026,3 +1026,52 @@ fn a_script_taken_out_while_the_parser_waits_still_runs() {
         log(&document)
     );
 }
+
+/// The console tells the lines of the whole document, wherever its source was cut, however long
+/// its scripts wait, and also if it was open before its source was there.
+#[test]
+fn lines_count_over_a_source_that_comes_in_pieces() {
+    let filler = "some text\n".repeat(1_000);
+    let source = format!(
+        "<p>\n<script src=a.js></script>\n<script>\nthrow new Error('x')</script>\n\
+         {filler}<script>\n\nthrow new Error('y')</script>"
+    );
+    for (size, is_open) in [(7, false), (7, true), (600, true)] {
+        let site = Site::new(&[("a.js", "\nthrow new Error('a')")], &["a.js"]);
+        let mut early = engine(&site, true)
+            .begin_response(Some(BASE), policy(), &DocumentResponse::default())
+            .unwrap();
+        let mut document = None;
+        for piece in source.as_bytes().chunks(size) {
+            early.source_came(std::str::from_utf8(piece).unwrap());
+            if is_open && document.is_none() && early.has_content() {
+                document = early.open().map(|page| page.load().unwrap());
+            }
+            if let Some(document) = &document {
+                let _ = document.tick(Duration::ZERO);
+            }
+        }
+        let document = match document {
+            Some(document) => {
+                drop(early);
+                document
+            }
+            None => early.load(&source).unwrap(),
+        };
+        text(&document);
+        site.release("a.js");
+        settle(&document, is_quiet);
+        let places: Vec<(String, u32)> = document
+            .take_console()
+            .unwrap()
+            .into_iter()
+            .filter_map(|message| message.source.map(|place| (place.url, place.line)))
+            .collect();
+        let page = BASE.to_string();
+        assert_eq!(
+            places,
+            [(format!("{BASE}a.js"), 2), (page.clone(), 4), (page, 1_007)],
+            "{size} {is_open}"
+        );
+    }
+}

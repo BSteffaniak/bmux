@@ -231,6 +231,13 @@ impl<S: TreeSink> Parser<S> {
         self.tokenizer.insert(text);
     }
 
+    /// The line of the document, counted from 1, that a script which the parser waits for ends
+    /// on. `None` for one in text from [`Parser::document_write`]. It costs a look at the text
+    /// since the last call.
+    pub fn line(&mut self) -> Option<u32> {
+        self.tokenizer.line()
+    }
+
     fn sniff(&mut self) -> bool {
         let available = &self.bytes[self.bytes_start..];
         let enough = self.finished

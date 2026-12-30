@@ -1248,6 +1248,10 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         RealmId(self.with(|rt| rt.caller_realm().index()))
     }
 
+    fn caller_place(&self) -> Option<(String, u32)> {
+        self.with(|rt| rt.caller_place("bmux:"))
+    }
+
     fn get_by(&self, object: &BmuxJsValue, key: &BmuxJsValue) -> JsResult<BmuxJsValue> {
         let o = self.object(object)?;
         let key = key.value();
