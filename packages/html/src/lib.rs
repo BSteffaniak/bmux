@@ -106,7 +106,7 @@ pub use assets::{
 /// that supply a transport or fetch host ([`NetworkHooks`]).
 pub use bmux_web_fetch as fetch;
 pub use document::{Document, Hosted, bound_pixels};
-pub use early::EarlyLoads;
+pub use early::{EarlyLoads, OpenDocument};
 /// The whole-document snapshot request model (`Document::snapshot`).
 pub use models::{SnapshotOffsets, SnapshotRequest, SnapshotText};
 pub use raster::{PixelRasterizer, scale_pixels};
@@ -293,12 +293,13 @@ impl HtmlEngine {
         response: &DocumentResponse,
     ) -> Result<Document, HtmlError> {
         let assets = self.asset_loader(base, policy, response)?;
-        self.load_with(source, assets, false)
+        self.load_with(early::Input::Whole(source.to_string()), assets, false)
     }
 
     /// The document whose response has begun, for a host that gets its source in pieces: what
-    /// the pieces ask for loads while the rest comes ([`EarlyLoads::source_came`]), and
-    /// [`EarlyLoads::load`] makes the document once all of it is there. Only documents that
+    /// the pieces ask for loads while the rest comes ([`EarlyLoads::source_came`]),
+    /// [`EarlyLoads::open`] makes the document as soon as there is something to show, and
+    /// [`EarlyLoads::load`] once all of it is there. Only documents that
     /// load beside their page ([`NetworkHooks::spawn`]) load anything early.
     ///
     /// # Errors
@@ -350,16 +351,18 @@ impl HtmlEngine {
     #[cfg_attr(not(feature = "native"), allow(unused_variables))]
     fn load_with(
         &self,
-        source: &str,
+        input: early::Input,
         assets: AssetLoader,
         is_scanned: bool,
     ) -> Result<Document, HtmlError> {
-        let source = source.to_string();
         let hooks = self.hooks.clone();
         match &self.backend {
             #[cfg(feature = "simulator")]
             Backend::Simulator(options) => {
                 let options = options.clone();
+                let early::Input::Whole(source) = input else {
+                    unreachable!("only the native engine opens documents early")
+                };
                 Document::host("simulator", move || {
                     let page =
                         simulator::SimulatorPage::load_pausing(&source, assets.clone(), &options);
@@ -393,10 +396,17 @@ impl HtmlEngine {
             #[cfg(feature = "native")]
             Backend::Native => Document::host("native", move || {
                 let scripting = Self::is_scripting(&assets);
-                if assets.loads_ahead() && !is_scanned {
-                    native::preload::scan(&source, &assets, scripting);
-                }
-                let page = native::NativePage::load(&source, assets.clone(), scripting);
+                let page = match input {
+                    early::Input::Whole(source) => {
+                        if assets.loads_ahead() && !is_scanned {
+                            native::preload::scan(&source, &assets, scripting);
+                        }
+                        native::NativePage::load(&source, assets.clone(), scripting)
+                    }
+                    early::Input::Coming(source) => {
+                        native::NativePage::load_coming(source, assets.clone(), scripting)
+                    }
+                };
                 let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                 let mut hosted =
                     document::Hosted::new(page, Some(raster::default_rasterizer()), assets);
@@ -425,7 +435,7 @@ impl HtmlEngine {
             }),
             #[cfg(not(any(feature = "simulator", feature = "native")))]
             _ => {
-                let _ = (source, assets, hooks);
+                let _ = (input, assets, hooks);
                 unreachable!("no backend is enabled")
             }
         }
@@ -519,7 +529,7 @@ fn finish_parsing(hosted: &mut document::Hosted) {
     }
     while hosted.page.borrow_mut().next_parser_script().is_some() {}
     apply_document_metadata(&*hosted.page.borrow(), &hosted.assets, MetadataUntil::End);
-    if hosted.page.borrow().memory_full() {
+    if hosted.page.borrow().memory_full() && !hosted.page.borrow().awaits_source() {
         let bound = hosted.assets.policy().limits.page_memory_bytes;
         hosted.log(
             models::ConsoleLevel::Error,

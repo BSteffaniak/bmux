@@ -137,7 +137,7 @@ struct Store {
     /// What each module here imports, as it is written there.
     imports: BTreeMap<Key, Arc<[String]>>,
     kept_bytes: usize,
-    /// How many loads ended.
+    /// How many loads ended, and pieces of the source came.
     arrivals: u64,
 }
 
@@ -345,6 +345,15 @@ impl Ahead {
                     && matches!(entry, Entry::Waiting(..) | Entry::Running)
             })
             .count()
+    }
+
+    /// More of the document's source came, which counts as the end of a load does.
+    pub fn source_came(&self) {
+        lock(&self.store).arrivals += 1;
+        self.arrived.notify_all();
+        if let Some(wake) = &self.wake {
+            wake();
+        }
     }
 
     /// How many loads ended.

@@ -642,3 +642,128 @@ fn a_page_uses_what_pages_of_its_site_loaded() {
     assert_eq!(open("https://sub.page.test/"), 2, "other URLs");
     assert_eq!(open("https://other.test/"), 2);
 }
+
+/// A page whose scripts wait, write, defer and look at what is parsed so far.
+const BUSY: &str = "<title>t</title><script>document.write('<p>written'); \
+    log(document.body ? 'body' : 'none')</script></p>\
+    <link rel=stylesheet href=a.css><p id=one>caf\u{e9} &amp; more</p>\
+    <script src=block.js></script><p id=two>two</p><script defer src=defer.js></script>\
+    <template><p>unseen</template><script type=module>log('module')</script>\
+    <script>log(document.querySelectorAll('p').length)</script><textarea>area</textarea>\
+    <p>the end</p>";
+
+fn busy_site() -> Site {
+    Site::new(
+        &[
+            ("a.css", "#one { display: none }"),
+            (
+                "block.js",
+                "log(!!document.querySelector('#one') + '-' + !!document.querySelector('#two'));\
+                 document.write('<p>from block<\\/p>')",
+            ),
+            (
+                "defer.js",
+                "log('defer ' + document.querySelectorAll('p').length)",
+            ),
+        ],
+        &[],
+    )
+}
+
+/// Wherever the source is cut, the page is the one it is in one piece.
+#[test]
+fn a_page_in_pieces_is_the_same_page() {
+    let source = format!("{LOG}{BUSY}");
+    let whole = load(&busy_site(), &source, true, &[]);
+    settle(&whole, is_quiet);
+    let chars: Vec<char> = source.chars().collect();
+    for size in [1, 7, 64, 150, 400] {
+        let site = busy_site();
+        let mut early = engine(&site, true)
+            .begin_response(Some(BASE), policy(), &DocumentResponse::default())
+            .unwrap();
+        let mut document = None;
+        for (at, piece) in chars.chunks(size).enumerate() {
+            early.source_came(&piece.iter().collect::<String>());
+            if document.is_none() && early.has_content() {
+                document = early.open().map(|page| page.load().unwrap());
+                assert!(early.open().is_none());
+            }
+            if let Some(document) = &document
+                && at % 5 == 0
+            {
+                assert!(document.is_unfinished().unwrap());
+                let _ = document.tick(Duration::ZERO);
+                let _ = document.layout(VIEW);
+            }
+        }
+        drop(early);
+        let document = document.expect("it has content");
+        settle(&document, is_quiet);
+        assert_eq!(log(&document), log(&whole), "in pieces of {size}");
+        assert_eq!(text(&document), text(&whole), "in pieces of {size}");
+        assert_eq!(site.requests(), busy_site_requests());
+    }
+}
+
+fn busy_site_requests() -> Vec<String> {
+    ["a.css", "block.js", "defer.js"].map(String::from).to_vec()
+}
+
+#[test]
+fn an_open_page_without_scripts_shows_what_came() {
+    let site = Site::new(&[], &[]);
+    let policy = PagePolicy {
+        script: ScriptPolicy::Off,
+        ..policy()
+    };
+    let mut early = engine(&site, true)
+        .begin_response(Some(BASE), policy, &DocumentResponse::default())
+        .unwrap();
+    early.source_came("<title>only a title</title><style>p { color: red }</style>");
+    assert!(!early.has_content());
+    early.source_came("<body><script>text</script>  <p>one</p>");
+    assert!(early.has_content());
+    let document = early.open().unwrap().load().unwrap();
+    assert_eq!(text(&document), "one");
+    assert!(document.is_unfinished().unwrap());
+    // Nothing is due before more comes.
+    assert_eq!(document.tick(Duration::ZERO).unwrap(), Dirty::CLEAN);
+    assert_eq!(document.next_wake().unwrap(), None);
+    early.source_came("<p>two</p>");
+    assert_eq!(document.next_wake().unwrap(), Some(Duration::ZERO));
+    assert_eq!(document.tick(Duration::ZERO).unwrap(), Dirty::LAYOUT);
+    assert_eq!(text(&document), "one two");
+    drop(early);
+    let _ = document.tick(Duration::ZERO);
+    assert!(!document.is_unfinished().unwrap());
+    assert_eq!(text(&document), "one two");
+}
+
+/// Scripts that nothing waits for go after the stylesheets, wherever they are in the head.
+#[test]
+fn stylesheets_go_before_scripts_that_can_wait() {
+    let site = Site::new(
+        &[("a.js", ""), ("b.js", ""), ("m.js", ""), ("a.css", "")],
+        &["a.css"],
+    );
+    let mut early = engine(&site, true)
+        .begin_response(Some(BASE), policy(), &DocumentResponse::default())
+        .unwrap();
+    early.source_came(
+        "<head><script defer src=a.js></script><script type=module src=m.js></script>\
+         <script src=b.js></script>",
+    );
+    let asked_for = |count: usize| {
+        let started = Instant::now();
+        while site.requests().len() < count && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        site.requests()
+    };
+    assert_eq!(asked_for(1), ["b.js"]);
+    early.source_came("<link rel=stylesheet href=a.css>");
+    assert_eq!(asked_for(2), ["a.css", "b.js"]);
+    early.source_came("</head>");
+    assert_eq!(asked_for(4), ["a.css", "a.js", "b.js", "m.js"]);
+}

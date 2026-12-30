@@ -187,7 +187,7 @@ impl Hosted {
                 until = Instant::now() + SCRIPT_WAIT;
             }
             self.go_on_with_scripts(until);
-            if has_styles && !self.loading.scripts_unfinished {
+            if has_styles && !self.loading.scripts_unfinished && !self.awaits_source() {
                 return;
             }
             let left = until.saturating_duration_since(Instant::now());
@@ -199,6 +199,9 @@ impl Hosted {
 
     /// Runs the document's scripts that can run, until `until`.
     fn go_on_with_scripts(&mut self, until: Instant) {
+        if self.script.is_none() && self.awaits_source() {
+            crate::finish_parsing(self);
+        }
         if !self.scripts_can_go_on() {
             return;
         }
@@ -210,6 +213,17 @@ impl Hosted {
         // Scripts that were stopped do not keep the rest of the document away.
         crate::finish_parsing(self);
         process_requests(self);
+    }
+
+    fn is_unfinished(&self) -> bool {
+        self.loading.scripts_unfinished
+            || self.awaits_source()
+            || self.assets.outstanding(Destination::Style) > 0
+    }
+
+    /// Whether more of the document's source is on its way.
+    fn awaits_source(&self) -> bool {
+        self.page.borrow().awaits_source()
     }
 
     fn scripts_can_go_on(&self) -> bool {
@@ -696,17 +710,15 @@ impl Document {
         })
     }
 
-    /// Whether the document itself is not all there yet: some of its scripts did not run, or
-    /// stylesheets are on their way. It says nothing of what scripts ask for
+    /// Whether the document itself is not all there yet: its source still comes, some of its
+    /// scripts did not run, or stylesheets are on their way. It says nothing of what scripts ask for
     /// ([`Self::is_loading`]), which may never end.
     ///
     /// # Errors
     ///
     /// * The engine has crashed.
     pub fn is_unfinished(&self) -> Result<bool, HtmlError> {
-        self.with_page(|hosted| {
-            hosted.loading.scripts_unfinished || hosted.assets.outstanding(Destination::Style) > 0
-        })
+        self.with_page(|hosted| hosted.is_unfinished())
     }
 
     /// Whether scripts or the page's stylesheets wait for the network, for hosts that want a page to settle. A response
@@ -718,8 +730,7 @@ impl Document {
     /// * The engine has crashed.
     pub fn is_loading(&self) -> Result<bool, HtmlError> {
         self.with_page(|hosted| {
-            hosted.loading.scripts_unfinished
-                || hosted.assets.outstanding(Destination::Style) > 0
+            hosted.is_unfinished()
                 || hosted.script.as_ref().is_some_and(|engine| {
                     catch_unwind(AssertUnwindSafe(|| engine.is_loading())).unwrap_or(false)
                 })
@@ -735,8 +746,7 @@ impl Document {
     /// * The engine has crashed.
     pub fn is_receiving(&self) -> Result<bool, HtmlError> {
         self.with_page(|hosted| {
-            hosted.loading.scripts_unfinished
-                || hosted.assets.outstanding(Destination::Style) > 0
+            hosted.is_unfinished()
                 || hosted.assets.outstanding(Destination::Image) > 0
                 || hosted.script.as_ref().is_some_and(|engine| {
                     catch_unwind(AssertUnwindSafe(|| engine.is_receiving())).unwrap_or(false)

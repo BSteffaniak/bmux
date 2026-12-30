@@ -912,6 +912,12 @@ pub trait Page: StyleEngine + LayoutEngine {
         None
     }
 
+    /// Whether the parser stopped ([`Self::next_parser_script`] was `None`) only as far as the
+    /// document's source came: it goes on when more of it does. The default has all of it.
+    fn awaits_source(&self) -> bool {
+        false
+    }
+
     /// Whether the scripts the parser is paused at wait for the network: until this is called
     /// with `false`, a layout shows what is parsed so far instead of parsing on. The default
     /// ignores it.

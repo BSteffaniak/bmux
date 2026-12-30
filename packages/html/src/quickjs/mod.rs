@@ -1282,7 +1282,8 @@ impl WebHost for PageHost {
             page.set_memory_limit(limit);
         }
         let next = self.page.borrow_mut().next_parser_script();
-        let was_parsing = self.is_parsing.replace(next.is_some());
+        let is_parsing = next.is_some() || self.page.borrow().awaits_source();
+        let was_parsing = self.is_parsing.replace(is_parsing);
         if next.is_some() || was_parsing {
             // What the parser put in up to here applies from now on.
             crate::apply_document_metadata(
@@ -1298,6 +1299,10 @@ impl WebHost for PageHost {
             }
         }
         next
+    }
+
+    fn awaits_source(&self) -> bool {
+        self.page.borrow().awaits_source()
     }
 
     fn parser_write(&self, markup: &str) {

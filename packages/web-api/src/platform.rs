@@ -1181,7 +1181,8 @@ impl<E: JsEngine> WebPlatform<E> {
         loop {
             let waited = self.parser_waits_for.take();
             let Some((node, classic)) = waited.or_else(|| next_blocking_script(&self.state)) else {
-                return Ok(true);
+                // (Only a host that takes steps opens a document before its source is there.)
+                return Ok(is_blocking || !self.state.host.awaits_source());
             };
             let host = &self.state.host;
             // (Another script took it out while it waited.)

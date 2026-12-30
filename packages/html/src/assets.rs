@@ -1434,7 +1434,14 @@ impl AssetLoader {
             .map_or(0, |ahead| ahead.outstanding(destination))
     }
 
-    /// How many loads beside the page have ended.
+    /// More of the document's source came: whoever waits for an arrival looks again.
+    pub(crate) fn source_came(&self) {
+        if let Some(ahead) = &self.ahead {
+            ahead.source_came();
+        }
+    }
+
+    /// How many loads beside the page have ended, and pieces of its source came.
     #[must_use]
     pub fn arrivals(&self) -> u64 {
         self.ahead.as_ref().map_or(0, |ahead| ahead.arrivals())

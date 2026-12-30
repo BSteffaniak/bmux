@@ -49,6 +49,7 @@ use self::images::{Images, Loaded};
 use self::parse::PausingParser;
 use self::style::{Generated, Styles, generated_key};
 use crate::assets::AssetLoader;
+use crate::early::Source;
 use crate::models::{
     CellPoint, CellRect, ComputedStyle, Dirty, DispatchFlags, DispatchInit, DispatchStep,
     ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot, ListenOptions, NodeId, NodeInit,
@@ -296,11 +297,31 @@ impl NativePage {
     /// [`Self::load`] with at most `memory` bytes for the document.
     #[must_use]
     pub fn load_within(source: &str, assets: AssetLoader, scripting: bool, memory: u64) -> Self {
+        Self::parse(assets, scripting, memory, |dom| {
+            PausingParser::new(source, scripting, dom)
+        })
+    }
+
+    /// [`Self::load`] for a `source` that still comes.
+    #[must_use]
+    pub(crate) fn load_coming(source: Arc<Source>, assets: AssetLoader, scripting: bool) -> Self {
+        let memory = assets.policy().limits.page_memory_bytes;
+        Self::parse(assets, scripting, memory, |dom| {
+            PausingParser::coming(source, scripting, dom)
+        })
+    }
+
+    fn parse(
+        assets: AssetLoader,
+        scripting: bool,
+        memory: u64,
+        start: impl FnOnce(&mut bmux_dom::Dom) -> (PausingParser, Option<Id>),
+    ) -> Self {
         let mut native = NativeDom::default();
         native.set_memory_limit(memory);
         let document = native.dom.document();
         native.dom.set_document_url(document, assets.base());
-        let (parser, pause) = PausingParser::new(source, scripting, &mut native.dom);
+        let (parser, pause) = start(&mut native.dom);
         let mut page = Self {
             native,
             parser: Some(parser),
@@ -366,12 +387,21 @@ impl NativePage {
         &self.native.dom
     }
 
-    /// Parse to the end without running scripts.
+    /// Parse to the end of what came without running scripts.
     fn finish_parsing(&mut self) {
         self.pending_script = None;
         if let Some(mut parser) = self.parser.take() {
             while parser.resume(&mut self.native.dom).is_some() {}
+            self.parser = (!parser.done()).then_some(parser);
         }
+    }
+
+    /// Parse to the end of the document without running scripts, waiting for its source.
+    fn parse_all(&mut self) {
+        if let Some(parser) = &self.parser {
+            parser.wait_for_source();
+        }
+        self.finish_parsing();
     }
 
     fn id(&self, node: NodeId) -> Option<Id> {
@@ -1545,7 +1575,7 @@ impl NativePage {
             cell_px: setup.cell,
             color_scheme: setup.color_scheme,
         };
-        self.finish_parsing();
+        self.parse_all();
         self.styles.set_media(bmux_css::media::MediaType::Print);
         // A printed page is whole: it waits for what is still loading.
         self.assets.wait_for_loads(true);
@@ -3031,7 +3061,7 @@ impl LayoutEngine for NativePage {
     fn needs_layout(&self) -> bool {
         self.progress.pending
             || self.progress.stale
-            || (self.parser.is_some() && !self.is_held)
+            || (!self.is_held && self.parser.as_ref().is_some_and(PausingParser::has_news))
             || self.styles.has_arrivals(&self.assets)
             || self.images.has_arrivals(&self.assets)
             || self.native.dom.has_pending_invalidations()
@@ -3134,7 +3164,7 @@ impl Page for NativePage {
     }
 
     fn replace_source(&mut self, source: &str) -> Result<(), HtmlError> {
-        self.finish_parsing();
+        self.parse_all();
         reconcile::replace(&mut self.native.dom, source);
         Ok(())
     }
@@ -3153,6 +3183,10 @@ impl Page for NativePage {
             self.parser = None;
         }
         next.map(ext)
+    }
+
+    fn awaits_source(&self) -> bool {
+        self.parser.as_ref().is_some_and(PausingParser::is_starved)
     }
 
     fn parser_write(&mut self, markup: &str) {

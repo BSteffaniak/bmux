@@ -533,6 +533,11 @@ pub trait WebHost {
     fn next_parser_script(&self) -> Option<NodeId> {
         None
     }
+    /// Whether [`Self::next_parser_script`] was `None` only because the document's source did
+    /// not come any further: it is to be asked again after an arrival ([`Self::arrivals`]).
+    fn awaits_source(&self) -> bool {
+        false
+    }
     /// Puts `markup` (`document.write`) in front of what is still to be parsed.
     fn parser_write(&self, markup: &str) {
         let _ = markup;
