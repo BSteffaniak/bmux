@@ -1453,6 +1453,7 @@ Commands:
   prompted-action                  
   record                           Run an interactive program with durable recording
   recording                        
+  tab-bar                          
   explain-spawn-directory          Explain pane/tab directory resolution without creating resources
   new-tab                          Create a workspace tab
   tab                              
@@ -1488,8 +1489,8 @@ Commands:
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
   select-layout                    Make the panes equally large, or arrange them in a named layout
-  break-pane                       Move a running pane into a new tab
   connect                          Attach to a saved host, or pair this device with a host
+  break-pane                       Move a running pane into a new tab
   join-pane                        Move a running pane into another tab
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
@@ -1702,6 +1703,7 @@ Commands:
   prompted-action                  
   record                           Run an interactive program with durable recording
   recording                        
+  tab-bar                          
   explain-spawn-directory          Explain pane/tab directory resolution without creating resources
   new-tab                          Create a workspace tab
   tab                              
@@ -1737,8 +1739,8 @@ Commands:
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
   select-layout                    Make the panes equally large, or arrange them in a named layout
-  break-pane                       Move a running pane into a new tab
   connect                          Attach to a saved host, or pair this device with a host
+  break-pane                       Move a running pane into a new tab
   join-pane                        Move a running pane into another tab
   list-floating-panes              List floating panes
   create-floating-pane             Create a floating pane, sized in cells or percent (60%)
