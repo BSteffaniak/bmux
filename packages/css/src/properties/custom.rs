@@ -54,8 +54,111 @@ pub struct UnparsedValue {
     pub shorthand: Option<ShorthandId>,
 }
 
+type Values = BTreeMap<Arc<str>, Arc<CustomValue>>;
+
 /// Computed custom properties (absent names are the guaranteed-invalid value).
-pub type CustomProperties = BTreeMap<Arc<str>, Arc<CustomValue>>;
+///
+/// Design systems define them by the thousand at the root, and elements further down change a
+/// few. So an element has what an ancestor has, shared, and what is different for it: a copy
+/// costs what the differences do.
+#[derive(Debug, Clone, Default)]
+pub struct CustomProperties {
+    shared: Arc<Values>,
+    /// What is not as in `shared`; `None`: absent.
+    changed: BTreeMap<Arc<str>, Option<Arc<CustomValue>>>,
+}
+
+/// The changes that need no new [`CustomProperties::shared`], however few are shared.
+const FEW_CHANGES: usize = 32;
+
+impl CustomProperties {
+    /// No custom properties.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The value of `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Arc<CustomValue>> {
+        self.changed
+            .get(name)
+            .map_or_else(|| self.shared.get(name), Option::as_ref)
+    }
+
+    /// Sets the value of `name`.
+    pub fn insert(&mut self, name: Arc<str>, value: Arc<CustomValue>) {
+        self.changed.insert(name, Some(value));
+    }
+
+    /// Makes `name` absent.
+    pub fn remove(&mut self, name: &str) {
+        if let Some((name, _)) = self.shared.get_key_value(name) {
+            self.changed.insert(Arc::clone(name), None);
+        } else {
+            self.changed.remove(name);
+        }
+    }
+
+    /// The names and values that are there, in the order of the names.
+    pub fn iter(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<CustomValue>)> {
+        let mut shared = self.shared.iter().peekable();
+        let mut changed = self.changed.iter().peekable();
+        std::iter::from_fn(move || {
+            loop {
+                let is_shared_next = match (shared.peek(), changed.peek()) {
+                    (Some((a, _)), Some((b, _))) if a == b => {
+                        shared.next();
+                        false
+                    }
+                    (Some((a, _)), Some((b, _))) => a < b,
+                    (a, _) => a.is_some(),
+                };
+                if is_shared_next {
+                    return shared.next();
+                }
+                let (name, value) = changed.next()?;
+                if let Some(value) = value {
+                    return Some((name, value));
+                }
+            }
+        })
+    }
+
+    /// Shares all of it with those that are made from it, if much changed.
+    fn settle(&mut self) {
+        if self.changed.len() <= FEW_CHANGES + self.shared.len() / 8 {
+            return;
+        }
+        let shared = Arc::make_mut(&mut self.shared);
+        for (name, value) in std::mem::take(&mut self.changed) {
+            match value {
+                Some(value) => shared.insert(name, value),
+                None => shared.remove(&name),
+            };
+        }
+    }
+}
+
+impl PartialEq for CustomProperties {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: &Arc<CustomValue>, b: &Arc<CustomValue>| Arc::ptr_eq(a, b) || a == b;
+        if Arc::ptr_eq(&self.shared, &other.shared) {
+            return self.changed.keys().chain(other.changed.keys()).all(|name| {
+                match (self.get(name), other.get(name)) {
+                    (Some(a), Some(b)) => same(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                }
+            });
+        }
+        let mut others = other.iter();
+        self.iter().all(|(name, value)| {
+            others
+                .next()
+                .is_some_and(|(other_name, other)| name == other_name && same(value, other))
+        }) && others.next().is_none()
+    }
+}
 
 /// Trims whitespace tokens from both ends.
 #[must_use]
@@ -283,6 +386,7 @@ pub fn compute_custom_properties(
     if !unresolved.is_empty() {
         resolve_references(&mut map, &unresolved);
     }
+    map.settle();
     Arc::new(map)
 }
 
@@ -395,6 +499,68 @@ mod tests {
 
     fn text(map: &CustomProperties, name: &str) -> Option<String> {
         map.get(name).map(|v| v.to_css())
+    }
+
+    fn value(css: &str) -> Arc<CustomValue> {
+        Arc::new(CustomValue::new(&parse_component_values(css)))
+    }
+
+    /// What was changed over what is shared reads, lists and compares as one map would.
+    #[test]
+    fn changes_over_shared_values_are_one_map() {
+        let mut root = CustomProperties::new();
+        for index in 0..200 {
+            root.insert(format!("--p{index:03}").into(), value("1px"));
+        }
+        root.settle();
+        assert!(root.changed.is_empty());
+        let mut child = root.clone();
+        assert!(Arc::ptr_eq(&child.shared, &root.shared));
+        assert_eq!(child, root);
+        child.insert("--p000".into(), value("2px"));
+        child.insert("--a".into(), value("3px"));
+        child.insert("--z".into(), value("4px"));
+        child.remove("--p199");
+        child.remove("--not-there");
+        child.settle();
+        assert!(Arc::ptr_eq(&child.shared, &root.shared));
+        let mut flat = child.clone();
+        let changed = std::mem::take(&mut flat.changed);
+        let all = Arc::make_mut(&mut flat.shared);
+        for (name, value) in changed {
+            match value {
+                Some(value) => all.insert(name, value),
+                None => all.remove(&name),
+            };
+        }
+        assert!(child.iter().eq(flat.shared.iter()));
+        assert_eq!(child.iter().count(), 201);
+        assert_eq!(child, flat);
+        assert_eq!(flat, child);
+        assert_ne!(child, root);
+        assert_ne!(root, flat);
+        assert_eq!(text(&child, "--p000").as_deref(), Some("2px"));
+        assert_eq!(text(&child, "--p001").as_deref(), Some("1px"));
+        assert_eq!(text(&child, "--p199"), None);
+        // Back to what it was: the same again, though it was changed.
+        child.insert("--p000".into(), value("1px"));
+        child.insert("--p199".into(), value("1px"));
+        child.remove("--a");
+        child.remove("--z");
+        assert_eq!(child, root);
+        assert_eq!(root, child);
+    }
+
+    #[test]
+    fn many_changes_are_shared_anew() {
+        let mut map = CustomProperties::new();
+        for index in 0..=FEW_CHANGES {
+            assert!(map.shared.is_empty());
+            map.insert(format!("--{index}").into(), value("1"));
+            map.settle();
+        }
+        assert!(map.changed.is_empty());
+        assert_eq!(map.shared.len(), FEW_CHANGES + 1);
     }
 
     #[test]

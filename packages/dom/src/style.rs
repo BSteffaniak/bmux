@@ -262,10 +262,9 @@ impl Element for ElementRef<'_> {
             return false;
         };
         if case_sensitive {
-            return self
-                .dom
-                .lookup_atom(class)
-                .is_some_and(|atom| data.classes.contains(&atom));
+            // (An element has few classes, and most are of another length: that is less to
+            // compare than the search for the atom would.)
+            return data.classes.iter().any(|&c| self.dom.atom(c) == class);
         }
         data.classes
             .iter()
@@ -282,7 +281,10 @@ impl Element for ElementRef<'_> {
 
     fn attribute(&self, namespace: Option<&str>, local_name: &str) -> Option<&str> {
         let data = self.dom.element_data(self.id)?;
-        let local = self.dom.lookup_atom(local_name)?;
+        // (As in `has_class`: without a search for the atom.)
+        let local = (data.attrs.iter())
+            .map(|a| a.name.local)
+            .find(|&local| self.dom.atom(local) == local_name)?;
         let ns = match namespace {
             None => None,
             Some(url) => Some(Ns::lookup_url(url, &self.dom.atoms)?),
