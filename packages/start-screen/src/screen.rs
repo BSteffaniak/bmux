@@ -1,87 +1,16 @@
-//! The sessions, which one is chosen, and what a key does.
+//! Which session is chosen, and what a key does.
 
-/// A colour of a picture, sRGB.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Color(pub u8, pub u8, pub u8);
+use crate::session::{Session, SessionState};
 
-/// Some text of one colour in a pane's picture.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Text {
-    pub column: u16,
-    pub row: u16,
-    pub text: String,
-    pub color: Color,
-}
+/// How many programs of a session are named.
+const PROGRAMS: usize = 4;
 
-/// A pane within a session's picture, in cells.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Pane {
-    pub column: u16,
-    pub row: u16,
-    pub columns: u16,
-    pub rows: u16,
-    /// What runs in it.
-    pub program: String,
-    /// What it shows; empty when that is not known, as for a saved session.
-    pub text: Vec<Text>,
-    /// Where its cursor is.
-    pub cursor: Option<(u16, u16)>,
-}
-
-/// What a session looks like.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Picture {
-    pub columns: u16,
-    pub rows: u16,
-    pub panes: Vec<Pane>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionState {
-    /// Its programs run.
-    Running,
-    /// Its layout is kept; its programs would start again.
-    Saved,
-}
-
-/// A session that can be gone into.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Session {
-    /// Whatever its owner finds it by.
-    pub id: String,
-    pub name: String,
-    /// Its folder, as it is shown.
-    pub place: String,
-    pub state: SessionState,
-    /// When it was last used, in words.
-    pub used: String,
-    /// How much goes on in it, from 0 to 1.
-    pub activity: f32,
-    pub picture: Picture,
-    /// How many programs would end if everything on its server were moved to this version; `None`
-    /// where that cannot be, or is so already.
-    pub moves: Option<usize>,
-}
-
-impl Session {
-    /// The programs in it, each once.
-    #[must_use]
-    pub fn programs(&self) -> Vec<&str> {
-        let mut programs: Vec<&str> = Vec::new();
-        for pane in &self.picture.panes {
-            if !pane.program.is_empty() && !programs.contains(&pane.program.as_str()) {
-                programs.push(&pane.program);
-            }
-        }
-        programs
-    }
-
-    fn matches(&self, words: &str) -> bool {
-        let programs = self.programs().join(" ");
-        let all = format!("{} {} {programs}", self.name, self.place).to_lowercase();
-        words
-            .split_whitespace()
-            .all(|word| all.contains(&word.to_lowercase()))
+/// The first `most` of `names`, and how many there are besides.
+fn cut(names: &[&str], most: usize) -> String {
+    let shown = names[..names.len().min(most)].join(", ");
+    match names.len().saturating_sub(most) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
     }
 }
 
@@ -273,8 +202,11 @@ impl StartScreen {
     pub fn told(&self) -> Told {
         let (title, details, used, accept) = match self.chosen() {
             Card::Session(session) => {
-                let programs = session.programs().join(", ");
-                let details = vec![session.place.clone(), programs];
+                let details = vec![
+                    session.place.clone(),
+                    session.extent(),
+                    cut(&session.programs(), PROGRAMS),
+                ];
                 let accept = match session.state {
                     SessionState::Running => "Continue",
                     SessionState::Saved => "Bring back",
@@ -447,7 +379,7 @@ mod tests {
             state,
             used: "now".into(),
             activity: 0.0,
-            picture: Picture::default(),
+            tabs: Vec::new(),
             moves: None,
         }
     }

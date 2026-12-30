@@ -8,6 +8,7 @@
 use bmux_start_screen::{Card, Input, Outcome, SessionState, Spring, StartScreen};
 
 use crate::kit::{Kit, Mark, Spot, blink, mix, smooth};
+use crate::overview::front;
 use crate::stage::{Frame, Kind, Sky, Sprite};
 use crate::{Gesture, Scene, Space, Tools};
 
@@ -522,6 +523,7 @@ impl Scene for RetroGlass {
                 let picture = tools.studio.borrow_mut().picture(session);
                 received = picture.as_ref().map_or(0.0, |(_, there)| *there);
                 channel.ink = picture.map(|(ink, _)| ink);
+                channel.seen = mix(1.0, front(session), dive);
                 session.state == SessionState::Running
             }
             Card::Fresh => true,

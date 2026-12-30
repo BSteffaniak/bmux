@@ -15,7 +15,7 @@ use super::startup::{Connected, PreparedConnection, StartupPhase, StartupStatus}
 use crate::configuration::{OnLaunch, ResolvedConfiguration};
 use crate::runtime_paths::RuntimeRoots;
 use crate::runtime_selection::{RuntimeRequest, RuntimeSelection};
-use crate::sessions::{Found, Home};
+use crate::sessions::{Found, Home, Tab};
 use crate::start_memory::StartMemory;
 
 /// What was chosen, in which scene.
@@ -58,7 +58,7 @@ pub(super) struct Start {
 /// Where to go.
 enum Goal {
     To(Found),
-    /// To this session, whose server is stopped first, so that this build's can go on with it.
+    /// To this one, whose server is stopped first, so that this build's can go on with it.
     Moved(Found),
     Fresh,
 }
@@ -149,7 +149,7 @@ impl Start {
             match runtime.block_on(open(&chosen, own, configuration)) {
                 Ok(opened) => {
                     crate::startup_timing::mark("companion_connected");
-                    memory.uses(opened.session, now());
+                    memory.uses(opened.tab, now());
                     if let Err(error) = memory.save(&self.memory) {
                         eprintln!("bterm: what was chosen is not remembered: {error}");
                     }
@@ -160,7 +160,7 @@ impl Start {
                         },
                         preparation: opened.preparation,
                         selection: opened.selection,
-                        target: Some(opened.session.to_string()),
+                        target: Some(opened.tab.to_string()),
                     });
                 }
                 // Without its own server there is nothing else to offer.
@@ -182,7 +182,7 @@ fn failure(chosen: &Goal, now: &[Found], error: &bmux_error::Error) -> String {
         return format!("A new session cannot be opened: {}", error.root_cause());
     };
     let ran = matches!(chosen.home, Home::Running { .. });
-    match now.iter().find(|session| session.id == chosen.id) {
+    match now.iter().find(|session| session.has(chosen.front().id)) {
         Some(Found {
             home: Home::Saved { .. },
             ..
@@ -224,16 +224,16 @@ async fn find(
         if let Some(identity) = &server.identity {
             live.insert(identity.target_id()?);
         }
-        found.extend(server.sessions);
+        found.extend(server.session);
     }
-    for session in &mut found {
-        session.used = memory.used.get(&session.id).copied();
+    for tab in found.iter_mut().flat_map(|session| &mut session.tabs) {
+        tab.used = memory.used.get(&tab.id).copied();
     }
-    found.sort_by_key(|found| std::cmp::Reverse(found.used));
+    found.sort_by_key(|found| std::cmp::Reverse(found.used()));
     match crate::sessions::saved(&installation, &scope, &live) {
-        Ok(saved) => {
-            let runs: BTreeSet<Uuid> = found.iter().map(|found| found.id).collect();
-            found.extend(saved.into_iter().filter(|saved| !runs.contains(&saved.id)));
+        Ok(mut saved) => {
+            crate::sessions::without(&mut saved, |tab| found.iter().any(|found| found.has(tab)));
+            found.extend(saved);
         }
         // What runs can still be gone into.
         Err(error) => eprintln!("bterm: saved sessions are not offered: {error:#}"),
@@ -257,9 +257,14 @@ fn automatic(always: OnLaunch, found: &[Found]) -> Option<Goal> {
     }
 }
 
+/// What the start screen knows a session by.
+fn card_id(found: &Found) -> String {
+    found.front().id.to_string()
+}
+
 fn known(id: &str, found: &[Found]) -> Result<Found> {
     let mut found = found.iter();
-    let known = found.find(|found| found.id.to_string() == id);
+    let known = found.find(|found| card_id(found) == id);
     known.cloned().context("the chosen session is not known")
 }
 
@@ -288,7 +293,8 @@ struct Opened {
     client: bmux_client::BmuxClient,
     preparation: Option<crate::runtime_launch::NativePreparation>,
     selection: RuntimeSelection,
-    session: Uuid,
+    /// Where the window goes, by the id of what runs in it.
+    tab: Uuid,
 }
 
 /// Connect to where `goal` is, or `own` server with it.
@@ -344,7 +350,7 @@ async fn open(
         }
         _ => None,
     };
-    let session = match goal {
+    let tab = match goal {
         Goal::Fresh => fresh(&mut client).await?,
         Goal::To(found) | Goal::Moved(found) => {
             if let Some(target) = from
@@ -355,7 +361,7 @@ async fn open(
                     target.clone(),
                 )
                 .await?;
-                // Another session of the layout may have failed: this one decides.
+                // One tab may have failed; there are the others.
                 if let Err(error) = adopted {
                     eprintln!("bterm: not all of the layout is back: {error:?}");
                 }
@@ -363,18 +369,19 @@ async fn open(
             let sessions =
                 bmux_sessions_plugin_api::sessions_state::client::list_sessions(&mut client)
                     .await?;
-            bmux_error::ensure!(
-                sessions.iter().any(|session| session.id == found.id),
-                "it is not there any more"
-            );
-            found.id
+            // Where somebody was, or as near to that as there still is.
+            let mut tabs: Vec<_> = found.tabs.iter().collect();
+            tabs.sort_by_key(|tab| tab.later);
+            let there = |tab: &&Tab| sessions.iter().any(|session| session.id == tab.id);
+            let tab = tabs.into_iter().find(there);
+            tab.context("it is not there any more")?.id
         }
     };
     Ok(Opened {
         client,
         preparation,
         selection,
-        session,
+        tab,
     })
 }
 
@@ -433,7 +440,7 @@ fn scene(configured: Option<&str>, last: Option<&str>) -> usize {
 
 /// How many programs end if the server that `session` runs on is stopped for the build `own`;
 /// `None` if it is of that build, or no companion at all.
-fn moves(session: &Found, found: &[Found], own: Option<&str>) -> Option<usize> {
+fn moves(session: &Found, own: Option<&str>) -> Option<usize> {
     let Home::Running {
         build: Some((build, _)),
         ..
@@ -441,51 +448,105 @@ fn moves(session: &Found, found: &[Found], own: Option<&str>) -> Option<usize> {
     else {
         return None;
     };
-    let there = found.iter().filter(|other| other.home == session.home);
-    (build != own?).then(|| there.map(|other| other.picture.panes.len()).sum())
+    let panes = session.tabs.iter().map(|tab| tab.picture.panes.len());
+    (build != own?).then(|| panes.sum())
 }
+
+/// The workspace everybody has, which says nothing where it is the only one.
+const DEFAULT_WORKSPACE: &str = "default";
 
 fn shown(found: &[Found], own: Option<&str>, now: u64) -> Vec<Session> {
     let home = std::env::home_dir();
-    let all = found;
-    found
-        .iter()
-        .map(|found| {
-            let place = found.cwd.as_deref().map(|cwd| {
-                let inside = home.as_deref().and_then(|home| cwd.strip_prefix(home).ok());
-                match inside {
-                    Some(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
-                    Some(inside) => format!("~/{}", inside.display()),
-                    None => cwd.display().to_string(),
-                }
-            });
-            let folder = found.cwd.as_deref().and_then(|cwd| cwd.file_name());
-            // Tabs that nobody named are all called alike.
-            let given = found.name.as_deref().filter(|name| !is_default(name));
-            let name = given
-                .map(str::to_owned)
-                .or_else(|| folder.map(|folder| folder.to_string_lossy().into_owned()));
-            let state = match found.home {
-                Home::Running { .. } => SessionState::Running,
-                Home::Saved { .. } => SessionState::Saved,
-            };
-            let used = if found.clients > 0 {
-                "open in another window".to_owned()
-            } else {
-                found.used.map(|used| ago(used, now)).unwrap_or_default()
-            };
-            Session {
-                id: found.id.to_string(),
-                name: name.unwrap_or_else(|| "session".into()),
-                place: place.unwrap_or_default(),
-                state,
-                used,
-                activity: activity(found),
-                picture: found.picture.clone(),
-                moves: moves(found, all, own),
+    let sessions = found.iter().map(|found| {
+        let named = |tab: &Tab| {
+            tab.workspace
+                .as_deref()
+                .is_some_and(|name| name != DEFAULT_WORKSPACE)
+        };
+        let named = found.tabs.iter().any(named);
+        let tabs: Vec<_> = found
+            .tabs
+            .iter()
+            .map(|tab| bmux_start_screen::Tab {
+                workspace: tab.workspace.clone().filter(|_| named).unwrap_or_default(),
+                name: tab_name(tab),
+                later: tab.later,
+                picture: tab.picture.clone(),
+            })
+            .collect();
+        let place = found.front().cwd.as_deref().map(|cwd| {
+            let inside = home.as_deref().and_then(|home| cwd.strip_prefix(home).ok());
+            match inside {
+                Some(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
+                Some(inside) => format!("~/{}", inside.display()),
+                None => cwd.display().to_string(),
             }
-        })
-        .collect()
+        });
+        let state = match found.home {
+            Home::Running { .. } => SessionState::Running,
+            Home::Saved { .. } => SessionState::Saved,
+        };
+        let used = if found.tabs.iter().any(|tab| tab.clients > 0) {
+            "open in another window".to_owned()
+        } else {
+            found.used().map(|used| ago(used, now)).unwrap_or_default()
+        };
+        Session {
+            id: card_id(found),
+            name: title(&tabs),
+            place: place.unwrap_or_default(),
+            state,
+            used,
+            activity: activity(found),
+            tabs,
+            moves: moves(found, own),
+        }
+    });
+    sessions.collect()
+}
+
+/// What `tab` is called: as somebody named it, else after its folder.
+fn tab_name(tab: &Tab) -> String {
+    // Tabs that nobody named are all called alike.
+    let given = tab.name.clone().filter(|name| !is_default(name));
+    let folder = || {
+        Some(
+            tab.cwd
+                .as_deref()?
+                .file_name()?
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    let name = given.or_else(folder);
+    name.unwrap_or_else(|| "shell".into())
+}
+
+/// A session has no name of its own: it is called after its workspaces, or, where nobody made
+/// any, its tabs, as many as fit in a title, those used last first.
+fn title(tabs: &[bmux_start_screen::Tab]) -> String {
+    /// Letters of a title.
+    const ROOM: usize = 24;
+    let mut recent: Vec<_> = tabs.iter().collect();
+    recent.sort_by_key(|tab| tab.later);
+    let mut names: Vec<&str> = Vec::new();
+    for tab in recent {
+        let name = if tab.workspace.is_empty() {
+            &tab.name
+        } else {
+            &tab.workspace
+        };
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let fits = |count: &usize| names[..*count].join(", ").chars().count() <= ROOM;
+    let shown = (1..=names.len()).take_while(fits).last().unwrap_or(1);
+    let title = names[..shown.min(names.len())].join(", ");
+    match names.len().saturating_sub(shown) {
+        0 => title,
+        more => format!("{title} +{more}"),
+    }
 }
 
 fn is_default(name: &str) -> bool {
@@ -507,12 +568,11 @@ fn activity(found: &Found) -> f32 {
         "powershell.exe",
         "cmd.exe",
     ];
-    let panes = &found.picture.panes;
+    let panes = found.tabs.iter().flat_map(|tab| &tab.picture.panes);
     let busy = panes
-        .iter()
         .filter(|pane| !SHELLS.contains(&pane.program.trim_start_matches('-')))
         .count();
-    (busy as f32 / 3.0).min(1.0)
+    (busy as f32 / 5.0).min(1.0)
 }
 
 /// How long ago `used` was, in words.
@@ -545,13 +605,45 @@ mod tests {
             } else {
                 Home::Running { build: None, roots }
             },
+            tabs: vec![tab(id, None, name, 0)],
+        }
+    }
+
+    fn tab(id: u128, workspace: Option<&str>, name: &str, later: usize) -> Tab {
+        Tab {
             id: Uuid::from_u128(id),
+            workspace: workspace.map(str::to_owned),
             name: Some(name.into()),
+            later,
             cwd: Some(std::env::temp_dir().join("project")),
             used: None,
             clients: 0,
             picture: bmux_start_screen::Picture::default(),
         }
+    }
+
+    #[test]
+    fn a_session_is_one_card_called_after_what_is_in_it() {
+        let session = |tabs| Found {
+            tabs,
+            ..found(1, "", false)
+        };
+        let titles = |tabs| shown(&[session(tabs)], None, 0)[0].name.clone();
+        let default = Some(DEFAULT_WORKSPACE);
+        let loose = vec![
+            tab(1, default, "editor", 1),
+            tab(2, default, "tab-2", 0),
+            tab(3, default, "a very long name of a tab", 2),
+        ];
+        assert_eq!(titles(loose), "project, editor +1");
+        let workspaces = vec![
+            tab(1, default, "editor", 1),
+            tab(2, Some("bmux"), "one", 2),
+            tab(3, Some("bmux"), "two", 0),
+        ];
+        assert_eq!(titles(workspaces), "bmux, default");
+        let long = "one name that is longer than any title";
+        assert_eq!(titles(vec![tab(1, None, long, 0)]), long);
     }
 
     #[test]
@@ -567,7 +659,7 @@ mod tests {
 
     fn id(goal: Option<Goal>) -> Option<u128> {
         match goal {
-            Some(Goal::To(found)) => Some(found.id.as_u128()),
+            Some(Goal::To(found)) => Some(found.front().id.as_u128()),
             _ => None,
         }
     }

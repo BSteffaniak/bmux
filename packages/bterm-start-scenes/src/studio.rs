@@ -3,10 +3,11 @@
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use bmux_start_screen::{Card, Session, SessionState, StartScreen};
+use bmux_start_screen::{Card, Session, StartScreen};
 
 use crate::ink::{self, Ink, Pen, Pixels, Type};
 use crate::kit::smooth;
+use crate::overview;
 use crate::painter::{APPEARS, Painter};
 use crate::stage::Inker;
 
@@ -96,9 +97,8 @@ impl Studio {
     fn painted(&mut self, session: &Session, size: [u32; 2]) -> Shown {
         let id = session.id.clone();
         self.pictures.get(&Pictured { id, size }, || {
-            let picture = session.picture.clone();
-            let known = session.state == SessionState::Running;
-            Box::new(move |pen| pen.picture(&picture, size, known))
+            let session = session.clone();
+            Box::new(move |pen| overview::paint(pen, &session, size))
         })
     }
 

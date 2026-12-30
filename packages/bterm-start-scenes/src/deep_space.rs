@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use bmux_start_screen::{Card, Input, Outcome, SessionState, Spring, StartScreen};
 
 use crate::kit::{Kit, Mark, Spot, WARM, WHITE, blink, foot, mix, smooth};
+use crate::overview::front;
 use crate::stage::{Frame, Kind, Sky, Sprite};
 use crate::{Gesture, Scene, Space, Tools};
 
@@ -315,6 +316,7 @@ impl Scene for DeepSpace {
             let shown = tools.studio.borrow_mut().picture(session);
             pane.more[1] = shown.as_ref().map_or(0.0, |(_, there)| *there);
             pane.ink = shown.map(|(ink, _)| ink);
+            pane.seen = mix(1.0, front(session), dive);
             let mut shade =
                 Sprite::new(Kind::Shade, [at[0], at[1] + 18.0 * unit, at[2]], pane.size);
             shade.turn = pane.turn;

@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use bmux_contexts_plugin_api::contexts_state::{self, ContextSummary};
 use bmux_error::{Context as _, Result};
 use bmux_pane_runtime_plugin_api::{pane_runtime_readiness_v1, pane_runtime_state};
 use bmux_sessions_plugin_api::sessions_state;
 use bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope;
 use bmux_start_screen::{Color, Pane, Picture, Text};
+use bmux_workspaces_plugin_api::workspaces_state;
 use serde::Deserialize;
 use switchy_uuid::Uuid;
 
@@ -21,8 +23,13 @@ use crate::runtime_selection::ManagedTargetIdentity;
 
 /// How long one server may take to answer: a hung one must not hold up the others' sessions.
 const ANSWER: Duration = Duration::from_millis(1500);
+/// How many tabs of a session are asked what they show; no more are ever seen at once. Of the
+/// others it is only known what runs in them.
+const READ: usize = 6;
 /// The file in which every build's server saves its layout.
 const SAVED: &str = "bmux-managed-snapshots-v1.json";
+/// The attribute of a context that says which panes it shows.
+const BACKED_BY: &str = "bmux.session_id";
 /// A picture's size where nobody said how large the session was.
 const USUAL: (u16, u16) = (120, 36);
 
@@ -44,12 +51,46 @@ pub enum Home {
     },
 }
 
-/// A session one could go to.
+/// A session one could go to: everything its server has, or had when it saved that. It has at
+/// least one tab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
     pub home: Home,
+    /// In their order, those of a workspace together.
+    pub tabs: Vec<Tab>,
+}
+
+impl Found {
+    /// The tab used last, where one goes on.
+    ///
+    /// # Panics
+    /// There is no tab, which nobody finds.
+    #[must_use]
+    pub fn front(&self) -> &Tab {
+        let front = self.tabs.iter().min_by_key(|tab| tab.later);
+        front.expect("a session has a tab")
+    }
+
+    #[must_use]
+    pub fn has(&self, tab: Uuid) -> bool {
+        self.tabs.iter().any(|known| known.id == tab)
+    }
+
+    /// When any of it was used last, in milliseconds of the epoch, if that was noted.
+    #[must_use]
+    pub fn used(&self) -> Option<u64> {
+        self.tabs.iter().filter_map(|tab| tab.used).max()
+    }
+}
+
+/// A tab of a session, by the id of what runs in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tab {
     pub id: Uuid,
+    pub workspace: Option<String>,
     pub name: Option<String>,
+    /// How many tabs were used after it.
+    pub later: usize,
     /// Where its focused pane is, or its first one.
     pub cwd: Option<PathBuf>,
     /// When it was used last, in milliseconds of the epoch, if that was noted.
@@ -64,7 +105,8 @@ pub struct Found {
 pub struct Server {
     /// Which build's companion it is; `None` for one that was started without bterm.
     pub identity: Option<ManagedTargetIdentity>,
-    pub sessions: Vec<Found>,
+    /// `None` where nothing is open.
+    pub session: Option<Found>,
 }
 
 /// The sessions of every running companion of the installation that `roots` belong to, and of
@@ -133,32 +175,54 @@ async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Re
         Ok::<_, bmux_error::Error>((identity.artifact_set_sha256.clone(), identity.target_id()?))
     };
     let build = identity.as_ref().map(build).transpose()?;
-    let mut sessions = Vec::new();
+    // Those used last come first.
+    let contexts = contexts_state::client::list_contexts(&mut client).await?;
+    // A server without workspaces has tabs all the same.
+    let workspaces = workspaces_state::client::list_workspaces(&mut client).await;
+    let workspaces = workspaces.unwrap_or_default();
+    let mut tabs = Vec::new();
     for session in sessions_state::client::list_sessions(&mut client).await? {
+        let holds = |context: &ContextSummary| {
+            context.attributes.get(BACKED_BY) == Some(&session.id.to_string())
+        };
+        let later = contexts.iter().position(holds);
+        let context = later.map(|at| &contexts[at]);
+        let place = context.and_then(|context| {
+            let mut all = workspaces.iter().enumerate();
+            all.find_map(|(at, workspace)| {
+                let mut tabs = workspace.tab_ids.iter();
+                Some((at, tabs.position(|tab| *tab == context.id)?))
+            })
+        });
+        let later = later.unwrap_or(contexts.len());
         let listed = pane_runtime_state::client::list_panes(&mut client, Some(session.id)).await?;
         let panes = listed.map(|listed| listed.panes).unwrap_or_default();
         let focused = panes.iter().find(|pane| pane.focused).or(panes.first());
         let cwd = focused.and_then(|pane| pane.cwd.clone());
         let mut shown = Vec::new();
         for pane in &panes {
-            let text =
+            let text = if later < READ {
                 pane_runtime_state::client::pane_screen_text(&mut client, session.id, pane.id)
-                    .await?;
+                    .await?
+                    .map(|screen| screen.text)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             let program = pane.active_command.as_deref().unwrap_or(&pane.shell);
-            let text = text.map(|screen| screen.text).unwrap_or_default();
             shown.push(Shown {
                 id: pane.id,
                 program: program_name(program),
                 text,
             });
         }
-        sessions.push(Found {
-            home: Home::Running {
-                build: build.clone(),
-                roots: roots.clone(),
-            },
+        let tab = Tab {
             id: session.id,
-            name: session.name,
+            workspace: place.map(|(at, _)| workspaces[at].name.clone()),
+            name: context
+                .and_then(|context| context.name.clone())
+                .or(session.name),
+            later,
             cwd: cwd.map(PathBuf::from),
             used: None,
             clients: session.client_count,
@@ -166,9 +230,18 @@ async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Re
                 .get(&session.id)
                 .and_then(|arranged| arranged.picture(&shown))
                 .unwrap_or_else(|| beside(&shown)),
-        });
+        };
+        // What has no place comes last.
+        tabs.push((place.unwrap_or((usize::MAX, usize::MAX)), tab));
     }
-    Ok(Server { identity, sessions })
+    tabs.sort_by_key(|(place, _)| *place);
+    let home = Home::Running {
+        build,
+        roots: roots.clone(),
+    };
+    let tabs: Vec<_> = tabs.into_iter().map(|(_, tab)| tab).collect();
+    let session = (!tabs.is_empty()).then_some(Found { home, tabs });
+    Ok(Server { identity, session })
 }
 
 /// A pane of a session that runs.
@@ -332,6 +405,25 @@ struct Named {
     name: Option<String>,
 }
 
+/// The tabs and which was used last.
+#[derive(Deserialize, Default)]
+struct Contexts {
+    contexts: BTreeMap<Uuid, Context>,
+    session_by_context: BTreeMap<Uuid, Uuid>,
+    mru_contexts: Vec<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct Context {
+    name: Option<String>,
+}
+
+/// The tabs of each workspace in their order.
+#[derive(Deserialize, Default)]
+struct Orders {
+    orders: BTreeMap<Uuid, Vec<Uuid>>,
+}
+
 #[derive(Deserialize, Default)]
 struct Views {
     documents: Vec<Document>,
@@ -398,60 +490,89 @@ pub fn saved(roots: &RuntimeRoots, scope_id: &str, live: &BTreeSet<String>) -> R
         }
         let roots = entry.identity.durable_roots.for_target(&target)?;
         let home = Home::Saved { target, roots };
-        found.extend(layout(&home, &entry.envelope).unwrap_or_default());
+        let tabs = layout(&entry.envelope).unwrap_or_default();
+        found.push(Found { home, tabs });
     }
     // The one used last comes first.
-    found.sort_by_key(|found| std::cmp::Reverse(found.used));
-    // One that was brought back by another build is saved by both.
+    found.sort_by_key(|found| std::cmp::Reverse(found.used()));
+    // What was brought back by another build is saved by both.
     let mut seen = BTreeSet::new();
-    found.retain(|found| seen.insert(found.id));
+    without(&mut found, |tab| !seen.insert(tab));
     Ok(found)
 }
 
-fn layout(home: &Home, envelope: &CombinedSnapshotEnvelope) -> Option<Vec<Found>> {
+/// Leave out the tabs that are `elsewhere`, and sessions that have no others.
+pub fn without(found: &mut Vec<Found>, mut elsewhere: impl FnMut(Uuid) -> bool) {
+    for session in found.iter_mut() {
+        session.tabs.retain(|tab| !elsewhere(tab.id));
+    }
+    found.retain(|session| !session.tabs.is_empty());
+}
+
+fn layout(envelope: &CombinedSnapshotEnvelope) -> Option<Vec<Tab>> {
     let panes = panes(envelope)?;
-    let section = |id: &str| {
-        let mut sections = envelope.sections.iter();
-        sections.find(|section| section.id == id)
-    };
-    let names: Vec<Named> = section("bmux.sessions/session-manager")
-        .and_then(|section| serde_json::from_slice(&section.bytes).ok())
-        .unwrap_or_default();
+    let names: Vec<Named> = part(envelope, "bmux.sessions/session-manager");
+    let contexts: Contexts = part(envelope, "bmux.contexts/context-state");
+    let workspaces: Vec<Named> = part(envelope, "bmux.workspaces/catalog");
+    let Orders { orders } = part(envelope, "bmux.tabs/arrangements");
     // Nothing says when a layout was saved, but the tabs' changes are dated.
-    let views: Views = section("bmux.tabs/personal-views")
-        .and_then(|section| serde_json::from_slice(&section.bytes).ok())
-        .unwrap_or_default();
+    let views: Views = part(envelope, "bmux.tabs/personal-views");
     let changes = views
         .documents
         .iter()
         .flat_map(|document| &document.outcomes);
     let used = changes.map(|change| change.recorded_at_ms).max();
-    let sessions = panes
-        .sessions
-        .into_iter()
-        .filter(|session| !session.panes.is_empty());
-    Some(
-        sessions
-            .map(|session| Found {
-                home: home.clone(),
-                id: session.session_id,
-                name: names
-                    .iter()
-                    .find(|named| named.id == session.session_id)
-                    .and_then(|named| named.name.clone()),
-                cwd: session
-                    .panes
-                    .iter()
-                    .find(|pane| Some(pane.id) == session.focused_pane_id)
-                    .or(session.panes.first())
-                    .and_then(|pane| pane.last_known_cwd.clone())
-                    .map(PathBuf::from),
-                used,
-                clients: 0,
-                picture: arranged(&session),
-            })
-            .collect(),
-    )
+    let mut tabs = Vec::new();
+    for session in panes.sessions {
+        if session.panes.is_empty() {
+            continue;
+        }
+        let mut backed = contexts.session_by_context.iter();
+        let context = backed.find(|(_, of)| **of == session.session_id);
+        let context = context.map(|(context, _)| *context);
+        let mut all = workspaces.iter().enumerate();
+        let place = all.find_map(|(at, workspace)| {
+            let mut tabs = orders.get(&workspace.id)?.iter();
+            Some((at, tabs.position(|tab| Some(*tab) == context)?))
+        });
+        let mut recent = contexts.mru_contexts.iter();
+        let later = recent.position(|tab| Some(*tab) == context);
+        let given = context.and_then(|context| contexts.contexts.get(&context)?.name.clone());
+        let mut focused = session.panes.iter();
+        let focused = focused.find(|pane| Some(pane.id) == session.focused_pane_id);
+        let focused = focused.or(session.panes.first());
+        let tab = Tab {
+            id: session.session_id,
+            workspace: place.and_then(|(at, _)| workspaces[at].name.clone()),
+            name: given.or_else(|| {
+                let named = names.iter().find(|named| named.id == session.session_id);
+                named?.name.clone()
+            }),
+            later: later.unwrap_or(contexts.mru_contexts.len()),
+            cwd: focused
+                .and_then(|pane| pane.last_known_cwd.clone())
+                .map(PathBuf::from),
+            used,
+            clients: 0,
+            picture: arranged(&session),
+        };
+        // What has no place comes last.
+        tabs.push((place.unwrap_or((usize::MAX, usize::MAX)), tab));
+    }
+    tabs.sort_by_key(|(place, _)| *place);
+    Some(tabs.into_iter().map(|(_, tab)| tab).collect())
+}
+
+/// One plugin's part of a layout, empty where it is missing or cannot be understood.
+fn part<T: Default + serde::de::DeserializeOwned>(
+    envelope: &CombinedSnapshotEnvelope,
+    id: &str,
+) -> T {
+    let mut sections = envelope.sections.iter();
+    let section = sections.find(|section| section.id == id);
+    section
+        .and_then(|section| serde_json::from_slice(&section.bytes).ok())
+        .unwrap_or_default()
 }
 
 /// The panes of a saved session where they were.
@@ -632,11 +753,11 @@ mod tests {
         let found = saved(&roots, SCOPE, &live).unwrap();
         let names: Vec<_> = found
             .iter()
-            .filter_map(|found| found.name.as_deref())
+            .filter_map(|found| found.front().name.as_deref())
             .collect();
         assert_eq!(names, ["newer", "older"]);
-        let newest = &found[0];
-        assert!(matches!(&newest.home, Home::Saved { target, .. } if *target == id_of("two")));
+        assert!(matches!(&found[0].home, Home::Saved { target, .. } if *target == id_of("two")));
+        let newest = found[0].front();
         assert_eq!(newest.cwd.as_deref(), Some(Path::new("/work/3")));
         let panes = newest.picture.panes.iter();
         let areas: Vec<_> = panes
@@ -670,7 +791,55 @@ mod tests {
         let roots = write(root.path(), &json!({id_of("a"): damaged, id_of("b"): good}));
         let found = saved(&roots, SCOPE, &BTreeSet::new()).unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].name.as_deref(), Some("good"));
+        assert_eq!(found[0].front().name.as_deref(), Some("good"));
+    }
+
+    #[test]
+    fn a_session_is_all_the_tabs_of_all_workspaces_in_their_order() {
+        let pane = |at: u128| {
+            json!({"session_id": id(at), "focused_pane_id": null, "layout_root": null,
+                "attach_viewport": null,
+                "panes": [{"id": id(at + 100), "shell": "zsh"}]})
+        };
+        // Tab n shows what n + 10 runs.
+        let named = |at: u128, name: &str| (id(at).to_string(), json!({"name": name}));
+        let contexts = BTreeMap::from([named(1, "tests"), named(2, "editor"), named(3, "site")]);
+        let envelope = CombinedSnapshotEnvelope::build(vec![
+            section(
+                "bmux.pane_runtime/pane-runtime",
+                &json!({"sessions": [pane(11), pane(12), pane(13), pane(14)]}),
+            ),
+            section(
+                "bmux.contexts/context-state",
+                &json!({"contexts": contexts,
+                    "session_by_context": {id(1).to_string(): id(11),
+                        id(2).to_string(): id(12), id(3).to_string(): id(13)},
+                    "mru_contexts": [id(3), id(1), id(2)]}),
+            ),
+            section(
+                "bmux.workspaces/catalog",
+                &json!([{"id": id(8), "name": "bmux"}, {"id": id(7), "name": "web"}]),
+            ),
+            section(
+                "bmux.tabs/arrangements",
+                &json!({"orders": {id(8).to_string(): [id(2), id(1)], id(7).to_string(): [id(3)]}}),
+            ),
+        ])
+        .unwrap();
+        let tabs = layout(&envelope).unwrap();
+        let told: Vec<_> = tabs
+            .iter()
+            .map(|tab| (tab.workspace.as_deref(), tab.name.as_deref(), tab.later))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (Some("bmux"), Some("editor"), 2),
+                (Some("bmux"), Some("tests"), 1),
+                (Some("web"), Some("site"), 0),
+                (None, None, 3),
+            ]
+        );
     }
 
     #[test]

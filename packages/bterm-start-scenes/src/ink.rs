@@ -11,7 +11,7 @@ use bmux_start_screen::{Color, Pane, Picture};
 const CODE: &str = "bterm code";
 /// The letters of everything else: Outfit, in the weights that are used (see `README.md`). What
 /// it has no letters for comes from the system's fonts.
-const WORDS: &str = "bterm words";
+pub const WORDS: &str = "bterm words";
 const OUTFIT: [(f32, &[u8]); 4] = [
     (300.0, include_bytes!("../assets/Outfit-200.ttf")),
     (400.0, include_bytes!("../assets/Outfit-400.ttf")),
@@ -35,7 +35,7 @@ pub struct Pixels {
 }
 
 impl Pixels {
-    fn of(canvas: &Canvas2d, colored: bool) -> Self {
+    pub fn of(canvas: &Canvas2d, colored: bool) -> Self {
         let mut rgba = canvas.surface().data.clone();
         if !colored {
             for pixel in rgba.as_chunks_mut::<4>().0 {
@@ -102,7 +102,7 @@ impl Pen {
         }
     }
 
-    fn canvas(&self, width: u32, height: u32) -> Canvas2d {
+    pub fn canvas(&self, width: u32, height: u32) -> Canvas2d {
         let mut canvas = Canvas2d::new(width.max(1), height.max(1));
         canvas.set_font_provider(self.fonts.clone());
         canvas
@@ -132,74 +132,69 @@ impl Pen {
         Pixels::of(&canvas, false)
     }
 
-    /// What a session looks like, `width` pixels wide.
-    pub fn picture(&self, picture: &Picture, size: [u32; 2], known: bool) -> Pixels {
-        let mut canvas = self.canvas(size[0], size[1]);
-        let [width, height] = size.map(f64::from);
-        canvas.set_fill_color(if known { "#090d12" } else { "#0a0f15" });
-        canvas.fill_rect(0.0, 0.0, width, height);
+    /// What a tab looks like, at `left`, `top`, `width` and `height`.
+    pub fn picture(&self, canvas: &mut Canvas2d, picture: &Picture, area: [f64; 4]) {
+        let [left, top, width, height] = area;
+        canvas.set_fill_color("#090d12");
+        canvas.fill_rect(left, top, width, height);
         let cell = [
             width / f64::from(picture.columns.max(1)),
             height / f64::from(picture.rows.max(1)),
         ];
+        canvas.save();
+        canvas.translate(left, top);
         for pane in &picture.panes {
-            self.pane(&mut canvas, picture, pane, cell, known);
+            pane_of(canvas, picture, pane, cell);
         }
-        Pixels::of(&canvas, true)
+        canvas.restore();
     }
+}
 
-    fn pane(
-        &self,
-        canvas: &mut Canvas2d,
-        picture: &Picture,
-        pane: &Pane,
-        [cw, ch]: [f64; 2],
-        known: bool,
-    ) {
-        let left = f64::from(pane.column) * cw;
-        let top = f64::from(pane.row) * ch;
-        let width = f64::from(pane.columns) * cw;
-        let height = f64::from(pane.rows) * ch;
-        // The rules between panes; the picture's own edge is the card's.
-        canvas.set_fill_color("#1d2731");
-        let rule = (cw * 0.16).max(1.0);
-        if pane.column + pane.columns < picture.columns {
-            canvas.fill_rect(left + width - rule, top, rule, height);
-        }
-        if pane.row + pane.rows < picture.rows {
-            canvas.fill_rect(left, top + height - rule, width, rule);
-        }
-        // JetBrains Mono's letters are three fifths of their size wide.
-        let pixels = (cw / 0.6).min(ch / 1.2);
-        canvas.set_font(&format!("400 {pixels}px \"{CODE}\""));
-        let baseline = ch * 0.76;
-        if !known {
-            let size = pixels * 1.5;
-            canvas.set_font(&format!("400 {size}px \"{CODE}\""));
-            canvas.set_fill_color("#5b7384");
-            let text = canvas.measure_text(&pane.program).width;
-            canvas.fill_text(
-                &pane.program,
-                left + (width - text) / 2.0,
-                top + height / 2.0 + size * 0.35,
-                None,
-            );
-            return;
-        }
-        // Letters keep to their columns where cells are wider than they are.
-        canvas.set_letter_spacing(&format!("{}px", pixels.mul_add(-0.6, cw)));
-        for text in &pane.text {
-            let Color(r, g, b) = text.color;
-            canvas.set_fill_color(&format!("rgb({r}, {g}, {b})"));
-            let x = left + f64::from(text.column) * cw;
-            let y = top + f64::from(text.row) * ch + baseline;
-            canvas.fill_text(&text.text, x, y, None);
-        }
-        if let Some((column, row)) = pane.cursor {
-            canvas.set_fill_color("#ffb870");
-            let x = left + f64::from(column) * cw;
-            canvas.fill_rect(x, top + f64::from(row) * ch, cw, ch);
-        }
+fn pane_of(canvas: &mut Canvas2d, picture: &Picture, pane: &Pane, [cw, ch]: [f64; 2]) {
+    let left = f64::from(pane.column) * cw;
+    let top = f64::from(pane.row) * ch;
+    let width = f64::from(pane.columns) * cw;
+    let height = f64::from(pane.rows) * ch;
+    // The rules between panes; the picture's own edge is the card's.
+    canvas.set_fill_color("#1d2731");
+    let rule = (cw * 0.16).max(1.0);
+    if pane.column + pane.columns < picture.columns {
+        canvas.fill_rect(left + width - rule, top, rule, height);
+    }
+    if pane.row + pane.rows < picture.rows {
+        canvas.fill_rect(left, top + height - rule, width, rule);
+    }
+    // JetBrains Mono's letters are three fifths of their size wide.
+    let pixels = (cw / 0.6).min(ch / 1.2);
+    canvas.set_font(&format!("400 {pixels}px \"{CODE}\""));
+    let baseline = ch * 0.76;
+    // What it shows is not known, or it shows nothing: then what runs in it is.
+    if pane.text.is_empty() {
+        let size = pixels * 1.5;
+        canvas.set_font(&format!("400 {size}px \"{CODE}\""));
+        canvas.set_fill_color("#5b7384");
+        let text = canvas.measure_text(&pane.program).width;
+        canvas.fill_text(
+            &pane.program,
+            left + (width - text) / 2.0,
+            top + height / 2.0 + size * 0.35,
+            None,
+        );
+        return;
+    }
+    // Letters keep to their columns where cells are wider than they are.
+    canvas.set_letter_spacing(&format!("{}px", pixels.mul_add(-0.6, cw)));
+    for text in &pane.text {
+        let Color(r, g, b) = text.color;
+        canvas.set_fill_color(&format!("rgb({r}, {g}, {b})"));
+        let x = left + f64::from(text.column) * cw;
+        let y = top + f64::from(text.row) * ch + baseline;
+        canvas.fill_text(&text.text, x, y, None);
+    }
+    if let Some((column, row)) = pane.cursor {
+        canvas.set_fill_color("#ffb870");
+        let x = left + f64::from(column) * cw;
+        canvas.fill_rect(x, top + f64::from(row) * ch, cw, ch);
     }
 }
 

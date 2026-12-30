@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use bmux_start_screen::{Card, Input, Outcome, SessionState, Spring, StartScreen};
 
 use crate::kit::{Kit, Mark, Spot, WARM, WHITE, blink, foot, mix, smooth};
+use crate::overview::front;
 use crate::stage::{Frame, Kind, Sky, Sprite};
 use crate::{Gesture, Scene, Space, Tools};
 
@@ -284,6 +285,7 @@ impl Scene for LivingLight {
                 let shown = tools.studio.borrow_mut().picture(session);
                 sprite.more[1] = shown.as_ref().map_or(0.0, |(_, there)| *there);
                 sprite.ink = shown.map(|(ink, _)| ink);
+                sprite.seen = mix(1.0, front(session), into);
             }
             // Its shadow on the sky behind it.
             let mut shade = Sprite::new(

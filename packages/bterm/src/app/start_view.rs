@@ -259,7 +259,8 @@ fn region(spot: Spot, screen: &StartScreen, area: Rect) -> SemanticRegion {
                         SessionState::Saved => "saved",
                     };
                     let programs = session.programs().join(", ");
-                    let parts = [state, &session.place, &programs, &session.used];
+                    let extent = session.extent();
+                    let parts = [state, &session.place, &extent, &programs, &session.used];
                     let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
                     told.description = Some(parts.join(", "));
                 }
@@ -296,7 +297,7 @@ mod tests {
             state: SessionState::Saved,
             used: String::new(),
             activity: 0.0,
-            picture: bmux_start_screen::Picture::default(),
+            tabs: Vec::new(),
             moves: None,
         };
         let screen = StartScreen::new(vec![session]);

@@ -1,6 +1,6 @@
 //! Sessions nobody has, to look at the start screen with.
 
-use bmux_start_screen::{Color, Pane, Picture, Session, SessionState, StartScreen, Text};
+use bmux_start_screen::{Color, Pane, Picture, Session, SessionState, StartScreen, Tab, Text};
 
 const INK: Color = Color(201, 209, 217);
 const DIM: Color = Color(98, 114, 128);
@@ -45,24 +45,42 @@ fn pane(area: [u16; 4], program: &str, rows: &[&[(&str, Color)]]) -> Pane {
     }
 }
 
-fn session(name: &str, place: &str, used: &str, activity: f32, panes: Vec<Pane>) -> Session {
+/// A tab: its workspace, name and panes.
+type Made<'a> = (&'a str, &'a str, Vec<Pane>);
+
+/// The first of `tabs` was used last.
+fn session(name: &str, place: &str, used: &str, activity: f32, tabs: Vec<Made<'_>>) -> Session {
+    let running = tabs
+        .iter()
+        .flat_map(|(_, _, panes)| panes)
+        .any(|pane| !pane.text.is_empty());
+    let mut tabs: Vec<_> = (0..)
+        .zip(tabs)
+        .map(|(later, (workspace, name, panes))| Tab {
+            workspace: workspace.into(),
+            name: name.into(),
+            later,
+            picture: Picture {
+                columns: COLUMNS,
+                rows: ROWS,
+                panes,
+            },
+        })
+        .collect();
+    tabs.sort_by(|a, b| a.workspace.cmp(&b.workspace));
     Session {
         id: name.into(),
         name: name.into(),
         place: place.into(),
-        state: if panes.iter().all(|pane| pane.text.is_empty()) {
-            SessionState::Saved
-        } else {
+        state: if running {
             SessionState::Running
+        } else {
+            SessionState::Saved
         },
         used: used.into(),
         activity,
         moves: None,
-        picture: Picture {
-            columns: COLUMNS,
-            rows: ROWS,
-            panes,
-        },
+        tabs,
     }
 }
 
@@ -396,45 +414,92 @@ fn all() -> Vec<Session> {
         ],
     );
     let bare = |area, program: &str| pane(area, program, &[]);
-    vec![
-        session(
+    let whole = |program: &str| vec![bare([0, 0, 128, 40], program)];
+    let work = vec![
+        (
             "bmux",
-            "~/GitHub/bmux",
-            "2 minutes ago",
-            0.75,
-            vec![editor(), tests, log],
+            "start screen",
+            vec![editor(), tests.clone(), log.clone()],
         ),
-        session(
-            "importer",
-            "~/work/importer",
-            "20 minutes ago",
-            1.0,
-            vec![agent, numbers],
+        ("importer", "agent", vec![agent.clone(), numbers.clone()]),
+        ("website", "dev", vec![web.clone(), shell.clone()]),
+        (
+            "bmux",
+            "tests",
+            vec![Pane {
+                columns: 128,
+                column: 0,
+                rows: 40,
+                ..tests
+            }],
         ),
-        session(
-            "website",
-            "~/website",
-            "an hour ago",
-            0.25,
-            vec![web, shell],
+        (
+            "bmux",
+            "history",
+            vec![Pane {
+                columns: 128,
+                column: 0,
+                row: 0,
+                rows: 40,
+                ..log
+            }],
         ),
-        session(
+        ("bmux", "notes", whole("nvim")),
+        ("importer", "database", whole("psql")),
+        ("importer", "logs", whole("tail")),
+        ("website", "shell", whole("zsh")),
+    ];
+    let other = vec![
+        ("", "importer", vec![agent, numbers]),
+        ("", "database", whole("psql")),
+        ("", "queue", whole("redis-cli")),
+    ];
+    let saved = vec![
+        (
             "api",
-            "~/work/api",
-            "saved yesterday",
-            0.0,
+            "server",
             vec![
                 bare([0, 0, 64, 40], "nvim"),
                 bare([64, 0, 64, 20], "cargo"),
                 bare([64, 20, 64, 20], "psql"),
             ],
         ),
+        ("api", "deploy", whole("terraform")),
+        ("journal", "today", whole("nvim")),
+        ("music", "player", whole("mpv")),
+        ("infrastructure", "cluster", whole("k9s")),
+        ("infrastructure", "state", whole("terraform")),
+        ("website", "design", whole("nvim")),
+    ];
+    vec![
+        session(
+            "bmux, importer +1",
+            "~/GitHub/bmux",
+            "2 minutes ago",
+            0.75,
+            work,
+        ),
+        session(
+            "importer, database +1",
+            "~/work/importer",
+            "20 minutes ago",
+            1.0,
+            other,
+        ),
+        session(
+            "website",
+            "~/website",
+            "an hour ago",
+            0.25,
+            vec![("", "website", vec![web, shell])],
+        ),
+        session("api, journal +3", "~/work/api", "yesterday", 0.0, saved),
         session(
             "notes",
             "~/notes",
-            "saved on Monday",
+            "3 days ago",
             0.0,
-            vec![bare([0, 0, 128, 40], "nvim")],
+            vec![("", "notes", whole("nvim"))],
         ),
     ]
 }

@@ -5,6 +5,7 @@ struct Sprite {
     @location(2) turn: vec4f,    // yaw, pitch; how far light spreads around it; picture brightness
     @location(3) color: vec4f,   // linear
     @location(4) more: vec4f,    // by kind
+    @location(5) seen: vec4f,    // how much of the ink is seen, from its top left corner
 }
 
 struct Point {
@@ -15,6 +16,7 @@ struct Point {
     @location(3) @interpolate(flat) color: vec4f,
     @location(4) @interpolate(flat) more: vec4f,
     @location(5) @interpolate(flat) opacity: f32,
+    @location(6) @interpolate(flat) seen: f32,
 }
 
 const CARD = 0.0;
@@ -45,7 +47,7 @@ fn place(sprite: Sprite, @builtin(vertex_index) index: u32) -> Point {
     let half = frame.size * 0.5;
     return Point(
         vec4f(world.x / half.x, -world.y / half.y, 0.5 * w, w),
-        local, sprite.size, sprite.turn, sprite.color, sprite.more, sprite.center.w,
+        local, sprite.size, sprite.turn, sprite.color, sprite.more, sprite.center.w, sprite.seen.x,
     );
 }
 
@@ -232,7 +234,7 @@ fn channel(uv: vec2f, across: vec2f, down: vec2f, in: Point, d: f32, soft: f32, 
     let line = floor(uv.y * 150.0);
     let slip = (noise(vec2f(line * 0.13, t * 23.0)) - 0.5) * 0.55 * bad * bad + (hash(vec2f(line, floor(t * 50.0))) - 0.5) * 0.05 * bad;
     let at = vec2f(uv.x + slip, fract(uv.y + bad * bad * 0.9));
-    let own = textureSampleGrad(picture, smoothly, clamp(at, vec2f(0.0), vec2f(1.0)), across, down).rgb;
+    let own = textureSampleGrad(picture, smoothly, clamp(at, vec2f(0.0), vec2f(1.0)) * in.seen, across, down).rgb;
     let light = dot(own, vec3f(0.30, 0.52, 0.18));
     // Dim things still show: an eye sees more shades than a beam has.
     let beam = pow(light, 0.72);
@@ -250,9 +252,9 @@ fn draw(in: Point) -> @location(0) vec4f {
     let half = in.size.xy * 0.5;
     let kind = in.size.w;
     let uv = in.local / in.size.xy + 0.5;
-    let across = dpdx(uv);
-    let down = dpdy(uv);
-    let ink = textureSample(picture, smoothly, uv);
+    let across = dpdx(uv) * in.seen;
+    let down = dpdy(uv) * in.seen;
+    let ink = textureSample(picture, smoothly, uv * in.seen);
     let radius = min(in.size.z, min(half.x, half.y));
     let d = box(in.local, half, radius);
     let soft = max(fwidth(d), 0.0001);
@@ -308,7 +310,7 @@ fn draw(in: Point) -> @location(0) vec4f {
         let push = rings(in.position.xy, 3.0, 0.42, 48.0);
         let at = vec2f(uv.x + stir * 0.022 + push.x * 0.012, depth + stir * 0.05 + push.y * 0.02);
         let far = max(box(in.local + vec2f(stir * 10.0, 0.0), half, 1.0), 0.0) / max(half.y * 0.10, 1.0);
-        let shown = textureSampleLevel(picture, smoothly, clamp(at, vec2f(0.0), vec2f(1.0)), 3.0 + 2.5 * deep).rgb;
+        let shown = textureSampleLevel(picture, smoothly, clamp(at, vec2f(0.0), vec2f(1.0)) * in.seen, 3.0 + 2.5 * deep).rgb;
         let within = exp(-far * far * 1.6);
         let edge = exp(-abs(box(in.local + vec2f(stir * 16.0, stir * 30.0), half, 1.0)) / (half.y * 0.09));
         let ends = smoothstep(half.y + in.turn.z, half.y * 0.6, abs(in.local.y)) * smoothstep(half.x + in.turn.z, half.x * 0.9, abs(in.local.x));

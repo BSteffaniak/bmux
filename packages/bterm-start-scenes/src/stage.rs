@@ -100,6 +100,8 @@ pub struct Sprite {
     pub color: [f32; 4],
     pub more: [f32; 4],
     pub ink: Option<Ink>,
+    /// How much of the ink's width and height is seen, from its top left corner.
+    pub seen: f32,
 }
 
 impl Sprite {
@@ -116,10 +118,11 @@ impl Sprite {
             color: [1.0; 4],
             more: [0.0; 4],
             ink: None,
+            seen: 1.0,
         }
     }
 
-    fn raw(&self) -> [f32; 20] {
+    fn raw(&self) -> [f32; 24] {
         let kind = match self.kind {
             Kind::Card => 0.0,
             Kind::Ink => 1.0,
@@ -155,6 +158,10 @@ impl Sprite {
             m1,
             m2,
             m3,
+            self.seen,
+            0.0,
+            0.0,
+            0.0,
         ]
     }
 }
@@ -420,7 +427,7 @@ impl Stage {
         let device = self.context.device();
         let queue = self.context.queue();
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(frame));
-        let raw: Vec<[f32; 20]> = sprites.iter().map(Sprite::raw).collect();
+        let raw: Vec<[f32; 24]> = sprites.iter().map(Sprite::raw).collect();
         let instances = (!raw.is_empty()).then(|| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
@@ -694,7 +701,8 @@ impl Pipelines {
         let whole =
             |fragment, blend| make(&finish, ["whole", fragment], 1, LIGHT, blend, &[], list);
         let attributes = wgpu::vertex_attr_array![
-            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4,
+            5 => Float32x4
         ];
         Self {
             copy: whole("copy", None),
@@ -715,7 +723,7 @@ impl Pipelines {
                 LIGHT,
                 Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 80,
+                    array_stride: 96,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &attributes,
                 })],

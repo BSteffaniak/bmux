@@ -3,9 +3,8 @@
 
 mod motion;
 mod screen;
+mod session;
 
 pub use motion::Spring;
-pub use screen::{
-    Always, Card, Color, Input, Outcome, Pane, Picture, Session, SessionState, StartScreen, Text,
-    Told,
-};
+pub use screen::{Always, Card, Input, Outcome, StartScreen, Told};
+pub use session::{Color, Pane, Picture, Session, SessionState, Tab, Text};

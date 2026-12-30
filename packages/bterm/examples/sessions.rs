@@ -3,24 +3,34 @@
 use std::collections::BTreeSet;
 
 use bterm::runtime_paths::{BtermPaths, RuntimeRoots};
-use bterm::sessions::{Found, running, saved};
+use bterm::sessions::{Found, Home, running, saved};
 
 fn print(found: &Found) {
-    let programs: Vec<_> = found
-        .picture
-        .panes
-        .iter()
-        .map(|pane| &pane.program)
-        .collect();
-    let name = found.name.as_deref().unwrap_or("-");
-    let kind = match &found.home {
-        bterm::sessions::Home::Running { .. } => "running",
-        bterm::sessions::Home::Saved { .. } => "saved",
-    };
-    println!(
-        "{kind:8} {name:12} {} windows, used {:?}, {programs:?} in {:?}",
-        found.clients, found.used, found.cwd
-    );
+    match &found.home {
+        Home::Running { build, .. } => {
+            let build = build.as_ref().map_or("no build", |(build, _)| &build[..8]);
+            println!("running  {build}  used {:?}", found.used());
+        }
+        Home::Saved { target, .. } => {
+            println!("saved    {}  used {:?}", &target[..8], found.used())
+        }
+    }
+    for tab in &found.tabs {
+        let programs: Vec<_> = tab
+            .picture
+            .panes
+            .iter()
+            .map(|pane| pane.program.as_str())
+            .collect();
+        println!(
+            "  {}/{}  {programs:?}  {} before it  {} windows  {:?}",
+            tab.workspace.as_deref().unwrap_or("-"),
+            tab.name.as_deref().unwrap_or("-"),
+            tab.later,
+            tab.clients,
+            tab.cwd
+        );
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -42,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             live.insert(identity.target_id()?);
             scopes.insert(identity.scope_id);
         }
-        server.sessions.iter().for_each(print);
+        server.session.iter().for_each(print);
     }
     println!("asked in {:?}", began.elapsed());
     for scope in scopes {
