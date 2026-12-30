@@ -49,6 +49,8 @@ impl Place {
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.dir.path())
             .env("NO_COLOR", "1")
+            // (Tests print days.)
+            .env("TZ", "UTC")
             .stdin(Stdio::null());
         command
     }

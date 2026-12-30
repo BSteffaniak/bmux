@@ -169,7 +169,7 @@ x
 > @s/p@1.2.3 missing
 > no-such-command-anywhere
 
-[127] sh: line 1: no-such-command-anywhere: command not found
+[127] sh: no-such-command-anywhere: not found
 ### ["x:y/z"]
 
 > @s/p@1.2.3 x:y/z

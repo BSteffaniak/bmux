@@ -153,10 +153,24 @@ fn all_cases(place: &Place, program: &str) -> String {
         let place = place.path("");
         let out = out.replace(place.to_str().unwrap(), "HOME/");
         // What the shell calls itself is its own.
-        let err = err.replace("/bin/sh: ", "sh: ");
+        let err = in_one_way(&err.replace("/bin/sh: ", "sh: "));
         writeln!(all, "### {case:?}\n{out}[{code}] {}", err.trim_end()).unwrap();
     }
     all
+}
+
+/// Each kind of `sh` has words of its own for a command that is not there.
+fn in_one_way(told: &str) -> String {
+    let line = |line: &str| {
+        let name = line.strip_prefix("sh: ")?.strip_suffix("not found")?;
+        let name = name.trim_end_matches("command ").strip_suffix(": ")?;
+        let name = name.rsplit(": ").next()?;
+        Some(format!("sh: {name}: not found"))
+    };
+    let lines = told
+        .lines()
+        .map(|one| line(one).unwrap_or_else(|| one.to_string()));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// The lists of texts in a JSON file, read by the engine itself.
@@ -537,6 +551,7 @@ fn signals_are_passed_on() {
 /// Ctrl-C in a terminal goes to all that runs there, so nothing passes it on once more.
 #[test]
 fn an_interrupt_of_the_terminal_comes_once() {
+    // (`exec`, as some kinds of `sh` stay and end by the signal themselves.)
     let place = Place::new("terminal");
     place.write(
         "p/count.js",
@@ -548,7 +563,7 @@ fn an_interrupt_of_the_terminal_comes_once() {
     place.write(
         "p/package.json",
         r#"{"scripts": {
-            "count": "node count.js",
+            "count": "exec node count.js",
             "die": "node -e \"console.log('ready'); setTimeout(() => {}, 100000)\"",
             "postdie": "echo more"
         }}"#,
