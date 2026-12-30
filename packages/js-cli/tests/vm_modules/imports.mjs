@@ -57,6 +57,15 @@ for (const [at, load] of loads.entries()) await load(`load ${at}`);
 await how("runInThisContext", () => vm.runInThisContext("import('z')", { importModuleDynamically: async (name) => { throw new Error(`asked ${name}`); } }));
 const inside = vm.runInContext("import('z').then((all) => all.default)", context, { importModuleDynamically: () => fine });
 console.log(await inside);
+const derived = ["eval(`import('in eval')`)", "(0, eval)(`import('in an indirect eval')`)", "Function(`return import('in a function')`)()", "eval('eval(`import(\"deep\")`)')"];
+for (const code of derived) {
+  await how("derived", () => new vm.Script(`${code}.then((all) => all.default)`, {
+    importModuleDynamically(name) {
+      console.log(name);
+      return fine;
+    },
+  }).runInThisContext());
+}
 const load = vm.compileFunction("return import(name)", ["name"], {
   importModuleDynamically(name, referrer, attributes) {
     console.log(name, referrer === load, attributes);

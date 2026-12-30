@@ -565,6 +565,7 @@ impl Runtime {
     /// `PerformEval` for indirect eval.
     pub(crate) fn indirect_eval(&mut self, s: JsStr) -> JsResult<Value> {
         let src = s.to_rust_string(&self.heap);
+        let placement = self.derived_placement();
         let arena = self.take_arena();
         let compiled = parse(
             &src,
@@ -575,12 +576,13 @@ impl Runtime {
             },
         )
         .and_then(|program| {
-            let mut c = Compiler::new(
+            let mut c = Compiler::placed(
                 &mut self.atoms,
                 &arena,
                 &src,
                 std::sync::Arc::from(src.as_str()),
                 std::sync::Arc::from("eval"),
+                placement,
             );
             c.compile_eval(&program, &[], false, false)
                 .map(FunctionCode::new)
@@ -689,7 +691,8 @@ impl Runtime {
             caller.new_target.clone(),
         );
         let (source, name) = (Arc::from(src.as_str()), Arc::from("eval"));
-        let mut c = Compiler::new(&mut self.atoms, arena, &src, source, name);
+        let placement = self.derived_placement();
+        let mut c = Compiler::placed(&mut self.atoms, arena, &src, source, name, placement);
         let compiled = c.compile_eval(&program, &outer, true, desc.this_in_env);
         drop(c);
         let code = match compiled {
@@ -812,12 +815,14 @@ impl Runtime {
             },
             _ => return self.syntax_error("invalid function body"),
         };
-        let mut c = Compiler::new(
+        let placement = self.derived_placement();
+        let mut c = Compiler::placed(
             &mut self.atoms,
             arena,
             &wrapped,
             std::sync::Arc::from(wrapped.as_str()),
             std::sync::Arc::from("anonymous"),
+            placement,
         );
         let compiled = c
             .compile_function(func, Some(crate::string::ConstStr::from("anonymous")))

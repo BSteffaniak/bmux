@@ -4,13 +4,14 @@ mod given;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub use given::{GivenModule, GivenState, Request};
 
 use super::ops::PropDesc;
 use super::{Frame, JsError, Ret, Runtime};
 use crate::atoms::symbols;
-use crate::bytecode::FunctionCode;
+use crate::bytecode::{FunctionCode, Placement};
 use crate::compiler::Compiler;
 use crate::heap::{Env, EnvSlots, Heap};
 use crate::module::{
@@ -1100,6 +1101,35 @@ impl Runtime {
         referrer.map_or_else(|| Rc::clone(&record.name), Rc::from)
     }
 
+    /// What the host knows the module or script by whose `code` runs.
+    fn current_referrer(&self, code: &FunctionCode) -> Rc<str> {
+        self.current_module().map_or_else(
+            || {
+                let placement = code.script.placement.as_ref();
+                let referrer = placement.and_then(|placement| placement.referrer.as_deref());
+                Rc::from(referrer.unwrap_or_else(|| code.script_name()))
+            },
+            |m| self.referrer_of(m),
+        )
+    }
+
+    /// For code that the script on top makes from a text: its `import()` is one of that script.
+    pub(super) fn derived_placement(&self) -> Option<Arc<Placement>> {
+        let code = &self.frames.last()?.code;
+        if let Some(placement) = &code.script.placement
+            && placement.referrer.is_some()
+            && placement.lines == 0
+            && placement.columns == 0
+            && self.current_module().is_none()
+        {
+            return Some(Arc::clone(placement));
+        }
+        Some(Arc::new(Placement {
+            referrer: Some(Arc::from(&*self.current_referrer(code))),
+            ..Placement::default()
+        }))
+    }
+
     fn current_module(&self) -> Option<usize> {
         let mut env = self.frames.last().and_then(|f| f.env);
         while let Some(e) = env {
@@ -1207,15 +1237,7 @@ impl Runtime {
             }
             Err(_) => return Value::Object(p),
         };
-        let module = self.current_module();
-        let referrer = module.map_or_else(
-            || {
-                let placement = code.script.placement.as_ref();
-                let referrer = placement.and_then(|placement| placement.referrer.as_deref());
-                Rc::from(referrer.unwrap_or_else(|| code.script_name()))
-            },
-            |m| self.referrer_of(m),
-        );
+        let referrer = self.current_referrer(code);
         let string_value = Value::string_in(&referrer, &mut self.heap);
         let mut data = vec![Value::Object(p), Value::String(spec), string_value];
         data.extend(attributes);

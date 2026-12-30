@@ -24,6 +24,14 @@ fine!
 1 load 5 true [Object: null prototype] {}
 runInThisContext rejected Error undefined asked z 
 fine
+in eval
+derived resolved 'fine'
+in an indirect eval
+derived resolved 'fine'
+in a function
+derived resolved 'fine'
+deep
+derived resolved 'fine'
 from a function true [Object: null prototype] {}
 a function resolved 'fine'
 ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING

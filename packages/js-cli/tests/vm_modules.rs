@@ -46,6 +46,17 @@ fn imports_are_answered_as_in_node() {
     check("imports.mjs", include_str!("vm_modules/imports.out"));
 }
 
+/// `import()` in what `eval` and `Function` make is one of the file that calls them.
+#[test]
+fn made_code_imports_as_its_maker() {
+    for file in ["derived.mjs", "derived.cjs"] {
+        assert_eq!(
+            run(&[file], ""),
+            "function function function function function function\n"
+        );
+    }
+}
+
 /// Also for threads and for programs that this one starts.
 #[test]
 fn only_the_option_makes_them_there() {
