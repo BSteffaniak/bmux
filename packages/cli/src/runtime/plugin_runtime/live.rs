@@ -5,6 +5,7 @@
 //! snapshot it resolved from: work already started finishes on the instance it
 //! started on, whatever the set becomes meanwhile.
 use super::ProductionPlugin;
+use super::event_queue::HeldEvents;
 use crate::runtime::plugin_kernel::HostFacts;
 use switchy_async::sync::watch;
 use switchy_thread::sync::{Arc, PoisonError, RwLock};
@@ -14,11 +15,16 @@ pub(in crate::runtime) type PluginSnapshot = Arc<Vec<ProductionPlugin>>;
 
 /// A host's current plugins, shared by everything that dispatches to them.
 #[derive(Clone)]
-pub(in crate::runtime) struct LivePlugins(watch::Sender<PluginSnapshot>);
+pub(in crate::runtime) struct LivePlugins(watch::Sender<PluginSnapshot>, HeldEvents);
 
 impl LivePlugins {
     pub fn new(plugins: Vec<ProductionPlugin>) -> Self {
-        Self(watch::channel(Arc::new(plugins)).0)
+        Self(watch::channel(Arc::new(plugins)).0, HeldEvents::default())
+    }
+
+    /// The events for those that are being changed.
+    pub const fn held_events(&self) -> &HeldEvents {
+        &self.1
     }
 
     /// The set as it is now. Later changes do not affect the snapshot.

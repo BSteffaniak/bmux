@@ -567,17 +567,23 @@ impl<'a> PluginHost<'a> {
             }
             (None, Some(installed)) => {
                 let next = self.load(installed, &plan).await?;
+                let started = next.clone();
+                let hold = self.live.held_events().hold(plugin_id);
                 match self.start(next, &plan, Moment::Running).await {
                     Ok(problem) => {
+                        hold.release(&started);
                         self.runs(plugin_id, problem);
                         self.announce();
                         Ok(Change::Started)
                     }
-                    Err(error) => self.nothing_runs(plugin_id, &format!("{error:#}")),
+                    Err(error) => {
+                        drop(started);
+                        self.nothing_runs(plugin_id, &format!("{error:#}"))
+                    }
                 }
             }
             (Some(running), Some(installed)) => {
-                self.replace(plugin_id, running, installed, &plan).await
+                Box::pin(self.replace(plugin_id, running, installed, &plan)).await
             }
         }
     }
@@ -603,19 +609,29 @@ impl<'a> PluginHost<'a> {
         let previous = running.registered.clone();
         let accepted = self.accepted_config(plugin_id);
         let refused = self.refusals.take(plugin_id);
+        // From here on nothing is lost: whichever version runs in the end gets
+        // what the running one had not begun with, and what comes meanwhile.
+        let hold = self.live.held_events().hold(plugin_id);
+        hold.take_over(&running);
         if let Err(reason) = self.stop(&running).await {
             return Ok(self.keep_stuck(running, reason));
         }
         drop(running);
+        let started = next.clone();
         let error = match self.start(next, plan, Moment::Running).await {
             Ok(problem) => {
+                hold.release(&started);
                 // With the settings of the configuration.
                 self.accepted.remove(plugin_id);
                 self.runs(plugin_id, problem);
                 self.announce();
                 return Ok(Change::Replaced);
             }
-            Err(error) => error,
+            Err(error) => {
+                // Nothing of it may be left when the one before starts again.
+                drop(started);
+                error
+            }
         };
         let error = format!("{error:#}");
         if self.stuck.contains_key(plugin_id) {
@@ -627,12 +643,17 @@ impl<'a> PluginHost<'a> {
         );
         let current = std::mem::replace(&mut self.config, accepted);
         let restored = match self.load(&previous, &before).await {
-            Ok(instance) => self.start(instance, &before, Moment::Running).await,
+            Ok(instance) => {
+                let again = instance.clone();
+                let restored = self.start(instance, &before, Moment::Running).await;
+                restored.map(|problem| (problem, again))
+            }
             Err(failed) => Err(failed),
         };
         self.config = current;
         match restored {
-            Ok(problem) => {
+            Ok((problem, again)) => {
+                hold.release(&again);
                 self.runs(plugin_id, problem);
                 if let Some(refused) = refused {
                     self.refusals.add(refused);

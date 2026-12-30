@@ -2726,7 +2726,8 @@ fn reaches_plugins(live_plugins: &LivePlugins, event: &ServerEvent) -> bool {
         kind: plugin_event_kind_from_server_event(event),
         payload: bmux_plugin_sdk::PluginEventPayload::Null,
     };
-    event_queue::is_received(&live_plugins.snapshot(), &kind) && !is_kept_from_plugins(event)
+    event_queue::is_received(&live_plugins.snapshot(), live_plugins.held_events(), &kind)
+        && !is_kept_from_plugins(event)
 }
 
 /// Whether no plugin gets `event`, also one that subscribes to everything: the
@@ -2754,13 +2755,21 @@ pub(super) async fn deliver_host_events(
                     count,
                     "events of the server were lost before plugins got them"
                 );
-                event_queue::queue_missed(&live_plugins.snapshot(), count);
+                event_queue::queue_missed(
+                    &live_plugins.snapshot(),
+                    live_plugins.held_events(),
+                    count,
+                );
                 continue;
             }
         };
         match plugin_event_from_server_event(&event) {
             Ok(event) => {
-                event_queue::queue_event(&live_plugins.snapshot(), event);
+                event_queue::queue_event(
+                    &live_plugins.snapshot(),
+                    live_plugins.held_events(),
+                    event,
+                );
             }
             Err(error) => warn!(%error, "server event does not reach plugins"),
         }

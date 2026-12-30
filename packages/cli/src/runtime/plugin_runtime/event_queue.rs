@@ -7,7 +7,7 @@
 use super::{RuntimeCommandState, current_command_state, dispatch_plugin_callback};
 use bmux_error::Result;
 use bmux_plugin_sdk::PluginEvent;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 use switchy_async::sync::{oneshot, watch};
 use switchy_log::{debug, warn};
@@ -16,6 +16,10 @@ use switchy_time::Instant;
 
 /// How many events wait for a busy plugin.
 const CAPACITY: usize = 256;
+
+/// How long events are kept for a plugin that is being changed. After that it is
+/// only told that it missed some, should it still start.
+const HOLDING: Duration = Duration::from_secs(60);
 
 /// How long a starting host waits for a plugin to handle an event about it.
 /// The plugin still handles it afterwards.
@@ -69,6 +73,131 @@ struct Queued {
     begun: Option<oneshot::Sender<()>>,
     /// Who waits for it to be handled. Such an event is never dropped.
     handled: Option<oneshot::Sender<std::result::Result<(), String>>>,
+}
+
+/// The events for plugins that are being started, replaced or restored, by
+/// plugin id: from the moment the running instance takes no more until the next
+/// one handled that it starts.
+#[derive(Clone, Default)]
+pub(in crate::runtime) struct HeldEvents(Arc<Mutex<BTreeMap<String, Holding>>>);
+
+struct Holding {
+    since: Instant,
+    queue: Queue,
+}
+
+impl Holding {
+    fn add(&mut self, event: &Arc<PluginEvent>, state: &Arc<Option<RuntimeCommandState>>) {
+        if self.since.elapsed() > HOLDING {
+            let late = self.queue.waiting.len();
+            self.queue.waiting.clear();
+            self.queue.miss(late as u64 + 1, Arc::clone(state));
+            return;
+        }
+        if self.queue.waiting.len() >= CAPACITY
+            && let Some(oldest) = self.queue.waiting.pop_front()
+        {
+            self.queue.miss(1, oldest.state);
+        }
+        self.queue.waiting.push_back(Queued {
+            event: Arc::clone(event),
+            state: Arc::clone(state),
+            begun: None,
+            handled: None,
+        });
+    }
+}
+
+impl Holding {
+    /// Put events that are older before those held, and the oldest away if that
+    /// is too many.
+    fn put_before(&mut self, older: VecDeque<Queued>, missed: Option<Missed>) {
+        if let Some(missed) = missed {
+            self.queue.miss(missed.count, missed.state);
+        }
+        let mut later = std::mem::replace(&mut self.queue.waiting, older);
+        self.queue.waiting.append(&mut later);
+        while self.queue.waiting.len() > CAPACITY
+            && let Some(oldest) = self.queue.waiting.pop_front()
+        {
+            self.queue.miss(1, oldest.state);
+        }
+    }
+}
+
+impl HeldEvents {
+    /// Change what is held for each plugin that is being changed, and name them.
+    fn each(&self, change: impl FnMut(&mut Holding)) -> Vec<String> {
+        let mut held = self.lock();
+        held.values_mut().for_each(change);
+        held.keys().cloned().collect()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Holding>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hold the events for `plugin_id` until what this returns is dropped.
+    pub fn hold(&self, plugin_id: &str) -> Hold {
+        let holding = Holding {
+            since: Instant::now(),
+            queue: Queue::default(),
+        };
+        self.lock().insert(plugin_id.to_owned(), holding);
+        Hold {
+            held: self.clone(),
+            plugin_id: plugin_id.to_owned(),
+        }
+    }
+}
+
+/// While this exists, no event reaches the plugin it was made for, except those
+/// that somebody waits for.
+pub(in crate::runtime) struct Hold {
+    held: HeldEvents,
+    plugin_id: String,
+}
+
+impl Hold {
+    /// Put what `plugin`, which stops, did not begin with before what is held.
+    pub fn take_over<T: EventTarget>(&self, plugin: &T) {
+        let (waiting, missed) = {
+            let mut queue = plugin.queue().lock();
+            let (left, awaited) = std::mem::take(&mut queue.waiting)
+                .into_iter()
+                .partition(|queued| queued.handled.is_none());
+            queue.waiting = awaited;
+            let left: VecDeque<Queued> = left;
+            (left, queue.missed.take())
+        };
+        if let Some(holding) = self.held.lock().get_mut(&self.plugin_id) {
+            holding.put_before(waiting, missed);
+        }
+    }
+
+    /// Give `plugin`, which now runs, what it receives of the held events.
+    pub fn release<T: EventTarget>(self, plugin: &T) {
+        let Some(Holding { queue: held, .. }) = self.held.lock().remove(&self.plugin_id) else {
+            return;
+        };
+        if let Some(missed) = held.missed
+            && plugin.receives(&PluginEvent::events_missed(missed.count))
+        {
+            miss(plugin, missed.count, &missed.state);
+        }
+        for queued in held.waiting {
+            if plugin.receives(&queued.event) {
+                enqueue(plugin, queued);
+            }
+        }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        // Released, or no instance runs that could take them.
+        self.held.lock().remove(&self.plugin_id);
+    }
 }
 
 /// A plugin that did not handle an event.
@@ -143,11 +272,22 @@ impl EventQueue {
     }
 }
 
-/// Queue `event` for every plugin that receives it, without waiting.
-pub(in crate::runtime) fn queue_event<T: EventTarget>(plugins: &[T], event: PluginEvent) {
+/// Queue `event` for every plugin that receives it, without waiting. Those in
+/// `held` get it when they are released.
+pub(in crate::runtime) fn queue_event<T: EventTarget>(
+    plugins: &[T],
+    held: &HeldEvents,
+    event: PluginEvent,
+) {
     let event = Arc::new(event);
     let state = Arc::new(current_command_state());
-    for plugin in plugins.iter().filter(|plugin| plugin.receives(&event)) {
+    let changing = held.each(|holding| holding.add(&event, &state));
+    let runs = |plugin: &&T| !changing.iter().any(|id| id == plugin.plugin_id());
+    for plugin in plugins
+        .iter()
+        .filter(runs)
+        .filter(|plugin| plugin.receives(&event))
+    {
         enqueue(
             plugin,
             Queued {
@@ -160,17 +300,31 @@ pub(in crate::runtime) fn queue_event<T: EventTarget>(plugins: &[T], event: Plug
     }
 }
 
-/// Whether a plugin receives `event`.
-pub(in crate::runtime) fn is_received<T: EventTarget>(plugins: &[T], event: &PluginEvent) -> bool {
-    plugins.iter().any(|plugin| plugin.receives(event))
+/// Whether a plugin receives `event`, or one may that is being changed.
+pub(in crate::runtime) fn is_received<T: EventTarget>(
+    plugins: &[T],
+    held: &HeldEvents,
+    event: &PluginEvent,
+) -> bool {
+    plugins.iter().any(|plugin| plugin.receives(event)) || !held.lock().is_empty()
 }
 
 /// Tell every plugin that handles events that up to `count` were lost before
 /// they reached the queues.
-pub(in crate::runtime) fn queue_missed<T: EventTarget>(plugins: &[T], count: u64) {
+pub(in crate::runtime) fn queue_missed<T: EventTarget>(
+    plugins: &[T],
+    held: &HeldEvents,
+    count: u64,
+) {
     let state = Arc::new(current_command_state());
     let told = PluginEvent::events_missed(count);
-    for plugin in plugins.iter().filter(|plugin| plugin.receives(&told)) {
+    let changing = held.each(|holding| holding.queue.miss(count, Arc::clone(&state)));
+    let runs = |plugin: &&T| !changing.iter().any(|id| id == plugin.plugin_id());
+    for plugin in plugins
+        .iter()
+        .filter(runs)
+        .filter(|plugin| plugin.receives(&told))
+    {
         miss(plugin, count, &state);
     }
 }
@@ -501,6 +655,11 @@ mod tests {
         }
     }
 
+    /// No plugin is being changed.
+    fn held() -> HeldEvents {
+        HeldEvents::default()
+    }
+
     const LONG: Duration = bmux_test_support::wait::HANG_GUARD;
 
     #[switchy_async::test]
@@ -529,9 +688,9 @@ mod tests {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].plugin_id, "hanging");
 
-        queue_event(&plugins, event("created"));
-        queue_event(&plugins, event("for-others"));
-        queue_event(&plugins, event("closed"));
+        queue_event(&plugins, &held(), event("created"));
+        queue_event(&plugins, &held(), event("for-others"));
+        queue_event(&plugins, &held(), event("closed"));
         plugins[1].until_got("closed").await;
         assert_eq!(plugins[1].got(), ["starting", "created", "closed"]);
         assert_eq!(plugins[0].got(), ["starting"]);
@@ -572,7 +731,7 @@ mod tests {
             // It hangs with this event or with one before it.
             for (waits, stuck) in [("settings", Stuck::Asked), ("earlier", Stuck::Earlier)] {
                 let (plugin, release) = Fake::hanging("hanging", waits);
-                queue_event(std::slice::from_ref(&plugin), event("earlier"));
+                queue_event(std::slice::from_ref(&plugin), &held(), event("earlier"));
                 let answer = ask_plugin(&plugin, event("settings"), limits).await;
                 assert_eq!(answer, Err(stuck));
                 drop(release);
@@ -587,7 +746,7 @@ mod tests {
             asked: Duration::from_secs(1),
         };
         let (plugin, release) = Fake::hanging("busy", "earlier");
-        queue_event(std::slice::from_ref(&plugin), event("earlier"));
+        queue_event(std::slice::from_ref(&plugin), &held(), event("earlier"));
         plugin.until_got("earlier").await;
         let answer = ask_plugin(&plugin, event("settings"), limits);
         let earlier = async {
@@ -601,7 +760,7 @@ mod tests {
 
         // A long limit for earlier work gives the event itself no more time.
         let (plugin, release) = Fake::hanging("hanging", "settings");
-        queue_event(std::slice::from_ref(&plugin), event("earlier"));
+        queue_event(std::slice::from_ref(&plugin), &held(), event("earlier"));
         let started = Instant::now();
         let answer = ask_plugin(&plugin, event("settings"), limits).await;
         assert_eq!(answer, Err(Stuck::Asked));
@@ -617,7 +776,7 @@ mod tests {
         };
         for hangs in ["earlier", "settings"] {
             let (plugin, release) = Fake::hanging("busy", hangs);
-            queue_event(std::slice::from_ref(&plugin), event("earlier"));
+            queue_event(std::slice::from_ref(&plugin), &held(), event("earlier"));
             let (stop, stopping) = watch::channel(false);
             let started = Instant::now();
             let answer = ask_plugin_until(stopping, &plugin, event("settings"), limits);
@@ -631,7 +790,7 @@ mod tests {
 
             // It is not given up: it still hears of what comes, the stop too.
             release.send(()).unwrap();
-            queue_event(std::slice::from_ref(&plugin), event("later"));
+            queue_event(std::slice::from_ref(&plugin), &held(), event("later"));
             plugin.until_got("later").await;
             assert_eq!(plugin.got(), ["earlier", "settings", "later"]);
         }
@@ -642,7 +801,7 @@ mod tests {
         let plugins = [Fake::failing("first", "7"), Fake::new("second")];
         let names: Vec<String> = (0..100).map(|number| number.to_string()).collect();
         for name in &names {
-            queue_event(&plugins, event(name));
+            queue_event(&plugins, &held(), event(name));
         }
         for plugin in &plugins {
             plugin.until_got("99").await;
@@ -654,13 +813,13 @@ mod tests {
     async fn a_full_queue_loses_its_oldest_events_only() {
         let (plugin, release) = Fake::hanging("slow", "first");
         let plugins = [plugin];
-        queue_event(&plugins, event("first"));
+        queue_event(&plugins, &held(), event("first"));
         plugins[0].until_got("first").await;
         // Somebody waits for this one, so it stays.
         let awaited = dispatch_event(&plugins, event("awaited"), LONG);
         let rest = async {
             for number in 0..CAPACITY + 10 {
-                queue_event(&plugins, event(number.to_string()));
+                queue_event(&plugins, &held(), event(number.to_string()));
             }
             assert_eq!(plugins[0].queue.lock().waiting.len(), CAPACITY);
             release.send(()).unwrap();
@@ -689,15 +848,15 @@ mod tests {
             ..plugin
         };
         let plugins = [plugin];
-        queue_event(&plugins, event("first"));
+        queue_event(&plugins, &held(), event("first"));
         plugins[0].until_got("first").await;
         for number in 0..=CAPACITY {
-            queue_event(&plugins, event(number.to_string()));
+            queue_event(&plugins, &held(), event(number.to_string()));
         }
         first.send(()).unwrap();
         plugins[0].until_got("missed 1").await;
         for number in 1..=2 {
-            queue_event(&plugins, event((CAPACITY + number).to_string()));
+            queue_event(&plugins, &held(), event((CAPACITY + number).to_string()));
         }
         release.send(()).unwrap();
         plugins[0].until_got(&(CAPACITY + 2).to_string()).await;
@@ -709,19 +868,86 @@ mod tests {
     #[switchy_async::test]
     async fn events_lost_before_the_queues_are_news_to_an_idle_plugin_too() {
         let plugins = [Fake::new("idle")];
-        queue_missed(&plugins, 5);
+        queue_missed(&plugins, &held(), 5);
         plugins[0].until_got("missed 5").await;
-        queue_event(&plugins, event("later"));
+        queue_event(&plugins, &held(), event("later"));
         plugins[0].until_got("later").await;
         assert_eq!(plugins[0].got(), ["missed 5", "later"]);
+    }
+
+    #[switchy_async::test]
+    async fn a_replaced_plugins_events_wait_for_the_next_one() {
+        let held = HeldEvents::default();
+        let (old, release) = Fake::hanging("changed", "begun");
+        let plugins = [old, Fake::new("other")];
+        for name in ["begun", "left"] {
+            queue_event(&plugins, &held, event(name));
+        }
+        plugins[0].until_got("begun").await;
+
+        let hold = held.hold("changed");
+        hold.take_over(&plugins[0]);
+        queue_event(&plugins, &held, event("while-changing"));
+        queue_event(&plugins, &held, event("for-others"));
+        plugins[1].until_got("while-changing").await;
+        release.send(()).unwrap();
+        dispatch_stopping_event(&plugins[..1]).await;
+        assert_eq!(plugins[0].got(), ["begun", "bmux.core/server_stopping"]);
+
+        // It is there already, but gets nothing until it handled its start.
+        let next = [Fake::new("changed")];
+        queue_event(&next, &held, event("early"));
+        assert_eq!(dispatch_event(&next, event("starting"), LONG).await, []);
+        hold.release(&next[0]);
+        queue_event(&next, &held, event("later"));
+        next[0].until_got("later").await;
+        assert_eq!(
+            next[0].got(),
+            ["starting", "left", "while-changing", "early", "later"]
+        );
+    }
+
+    #[switchy_async::test]
+    async fn what_no_longer_fits_or_waits_too_long_is_missed() {
+        let held = HeldEvents::default();
+        let none: [Fake; 0] = [];
+        let hold = held.hold("changed");
+        for number in 0..CAPACITY + 2 {
+            queue_event(&none, &held, event(number.to_string()));
+        }
+        let next = Fake::new("changed");
+        hold.release(&next);
+        next.until_got(&(CAPACITY + 1).to_string()).await;
+        assert_eq!(next.got()[..2], ["missed 2", "2"]);
+
+        // A change that hangs keeps nothing but the number.
+        let hold = held.hold("changed");
+        queue_event(&none, &held, event("early"));
+        if let Some(holding) = held.lock().get_mut("changed") {
+            holding.since = Instant::now()
+                .checked_sub(2 * HOLDING)
+                .expect("a clock that began long ago");
+        }
+        queue_event(&none, &held, event("late"));
+        assert!(held.lock()["changed"].queue.waiting.is_empty());
+        let next = Fake::new("changed");
+        hold.release(&next);
+        next.until_got("missed 2").await;
+    }
+
+    #[switchy_async::test]
+    async fn nothing_is_kept_for_a_plugin_that_did_not_start() {
+        let held = HeldEvents::default();
+        drop(held.hold("changed"));
+        assert!(held.lock().is_empty());
     }
 
     #[switchy_async::test]
     async fn nothing_follows_the_stopping_event() {
         let plugins = [Fake::new("stopping")];
         dispatch_stopping_event(&plugins).await;
-        queue_missed(&plugins, 1);
-        queue_event(&plugins, event("late"));
+        queue_missed(&plugins, &held(), 1);
+        queue_event(&plugins, &held(), event("late"));
         let failures = dispatch_event(&plugins, event("later"), LONG).await;
         assert_eq!(failures[0].reason, "it takes no more events");
         assert_eq!(plugins[0].got(), ["bmux.core/server_stopping"]);
