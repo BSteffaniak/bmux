@@ -741,7 +741,8 @@ pub trait ModuleLoader {
     }
     /// Whether the module at `url` and what it imports can be had without waiting for the
     /// network (asking starts to load them beside the page). An `import()` of one that cannot
-    /// waits until [`JsEngine::retry_imports`]. The default never waits.
+    /// waits until [`JsEngine::retry_imports`]. The default never waits. Only `bmux_js` asks:
+    /// `QuickJS` needs the source at once, so there an `import()` holds the page until it is loaded.
     fn is_ready_in(&self, realm: RealmId, url: &str) -> bool {
         let _ = (realm, url);
         true

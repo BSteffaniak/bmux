@@ -422,8 +422,10 @@ fn an_import_map_does_not_wait_for_stylesheets() {
     assert_eq!(log(&document), "");
 }
 
+/// (`import()` waits with `bmux_js` only: QuickJS needs the source of a module at once.)
 #[test]
 fn inserted_scripts_and_imports_wait_beside_the_page() {
+    let imports_wait = cfg!(feature = "bmux_js");
     let site = Site::new(
         &[
             ("a.js", "log('a')"),
@@ -455,19 +457,29 @@ fn inserted_scripts_and_imports_wait_beside_the_page() {
     });
     let so_far = log(&document);
     assert!(so_far.starts_with("after"), "{so_far}");
-    for word in ["loaded a.js", "loaded b.js", "dep", "lazy", "complete"] {
+    for word in ["loaded a.js", "loaded b.js", "complete"] {
         assert!(!so_far.contains(word), "{word} in {so_far}");
+    }
+    for word in ["dep", "lazy"] {
+        assert_eq!(so_far.contains(word), !imports_wait, "{word} in {so_far}");
     }
     assert!(document.is_loading().unwrap());
     site.release("dep.js");
-    settle(&document, |document| log(document).ends_with("dep lazy"));
+    if imports_wait {
+        settle(&document, |document| log(document).ends_with("dep lazy"));
+    }
     site.release("a.js");
     settle(&document, is_quiet);
     let end = log(&document);
     let place = |word: &str| end.find(word).unwrap_or_else(|| panic!("{word} in {end}"));
     assert!(place(" a ") < place(" b "), "{end}");
     assert!(place(" b ") < place("complete"), "{end}");
-    assert!(site.blocking().is_empty(), "{:?}", site.blocking());
+    let waited_for: &[&str] = if imports_wait {
+        &[]
+    } else {
+        &["lazy.js", "dep.js"]
+    };
+    assert_eq!(site.blocking(), waited_for);
 }
 
 #[test]
