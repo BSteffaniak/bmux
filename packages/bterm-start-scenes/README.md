@@ -14,3 +14,10 @@ sessions:
 cargo run --release -p bterm_start_scenes --example start_screen -- --shots DIR
 cargo run --release -p bterm_start_scenes --example start_screen
 ```
+
+## Letters
+
+Words are set in [Outfit](https://github.com/Outfitio/Outfit-Fonts) (SIL Open Font
+License, `assets/OFL.txt`), so that they look the same on every system. `assets`
+has four fixed weights cut from its variable font with `fonttools`, without the
+letters outside Latin: 200 (used as 300), 400, 500 and 600.

@@ -9,6 +9,15 @@ use bmux_start_screen::{Color, Pane, Picture};
 
 /// The letters of the panes, which bterm brings along.
 const CODE: &str = "bterm code";
+/// The letters of everything else: Outfit, in the weights that are used (see `README.md`). What
+/// it has no letters for comes from the system's fonts.
+const WORDS: &str = "bterm words";
+const OUTFIT: [(f32, &[u8]); 4] = [
+    (300.0, include_bytes!("../assets/Outfit-200.ttf")),
+    (400.0, include_bytes!("../assets/Outfit-400.ttf")),
+    (500.0, include_bytes!("../assets/Outfit-500.ttf")),
+    (600.0, include_bytes!("../assets/Outfit-600.ttf")),
+];
 
 /// Pixels on the GPU to draw with.
 #[derive(Clone, Debug)]
@@ -71,6 +80,13 @@ impl Pen {
             };
             fonts.register(CODE, data, weight, italic);
         }
+        for (weight, font) in OUTFIT {
+            let data = FontData {
+                data: Arc::from(font),
+                index: 0,
+            };
+            fonts.register(WORDS, data, weight, false);
+        }
         Self {
             fonts: Arc::new(fonts),
         }
@@ -84,7 +100,7 @@ impl Pen {
 
     /// `text` in white, its baseline three quarters down.
     pub fn words(&self, text: &str, set: Type) -> Pixels {
-        let font = format!("{} {}px \"Avenir Next\", system-ui", set.weight, set.pixels);
+        let font = format!("{} {}px \"{WORDS}\", system-ui", set.weight, set.pixels);
         let tracking = format!("{}px", set.pixels * set.tracking);
         let dress = |canvas: &mut Canvas2d| {
             canvas.set_font(&font);
