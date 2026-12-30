@@ -803,7 +803,7 @@ mod tests {
             bmux_plugin::PluginManifest::from_toml_str(crate::declaration::PLUGIN_MANIFEST)
                 .expect("manifest should parse");
         assert_eq!(manifest.id, "example.native");
-        assert_eq!(manifest.commands.len(), 14);
+        assert_eq!(manifest.commands.len(), 15);
         let declaration = manifest.to_declaration().expect("manifest should validate");
         assert_eq!(declaration.id.as_str(), "example.native");
     }
