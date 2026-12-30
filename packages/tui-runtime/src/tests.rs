@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use bmux_tui::event::Event;
 
+use crate::clock::{ManualClock, RuntimeClock};
 use crate::{
     Command, CommandKey, HeadlessPresenter, LatestSendOutcome, Lifecycle, MessageKey, Program,
     Runtime, RuntimeConfig, RuntimeEvent, Subscription, SubscriptionKey, TimerId, Update,
@@ -1057,6 +1058,8 @@ async fn replacement_suppresses_stale_command_completion() {
 
 struct CadenceProgram {
     updates: usize,
+    clock: ManualClock,
+    frame_interval: Duration,
 }
 
 impl Program for CadenceProgram {
@@ -1068,6 +1071,8 @@ impl Program for CadenceProgram {
             self.updates += 1;
         }
         Ok(if self.updates == 100 {
+            // The frame of the flood comes due.
+            self.clock.advance(self.frame_interval);
             Update {
                 lifecycle: Lifecycle::Exit,
                 ..Update::redraw()
@@ -1080,22 +1085,31 @@ impl Program for CadenceProgram {
 
 #[switchy_async::test]
 async fn redraw_flood_is_coalesced_by_cadence() {
+    let frame_interval = Duration::from_millis(10);
     let config = RuntimeConfig {
         reliable_capacity: 128,
-        frame_interval: Some(Duration::from_millis(10)),
+        // A frame could follow every update, so only the interval holds them back.
+        messages_per_turn: 1,
+        frame_interval: Some(frame_interval),
         ..RuntimeConfig::default()
     };
-    let (runtime, handle) = Runtime::new(
-        CadenceProgram { updates: 0 },
-        HeadlessPresenter::default(),
-        config,
-    );
+    // The clock stands still during the flood, however long the updates take on a busy machine.
+    let clock = ManualClock::new();
+    let program = CadenceProgram {
+        updates: 0,
+        clock: clock.clone(),
+        frame_interval,
+    };
+    let (runtime, handle) = Runtime::new_with(config, RuntimeClock::Manual(clock), |_handle| {
+        (program, HeadlessPresenter::default())
+    });
     for () in [(); 100] {
         handle.try_send(()).expect("configured queue fits flood");
     }
     let output = runtime_output(runtime.run().await);
     assert_eq!(output.program.updates, 100);
-    assert!(output.stats.frames_presented <= 2);
+    // One before the interval has begun, one at its end.
+    assert_eq!(output.stats.frames_presented, 2);
     assert!(output.stats.redraw_coalesced > 0);
 }
 
