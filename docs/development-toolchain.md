@@ -102,6 +102,13 @@ behaves the same whatever GPU the machine has, and never waits for one. To test 
 real hardware, set `VK_DRIVER_FILES` to its driver, or `BMUX_GPU_TESTS=hardware` to
 load every driver. `cargo test` runs no setup script and loads them all.
 
+The same script stops every Unix nextest run if the process umask allows group
+or other write bits (such as Ubuntu's default `0002`), because build output and
+test directories created under that umask are rejected by bmux's protected-path
+checks. Nextest runs setup scripts after Cargo finishes building and before any
+tests execute; the message tells the caller to use `umask 022` and remove
+group/other write bits from `${CARGO_TARGET_DIR:-target}`.
+
 ## CI and native platforms
 
 The reusable `rust-version.yml` workflow evaluates the exact Rust version from

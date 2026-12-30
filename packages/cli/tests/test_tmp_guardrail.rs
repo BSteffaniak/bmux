@@ -245,20 +245,29 @@ fn nextest_setup_stops_for_a_group_or_world_writable_umask() {
     let script = workspace_root().join("scripts/nextest-test-tmpdir.sh");
     let root = bmux_test_tmp::scratch_dir("nextest-setup-guard");
     let env_file = root.join("nextest.env");
-    let run = |umask: &str| {
-        std::process::Command::new("sh")
+    let run = |umask: &str, target_dir: Option<&str>| {
+        let mut command = std::process::Command::new("sh");
+        command
             .arg("-c")
             .arg("umask \"$1\" && exec \"$2\"")
             .arg("sh")
             .arg(umask)
             .arg(&script)
             .env("NEXTEST_ENV", &env_file)
-            .env("BMUX_TEST_TMP_ROOT", &root)
-            .output()
-            .expect("run nextest setup script")
+            .env("BMUX_TEST_TMP_ROOT", &root);
+        match target_dir {
+            Some(dir) => command.env("CARGO_TARGET_DIR", dir),
+            None => command.env_remove("CARGO_TARGET_DIR"),
+        };
+        command.output().expect("run nextest setup script")
     };
-    for umask in ["0002", "0000"] {
-        let refused = run(umask);
+    for (umask, target_dir, expected_target) in [
+        ("0002", None, "target"),
+        ("0007", Some("/custom/target"), "/custom/target"),
+        ("0020", None, "target"),
+        ("0000", None, "target"),
+    ] {
+        let refused = run(umask, target_dir);
         assert!(
             !refused.status.success(),
             "setup accepted umask {umask}: {}",
@@ -269,16 +278,23 @@ fn nextest_setup_stops_for_a_group_or_world_writable_umask() {
         assert_eq!(stderr.lines().count(), 1, "one message: {stderr}");
         assert!(stderr.contains(&format!("umask {umask}")), "{stderr}");
         assert!(stderr.contains("umask 022"), "{stderr}");
+        assert!(
+            stderr.contains(&format!("chmod -R go-w {expected_target}")),
+            "{stderr}"
+        );
         assert!(!env_file.exists(), "refused run wrote NEXTEST_ENV");
     }
 
-    let accepted = run("0022");
-    assert!(
-        accepted.status.success(),
-        "setup refused umask 0022: {}",
-        String::from_utf8_lossy(&accepted.stderr)
-    );
-    let env = std::fs::read_to_string(&env_file).expect("setup wrote NEXTEST_ENV");
-    assert!(env.contains("TMPDIR="), "{env}");
-    assert!(env.contains("BMUX_EXECUTABLE_DIGEST_CACHE="), "{env}");
+    for umask in ["0022", "0077"] {
+        let _ = std::fs::remove_file(&env_file);
+        let accepted = run(umask, None);
+        assert!(
+            accepted.status.success(),
+            "setup refused umask {umask}: {}",
+            String::from_utf8_lossy(&accepted.stderr)
+        );
+        let env = std::fs::read_to_string(&env_file).expect("setup wrote NEXTEST_ENV");
+        assert!(env.contains("TMPDIR="), "{env}");
+        assert!(env.contains("BMUX_EXECUTABLE_DIGEST_CACHE="), "{env}");
+    }
 }
