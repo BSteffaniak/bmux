@@ -64,13 +64,19 @@ impl Runtime {
             _ => self.find(start, key, Some("set")),
         };
         let is_open = !is_primitive && self.heap.obj(self.behind(start)).extensible();
+        let is_module = !is_primitive
+            && matches!(
+                self.heap.obj(self.behind(start)).kind,
+                crate::object::ObjectKind::Namespace(_)
+            );
         let message = match found {
             Found::Trap => format!("'set' on proxy: trap returned falsish for property '{name}'"),
             Found::Property(p) if p.is_accessor() => {
                 let object = self.object_text(base);
                 format!("Cannot set property {name} of {object} which has only a getter")
             }
-            Found::Property(p) if p.writable == Some(false) || is_open => {
+            // (The exports of modules look as if they could be written.)
+            Found::Property(p) if p.writable == Some(false) || is_open || is_module => {
                 let kind = if self.is_callable(base) {
                     "function"
                 } else {

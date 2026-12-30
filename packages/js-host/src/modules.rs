@@ -457,6 +457,10 @@ impl State {
                 .strip_suffix(CHEAP)
                 .map_or((name, &[][..]), |name| (name, builtins::costly(name)));
             let names = builtins::names(name).unwrap_or_default();
+            if name == "vm" && self.threads.like.vm_modules {
+                let names = format!("{names} {}", builtins::contexts::MODULES);
+                return Ok(builtins::as_module(&names, without));
+            }
             return Ok(builtins::as_module(names, without));
         }
         if let Some(rest) = name.strip_prefix(DATA) {
@@ -566,6 +570,9 @@ pub fn import_meta(state: &Rc<State>, rt: &mut Runtime, meta: Gc, name: &str) ->
         let key = rt.key(key);
         rt.create_data_property(meta, key, value).map(|_| ())
     };
+    if name.starts_with(builtins::contexts::OWN) {
+        return builtins::contexts::meta_of_own(state, rt, meta, name);
+    }
     if let Some(module) = name.strip_prefix(BUILTIN) {
         rt.hide_in_stacks(name);
         let name = module.strip_suffix(CHEAP).unwrap_or(module);

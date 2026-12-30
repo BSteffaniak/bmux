@@ -588,7 +588,14 @@ out of it, to everything the program may do. To hold a script back, restrict the
 - `breakOnSigint` changes nothing: Ctrl-C ends the program.
 - `filename` names the script, whatever its `//# sourceURL` says.
 - `compileFunction` refuses two parameters of the same name.
-- `SourceTextModule` and `SyntheticModule` are missing, as in Node without its option for them.
+- `Module`, `SourceTextModule` and `SyntheticModule` are only there with Node's option
+  `--experimental-vm-modules` (`HostOptions::vm_modules`), which also makes
+  `importModuleDynamically` work as a function. They say nothing about being experimental.
+  - `createCachedData` returns an empty `Buffer`, and `cachedData` is ignored.
+  - `evaluate()` again after a timeout gives a rejected promise, and `error` is that error. In Node
+    the promise never ends.
+  - The steps of a synthetic module have the module as `this`.
+  - Modules of a context are freed with it, and those without a context never.
 - What `DONT_CONTEXTIFY` makes is never freed. Other contexts are once nothing refers to them.
 - Each run of a `Script` has template objects of its own (what a tag gets first), also a second run in
   the same context.

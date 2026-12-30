@@ -1,0 +1,71 @@
+linker sync rejected Error undefined sync 
+linking 1
+error threw Error ERR_VM_MODULE_STATUS Module status must be errored
+link rejected Error ERR_VM_MODULE_STATUS Module status must be unlinked 
+evaluate rejected Error ERR_VM_MODULE_STATUS Module status must be one of linked, evaluated, or errored 
+namespace threw Error ERR_VM_MODULE_STATUS Module status must not be unlinked or linking
+linker async rejected Error undefined async 
+errored 2
+error gave 'async'
+link rejected Error ERR_VM_MODULE_STATUS Module status must be unlinked 
+evaluate rejected Error ERR_VM_MODULE_STATUS Module status must be one of linked, evaluated, or errored 
+namespace threw Error ERR_VM_MODULE_STATUS Module status must not be unlinked or linking
+linker foreign rejected Error ERR_VM_MODULE_DIFFERENT_CONTEXT Linked modules must use the same context 
+errored 2
+error gave 'Linked modules must use the same context'
+link rejected Error ERR_VM_MODULE_STATUS Module status must be unlinked 
+evaluate rejected Error ERR_VM_MODULE_STATUS Module status must be one of linked, evaluated, or errored 
+namespace threw Error ERR_VM_MODULE_STATUS Module status must not be unlinked or linking
+linker nothing rejected Error ERR_VM_MODULE_NOT_MODULE Provided module is not an instance of Module 
+errored 2
+error gave 'Provided module is not an instance of Module'
+link rejected Error ERR_VM_MODULE_STATUS Module status must be unlinked 
+evaluate rejected Error ERR_VM_MODULE_STATUS Module status must be one of linked, evaluated, or errored 
+namespace threw Error ERR_VM_MODULE_STATUS Module status must not be unlinked or linking
+linker failed rejected Error ERR_VM_MODULE_LINK_FAILURE request for 'a' resolved to an errored module (failed)
+errored 2
+error gave "request for 'a' resolved to an errored module"
+link rejected Error ERR_VM_MODULE_STATUS Module status must be unlinked 
+evaluate rejected Error ERR_VM_MODULE_STATUS Module status must be one of linked, evaluated, or errored 
+namespace threw Error ERR_VM_MODULE_STATUS Module status must not be unlinked or linking
+linker namespace rejected Error ERR_VM_MODULE_NOT_MODULE Provided module is not an instance of Module 
+errored 2
+error gave 'Provided module is not an instance of Module'
+link rejected Error ERR_VM_MODULE_STATUS Module status must be unlinked 
+evaluate rejected Error ERR_VM_MODULE_STATUS Module status must be one of linked, evaluated, or errored 
+namespace threw Error ERR_VM_MODULE_STATUS Module status must not be unlinked or linking
+SyntaxError
+unlinked
+another try resolved undefined
+linked
+deep resolved undefined
+[ [ 'inner', true, false ], [ 'deep', false, true ] ] linked
+deep failure rejected Error undefined deep 
+errored linking
+linked linked
+b runs
+a runs
+b a evaluated
+linkRequests threw TypeError ERR_MODULE_LINK_MISMATCH Expected 2 modules, got 0
+linkRequests threw TypeError ERR_INVALID_ARG_TYPE The "modules" argument must be an instance of Array. Received type number (5)
+linkRequests threw Error ERR_VM_MODULE_NOT_MODULE Provided module is not an instance of Module
+linkRequests of others threw Error ERR_VM_MODULE_DIFFERENT_CONTEXT Linked modules must use the same context
+linkRequests gave undefined
+unlinked
+instantiate gave undefined
+linked
+instantiate again threw Error ERR_VM_MODULE_STATUS Module status must be unlinked
+linkRequests again threw Error ERR_VM_MODULE_STATUS Module status must be unlinked
+link rejected Error ERR_VM_MODULE_ALREADY_LINKED Module has already been linked 
+3
+others are not linked threw Error ERR_VM_MODULE_LINK_FAILURE request for 'zz' can not be resolved on module 'other' that is not linked
+unlinked unlinked
+empty threw Error ERR_VM_MODULE_LINK_FAILURE module is not linked
+user gave undefined
+linked linked
+false true
+false true
+1 evaluated
+linked true made
+ReferenceError Export 'nope' is not defined in module
+later [Module: null prototype] { default: 'later', x: 5 } 5 6 false true evaluated

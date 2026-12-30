@@ -29,6 +29,8 @@ pub struct Call {
     pub heap_mb: u32,
     /// Options for tests, whichever file runs: names and values in turn.
     pub tests: Vec<String>,
+    /// `vm` has its classes for modules.
+    pub vm_modules: bool,
     /// `--permission` and what belongs to it, which `bmux js` understands as they are.
     pub access: Vec<OsString>,
 }
@@ -79,6 +81,8 @@ enum Flag {
     Tests,
     /// It is about tests.
     Test,
+    /// `vm` has modules.
+    Modules,
     Watch,
     /// `--watch` clears no terminal.
     KeepOutput,
@@ -148,6 +152,7 @@ fn kind(name: &str) -> Kind {
         | "--experimental-test-isolation"
         | "--test-global-setup"
         | "--test-shard" => Kind::Value(Valued::Test),
+        "--experimental-vm-modules" => Kind::Flag(Flag::Modules),
         "--watch" => Kind::Flag(Flag::Watch),
         "--watch-preserve-output" => Kind::Flag(Flag::KeepOutput),
         "--watch-path" => Kind::Value(Valued::WatchPath),
@@ -323,6 +328,7 @@ struct Reader {
     heap_mb: u32,
     is_tests: bool,
     tests: Vec<String>,
+    vm_modules: bool,
     access: Vec<OsString>,
     watches: bool,
     /// Its arguments come last.
@@ -444,6 +450,7 @@ impl Reader {
                 Flag::Access => self.access.push(name.into()),
                 Flag::Tests => self.is_tests = true,
                 Flag::Test => self.tests.extend([name, String::new()]),
+                Flag::Modules => self.vm_modules = true,
                 Flag::Watch => self.watches = true,
                 Flag::KeepOutput => self.watch.keeps_output = true,
             },
@@ -612,6 +619,7 @@ pub fn parse(arguments: &[OsString], variable: Option<&str>) -> Result<Call, Str
         flags: reader.flags,
         heap_mb: reader.heap_mb,
         tests: reader.tests,
+        vm_modules: reader.vm_modules,
         access: reader.access,
     })
 }
@@ -848,7 +856,6 @@ mod tests {
         let given = [
             "--enable-source-maps",
             "--trace-uncaught",
-            "--experimental-vm-modules",
             "--experimental-strip-types",
             "--no-experimental-require-module",
             "--stack-size=2000",

@@ -1,7 +1,11 @@
 //! ES module loading, linking and evaluation.
 
+mod given;
+
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+pub use given::{GivenModule, GivenState, Request};
 
 use super::ops::PropDesc;
 use super::{Frame, JsError, Ret, Runtime};
@@ -46,6 +50,11 @@ impl Status {
 
 /// One module.
 pub struct ModuleRecord {
+    realm: u32,
+    /// The host gave it ([`given`]).
+    is_given: bool,
+    /// What runs in place of the code of a synthetic module.
+    steps: Option<Value>,
     name: Rc<str>,
     pub(crate) code: Rc<FunctionCode>,
     pub(crate) info: ModuleInfo,
@@ -72,6 +81,65 @@ pub struct ModuleRecord {
     pending_deps: usize,
 }
 
+impl ModuleRecord {
+    const fn new(
+        realm: u32,
+        index: usize,
+        name: Rc<str>,
+        code: Rc<FunctionCode>,
+        info: ModuleInfo,
+    ) -> Self {
+        Self {
+            realm,
+            is_given: false,
+            steps: None,
+            name,
+            code,
+            info,
+            requested: Vec::new(),
+            env: None,
+            namespace: None,
+            meta: None,
+            status: Status::Loading,
+            imports: Vec::new(),
+            error: None,
+            dfs_index: 0,
+            dfs_ancestor: 0,
+            cycle_root: index,
+            async_order: None,
+            top_level: None,
+            async_parents: Vec::new(),
+            pending_deps: 0,
+        }
+    }
+
+    fn mark(&self, heap: &mut Heap) {
+        for g in [self.env, self.namespace, self.meta, self.top_level]
+            .into_iter()
+            .flatten()
+        {
+            heap.mark(g);
+        }
+        for v in [&self.error, &self.steps].into_iter().flatten() {
+            heap.mark_value(v);
+        }
+        for b in &self.imports {
+            match b {
+                ImportBinding::Slot(g, _) => heap.mark(*g),
+                ImportBinding::Value(v) => heap.mark_value(v),
+                ImportBinding::Unresolved => {}
+            }
+        }
+    }
+}
+
+/// Answers `import()` in the place of whoever loads modules (see [`Runtime::set_import_hook`]).
+///
+/// It gets `(runtime, specifier, attributes, referrer)`, and gives nothing if it does not know the
+/// referrer. What it gives otherwise becomes the import's value.
+pub type ImportHook =
+    Rc<dyn Fn(&mut Runtime, &str, &[(Rc<str>, Rc<str>)], &str) -> JsResult<Option<Value>>>;
+
 /// Adds the host's properties to a module's `import.meta`: `(runtime, meta object, module name)`
 /// (see [`Runtime::set_import_meta_hook`]).
 pub type ImportMetaHook = Rc<dyn Fn(&mut Runtime, Gc, &str) -> JsResult<()>>;
@@ -90,10 +158,17 @@ pub struct Modules {
     meta_hook: Option<ImportMetaHook>,
     /// See [`Runtime::set_module_hooks`].
     pub(super) hooks: Option<Rc<dyn ModuleHooks>>,
+    /// See [`Runtime::set_import_hook`].
+    pub(super) import_hook: Option<ImportHook>,
+    /// The places of records whose context is gone.
+    free: Vec<usize>,
+    /// The modules that ran when a termination came.
+    stopped: Vec<usize>,
 }
 
 impl Modules {
-    pub(crate) fn mark(&self, heap: &mut Heap) {
+    /// Marks what the modules hold, but not those of the contexts `unreached`.
+    pub(crate) fn mark(&self, unreached: &BTreeMap<u32, Gc>, heap: &mut Heap) {
         for (job, context) in &self.waiting {
             heap.mark_value(job);
             if let Some(context) = context {
@@ -101,21 +176,27 @@ impl Modules {
             }
         }
         for r in &self.records {
-            for g in [r.env, r.namespace, r.meta, r.top_level]
-                .into_iter()
-                .flatten()
-            {
-                heap.mark(g);
+            if !unreached.contains_key(&r.realm) {
+                r.mark(heap);
             }
-            if let Some(v) = &r.error {
-                heap.mark_value(v);
-            }
-            for b in &r.imports {
-                match b {
-                    ImportBinding::Slot(g, _) => heap.mark(*g),
-                    ImportBinding::Value(v) => heap.mark_value(v),
-                    ImportBinding::Unresolved => {}
-                }
+        }
+    }
+
+    /// Marks what the modules of `realm` hold.
+    pub(super) fn mark_realm(&self, realm: u32, heap: &mut Heap) {
+        for record in self.records.iter().filter(|record| record.realm == realm) {
+            record.mark(heap);
+        }
+    }
+
+    /// Forgets the modules of a context that is gone, all of which the host gave.
+    pub(super) fn free_realm(&mut self, realm: u32) {
+        for (index, record) in self.records.iter_mut().enumerate() {
+            if record.realm == realm && record.is_given {
+                let code = Rc::clone(&record.code);
+                let nothing = ModuleInfo::default();
+                *record = ModuleRecord::new(0, index, Rc::from(""), code, nothing);
+                self.free.push(index);
             }
         }
     }
@@ -334,23 +415,8 @@ impl Runtime {
         }
         let requests = info.requests.clone();
         self.modules.records.push(ModuleRecord {
-            name: Rc::from(name),
-            code,
-            info,
-            requested: Vec::new(),
-            env: None,
-            namespace: None,
-            meta: None,
-            status: Status::Loading,
             imports: vec![ImportBinding::Unresolved; nimports],
-            error: None,
-            dfs_index: 0,
-            dfs_ancestor: 0,
-            cycle_root: idx,
-            async_order: None,
-            top_level: None,
-            async_parents: Vec::new(),
-            pending_deps: 0,
+            ..ModuleRecord::new(self.realm, idx, Rc::from(name), code, info)
         });
         self.modules.by_name.insert(key, idx);
         match self.load_requests(idx, name, requests) {
@@ -508,6 +574,16 @@ impl Runtime {
         g
     }
 
+    /// The error for a name that a request of `m` does not find, as in Node.
+    #[cold]
+    fn no_such_export(&mut self, m: usize, request: usize, name: Atom) -> Throw {
+        let name = self.atoms.debug_name(name);
+        let from = &self.modules.records[m].info.requests[request];
+        self.module_error(&format!(
+            "The requested module '{from}' does not provide an export named '{name}'"
+        ))
+    }
+
     /// Links every module reachable from `root`.
     fn link(&mut self, root: usize) -> JsResult<()> {
         let mut order = Vec::new();
@@ -558,9 +634,12 @@ impl Runtime {
                 continue;
             }
             let indirect = self.modules.records[m].info.indirect_exports.clone();
-            for (ex, _, _) in indirect {
+            for (ex, req, name) in indirect {
                 match self.resolve_export(m, ex, &mut Vec::new()) {
-                    Resolution::NotFound | Resolution::Ambiguous => {
+                    Resolution::NotFound => {
+                        return Err(self.no_such_export(m, req, name.unwrap_or(ex)));
+                    }
+                    Resolution::Ambiguous => {
                         let n = self.atoms.debug_name(ex);
                         return Err(self.module_error(&format!("cannot resolve export '{n}'")));
                     }
@@ -585,11 +664,7 @@ impl Runtime {
                             return Err(self.module_error(&format!("ambiguous import '{s}'")));
                         }
                         Resolution::NotFound => {
-                            let s = self.atoms.debug_name(n);
-                            let mname = self.modules.records[target].name.clone();
-                            return Err(
-                                self.module_error(&format!("module '{mname}' has no export '{s}'"))
-                            );
+                            return Err(self.no_such_export(m, req, n));
                         }
                     },
                 };
@@ -640,7 +715,10 @@ impl Runtime {
                 }
                 self.reject_promise(p, e);
             }
-            Err(t) => return Err(t),
+            Err(t) => {
+                self.modules.stopped = stack;
+                return Err(t);
+            }
         }
         Ok(p)
     }
@@ -723,6 +801,9 @@ impl Runtime {
 
     /// Runs a module body without top-level await.
     fn execute_module(&mut self, m: usize) -> JsResult<()> {
+        if let Some(steps) = self.modules.records[m].steps.clone() {
+            return self.run_steps(&steps);
+        }
         let code = self.modules.records[m].code.clone();
         let env = self.modules.records[m].env;
         self.run_module_body(code, env).map(|_| ())
@@ -1006,6 +1087,19 @@ impl Runtime {
         }
     }
 
+    /// Calls `hook` for each `import()` before anything else looks for the module.
+    pub fn set_import_hook(&mut self, hook: Option<ImportHook>) {
+        self.modules.import_hook = hook;
+    }
+
+    /// What the host knows a module by.
+    fn referrer_of(&self, m: usize) -> Rc<str> {
+        let record = &self.modules.records[m];
+        let placement = record.code.script.placement.as_ref();
+        let referrer = placement.and_then(|placement| placement.referrer.as_deref());
+        referrer.map_or_else(|| Rc::clone(&record.name), Rc::from)
+    }
+
     fn current_module(&self) -> Option<usize> {
         let mut env = self.frames.last().and_then(|f| f.env);
         while let Some(e) = env {
@@ -1028,11 +1122,13 @@ impl Runtime {
         let g = self.heap.alloc(Object::new(None, ObjectKind::Ordinary));
         self.modules.records[m].meta = Some(g);
         // The host-defined `import.meta.url`: the module's resolved name.
-        let url = Value::string_in(&self.modules.records[m].name, &mut self.heap);
-        let k = self.atoms.key_str("url");
-        self.define_value(g, k, url, crate::shape::WEC);
+        if !self.modules.records[m].is_given {
+            let url = Value::string_in(&self.modules.records[m].name, &mut self.heap);
+            let k = self.atoms.key_str("url");
+            self.define_value(g, k, url, crate::shape::WEC);
+        }
         if let Some(hook) = self.modules.meta_hook.clone() {
-            let name = Rc::clone(&self.modules.records[m].name);
+            let name = self.referrer_of(m);
             if let Err(t) = hook(self, g, &name) {
                 self.modules.records[m].meta = None;
                 return Err(t);
@@ -1111,13 +1207,15 @@ impl Runtime {
             }
             Err(_) => return Value::Object(p),
         };
-        let referrer = if let Some(m) = self.current_module() {
-            self.modules.records[m].name.clone()
-        } else {
-            let placement = code.script.placement.as_ref();
-            let referrer = placement.and_then(|placement| placement.referrer.as_deref());
-            Rc::from(referrer.unwrap_or_else(|| code.script_name()))
-        };
+        let module = self.current_module();
+        let referrer = module.map_or_else(
+            || {
+                let placement = code.script.placement.as_ref();
+                let referrer = placement.and_then(|placement| placement.referrer.as_deref());
+                Rc::from(referrer.unwrap_or_else(|| code.script_name()))
+            },
+            |m| self.referrer_of(m),
+        );
         let string_value = Value::string_in(&referrer, &mut self.heap);
         let mut data = vec![Value::Object(p), Value::String(spec), string_value];
         data.extend(attributes);
@@ -1216,6 +1314,14 @@ fn dynamic_import_job(
         attributes.push((Rc::from(key), Rc::from(value)));
     }
     let attributes = (!attributes.is_empty()).then(|| Attributes::from(attributes));
+    if let Some(given) = rt.hooked_import(&spec, attributes.as_ref(), &referrer) {
+        match given {
+            Ok(value) => rt.resolve_promise_value(p, value),
+            Err(Throw::Value(error)) => rt.reject_promise(p, error),
+            Err(throw) => return Err(throw),
+        }
+        return Ok(Value::Undefined);
+    }
     if attributes.is_none()
         && rt.import_waits(&spec, &referrer)
         && let Some(job) = rt.current_native

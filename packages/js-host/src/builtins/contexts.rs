@@ -12,6 +12,10 @@ use bmux_js::module::ModuleFailure;
 use bmux_js::value::Termination;
 use bmux_js::{CompiledScript, JsError, JsResult, Realm, Runtime, Throw, Value};
 
+mod modules;
+
+pub use modules::{MODULES, OWN, meta_of_own};
+
 use super::text;
 use crate::host::{State, excerpt, position};
 use crate::modules::exception;
@@ -70,6 +74,44 @@ const CONSOLE: [&str; 24] = [
     "createTask",
 ];
 
+/// Runs `f` for so many milliseconds. `None` if that was not enough.
+fn within<T>(
+    rt: &mut Runtime,
+    limit: Option<f64>,
+    f: impl FnOnce(&mut Runtime) -> Result<T, JsError>,
+) -> Option<Result<T, JsError>> {
+    let outer = rt.deadline_handle().get();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Checked in vm.js.
+    let own = limit.map(|limit| Instant::now() + Duration::from_millis(limit as u64));
+    if own.is_some() {
+        rt.set_deadline(own.into_iter().chain(outer).min());
+    }
+    let result = f(rt);
+    if own.is_some() {
+        rt.set_deadline(outer);
+    }
+    let passed = |at: Option<Instant>| at.is_some_and(|at| Instant::now() >= at);
+    let is_stopped = matches!(result, Err(JsError::Terminated(Termination::Interrupted)));
+    (!is_stopped || !passed(own) || passed(outer)).then_some(result)
+}
+
+fn timed_out(rt: &mut Runtime, limit: Option<f64>) -> Throw {
+    let limit = limit.unwrap_or_default();
+    let failure = ModuleFailure {
+        class: "Error",
+        message: format!("Script execution timed out after {limit}ms"),
+        code: Some("ERR_SCRIPT_EXECUTION_TIMEOUT"),
+    };
+    exception(rt, &failure)
+}
+
+fn milliseconds(rt: &mut Runtime, limit: Option<&Value>) -> JsResult<Option<f64>> {
+    match limit {
+        None | Some(Value::Undefined) => Ok(None),
+        Some(limit) => rt.to_number(limit).map(Some),
+    }
+}
+
 /// The realms whose global object is what the program has, by that object.
 type Plain = Rc<RefCell<Vec<(Value, Realm)>>>;
 
@@ -87,7 +129,7 @@ fn realm_of(rt: &Runtime, plain: &Plain, object: &Value) -> Option<Realm> {
 }
 
 /// The functions `vm.js` is made of.
-pub fn functions(rt: &mut Runtime, _: &Rc<State>) -> Value {
+pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
     let plain = Plain::default();
     let functions = rt.new_object();
     let held = rt.root_table().root(Value::Object(functions));
@@ -129,13 +171,13 @@ pub fn functions(rt: &mut Runtime, _: &Rc<State>) -> Value {
         Ok(rt.create_function("", 2, move |rt, _, args| {
             let context = args.first().cloned().unwrap_or_default();
             let realm = realm_of(rt, &known, &context).unwrap_or(Realm::MAIN);
-            let limit = match args.get(1) {
-                None | Some(Value::Undefined) => None,
-                Some(limit) => Some(rt.to_number(limit)?),
-            };
+            let limit = milliseconds(rt, args.get(1))?;
             rt.with_realm(realm, |rt| unit.run(rt, &script, limit))
         }))
     });
+    if state.threads.like.vm_modules {
+        modules::define(rt, functions, &plain);
+    }
     // `(source, name, line, column, referrer, context, parameters)`: the function.
     rt.define_function(functions, "function", 7, move |rt, _, args| {
         let unit = Unit::of(rt, args, 0)?;
@@ -211,29 +253,9 @@ impl Unit {
         script: &CompiledScript,
         limit: Option<f64>,
     ) -> JsResult<Value> {
-        let outer = rt.deadline_handle().get();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Checked in vm.js.
-        let own = limit.map(|limit| Instant::now() + Duration::from_millis(limit as u64));
-        if own.is_some() {
-            rt.set_deadline(own.into_iter().chain(outer).min());
-        }
-        let result = rt.run_compiled_script(script);
-        if own.is_some() {
-            rt.set_deadline(outer);
-        }
-        let passed = |at: Option<Instant>| at.is_some_and(|at| Instant::now() >= at);
-        match result {
-            Ok(value) => Ok(value),
-            Err(JsError::Terminated(Termination::Interrupted)) if passed(own) && !passed(outer) => {
-                let limit = limit.unwrap_or_default();
-                let failure = ModuleFailure {
-                    class: "Error",
-                    message: format!("Script execution timed out after {limit}ms"),
-                    code: Some("ERR_SCRIPT_EXECUTION_TIMEOUT"),
-                };
-                Err(exception(rt, &failure))
-            }
-            Err(error) => Err(self.thrown(rt, error)),
+        match within(rt, limit, |rt| rt.run_compiled_script(script)) {
+            Some(result) => result.map_err(|error| self.thrown(rt, error)),
+            None => Err(timed_out(rt, limit)),
         }
     }
 

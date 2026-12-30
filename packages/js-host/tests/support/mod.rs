@@ -240,6 +240,7 @@ pub fn run_by(
             directory: directory.to_path_buf(),
             limits,
             access,
+            vm_modules: false,
             gc_interval: std::env::var("BMUX_JS_GC_STRESS")
                 .ok()
                 .and_then(|bytes| bytes.parse().ok()),

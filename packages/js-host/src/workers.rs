@@ -115,6 +115,7 @@ impl Threads {
             directory: PathBuf::new(),
             limits: options.limits.clone(),
             access: Access::Open,
+            vm_modules: options.vm_modules,
             gc_interval: options.gc_interval,
         };
         Self {

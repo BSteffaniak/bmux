@@ -1,0 +1,132 @@
+Module,Script,SourceTextModule,SyntheticModule,compileFunction,constants,createContext,createScript,isContext,measureMemory,runInContext,runInNewContext,runInThisContext true
+Module 1  []
+SourceTextModule 1 Module []
+SyntheticModule 2 Module []
+Module threw TypeError undefined Module is not a constructor
+source threw TypeError ERR_INVALID_ARG_TYPE The "sourceText" argument must be of type string. Received undefined
+source threw TypeError ERR_INVALID_ARG_TYPE The "sourceText" argument must be of type string. Received type number (5)
+source 5 threw TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+source null threw TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+source { identifier: 5 } threw TypeError ERR_INVALID_ARG_TYPE The "options.identifier" property must be of type string. Received type number (5)
+source { context: {} } threw TypeError ERR_INVALID_ARG_TYPE The "options.context" property must be an vm.Context. Received an instance of Object
+source { context: 5 } threw TypeError ERR_INVALID_ARG_TYPE The "context" argument must be of type object. Received type number (5)
+source { lineOffset: 'a' } threw TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('a')
+source { columnOffset: 'a' } threw TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type string ('a')
+source { initializeImportMeta: 5 } threw TypeError ERR_INVALID_ARG_TYPE The "options.initializeImportMeta" property must be of type function. Received type number (5)
+source { importModuleDynamically: 5 } threw TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (5)
+source { cachedData: 5 } threw TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (5)
+source {
+  importModuleDynamically: Symbol(vm_dynamic_import_main_context_default)
+} threw TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type symbol (Symbol(vm_dynamic_import_main_context_default))
+options of a synthetic one threw TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+names [ 5 ] threw TypeError ERR_INVALID_ARG_TYPE The "exportNames" argument must be an Array of unique strings. Received an instance of Array
+names 'a' threw TypeError ERR_INVALID_ARG_TYPE The "exportNames" argument must be an Array of unique strings. Received type string ('a')
+names [ 'a', 'a' ] threw TypeError ERR_INVALID_ARG_VALUE The property 'exportNames.a' is duplicated. Received 'a'
+steps threw TypeError ERR_INVALID_ARG_TYPE The "evaluateCallback" argument must be of type function. Received type number (5)
+SourceTextModule {
+  status: 'unlinked',
+  identifier: 'vm:module(0)',
+  context: undefined
+} [ 'dep', 'dep', 'other' ] [
+  [Object: null prototype] {
+    specifier: 'dep',
+    attributes: [Object: null prototype] { type: 'x' },
+    phase: 'evaluation'
+  },
+  [Object: null prototype] {
+    specifier: 'dep',
+    attributes: [Object: null prototype] {},
+    phase: 'evaluation'
+  },
+  [Object: null prototype] {
+    specifier: 'other',
+    attributes: [Object: null prototype] {},
+    phase: 'evaluation'
+  }
+] true true
+true [SourceTextModule] {} [object Object]
+namespace early threw Error ERR_VM_MODULE_STATUS Module status must not be unlinked or linking
+error early threw Error ERR_VM_MODULE_STATUS Module status must be errored
+evaluate early rejected Error ERR_VM_MODULE_STATUS Module status must be one of linked, evaluated, or errored 
+options come first rejected TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) 
+link without a function rejected TypeError ERR_INVALID_ARG_TYPE The "linker" argument must be of type function. Received undefined 
+instantiate early threw Error ERR_VM_MODULE_LINK_FAILURE module is not linked
+a graph early threw Error ERR_VM_MODULE_STATUS Module status must be instantiated
+linking Promise { <pending> }
+linking twice rejected Error ERR_VM_MODULE_STATUS Module status must be unlinked 
+linking resolved undefined
+[
+  [
+    'dep',
+    true,
+    {
+      attributes: [Object: null prototype] { type: 'x' },
+      assert: [Object: null prototype] { type: 'x' }
+    },
+    'linking'
+  ],
+  [
+    'dep',
+    true,
+    {
+      attributes: [Object: null prototype] {},
+      assert: [Object: null prototype] {}
+    },
+    'linking'
+  ],
+  [
+    'other',
+    true,
+    {
+      attributes: [Object: null prototype] {},
+      assert: [Object: null prototype] {}
+    },
+    'linking'
+  ]
+] linked linked linked
+namespace linked gave [Module: null prototype] {
+  a: <uninitialized>,
+  c: undefined,
+  default: <uninitialized>,
+  o: <uninitialized>
+}
+dep runs evaluating
+Promise { undefined } evaluated
+evaluated evaluated [Module: null prototype] { a: 3, c: 2, default: 1, o: 1 } 1
+true 1 false false
+error of a good one threw Error ERR_VM_MODULE_STATUS Module status must be errored
+link evaluated rejected Error ERR_VM_MODULE_STATUS Module status must be unlinked 
+evaluate 5 rejected TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) 
+evaluate { timeout: -1 } rejected RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received -1 
+evaluate { timeout: '1' } rejected TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('1') 
+evaluate { breakOnSigint: 5 } rejected TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (5) 
+throws rejected RangeError undefined no 
+errored no [Module: null prototype] {  }
+throws again rejected RangeError undefined no 
+link errored rejected Error ERR_VM_MODULE_STATUS Module status must be unlinked 
+true true
+evaluated 0
+late rejected Error undefined late 
+errored 2 late
+timeout rejected Error ERR_SCRIPT_EXECUTION_TIMEOUT Script execution timed out after 20ms 
+errored
+linked undefined [Module: null prototype] { a: undefined, a2: undefined }
+setExport gave undefined
+setExport unknown threw ReferenceError undefined Export 'zz' is not defined in module
+setExport of a number threw TypeError ERR_INVALID_ARG_TYPE The "name" argument must be of type string. Received type number (5)
+evaluate resolved undefined
+[Module: null prototype] { a: 7, a2: undefined } evaluated undefined
+steps throw rejected TypeError undefined steps 
+errored steps
+steps of a promise resolved undefined
+cached data gave true
+cached data evaluated threw Error ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA Cached data cannot be created for a module which has been evaluated
+    at placed.mjs:12:16 placed.mjs
+[Module: null prototype] {
+  a: 2,
+  default: [class default],
+  f: [Function: f],
+  own: [ 'undefined', 'undefined', 'undefined' ],
+  'some name': 2
+}
+namespaces are not written to threw TypeError undefined Cannot assign to read only property 'a' of object '[object Module]'

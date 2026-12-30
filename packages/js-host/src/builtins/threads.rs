@@ -329,9 +329,14 @@ fn start(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
             .map(|at| at.saturating_duration_since(Instant::now())),
         turn_time: threads.like.limits.turn_time,
     };
+    let exec_argv = texts(rt, args, 7)?;
     let options = HostOptions {
         argv: arguments,
-        exec_argv: texts(rt, args, 7)?,
+        vm_modules: threads.like.vm_modules
+            || exec_argv
+                .iter()
+                .any(|one| one == "--experimental-vm-modules"),
+        exec_argv,
         env,
         directory: state.current.borrow().clone(),
         limits,

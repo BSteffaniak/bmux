@@ -20,7 +20,7 @@ pub(crate) use call::Callback;
 pub(crate) use call::native_data;
 pub use eval::{CompileHook, CompileKind, CompileRequest, CompiledScript, DynamicKind, InputValue};
 pub use interp::js_pow;
-pub use module::ImportMetaHook;
+pub use module::{GivenModule, GivenState, ImportHook, ImportMetaHook, Request};
 
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -1988,7 +1988,7 @@ impl Runtime {
         self.intrinsics.mark(heap);
         self.regexp_fast.realm.mark(heap);
         realm::mark_states(&self.realms, unreached, heap);
-        self.modules.mark(heap);
+        self.modules.mark(unreached, heap);
         for g in self.atoms.cells() {
             heap.mark(g);
         }

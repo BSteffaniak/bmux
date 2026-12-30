@@ -4,7 +4,9 @@
   "use strict";
   const { refusing, unavailable } = require("internal/stand-ins");
   const { fail, invalidType, described, wantString, wantBoolean, wantInteger, wantObject, wantOneOf } = require("internal/errors");
-  const { create, isContext: isKnown, script, function: compile } = natives.vm();
+  const { create, isContext: isKnown, script, function: compile, sourceModule } = natives.vm();
+  // With Node's option for modules, `import()` can be answered.
+  const modules = sourceModule === undefined ? undefined : require("internal/vm-modules");
   const { isArray } = Array;
 
   const constants = Object.freeze({
@@ -31,7 +33,7 @@
     if (how === undefined) return "bmux:vm/imports-nothing";
     if (how === USE_MAIN_CONTEXT_DEFAULT_LOADER) return /^file:/.test(filename) ? filename : require("path").resolve(filename);
     if (typeof how !== "function") throw invalidType("options.importModuleDynamically", "function", how);
-    return "bmux:vm/imports-itself";
+    return modules === undefined ? "bmux:vm/imports-itself" : modules.named(filename);
   }
 
   // The checked options that scripts and functions have.
@@ -44,7 +46,7 @@
       throw invalidType("options.cachedData", ["Buffer", "TypedArray", "DataView"], cachedData);
     }
     mayBeBoolean(options, "produceCachedData");
-    return { filename, lineOffset, columnOffset, cachedData, produce: options.produceCachedData, from: referrer(options, filename) };
+    return { filename, lineOffset, columnOffset, cachedData, produce: options.produceCachedData, from: referrer(options, filename), how: options.importModuleDynamically };
   }
 
   // Compiled code is not given away, and none is taken: it could be anything.
@@ -72,12 +74,22 @@
 
   class Script extends ContextifyScript {
     #run;
+    // `{ target, how }` for the imports of the script, their name, and what compiles it anew.
+    #own;
+    #from;
+    #renamed;
     constructor(code, options = {}) {
       super();
       code = `${code}`;
       if (typeof options === "string") options = { filename: options };
       const at = placed(options, UNNAMED);
-      this.#run = script(code, at.filename, at.lineOffset, at.columnOffset, at.from, options[parsing]);
+      const compiled = (from) => script(code, at.filename, at.lineOffset, at.columnOffset, from, options[parsing]);
+      this.#run = compiled(at.from);
+      if (modules !== undefined && typeof at.how === "function") {
+        this.#own = { target: this, how: at.how };
+        this.#from = at.from;
+        this.#renamed = compiled;
+      }
       tellOfCache(this, at);
       this.sourceURL = comment(code, "sourceURL");
       this.sourceMapURL = comment(code, "sourceMappingURL");
@@ -87,6 +99,12 @@
       mayBeInteger(options, "timeout", 1, 2 ** 32 - 1);
       mayBeBoolean(options, "displayErrors");
       mayBeBoolean(options, "breakOnSigint");
+      if (this.#own !== undefined && !modules.claim(context, this.#from, this.#own)) {
+        // Another script of that name ran there, and what it left behind still imports.
+        this.#from = modules.unique();
+        this.#run = this.#renamed(this.#from);
+        modules.claim(context, this.#from, this.#own);
+      }
       return this.#run(context, options.timeout);
     }
     runInThisContext(options = {}) {
@@ -183,6 +201,8 @@
       wantParameters(params);
     }
     const at = placed(options, "");
+    const hasOwn = modules !== undefined && typeof at.how === "function";
+    if (hasOwn) at.from = modules.unique();
     const { parsingContext: context, contextExtensions: extensions = [] } = options;
     if (context !== undefined && !(context !== null && typeof context === "object" && isKnown(context))) {
       throw invalidType("options.parsingContext", "Context", context);
@@ -203,6 +223,7 @@
       made = made();
       Object.defineProperty(made, "name", { value: "", configurable: true });
     }
+    if (hasOwn) modules.claim(context, at.from, { target: made, how: at.how });
     tellOfCache(made, at);
     return made;
   }
@@ -211,5 +232,6 @@
     Script, createContext, createScript, runInContext, runInNewContext, runInThisContext, isContext, compileFunction,
     measureMemory: refusing("vm.measureMemory", true),
     constants,
+    ...modules?.classes,
   };
 })

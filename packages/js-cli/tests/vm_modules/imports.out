@@ -1,0 +1,30 @@
+meta null [] true
+[Object: null prototype] { own: 1 } true
+import fine true [Object: null prototype] { type: 'q' } [ 'evaluation' ]
+fine resolved 'string'
+import failed true [Object: null prototype] { type: 'q' } [ 'evaluation' ]
+failed rejected Number undefined 5 
+import none true [Object: null prototype] { type: 'q' } [ 'evaluation' ]
+none rejected Error ERR_VM_MODULE_NOT_MODULE Provided module is not an instance of Module 
+import unlinked true [Object: null prototype] { type: 'q' } [ 'evaluation' ]
+unlinked rejected Error ERR_VM_MODULE_STATUS Module status must not be unlinked or linking 
+import namespace true [Object: null prototype] { type: 'q' } [ 'evaluation' ]
+namespace resolved 'object'
+import throws true [Object: null prototype] { type: 'q' } [ 'evaluation' ]
+throws rejected Error undefined mine 
+meta by default gave [Object: null prototype] {}
+import by default rejected TypeError ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING A dynamic import callback was not specified. 
+meta throws rejected Error undefined meta 
+fine!
+1 load 0 true [Object: null prototype] {}
+1 load 1 true [Object: null prototype] {}
+2 load 2 true [Object: null prototype] {}
+2 load 3 true [Object: null prototype] {}
+1 load 4 true [Object: null prototype] {}
+1 load 5 true [Object: null prototype] {}
+runInThisContext rejected Error undefined asked z 
+fine
+from a function true [Object: null prototype] {}
+a function resolved 'fine'
+ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING
+the loader of the program resolved 'function'

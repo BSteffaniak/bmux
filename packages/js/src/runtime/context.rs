@@ -17,9 +17,9 @@
 //!   the frames that an error has captured name none.
 //! * On the way: the frames that run and their callers, and the realms that host code entered
 //!   with [`Runtime::with_realm`]. (A built-in function that runs is in the heap.)
-//! * In tables of the runtime: a context with modules is never freed. Its state (with the
-//!   compile hook), its host data, its template objects and the entries for functions that were
-//!   not made yet go with it.
+//! * In tables of the runtime: a context with modules that were loaded is never freed. Its state
+//!   (with the compile hook), its host data, its template objects, the entries for functions that
+//!   were not made yet and the modules that the host gave it go with it.
 //! * In the caches of code: a [`FunctionCode`] runs in one realm only, with the functions in it
 //!   ([`FunctionCode::check_realm`] asserts that). A script that runs in several realms is a new
 //!   instance in each run, as every way to run its text or its bytes makes one; what the runs
@@ -112,6 +112,7 @@ impl Runtime {
             template_cache,
             lazy_builtins,
             lazy_accessors,
+            modules,
             ..
         } = self;
         heap.finish_collection(&mut |heap, found| {
@@ -140,6 +141,7 @@ impl Runtime {
                 if let Some(Some(state)) = realms.get(realm as usize) {
                     state.mark(heap);
                 }
+                modules.mark_realm(realm, heap);
                 for template in template_cache.values() {
                     if template.realm == realm {
                         heap.mark(template.object);
@@ -160,6 +162,7 @@ impl Runtime {
         self.template_cache.retain(|_, t| t.realm != realm);
         self.lazy_builtins.free(|entry| entry.realm == realm);
         self.lazy_accessors.free(|entry| entry.realm == realm);
+        self.modules.free_realm(realm);
         self.free_realms.push(realm);
     }
 

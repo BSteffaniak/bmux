@@ -251,6 +251,7 @@ fn as_node(
             preload: call.preload,
             flags: call.flags,
             tests: call.tests,
+            vm_modules: call.vm_modules,
         }),
     };
     on_script_thread(|| run(start, watch))
@@ -311,6 +312,8 @@ struct AsNode {
     flags: Vec<&'static str>,
     /// Options for tests: names and values in turn.
     tests: Vec<String>,
+    /// `vm` has its classes for modules.
+    vm_modules: bool,
 }
 
 fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
@@ -341,6 +344,7 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         directory: directory(),
         limits,
         access,
+        vm_modules: node.as_ref().is_some_and(|node| node.vm_modules),
         gc_interval: gc_interval(),
     };
     let mut host = Host::new(system, &options);
@@ -357,6 +361,7 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         preload: Vec::new(),
         flags: Vec::new(),
         tests: Vec::new(),
+        vm_modules: false,
     });
     tests.extend(node.tests);
     host.set_test_options(tests);

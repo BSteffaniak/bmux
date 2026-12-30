@@ -48,7 +48,10 @@ fn imports_of_some_names_have_the_same_values() {
         ("true true true true true true true\n", "")
     );
     let none = self::run(r#"import { nope } from "fs"; import "path";"#).err;
-    assert!(none.contains("'node:fs' has no export 'nope'"), "{none}");
+    assert!(
+        none.contains("The requested module 'fs' does not provide an export named 'nope'"),
+        "{none}"
+    );
 }
 
 #[test]

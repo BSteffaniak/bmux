@@ -119,8 +119,8 @@ This `node` takes Node's options and `NODE_OPTIONS`:
 
 - `-e`, `-p`, `-r`, `--import`, `--env-file`, `--no-warnings` and `--permission`
   work. `--max-old-space-size` raises the bound for memory above 1024 MB.
-- Those that change nothing here are accepted, as `--enable-source-maps` or
-  `--experimental-vm-modules`.
+- `--experimental-vm-modules` gives `vm` its classes for modules, also in threads.
+- Those that change nothing here are accepted, as `--enable-source-maps`.
 - Those that ask for something that is not there end it with exit code 9:
   `--inspect`, `--check`, `--loader`, `--conditions`,
   `--expose-gc` and profiles.

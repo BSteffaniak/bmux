@@ -156,6 +156,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/shared-variables.js"),
     ),
     (
+        "internal/vm-modules",
+        include_str!("internal/vm-modules.js"),
+    ),
+    (
         "internal/variable-text",
         include_str!("internal/variable-text.js"),
     ),

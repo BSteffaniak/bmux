@@ -115,6 +115,8 @@ pub struct HostOptions {
     pub limits: Limits,
     /// What the script may reach on the machine.
     pub access: Access,
+    /// `vm` has its classes for modules (Node's `--experimental-vm-modules`).
+    pub vm_modules: bool,
     /// Collect after every so many bytes allocated, which turns a value the host forgot to
     /// root into a failing test; `None` for the engine's own schedule.
     pub gc_interval: Option<usize>,
