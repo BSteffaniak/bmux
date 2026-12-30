@@ -18,8 +18,8 @@
     const allowed = {
       postMessage(message, options) { H.remotePost(id, message, options); },
       close() {}, focus() {}, blur() {},
-      get closed() { return false; },
-      get frames() { return w; }, get self() { return w; }, get window() { return w; },
+      get closed() { return H.remoteClosed(id); },
+      get frames() { return this.window; }, get self() { return this.window; }, get window() { return H.remoteClosed(id) ? null : w; },
       get length() { return H.remoteFrames(id); },
       get parent() { return H.remoteParent(id); },
       get top() { return H.remoteTop(id); },
@@ -31,7 +31,7 @@
     const quiet = new Set(["then", Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable, Symbol.toPrimitive]);
     w = new Proxy(Object.create(null), {
       get(t, key) {
-        if (Object.prototype.hasOwnProperty.call(allowed, key)) return Reflect.get(allowed, key, w);
+        if (Object.prototype.hasOwnProperty.call(allowed, key)) return allowed[key];
         if (quiet.has(key)) return undefined;
         throw blocked(key);
       },

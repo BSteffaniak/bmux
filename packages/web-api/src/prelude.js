@@ -2657,7 +2657,7 @@
     get childElementCount() { return this.children.length; }
     get firstElementChild() { return this.children[0] || null; }
     get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
-    get defaultView() { return this === G.document ? G : null; }
+    get defaultView() { return this === G.document && !H.frameClosed() ? G : null; }
     get compatMode() { return this === G.document ? "CSS1Compat" : H.names(this[ID])[0]; }
     get characterSet() { return "UTF-8"; }
     get charset() { return "UTF-8"; }
@@ -3331,8 +3331,8 @@
       return network().sendBeacon(parsed.href, extractBody(data === undefined ? null : data));
     },
   };
-  Object.defineProperty(G, "innerWidth", { get: () => { const v = viewport(); return v.cols * v.cw; } });
-  Object.defineProperty(G, "innerHeight", { get: () => { const v = viewport(); return v.rows * v.ch; } });
+  Object.defineProperty(G, "innerWidth", { get: () => { if (H.frameClosed()) return 0; const v = viewport(); return v.cols * v.cw; } });
+  Object.defineProperty(G, "innerHeight", { get: () => { if (H.frameClosed()) return 0; const v = viewport(); return v.rows * v.ch; } });
   Object.defineProperty(G, "outerWidth", { get: () => G.innerWidth });
   Object.defineProperty(G, "outerHeight", { get: () => G.innerHeight });
   Object.defineProperty(G, "screen", { get: () => ({ width: G.innerWidth, height: G.innerHeight, availWidth: G.innerWidth, availHeight: G.innerHeight, colorDepth: 24, pixelDepth: 24, orientation: { type: "landscape-primary", angle: 0, addEventListener() {} } }) });
@@ -3355,6 +3355,7 @@
   // top-level context (a tab). The window of a new context lives in another page: without
   // `noopener` the result is a stand-in that reports it open.
   G.open = function (url, target, features) {
+    if (H.frameClosed()) return null;
     url = url === undefined || url === null ? "" : String(url);
     target = target === undefined || target === null || String(target) === "" ? "_blank" : String(target);
     const flags = String(features === undefined ? "" : features).toLowerCase().split(/[\s,]+/).map((f) => f.split("=")[0]);
@@ -3384,6 +3385,7 @@
   Object.defineProperty(G, "parent", { configurable: true, get: () => H.parentWindow() });
   Object.defineProperty(G, "top", { configurable: true, get: () => H.topWindow() });
   Object.defineProperty(G, "frameElement", { configurable: true, get: () => H.frameElement() });
+  Object.defineProperty(G, "closed", { configurable: true, get: () => H.frameClosed() });
   Object.defineProperty(G, "length", { configurable: true, get: () => H.frameCount() });
   // `frames[i]` (the window itself otherwise).
   const framesView = new Proxy(G, {
@@ -4314,15 +4316,17 @@
       getOwnPropertyDescriptor(t, p) { const v = t.getItem(p); return v === null ? undefined : { value: v, enumerable: true, configurable: true, writable: true }; },
     });
   }
-  G.localStorage = makeStorage(
+  // A document that is shown no more has none.
+  const storage = (name, area) => Object.defineProperty(G, name, { configurable: true, enumerable: true, get: () => H.frameClosed() ? null : area });
+  storage("localStorage", makeStorage(
     (k) => H.storageGet(k),
     (k, v) => { if (!H.storageSet(k, v)) throw new DOMException("localStorage quota exceeded", "QuotaExceededError"); },
     (k) => H.storageRemove(k),
     () => H.storageClear(),
     () => H.storageKeys()
-  );
+  ));
   const session = new Map();
-  G.sessionStorage = makeStorage((k) => session.get(k), (k, v) => session.set(k, v), (k) => session.delete(k), () => session.clear(), () => Array.from(session.keys()));
+  storage("sessionStorage", makeStorage((k) => session.get(k), (k, v) => session.set(k, v), (k) => session.delete(k), () => session.clear(), () => Array.from(session.keys())));
 
   // ---------- console ----------
   function format(args) {

@@ -389,10 +389,13 @@ pub fn open<'js, R: JsRuntime<'js>>(
     element: NodeId,
 ) -> JsResult<Option<Rc<State>>> {
     note_inserted(parent);
+    if !is_open(parent) {
+        return Ok(None);
+    }
     if let Some(known) = parent.frame.children.borrow().get(&element) {
         return Ok(known.clone());
     }
-    if !parent.host.is_connected(element) || !is_open(parent) {
+    if !parent.host.is_connected(element) {
         return Ok(None);
     }
     parent.frame.waiting.borrow_mut().retain(|&e| e != element);
@@ -642,7 +645,11 @@ const fn id_number(id: usize) -> f64 {
     id as f64
 }
 
+/// The document that `state`'s is in, with the `<iframe>`; none once it was taken out.
 fn parent_of(state: &State) -> Option<(Rc<State>, NodeId)> {
+    if !is_open(state) {
+        return None;
+    }
     let (id, element) = state.frame.parent?;
     state.frame.frames.get(id).map(|parent| (parent, element))
 }
@@ -657,6 +664,9 @@ fn top_of(state: &Rc<State>) -> Rc<State> {
 
 /// The child contexts of `state`'s document in document order.
 fn child_frames(state: &State) -> Vec<Rc<State>> {
+    if !is_open(state) {
+        return Vec::new();
+    }
     let host = &state.host;
     let order = host
         .query_selector_all(host.document(), "iframe")
@@ -678,6 +688,9 @@ fn post<'js, R: JsRuntime<'js>>(
     message: R::Value,
     target_origin: &str,
 ) -> JsResult<()> {
+    if !is_open(target) {
+        return Ok(());
+    }
     let matches = match target_origin {
         "*" => true,
         "/" => same_origin(source, target),
@@ -808,9 +821,15 @@ pub fn install<'js, R: JsRuntime<'js>>(
     // `parent`, `top`.
     native!("parentWindow", |rt, s, call| match parent_of(s) {
         Some((parent, _)) => window_for(rt, s, &parent),
-        None => Ok(rt.global()),
+        None if is_open(s) => Ok(rt.global()),
+        None => Ok(rt.null()),
     });
+    // `closed`: the frame was taken out, or shows another document.
+    native!("frameClosed", |rt, s, call| Ok(rt.boolean(!is_open(s))));
     native!("topWindow", |rt, s, call| {
+        if !is_open(s) {
+            return Ok(rt.null());
+        }
         let top = top_of(s);
         if Rc::ptr_eq(&top, s) {
             Ok(rt.global())
@@ -875,13 +894,21 @@ pub fn install<'js, R: JsRuntime<'js>>(
         };
         match parent_of(&target) {
             Some((parent, _)) => window_for(rt, s, &parent),
-            None => window_for(rt, s, &target),
+            None if is_open(&target) => window_for(rt, s, &target),
+            None => Ok(rt.null()),
         }
+    });
+    native!("remoteClosed", |rt, s, call| {
+        let target = frame_arg(rt, s, call)?;
+        Ok(rt.boolean(target.is_none_or(|target| !is_open(&target))))
     });
     native!("remoteTop", |rt, s, call| {
         let Some(target) = frame_arg(rt, s, call)? else {
             return Ok(rt.null());
         };
+        if !is_open(&target) {
+            return Ok(rt.null());
+        }
         let top = top_of(&target);
         window_for(rt, s, &top)
     });
@@ -917,8 +944,11 @@ pub fn install<'js, R: JsRuntime<'js>>(
 
 /// Navigates a frame to `href` (resolved against the frame's document): its `<iframe>`'s
 /// `src` changes, and a new document and realm take the place of the old ones, at the first use
-/// or in the next tick.
+/// or in the next tick. A document that is shown no more navigates nothing.
 pub fn navigate(target: &State, href: &str) {
+    if !is_open(target) {
+        return;
+    }
     let Some((parent, element)) = parent_of(target) else {
         target.host.navigate(href);
         return;

@@ -379,7 +379,7 @@ macro_rules! frames_suite {
                     let document = load("<body></body>");
                     let script = format!(
                         "window.log = [];
-                        const inner = `<script>top.log.push('in'); {remove}; top.log.push('still'); document.write('<p>x</p>')<\\/script><script>top.log.push('no')<\\/script>`;
+                        const inner = `<script>const page = top; page.log.push('in'); {remove}; page.log.push('still ' + top); document.write('<p>x</p>')<\\/script><script>page.log.push('no')<\\/script>`;
                         window.innerText_ = inner;
                         const f = document.createElement('iframe');
                         f.id = 'outer';
@@ -388,7 +388,7 @@ macro_rules! frames_suite {
                     );
                     eval(&document, &script);
                     settle(&document);
-                    assert_eq!(eval(&document, "log.join()"), "in,still", "{remove}");
+                    assert_eq!(eval(&document, "log.join()"), "in,still null", "{remove}");
                 }
             }
 
@@ -401,6 +401,51 @@ macro_rules! frames_suite {
                     eval(&document, "f.contentDocument.querySelectorAll('p').length"),
                     "2"
                 );
+            }
+
+            /// (What a script sees is what Chromium shows it.)
+            #[test]
+            fn the_window_of_a_removed_frame_reaches_nothing() {
+                let document = load(
+                    r#"<body><iframe id=same srcdoc="<p>x</p><iframe srcdoc='<script>window.look = () => [parent, top, frameElement, closed].join()</script>'></iframe><script>window.look = () => [parent, top, frameElement, closed, length].join(); addEventListener('message', () => top.log.push('message')); setTimeout(() => parent.log.push('timer'), 50)</script>"></iframe>
+                    <iframe id=other sandbox="allow-scripts" srcdoc="<p>y</p><script>const page = parent; onmessage = () => page.postMessage('answer', '*')</script>"></iframe></body>"#,
+                );
+                eval(
+                    &document,
+                    "window.log = []; onmessage = (e) => log.push(e.data);
+                    window.a = same.contentWindow; window.b = other.contentWindow; window.c = a.frames[0];
+                    window.kept = same;
+                    window.look = (w) => [w.parent, w.top, w.closed, w.length, w.opener].map(String).join();",
+                );
+                assert_eq!(eval(&document, "[a.closed, b.closed, a.parent === window, b.top === window].join()"), "false,false,true,true");
+                let gone = "null,null,true,0,null";
+                // At once, not only after the script.
+                assert_eq!(
+                    eval(&document, "same.remove(); other.remove(); [look(a), look(b)].join(';')"),
+                    format!("{gone};{gone}")
+                );
+                assert_eq!(eval(&document, "[a.look(), c.look()].join(';')"), ",,,true,0;,,,true");
+                assert_eq!(
+                    eval(
+                        &document,
+                        "[a.frameElement, a.frames[0], a.localStorage, a.sessionStorage, a.document.defaultView, a.open('x'), b.window, b.self, b.frames, kept.contentWindow, kept.contentDocument, a.document.querySelector('iframe').contentWindow].map(String).join()"
+                    ),
+                    "null,undefined,null,null,null,null,null,null,null,null,null,null"
+                );
+                assert_eq!(
+                    eval(&document, "[a.innerWidth, a.window === a, a.document.querySelector('p').textContent].join()"),
+                    "0,true,x"
+                );
+                // It neither hears, nor goes anywhere, nor takes the page elsewhere.
+                eval(
+                    &document,
+                    "for (const w of [a, b]) { w.postMessage('to it', '*'); w.location.href = 'again.html?100'; }
+                    a.setTimeout(() => log.push('late timer'), 0);",
+                );
+                settle(&document);
+                assert_eq!(eval(&document, "log.join() + ' ' + frames.length + ' ' + kept.src + kept.getAttribute('srcdoc').slice(0, 3)"), " 0 <p>");
+                assert!(document.take_activations().unwrap().is_empty());
+                assert_eq!(eval(&document, "[look(a), look(b)].join(';')"), format!("{gone};{gone}"));
             }
 
             #[test]

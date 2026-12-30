@@ -252,3 +252,29 @@ fn frames_put_in_later_do_not_reach_the_local_network() {
     );
     assert!(page.net.requests().is_empty());
 }
+
+#[cfg(feature = "bmux_js")]
+#[test]
+fn a_frame_taken_out_asks_for_nothing() {
+    let ask = "const w = window.w;
+        w.fetch('https://nas.test/a').catch(() => {});
+        try { const xhr = new w.XMLHttpRequest(); xhr.open('GET', 'https://nas.test/b', false); xhr.send(); } catch (e) {}
+        try { const xhr = new w.XMLHttpRequest(); xhr.open('GET', 'https://nas.test/c'); xhr.send(); } catch (e) {}
+        try { new w.EventSource('https://nas.test/d'); } catch (e) {}
+        try { new w.WebSocket('wss://nas.test/e'); } catch (e) {}
+        w.navigator.sendBeacon && w.navigator.sendBeacon('https://nas.test/f', 'x');";
+    for (removed, asked) in [(false, true), (true, false)] {
+        let remove = if removed { "frame.remove();" } else { "" };
+        let (page, _) = page(
+            Some(AddressKind::Public),
+            true,
+            &format!(
+                "<body><iframe id='frame'></iframe><script>
+                    window.w = frame.contentWindow; {remove} {ask}
+                </script></body>"
+            ),
+        );
+        assert_eq!(!page.net.requests().is_empty(), asked, "{:?}", paths(&page));
+        assert_eq!(!page.sockets.requests().is_empty(), asked);
+    }
+}

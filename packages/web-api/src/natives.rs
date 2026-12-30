@@ -318,15 +318,21 @@ const fn request_id(number: f64) -> u32 {
     number as u32
 }
 
+/// Why a document that is in the page no more asks for nothing.
+const NOT_SHOWN: &str = "the frame was taken out of the page";
+
 /// The number of what `open` opened, or `""` and why it did not.
 fn opened(
     s: &State,
     open: impl FnOnce(&dyn crate::PageRequests) -> Result<u32, String>,
 ) -> Vec<String> {
-    let opened = s
-        .host
-        .requests()
-        .map_or_else(|| Err("this host has no network".to_string()), open);
+    let opened = if crate::frames::is_open(s) {
+        s.host
+            .requests()
+            .map_or_else(|| Err("this host has no network".to_string()), open)
+    } else {
+        Err(NOT_SHOWN.to_string())
+    };
     match opened {
         Ok(id) => vec![id.to_string()],
         Err(message) => vec![String::new(), message],
@@ -1493,6 +1499,9 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     // fetchRequest(method, url, [name, value, ...], body | null, mode, credentials,
     // integrity) -> [type, url, redirected, status, statusText, body, name, value, ...]
     native!("fetchRequest", |s, rt, a| {
+        if !crate::frames::is_open(s) {
+            return Err(rt.throw_type_error(NOT_SHOWN));
+        }
         match s.host.fetch_request(&fetch_request(s, &a)?) {
             Ok(response) => Ok(response_fields(response)),
             Err(message) => Err(rt.throw_type_error(&message)),
@@ -1501,6 +1510,10 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     // fetchOpen(as fetchRequest) -> the request's number, or -1 when only fetchRequest can do it
     native!("fetchOpen", |s, rt, a| {
         let request = fetch_request(s, &a)?;
+        if !crate::frames::is_open(s) {
+            // `fetchRequest` says why not.
+            return Ok(-1.0);
+        }
         let id = s.host.requests().and_then(|all| all.open(&request));
         JsResult::Ok(id.map_or(-1.0, f64::from))
     });
