@@ -525,6 +525,8 @@ class Smoke:
             # The user's login shell; without a .zshrc, zsh asks its new-user questions first.
             environment["SHELL"] = pwd.getpwuid(os.getuid()).pw_shell
             (self.root / "home" / ".zshrc").touch()
+        # A session at once, not the start screen: what is checked here is the terminal.
+        environment["BTERM_CONFIG_TOML"] = '[bterm.start]\non_launch = "continue"\n'
         return environment
 
     def ours(self):

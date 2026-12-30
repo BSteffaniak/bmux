@@ -10,6 +10,9 @@
 
 #[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
 mod support;
+#[cfg(target_os = "macos")]
+#[path = "support/managed_image.rs"]
+mod managed_image;
 
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
@@ -1101,5 +1104,101 @@ async fn a_restore_tells_attached_clients_of_a_pane_every_session_shows() {
     }
     assert!(shows(&mut client, session, pane).await);
     drop(client);
+    env.finish();
+}
+
+/// Each build of bterm has a server of its own. What an older one saved can be brought back by a
+/// newer one, next to what that runs, and stays saved as the older one left it.
+#[switchy_async::test]
+async fn a_server_brings_back_what_another_builds_server_saved() {
+    use bmux_snapshot_plugin_api::snapshot_adopt_v1::client::adopt;
+    use bmux_tabs_plugin_api::tabs_commands::client::new_tab;
+
+    let mut env = server("adopt", "debounce-ms = 60000");
+    // On macOS a managed server proves which executable it runs.
+    #[cfg(target_os = "macos")]
+    let image = managed_image::Image::new(env.root());
+    #[cfg(target_os = "macos")]
+    let mut identity: Value = serde_json::from_str(&image.identity).expect("an identity");
+    #[cfg(not(target_os = "macos"))]
+    let mut identity = serde_json::json!({});
+    let mut start = |env: &mut support::ServerEnv, build: &str| {
+        identity["build"] = build.into();
+        let identity = identity.to_string();
+        env.start_with(|command| {
+            #[cfg(target_os = "macos")]
+            {
+                let mut pinned = std::process::Command::new(image.path());
+                pinned.args(command.get_args());
+                for (name, value) in command.get_envs() {
+                    match value {
+                        Some(value) => pinned.env(name, value),
+                        None => pinned.env_remove(name),
+                    };
+                }
+                *command = pinned;
+                command.env("BMUX_MANAGED_EXECUTABLE_SHA256", &image.sha256);
+            }
+            command
+                .env("BMUX_MANAGED_TARGET_ID", build.repeat(64))
+                .env("BMUX_MANAGED_TARGET_IDENTITY", identity)
+                .env("BMUX_MANAGED_IDLE_GRACE_SECONDS", "0");
+        });
+    };
+    let catalog = env.data_dir.join("runtime/bmux-managed-snapshots-v1.json");
+    let entry = |build: &str| -> Value {
+        let catalog = std::fs::read(&catalog).expect("the saved layouts");
+        let catalog: Value = serde_json::from_slice(&catalog).expect("a catalog");
+        catalog["targets"][build.repeat(64)].clone()
+    };
+
+    start(&mut env, "a");
+    let mut client = connect(&env).await;
+    let (session, _) = create_tab(&mut client).await;
+    panes::split_pane(&mut client, session, None, "vertical".to_owned(), 50)
+        .await
+        .expect("split request")
+        .expect("split the pane");
+    let two = pane_ids(&mut client, session).await;
+    assert_eq!(two.len(), 2);
+    drop(client);
+    env.stop();
+    let left = entry("a");
+    assert!(left.is_object(), "the first build saved its layout");
+
+    start(&mut env, "b");
+    let mut client = connect(&env).await;
+    assert!(members(&mut client).await.is_empty(), "a new build begins empty");
+    new_tab(&mut client, Some("new".to_owned()))
+        .await
+        .expect("new tab request")
+        .expect("make a tab");
+    let own = members(&mut client).await;
+    let told = adopt(&mut client, "a".repeat(64))
+        .await
+        .expect("adopt request")
+        .expect("bring back what the first build saved");
+    assert_eq!(told.failed_plugins, 0);
+    assert_eq!(told.brought_back.expect("a list").len(), 1);
+    let mut both = own;
+    both.push((session, 0));
+    both.sort();
+    assert_eq!(members(&mut client).await, both);
+    assert_eq!(pane_ids(&mut client, session).await, two);
+    assert!(context_names(&mut client).await.contains(&"made".to_owned()));
+    assert_eq!(entry("a"), left);
+    // Once more changes nothing, and what was never saved is refused.
+    adopt(&mut client, "a".repeat(64))
+        .await
+        .expect("adopt request")
+        .expect("adopt it again");
+    assert_eq!(members(&mut client).await, both);
+    adopt(&mut client, "c".repeat(64))
+        .await
+        .expect("adopt request")
+        .expect_err("nothing was saved for that target");
+    drop(client);
+    env.stop();
+    assert!(entry("b").to_string().len() > left.to_string().len());
     env.finish();
 }

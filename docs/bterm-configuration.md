@@ -586,6 +586,34 @@ on Linux, Notification Center on macOS). On macOS they are posted through
 that name in System Settings, not under Bterm's, and clicking one opens Script
 Editor rather than the window.
 
+## The start screen
+
+Each build of Bterm, and each BMUX configuration, has a companion server of its
+own. A new window therefore asks what to open: a session that runs, on the server
+of whichever build started it, one that such a server saved, or a new one. The
+session used last is chosen already, so Enter goes on where you left off.
+
+- A running session is joined where it runs. Its server is not restarted,
+  replaced or reconfigured, also when it is of another build.
+- A saved session is brought back by this build's server: its panes return where
+  they were, with shells in their folders. It stays saved for the build that
+  saved it, and is only brought back once that build's server has stopped.
+- "Always do this" does the same at every launch, without the screen: go on in the
+  session used last, bring back the one saved last, or start a new one. When that
+  is not possible, the screen is there again.
+
+`bterm --start-screen` shows it however that was set. `--session`, `--runtime`,
+`--runtime-root`, slots and sandboxes name what to open, so nothing is asked.
+
+What was chosen is kept in `start.json` in Bterm's state directory. Settings
+override it:
+
+```toml
+[bterm.start]
+on_launch = "ask"        # or "continue", "saved", "fresh"
+scene = "deep-space"     # or "living-light", or "random" for another each time
+```
+
 ## Attaching to your BMUX server
 
 By default Bterm runs its own managed companion server. To use the sessions of

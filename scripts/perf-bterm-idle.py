@@ -200,6 +200,9 @@ def main():
     root.chmod(0o700)
     for name in ["home", "config", "data", "state", "cache", "managed"]:
         (root / name).mkdir(mode=0o700)
+    # A session at once, not the start screen.
+    (root / "managed" / "state").mkdir(mode=0o700)
+    (root / "managed" / "state" / "start.json").write_text('{"on_launch": "continue"}')
     overlay = root / "bmux-overlay.toml"
     text = (
         "[general]\n"

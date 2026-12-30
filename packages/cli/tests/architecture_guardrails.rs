@@ -2447,6 +2447,11 @@ fn bpdl_generated_service_declarations_expose_runtime_interfaces() {
                     "snapshot-commands/v2",
                     bmux_plugin_sdk::ServiceKind::Command,
                 ),
+                (
+                    "bmux.snapshot.write",
+                    "snapshot-adopt-v1",
+                    bmux_plugin_sdk::ServiceKind::Command,
+                ),
             ][..],
         ),
     ];
