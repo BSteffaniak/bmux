@@ -514,6 +514,18 @@ impl AttachWorker for BmuxWorker {
         self.scroll_remainder = [0.0; 2];
     }
 
+    fn seems_seen(&mut self, seen: bool) {
+        if let Some(handle) = &self.handle {
+            self.backlog.deliver(
+                handle,
+                bmux_cli::attach::NativeAttachEvent::Visibility {
+                    visible: seen,
+                    guessed: !seen,
+                },
+            );
+        }
+    }
+
     fn retry_presentation(&mut self, viewport_generation: u64) -> Result<()> {
         if let Some(handle) = &self.handle {
             self.backlog.deliver(
@@ -664,9 +676,10 @@ impl BmuxWorker {
             PlatformEvent::PasteRequested => Some(NativeAttachEvent::PasteFromClipboard),
             PlatformEvent::CopyRequested => Some(NativeAttachEvent::CopySelection),
             PlatformEvent::Input(input) => Some(NativeAttachEvent::Input(input)),
-            PlatformEvent::Occluded(occluded) => {
-                Some(NativeAttachEvent::Visibility { visible: !occluded })
-            }
+            PlatformEvent::Occluded(occluded) => Some(NativeAttachEvent::Visibility {
+                visible: !occluded,
+                guessed: false,
+            }),
             PlatformEvent::Suspended => Some(NativeAttachEvent::Suspend {
                 viewport_generation: viewport.generation,
             }),

@@ -4364,7 +4364,10 @@ impl NativeAttachment {
     /// Cover the window, and wait until the attachment took that and what it had left to draw.
     async fn hide(&self) {
         let told = self.server.served("set-view-visible");
-        self.send(NativeAttachEvent::Visibility { visible: false });
+        self.send(NativeAttachEvent::Visibility {
+            visible: false,
+            guessed: false,
+        });
         eventually("the hidden view reported", || {
             self.server.served("set-view-visible") > told
         })
@@ -4482,13 +4485,19 @@ async fn focus_and_visibility_that_changed_while_reconnecting_reach_the_new_conn
     use bmux_clients_plugin_api::clients_view_visibility_v1::client::SetViewVisibleRequest;
     use bmux_frontend_runtime::input::InputEvent;
     let attachment = NativeAttachment::start(no_clipboard).await;
-    attachment.send(NativeAttachEvent::Visibility { visible: false });
+    attachment.send(NativeAttachEvent::Visibility {
+        visible: false,
+        guessed: false,
+    });
     eventually("the hidden view reported", || {
         attachment.server.served("set-view-visible") > 0
     })
     .await;
     attachment.lose_connection().await;
-    attachment.send(NativeAttachEvent::Visibility { visible: true });
+    attachment.send(NativeAttachEvent::Visibility {
+        visible: true,
+        guessed: false,
+    });
     attachment.send(NativeAttachEvent::Input(InputEvent::Focus(false)));
     // Taken by the time a frame of the size sent after them shows.
     attachment.resize(100, 30, 2);
@@ -4841,7 +4850,10 @@ async fn a_hidden_view_draws_nothing_until_it_shows_again() {
         Some("unseen 21")
     );
 
-    attachment.send(NativeAttachEvent::Visibility { visible: true });
+    attachment.send(NativeAttachEvent::Visibility {
+        visible: true,
+        guessed: false,
+    });
     eventually("the view as it is now", || attachment.drawn() > drawn).await;
     let shown = attachment.shows().1;
     assert!(
@@ -4889,9 +4901,53 @@ async fn a_view_is_drawn_when_something_says_that_it_is_seen() {
         attachment.output(sequence + 1, &text).await;
         attachment.settle().await;
         assert_eq!(attachment.shows().1.contains(&text), seen, "{text}");
-        attachment.send(NativeAttachEvent::Visibility { visible: true });
+        attachment.send(NativeAttachEvent::Visibility {
+            visible: true,
+            guessed: false,
+        });
         eventually("the view", || attachment.shows().1.contains(&text)).await;
     }
+    attachment.end().await;
+}
+
+/// Wayland compositors only go silent for a window nobody sees. That may be wrong.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_that_only_seems_hidden_is_drawn_now_and_then_if_there_is_news() {
+    use bmux_clients_plugin_api::clients_view_visibility_v1::client::SetViewVisibleRequest;
+    let attachment = NativeAttachment::start(no_clipboard).await;
+    attachment.output(1, "seen").await;
+    eventually("the view", || attachment.shows().1.contains("seen")).await;
+    attachment.send(NativeAttachEvent::Visibility {
+        visible: false,
+        guessed: true,
+    });
+    eventually("the hidden view reported", || {
+        let told = attachment
+            .server
+            .asked::<SetViewVisibleRequest>("set-view-visible");
+        told.last().is_some_and(|request| !request.visible)
+    })
+    .await;
+    let drawn = attachment.drawn();
+    let begun = Instant::now();
+    let mut sequence = 1;
+    while begun.elapsed() < Duration::from_secs(4) {
+        sequence += 1;
+        attachment
+            .output(sequence, &format!("news {sequence}."))
+            .await;
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
+    }
+    let drawn = attachment.drawn() - drawn;
+    assert!((2..=5).contains(&drawn), "{drawn} frames in 4 s");
+    let last = format!("news {sequence}.");
+    eventually("the last news", || attachment.shows().1.contains(&last)).await;
+
+    // A frame put off just now is drawn within that time, and nothing after it.
+    switchy_async::time::sleep(Duration::from_millis(1500)).await;
+    attachment.settle().await;
+    let passes = idle_passes(&attachment.watch.passes, "a window that seems hidden").await;
+    assert!(passes <= 2, "{passes}");
     attachment.end().await;
 }
 
@@ -4909,7 +4965,10 @@ async fn an_idle_window_sleeps_shown_hidden_and_on_a_new_connection() {
     assert!(passes <= 2, "{passes}");
 
     attachment.lose_connection().await;
-    attachment.send(NativeAttachEvent::Visibility { visible: true });
+    attachment.send(NativeAttachEvent::Visibility {
+        visible: true,
+        guessed: false,
+    });
     let _server = attachment.reconnect().await;
     attachment.settle().await;
     let passes = idle_passes(&attachment.watch.passes, "a new connection").await;

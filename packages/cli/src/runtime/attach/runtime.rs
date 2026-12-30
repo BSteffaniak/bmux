@@ -581,6 +581,9 @@ pub enum NativeAttachEvent {
     /// can see this view, for work done only for people to see (such as animation ticks).
     Visibility {
         visible: bool,
+        /// The window system did not say so, it only went silent: new output is still drawn
+        /// now and then, in case the window is seen after all.
+        guessed: bool,
     },
     Accessibility {
         epoch: Uuid,
@@ -2896,6 +2899,7 @@ use super::state::{
 };
 use super::terminal_copy::CopiedTo;
 use super::tui_surface::component_theme;
+use super::view_visibility::Cover;
 use super::word_motion::{Move, WordMotion};
 use crate::connection::CliAttachEndpointConnector;
 #[cfg(test)]
@@ -8133,7 +8137,7 @@ struct OutageChanges {
     /// The native host's last word on its viewport, until it is applied.
     viewport: Option<OutageViewport>,
     focused: Option<bool>,
-    occluded: Option<bool>,
+    cover: Option<Cover>,
     suspended: Option<bool>,
     /// Buttons that were released: nothing goes on holding them.
     released: Vec<MouseButton>,
@@ -8152,7 +8156,7 @@ impl OutageChanges {
     fn note(&mut self, event: &AttachHostEvent) {
         use bmux_frontend_runtime::input::{InputEvent, KeyPhase};
         if shows_view(event) {
-            self.occluded = Some(false);
+            self.cover = Some(Cover::None);
         }
         match event {
             AttachHostEvent::Terminal(Event::Resize(..)) => self.resized = true,
@@ -8180,8 +8184,8 @@ impl OutageChanges {
                     size: None,
                 });
             }
-            AttachHostEvent::Native(NativeAttachEvent::Visibility { visible }) => {
-                self.occluded = Some(!*visible);
+            AttachHostEvent::Native(NativeAttachEvent::Visibility { visible, guessed }) => {
+                self.cover = Some(Cover::new(*visible, *guessed));
             }
             AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Focus(focused))) => {
                 self.focused = Some(*focused);
@@ -8236,8 +8240,8 @@ impl OutageChanges {
                 clear_plugin_surface_focus(view_state);
             }
         }
-        if let Some(occluded) = self.occluded {
-            view_state.view_visibility.set_occluded(occluded);
+        if let Some(cover) = self.cover {
+            view_state.view_visibility.set_cover(cover);
         }
         if let Some(suspended) = self.suspended {
             view_state.view_visibility.set_suspended(suspended);
@@ -9084,6 +9088,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             None
         };
         let background_repaint_deadline = view_state.background_repaint_pacer.deferred_deadline();
+        // A frame put off for a view that only seems hidden.
+        let unseen_frame_deadline = view_state
+            .view_visibility
+            .put_off_until(switchy_time::instant_now())
+            .filter(|_| view_state.dirty.needs_render());
         let animation_deadline = extension_animation_deadline(&view_state, switchy_time::instant_now());
         if std::mem::take(&mut view_state.producer_barriers_changed) {
             barrier_sync.changed();
@@ -9324,8 +9333,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         report_view_visibility(&mut client, &mut view_state).await;
                         break 'host_input;
                     }
-                    AttachHostEvent::Native(NativeAttachEvent::Visibility { visible }) => {
-                        view_state.view_visibility.set_occluded(!visible);
+                    AttachHostEvent::Native(NativeAttachEvent::Visibility { visible, guessed }) => {
+                        view_state.view_visibility.set_cover(Cover::new(visible, guessed));
                         report_view_visibility(&mut client, &mut view_state).await;
                         break 'host_input;
                     }
@@ -9709,6 +9718,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
                 view_state.background_repaint_pacer.clear_deferred_deadline();
             }
+            // The pass this starts draws it.
+            () = async {
+                match unseen_frame_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
             // Armed only while a render extension animates by itself and someone can see
             // this view: the next step of its animation is drawn then.
             () = async {
@@ -10860,7 +10876,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         // While nobody can see the view, only what it is drawn from is kept level: panes, bells,
         // clipboard writes, receipts to the server. It is drawn once it is seen again. Whoever
         // records or publishes the frames sees them meanwhile.
-        let frames_put_off = view_state.view_visibility.puts_off_frames()
+        let frames_put_off = view_state.view_visibility.puts_off_frames(switchy_time::instant_now())
             && !display_capture.is_recording()
             && view_state.committed_source.is_none();
         if frames_put_off && view_state.dirty.needs_render() {
@@ -10919,7 +10935,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             let presented_at = switchy_time::instant_now();
             let render_elapsed = switchy_time::instant_now().saturating_duration_since(render_started_at);
             view_state.frame_presented(presented_at);
-            view_state.view_visibility.frame_drawn();
+            view_state.view_visibility.frame_drawn(presented_at);
             view_state
                 .background_repaint_pacer
                 .observe_render_duration(render_elapsed, presented_at);
@@ -11289,7 +11305,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         let presented_at = switchy_time::instant_now();
         let render_elapsed = switchy_time::instant_now().saturating_duration_since(render_started_at);
         view_state.frame_presented(presented_at);
-        view_state.view_visibility.frame_drawn();
+        view_state.view_visibility.frame_drawn(presented_at);
         view_state
             .background_repaint_pacer
             .observe_render_duration(render_elapsed, presented_at);
@@ -28680,11 +28696,14 @@ mod tests {
             Some(now),
             "a window beside the focused one"
         );
-        state.view_visibility.set_occluded(true);
-        assert_eq!(extension_animation_deadline(&state, now), None, "covered");
-        state.terminal_focused = true;
-        assert_eq!(extension_animation_deadline(&state, now), None, "covered");
-        state.view_visibility.set_occluded(false);
+        for cover in [Cover::Told, Cover::Guessed] {
+            state.view_visibility.set_cover(cover);
+            for focused in [false, true] {
+                state.terminal_focused = focused;
+                assert_eq!(extension_animation_deadline(&state, now), None, "covered");
+            }
+        }
+        state.view_visibility.set_cover(Cover::None);
 
         state
             .dirty

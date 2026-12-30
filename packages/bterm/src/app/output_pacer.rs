@@ -14,6 +14,10 @@ const CALLBACK_LATE: Duration = Duration::from_millis(250);
 /// compositor's answer lost, the window would otherwise never change again.
 const CALLBACK_LOST: Duration = Duration::from_secs(1);
 
+/// How long a compositor is silent before the attachment is told that the window is hidden, and
+/// so stops what moves by itself: a compositor that was only busy is not to make it stutter.
+const TELL_AFTER: Duration = Duration::from_secs(1);
+
 /// How many frames may be shown at once after a pause, all told. Only two of them may look
 /// different: a new picture comes with frames that change nothing the window shows, or nothing
 /// yet, and a key's echo right behind those is not to wait for the display.
@@ -66,6 +70,9 @@ pub(super) struct OutputPacer {
     discarded: Option<Instant>,
     /// Whether output was discarded that the window does not show.
     outdated: bool,
+    /// When the attachment was last told that the window seems hidden, and not since that it
+    /// is seen.
+    told: Option<Instant>,
 }
 
 impl OutputPacer {
@@ -190,6 +197,26 @@ impl OutputPacer {
         self.outdated = true;
     }
 
+    /// Whether to tell the attachment at `now`, as a frame was discarded, that nobody seems to
+    /// see the window: only a compositor that has answered before says so by its silence. Told
+    /// again while frames keep coming, as the attachment may have reason to think it is seen.
+    pub(super) fn tell_hidden(&mut self, now: Instant) -> bool {
+        let tell = self.answers
+            && !self.covered
+            && self.silent_since().is_some_and(|since| {
+                now >= self.told.map_or(since, |told| told.max(since)) + TELL_AFTER
+            });
+        if tell {
+            self.told = Some(now);
+        }
+        tell
+    }
+
+    /// Whether the attachment was told that the window seems hidden, once.
+    pub(super) const fn take_told(&mut self) -> bool {
+        self.told.take().is_some()
+    }
+
     /// The window system gave nothing to draw on at `now`: what was to be shown is not, and the
     /// window counts as covered until something says that it is seen.
     pub(super) fn refused(&mut self, now: Instant) {
@@ -300,6 +327,56 @@ mod tests {
         };
         assert_eq!(until, start + ms(510));
         assert_eq!(pacer.turn(until, true), Turn::Show);
+    }
+
+    /// Offer frames for `millis` to a window whose compositor owes an answer since `start`: when
+    /// the attachment was told that nobody seems to see it.
+    fn told(pacer: &mut OutputPacer, start: Instant, millis: std::ops::Range<u64>) -> Vec<u64> {
+        millis
+            .step_by(10)
+            .filter(|at| {
+                let now = start + ms(*at);
+                pacer.note(&PlatformEvent::Wake, Some(start), now);
+                match pacer.turn(now, true) {
+                    Turn::Show => pacer.shown(now, FRAME, true),
+                    Turn::Wait(_) => {}
+                    Turn::Discard => {
+                        pacer.discarded(now);
+                        return pacer.tell_hidden(now);
+                    }
+                }
+                false
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_attachment_is_told_of_a_compositor_that_went_silent_and_of_its_answer() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        pacer.note(&PlatformEvent::FrameShown, None, start);
+        assert_eq!(
+            told(&mut pacer, start, 0..1000),
+            [0_u64; 0],
+            "only busy, maybe"
+        );
+        let times = told(&mut pacer, start, 1000..5000);
+        assert!((1000..1200).contains(&times[0]), "{times:?}");
+        // Frames keep coming: it is told again, but not with every frame.
+        assert!((3..=4).contains(&times.len()), "{times:?}");
+        assert!(pacer.note(&PlatformEvent::FrameShown, None, start + ms(5000)));
+        assert!(pacer.take_told());
+        assert!(!pacer.take_told());
+        // Silent again: from now on, not from when it was last told.
+        let again = start + ms(6000);
+        let times = told(&mut pacer, again, 0..2000);
+        assert!((1000..1200).contains(&times[0]), "{times:?}");
+    }
+
+    #[test]
+    fn a_compositor_that_never_answered_says_nothing_by_its_silence() {
+        let mut pacer = OutputPacer::default();
+        assert_eq!(told(&mut pacer, Instant::now(), 0..5000), [0_u64; 0]);
     }
 
     #[test]

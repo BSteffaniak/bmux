@@ -114,6 +114,9 @@ pub trait AttachWorker: 'static {
     }
     fn event(&mut self, event: PlatformEvent, viewport: PresentationViewport) -> Result<()>;
     fn retry_presentation(&mut self, viewport_generation: u64) -> Result<()>;
+    /// Tell the attachment whether the window seems seen, where the window system says so only
+    /// by asking for frames or not.
+    fn seems_seen(&mut self, _seen: bool) {}
     fn detach(&mut self);
     fn check(&mut self) -> Result<bool>;
     /// Whether events are held back for the attachment (its queue was full): the window
@@ -613,6 +616,9 @@ impl<W: AttachWorker> Application<W> {
             Turn::Discard => {
                 if output.discard() {
                     self.pacer.discarded(now);
+                    if self.pacer.tell_hidden(now) {
+                        self.worker.seems_seen(false);
+                    }
                 }
                 if let Some(due) = self.pacer.refresh_due() {
                     context.request_wake_at(due);
@@ -701,6 +707,9 @@ impl<W: AttachWorker> Application<W> {
         if self.pacer.note(&event, context.unanswered_frame(), now) {
             // Seen again: what it showed last, then what it missed.
             context.request_redraw();
+            if self.pacer.take_told() {
+                self.worker.seems_seen(true);
+            }
             self.refresh_outdated()?;
         }
         let event = match event {
