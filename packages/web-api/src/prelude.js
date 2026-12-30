@@ -2209,6 +2209,18 @@
   }
   reflect(HTMLScriptElement, ["type", "charset", "crossOrigin", "integrity"]);
   reflectBool(HTMLScriptElement, ["async", "defer", "noModule"]);
+  // Inserted scripts run in no order, unless a page asks for one with `async = false`.
+  const inOrder = new Set();
+  const asyncOfScript = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, "async");
+  Object.defineProperty(HTMLScriptElement.prototype, "async", {
+    configurable: true,
+    enumerable: asyncOfScript.enumerable,
+    get: asyncOfScript.get,
+    set(v) {
+      asyncOfScript.set.call(this, v);
+      if (v) inOrder.delete(this[ID]); else inOrder.add(this[ID]);
+    },
+  });
   htmlClass("script", HTMLScriptElement);
   const ran = new Set();
   function markScriptsStarted(rootId) {
@@ -2230,7 +2242,33 @@
       runScriptElement(wrap(id));
     }
   }
+  // Inserted scripts whose source did not come yet.
+  const waitingScripts = [];
+  // Runs the first of them that can run now. Whether one could.
+  function runArrived() {
+    let isHeld = false;
+    for (let i = 0; i < waitingScripts.length; i++) {
+      const script = waitingScripts[i];
+      const isOrdered = inOrder.has(script[ID]);
+      if (!(isOrdered && isHeld) && H.scriptReady(script[ID])) {
+        waitingScripts.splice(i, 1);
+        H.scriptsWaiting(waitingScripts.length);
+        runNow(script);
+        return true;
+      }
+      isHeld = isHeld || isOrdered;
+    }
+    return false;
+  }
   function runScriptElement(script) {
+    const isHeld = inOrder.has(script[ID]) && waitingScripts.some((other) => inOrder.has(other[ID]));
+    if (isHeld || !H.scriptReady(script[ID])) {
+      H.scriptsWaiting(waitingScripts.push(script));
+      return;
+    }
+    runNow(script);
+  }
+  function runNow(script) {
     const type = (script.getAttribute("type") || "").trim().toLowerCase();
     if (type === "importmap" || (type && type !== "module" && !/^(text|application)\/(x-)?(java|ecma|j|live)script[\d.]*$/.test(type))) {
       if (type === "importmap") H.runScript(script[ID]);
@@ -4720,6 +4758,17 @@
     G.document = wrapScript(mainDocument);
   }
 
+  // `DOMContentLoaded`, once (before `load` at the latest).
+  function contentLoaded() {
+    if (readyState === "loading") {
+      readyState = "interactive";
+      milestone("domInteractive");
+      fire(G.document, new Event("readystatechange"));
+    }
+    milestone("domContentLoadedEventStart");
+    fire(G.document, new Event("DOMContentLoaded", { bubbles: true }));
+    milestone("domContentLoadedEventEnd");
+  }
   const engine = {
     attach,
     scripts,
@@ -4812,16 +4861,8 @@
       milestone("domInteractive");
       fire(G.document, new Event("readystatechange"));
     }),
-    contentLoaded: hostEntry(function () {
-      if (readyState === "loading") {
-        readyState = "interactive";
-        milestone("domInteractive");
-        fire(G.document, new Event("readystatechange"));
-      }
-      milestone("domContentLoadedEventStart");
-      fire(G.document, new Event("DOMContentLoaded", { bubbles: true }));
-      milestone("domContentLoadedEventEnd");
-    }),
+    contentLoaded: hostEntry(contentLoaded),
+    runArrived: hostEntry(runArrived),
     // The frames are there, too.
     loaded: hostEntry(function () {
       readyState = "complete";

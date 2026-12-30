@@ -183,6 +183,10 @@ impl crate::runtime::ModuleLoader for FrameModules {
     fn load_in(&self, realm: RealmId, url: &str) -> Result<String, String> {
         self.modules(realm).load(url)
     }
+
+    fn is_ready_in(&self, realm: RealmId, url: &str) -> bool {
+        self.modules(realm).is_ready(url)
+    }
 }
 
 /// Where a browsing context sits among the page's frames.
@@ -494,6 +498,7 @@ fn new_state(
         // `srcdoc` and `about:blank` documents report their own URL and resolve against their
         // parent's base URL (`inherits_base`).
         document_url: RefCell::new(Some(document.url)),
+        waiting_scripts: std::cell::Cell::new(0),
         compile_hooked: parent.compile_hooked,
         compile_active: Rc::clone(&parent.compile_active),
         frame: FrameInfo {

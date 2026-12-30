@@ -33,6 +33,7 @@ mod code_cache;
 mod compression;
 mod frames;
 mod host;
+mod imports;
 mod modules;
 mod natives;
 mod platform;
@@ -47,6 +48,7 @@ pub use host::{
     ELEMENT_NODE, FetchRequest, FetchResponse, FrameDocument, LoadedImage,
     PROCESSING_INSTRUCTION_NODE, TEXT_NODE, TextMetrics, UrlChange, WebHost,
 };
+pub use imports::static_imports;
 pub use natives::{content_type, key_code};
 pub use platform::{Stopped, WebPlatform, display, exception_text, value_text};
 pub use requests::{

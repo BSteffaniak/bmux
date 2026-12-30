@@ -51,6 +51,15 @@ pub trait ModuleHost {
     ///
     /// * It cannot be had: what the import throws.
     fn fetch(&mut self, realm: Realm, name: &str, referrer: &str) -> Result<String, ModuleFailure>;
+
+    /// Whether the module `name` and what it imports can be had without waiting. An `import()`
+    /// of one that cannot waits beside the page until the host asks for another try
+    /// ([`Runtime::retry_imports`](crate::Runtime::retry_imports)); the default never lets one
+    /// wait.
+    fn is_ready(&mut self, realm: Realm, name: &str) -> bool {
+        let _ = (realm, name);
+        true
+    }
 }
 
 /// What is asked instead of the [`ModuleHost`] while there is one, by functions that may run

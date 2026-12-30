@@ -82,6 +82,8 @@ pub struct Modules {
     pub(crate) records: Vec<ModuleRecord>,
     /// Each realm has its own module map (an iframe imports its own instances).
     by_name: BTreeMap<(u32, String), usize>,
+    /// The jobs of `import()`s that wait for their modules, each with its async context.
+    waiting: Vec<(Value, Option<Gc>)>,
     /// The next `[[AsyncEvaluationOrder]]`.
     async_counter: u64,
     /// `HostGetImportMetaProperties` (see [`Runtime::set_import_meta_hook`]).
@@ -92,6 +94,12 @@ pub struct Modules {
 
 impl Modules {
     pub(crate) fn mark(&self, heap: &mut Heap) {
+        for (job, context) in &self.waiting {
+            heap.mark_value(job);
+            if let Some(context) = context {
+                heap.mark(*context);
+            }
+        }
         for r in &self.records {
             for g in [r.env, r.namespace, r.meta, r.top_level]
                 .into_iter()
@@ -125,6 +133,41 @@ impl Runtime {
     /// The realms that have modules.
     pub(super) fn realms_of_modules(&self) -> impl Iterator<Item = u32> + '_ {
         self.modules.by_name.keys().map(|(realm, _)| *realm)
+    }
+
+    /// Whether `import()`s wait for modules (see [`crate::ModuleHost::is_ready`]).
+    #[must_use]
+    pub const fn has_waiting_imports(&self) -> bool {
+        !self.modules.waiting.is_empty()
+    }
+
+    /// Queues the `import()`s that wait for their modules as jobs: those whose modules are
+    /// still not ready wait again.
+    pub fn retry_imports(&mut self) {
+        for (job, context) in std::mem::take(&mut self.modules.waiting) {
+            // (A function runs in its own realm.)
+            self.enqueue_job(super::Job::Callback(job, Vec::new(), context));
+        }
+    }
+
+    /// Whether an import of `specifier` has to wait for a module that is not there.
+    fn import_waits(&mut self, specifier: &str, referrer: &str) -> bool {
+        if self.modules.hooks.is_some() {
+            return false;
+        }
+        let realm = super::Realm(self.realm);
+        let Some(Loader::Steps(host)) = &mut self.module_loader else {
+            return false;
+        };
+        // (What cannot be resolved fails at once.)
+        let Ok(name) = host.resolve(realm, specifier, referrer) else {
+            return false;
+        };
+        !self
+            .modules
+            .by_name
+            .contains_key(&(self.realm, name.clone()))
+            && !host.is_ready(realm, &name)
     }
 
     /// A module the host could not resolve or fetch.
@@ -1173,6 +1216,15 @@ fn dynamic_import_job(
         attributes.push((Rc::from(key), Rc::from(value)));
     }
     let attributes = (!attributes.is_empty()).then(|| Attributes::from(attributes));
+    if attributes.is_none()
+        && rt.import_waits(&spec, &referrer)
+        && let Some(job) = rt.current_native
+    {
+        rt.modules
+            .waiting
+            .push((Value::Object(job), rt.async_context));
+        return Ok(Value::Undefined);
+    }
     let result = match rt.load_import(&spec, attributes.as_ref(), &referrer, None) {
         Err(JsError::Syntax(e)) => rt.compile_error(&e),
         Err(JsError::Thrown { value, .. }) => Err(Throw::Value(value)),

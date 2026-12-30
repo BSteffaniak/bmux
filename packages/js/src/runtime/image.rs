@@ -474,6 +474,7 @@ fn state_declines(rt: &Runtime, base: &Arc<AtomBase>) -> Vec<&'static str> {
         ),
         (rt.frames.is_empty() && rt.stack.is_empty(), "running code"),
         (rt.jobs.is_empty(), "pending jobs"),
+        (!rt.has_waiting_imports(), "waiting imports"),
         (rt.async_context.is_none(), "an async context"),
         (rt.persistent.is_empty(), "persistent handles"),
         // The host's realm data (`Runtime::set_realm_host_data`) is not copied: a copy starts

@@ -739,6 +739,13 @@ pub trait ModuleLoader {
         let _ = realm;
         self.load(url)
     }
+    /// Whether the module at `url` and what it imports can be had without waiting for the
+    /// network (asking starts to load them beside the page). An `import()` of one that cannot
+    /// waits until [`JsEngine::retry_imports`]. The default never waits.
+    fn is_ready_in(&self, realm: RealmId, url: &str) -> bool {
+        let _ = (realm, url);
+        true
+    }
 }
 
 /// A realm of an engine heap: its own global object and builtins (an iframe's window), sharing
@@ -816,13 +823,20 @@ pub trait JsEngine: Sized {
         let _ = active;
         false
     }
-    /// Count instruction samples by script name (for profiles); engines that cannot ignore
-    /// it.
+    /// Has the `import()`s that wait for their modules ([`ModuleLoader::is_ready_in`]) look
+    /// again, as jobs. Engines whose imports never wait have nothing to do (the default).
+    fn retry_imports(&self) {}
+    /// Whether `import()`s wait for modules.
+    fn has_waiting_imports(&self) -> bool {
+        false
+    }
     /// The platform finished what every document sets up (its natives and prelude): the
     /// engine may keep what later engines of the process can start from (`bmux_js`: its atom
     /// table, see `bmux_js::atoms::AtomBase`).
     fn setup_done(&self) {}
 
+    /// Count instruction samples by script name (for profiles); engines that cannot ignore
+    /// it.
     fn set_script_profile(&self, on: bool) {
         let _ = on;
     }

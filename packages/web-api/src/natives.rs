@@ -1478,6 +1478,17 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             .is_some_and(|n| platform::run_script_element(rt, &state, n))
     ));
 
+    // scriptReady(node): whether it can run now (see `platform::script_ready`)
+    native!("scriptReady", |s, rt, a| JsResult::Ok(
+        a.node(0)?.is_none_or(|n| platform::script_ready(s, n))
+    ));
+    // scriptsWaiting(count): how many inserted scripts wait for their source
+    native!("scriptsWaiting", |s, rt, a| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A small count.
+        s.waiting_scripts.set(a.number(0)?.max(0.0) as usize);
+        JsResult::Ok(())
+    });
+
     // ---- network (policy-gated by the host) ----
     // fetchRequest(method, url, [name, value, ...], body | null, mode, credentials,
     // integrity) -> [type, url, redirected, status, statusText, body, name, value, ...]

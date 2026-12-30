@@ -3,7 +3,7 @@
 //! sources fetched under the page policy.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::host::WebHost;
@@ -39,6 +39,8 @@ pub struct PageModules {
     host: Rc<dyn WebHost>,
     imports: RefCell<SpecifierMap>,
     scopes: RefCell<BTreeMap<String, SpecifierMap>>,
+    /// The modules each module that went ahead imports, by URL (until the import maps change).
+    graph: RefCell<BTreeMap<String, Rc<[String]>>>,
 }
 
 impl PageModules {
@@ -49,6 +51,7 @@ impl PageModules {
             host,
             imports: RefCell::new(SpecifierMap::default()),
             scopes: RefCell::new(BTreeMap::new()),
+            graph: RefCell::default(),
         }
     }
 
@@ -60,6 +63,7 @@ impl PageModules {
     /// * The text is not an import map.
     pub fn add_import_map(&self, text: &str, base: &str) -> Result<(), String> {
         let map = parse_import_map(text, base)?;
+        self.graph.borrow_mut().clear();
         for (key, url) in map.imports.0 {
             self.imports.borrow_mut().0.entry(key).or_insert(url);
         }
@@ -71,6 +75,50 @@ impl PageModules {
             }
         }
         Ok(())
+    }
+
+    /// Whether the module at `url` and all it imports statically can be had without waiting
+    /// for the network. Those that cannot start to load beside the page.
+    #[must_use]
+    pub fn is_ready(&self, url: &str) -> bool {
+        self.are_ready(vec![url.to_string()])
+    }
+
+    /// [`Self::is_ready`] for what a module imports whose text is at hand: `specifiers`,
+    /// resolved against `base`.
+    #[must_use]
+    pub fn imports_are_ready(&self, base: &str, specifiers: &[String]) -> bool {
+        self.are_ready(self.resolve_all(base, specifiers))
+    }
+
+    fn resolve_all(&self, base: &str, specifiers: &[String]) -> Vec<String> {
+        // (What does not resolve fails when it is imported.)
+        specifiers
+            .iter()
+            .filter_map(|specifier| self.resolve(base, specifier).ok())
+            .collect()
+    }
+
+    fn are_ready(&self, mut open: Vec<String>) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut all = true;
+        while let Some(url) = open.pop() {
+            if seen.contains(&url) {
+                continue;
+            }
+            let known = self.graph.borrow().get(&url).cloned();
+            if let Some(imports) = known {
+                open.extend(imports.iter().cloned());
+            } else if !self.host.load_script_ahead(None, &url, true) {
+                all = false;
+            } else if let Some(specifiers) = self.host.imports_ahead(None, &url) {
+                let imports: Rc<[String]> = self.resolve_all(&url, &specifiers).into();
+                open.extend(imports.iter().cloned());
+                self.graph.borrow_mut().insert(url.clone(), imports);
+            }
+            seen.insert(url);
+        }
+        all
     }
 
     fn mapped(&self, base: &str, specifier: &str) -> Option<String> {

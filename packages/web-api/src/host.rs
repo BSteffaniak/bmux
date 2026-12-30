@@ -607,6 +607,34 @@ pub trait WebHost {
         let _ = node;
         self.fetch(url)
     }
+    /// Starts to load a script beside the page, unless it did already: that of the
+    /// `<script src>` element `node`, or a module another one imports (`None`). `is_module`: with
+    /// what it imports. Whether [`Self::fetch_script_element`] or [`Self::fetch`] gives it
+    /// without waiting for the network. The default loads nothing ahead, so scripts wait for
+    /// each other's downloads.
+    fn load_script_ahead(&self, node: Option<NodeId>, url: &str, is_module: bool) -> bool {
+        let _ = (node, url, is_module);
+        true
+    }
+    /// The specifiers that a module which went ahead imports statically, once it is there.
+    fn imports_ahead(&self, node: Option<NodeId>, url: &str) -> Option<std::sync::Arc<[String]>> {
+        let _ = (node, url);
+        None
+    }
+    /// Whether scripts have to wait for something else of the document: its stylesheets, whose
+    /// styles they may read. The default has none that load beside the page.
+    fn holds_scripts(&self) -> bool {
+        false
+    }
+    /// How many loads beside the page have ended so far.
+    fn arrivals(&self) -> u64 {
+        0
+    }
+    /// Has the host call `extend` with the time a script had to wait for the network in one of
+    /// its calls, which does not count as the script's.
+    fn watch_waits(&self, extend: Rc<dyn Fn(std::time::Duration)>) {
+        let _ = extend;
+    }
     /// Run a script's `fetch()` / `XMLHttpRequest` request (Fetch Standard semantics: the
     /// request header guard, CORS, CSP `connect-src`, mixed content and the page policy).
     ///

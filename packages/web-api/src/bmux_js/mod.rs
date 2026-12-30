@@ -177,17 +177,7 @@ impl BmuxJsEngine {
         let start_base = ATOM_BASE.get().cloned();
         let atom_base = RefCell::new(start_base.clone());
         let loader: Rc<RefCell<Option<Rc<dyn ModuleLoader>>>> = Rc::new(RefCell::new(None));
-        let modules = Rc::clone(&loader);
-        runtime.set_realm_module_loader(Box::new(move |realm, specifier, referrer| {
-            let loader = modules
-                .borrow()
-                .clone()
-                .ok_or_else(|| "modules are not supported".to_string())?;
-            let realm = RealmId(realm.index());
-            let url = loader.resolve_in(realm, referrer, specifier)?;
-            let source = loader.load_in(realm, &url)?;
-            Ok((url, source))
-        }));
+        runtime.set_module_host(Box::new(Modules(Rc::clone(&loader))));
         // HTML's HostPromiseRejectionTracker: the host notifies the page of unhandled
         // rejections after each microtask checkpoint (see `JsRuntime::take_rejections`).
         runtime.set_rejection_tracking(true);
@@ -224,6 +214,56 @@ impl BmuxJsEngine {
             profile_out,
             atom_base,
         }
+    }
+}
+
+/// The page's modules as the runtime asks for them. Failures are `TypeError`s, as HTML reports
+/// those of fetches.
+struct Modules(Rc<RefCell<Option<Rc<dyn ModuleLoader>>>>);
+
+impl Modules {
+    fn loader(&self) -> Result<Rc<dyn ModuleLoader>, String> {
+        self.0
+            .borrow()
+            .clone()
+            .ok_or_else(|| "modules are not supported".to_string())
+    }
+}
+
+const fn module_failure(message: String) -> bmux_js::module::ModuleFailure {
+    bmux_js::module::ModuleFailure {
+        class: "TypeError",
+        message,
+        code: None,
+    }
+}
+
+impl bmux_js::module::ModuleHost for Modules {
+    fn resolve(
+        &mut self,
+        realm: bmux_js::Realm,
+        specifier: &str,
+        referrer: &str,
+    ) -> Result<String, bmux_js::module::ModuleFailure> {
+        self.loader()
+            .and_then(|loader| loader.resolve_in(RealmId(realm.index()), referrer, specifier))
+            .map_err(module_failure)
+    }
+
+    fn fetch(
+        &mut self,
+        realm: bmux_js::Realm,
+        name: &str,
+        _referrer: &str,
+    ) -> Result<String, bmux_js::module::ModuleFailure> {
+        self.loader()
+            .and_then(|loader| loader.load_in(RealmId(realm.index()), name))
+            .map_err(module_failure)
+    }
+
+    fn is_ready(&mut self, realm: bmux_js::Realm, name: &str) -> bool {
+        self.loader()
+            .is_ok_and(|loader| loader.is_ready_in(RealmId(realm.index()), name))
     }
 }
 
@@ -360,6 +400,14 @@ impl JsEngine for BmuxJsEngine {
             runtime.host_safe_point();
             runtime.collect_garbage();
         }
+    }
+
+    fn retry_imports(&self) {
+        self.runtime.borrow_mut().retry_imports();
+    }
+
+    fn has_waiting_imports(&self) -> bool {
+        self.runtime.borrow().has_waiting_imports()
     }
 
     fn set_script_profile(&self, on: bool) {

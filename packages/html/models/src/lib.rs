@@ -909,6 +909,17 @@ impl ScrollContainer {
     }
 }
 
+/// How far a document's own scripts are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptProgress {
+    /// They all ran, and `load` was fired.
+    Done,
+    /// The next one waits for the network.
+    Waiting,
+    /// The next one can run, but the time was up.
+    More,
+}
+
 /// What changed since the last layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -4,11 +4,13 @@
 //! bounds.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bmux_html_models::{
     ConsoleLevel, DomEvent, EventDetail, Modifiers, NodeId, PointerButton, ResourceLimits,
+    ScriptProgress,
 };
 
 use crate::host::WebHost;
@@ -105,6 +107,8 @@ pub struct State {
     /// The engine asks `__bmux.compileStrings` before compiling strings (see
     /// [`crate::runtime::JsEngine::hook_compile_strings`]).
     pub compile_hooked: bool,
+    /// How many scripts that scripts inserted wait for their source.
+    pub waiting_scripts: std::cell::Cell<usize>,
     /// Whether it asks now (the page turns it on once a policy applies).
     pub compile_active: Rc<std::cell::Cell<bool>>,
     /// The browsing context: its realm, origin, parent and child frames.
@@ -400,6 +404,31 @@ fn script_source(state: &State, node: NodeId) -> Option<(String, String)> {
             );
             None
         }
+    }
+}
+
+/// Whether a script element can run without waiting for the network: its source, and for a
+/// module what it imports, are there. Those that are not start to load beside the page (all at
+/// once), if the host can do that.
+pub fn script_ready(state: &State, node: NodeId) -> bool {
+    let host = &state.host;
+    let kind = script_kind(&**host, node);
+    let is_module = match kind {
+        ScriptKind::Data | ScriptKind::ImportMap => return true,
+        ScriptKind::Classic => false,
+        ScriptKind::Module => true,
+    };
+    if let Some(src) = host.attribute(node, "src") {
+        let url = state.resolve(&src);
+        return host.load_script_ahead(Some(node), &url, is_module)
+            && (!is_module
+                || host
+                    .imports_ahead(Some(node), &url)
+                    .is_none_or(|imports| state.modules.imports_are_ready(&url, &imports)));
+    }
+    !is_module || {
+        let imports = crate::static_imports(&host.text_content(node));
+        state.modules.imports_are_ready(&state.base_url(), &imports)
     }
 }
 
@@ -785,6 +814,12 @@ pub fn engine_call<'js, R: JsRuntime<'js>>(
 
 /// The web platform running in one engine heap for one document.
 pub struct WebPlatform<E: JsEngine> {
+    /// The document's own scripts that did not run yet.
+    scripts: Option<DocumentScripts>,
+    /// The script the parser is at, whose source is not there yet, and whether it is a classic one.
+    parser_waits_for: Option<(NodeId, bool)>,
+    /// The loads that had ended when the scripts that wait for one looked last.
+    seen_arrivals: u64,
     engine: E,
     state: Rc<State>,
     limits: ResourceLimits,
@@ -794,6 +829,21 @@ pub struct WebPlatform<E: JsEngine> {
     first_tick: Option<Duration>,
     /// The document time of its last tick.
     last_tick: Duration,
+}
+
+/// The document's own scripts that still have to run.
+#[derive(Debug, Default)]
+struct DocumentScripts {
+    /// In document order, not told apart yet.
+    ordered: VecDeque<NodeId>,
+    /// `async` ones, with whether each is a classic script.
+    asynchronous: VecDeque<(NodeId, bool)>,
+    /// Deferred ones and modules, likewise.
+    deferred: VecDeque<(NodeId, bool)>,
+    is_interactive: bool,
+    is_content_loaded: bool,
+    /// How often the frames that wait were loaded.
+    frame_rounds: usize,
 }
 
 /// How many answers of the network a document gets in one tick at most, so that its timers and
@@ -840,6 +890,15 @@ impl<E: JsEngine> WebPlatform<E> {
                 deadline.set(Some(Instant::now()));
             }
         }));
+        let deadline = engine.deadline();
+        host.watch_waits(Rc::new(move |waited| {
+            // (Not one that is over: the page is being stopped.)
+            if let Some(at) = deadline.get()
+                && at + waited > Instant::now()
+            {
+                deadline.set(Some(at + waited));
+            }
+        }));
         let modules = Rc::new(PageModules::new(Rc::clone(&host)));
         let compile_active = Rc::new(std::cell::Cell::new(false));
         let compile_hooked = engine.hook_compile_strings(Rc::clone(&compile_active));
@@ -856,6 +915,7 @@ impl<E: JsEngine> WebPlatform<E> {
             fault: Rc::new(RefCell::new(None)),
             modules,
             document_url: RefCell::new(None),
+            waiting_scripts: std::cell::Cell::new(0),
             compile_hooked,
             compile_active,
             frame,
@@ -871,6 +931,9 @@ impl<E: JsEngine> WebPlatform<E> {
         })?;
         engine.setup_done();
         Ok(Self {
+            scripts: None,
+            parser_waits_for: None,
+            seen_arrivals: 0,
             engine,
             state,
             limits,
@@ -932,6 +995,13 @@ impl<E: JsEngine> WebPlatform<E> {
         }
         state.host.collected();
         state.compressions.collected();
+    }
+
+    /// Whether the turn took longer than it may. (The time that scripts waited for the network
+    /// moved the deadline.)
+    fn is_over_deadline(&self) -> bool {
+        let deadline = self.engine.deadline().get();
+        deadline.is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// Run one turn: `body` under the CPU budget, then pending microtasks. An
@@ -1001,7 +1071,7 @@ impl<E: JsEngine> WebPlatform<E> {
             (result, failures)
         });
         failures.extend(self.state.fault.borrow_mut().take());
-        let overran = Instant::now() >= deadline;
+        let overran = self.is_over_deadline();
         if self.state.host.wants_collection() || self.state.compressions.wants_collection() {
             self.release_garbage();
         }
@@ -1052,14 +1122,86 @@ impl<E: JsEngine> WebPlatform<E> {
     ///
     /// * Scripts stopped (a bound was exceeded).
     pub fn run_document_scripts(&mut self) -> Result<(), Stopped> {
+        self.advance_document_scripts(None, true).map(|_| ())
+    }
+
+    /// [`Self::run_document_scripts`] in steps, for a host whose scripts load beside the page
+    /// ([`WebHost::load_script_ahead`]): runs those that can run, in the same order, until one
+    /// waits for the network or it is `until` (after one script at least). `async` scripts, which
+    /// have no order, run as they come. Call it again when more loads ended, until it is
+    /// [`ScriptProgress::Done`].
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::run_document_scripts`]. The rest does not run then.
+    pub fn continue_document_scripts(
+        &mut self,
+        until: Option<Instant>,
+    ) -> Result<ScriptProgress, Stopped> {
+        self.advance_document_scripts(until, false)
+    }
+
+    fn advance_document_scripts(
+        &mut self,
+        until: Option<Instant>,
+        is_blocking: bool,
+    ) -> Result<ScriptProgress, Stopped> {
         self.check_running()?;
-        while let Some((node, classic)) = next_blocking_script(&self.state) {
+        if !is_blocking {
+            // (`load` waits for them.)
+            self.run_arrived()?;
+        }
+        if !self.run_parser_scripts(is_blocking)? {
+            return Ok(ScriptProgress::Waiting);
+        }
+        let mut scripts = match self.scripts.take() {
+            Some(scripts) => scripts,
+            None => self.document_scripts()?,
+        };
+        loop {
+            match self.step_scripts(&mut scripts, is_blocking)? {
+                Some(ScriptProgress::Done) => return Ok(ScriptProgress::Done),
+                Some(progress) => {
+                    self.scripts = Some(scripts);
+                    return Ok(progress);
+                }
+                None if until.is_some_and(|until| Instant::now() >= until) => {
+                    self.scripts = Some(scripts);
+                    return Ok(ScriptProgress::More);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Runs the scripts the parser waits for, each when the parser is there, to the end of the
+    /// document. Unless `is_blocking`, stops at one that has to wait; returns whether the
+    /// document is parsed.
+    fn run_parser_scripts(&mut self, is_blocking: bool) -> Result<bool, Stopped> {
+        loop {
+            let waited = self.parser_waits_for.take();
+            let Some((node, classic)) = waited.or_else(|| next_blocking_script(&self.state)) else {
+                return Ok(true);
+            };
+            let host = &self.state.host;
+            // (Another script took it out while it waited.)
+            if !host.is_connected(node) {
+                continue;
+            }
+            if !is_blocking && (!script_ready(&self.state, node) || host.holds_scripts()) {
+                self.parser_waits_for = Some((node, classic));
+                return Ok(false);
+            }
             let started = self.turn(|rt, state| start_parser_script(rt, state, node, classic))?;
             // Its microtasks ran, and could still write to the parser.
             if let Some(ok) = started {
                 self.turn(|rt, state| finish_parser_script(rt, state, node, classic, ok))?;
             }
         }
+    }
+
+    /// The scripts of the document as it is now.
+    fn document_scripts(&mut self) -> Result<DocumentScripts, Stopped> {
         let scripts = {
             let host = &self.state.host;
             host.query_selector_all(host.document(), "script")
@@ -1078,46 +1220,158 @@ impl<E: JsEngine> WebPlatform<E> {
             }
             Ok(started)
         })?;
-        let mut asynchronous = Vec::new();
-        let mut deferred = Vec::new();
-        for (index, node) in scripts.into_iter().enumerate() {
-            if started.get(index).copied().unwrap_or(false) {
-                continue;
-            }
+        Ok(DocumentScripts {
+            ordered: scripts
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| !started.get(*index).copied().unwrap_or(false))
+                .map(|(_, node)| node)
+                .collect(),
+            ..DocumentScripts::default()
+        })
+    }
+
+    /// Runs the next script, or fires the next event. `None`: there may be more to do at once.
+    fn step_scripts(
+        &mut self,
+        scripts: &mut DocumentScripts,
+        is_blocking: bool,
+    ) -> Result<Option<ScriptProgress>, Stopped> {
+        let may_run = is_blocking || !self.state.host.holds_scripts();
+        let is_ready =
+            |state: &State, node: NodeId| is_blocking || (may_run && script_ready(state, node));
+        // Those in document order first, putting aside the ones that run later.
+        while let Some(&node) = scripts.ordered.front() {
             let host = &self.state.host;
             let kind = script_kind(&**host, node);
             let external = host.attribute(node, "src").is_some();
             let is_async = host.attribute(node, "async").is_some();
             let is_defer = host.attribute(node, "defer").is_some();
+            let classic = kind == ScriptKind::Classic;
             match kind {
                 ScriptKind::Data => {}
-                ScriptKind::ImportMap => self.run_script(node, false)?,
-                ScriptKind::Module if is_async => asynchronous.push((node, false)),
-                ScriptKind::Module => deferred.push((node, false)),
-                ScriptKind::Classic if external && is_async => asynchronous.push((node, true)),
-                ScriptKind::Classic if external && is_defer => deferred.push((node, true)),
-                ScriptKind::Classic => self.run_script(node, true)?,
+                ScriptKind::Module if is_async => scripts.asynchronous.push_back((node, false)),
+                ScriptKind::Module => scripts.deferred.push_back((node, false)),
+                ScriptKind::Classic if external && is_async => {
+                    scripts.asynchronous.push_back((node, true));
+                }
+                ScriptKind::Classic if external && is_defer => {
+                    scripts.deferred.push_back((node, true));
+                }
+                ScriptKind::ImportMap | ScriptKind::Classic if is_ready(&self.state, node) => {
+                    scripts.ordered.pop_front();
+                    self.run_script(node, classic)?;
+                    return Ok(None);
+                }
+                // The parser would wait here.
+                ScriptKind::ImportMap | ScriptKind::Classic => break,
             }
+            scripts.ordered.pop_front();
         }
-        for (node, classic) in asynchronous {
+        let ready = scripts
+            .asynchronous
+            .iter()
+            .position(|(node, _)| is_ready(&self.state, *node));
+        if let Some((node, classic)) = ready.and_then(|at| scripts.asynchronous.remove(at)) {
             self.run_script(node, classic)?;
+            return Ok(None);
         }
-        self.turn(|rt, _| engine_call(rt, "interactive", Vec::new()).map(|_| ()))?;
-        for (node, classic) in deferred {
-            self.run_script(node, classic)?;
+        if !scripts.ordered.is_empty() || !may_run {
+            // What comes after can load meanwhile.
+            for node in scripts
+                .ordered
+                .iter()
+                .chain(scripts.deferred.iter().map(|(node, _)| node))
+                .chain(scripts.asynchronous.iter().map(|(node, _)| node))
+            {
+                let _ = script_ready(&self.state, *node);
+            }
+            return Ok(Some(ScriptProgress::Waiting));
         }
-        self.turn(|rt, _| engine_call(rt, "contentLoaded", Vec::new()).map(|_| ()))?;
+        if !std::mem::replace(&mut scripts.is_interactive, true) {
+            self.turn(|rt, _| engine_call(rt, "interactive", Vec::new()).map(|_| ()))?;
+            return Ok(None);
+        }
+        if let Some(&(node, classic)) = scripts.deferred.front() {
+            if is_ready(&self.state, node) {
+                scripts.deferred.pop_front();
+                self.run_script(node, classic)?;
+                return Ok(None);
+            }
+            for (node, _) in &scripts.deferred {
+                let _ = script_ready(&self.state, *node);
+            }
+            return Ok(Some(ScriptProgress::Waiting));
+        }
+        if !std::mem::replace(&mut scripts.is_content_loaded, true) {
+            self.turn(|rt, _| engine_call(rt, "contentLoaded", Vec::new()).map(|_| ()))?;
+            return Ok(None);
+        }
+        // `load` waits for `async` scripts, and for those that scripts inserted.
+        if !is_blocking
+            && (!scripts.asynchronous.is_empty() || self.state.waiting_scripts.get() > 0)
+        {
+            return Ok(Some(ScriptProgress::Waiting));
+        }
         // `load` waits for the frames, and for those that they or their events add; not for a
         // page that adds more and more.
-        let state = Rc::clone(&self.state);
-        for _ in 0..crate::frames::ROUNDS_BEFORE_LOAD {
+        if scripts.frame_rounds < crate::frames::ROUNDS_BEFORE_LOAD {
+            let state = Rc::clone(&self.state);
+            scripts.frame_rounds += 1;
             if !self.load_frames(&state)? {
-                break;
+                scripts.frame_rounds = crate::frames::ROUNDS_BEFORE_LOAD;
+            }
+            return Ok(None);
+        }
+        self.state.frame.is_loaded.set(true);
+        crate::frames::note_inserted(&self.state);
+        self.turn(|rt, _| engine_call(rt, "loaded", Vec::new()).map(|_| ()))?;
+        Ok(Some(ScriptProgress::Done))
+    }
+
+    /// Whether scripts that scripts inserted, or `import()`s, wait for the network.
+    fn waits_for_scripts(&self) -> bool {
+        self.engine.has_waiting_imports()
+            || self
+                .documents()
+                .iter()
+                .any(|document| document.waiting_scripts.get() > 0)
+    }
+
+    /// How many loads beside the page and its frames have ended.
+    fn arrivals(&self) -> u64 {
+        self.documents()
+            .iter()
+            .map(|document| document.host.arrivals())
+            .sum()
+    }
+
+    /// Runs what waited for a load that ended: inserted scripts, each in a turn of its own, and
+    /// `import()`s.
+    fn run_arrived(&mut self) -> Result<(), Stopped> {
+        let arrivals = self.arrivals();
+        if arrivals == self.seen_arrivals || !self.waits_for_scripts() {
+            return Ok(());
+        }
+        self.seen_arrivals = arrivals;
+        for document in self.documents() {
+            // (Each runs one of them at least, and those it inserts are new ones.)
+            while document.waiting_scripts.get() > 0 {
+                let ran = self.turn(|rt, _| {
+                    crate::runtime::in_realm(rt, document.frame.realm, || {
+                        engine_call(rt, "runArrived", Vec::new()).map(|ran| rt.to_bool(&ran))
+                    })
+                })?;
+                if !ran {
+                    break;
+                }
             }
         }
-        state.frame.is_loaded.set(true);
-        crate::frames::note_inserted(&state);
-        self.turn(|rt, _| engine_call(rt, "loaded", Vec::new()).map(|_| ()))
+        if self.engine.has_waiting_imports() {
+            self.engine.retry_imports();
+            self.turn(|_, _| Ok(()))?;
+        }
+        Ok(())
     }
 
     /// Loads the frames that wait in the document of `state`, each in a turn of its own.
@@ -1203,6 +1457,7 @@ impl<E: JsEngine> WebPlatform<E> {
             }
         }
         self.run_answers(ms)?;
+        self.run_arrived()?;
         // A long-lived document offers what it compiled while it lives (paced: see
         // `OFFER_AFTER` and `OFFER_MIN_BYTES`).
         let first = *self.first_tick.get_or_insert(now);
@@ -1248,12 +1503,14 @@ impl<E: JsEngine> WebPlatform<E> {
     /// Whether scripts of the page wait for the network (see [`crate::PageRequests::is_loading`]).
     #[must_use]
     pub fn is_loading(&self) -> bool {
-        self.documents().iter().any(|document| {
-            document
-                .host
-                .requests()
-                .is_some_and(PageRequests::is_loading)
-        })
+        self.scripts.is_some()
+            || self.waits_for_scripts()
+            || self.documents().iter().any(|document| {
+                document
+                    .host
+                    .requests()
+                    .is_some_and(PageRequests::is_loading)
+            })
     }
 
     /// Whether scripts of the page wait for anything of the network (see
@@ -1437,6 +1694,7 @@ impl<E: JsEngine> WebPlatform<E> {
         if self.state.frame.frames.has_work()
             || is_due(&self.state)
             || frames.iter().any(|frame| is_due(frame))
+            || (self.waits_for_scripts() && self.arrivals() != self.seen_arrivals)
         {
             return Some(self.last_tick);
         }
