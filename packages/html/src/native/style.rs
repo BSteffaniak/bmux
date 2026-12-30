@@ -574,9 +574,12 @@ impl Styles {
             self.page_map.invalidate_all();
         }
         let root = dom.document_element(dom.document())?;
-        if (self.page_map.has_pending() || self.page_map.primary(root.to_bits()).is_none())
-            && let Some(mut root) = Hinted::new(dom, root, &self.style_gate)
-        {
+        // (Only what is noted is visited. An element that is pending and was not restyled is not
+        // in the tree, and would keep this busy at every call.)
+        let is_due = self.page_map.restyles_everything()
+            || !self.page_dirty.is_empty()
+            || self.page_map.primary(root.to_bits()).is_none();
+        if is_due && let Some(mut root) = Hinted::new(dom, root, &self.style_gate) {
             root.dirty = Some(&self.page_dirty);
             self.page_stylist
                 .restyle(&root, &mut self.page_map, &NoContainers);

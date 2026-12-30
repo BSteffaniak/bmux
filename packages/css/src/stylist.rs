@@ -1650,8 +1650,11 @@ impl Stylist {
                     hints.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize),
                     is_root,
                 );
-                let cacheable =
-                    style_attribute.is_none() && hints.is_none() && !self.data.has_container_rules;
+                // (Which container rules hold is in the key, but not the size of the container
+                // that lengths may be relative to.)
+                let cacheable = style_attribute.is_none()
+                    && hints.is_none()
+                    && !(self.data.has_container_rules && containers.any());
                 let cached = if cacheable {
                     cache.get(&key).map(|(style, _)| style.clone())
                 } else {
