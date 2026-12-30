@@ -161,6 +161,7 @@ bmux_tabs_plugin = { workspace = true, optional = true }
 bmux_theme_plugin = { workspace = true, optional = true }
 bmux_visual_adapters_plugin_renderer = { workspace = true, optional = true }
 bmux_workspaces_plugin = { workspace = true, optional = true }
+bmux_workspaces_plugin_api = { workspace = true }
 
 # Image protocol support (optional, feature-gated per protocol)
 bmux_error = { workspace = true }
@@ -443,6 +444,7 @@ fail-on-warnings = [
     "bmux_snapshot_plugin_api/fail-on-warnings",
     "bmux_tab_bar_plugin_api/fail-on-warnings",
     "bmux_tabs_plugin_api/fail-on-warnings",
+    "bmux_workspaces_plugin_api/fail-on-warnings",
     "bmux_text_edit/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_tui_components/fail-on-warnings",
@@ -715,7 +717,6 @@ bmux_terminal = { workspace = true, features = ["test-input"] }
 bmux_test_support = { workspace = true }
 # Where fixtures create their temporary trees (BMUX_TEST_TMP_ROOT).
 bmux_test_tmp              = { workspace = true }
-bmux_workspaces_plugin_api = { workspace = true }
 iroh                       = { workspace = true }
 iroh-relay                 = { workspace = true, features = ["server"] }
 serde_json                 = { workspace = true }

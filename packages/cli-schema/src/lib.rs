@@ -246,9 +246,9 @@ impl bmux_cli_args::Parser for Cli {
 bmux_cli_args::subcommands! {
 #[derive(Clone, Debug)]
 pub enum Command {
-    /// Attach to a session by name or UUID
+    /// Attach to a session, or to one of its tabs
     Attach {
-        /// Session name or UUID
+        /// Name or id of a session or a tab
         target: Option<String> [],
         /// Private output-only committed-frame channel for an owning local process
         observer_socket: Option<std::path::PathBuf> [.long().hide(true).requires("target").conflicts_with_all(["follow", "global", "web", "web_only", "web_assets"])],
@@ -270,9 +270,9 @@ pub enum Command {
         web_auth: Option<String> [.hide(cfg!(not(feature = "web"))).long().possible_values(["none", "token"].map(bmux_cli_args::PossibleValue::new))],
         /// Attach without terminal input/output; the first browser controls this view's viewport
         web_only: bool [.hide(cfg!(not(feature = "web"))).long()],
-        /// Follow target client UUID and attach to its selected session
+        /// Follow target client UUID and attach to the tab it shows
         follow: Option<String> [.long()],
-        /// Keep following across target session switches (requires --follow)
+        /// Keep following as the target switches tabs and sessions (requires --follow)
         global: bool [.long().requires("follow")],
     } [],
     /// Server lifecycle and status tools

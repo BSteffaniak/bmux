@@ -12,7 +12,7 @@ fn typed_session_label(session: &TypedSessionSummary) -> String {
     session
         .name
         .clone()
-        .unwrap_or_else(|| format!("session-{}", short_uuid(session.id)))
+        .unwrap_or_else(|| format!("tab-{}", short_uuid(session.id)))
 }
 
 // These shell commands emit tables/status lines; an attach keybinding must
@@ -75,7 +75,7 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> 
             ))
         })?;
     switchy_process::println!(
-        "ID                                   SELF SESSION          CONTEXT      FOLLOWING_CLIENT                     GLOBAL"
+        "ID                                   SELF TAB              CONTEXT      FOLLOWING_CLIENT                     GLOBAL"
     );
     for client_summary in clients {
         let selected_session = client_summary.selected_session_id.map_or_else(
@@ -85,7 +85,7 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> 
                     .iter()
                     .find(|session| session.id == id)
                     .map_or_else(
-                        || format!("session-{}", short_uuid(id)),
+                        || format!("tab-{}", short_uuid(id)),
                         typed_session_label,
                     )
             },

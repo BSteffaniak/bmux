@@ -638,7 +638,7 @@ async fn handle_command(
     let emit_to_stdout = context.invocation_source.is_cli();
     match context.command.as_str() {
         "permissions" => {
-            let session = required_option_value(&context.arguments, "session")?;
+            let session = required_option_value(&context.arguments, "tab")?;
             let as_json = has_flag(&context.arguments, "json");
             let entries = list_entries(policy, host, &session).await?;
             if emit_to_stdout {
@@ -648,7 +648,7 @@ async fn handle_command(
                             .map_err(|error| error.to_string())?;
                     switchy_process::println!("{output}");
                 } else if entries.is_empty() {
-                    switchy_process::println!("no explicit permissions for session {session}");
+                    switchy_process::println!("no explicit permissions for tab {session}");
                 } else {
                     for entry in entries {
                         switchy_process::println!("{}\t{}", entry.client_id, entry.role);
@@ -668,7 +668,7 @@ async fn handle_command(
                             .map_err(|error| error.to_string())?;
                     switchy_process::println!("{output}");
                 } else if entries.is_empty() {
-                    switchy_process::println!("no explicit permissions for session {session}");
+                    switchy_process::println!("no explicit permissions for tab {session}");
                 } else {
                     for entry in entries {
                         switchy_process::println!("{}\t{}", entry.client_id, entry.role);
@@ -679,7 +679,7 @@ async fn handle_command(
         }
         "grant" => {
             let request = GrantRequest {
-                session: required_option_value(&context.arguments, "session")?,
+                session: required_option_value(&context.arguments, "tab")?,
                 client_id: required_option_value(&context.arguments, "client")?,
                 role: required_option_value(&context.arguments, "role")?,
             };
@@ -692,7 +692,7 @@ async fn handle_command(
         }
         "revoke" => {
             let request = RevokeRequest {
-                session: required_option_value(&context.arguments, "session")?,
+                session: required_option_value(&context.arguments, "tab")?,
                 client_id: required_option_value(&context.arguments, "client")?,
             };
             let mutation = revoke_entry(policy, host, &request).await?;
@@ -707,9 +707,9 @@ async fn handle_command(
                 plugin_id: required_option_value(&context.arguments, "plugin")?,
                 capability: required_option_value(&context.arguments, "capability")?,
                 execution_class: required_option_value(&context.arguments, "execution-class")?,
-                scope: required_option_value(&context.arguments, "scope")?,
-                session: option_value(&context.arguments, "session"),
-                context: option_value(&context.arguments, "context"),
+                scope: command_scope(&context.arguments)?,
+                session: option_value(&context.arguments, "tab"),
+                context: None,
             };
             grant_hot_path_override(policy, host, request).await?;
             if emit_to_stdout {
@@ -722,9 +722,9 @@ async fn handle_command(
                 plugin_id: required_option_value(&context.arguments, "plugin")?,
                 capability: required_option_value(&context.arguments, "capability")?,
                 execution_class: required_option_value(&context.arguments, "execution-class")?,
-                scope: required_option_value(&context.arguments, "scope")?,
-                session: option_value(&context.arguments, "session"),
-                context: option_value(&context.arguments, "context"),
+                scope: command_scope(&context.arguments)?,
+                session: option_value(&context.arguments, "tab"),
+                context: None,
             };
             revoke_hot_path_override(policy, host, &request).await?;
             if emit_to_stdout {
@@ -734,8 +734,8 @@ async fn handle_command(
         }
         "list-hot-path-overrides" => {
             let request = ListHotPathOverridesRequest {
-                session: option_value(&context.arguments, "session"),
-                context: option_value(&context.arguments, "context"),
+                session: option_value(&context.arguments, "tab"),
+                context: None,
             };
             let response = list_hot_path_overrides(policy, host, request).await?;
             if emit_to_stdout {
@@ -770,8 +770,8 @@ async fn handle_command(
                 plugin_id: required_option_value(&context.arguments, "plugin")?,
                 capability: required_option_value(&context.arguments, "capability")?,
                 execution_class: required_option_value(&context.arguments, "execution-class")?,
-                session: option_value(&context.arguments, "session"),
-                context: option_value(&context.arguments, "context"),
+                session: option_value(&context.arguments, "tab"),
+                context: None,
             };
             let as_json = has_flag(&context.arguments, "json");
             let requested_watch = has_flag(&context.arguments, "watch");
@@ -1401,8 +1401,7 @@ async fn resolve_override_scope(
     match scope {
         "global" => Ok((None, None)),
         "session" => {
-            let session =
-                session.ok_or_else(|| "--session is required for scope=session".to_string())?;
+            let session = session.ok_or_else(|| "--tab is required for scope=tab".to_string())?;
             Ok((Some(resolve_session_id(host, session).await?), None))
         }
         "context" => {
@@ -1755,15 +1754,35 @@ async fn apply_permission_cache_mutation(
     Ok(())
 }
 
+/// The scope a command's `--scope` names, as overrides store it: a tab is
+/// known by its runtime.
+fn command_scope(arguments: &[String]) -> Result<String, String> {
+    let scope = required_option_value(arguments, "scope")?;
+    match scope.as_str() {
+        "global" => Ok(scope),
+        "tab" => Ok("session".to_string()),
+        _ => Err(format!("invalid scope '{scope}'; expected global or tab")),
+    }
+}
+
 async fn resolve_session_id(host: &impl Host, session: &str) -> Result<Uuid, String> {
     // When the input parses as a UUID we treat it as an authoritative
     // session id: further existence verification happens at the site
     // of actual mutation (grant_entry / list_entries / etc.).
     if let Ok(id) = Uuid::parse_str(session) {
-        return Ok(id);
+        // `list-tabs` prints the ids of tabs, which each have a runtime.
+        let bindings =
+            bmux_contexts_plugin_api::contexts_bindings_v1::v1::Client::remote(host.clone())
+                .list_session_bindings()
+                .await
+                .unwrap_or_default();
+        return Ok(bindings
+            .into_iter()
+            .find(|binding| binding.context_id == id)
+            .map_or(id, |binding| binding.session_id));
     }
     if session.trim().is_empty() {
-        return Err("session must not be empty".to_string());
+        return Err("tab must not be empty".to_string());
     }
     // Name-based selection requires a live sessions-plugin typed
     // service to resolve. When that service is not reachable (e.g.
@@ -1775,7 +1794,7 @@ async fn resolve_session_id(host: &impl Host, session: &str) -> Result<Uuid, Str
         .into_iter()
         .find(|entry| entry.name.as_deref() == Some(session))
         .map(|entry| entry.id)
-        .ok_or_else(|| format!("session '{session}' not found"))
+        .ok_or_else(|| format!("tab '{session}' not found"))
 }
 
 async fn resolve_context_id(host: &impl Host, context: &str) -> Result<Uuid, String> {

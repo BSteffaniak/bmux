@@ -7,8 +7,8 @@
 use super::{
     Host, TabCycleDirection, TabsPlugin, activate_tab_anywhere, active_workspace_id, caller_visits,
     close_current_tab_in_order, context_selector_by_id, context_workspace_id, current_context,
-    cycle_tab_in_order, dispatch_client, goto_tab_in_order, list_contexts, select_context,
-    session_scope, switch_tab_in, typed_service_error,
+    cycle_tab_in_order, dispatch_client, goto_tab_in_order, list_contexts, scope, select_context,
+    switch_tab_in, typed_service_error,
 };
 use bmux_clients_plugin_api::clients_target_v1::{self, Target};
 use bmux_contexts_plugin_api::contexts_client_view_v1::{self, ClientView};
@@ -90,7 +90,7 @@ impl Subject {
         let Self::Client(client) = self else {
             return Ok(());
         };
-        let session = session_scope::of_tab(caller, tab).await?;
+        let session = scope::of_tab(caller, tab).await?;
         let shows = async {
             loop {
                 let target = target(caller, Some(client), None).await?;
@@ -187,8 +187,8 @@ pub async fn act(
         ClientTabAction::Switch {
             session: Some(session),
             ..
-        } => Some(session_scope::named(caller, session).await?),
-        _ => None,
+        } => scope::whole_session(caller, session).await?,
+        _ => scope::Within::Everywhere,
     };
     let (client, shown) = match pane {
         Some(pane) if client.is_none() => pane_viewer(caller, pane).await?,
@@ -211,7 +211,7 @@ pub async fn act(
             goto_tab_in_order(caller, subject, state, index, order).await?
         }
         ClientTabAction::Switch { target, .. } => {
-            switch_tab_in(caller, subject, state, session, &target).await?
+            switch_tab_in(caller, subject, state, &session, &target).await?
         }
         ClientTabAction::CloseCurrent => {
             let settings = plugin.settings();
@@ -252,7 +252,7 @@ pub async fn command(
                 .map_err(|_| "no tab has so high an index".to_string())?,
         },
         "switch-tab" => {
-            let (session, arguments) = session_scope::split_argument(&arguments)?;
+            let (session, arguments) = scope::split_session(&arguments)?;
             ClientTabAction::Switch {
                 target: super::positional_value(&arguments)
                     .ok_or_else(|| "missing required TARGET argument".to_string())?,
@@ -277,7 +277,7 @@ pub async fn command(
 
 /// Split `--client CLIENT_ID` off a command's arguments.
 pub fn client_option(arguments: &[String]) -> Result<(Option<Uuid>, Vec<String>), String> {
-    let (client, arguments) = session_scope::split_option(arguments, &["--client"])?;
+    let (client, arguments) = scope::split_option(arguments, &["--client"])?;
     let client = client
         .map(|id| Uuid::parse_str(&id).map_err(|_| format!("--client must be a UUID, got '{id}'")))
         .transpose()?;

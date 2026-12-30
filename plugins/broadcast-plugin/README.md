@@ -39,7 +39,7 @@ ownership.
 
 ## Terminal observation and sizing
 
-Terminal broadcasts follow the selected session's authoritative viewport.
+Terminal broadcasts follow the selected tab's authoritative viewport.
 Starting
 an observer does not resize a terminal or change shared focus/selection.
 `--cols`/`--rows` supply only a local fallback when shared geometry is unset;
@@ -53,7 +53,7 @@ An explicitly selected terminal source stays selected when another client
 changes
 tabs; select another broadcast source explicitly to change what is public.
 
-Terminal-v1 is an independent read-only session observer, not a mirror of an
+Terminal-v1 is an independent read-only tab observer, not a mirror of an
 interactive client's committed view. Dedicated observer grants use the existing
 attach capability and expiring single-use tokens. The server denies input,
 focus, resize, and normal-attach escalation on that connection, even after
@@ -72,14 +72,14 @@ only the website does not update the native observer.
 ```sh
 bmux broadcast setup --profile main --endpoint https://live.example.com --channel main --credential-file /absolute/private/publisher-key --default
 bmux broadcast start
-bmux broadcast start --profile main --session SESSION_UUID
+bmux broadcast start --profile main --tab TAB_UUID
 bmux broadcast start --profile main --source REGISTERED_SOURCE_UUID
 bmux broadcast doctor --profile main
 bmux broadcast profiles
 ```
 
 No-argument start explicitly chooses and confirms one active terminal; it never
-shares a default session. The CLI uses a bounded, styled inline BMUX TUI on the
+shares a default tab. The CLI uses a bounded, styled inline BMUX TUI on the
 normal screen: type to filter, use arrows or paging to navigate, Enter to
 review,
 and Enter again to explicitly start public sharing. Escape cancels selection or
@@ -98,7 +98,7 @@ closing that monitor does not stop the daemon-owned broadcast. Noninteractive
 starts
 retain accepted-start semantics and must inspect status to establish readiness.
 Explicit
-`--session` selects a terminal without a prompt, creates a source UUID and
+`--tab` selects a terminal without a prompt, creates a source UUID and
 hashes
 and verifies the currently executing installed bmux (never PATH). Explicit
 `--executable`, `--sha256`, `--version`, `--cols`, `--rows` remain available.
@@ -145,7 +145,7 @@ bmux broadcast resume
 bmux broadcast stop
 bmux broadcast status
 bmux broadcast source SOURCE_UUID
-bmux broadcast terminal SOURCE_UUID SESSION_UUID ABSOLUTE_EXECUTABLE SHA256 VERSION COLS ROWS
+bmux broadcast terminal SOURCE_UUID TAB_UUID ABSOLUTE_EXECUTABLE SHA256 VERSION COLS ROWS
 ```
 
 Register an audience producer or terminal source before starting. `terminal`

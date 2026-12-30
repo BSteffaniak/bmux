@@ -92,9 +92,7 @@ The initial presets are:
 - **Presentation:** a 100×34 maximum centered on both axes.
 - **Custom:** the current manually edited values.
 
-Scopes are current pane, current window, current session, all open panes, and
-global default. Current-window scope requires the windows plugin; other scopes
-continue to work without it. Scope targets are frozen when selected, so panes
+Scopes are current pane, current tab, all open panes, and global default. Scope targets are frozen when selected, so panes
 opened afterward are not silently added.
 
 The generic prompt host provides an `F6` hide/show toggle while a form is
@@ -112,16 +110,16 @@ precedence.
 
 ## Runtime commands
 
-Inspect the focused pane in the current client's selected session:
+Inspect the focused pane in the current client's selected tab:
 
 ```sh
 bmux pane-padding show
 ```
 
-Target another session by UUID or name and optionally a pane by UUID:
+Target another tab by name or UUID and optionally a pane by UUID:
 
 ```sh
-bmux pane-padding show --session work --pane-id <UUID>
+bmux pane-padding show --tab work --pane-id <UUID>
 ```
 
 Set a runtime override. A partial set starts from the pane's current effective
@@ -161,7 +159,7 @@ restart only when pane restoration is enabled with
 pane nor its override is restored.
 
 `pane-padding reset` removes the override from subsequent snapshots. Closing a
-pane or removing its session naturally removes the override; there is no
+pane or closing its tab naturally removes the override; there is no
 separate padding state file or stale-record pruning mechanism.
 
 ## Superwide monitor example

@@ -3,13 +3,14 @@
 //! The pane runtime moves the pane, in one step; what is left here is the tab around it: a
 //! break makes one, and a join leaves the workspace of a tab that closed.
 
+use super::scope::Within;
 use super::subject::{self, Subject, pane_session, pane_viewer};
 use super::{
     BoundView, ContextSummary, Host, TabRuntimeStateHandle, TabsPlugin, command_session,
     context_workspace_id, dispatch_client, filter_contexts_for_workspace, has_flag, kill_workspace,
     list_contexts, navigation_contexts, new_tab_identity, on_last_tab_closed_setting, option_value,
     place_created_tab, positional_skipping, positional_value, publish_tab_list_snapshot,
-    resolve_session_id, selector_matches_context, session_scope, typed_service_error,
+    resolve_session_id, scope, selector_matches_context, typed_service_error,
 };
 use bmux_pane_runtime_plugin_api::pane_runtime_commands::PaneCommandError;
 use bmux_pane_runtime_plugin_api::pane_runtime_layout_v1::{
@@ -87,7 +88,7 @@ pub async fn arrange_command(
     context: &NativeCommandContext,
 ) -> Result<(), String> {
     let command = context.command.as_str();
-    let (_, arguments) = session_scope::split_argument(&context.arguments)?;
+    let (_, arguments) = scope::split_tab(&context.arguments)?;
     let direction = option_value(&arguments, "direction");
     let mut pane = pane_argument(&arguments, "pane-id")?;
     let mut session = command_session(caller, context).await?;
@@ -95,7 +96,7 @@ pub async fn arrange_command(
         // Its connection shows no session: the panes around the shell's own are meant.
         let source = source_of(caller, None, pane, subject::shell_pane()).await?;
         if let Some((of, own)) = source {
-            (session, pane) = (session_scope::selector(Some(of)), own);
+            (session, pane) = (scope::selector(Some(of)), own);
         }
     }
     let mut client = dispatch_client(caller);
@@ -129,7 +130,7 @@ pub async fn arrange_command(
 
 /// The session a pane is moved from: `session`, or the caller's.
 pub async fn source_session(caller: &impl Host, session: Option<Uuid>) -> Result<Uuid, String> {
-    resolve_session_id(caller, session_scope::selector(session).as_ref()).await
+    resolve_session_id(caller, scope::selector(session).as_ref()).await
 }
 
 /// The pane that a move of `pane` out of `session` takes: without `pane` the one that `client`,
@@ -150,7 +151,7 @@ pub async fn pane_to_move(
 struct Request {
     /// `--client`.
     client: Option<Uuid>,
-    /// `--session`, as given.
+    /// `--tab`, as given.
     session: Option<String>,
     pane: Option<Uuid>,
     /// Whether the client goes along.
@@ -172,7 +173,7 @@ enum Kind {
 impl Request {
     fn parse(command: &str, arguments: &[String]) -> Result<Self, String> {
         let (client, arguments) = subject::client_option(arguments)?;
-        let (session, arguments) = session_scope::split_argument(&arguments)?;
+        let (session, arguments) = scope::split_tab(&arguments)?;
         let kind = if command == "break-pane" {
             Kind::Break {
                 name: option_value(&arguments, "name"),
@@ -306,7 +307,7 @@ async fn for_client(
 ) -> Result<PaneMoved, String> {
     // Before the client: an unknown session or pane is wrong for any of them.
     let session = match &request.session {
-        Some(session) => Some(session_scope::named(caller, session).await?),
+        Some(session) => Some(scope::named(caller, session).await?),
         None => None,
     };
     let source = source_of(caller, session, request.pane, shell_pane).await?;
@@ -414,7 +415,7 @@ async fn run(
                     let navigation = plugin.personal_navigation(client);
                     let order =
                         navigation_contexts(caller, subject, state, Some(&navigation)).await?;
-                    let current = session_scope::active_tab(caller, session).await?.id;
+                    let current = scope::active_tab(caller, session).await?.id;
                     tab_beside(&order, current, direction == "next")?
                 }
                 _ => named_tab(caller, subject, session, &target).await?,
@@ -454,9 +455,9 @@ async fn named_tab(
     target: &str,
 ) -> Result<Uuid, String> {
     let subject = subject.unwrap_or(Subject::Caller);
-    let selector = session_scope::target(caller, subject, None, target).await?;
+    let selector = scope::target(caller, subject, &Within::Everywhere, target).await?;
     let all = list_contexts(caller).await?;
-    let source = session_scope::tabs(caller, Some(session)).await?;
+    let source = scope::tabs(caller, &Within::Runtime(session)).await?;
     let around = source.first().map_or_else(Vec::new, |tab| {
         filter_contexts_for_workspace(all.clone(), context_workspace_id(tab))
     });
@@ -494,7 +495,8 @@ pub async fn break_pane(
 ) -> Result<PaneMoved, String> {
     // The contexts plugin selects the tab for the caller; another client gets it below.
     let caller_follows = matches!(follow, Some(Subject::Caller));
-    let (name, attributes) = new_tab_identity(caller, runtime_state, name, Some(session)).await?;
+    let (name, attributes) =
+        new_tab_identity(caller, runtime_state, name, &Within::Runtime(session)).await?;
     let mut client = dispatch_client(caller);
     let moved = moves::client::break_pane(
         &mut client,
@@ -537,7 +539,7 @@ pub async fn break_pane(
                      to the right of the active one"
                 ));
             }
-            let tab = session_scope::tabs(caller, Some(moved.source_session_id)).await;
+            let tab = scope::tabs(caller, &Within::Runtime(moved.source_session_id)).await;
             let tab = tab.ok().and_then(|tabs| Some(tabs.first()?.id));
             return Err(stranded(&error, moved.session_id, tab));
         }
@@ -568,7 +570,7 @@ fn stranded(error: &str, session: Uuid, tab: Option<Uuid>) -> String {
     let tab = tab.map_or_else(|| "TAB".to_string(), |tab| tab.to_string());
     format!(
         "break-pane: creating the tab failed: {error}; the pane runs on without a tab, and \
-         `bmux join-pane {tab} --session {session} --stay` brings it into one"
+         `bmux join-pane {tab} --tab {session} --stay` brings it into one"
     )
 }
 
@@ -604,10 +606,10 @@ pub async fn join_pane(
         .find(|tab| tab.id == join.tab)
         .map(context_workspace_id)
         .ok_or_else(|| format!("no tab '{}'", join.tab))?;
-    let target = session_scope::of_tab(caller, join.tab)
+    let target = scope::of_tab(caller, join.tab)
         .await?
         .ok_or_else(|| format!("tab {} runs no session", join.tab))?;
-    let source = session_scope::tabs(caller, Some(join.from.session_id)).await?;
+    let source = scope::tabs(caller, &Within::Runtime(join.from.session_id)).await?;
     // Another client goes there before the pane does: the tab the pane leaves may close with
     // it, and a client cannot leave a tab that is closing.
     let went = match join.follow {

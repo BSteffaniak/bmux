@@ -129,7 +129,7 @@ world broadcast {
 // with the attachment's prompt port, and owns no controller.
 component {
     name "bmux Broadcast";
-    description "Let others watch a session live";
+    description "Let others watch a tab live";
     roles backend frontend;
     execution native-fast;
     native-abi "1.1";

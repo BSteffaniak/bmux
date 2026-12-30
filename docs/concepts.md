@@ -12,12 +12,16 @@ when the ordinary single-terminal workflow maps them one-to-one.
 
 - **Server**: long-lived control process that owns runtime state.
 - **Runtime**: isolated BMUX execution environment selected with `--runtime`.
-- **Workspace**: named grouping of tabs; switching workspaces does not itself
-  allocate another runtime or PTY.
-- **Tab**: user-facing attach unit backed by a context and, currently, one
-  session. Its owning plugin is `bmux.tabs`; “window” is not a second resource.
-- **Session**: runtime/process lifetime backing a tab.
-- **Context**: attachable execution resource owned by the contexts plugin.
+- **Session**: everything open together: its workspaces, their tabs and the panes
+  in those. It is what you leave, come back to, name, and end as a whole. A server
+  can have several; each workspace belongs to one. Its owning plugin is
+  `bmux.workspaces`. The main one of a server has no name until you give it one.
+- **Workspace**: named grouping of tabs within a session; switching workspaces
+  does not itself allocate another runtime or PTY.
+- **Tab**: panes laid out together, shown one tab at a time. Its owning plugin is
+  `bmux.tabs`; “window” is not a second resource.
+- **Context**: attachable execution resource behind a tab, owned by the contexts
+  plugin.
 - **Pane**: terminal surface executing shell/program I/O.
 - **Client**: one viewer/controller with its own view state.
 - **Attachment**: a client's association with running work.
@@ -25,8 +29,32 @@ when the ordinary single-terminal workflow maps them one-to-one.
 - **Tab bar**: optional presentation of tabs and status information, owned by
   `bmux.tab_bar`. A reusable status-bar control without tabs remains a status bar.
 
+Inside the server, what runs a tab's panes has the id that wire contracts, stored
+state and code call `session_id` (`bmux.sessions`, `SessionId`): there it means the
+runtime of one tab, from before a session was the whole. Those names stay, so
+that servers and clients of different builds and saved layouts keep working.
+Nothing a person reads or types uses them.
+
 Native operating-system windows, Microsoft Windows, time windows, scrollback
 windows, and third-party command names are unrelated terms and are not renamed.
+
+## Sessions
+
+One session is enough for most: workspaces and tabs already keep things apart.
+Another one is for what should be out of sight altogether, such as a second
+project with workspaces of its own.
+
+- `bmux new-session NAME`, or the prefix and `C`, opens one with a workspace and a
+  tab. `bmux list-sessions` lists them.
+- `bmux switch-session NAME`, or the prefix and `s`, goes to another, to the tab
+  used last there. `bmux attach NAME` opens it in a new terminal.
+- The tab bar, the sidebar, the finder and the keys for the next and the previous
+  workspace show and reach what is in the session you are in. The finder searches
+  the others too with `scope = "all_sessions"`.
+- `bmux kill-session NAME` ends one with all its programs. Closing its last
+  workspace ends it as well.
+- Detaching ends nothing. Sessions, with their names, workspaces and tabs, are
+  saved and come back when the server starts again.
 
 ## Workspace and Finder Settings
 
@@ -41,7 +69,8 @@ settings:
 on_last_tab_closed = "delete"
 
 [plugins.settings."bmux.finder"]
-# Search every workspace by default, or use "current_workspace".
+# "all_workspaces" (default) of the session you are in, "current_workspace", or
+# "all_sessions".
 scope = "all_workspaces"
 include_workspace_name = true
 # "fuzzy" (default), "prefix", or "substring".
@@ -73,8 +102,8 @@ arrangements; `alphabetical` sorts displayed labels. These projections never
 rearrange the tab bar. `current_tab = "last"` places the current tab after other
 matches regardless of ranking; `in_order` treats it like any other result.
 
-The finder is discovery over every shared tab, not only those in your
-personal tab view. Each entry's detail says whether it is in your view, and
+The finder is discovery over every shared tab of the session, not only those in
+your personal tab view. Each entry's detail says whether it is in your view, and
 tabs in your view are listed before the others. Choosing a tab adds it to your
 view when it is absent, then switches to it. `bmux finder add-to-view` (or
 `plugin:bmux.finder:add-to-view`) lists only the tabs your view lacks and adds
@@ -125,10 +154,10 @@ whether a tab runs.
   (`bmux tab undo-remove`, prefix `u`) puts it back in place. Closing a tab for
   everyone (Close for everyone…, which asks first, or `kill-tab`) ends it and
   drops it from every view. No tab ever ends because no view holds it.
-- A tab you create joins your view, also one of a new session (`bmux
+- A tab you create joins your view, also the first of a new session (`bmux
   new-session`): the view of the attachment you create it from, or your default
-  view from a shell. Attaching to a session (`bmux attach`) adds its tab when
-  your view lacks it, also one you removed before.
+  view from a shell. Attaching (`bmux attach`) adds the tab it shows when your
+  view lacks it, also one you removed before.
 - When the last tab of a workspace leaves your view, the attachment stays
   connected with no input target: the tab bar says "View empty", and typing
   reaches no tab until you open or add one from the finder or undo.
@@ -203,7 +232,7 @@ To another tab:
 - You go along with the pane; `--stay` keeps you where you are. Other clients stay
   where they are.
 - At a shell, both move the pane that the shell runs in unless `--pane-id` or
-  `--session` names another, and take the attached client along that shows it, or
+  `--tab` names another, and take the attached client along that shows it, or
   your only one, or the one `--client` names. Without such a client, use `--stay`.
 - A tab that loses its last pane closes, as when that pane is closed: whoever still
   looked at it goes on to another tab.
@@ -226,7 +255,7 @@ says what is wrong until it is resolved:
   seconds) with no answer in between count as a lost connection instead.
 - "connection lost — reconnecting (attempt N, next in Xs)": the connection
   dropped. The last screen stays up and the client reconnects in place, with
-  backoff, to the same session and tab, then redraws it. A bare `bmux` starts
+  backoff, to the same tab, then redraws it. A bare `bmux` starts
   the server again if none runs (unless it was stopped on purpose); an explicit
   `bmux attach` waits for one. `q` quits, `d` detaches locally; other keys are
   dropped (there is nothing to send them to), and the status line says so once
@@ -238,13 +267,13 @@ says what is wrong until it is resolved:
   (`--target`) is retried until it answers or you quit; the client never
   gives up on its own. If the host refuses this device (it was revoked), the
   banner says "host refuses this device (pair it again)" and retrying goes on,
-  so pairing again resumes the session in place.
+  so pairing again resumes in place.
 - "view out of sync with the server: … press r to retry": the server refused
   to resync the view several times in a row; it is not retried again until
   you press `r`.
 
-If the session no longer exists once the server is back, the client exits
-with "session no longer exists — attach ended".
+If the tab no longer exists once the server is back, the client exits
+with "tab no longer exists — attach ended".
 
 ## Architecture Boundary
 

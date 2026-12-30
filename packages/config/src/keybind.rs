@@ -265,13 +265,10 @@ fn default_runtime_bindings() -> BTreeMap<String, String> {
     map.insert(")".to_string(), "plugin:bmux.tabs:next-tab".to_string());
     // Plugin command: toggle last window (no-op if plugin not loaded)
     map.insert("^".to_string(), "plugin:bmux.tabs:last-tab".to_string());
-    // New session via the sessions plugin. Creation/naming is owned
-    // by the plugin so tabs-plugin's contexts-events subscriber
-    // observes the resulting Created event and maintains
-    // `windows.order` in insertion order.
+    // A session of its own, with a workspace and a tab.
     map.insert(
         "shift+c".to_string(),
-        "plugin:bmux.sessions:new-session".to_string(),
+        "plugin:bmux.workspaces:new-session".to_string(),
     );
     map.insert(
         "shift+w".to_string(),

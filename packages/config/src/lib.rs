@@ -2519,7 +2519,7 @@ pub struct BehaviorConfig {
     /// Automatically rename windows based on the currently running command
     /// in the focused pane
     pub automatic_rename: bool,
-    /// Exit bmux when no sessions remain
+    /// Exit bmux when no tabs remain
     pub exit_empty: bool,
     /// Restore and persist the last local CLI runtime layout across sessions,
     /// so reattaching resumes where you left off

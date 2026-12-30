@@ -8,7 +8,6 @@ use bmux_snapshot_plugin_api::offline_snapshot::OfflineSessionKillTarget;
 
 use crate::TerminalClient;
 use bmux_snapshot_plugin_api::offline_snapshot::offline_kill_sessions;
-use switchy_uuid::Uuid;
 
 fn ipc_to_session_selector(selector: SessionSelector) -> sessions_state::SessionSelector {
     match selector {
@@ -97,7 +96,7 @@ fn format_destructive_op_error(
 ) -> String {
     match classify_destructive_op_error(&error) {
         DestructiveOpErrorKind::SessionPolicyDenied => format!(
-            "{noun} kill is not permitted by current session policy.{}",
+            "{noun} kill is not permitted by the current policy.{}",
             if force_local {
                 " If you intended to override locally, use `--force-local` only from the server control principal."
             } else {
@@ -111,25 +110,6 @@ fn format_destructive_op_error(
             map_error(error).to_string()
         }
     }
-}
-
-async fn kill_preflight_identity(
-    client: &mut BmuxClient,
-    force_local: bool,
-    host: &TerminalClient,
-) -> Result<Option<bmux_client::PrincipalIdentityInfo>> {
-    if !force_local {
-        return Ok(None);
-    }
-    let identity = client.whoami_principal().await.map_err(host.map_error)?;
-    if !identity.force_local_permitted {
-        bmux_error::bail!(
-            "`--force-local` is only available to the server control principal.\ncurrent principal: {}\nserver control principal: {}\nInspect with `bmux server whoami-principal`.",
-            identity.principal_id,
-            identity.server_control_principal_id
-        );
-    }
-    Ok(Some(identity))
 }
 
 async fn print_bulk_kill_preflight(
@@ -160,7 +140,7 @@ async fn print_bulk_kill_preflight(
         identity.server_control_principal_id
     );
     switchy_process::println!(
-        "note: {noun} operations may fail depending on active session policy provider"
+        "note: {noun} operations may fail depending on the active policy provider"
     );
     Ok(Some(identity))
 }
@@ -182,65 +162,31 @@ fn print_bulk_kill_failure_summary(noun: &str, summary: KillFailureSummary) {
     }
 }
 
-pub(crate) async fn run_session_kill(
-    target: &str,
-    force_local: bool,
-    host: &TerminalClient,
-) -> Result<u8> {
-    let selector = Uuid::parse_str(target).map_or_else(
-        |_| SessionSelector::ByName(target.to_owned()),
-        SessionSelector::ById,
-    );
-    let Some(mut client) = (host.connect_if_running)("bmux-cli-kill-session")? else {
-        let report = offline_kill_sessions(OfflineSessionKillTarget::One(selector.clone()))?;
-        let Some(killed_id) = report.removed_session_ids.first().copied() else {
-            bmux_error::bail!("{}", session_not_found_message_for_selector(&selector));
-        };
-        switchy_process::println!("killed session: {killed_id}");
-        switchy_process::println!(
-            "bmux server is not running; pruned session from snapshot for next startup (live pane processes may still be running)"
-        );
-        return Ok(0);
-    };
-
-    let _ = kill_preflight_identity(&mut client, force_local, host).await?;
-    let killed_id = typed_kill_session(&mut client, selector, force_local)
-        .await
-        .map_err(|error| {
-            bmux_error::Error::msg(format_destructive_op_error(
-                "session",
-                error,
-                force_local,
-                host.map_error,
-            ))
-        })?;
-    switchy_process::println!("killed session: {killed_id}");
-    Ok(0)
-}
-
 pub(crate) async fn run_session_kill_all(force_local: bool, host: &TerminalClient) -> Result<u8> {
     let Some(mut client) = (host.connect_if_running)("bmux-cli-kill-all-sessions")? else {
         let report = offline_kill_sessions(OfflineSessionKillTarget::All)?;
         let killed_count = report.removed_session_ids.len();
         if killed_count == 0 {
-            switchy_process::println!("no sessions");
+            switchy_process::println!("no tabs");
             return Ok(0);
         }
         for session_id in report.removed_session_ids {
-            switchy_process::println!("killed session: {session_id}");
+            switchy_process::println!("killed tab: {session_id}");
         }
-        switchy_process::println!("kill-all-sessions complete: killed {killed_count}, failed 0");
         switchy_process::println!(
-            "bmux server is not running; pruned sessions from snapshot for next startup (live pane processes may still be running)"
+            "kill-all-sessions complete: killed {killed_count} tabs, failed 0"
+        );
+        switchy_process::println!(
+            "bmux server is not running; their tabs do not come back at the next start (live pane processes may still be running)"
         );
         return Ok(0);
     };
 
-    let _ = print_bulk_kill_preflight(&mut client, "sessions", force_local, host).await?;
+    let _ = print_bulk_kill_preflight(&mut client, "tabs", force_local, host).await?;
     let sessions = typed_list_sessions(&mut client).await?;
 
     if sessions.is_empty() {
-        switchy_process::println!("no sessions");
+        switchy_process::println!("no tabs");
         return Ok(0);
     }
 
@@ -251,7 +197,7 @@ pub(crate) async fn run_session_kill_all(force_local: bool, host: &TerminalClien
         match typed_kill_session(&mut client, SessionSelector::ById(session.id), force_local).await
         {
             Ok(killed_id) => {
-                switchy_process::println!("killed session: {killed_id}");
+                switchy_process::println!("killed tab: {killed_id}");
                 killed_count = killed_count.saturating_add(1);
             }
             Err(error) => {
@@ -259,24 +205,17 @@ pub(crate) async fn run_session_kill_all(force_local: bool, host: &TerminalClien
                 let kind = classify_destructive_op_error(&error);
                 failure_summary.record(kind);
                 let mapped_error =
-                    format_destructive_op_error("session", error, force_local, host.map_error);
-                switchy_process::eprintln!("failed killing session {}: {mapped_error}", session.id);
+                    format_destructive_op_error("tab", error, force_local, host.map_error);
+                switchy_process::eprintln!("failed killing tab {}: {mapped_error}", session.id);
             }
         }
     }
 
     switchy_process::println!(
-        "kill-all-sessions complete: killed {killed_count}, failed {failed_count}"
+        "kill-all-sessions complete: killed {killed_count} tabs, failed {failed_count}"
     );
-    print_bulk_kill_failure_summary("session", failure_summary);
+    print_bulk_kill_failure_summary("tab", failure_summary);
     Ok(u8::from(failed_count != 0))
-}
-
-fn session_not_found_message_for_selector(selector: &SessionSelector) -> String {
-    match selector {
-        SessionSelector::ById(id) => format!("session not found: {id}"),
-        SessionSelector::ByName(name) => format!("session not found: {name}"),
-    }
 }
 
 #[cfg(test)]
@@ -295,7 +234,7 @@ mod tests {
             bmux_error::Error::new,
         );
 
-        assert!(message.contains("not permitted by current session policy"));
+        assert!(message.contains("not permitted by the current policy"));
     }
     #[test]
     fn destructive_op_error_formats_force_local_guidance() {

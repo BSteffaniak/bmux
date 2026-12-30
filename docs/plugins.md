@@ -608,8 +608,8 @@ Settings: `[plugins.settings."bmux.snapshot"]` `enabled` (default true;
 
 ### Offline path (`offline_kill_sessions`)
 
-When the server is not running, CLI subcommands like `bmux kill-session`
-still need to prune killed sessions from the persisted snapshot so
+When the server is not running, `bmux kill-all-sessions` still needs to
+prune the tabs from the persisted snapshot so
 they don't resurrect on the next server start. The
 `bmux_snapshot_plugin_api::offline_snapshot::offline_kill_sessions`
 utility handles this path — it reads the combined envelope,
@@ -1011,7 +1011,7 @@ Expected behavior:
 
 Per AGENTS.md:
 
-- **Windows plugin missing**: baseline single-terminal attach / session
+- **Tabs plugin missing**: baseline single-terminal attach / session
   / pane flow still works. Core falls back to painting a default
   1-cell border in the renderer
   (`packages/attach_pipeline/src/render.rs`).

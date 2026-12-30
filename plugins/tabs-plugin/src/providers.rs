@@ -9,13 +9,14 @@
 //! without host services, a failed tab listing) are provider failures
 //! (`provider_failed`) with their messages.
 
+use super::scope::Within;
 use super::{
     ActiveMarking, LaunchPaneRequest, PersonalAction, Subject, TabsPlugin, active_tab_panes,
     close_pane, create_tab_with_settings, focus_direction_name, focus_pane, kill_all_tabs,
     kill_tab, launch_pane, list_catalog_with_states, list_panes, list_tabs_with_states, move_tab,
     pane_moves, parse_selector, personal_views, place_tab, rename_tab, rename_tab_by_id,
-    resize_pane, restart_pane, session_scope, split_pane, subject, switch_tab, switch_tab_in,
-    tab_states, zoom_pane, zoomed_pane_id_for_session,
+    resize_pane, restart_pane, scope, split_pane, subject, switch_tab, switch_tab_in, tab_states,
+    zoom_pane, zoomed_pane_id_for_session,
 };
 use crate::declaration::provides::{
     tabs_catalog_v1, tabs_client_commands, tabs_commands, tabs_pane_moves_v1,
@@ -166,18 +167,18 @@ impl tabs_state::v1::TabsState for TabsPlugin {
 
     async fn list_tabs(&self, cx: &Call, session: Option<String>) -> author::Result<Vec<TabEntry>> {
         let host = host(cx, "list-tabs")?;
-        let session = match session {
-            Some(session) => Some(
-                session_scope::named(&host, &session)
+        let within = match session {
+            Some(session) => Within::Runtime(
+                scope::named(&host, &session)
                     .await
                     .map_err(author::Error::failed)?,
             ),
-            None => None,
+            None => Within::Everywhere,
         };
         list_tabs_with_states(
             &host,
             Some(&tab_states(&self.runtime_state)),
-            session,
+            &within,
             ActiveMarking::Caller,
         )
         .await
@@ -676,7 +677,7 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
             name,
             self.settings().as_ref(),
             bound,
-            None,
+            &Within::Everywhere,
         )
         .await
         .map_err(tab_failed))
@@ -709,9 +710,11 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
 
     async fn kill_all_tabs(&self, cx: &Call, force_local: bool) -> TabResult {
         let host = host(cx, "kill-all-tabs")?;
-        Ok(kill_all_tabs(&host, &self.runtime_state, None, force_local)
-            .await
-            .map_err(tab_failed))
+        Ok(
+            kill_all_tabs(&host, &self.runtime_state, &Within::Everywhere, force_local)
+                .await
+                .map_err(tab_failed),
+        )
     }
 
     async fn switch_tab(&self, cx: &Call, target: String) -> TabResult {
@@ -818,14 +821,14 @@ impl tabs_session_commands::v1::TabsSessionCommands for TabsPlugin {
         let bound = self.attachments.bound_view(cx.caller_client_id());
         let settings = self.settings();
         let created = async {
-            let session = session_scope::resolve(&host, &session).await?;
+            let session = scope::resolve(&host, &session).await?;
             create_tab_with_settings(
                 &host,
                 &self.runtime_state,
                 name,
                 settings.as_ref(),
                 bound,
-                Some(session),
+                &Within::Runtime(session),
             )
             .await
         };
@@ -841,8 +844,9 @@ impl tabs_session_commands::v1::TabsSessionCommands for TabsPlugin {
     ) -> TabResult {
         let host = host(cx, "kill-tab")?;
         let killed = async {
-            let session = session_scope::resolve(&host, &session).await?;
-            let tab = session_scope::target(&host, Subject::Caller, Some(session), &target).await?;
+            let session = scope::resolve(&host, &session).await?;
+            let tab =
+                scope::target(&host, Subject::Caller, &Within::Runtime(session), &target).await?;
             kill_tab(&host, &self.runtime_state, tab, force_local).await
         };
         Ok(killed.await.map_err(tab_failed))
@@ -851,8 +855,14 @@ impl tabs_session_commands::v1::TabsSessionCommands for TabsPlugin {
     async fn kill_all_tabs(&self, cx: &Call, session: Selector, force_local: bool) -> TabResult {
         let host = host(cx, "kill-all-tabs")?;
         let killed = async {
-            let session = session_scope::resolve(&host, &session).await?;
-            kill_all_tabs(&host, &self.runtime_state, Some(session), force_local).await
+            let session = scope::resolve(&host, &session).await?;
+            kill_all_tabs(
+                &host,
+                &self.runtime_state,
+                &Within::Runtime(session),
+                force_local,
+            )
+            .await
         };
         Ok(killed.await.map_err(tab_failed))
     }
@@ -860,12 +870,12 @@ impl tabs_session_commands::v1::TabsSessionCommands for TabsPlugin {
     async fn switch_tab(&self, cx: &Call, session: Selector, target: String) -> TabResult {
         let host = host(cx, "switch-tab")?;
         let switched = async {
-            let session = session_scope::resolve(&host, &session).await?;
+            let session = scope::resolve(&host, &session).await?;
             switch_tab_in(
                 &host,
                 Subject::Caller,
                 &self.runtime_state,
-                Some(session),
+                &Within::Runtime(session),
                 &target,
             )
             .await

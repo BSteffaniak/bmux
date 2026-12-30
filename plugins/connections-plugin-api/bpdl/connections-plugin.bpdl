@@ -669,7 +669,7 @@ cli-shared-namespace connect;
 
 cli-command connect "Attach to a saved host, or pair this device with a host" {
     positional 0 host: string value-name "HOST" summary "Saved host (see `bmux remote hosts`)";
-    positional 1 session: string value-name "SESSION" summary "Session to attach to";
+    positional 1 session: string value-name "SESSION" summary "Session or tab to attach to";
     option pair: boolean
         summary "Pair with a host using the link from `bmux remote pair` (prompted, hidden)";
     option name: string value-name "ALIAS" summary "Name to save the host as (with --pair)";

@@ -13,11 +13,11 @@ fn classify_destructive_op_error(error: &ClientError) -> DestructiveOpErrorKind 
 
 pub(super) fn attach_quit_failure_status(error: &ClientError) -> &'static str {
     match classify_destructive_op_error(error) {
-        DestructiveOpErrorKind::SessionPolicyDenied => "quit blocked by session policy",
+        DestructiveOpErrorKind::SessionPolicyDenied => "quit blocked by policy",
         DestructiveOpErrorKind::ForceLocalUnauthorized => {
             "quit requires server control principal for --force-local"
         }
-        DestructiveOpErrorKind::NotFound => "quit failed: session not found",
+        DestructiveOpErrorKind::NotFound => "quit failed: tab not found",
         DestructiveOpErrorKind::Other => "quit failed",
     }
 }

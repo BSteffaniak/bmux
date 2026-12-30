@@ -341,7 +341,7 @@ pub(super) async fn dispatch_built_in_command(
             if let Some(socket) = observer_socket {
                 let session_id = target
                     .as_deref()
-                    .ok_or_else(|| bmux_error::err!("observer requires a session UUID"))?
+                    .ok_or_else(|| bmux_error::err!("observer requires a tab UUID"))?
                     .parse::<switchy_uuid::Uuid>()?;
                 let client = super::connect_with_context(
                     super::ConnectionPolicyScope::Normal,

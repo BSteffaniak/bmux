@@ -290,7 +290,7 @@ impl ConnectionBanner {
 }
 
 /// What the attach client says when it ends because its session is gone.
-pub const GONE_MESSAGE: &str = "session no longer exists — attach ended";
+pub const GONE_MESSAGE: &str = "tab no longer exists — attach ended";
 
 /// `text` cut or padded to exactly `cols` cells (one per character: the
 /// banner's own text is narrow). Controls are neutralized first: rows are

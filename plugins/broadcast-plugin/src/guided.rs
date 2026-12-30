@@ -65,7 +65,7 @@ fn options(args: &[String]) -> Result<BTreeMap<String, String>, PluginCommandErr
             "--channel",
             "--credential-file",
             "--source",
-            "--session",
+            "--tab",
             "--executable",
             "--sha256",
             "--version",
@@ -117,7 +117,7 @@ async fn prompt(context: &Guided<'_>, label: &str) -> Result<String, PluginComma
             .ok_or_else(|| failed("broadcast cancelled"));
     }
     Err(failed(
-        "interactive selection unavailable for this invocation; pass explicit --source or --session",
+        "interactive selection unavailable for this invocation; pass explicit --source or --tab",
     ))
 }
 async fn value(
@@ -576,10 +576,10 @@ fn terminal_choice(input: &str, choices: &[TerminalChoice]) -> Result<usize, &'s
         return number
             .checked_sub(1)
             .filter(|index| *index < choices.len())
-            .ok_or("choose a listed number or full session UUID (q cancels)");
+            .ok_or("choose a listed number or full tab UUID (q cancels)");
     }
     let id = switchy_uuid::Uuid::parse_str(input)
-        .map_err(|_| "choose a listed number or full session UUID (q cancels)")?;
+        .map_err(|_| "choose a listed number or full tab UUID (q cancels)")?;
     choices
         .iter()
         .position(|choice| choice.id == id)
@@ -593,11 +593,11 @@ async fn terminal_choices(
     use bmux_pane_runtime_plugin_api::pane_runtime_state;
     let sessions = bmux_sessions_plugin_api::sessions_state::client::list_sessions(client)
         .await
-        .map_err(|_| failed("session list unavailable; specify --session UUID or --source UUID"))?;
+        .map_err(|_| failed("tab list unavailable; specify --tab UUID or --source UUID"))?;
     let mut choices = Vec::with_capacity(sessions.len());
     if sessions.len() > 256 {
         return Err(failed(
-            "too many terminals for interactive selection; use explicit --session UUID",
+            "too many terminals for interactive selection; use explicit --tab UUID",
         ));
     }
     for session in sessions {
@@ -673,11 +673,11 @@ pub(crate) async fn connected(
         && !(args.len() == 5 && args.get(1).is_some_and(|arg| !arg.starts_with("--")))
     {
         let mut map = options(args.get(1..).unwrap_or_default())?;
-        if !map.contains_key("--source") && !map.contains_key("--session") {
+        if !map.contains_key("--source") && !map.contains_key("--tab") {
             let choices = terminal_choices(client, !context.invocation_source.is_cli()).await?;
             if choices.is_empty() {
                 return Err(failed(
-                    "no terminal sessions available; register a presentation source first",
+                    "no tabs available; register a presentation source first",
                 ));
             }
             let inline = context.invocation_source.is_cli();
@@ -719,7 +719,7 @@ pub(crate) async fn connected(
                 )
                 .await
                 .map_err(|_| {
-                    failed("inline picker unavailable; use --session UUID or --source UUID")
+                    failed("inline picker unavailable; use --tab UUID or --source UUID")
                 })?
                 .ok_or_else(|| failed("broadcast cancelled"))?
             } else if context.invocation_source == NativeCommandInvocationSource::AttachKeybinding {
@@ -784,7 +784,7 @@ pub(crate) async fn connected(
             if !confirmed {
                 return Err(failed("broadcast cancelled"));
             }
-            map.insert("--session".into(), session);
+            map.insert("--tab".into(), session);
         }
         let selected_profile = match profiles::selected(
             Path::new(&context.connection.config_dir),
@@ -812,7 +812,7 @@ pub(crate) async fn connected(
         }
         let mut id = match map.get("--source") {
             Some(id) => id.clone(),
-            None if map.contains_key("--session") => switchy_uuid::Uuid::new_v4().to_string(),
+            None if map.contains_key("--tab") => switchy_uuid::Uuid::new_v4().to_string(),
             None => {
                 let sources = turnkey::client::sources(client)
                     .await
@@ -829,9 +829,9 @@ pub(crate) async fn connected(
                 .await?
             }
         };
-        if let Some(session) = map.get("--session") {
+        if let Some(session) = map.get("--tab") {
             let session = switchy_uuid::Uuid::parse_str(session)
-                .map_err(|_| failed("invalid session UUID"))?;
+                .map_err(|_| failed("invalid tab UUID"))?;
             if !map.contains_key("--source") {
                 id = switchy_uuid::Uuid::new_v4().to_string();
             }

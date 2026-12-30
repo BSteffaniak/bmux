@@ -25,7 +25,7 @@ pub enum SessionRuntimeError {
     FrozenScrollbackTooLarge,
     /// A pane is taking private input from the clients attached before it.
     #[error(
-        "a pane of this session is taking private input; try again when its program is done with it"
+        "a pane of this tab is taking private input; try again when its program is done with it"
     )]
     PrivateInput,
     /// No more clients can be admitted as producers of a pane's input.

@@ -232,7 +232,7 @@ where
 {
     bmux_error::ensure!(
         !session_id.is_nil(),
-        "observer requires an explicit session UUID"
+        "observer requires an explicit tab UUID"
     );
     let mut request = [0; 8];
     switchy_async::time::timeout(IO_DEADLINE, writer.read_exact(&mut request))

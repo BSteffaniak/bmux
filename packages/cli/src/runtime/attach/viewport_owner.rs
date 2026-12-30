@@ -134,7 +134,7 @@ pub(super) fn refreshed(view_state: &mut AttachViewState, (session_id, ownership
     }
 }
 
-/// How long the "now sizes this session" notice shows.
+/// How long the "now sizes this tab" notice shows.
 const OWNER_NOTICE_TTL: std::time::Duration = std::time::Duration::from_secs(4);
 
 fn set_ownership(view_state: &mut AttachViewState, ownership: Option<ViewportOwnership>) {
@@ -156,7 +156,7 @@ fn set_ownership(view_state: &mut AttachViewState, ownership: Option<ViewportOwn
                 .unwrap_or_else(|| "another client".to_string());
             view_state.set_transient_status(
                 format!(
-                    "{who} now sizes this session ({}x{})",
+                    "{who} now sizes this tab ({}x{})",
                     current.cols, current.rows
                 ),
                 switchy_time::instant_now(),

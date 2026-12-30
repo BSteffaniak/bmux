@@ -47,7 +47,7 @@ border to move it, and any other border or a lower corner to resize it. With
 `--y` count from the corner of the screen:
 
 ```sh
-bmux create-floating-pane --session dev --w 50% --h 20 --program htop
+bmux create-floating-pane --tab dev --w 50% --h 20 --program htop
 ```
 
 The defaults of new ones can be set:
@@ -56,7 +56,7 @@ The defaults of new ones can be set:
 [plugins.settings."bmux.tabs".floating_pane]
 w     = "80%"
 h     = "50%"
-scope = "session"
+scope = "client"
 ```
 
 A pane is always kept within the screen. On a screen that is too small it moves
@@ -64,12 +64,12 @@ and shrinks, and it returns to its own place and size when there is room again.
 
 ## Scope and layer
 
-`--scope` says where a pane shows: `tab` (default), `session`, `pane` (with the
-tiled pane it was opened from, and closed with it), `client` (in every session of
-the client that opened it) or `server` (in every session, for every client).
-The key hides and shows the first three; `client` and `server` panes always show.
+`--scope` says where a pane shows: `tab` (default), `pane` (with the tiled pane it
+was opened from, and closed with it), `client` (in every tab, for the client that
+opened it) or `server` (in every tab, for every client).
+The key hides and shows the first two; `client` and `server` panes always show.
 
-A `client` pane whose client left, also at a restart, waits in the session it was
+A `client` pane whose client left, also at a restart, waits in the tab it was
 opened in for the next client there that may type.
 
 Panes with a higher `--z` lie above those with a lower one. `--layer` (`pane`,
@@ -85,7 +85,7 @@ and when the server restarts.
 `close-floating-pane` take a `--pane-id`; `focus-next-floating-pane` and
 `raise-`, `lower-`, `move-`, `resize-` and `close-active-floating-pane` act on the
 focused floating pane, or on the topmost when a tiled pane has the focus. All take
-`--session`; without it they act in the session the calling client has selected.
+`--tab`; without it they act in the tab the calling client has selected.
 
 A pane that is put back into the layout goes beside the tiled pane that had the focus
 last, half and half, not where it was before it floated. A tab keeps at least one

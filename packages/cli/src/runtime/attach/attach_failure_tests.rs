@@ -1917,7 +1917,7 @@ async fn a_session_gone_after_reconnecting_ends_the_attachment_cleanly() {
     assert_eq!(outcome.status_code, 0);
     assert_eq!(
         attach_exit_message(outcome.exit_reason),
-        Some("session no longer exists — attach ended")
+        Some("tab no longer exists — attach ended")
     );
     assert!(restored.load(Ordering::SeqCst) >= 1);
 }

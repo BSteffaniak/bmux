@@ -2,15 +2,17 @@
 //! session lasts as long as it has a workspace.
 use super::{
     Host, WorkspaceCommandError, WorkspaceEvent, WorkspaceEvents, WorkspaceQueryError,
-    WorkspaceRecord, WorkspaceSelector, client_id, context_workspace_id, default_workspace,
-    effective_workspace, free_name, list_contexts, lock_poisoned, membership,
-    persist_new_workspace, resolve_client_id, save_catalog, select_workspace_target_with_contexts,
-    selected_tab, switch_workspace_for_client, validate_name,
+    WorkspaceRecord, WorkspaceSelector, client_id, context_workspace_id, create_workspace_context,
+    default_workspace, effective_workspace, free_name, list_contexts, lock_poisoned, membership,
+    persist_new_workspace, resolve_client_id, save_catalog, select_workspace_target,
+    select_workspace_target_with_contexts, selected_tab, validate_name,
 };
 use bmux_contexts_plugin_api::{contexts_commands, contexts_state};
-use bmux_workspaces_plugin_api::whole_sessions_commands_v1::SessionAck;
+use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
+use bmux_tabs_plugin_api::tabs_client_commands;
+use bmux_workspaces_plugin_api::whole_sessions_commands_v1::{self, SessionAck};
 use bmux_workspaces_plugin_api::whole_sessions_list_v1::{SessionEntry, SessionListSnapshot};
-use bmux_workspaces_plugin_api::whole_sessions_state_v1::{SessionSelector, SessionSummary};
+use bmux_workspaces_plugin_api::whole_sessions_state_v1::{self, SessionSelector, SessionSummary};
 use serde::{Deserialize, Serialize};
 use switchy_uuid::Uuid;
 
@@ -197,7 +199,13 @@ pub async fn create(
         id: Some(record.id),
         name: None,
     };
-    let ack = switch_workspace_for_client(events, host, &to, client).await?;
+    // Its first tab too: whoever looks for the name among tabs, as clients
+    // that know no sessions do, finds it.
+    let tab = match &record.session.name {
+        Some(name) => Some(create_workspace_context(host, record.id, name).await?),
+        None => None,
+    };
+    let ack = select_workspace_target(events, host, &to, client, tab).await?;
     Ok(SessionAck {
         id: record.session.id,
         workspace_id: Some(ack.id),
@@ -276,14 +284,18 @@ pub async fn rename(
     })
 }
 
-async fn close_tab(host: &impl Host, id: Uuid) -> Result<(), WorkspaceCommandError> {
+async fn close_tab(
+    host: &impl Host,
+    id: Uuid,
+    force_local: bool,
+) -> Result<(), WorkspaceCommandError> {
     use contexts_commands::CloseContextError;
     let selector = contexts_state::ContextSelector {
         id: Some(id),
         name: None,
     };
     let closed = contexts_commands::v1::Client::remote(host.clone())
-        .close_context(selector, true)
+        .close_context(selector, force_local)
         .await
         .map_err(|error| failed(format!("closing a tab: {error}")))?;
     match closed {
@@ -296,10 +308,11 @@ async fn close_tab(host: &impl Host, id: Uuid) -> Result<(), WorkspaceCommandErr
 /// Close a session: whoever asks goes to another one first if it is theirs,
 /// then its tabs close, then its workspaces go in one write. Until that write
 /// it is a session that can be closed again.
-pub async fn close(
+pub async fn kill(
     events: &WorkspaceEvents,
     host: &impl Host,
     selector: &SessionSelector,
+    force_local: bool,
 ) -> Result<SessionAck, WorkspaceCommandError> {
     let records = records_of(events)?;
     let entry = resolve(&records, selector)?;
@@ -322,7 +335,7 @@ pub async fn close(
         ack.workspace_id = went.workspace_id;
         ack.selected_context_id = went.selected_context_id;
     }
-    let gone = remove(events, host, entry.id).await?;
+    let gone = remove(events, host, entry.id, force_local).await?;
     events.catalog_changed();
     for workspace_id in gone {
         events.emit(WorkspaceEvent::Removed { workspace_id });
@@ -335,6 +348,7 @@ async fn remove(
     events: &WorkspaceEvents,
     host: &impl Host,
     id: Uuid,
+    force_local: bool,
 ) -> Result<Vec<Uuid>, WorkspaceCommandError> {
     let state = events.state().map_err(failed)?;
     // Nothing joins it while it closes: that takes this lock, too.
@@ -361,7 +375,7 @@ async fn remove(
             ));
         }
         for tab in tabs {
-            close_tab(host, tab).await?;
+            close_tab(host, tab, force_local).await?;
         }
     }
     if left.is_empty() {
@@ -381,6 +395,153 @@ async fn remove(
         .into_iter()
         .filter(|id| left.iter().all(|record| record.id != *id))
         .collect())
+}
+
+fn selector_argument(context: &NativeCommandContext) -> Result<SessionSelector, String> {
+    let target = super::positional_value_at(&context.arguments, 0)
+        .ok_or_else(|| "missing TARGET".to_string())?;
+    let id = Uuid::parse_str(&target).ok();
+    Ok(SessionSelector {
+        name: id.is_none().then_some(target),
+        id,
+    })
+}
+
+/// What became of a command.
+pub enum Ran {
+    Done(SessionAck),
+    /// It only told something.
+    Told,
+    /// It is not about sessions.
+    Another,
+}
+
+/// Run one of the commands about sessions.
+///
+/// A shell's process holds none of the server's state, so there the server
+/// acts, reached as any other caller reaches it.
+pub async fn run_command(
+    events: &WorkspaceEvents,
+    host: &impl Host,
+    context: &NativeCommandContext,
+) -> Result<Ran, String> {
+    let arguments = &context.arguments;
+    let has = |flag: &str| arguments.iter().any(|argument| argument == flag);
+    let shell = context.caller_client_id.is_none();
+    let server = whole_sessions_commands_v1::v1::Client::remote(host.clone());
+    let unreached = |error: PluginCommandError| error.to_string();
+    let (did, done) = match context.command.as_str() {
+        "list-sessions" => {
+            let sessions = if shell {
+                whole_sessions_state_v1::v1::Client::remote(host.clone())
+                    .list_sessions()
+                    .await
+                    .map_err(unreached)?
+            } else {
+                list(events, host).await
+            };
+            let sessions = sessions.map_err(|error| format!("{error:?}"))?;
+            tell(&sessions, has("--json"))?;
+            return Ok(Ran::Told);
+        }
+        "new-session" => {
+            let name = super::option_value(arguments, "name")
+                .or_else(|| super::positional_value_at(arguments, 0));
+            let done = if shell {
+                server.new_session(name).await.map_err(unreached)?
+            } else {
+                create(events, host, name).await
+            };
+            ("created", done)
+        }
+        "switch-session" => {
+            let selector = selector_argument(context)?;
+            if shell {
+                go_from_shell(host, &selector).await?;
+                return Ok(Ran::Told);
+            }
+            ("switched to", switch(events, host, &selector).await)
+        }
+        "rename-session" => {
+            let selector = selector_argument(context)?;
+            let name = super::positional_value_at(arguments, 1)
+                .ok_or_else(|| "missing NAME".to_string())?;
+            let done = if shell {
+                server
+                    .rename_session(selector, name)
+                    .await
+                    .map_err(unreached)?
+            } else {
+                rename(events, host, &selector, &name).await
+            };
+            ("renamed", done)
+        }
+        "kill-session" => {
+            let selector = selector_argument(context)?;
+            let force_local = has("--force-local");
+            let done = if shell {
+                server
+                    .kill_session(selector, force_local)
+                    .await
+                    .map_err(unreached)?
+            } else {
+                kill(events, host, &selector, force_local).await
+            };
+            ("killed", done)
+        }
+        _ => return Ok(Ran::Another),
+    };
+    match done {
+        Ok(ack) => {
+            if context.invocation_source.is_cli() {
+                switchy_process::println!("{did} session: {}", ack.id);
+            }
+            Ok(Ran::Done(ack))
+        }
+        Err(WorkspaceCommandError::NotFound) => Err("there is no such session".into()),
+        Err(WorkspaceCommandError::InvalidName { reason }) => Err(reason),
+        Err(error) => Err(format!("{error:?}")),
+    }
+}
+
+/// Take the attached client that shows this shell's pane, or the only one, to
+/// the tab used last in a session.
+async fn go_from_shell(host: &impl Host, selector: &SessionSelector) -> Result<(), String> {
+    let session = selector
+        .name
+        .clone()
+        .or_else(|| selector.id.map(|id| id.to_string()));
+    let action = tabs_client_commands::ClientTabAction::Switch {
+        target: "active".to_string(),
+        session,
+    };
+    let pane = std::env::var("BMUX_PANE_ID") // simulation-safe: only a command line reads its own shell's environment
+        .ok()
+        .and_then(|pane| Uuid::parse_str(&pane).ok());
+    tabs_client_commands::v1::Client::remote(host.clone())
+        .act(None, pane, action)
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|_| ())
+}
+
+fn tell(sessions: &[SessionSummary], json: bool) -> Result<(), String> {
+    if json {
+        let text = serde_json::to_string_pretty(sessions).map_err(|error| error.to_string())?;
+        switchy_process::println!("{text}");
+        return Ok(());
+    }
+    for session in sessions {
+        switchy_process::println!(
+            "{}\t{}\t{} workspaces\t{} tabs{}",
+            session.id,
+            session.name.as_deref().unwrap_or("-"),
+            session.workspace_ids.len(),
+            session.tab_ids.len(),
+            if session.active { "\there" } else { "" }
+        );
+    }
+    Ok(())
 }
 
 /// Whether `workspace` holds no tab.

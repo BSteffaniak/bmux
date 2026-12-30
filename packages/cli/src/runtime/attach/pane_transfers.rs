@@ -230,7 +230,7 @@ impl PaneTransfers {
             transfer.await_answer().await;
             transfer.call.cancel();
             let was_waiting = transfer.waiting;
-            notice = transfer.stop("its session was left", false).or(notice);
+            notice = transfer.stop("its tab was left", false).or(notice);
             if !was_waiting {
                 transfer.waiting = false;
                 transfer.advance(client, self.whole_messages).await;

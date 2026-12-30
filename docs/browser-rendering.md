@@ -9,8 +9,8 @@ or
 network setup:
 
 ```sh
-bmux attach "<SESSION_UUID>" --web
-bmux attach "<SESSION_UUID>" --web-only
+bmux attach "<TAB_UUID>" --web
+bmux attach "<TAB_UUID>" --web-only
 ```
 
 `--web` mirrors an interactive terminal. `--web-only` enables browser output
@@ -51,10 +51,10 @@ locked Nix shell:
 ```sh
 nix develop --command cargo install wasm-bindgen-cli --version 0.2.126 --locked --root "$PWD/target/web-tools"
 nix develop --command bash scripts/build-web-renderer.sh
-nix develop --command cargo run -p bmux_cli --bin bmux -- attach "<SESSION_UUID>" --web-assets "$PWD/target/web-assets" --web-only
+nix develop --command cargo run -p bmux_cli --bin bmux -- attach "<TAB_UUID>" --web-assets "$PWD/target/web-assets" --web-only
 ```
 
-Replace `<SESSION_UUID>` with an ID from `bmux list-sessions --json`.
+Replace `<TAB_UUID>` with an ID from `bmux list-tabs --json`.
 `--web-only` opens an independent output-only attachment: it does not require
 terminal input, raw mode, or ANSI output. Its initial viewport is 80×24 until
 the first browser supplies measured geometry. Stop the owned attachment with
@@ -63,13 +63,13 @@ Ctrl-C; disconnecting its browser does not terminate the server-owned process.
 An independent attachment does not follow another client's focused pane, zoom
 state, or selected tab. To follow your laptop view, identify that terminal
 client with `bmux list-clients --json`, then use its **client UUID** (not the
-session UUID):
+tab UUID):
 
 ```sh
 bmux attach --follow "<LAPTOP_CLIENT_UUID>" --global --web-only
 ```
 
-`--global` keeps following when that client switches sessions. Choose the client
+`--global` keeps following when that client switches tabs. Choose the client
 explicitly; BMUX does not guess among attached clients.
 
 Use `--web` instead of `--web-only` to mirror an interactive terminal
@@ -88,9 +88,9 @@ defaults**:
 
 ```sh
 # Opt into the original ephemeral capability-URL behavior:
-bmux attach "<SESSION_UUID>" --web-assets "$PWD/target/web-assets" --web-only --web-port 0 --web-auth token
+bmux attach "<TAB_UUID>" --web-assets "$PWD/target/web-assets" --web-only --web-port 0 --web-auth token
 # Or choose another stable loopback port:
-BMUX_WEB_PORT=8081 BMUX_WEB_AUTH=none bmux attach "<SESSION_UUID>" --web-assets "$PWD/target/web-assets" --web-only
+BMUX_WEB_PORT=8081 BMUX_WEB_AUTH=none bmux attach "<TAB_UUID>" --web-assets "$PWD/target/web-assets" --web-only
 ```
 
 ```toml
@@ -114,14 +114,14 @@ browser of an independent attachment.
 Loopback remains the default. Bind your LAN IP (no token required by default):
 
 ```sh
-bmux attach "<SESSION_UUID>" --web-assets "$PWD/target/web-assets" --web-only \
+bmux attach "<TAB_UUID>" --web-assets "$PWD/target/web-assets" --web-only \
   --web-host 192.168.1.188
 ```
 
 Or listen on all IPv4 interfaces—no public-host setting needed:
 
 ```sh
-bmux attach "<SESSION_UUID>" --web-assets "$PWD/target/web-assets" --web-only \
+bmux attach "<TAB_UUID>" --web-assets "$PWD/target/web-assets" --web-only \
   --web-host 0.0.0.0
 ```
 

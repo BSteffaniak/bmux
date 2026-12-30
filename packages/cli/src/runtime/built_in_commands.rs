@@ -102,7 +102,7 @@ pub fn built_in_execution_commands() -> Vec<BuiltInExecutionCommand> {
         BuiltInExecutionCommand::new(
             BuiltInHandlerId::Attach,
             &["attach"],
-            "Attach to a session by name or UUID",
+            "Attach to a session, or to one of its tabs",
         ),
         BuiltInExecutionCommand::new(
             BuiltInHandlerId::Server,

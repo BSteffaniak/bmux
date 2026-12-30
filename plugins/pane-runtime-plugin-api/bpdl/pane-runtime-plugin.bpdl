@@ -2561,17 +2561,17 @@ component {
 
 // Take the attached session's size for the terminal running this command:
 // the size this client last reported. Bound to the `claim_viewport` action.
-cli-command claim-viewport "Size the attached session to this terminal";
+cli-command claim-viewport "Size the tab shown here to this terminal";
 
 cli-command pane-padding-show "Show effective padding for a pane" {
     path pane-padding show;
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
     option pane-id: string value-name "UUID";
 }
 
 cli-command pane-padding-set "Set a runtime padding override for a pane" {
     path pane-padding set;
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
     option pane-id: string value-name "UUID";
     option left: integer;
     option right: integer;
@@ -2590,13 +2590,13 @@ cli-command pane-padding-configure "Open the live pane padding configurator" {
     path pane-padding configure;
     execution caller-process;
     host-instance;
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
     option pane-id: string value-name "UUID";
 }
 
 cli-command pane-padding-reset "Reset a pane to declarative padding" {
     path pane-padding reset;
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
     option pane-id: string value-name "UUID";
 }
 

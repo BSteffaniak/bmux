@@ -225,19 +225,9 @@ fn run_terminal_command(
             (client.attach)(target, follow, global)
         }
         "detach" => (client.detach)(detach_request(args)?),
-        "kill-session" | "kill-all-sessions" => {
+        "kill-all-sessions" => {
             let force = args.iter().any(|s| s == "--force-local");
-            (client.drive)(Box::pin(async {
-                if command == "kill-all-sessions" {
-                    kill::run_session_kill_all(force, client).await
-                } else {
-                    let target = args
-                        .iter()
-                        .find(|s| s.as_str() != "--force-local")
-                        .ok_or_else(|| bmux_error::err!("missing session target"))?;
-                    kill::run_session_kill(target, force, client).await
-                }
-            }))
+            (client.drive)(Box::pin(kill::run_session_kill_all(force, client)))
         }
         other => return Err(PluginCommandError::unknown_command(other)),
     };

@@ -441,17 +441,15 @@ component {
     execution native-fast;
 }
 
-cli-shared-namespace session;
-
 // Explicit immutable v1 contracts. Route IDs are wire identities, not version
 // syntax: retain legacy names and negotiate their major separately.
 cli-command list-clients "List connected clients" {
-    alias session clients;
+    alias client list;
     option json: boolean summary "Print clients as JSON";
 }
 
 cli-command follow "Follow another client's active target" {
-    alias session follow;
+    alias client follow;
     positional 0 target_client_id: string
         required
         value-name "TARGET_CLIENT_ID"
@@ -463,7 +461,7 @@ cli-command follow "Follow another client's active target" {
 }
 
 cli-command unfollow "Stop following a client" {
-    alias session unfollow;
+    alias client unfollow;
     option client: string
         value-name "CLIENT_ID"
         summary "Attached client of yours that stops following (default: your only attachment)";
@@ -471,9 +469,6 @@ cli-command unfollow "Stop following a client" {
 
 cli-help "follow" { order 16; }
 cli-help "list-clients" { order 11; }
-cli-help "session clients" { order 2; }
-cli-help "session follow" { order 7; }
-cli-help "session unfollow" { order 8; }
 cli-help "unfollow" { order 17; }
 
 // The snapshot plugin saves and restores this state through its

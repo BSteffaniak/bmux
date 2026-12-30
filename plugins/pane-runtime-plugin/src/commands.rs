@@ -11,6 +11,7 @@ use bmux_plugin_sdk::{
     PromptFormSection, PromptFormValue, PromptOption, PromptPolicy, PromptRequest, PromptResponse,
     PromptValue, author::Call,
 };
+use bmux_contexts_plugin_api::contexts_bindings_v1;
 use bmux_sessions_plugin_api::sessions_state;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -88,13 +89,13 @@ fn target_pane(arguments: &[String]) -> Result<Option<Uuid>, PluginCommandError>
 fn session_selector(
     arguments: &[String],
 ) -> Result<Option<sessions_state::SessionSelector>, PluginCommandError> {
-    let Some(selector) = option_value(arguments, "session") else {
+    let Some(selector) = option_value(arguments, "tab") else {
         return Ok(None);
     };
     let selector = selector.trim();
     if selector.is_empty() {
         return Err(PluginCommandError::invalid_arguments(
-            "--session expects a session UUID or name",
+            "--tab expects a tab name or id",
         ));
     }
     let parsed_id = Uuid::parse_str(selector).ok();
@@ -110,11 +111,21 @@ async fn selected_session(
 ) -> Result<SessionId, PluginCommandError> {
     let mut client = ServiceCallerDispatchClient::new_async(context);
     if let Some(selector) = session_selector(&context.arguments)? {
+        // An id as `list-tabs` prints it, or else a name.
+        if let Some(tab) = selector.id
+            && let Some(bound) = contexts_bindings_v1::client::list_session_bindings(&mut client)
+                .await
+                .map_err(|error| PluginCommandError::failed(format!("tab lookup failed: {error}")))?
+                .into_iter()
+                .find(|binding| binding.context_id == tab)
+        {
+            return Ok(SessionId(bound.session_id));
+        }
         let result = sessions_state::client::get_session(&mut client, selector)
             .await
-            .map_err(|error| PluginCommandError::failed(format!("session lookup failed: {error}")))?
+            .map_err(|error| PluginCommandError::failed(format!("tab lookup failed: {error}")))?
             .map_err(|error| {
-                PluginCommandError::failed(format!("session selector did not resolve: {error:?}"))
+                PluginCommandError::failed(format!("no such tab: {error:?}"))
             })?;
         return Ok(SessionId(result.id));
     }
@@ -133,7 +144,7 @@ async fn selected_session(
         return Ok(session_id);
     }
     Err(PluginCommandError::failed(
-        "current client has no selected or attached session",
+        "current client has no tab selected",
     ))
 }
 
@@ -155,12 +166,12 @@ pub(crate) fn claim_viewport(
         .map_err(|error| PluginCommandError::failed(format!("claim-viewport failed: {error:?}")))?;
     if ownership.policy != crate::runtime::viewport_owner::SizingPolicy::Latest {
         return Err(PluginCommandError::failed(
-            "this session's size follows the pane runtime's viewport.sizing setting, not the latest client",
+            "this tab's size follows the pane runtime's viewport.sizing setting, not the latest client",
         ));
     }
     if !ownership.caller_is_owner {
         return Err(PluginCommandError::failed(
-            "this client cannot size the session (view-only, or not attached to it)",
+            "this client cannot size the tab (view-only, or not attached to it)",
         ));
     }
     Ok(bmux_plugin_sdk::EXIT_OK)
@@ -198,7 +209,7 @@ fn emit_result(cx: &Call, context: &NativeCommandContext, state: PanePaddingStat
     cx.set_status_message(status.clone());
     if context.invocation_source.is_cli() {
         switchy_process::println!("{status}");
-        switchy_process::println!("session: {}", state.session_id);
+        switchy_process::println!("tab: {}", state.session_id);
         switchy_process::println!("pane: {}", state.pane_id);
         switchy_process::println!("source: {}", state.source);
         if let Some(rect) = state.effective_content_rect {
@@ -326,8 +337,7 @@ pub(crate) async fn run(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConfigureScope {
     Pane,
-    Window,
-    Session,
+    Tab,
     All,
     Global,
 }
@@ -336,12 +346,11 @@ impl ConfigureScope {
     fn parse(value: &str) -> Result<Self, PluginCommandError> {
         match value {
             "pane" => Ok(Self::Pane),
-            "window" => Ok(Self::Window),
-            "session" => Ok(Self::Session),
+            "tab" => Ok(Self::Tab),
             "all" => Ok(Self::All),
             "global" => Ok(Self::Global),
             _ => Err(PluginCommandError::invalid_arguments(
-                "scope must be pane, window, session, all, or global",
+                "scope must be pane, tab, all, or global",
             )),
         }
     }
@@ -357,7 +366,6 @@ fn select_options(values: &[(&str, &str)]) -> Vec<PromptOption> {
 #[allow(clippy::too_many_lines)] // Keeping the fixed form schema together makes field defaults and sections reviewable.
 fn configure_request(
     spec: PanePaddingSpec,
-    windows_available: bool,
     target_summary: Option<String>,
 ) -> PromptRequest {
     let edge = |id, label, value| {
@@ -371,15 +379,12 @@ fn configure_request(
             },
         )
     };
-    let mut scope_options = vec![
+    let scope_options = vec![
         PromptOption::new("pane", "Current pane"),
-        PromptOption::new("session", "Current session"),
+        PromptOption::new("tab", "Current tab"),
         PromptOption::new("all", "All open panes"),
         PromptOption::new("global", "Global default"),
     ];
-    if windows_available {
-        scope_options.insert(1, PromptOption::new("window", "Current window"));
-    }
     let mut request = PromptRequest::form(
         "Pane Padding",
         vec![
@@ -696,31 +701,14 @@ async fn padding_target_panes(
 
 async fn resolve_scope(
     route: &mut ConfigureRoute,
-    windows_available: bool,
     session_id: SessionId,
     pane_id: Uuid,
     scope: ConfigureScope,
 ) -> Result<Vec<Uuid>, PluginCommandError> {
     let targets = match scope {
         ConfigureScope::Pane => vec![pane_id],
-        ConfigureScope::Session => padding_target_panes(route, Some(session_id.0)).await?,
+        ConfigureScope::Tab => padding_target_panes(route, Some(session_id.0)).await?,
         ConfigureScope::All | ConfigureScope::Global => padding_target_panes(route, None).await?,
-        ConfigureScope::Window => {
-            if !windows_available {
-                return Err(PluginCommandError::unavailable(
-                    "current-window scope requires the windows plugin",
-                ));
-            }
-            bmux_tabs_plugin_api::tabs_state::client::active_tab_panes(route)
-                .await
-                .map_err(|error| {
-                    PluginCommandError::failed(format!("window target lookup failed: {error}"))
-                })?
-                .map_err(|error| {
-                    PluginCommandError::failed(format!("window target unavailable: {error:?}"))
-                })?
-                .pane_ids
-        }
     };
     non_empty_targets(targets)
 }
@@ -1058,10 +1046,6 @@ async fn configure(
     let pane_id = current.pane_id;
     let initial_spec = crate::padding_api::spec_from_api(&current.effective)
         .map_err(PluginCommandError::failed)?;
-    let windows_available = context
-        .available_capabilities
-        .iter()
-        .any(|capability| capability == "bmux.tabs.read");
     let target_summary = format!(
         "Targets: 1 pane | Outer: {} | Base: {} | Content/PTY: {} | Source: {}",
         rect_size(current.outer_rect.as_ref()),
@@ -1084,7 +1068,7 @@ async fn configure(
     // submission below) cancels the preview through the async route.
     let guard = PreviewCancelGuard::new(route.clone(), started.token);
     cx.set_status_message(preview_feedback(&started.panes));
-    let request = configure_request(initial_spec, windows_available, Some(target_summary));
+    let request = configure_request(initial_spec, Some(target_summary));
     let (event_tx, events) = switchy_async::sync::mpsc::channel(CONFIGURE_EVENT_CAPACITY);
     let responses = prompt
         .submit_with_events(request, Some(event_tx))
@@ -1096,7 +1080,6 @@ async fn configure(
         token: started.token,
         session_id,
         pane_id,
-        windows_available,
         spec: initial_spec,
         targets: vec![pane_id],
         scope: ConfigureScope::Pane,
@@ -1123,7 +1106,6 @@ struct ConfigureTransaction {
     token: Uuid,
     session_id: SessionId,
     pane_id: Uuid,
-    windows_available: bool,
     spec: PanePaddingSpec,
     targets: Vec<Uuid>,
     scope: ConfigureScope,
@@ -1211,7 +1193,6 @@ impl ConfigureTransaction {
     async fn resolve(&mut self, scope: ConfigureScope) -> Result<Vec<Uuid>, PluginCommandError> {
         resolve_scope(
             &mut self.route,
-            self.windows_available,
             self.session_id,
             self.pane_id,
             scope,
@@ -1736,7 +1717,7 @@ enabled = true
     }
 
     #[test]
-    fn form_omits_window_scope_when_windows_capability_is_missing() {
+    fn the_form_offers_each_scope_once() {
         fn scope_values(request: &PromptRequest) -> Vec<&str> {
             let bmux_plugin_sdk::PromptField::Form { sections, .. } = &request.field else {
                 panic!("configure request must be a form");
@@ -1748,12 +1729,10 @@ enabled = true
             options.iter().map(|option| option.value.as_str()).collect()
         }
 
-        let without_windows = configure_request(PanePaddingSpec::default(), false, None);
-        let with_windows = configure_request(PanePaddingSpec::default(), true, None);
-        assert!(!scope_values(&without_windows).contains(&"window"));
-        assert!(scope_values(&with_windows).contains(&"window"));
+        let request = configure_request(PanePaddingSpec::default(), None);
+        assert_eq!(scope_values(&request), ["pane", "tab", "all", "global"]);
 
-        let bmux_plugin_sdk::PromptField::Form { sections, .. } = with_windows.field else {
+        let bmux_plugin_sdk::PromptField::Form { sections, .. } = request.field else {
             panic!("configure request must be a form");
         };
         assert!(
@@ -1827,7 +1806,7 @@ enabled = true
                 command
                     .arguments
                     .iter()
-                    .any(|argument| argument.name == "session")
+                    .any(|argument| argument.name == "tab")
             );
             assert!(
                 command
@@ -1873,17 +1852,17 @@ enabled = true
     #[test]
     fn session_selector_normalizes_uuid_name_and_rejects_blank() {
         let id = crate::ids::new_uuid();
-        let by_id = session_selector(&[format!("--session={id}")])
+        let by_id = session_selector(&[format!("--tab={id}")])
             .unwrap()
             .expect("UUID selector");
         assert_eq!(by_id.id, Some(id));
         assert_eq!(by_id.name, None);
-        let by_name = session_selector(&["--session".into(), "work".into()])
+        let by_name = session_selector(&["--tab".into(), "work".into()])
             .unwrap()
             .expect("name selector");
         assert_eq!(by_name.id, None);
         assert_eq!(by_name.name.as_deref(), Some("work"));
-        assert!(session_selector(&["--session=  ".into()]).is_err());
+        assert!(session_selector(&["--tab=  ".into()]).is_err());
         assert_eq!(session_selector(&[]).unwrap(), None);
     }
 

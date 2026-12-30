@@ -1086,7 +1086,7 @@ component {
 @access(observe)
 cli-command explain-spawn-directory "Explain pane/tab directory resolution without creating resources" {
     option operation: string value-name "pane|tab";
-    option source-session: string value-name "UUID";
+    option source-tab: string value-name "UUID";
     option source-pane: string value-name "UUID";
     option cwd: string value-name "ABSOLUTE_DIRECTORY";
 }
@@ -1095,9 +1095,9 @@ cli-command explain-spawn-directory "Explain pane/tab directory resolution witho
 cli-command new-tab "Create a workspace tab" {
     alias tab new;
     option source-pane: string value-name "UUID";
-    option source-session: string value-name "UUID";
+    option source-tab: string value-name "UUID";
     option cwd: string value-name "ABSOLUTE_DIRECTORY";
-    option session: string short "s" value-name "SESSION";
+    option session: string short "s" value-name "SESSION" summary "Session name or id";
     option name: string short "n" value-name "NAME";
 }
 
@@ -1119,7 +1119,7 @@ cli-command rename-tab-by-id "Rename a specific workspace tab by id" {
 @access(observe)
 cli-command list-tabs "List workspace tabs" {
     alias tab list;
-    option session: string short "s" value-name "SESSION";
+    option session: string short "s" value-name "SESSION" summary "Session name or id";
     option json: boolean short "j";
 }
 
@@ -1127,14 +1127,14 @@ cli-command list-tabs "List workspace tabs" {
 cli-command kill-tab "Kill a workspace tab" {
     alias tab kill;
     positional 0 target: string required value-name "TARGET";
-    option session: string short "s" value-name "SESSION";
+    option session: string short "s" value-name "SESSION" summary "Session name or id";
     option force-local: boolean;
 }
 
 @access(input)
 cli-command kill-all-tabs "Kill all workspace tabs" {
     alias tab kill-all;
-    option session: string short "s" value-name "SESSION";
+    option session: string short "s" value-name "SESSION" summary "Session name or id";
     option force-local: boolean;
 }
 
@@ -1142,7 +1142,7 @@ cli-command kill-all-tabs "Kill all workspace tabs" {
 cli-command switch-tab "Switch active workspace tab" {
     alias tab switch;
     positional 0 target: string required value-name "TARGET";
-    option session: string short "s" value-name "SESSION";
+    option session: string short "s" value-name "SESSION" summary "Session name or id";
     option client: string
         value-name "CLIENT_ID"
         summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
@@ -1297,7 +1297,7 @@ cli-command focus-pane-in-direction "Focus a pane in the given direction" {
         required
         values("next", "prev", "left", "right", "up", "down")
         value-name "DIRECTION";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1305,7 +1305,7 @@ cli-command split-pane "Split the active pane" {
     option pane-id: string value-name "UUID";
     option cwd: string value-name "ABSOLUTE_DIRECTORY";
     option direction: choice required values("horizontal", "vertical") value-name "DIRECTION";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1314,12 +1314,12 @@ cli-command resize-pane "Resize the active pane" {
     option direction: choice
         values("left", "right", "up", "down", "increase", "decrease")
         value-name "DIRECTION";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command zoom-pane "Toggle fullscreen zoom on the active pane" {
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1330,7 +1330,7 @@ cli-command swap-pane "Exchange the active pane with the one beside it" {
         values("next", "prev", "left", "right", "up", "down")
         value-name "DIRECTION";
     option pane-id: string value-name "PANE_ID" summary "Pane to move (default: this one, or the active one)";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1340,7 +1340,7 @@ cli-command rotate-panes "Move every pane of the tab to the next place" {
         values("next", "prev")
         value-name "DIRECTION"
         summary "Which place is next (default: next)";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1351,14 +1351,14 @@ cli-command select-layout "Make the panes equally large, or arrange them in a na
         values("equal", "columns", "rows", "main-left", "main-top", "grid", "next", "prev")
         value-name "LAYOUT"
         summary "'equal' keeps the arrangement; 'next' and 'prev' go through the others";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command break-pane "Move a running pane into a new tab" {
     option name: string short "n" value-name "NAME" summary "Name of the new tab";
     option pane-id: string value-name "PANE_ID" summary "Pane to move (default: this one, or the active one)";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
     option stay: boolean summary "Keep showing the tab the pane leaves";
     option client: string
         value-name "CLIENT_ID"
@@ -1377,7 +1377,7 @@ cli-command join-pane "Move a running pane into another tab" {
         value-name "DIRECTION"
         summary "Which side of that pane (default: right)";
     option pane-id: string value-name "PANE_ID" summary "Pane to move (default: this one, or the active one)";
-    option session: string short "s" value-name "SESSION" summary "Session the pane is in";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
     option stay: boolean summary "Keep showing the tab the pane leaves";
     option client: string
         value-name "CLIENT_ID"
@@ -1386,7 +1386,7 @@ cli-command join-pane "Move a running pane into another tab" {
 
 @access(observe)
 cli-command list-floating-panes "List floating panes" {
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1399,45 +1399,45 @@ cli-command create-floating-pane "Create a floating pane, sized in cells or perc
     option y: string value-name "Y";
     option w: string value-name "WIDTH";
     option h: string value-name "HEIGHT";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command focus-floating-pane "Focus a floating pane by pane id" {
     option pane-id: string required value-name "PANE_ID";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command raise-floating-pane "Raise a floating pane above its peers" {
     option pane-id: string required value-name "PANE_ID";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command lower-floating-pane "Lower a floating pane below its peers" {
     option pane-id: string required value-name "PANE_ID";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command focus-next-floating-pane "Focus the next visible floating pane" {
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command raise-active-floating-pane "Raise the active floating pane" {
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command lower-active-floating-pane "Lower the active floating pane" {
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command close-active-floating-pane "Close the active floating pane" {
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1445,7 +1445,7 @@ cli-command move-floating-pane "Move a floating pane, in cells or percent" {
     option pane-id: string required value-name "PANE_ID";
     option x: string required value-name "X";
     option y: string required value-name "Y";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1453,7 +1453,7 @@ cli-command resize-floating-pane "Resize a floating pane, in cells or percent" {
     option pane-id: string required value-name "PANE_ID";
     option w: string required value-name "WIDTH";
     option h: string required value-name "HEIGHT";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1461,7 +1461,7 @@ cli-command move-active-floating-pane "Move the active floating pane" {
     accepts-repeat;
     option direction: choice required values("left", "right", "up", "down") value-name "DIRECTION";
     option cells: string value-name "CELLS";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
@@ -1471,48 +1471,48 @@ cli-command resize-active-floating-pane "Resize the active floating pane" {
         values("left", "right", "up", "down", "increase", "decrease")
         value-name "DIRECTION";
     option cells: string value-name "CELLS";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command set-floating-pane-z "Set a floating pane z-index" {
     option pane-id: string required value-name "PANE_ID";
     option z: string required value-name "Z";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command set-floating-pane-layer "Set a floating pane layer bucket" {
     option pane-id: string required value-name "PANE_ID";
     option layer: string required value-name "LAYER";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command close-floating-pane "Close a floating pane by pane id" {
     option pane-id: string required value-name "PANE_ID";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command toggle-floating-panes "Hide or show the tab's floating panes, or open one if it has none" {
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command toggle-pane-floating "Make a tiled pane floating, or put a floating pane back in the layout" {
     option pane-id: string value-name "PANE_ID";
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command close-active-pane "Close the active pane" {
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 @access(input)
 cli-command restart-pane "Restart the active pane's process" {
-    option session: string short "s" value-name "SESSION";
+    option tab: string short "t" value-name "TAB" summary "Name or id of the tab (default: the current one)";
 }
 
 // Tab lifecycle

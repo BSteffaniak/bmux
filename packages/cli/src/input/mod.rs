@@ -274,7 +274,7 @@ impl Keymap {
         ])
         .chain(std::iter::once((
             "shift+c".to_string(),
-            "plugin:bmux.sessions:new-session".to_string(),
+            "plugin:bmux.workspaces:new-session".to_string(),
         )))
         .collect();
 
@@ -2055,7 +2055,7 @@ mod tests {
         assert_eq!(
             processor.process_chunk(&[0x01, b'C']),
             vec![RuntimeAction::PluginCommand {
-                plugin_id: "bmux.sessions".to_string(),
+                plugin_id: "bmux.workspaces".to_string(),
                 command_name: "new-session".to_string(),
                 args: Vec::new(),
             }]
@@ -2084,7 +2084,7 @@ mod tests {
             assert_eq!(
                 keymap.exact_action(&chord),
                 Some(RuntimeAction::PluginCommand {
-                    plugin_id: "bmux.sessions".to_string(),
+                    plugin_id: "bmux.workspaces".to_string(),
                     command_name: "new-session".to_string(),
                     args: Vec::new(),
                 }),
@@ -2107,7 +2107,7 @@ mod tests {
         let keymap = Keymap::default_runtime();
         let binding = keymap
             .primary_binding_for_action(&RuntimeAction::PluginCommand {
-                plugin_id: "bmux.sessions".to_string(),
+                plugin_id: "bmux.workspaces".to_string(),
                 command_name: "new-session".to_string(),
                 args: Vec::new(),
             })

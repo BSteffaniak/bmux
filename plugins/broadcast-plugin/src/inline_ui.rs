@@ -184,7 +184,7 @@ impl Picker {
         let root = Column::new().child(title);
         let root = if self.review {
             root.child(
-                TextBlock::new("PUBLIC · Entire session, all panes and future output")
+                TextBlock::new("PUBLIC · Entire tab, all panes and future output")
                     .style(Style::new().fg(Color::Yellow)),
             )
             .child(TextBlock::new(format!("Destination: {}", self.destination)))
@@ -336,7 +336,7 @@ pub(super) async fn select(
 ) -> io::Result<Option<String>> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(io::Error::other(
-            "interactive selection requires a TTY; pass --session or --source",
+            "interactive selection requires a TTY; pass --tab or --source",
         ));
     }
     let (width, height) = bmux_terminal::terminal::size()?;

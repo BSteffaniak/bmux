@@ -4,7 +4,7 @@
 use super::{
     Host, NativeCommandContext, PaneResizeDirection, Selector, command_session, dispatch_client,
     option_value, parse_pane_resize_direction_arg, positional_value, resize_direction_name,
-    resolve_session_id, resolve_target_pane_id, selector_by_id, session_scope, typed_service_error,
+    resolve_session_id, resolve_target_pane_id, scope, selector_by_id, typed_service_error,
 };
 use bmux_pane_runtime_plugin_api::pane_runtime_commands::{FloatingPaneAck, client as commands};
 use bmux_pane_runtime_plugin_api::pane_runtime_floating_state_v1::client as shown_floating;
@@ -62,14 +62,14 @@ pub fn cells(x: Option<u16>, y: Option<u16>, w: Option<u16>, h: Option<u16>) -> 
     }
 }
 
-/// The floating panes of the `requested` session, or of every session, hidden ones too.
+/// The floating panes of the `requested` tab, or of every tab, hidden ones too.
 pub async fn list(
     caller: &impl Host,
     requested: Option<Uuid>,
 ) -> Result<Vec<(Uuid, FloatingPaneSummary)>, String> {
     let session_ids = match requested {
         Some(session_id) => BTreeSet::from([session_id]),
-        None => session_scope::with_tabs(caller).await?,
+        None => scope::with_tabs(caller).await?,
     };
     let mut panes = Vec::new();
     for session_id in session_ids {
@@ -83,7 +83,7 @@ pub async fn list(
             Err(state::PaneStateError::SessionNotFound) if requested.is_none() => {}
             Err(err) => {
                 return Err(format!(
-                    "listing the floating panes of session {session_id} failed: {err:?}"
+                    "listing the floating panes of {session_id} failed: {err:?}"
                 ));
             }
         }
@@ -362,7 +362,7 @@ fn steps(arguments: &[String]) -> Result<u16, String> {
 }
 
 fn pane_id_argument(arguments: &[String]) -> Result<Option<Uuid>, String> {
-    let (_, arguments) = session_scope::split_argument(arguments)?;
+    let (_, arguments) = scope::split_tab(arguments)?;
     option_value(&arguments, "pane-id")
         .or_else(|| option_value(&arguments, "pane"))
         .or_else(|| positional_value(&arguments))

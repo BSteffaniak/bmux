@@ -3673,7 +3673,7 @@ async fn dispatch_step(
         Action::NewSession { name } => {
             let resolved_name = name.as_ref().map(|n| runtime_vars.resolve_opt(n));
             if let Some(runtime) = real_attach_runtime {
-                let mut action = "plugin:bmux.sessions:new-session".to_owned();
+                let mut action = "plugin:bmux.workspaces:new-session".to_owned();
                 if let Some(name) = &resolved_name {
                     action.push_str(" --name ");
                     action.push_str(&serde_json::to_string(name)?);

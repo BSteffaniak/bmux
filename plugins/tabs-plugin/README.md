@@ -4,7 +4,7 @@ Bundled tabs plugin for bmux.
 
 ## Overview
 
-Implements tab lifecycle management for bmux sessions. Tabs are modeled as
+Implements tab lifecycle management for bmux. Tabs are modeled as
 server-side contexts and the plugin uses the host runtime API for context CRUD
 operations. Each connected client navigates tabs independently: its current
 tab is its own contexts selection, and `last-tab` returns to the most recently
@@ -21,11 +21,13 @@ switches, CLI) feeds the same history.
 - `tabs kill <target>` -- close a specific tab
 - `tabs kill-all` -- close the tabs of every session
 - `tabs switch <target>` -- switch the active tab
-- `--session <name or id>` on any of these but `rename`, and on the pane
-  commands that take it, limits the command to that session's tabs and panes
-  (`tabs new` creates the tab in that session's workspace). An unknown or
-  ambiguous session is an error and changes nothing. The target `active` is the
-  tab of that session, or of the session the calling client has selected.
+- `--session <name or id>` on any of these but `rename` limits the command to the
+  tabs of that session (`tabs new` creates the tab beside the one used last
+  there). An unknown session is an error and changes nothing. The target `active`
+  is the tab used last in that session, or else the one the calling client has
+  selected.
+- `--tab <name or id>` on the pane commands says which tab to act in, instead of
+  the one the calling client has selected.
 - `next-tab`, `prev-tab`, `goto-tab N`, `last-tab`, `close-current-tab` --
   walk the caller's personal tab view in the active workspace (an attachment's
   bound view; a CLI caller's default view where it already arranges the
@@ -105,7 +107,7 @@ Inspect without creating or selecting resources:
 ```sh
 bmux explain-spawn-directory --operation pane
 bmux explain-spawn-directory --operation tab --cwd /absolute/project
-bmux explain-spawn-directory --operation pane --source-session UUID --source-pane UUID
+bmux explain-spawn-directory --operation pane --source-tab TAB --source-pane UUID
 ```
 
 The JSON report includes operation, structured policy, supplied source identity,

@@ -3002,6 +3002,7 @@ use bmux_performance_plugin_api::performance_state;
 use bmux_plugin_sdk::{TypedDispatchClientError, TypedServiceClientError};
 use bmux_sessions_plugin_api::{sessions_commands, sessions_state};
 use bmux_tabs_plugin_api::{tabs_commands, tabs_state};
+use bmux_workspaces_plugin_api::whole_sessions_state_v1;
 
 fn typed_client_error(error: &TypedServiceClientError) -> ClientError {
     ClientError::ServerError {
@@ -7976,7 +7977,7 @@ async fn admit_attachment(
             Ok(grant) => grant,
             Err(commands::AttachCommandError::SessionNotFound) => {
                 return Err(AdmissionError::TargetGone(bmux_error::err!(
-                    "observer grant rejected: session not found"
+                    "observer grant rejected: tab not found"
                 )));
             }
             Err(error) => return Err(bmux_error::err!("observer grant rejected: {error:?}").into()),
@@ -8001,7 +8002,7 @@ async fn admit_attachment(
             AdmissionTarget::Selected(selector) => AttachGrantTarget::Session(
                 selector
                     .cloned()
-                    .ok_or_else(|| bmux_error::err!("attach requires a session target"))?,
+                    .ok_or_else(|| bmux_error::err!("attach requires a session or tab"))?,
             ),
             AdmissionTarget::Attached {
                 context_id: Some(context_id),
@@ -8015,6 +8016,59 @@ async fn admit_attachment(
         admit_grant(client, &grant_target).await?
     };
     Ok((self_client_id, attach_info))
+}
+
+/// Admit an attachment to what the user named: a session, which shows the tab
+/// used last in it, or one tab.
+///
+/// A name is a session's before it is a tab's. An id is taken for that of what
+/// runs in a tab first, as programs give it, so they need no other request.
+async fn admit_named(
+    client: &mut BmuxClient,
+    admission: AttachAdmission,
+    target: Option<&str>,
+) -> std::result::Result<(Uuid, bmux_client::AttachOpenInfo), AdmissionError> {
+    let Some(mut selector) = target.map(parse_session_selector) else {
+        return admit_attachment(client, admission, AdmissionTarget::Selected(None)).await;
+    };
+    let named = matches!(selector, SessionSelector::ByName(_));
+    if named && let Some(shown) = shown_by(client, &selector).await {
+        selector = shown;
+    }
+    let admitted = admit_attachment(
+        client,
+        admission,
+        AdmissionTarget::Selected(Some(&selector)),
+    )
+    .await;
+    if !named
+        && admitted.is_err()
+        && let Some(shown) = shown_by(client, &selector).await
+    {
+        return admit_attachment(client, admission, AdmissionTarget::Selected(Some(&shown))).await;
+    }
+    admitted
+}
+
+/// What runs in the tab that `selector` means as a session or, by id, as a
+/// tab. `None` when it means neither, or the server knows no sessions.
+async fn shown_by(client: &mut BmuxClient, selector: &SessionSelector) -> Option<SessionSelector> {
+    let sessions = whole_sessions_state_v1::client::list_sessions(client)
+        .await
+        .ok()?
+        .ok()?;
+    let tab = sessions.iter().find_map(|session| match selector {
+        SessionSelector::ByName(name) if session.name.as_ref() == Some(name) => {
+            session.tab_ids.first().copied()
+        }
+        SessionSelector::ById(id) if session.id == *id => session.tab_ids.first().copied(),
+        SessionSelector::ById(id) => session.tab_ids.iter().copied().find(|tab| tab == id),
+        SessionSelector::ByName(_) => None,
+    })?;
+    let contexts = typed_list_contexts_bmux(client).await.ok()?;
+    let context = contexts.into_iter().find(|context| context.id == tab)?;
+    let runtime = context.attributes.get("bmux.session_id")?;
+    Uuid::parse_str(runtime).ok().map(SessionSelector::ById)
 }
 
 /// The observer grant selector for `target`.
@@ -8039,7 +8093,7 @@ fn observer_session_selector(
             name: Some(name.clone()),
         },
         AdmissionTarget::Selected(None) => {
-            return Err(bmux_error::err!("observer requires session").into());
+            return Err(bmux_error::err!("observer requires a tab").into());
         }
     })
 }
@@ -8463,10 +8517,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     reconnect: Option<super::reconnect::AttachReconnect>,
 ) -> Result<AttachRunOutcome> {
     if target.is_none() && follow.is_none() {
-        bmux_error::bail!("attach requires a session target or --follow <client-uuid>");
+        bmux_error::bail!("attach requires a session or tab, or --follow <client-uuid>");
     }
     if target.is_some() && follow.is_some() {
-        bmux_error::bail!("attach accepts either a session target or --follow, not both");
+        bmux_error::bail!("attach accepts either a session or tab, or --follow, not both");
     }
 
     switchy_log::info!(
@@ -8533,14 +8587,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         observation_only: terminal.observation_only(),
     };
     switchy_log::info!("attach.runtime.whoami_start");
-    let target_selector = target.map(parse_session_selector);
-    let (self_client_id, attach_info) = admit_attachment(
-        &mut client,
-        admission,
-        AdmissionTarget::Selected(target_selector.as_ref()),
-    )
-    .await
-    .map_err(AdmissionError::into_error)?;
+    let (self_client_id, attach_info) = admit_named(&mut client, admission, target)
+        .await
+        .map_err(AdmissionError::into_error)?;
     let mut self_client_id = self_client_id;
     crate::runtime::set_logging_client_id(self_client_id.to_string());
     switchy_log::info!(client_id = %self_client_id, "attach.client_log.initialized");
@@ -14118,7 +14167,7 @@ struct AttachCloseFallback {
 }
 
 const FINAL_PANE_CHOICE_NEW_PANE: &str = "new-pane";
-const FINAL_PANE_CHOICE_NEW_SESSION: &str = "new-session";
+const FINAL_PANE_CHOICE_NEW_TAB: &str = "new-tab";
 const FINAL_PANE_CHOICE_QUIT: &str = "quit";
 const FINAL_PANE_CHOICE_CANCEL: &str = "cancel";
 
@@ -14175,7 +14224,7 @@ fn next_session_fallback(view_state: &AttachViewState) -> Option<AttachCloseFall
             target: AttachCloseFallbackTarget::Session {
                 session_id: session.id,
             },
-            label: "another session",
+            label: "another tab",
         })
 }
 
@@ -14208,8 +14257,8 @@ fn enqueue_final_pane_action_prompt(
         PromptRequest::single_select(
             "Final pane action",
             vec![
-                PromptOption::new(FINAL_PANE_CHOICE_NEW_PANE, "New pane in this session"),
-                PromptOption::new(FINAL_PANE_CHOICE_NEW_SESSION, "New session"),
+                PromptOption::new(FINAL_PANE_CHOICE_NEW_PANE, "New pane in this tab"),
+                PromptOption::new(FINAL_PANE_CHOICE_NEW_TAB, "New tab"),
                 PromptOption::new(FINAL_PANE_CHOICE_QUIT, "Quit bmux"),
                 PromptOption::new(FINAL_PANE_CHOICE_CANCEL, "Cancel"),
             ],
@@ -14379,8 +14428,8 @@ pub fn handle_attach_ui_action_at(
             }
             view_state.mouse.clear_pointer_gestures();
             view_state.prompt.enqueue_internal(
-                PromptRequest::confirm("Quit session and all panes?")
-                    .message("This will terminate the attached session and every pane.")
+                PromptRequest::confirm("Quit bmux and close this tab?")
+                    .message("This ends every program in the tab. Detach instead to leave it running.")
                     .submit_label("Quit")
                     .cancel_label("Cancel")
                     .confirm_default(false)
@@ -14432,7 +14481,7 @@ pub fn handle_attach_ui_action_at(
                         fallback.label
                     ))
                     .message(
-                        "This is the last pane in the current session. bmux will switch before closing it.",
+                        "This is the last pane in the current tab. bmux will switch before closing it.",
                     )
                     .submit_label("Close and switch")
                     .cancel_label("Cancel")
@@ -20574,7 +20623,7 @@ async fn handle_attached_session_removed(
     {
         view_state.set_transient_status(
             format!(
-                "session {} closed; switched to active session",
+                "tab {} closed; switched to another",
                 short_uuid(removed_session_id)
             ),
             switchy_time::instant_now(),
@@ -20733,7 +20782,7 @@ async fn handle_clients_plugin_event(
             // Surface the detach notice through the status line; raw
             // mode is active and `println!` would corrupt rendering.
             view_state.set_transient_status(
-                "follow target disconnected; staying on current session".to_string(),
+                "follow target disconnected; staying on the current tab".to_string(),
                 switchy_time::instant_now(),
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
@@ -22138,7 +22187,7 @@ pub async fn handle_attach_prompt_completion_at(
                         Err(error) => set_close_prompt_error_at(view_state, error, now),
                     }
                 }
-                Some(FINAL_PANE_CHOICE_NEW_SESSION) => {
+                Some(FINAL_PANE_CHOICE_NEW_TAB) => {
                     let result = match create_new_window_and_retarget(client, view_state).await {
                         Ok(()) => kill_session_for_safe_close(client, session_id).await,
                         Err(error) => Err(error),
@@ -22146,7 +22195,7 @@ pub async fn handle_attach_prompt_completion_at(
                     match result {
                         Ok(()) => {
                             view_state.set_transient_status(
-                                "new session opened; old pane closed",
+                                "new tab opened; old pane closed",
                                 now,
                                 ATTACH_TRANSIENT_STATUS_TTL,
                             );
@@ -31059,7 +31108,7 @@ mod tests {
             assert_eq!(tab.arguments, arguments);
         }
         assert!(
-            native_provider_plugin_action(9, Some(&focused), "bmux.sessions", "new-session", &[],)
+            native_provider_plugin_action(9, Some(&focused), "bmux.workspaces", "new-session", &[],)
                 .is_err()
         );
     }
@@ -37145,7 +37194,7 @@ mod tests {
                 plugin_id,
                 command_name,
                 ..
-            }) if plugin_id == "bmux.sessions" && command_name == "new-session"
+            }) if plugin_id == "bmux.workspaces" && command_name == "new-session"
         ));
     }
 
@@ -37311,7 +37360,7 @@ mod tests {
         let mut config = BmuxConfig::default();
         config.keybindings.global.insert(
             "ctrl+t".to_string(),
-            "plugin:bmux.sessions:new-session".to_string(),
+            "plugin:bmux.workspaces:new-session".to_string(),
         );
 
         let mut processor = InputProcessor::new(attach_keymap_from_config(&config), false);
@@ -37332,7 +37381,7 @@ mod tests {
                 plugin_id,
                 command_name,
                 ..
-            }) if plugin_id == "bmux.sessions" && command_name == "new-session"
+            }) if plugin_id == "bmux.workspaces" && command_name == "new-session"
         ));
     }
 

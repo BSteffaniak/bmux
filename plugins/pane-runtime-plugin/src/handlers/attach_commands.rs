@@ -147,7 +147,7 @@ fn session_pin_allows(
         Ok(())
     } else {
         Err(AttachCommandError::Denied {
-            reason: "this connection is pinned to another session".to_string(),
+            reason: "this connection is pinned to another tab".to_string(),
         })
     }
 }
@@ -1960,7 +1960,7 @@ pub async fn claim_viewport(
         Ok(true) => {}
         Ok(false) => {
             return Ok(Err(AttachCommandError::Denied {
-                reason: "the session policy does not let this client resize it".to_string(),
+                reason: "the policy does not let this client resize it".to_string(),
             }));
         }
         Err(error) => return Ok(Err(error)),

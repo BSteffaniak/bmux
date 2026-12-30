@@ -31,7 +31,7 @@ mod floating_panes;
 mod pane_moves;
 mod personal_views;
 mod providers;
-mod session_scope;
+mod scope;
 mod status;
 #[doc(hidden)] // For the server simulation, which cuts the power during it.
 pub mod storage_migration;
@@ -475,7 +475,7 @@ async fn resolve_session_id(
             return Ok(id);
         }
         if selector.name.is_some() {
-            return session_scope::resolve(caller, selector).await;
+            return scope::resolve(caller, selector).await;
         }
     }
 
@@ -2378,15 +2378,15 @@ async fn handle_command(
                 .transpose()?
                 .unwrap_or(policy);
             let source = match (
-                option_value(&context.arguments, "source-session"),
+                option_value(&context.arguments, "source-tab"),
                 option_value(&context.arguments, "source-pane"),
             ) {
                 (None, None) => None,
-                (Some(session), Some(pane)) => Some((
-                    Uuid::parse_str(&session).map_err(|error| error.to_string())?,
+                (Some(tab), Some(pane)) => Some((
+                    scope::named(caller, &tab).await?,
                     Uuid::parse_str(&pane).map_err(|error| error.to_string())?,
                 )),
-                _ => return Err("source-session and source-pane must be supplied together".into()),
+                _ => return Err("source-tab and source-pane must be supplied together".into()),
             };
             let report = cwd::explain(caller, &operation, &policy, source, || {
                 resolve_session_id(caller, None)
@@ -2398,19 +2398,18 @@ async fn handle_command(
             Ok(())
         }
         "new-tab" => {
-            let session = session_scope::of_arguments(caller, &context.arguments).await?;
+            let within = scope::of_arguments(caller, &context.arguments).await?;
             let name = option_value(&context.arguments, "name");
             let source = if let Some(pane) = option_value(&context.arguments, "source-pane") {
                 let pane = Uuid::parse_str(&pane)
                     .map_err(|error| format!("invalid source-pane: {error}"))?;
-                let session = option_value(&context.arguments, "source-session")
-                    .ok_or_else(|| "source-pane requires source-session".to_string())?;
-                let session = Uuid::parse_str(&session)
-                    .map_err(|error| format!("invalid source-session: {error}"))?;
+                let session = option_value(&context.arguments, "source-tab")
+                    .ok_or_else(|| "source-pane requires source-tab".to_string())?;
+                let session = scope::named(caller, &session).await?;
                 Some((session, pane))
             } else {
-                if option_value(&context.arguments, "source-session").is_some() {
-                    return Err("source-session requires source-pane".into());
+                if option_value(&context.arguments, "source-tab").is_some() {
+                    return Err("source-tab requires source-pane".into());
                 }
                 None
             };
@@ -2427,7 +2426,7 @@ async fn handle_command(
                 &policy,
                 source,
                 bound,
-                session,
+                &within,
             )
             .await?;
             record_selected_context_outcome(cx, &ack);
@@ -2475,12 +2474,12 @@ async fn handle_command(
             Ok(())
         }
         "list-tabs" => {
-            let session = session_scope::of_arguments(caller, &context.arguments).await?;
+            let within = scope::of_arguments(caller, &context.arguments).await?;
             let as_json = has_flag(&context.arguments, "json");
             let tabs = list_tabs_with_states(
                 caller,
                 Some(&tab_states(&plugin.runtime_state)),
-                session,
+                &within,
                 ActiveMarking::Caller,
             )
             .await?;
@@ -2510,11 +2509,11 @@ async fn handle_command(
             Ok(())
         }
         "kill-tab" => {
-            let session = session_scope::of_arguments(caller, &context.arguments).await?;
-            let (_, arguments) = session_scope::split_argument(&context.arguments)?;
+            let within = scope::of_arguments(caller, &context.arguments).await?;
+            let (_, arguments) = scope::split_session(&context.arguments)?;
             let target = positional_value(&arguments)
                 .ok_or_else(|| "missing required TARGET argument".to_string())?;
-            let selector = session_scope::target(caller, Subject::Caller, session, &target).await?;
+            let selector = scope::target(caller, Subject::Caller, &within, &target).await?;
             let force_local = has_flag(&context.arguments, "force-local");
             let closed_id = close_context(caller, selector, force_local).await?;
             if emit_to_stdout {
@@ -2523,9 +2522,9 @@ async fn handle_command(
             Ok(())
         }
         "kill-all-tabs" => {
-            let session = session_scope::of_arguments(caller, &context.arguments).await?;
+            let within = scope::of_arguments(caller, &context.arguments).await?;
             let force_local = has_flag(&context.arguments, "force-local");
-            let contexts = session_scope::tabs(caller, session).await?;
+            let contexts = scope::tabs(caller, &within).await?;
             if contexts.is_empty() {
                 if emit_to_stdout {
                     switchy_process::println!("no tabs");
@@ -2546,15 +2545,15 @@ async fn handle_command(
             Ok(())
         }
         "switch-tab" => {
-            let session = session_scope::of_arguments(caller, &context.arguments).await?;
-            let (_, arguments) = session_scope::split_argument(&context.arguments)?;
+            let within = scope::of_arguments(caller, &context.arguments).await?;
+            let (_, arguments) = scope::split_session(&context.arguments)?;
             let target = positional_value(&arguments)
                 .ok_or_else(|| "missing required TARGET argument".to_string())?;
             let ack = switch_tab_in(
                 caller,
                 Subject::Caller,
                 &plugin.runtime_state,
-                session,
+                &within,
                 &target,
             )
             .await?;
@@ -2744,7 +2743,7 @@ async fn handle_command(
         // `HostRuntimeApi::pane_*` trait methods which ultimately
         // route through the tabs-plugin service boundary.
         //
-        // Keybindings do not pass a `--session` arg (the attach
+        // Keybindings do not pass a `--tab` arg (the attach
         // runtime always operates on the currently-attached session).
         // Without one the underlying request gets `session: None`, which
         // resolves to the caller's attached session.
@@ -2841,7 +2840,7 @@ async fn handle_command(
         }
         "restart-pane" => {
             // Mirrors `close-active-pane`: the target is the active pane of
-            // `--session`, or else of the caller's selected session.
+            // `--tab`, or else of the caller's selected session.
             let session = command_session(caller, context).await?;
             restart_pane(caller, &plugin.runtime_state, session.as_ref(), None).await?;
             Ok(())
@@ -2850,14 +2849,14 @@ async fn handle_command(
     }
 }
 
-/// The session a pane command's `--session` names, as pane operations take it.
+/// The tab a pane command's `--tab` names, as pane operations take it.
 async fn command_session(
     caller: &impl Host,
     context: &NativeCommandContext,
 ) -> Result<Option<Selector>, String> {
-    session_scope::of_arguments(caller, &context.arguments)
+    scope::tab_of_arguments(caller, &context.arguments)
         .await
-        .map(session_scope::selector)
+        .map(scope::selector)
 }
 
 fn record_selected_context_outcome(cx: &author::Call, ack: &TabAck) {
@@ -3212,24 +3211,21 @@ enum ActiveMarking {
 
 async fn list_tabs(
     caller: &impl Host,
-    session: Option<Uuid>,
+    within: &scope::Within,
     marking: ActiveMarking,
 ) -> Result<Vec<TabEntry>, String> {
-    list_tabs_with_states(caller, None, session, marking).await
+    list_tabs_with_states(caller, None, within, marking).await
 }
 
 async fn list_tabs_with_states(
     caller: &impl Host,
     states: Option<&Arc<TabsHost>>,
-    session: Option<Uuid>,
+    within: &scope::Within,
     marking: ActiveMarking,
 ) -> Result<Vec<TabEntry>, String> {
     let contexts = list_contexts(caller).await?;
     let contexts = order_contexts_for_navigation_with_states(caller, states, contexts).await?;
-    let selected = match session {
-        Some(session) => session_scope::retain(caller, contexts, session).await?,
-        None => contexts,
-    };
+    let selected = scope::retain(caller, contexts, within).await?;
     let current_context = match marking {
         ActiveMarking::Caller => caller_current_tab(caller, &selected).await?,
         ActiveMarking::Unmarked => None,
@@ -3913,8 +3909,13 @@ static TAB_LIST_REVISION: RunShared<AtomicU64> = RunShared::new(AtomicU64::defau
 /// ([`ActiveMarking::Unmarked`]), whichever client triggered the publish.
 async fn publish_tab_list_snapshot(caller: &impl Host, runtime_state: &TabRuntimeStateHandle) {
     let states = tab_states(runtime_state);
-    let Ok(entries) =
-        list_tabs_with_states(caller, Some(&states), None, ActiveMarking::Unmarked).await
+    let Ok(entries) = list_tabs_with_states(
+        caller,
+        Some(&states),
+        &scope::Within::Everywhere,
+        ActiveMarking::Unmarked,
+    )
+    .await
     else {
         return;
     };
@@ -4000,7 +4001,7 @@ async fn create_tab(
     runtime_state: &TabRuntimeStateHandle,
     name: Option<String>,
 ) -> Result<TabAck, String> {
-    create_tab_with_settings(caller, runtime_state, name, None, None, None).await
+    create_tab_with_settings(caller, runtime_state, name, None, None, &scope::Within::Everywhere).await
 }
 
 /// The creating attachment's bound view, with the owner it was bound for.
@@ -4012,10 +4013,10 @@ async fn create_tab_with_settings(
     name: Option<String>,
     settings: Option<&bmux_toml::Value>,
     bound: BoundView,
-    session: Option<Uuid>,
+    within: &scope::Within,
 ) -> Result<TabAck, String> {
     let policy = cwd::CwdSettings::parse(settings)?.new_tab;
-    create_tab_with_policy(caller, runtime_state, name, &policy, None, bound, session).await
+    create_tab_with_policy(caller, runtime_state, name, &policy, None, bound, within).await
 }
 
 async fn create_tab_with_policy(
@@ -4025,9 +4026,9 @@ async fn create_tab_with_policy(
     policy: &cwd::DirectoryPolicy,
     source: Option<(Uuid, Uuid)>,
     bound: BoundView,
-    session: Option<Uuid>,
+    within: &scope::Within,
 ) -> Result<TabAck, String> {
-    create_tab_joining_view(caller, runtime_state, name, policy, source, bound, session)
+    create_tab_joining_view(caller, runtime_state, name, policy, source, bound, within)
         .await
         .map(|(ack, _)| ack)
 }
@@ -4050,9 +4051,9 @@ async fn create_tab_joining_view(
     policy: &cwd::DirectoryPolicy,
     source: Option<(Uuid, Uuid)>,
     bound: BoundView,
-    session: Option<Uuid>,
+    within: &scope::Within,
 ) -> Result<(TabAck, Result<personal_views::CreatedTabJoin, String>), String> {
-    let (name, attributes) = new_tab_identity(caller, runtime_state, name, session).await?;
+    let (name, attributes) = new_tab_identity(caller, runtime_state, name, within).await?;
     let resolved_name = Some(name);
     let context = if *policy == cwd::DirectoryPolicy::RuntimeDefault {
         create_context(caller, resolved_name, attributes).await?
@@ -4062,7 +4063,15 @@ async fn create_tab_joining_view(
         let options = if let Some((session, pane)) = source {
             cwd::resolve_split_options(caller, policy, session, Some(pane)).await?
         } else {
-            let session = session_scope::selector(session);
+            let beside = match within {
+                scope::Within::Everywhere => None,
+                scope::Within::Runtime(runtime) => Some(*runtime),
+                scope::Within::Session { .. } => match within.latest() {
+                    Some(tab) => scope::of_tab(caller, tab).await?,
+                    None => None,
+                },
+            };
+            let session = scope::selector(beside);
             cwd::resolve_without_source(caller, policy, || {
                 resolve_session_id(caller, session.as_ref())
             })
@@ -4101,14 +4110,16 @@ async fn new_tab_identity(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     name: Option<String>,
-    session: Option<Uuid>,
+    within: &scope::Within,
 ) -> Result<(String, BTreeMap<String, String>), String> {
-    let beside = match session {
-        Some(session) => session_scope::tabs(caller, Some(session))
-            .await?
-            .into_iter()
-            .next(),
-        None => None,
+    let beside = if within.is_everywhere() {
+        None
+    } else {
+        let mut tabs = scope::tabs(caller, within).await?.into_iter();
+        match within.latest() {
+            Some(latest) => tabs.find(|tab| tab.id == latest),
+            None => tabs.next(),
+        }
     };
     let (workspace, contexts) = if let Some(beside) = beside {
         let workspace_id = context_workspace_id(&beside);
@@ -4216,7 +4227,7 @@ async fn rename_tab_context(
 
 /// The invoking client's current tab, as `(id, label)`.
 async fn current_tab(caller: &impl Host) -> Result<Option<(Uuid, String)>, String> {
-    list_tabs(caller, None, ActiveMarking::Caller)
+    list_tabs(caller, &scope::Within::Everywhere, ActiveMarking::Caller)
         .await?
         .into_iter()
         .find(|tab| tab.active)
@@ -4342,10 +4353,10 @@ async fn kill_tab(
 async fn kill_all_tabs(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
-    session: Option<Uuid>,
+    within: &scope::Within,
     force_local: bool,
 ) -> Result<TabAck, String> {
-    let contexts = session_scope::tabs(caller, session).await?;
+    let contexts = scope::tabs(caller, within).await?;
     for context in contexts {
         close_context(caller, context_selector_by_id(context.id), force_local).await?;
     }
@@ -4353,18 +4364,18 @@ async fn kill_all_tabs(
     Ok(TabAck { ok: true, id: None })
 }
 
-/// Switch to the tab `target` means ([`session_scope::target`]). A session's
+/// Switch to the tab `target` means ([`scope::target`]). A session's
 /// tab is reached in whatever workspace it is; without a session only the
 /// subject's workspace is searched.
 async fn switch_tab_in(
     caller: &impl Host,
     subject: Subject,
     runtime_state: &TabRuntimeStateHandle,
-    session: Option<Uuid>,
+    within: &scope::Within,
     target: &str,
 ) -> Result<TabAck, String> {
-    let selector = session_scope::target(caller, subject, session, target).await?;
-    if session.is_some()
+    let selector = scope::target(caller, subject, within, target).await?;
+    if !within.is_everywhere()
         && let Some(id) = selector.id
         && !subject_tabs(caller, subject)
             .await
@@ -6677,7 +6688,7 @@ mod tests {
             };
             assert_eq!((from, back), (source, (pane, to, source)));
             let said = if stranded {
-                format!("bmux join-pane {source} --session {to} --stay")
+                format!("bmux join-pane {source} --tab {to} --stay")
             } else {
                 "back in its tab".to_string()
             };
@@ -6901,7 +6912,7 @@ mod tests {
         let host = MockHost::with_sessions(sessions.clone());
 
         seed_tab_order(&host, &sessions);
-        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, &scope::Within::Everywhere, ActiveMarking::Caller)
             .await
             .expect("list should succeed");
 
@@ -6918,17 +6929,15 @@ mod tests {
         let beta_id = sessions[1].id;
         let host = MockHost::with_sessions(sessions);
 
-        let beta = session_scope::named(&host, "beta").await.unwrap();
-        let by_name = list_tabs(&host, Some(beta), ActiveMarking::Caller)
+        let beta = scope::named(&host, "beta").await.unwrap();
+        let by_name = list_tabs(&host, &scope::Within::Runtime(beta), ActiveMarking::Caller)
             .await
             .expect("list by name should succeed");
         assert_eq!(by_name.len(), 1);
         assert_eq!(by_name[0].name, "beta");
 
-        let by_id = session_scope::named(&host, &beta_id.to_string())
-            .await
-            .unwrap();
-        let by_id = list_tabs(&host, Some(by_id), ActiveMarking::Caller)
+        let by_id = scope::named(&host, &beta_id.to_string()).await.unwrap();
+        let by_id = list_tabs(&host, &scope::Within::Runtime(by_id), ActiveMarking::Caller)
             .await
             .expect("list by id should succeed");
         assert_eq!(by_id.len(), 1);
@@ -7039,7 +7048,7 @@ mod tests {
 
         seed_tab_order(&host, &sessions);
 
-        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, &scope::Within::Everywhere, ActiveMarking::Caller)
             .await
             .expect("list should succeed");
         assert_eq!(tabs.len(), 2);
@@ -7223,7 +7232,7 @@ mod tests {
         assert!(persisted_order.contains(&first_id));
         assert_eq!(persisted_order.last(), Some(&created_id));
 
-        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, &scope::Within::Everywhere, ActiveMarking::Caller)
             .await
             .expect("list should succeed");
         let ids = tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
@@ -7267,7 +7276,7 @@ mod tests {
     async fn kill_all_tabs_calls_kill_for_each_session() {
         let host = MockHost::with_sessions(sample_sessions());
         let runtime_state = runtime_state();
-        let ack = kill_all_tabs(&host, &runtime_state, None, true)
+        let ack = kill_all_tabs(&host, &runtime_state, &scope::Within::Everywhere, true)
             .await
             .expect("kill all should succeed");
         assert!(ack.ok);
@@ -7463,7 +7472,7 @@ mod tests {
             .await
             .expect("next tab should succeed");
 
-        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, &scope::Within::Everywhere, ActiveMarking::Caller)
             .await
             .expect("list should succeed");
         assert_eq!(tabs.len(), 3);
@@ -7510,7 +7519,7 @@ mod tests {
             .lock()
             .expect("mru context lock should succeed") = vec![third_id, second_id, first_id];
 
-        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, &scope::Within::Everywhere, ActiveMarking::Caller)
             .await
             .expect("list should succeed");
         let ids = tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
@@ -7538,7 +7547,7 @@ mod tests {
             .lock()
             .expect("mru context lock should succeed") = vec![second_id, third_id, first_id];
 
-        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, &scope::Within::Everywhere, ActiveMarking::Caller)
             .await
             .expect("second list should succeed");
         let ids = tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
@@ -7680,7 +7689,7 @@ mod tests {
     async fn kill_all_tabs_propagates_host_error() {
         let host = MockHost::with_failures(false, true, false);
         let runtime_state = runtime_state();
-        let error = kill_all_tabs(&host, &runtime_state, None, true)
+        let error = kill_all_tabs(&host, &runtime_state, &scope::Within::Everywhere, true)
             .await
             .expect_err("kill all should fail on host error");
         assert!(error.contains("mock kill failure"));
@@ -9077,7 +9086,7 @@ mod tests {
     }
 
     async fn active_tab(caller: &impl Host) -> Option<Uuid> {
-        list_tabs(caller, None, ActiveMarking::Caller)
+        list_tabs(caller, &scope::Within::Everywhere, ActiveMarking::Caller)
             .await
             .unwrap()
             .into_iter()

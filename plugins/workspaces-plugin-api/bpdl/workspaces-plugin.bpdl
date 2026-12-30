@@ -148,7 +148,7 @@ interface whole-sessions-commands-v1 {
     @access(manage) command rename-session(selector: whole-sessions-state-v1.session-selector, name: string)
         -> result<session-ack, workspaces-commands.workspace-command-error>;
     // Closes every tab in it, and so ends its programs.
-    @access(manage) command close-session(selector: whole-sessions-state-v1.session-selector)
+    @access(manage) command kill-session(selector: whole-sessions-state-v1.session-selector, force-local: bool)
         -> result<session-ack, workspaces-commands.workspace-command-error>;
 }
 
@@ -201,61 +201,106 @@ component {
 
 @access(input)
 cli-command activate-tab "Activate an exact tab across workspaces" {
-    path workspace activate-tab;
+    alias workspace activate-tab;
     arg context-id: string required value-name "CONTEXT_ID";
 }
 
 @access(input)
 cli-command new-workspace "Create and select a workspace" {
-    path workspace new;
+    alias workspace new;
     option name: string short "n" value-name "NAME";
 }
 
 @access(observe)
 cli-command list-workspaces "List workspaces" {
-    path workspace list;
+    alias workspace list;
 }
 
 @access(input)
 cli-command switch-workspace "Switch to a workspace" {
-    path workspace switch;
+    alias workspace switch;
     arg target: string required value-name "TARGET";
 }
 
 @access(manage)
 cli-command rename-workspace "Rename a workspace" {
-    path workspace rename;
+    alias workspace rename;
     arg target: string required value-name "TARGET";
     arg name: string required value-name "NAME";
 }
 
 @access(input)
 cli-command kill-workspace "Remove a workspace" {
-    path workspace kill;
+    alias workspace kill;
     arg target: string required value-name "TARGET";
 }
 
 @access(input)
 cli-command move-tab-to-workspace "Move a tab into a workspace" {
-    path workspace move-tab;
+    alias workspace move-tab;
     arg context-id: string required value-name "CONTEXT_ID";
     arg target: string required value-name "TARGET";
 }
 
 @access(input)
 cli-command next-workspace "Select the next workspace" {
-    path workspace next;
+    alias workspace next;
 }
 
 @access(input)
 cli-command prev-workspace "Select the previous workspace" {
-    path workspace previous;
+    alias workspace prev;
 }
 
 @access(input)
 cli-command last-workspace "Return to the previous workspace" {
-    path workspace last;
+    alias workspace last;
 }
+
+// ── Sessions: everything open together ──
+
+@access(input)
+cli-command new-session "Open a new session, with a workspace and a tab of its own" {
+    alias session new;
+    positional 0 session_name: string value-name "NAME" summary "Optional session name";
+    option name: string short "n" value-name "NAME";
+}
+
+@access(observe)
+cli-command list-sessions "List sessions, each with all its workspaces and tabs" {
+    alias session list;
+    option json: boolean summary "Print sessions as JSON";
+}
+
+@access(input)
+cli-command switch-session "Go to the tab used last in another session" {
+    alias session switch;
+    arg target: string required value-name "TARGET";
+}
+
+@access(manage)
+cli-command rename-session "Name a session" {
+    alias session rename;
+    arg target: string required value-name "TARGET";
+    arg name: string required value-name "NAME";
+}
+
+@access(manage)
+cli-command kill-session "End a session with every workspace, tab and program in it" {
+    alias session kill;
+    arg target: string required value-name "TARGET" summary "Session name or id";
+    option force-local: boolean summary "Bypass policy checks for local kill operations";
+}
+
+cli-shared-namespace session;
+cli-help "new-session" { order 9; }
+cli-help "list-sessions" { order 10; }
+cli-help "kill-session" { order 12; }
+cli-help "session new" { order 0; }
+cli-help "session list" { order 1; }
+cli-help "session switch" { order 2; }
+cli-help "session kill" { order 3; }
+cli-help "session rename" { order 7; }
 
 // The snapshot plugin saves and restores this state through its
 // participant point, in either packaging mode.

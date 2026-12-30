@@ -216,51 +216,22 @@ component {
 
 cli-shared-namespace session;
 
-// CLI / keybinding surface. Each of these maps to the corresponding
-// typed service handler (`new-session`, etc.) so attach keybindings
-// and shell CLIs can invoke sessions-plugin behavior via
-// `plugin:bmux.sessions:<cmd>`.
+// `bmux.workspaces` knows which tabs go together and has the commands about one
+// session; here are those that need no such knowledge.
 @access(input)
-cli-command new-session "Create a new session" {
-    positional 0 session_name: string value-name "NAME" summary "Optional session name";
-    option name: string short "n" value-name "NAME";
-}
-
-// Explicit immutable v1 contracts. Route IDs are wire identities, not version
-// syntax: retain legacy names and negotiate their major separately.
-@access(observe)
-cli-command list-sessions "List active sessions" {
-    alias session list;
-    option json: boolean summary "Print sessions as JSON";
-}
-
-@access(input)
-cli-command session-new "Create a new session" {
-    path session new;
-    positional 0 session_name: string value-name "NAME" summary "Optional session name";
-}
-
-@access(input)
-cli-command kill-session "Kill a session by name or UUID" {
-    alias session kill;
-    positional 0 target: string required value-name "TARGET" summary "Session name or UUID";
-    option force-local: boolean summary "Bypass policy checks for local kill operations";
-}
-
-@access(input)
-cli-command kill-all-sessions "Kill all sessions" {
+cli-command kill-all-sessions "End every session, with all its workspaces, tabs and programs" {
     alias session kill-all;
     option force-local: boolean summary "Bypass policy checks for local kill operations";
 }
 
-cli-command session-attach "Attach to a session by name or UUID" {
+cli-command session-attach "Attach to a session, or to one of its tabs" {
     path session attach;
-    positional 0 target: string value-name "TARGET" summary "Session name or UUID";
+    positional 0 target: string value-name "TARGET" summary "Name or id of a session or a tab";
     option follow: string
         value-name "FOLLOW"
-        summary "Follow target client UUID and attach to its selected session";
+        summary "Follow target client UUID and attach to the tab it shows";
     option global: boolean
-        summary "Keep following across target session switches (requires --follow)";
+        summary "Keep following as the target switches tabs and sessions (requires --follow)";
 }
 
 @access(input)
@@ -274,16 +245,10 @@ cli-command detach "Detach an attached client" {
 
 cli-help "detach" { order 15; }
 cli-help "kill-all-sessions" { order 13; before "attach"; }
-cli-help "kill-session" { order 12; }
-cli-help "list-sessions" { order 10; }
-cli-help "new-session" { order 9; }
-cli-help "session" { summary "Session management commands"; order 18; }
+cli-help "session" { summary "Sessions: everything open together"; order 18; }
 cli-help "session attach" { order 5; }
 cli-help "session detach" { order 6; }
-cli-help "session kill" { order 3; }
 cli-help "session kill-all" { order 4; }
-cli-help "session list" { order 1; }
-cli-help "session new" { order 0; }
 
 // The snapshot plugin saves and restores this state through its
 // participant point, in either packaging mode.

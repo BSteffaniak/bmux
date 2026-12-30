@@ -36,7 +36,6 @@ pub mod declaration {
 // `SessionManager` is owned and constructed by this plugin, held by its
 // activated instance; other plugins reach it only through the typed
 // services below.
-mod cli;
 pub mod session_manager;
 pub use session_manager::SessionManager;
 
@@ -65,11 +64,8 @@ use bmux_sessions_plugin_api::sessions_state::{
 use bmux_sessions_plugin_api::{sessions_program_v1, sessions_records_v1, sessions_spawn_v1};
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use bmux_snapshot_runtime::SavedState;
-use std::collections::BTreeMap;
 use std::future::Future;
 use switchy_thread::sync::{Arc, RwLock};
-
-const COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY: &str = "bmux.contexts.selected_context_id";
 
 /// Adapter wrapping the plugin's `Arc<SavedState<SessionManager>>` and
 /// implementing the domain-agnostic [`SessionManagerReader`] +
@@ -420,23 +416,6 @@ impl SessionsPlugin {
 // ── Generated command handlers ───────────────────────────────────────
 
 impl declaration::Commands for SessionsPlugin {
-    async fn new_session(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        run_new_session(cx, &context).await
-    }
-
-    async fn list_sessions(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        cli::list(cx, &context).await
-    }
-
-    async fn session_new(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        let name = context.arguments.first().cloned();
-        cli::new(cx, &context, name).await
-    }
-
-    async fn kill_session(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        self.terminal_command("kill-session", context).await
-    }
-
     async fn kill_all_sessions(
         &self,
         _cx: &Call,
@@ -455,35 +434,6 @@ impl declaration::Commands for SessionsPlugin {
 
     async fn detach(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         self.terminal_command("detach", context).await
-    }
-}
-
-async fn run_new_session(cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
-    let name = option_value(&context.arguments, "name").or_else(|| {
-        context
-            .arguments
-            .windows(2)
-            .find_map(|v| (v[0] == "-n").then(|| v[1].clone()))
-    });
-    // With the plugin loaded the pre-migration top-level command
-    // selected a context. Keep that behavior for omitted/flag names.
-    if context.invocation_source.is_cli()
-        && name.is_none()
-        && let Some(positional) = context.arguments.first()
-    {
-        return cli::new(cx, context, Some(positional.clone())).await;
-    }
-    match new_session_with_context(cx, name).await {
-        Ok(ack) => {
-            record_selected_context_outcome(cx, ack.id);
-            if context.invocation_source.is_cli() {
-                switchy_process::println!("created session: {}", created_session(&ack));
-            }
-            Ok(bmux_plugin_sdk::EXIT_OK)
-        }
-        Err(error) => Err(PluginCommandError::failed(format!(
-            "new-session failed: {error:?}"
-        ))),
     }
 }
 
@@ -756,43 +706,6 @@ fn onward_host(cx: &Call, operation: &str) -> Result<PluginHostServices, String>
     cx.require_host(operation)
         .cloned()
         .map_err(|error| error.to_string())
-}
-
-async fn new_session_with_context(
-    cx: &Call,
-    name: Option<String>,
-) -> Result<bmux_contexts_plugin_api::contexts_commands::ContextAck, NewSessionError> {
-    // CLI callers do not own context state. Let the activated contexts provider
-    // allocate, bind and select in the caller's target runtime; do not preallocate
-    // a session here, which would orphan it if context creation cannot run.
-    let failed = |error: String| NewSessionError::Failed {
-        reason: format!("contexts-commands/create-context failed: {error}"),
-    };
-    let host = onward_host(cx, "contexts-commands/create-context").map_err(failed)?;
-    bmux_contexts_plugin_api::contexts_commands::v1::Client::remote(host)
-        .create_context(
-            name,
-            BTreeMap::from([("workspace".to_string(), "default".to_string())]),
-        )
-        .await
-        .map_err(|error| failed(error.to_string()))?
-        .map_err(|error| NewSessionError::Failed {
-            reason: format!("context creation failed: {error:?}"),
-        })
-}
-
-/// The id of the session created for a context: what the other session commands know it by.
-fn created_session(
-    ack: &bmux_contexts_plugin_api::contexts_commands::ContextAck,
-) -> ::switchy_uuid::Uuid {
-    ack.session_id.unwrap_or(ack.id)
-}
-
-fn record_selected_context_outcome(cx: &Call, context_id: ::switchy_uuid::Uuid) {
-    cx.record_outcome(
-        COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
-        serde_json::json!(context_id),
-    );
 }
 
 async fn new_program_session(
@@ -1094,18 +1007,6 @@ async fn select_session_via_ipc(
     }
 }
 
-// ── Helpers ─────────────────────────────────────────────────────────
-
-/// Extract the value of a `--<long_name> <value>` option from a
-/// flattened argument vector. Mirrors the helper used by other
-/// plugins for keybinding-dispatched commands.
-fn option_value(arguments: &[String], long_name: &str) -> Option<String> {
-    let long_flag = format!("--{long_name}");
-    arguments
-        .windows(2)
-        .find_map(|chunk| (chunk[0] == long_flag).then(|| chunk[1].clone()))
-}
-
 bmux_plugin_sdk::plugin!(SessionsPlugin);
 
 bmux_snapshot_runtime::serve_own_participants!(SessionsPlugin, snapshot);
@@ -1113,7 +1014,6 @@ bmux_snapshot_runtime::serve_own_participants!(SessionsPlugin, snapshot);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Activate one instance with no host handles.
     fn activated_instance() -> SessionsPlugin {
@@ -1348,132 +1248,6 @@ mod tests {
         )))
     }
 
-    fn context_creation_route(
-        expected_name: Option<String>,
-        result: Result<
-            bmux_contexts_plugin_api::contexts_commands::ContextAck,
-            bmux_contexts_plugin_api::contexts_commands::CreateContextError,
-        >,
-        transport_failure: bool,
-        calls: Arc<AtomicUsize>,
-    ) -> Route {
-        Arc::new(
-            // This mock preserves the host dispatch error ABI by value.
-            #[allow(clippy::result_large_err)]
-            move |capability, kind, interface, operation, payload| {
-                use bmux_contexts_plugin_api::contexts_commands;
-                let payload = bmux_plugin_sdk::service_contract::decode_for(
-                    interface,
-                    <bmux_contexts_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface)
-                        .expect("generated mock contract"),
-                    &payload,
-                )?
-                .to_vec();
-                // Any preallocation/current-client lookup fails these assertions. The
-                // generated client must reach just the target's contexts provider.
-                assert_eq!(
-                    capability,
-                    bmux_contexts_plugin_api::capabilities::CONTEXTS_WRITE.as_str()
-                );
-                assert_eq!(kind, ServiceKind::Command);
-                assert_eq!(interface, contexts_commands::INTERFACE_ID.as_str());
-                assert_eq!(operation, contexts_commands::OP_CREATE_CONTEXT.as_str());
-                let request: contexts_commands::client::CreateContextRequest =
-                    bmux_plugin_sdk::decode_service_message(&payload)?;
-                assert_eq!(request.name, expected_name);
-                assert_eq!(
-                    request.attributes,
-                    BTreeMap::from([("workspace".to_string(), "default".to_string())])
-                );
-                calls.fetch_add(1, Ordering::Relaxed);
-                if transport_failure {
-                    return Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
-                        details: "target contexts unavailable".into(),
-                    });
-                }
-                let response = bmux_plugin_sdk::encode_service_message(&result)?;
-                Ok(bmux_plugin_sdk::service_contract::encode_response(
-                    &response,
-                ))
-            },
-        )
-    }
-
-    #[switchy_async::test]
-    async fn cli_new_session_dispatches_context_creation_without_local_state_or_preallocation() {
-        use bmux_contexts_plugin_api::contexts_commands::ContextAck;
-        let context_id = ::switchy_uuid::Uuid::from_u128(123);
-        let session_id = ::switchy_uuid::Uuid::from_u128(456);
-        for name in [None, Some("remote-work".to_string())] {
-            let calls = Arc::new(AtomicUsize::new(0));
-            // No activation or registry setup: the CLI is a remote caller only.
-            let cx = routed_call(context_creation_route(
-                name.clone(),
-                Ok(ContextAck {
-                    id: context_id,
-                    session_id: Some(session_id),
-                }),
-                false,
-                Arc::clone(&calls),
-            ))
-            .with_outcome();
-            let ack = new_session_with_context(&cx, name).await.unwrap();
-            assert_eq!(ack.id, context_id);
-            // What `bmux new-session` prints is for `bmux kill-session`.
-            assert_eq!(created_session(&ack), session_id);
-            assert_eq!(calls.load(Ordering::Relaxed), 1);
-            // The CLI outcome path must publish the returned context, not the
-            // different underlying session id.
-            record_selected_context_outcome(&cx, ack.id);
-            let expected = context_id.to_string();
-            assert_eq!(
-                cx.outcome_metadata()
-                    .get(COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY)
-                    .and_then(serde_json::Value::as_str),
-                Some(expected.as_str())
-            );
-        }
-    }
-
-    #[switchy_async::test]
-    async fn cli_context_creation_failure_has_no_preallocated_session_or_fallback() {
-        use bmux_contexts_plugin_api::contexts_commands::CreateContextError;
-        for transport_failure in [false, true] {
-            let calls = Arc::new(AtomicUsize::new(0));
-            let name = Some("unavailable-target".to_string());
-            let cx = routed_call(context_creation_route(
-                name.clone(),
-                Err(CreateContextError::Failed {
-                    reason: "creation denied".into(),
-                }),
-                transport_failure,
-                Arc::clone(&calls),
-            ));
-            let error = new_session_with_context(&cx, name).await.unwrap_err();
-            let expected = if transport_failure {
-                "target contexts unavailable"
-            } else {
-                "creation denied"
-            };
-            assert!(
-                matches!(&error, NewSessionError::Failed { reason } if reason.contains(expected)),
-                "{error:?}"
-            );
-            assert_eq!(calls.load(Ordering::Relaxed), 1);
-        }
-    }
-
-    #[switchy_async::test]
-    async fn context_creation_without_host_services_fails_without_fallback() {
-        let error = new_session_with_context(&Call::detached(), None)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&error, NewSessionError::Failed { reason } if reason.contains("contexts-commands/create-context")),
-            "{error:?}"
-        );
-    }
-
     #[test]
     fn missing_attach_session_maps_to_select_not_found() {
         let error = map_attach_session_error(
@@ -1538,21 +1312,6 @@ mod tests {
         assert!(
             matches!(&error, NewSessionError::Failed { reason } if reason.contains("spawn capability unavailable")),
             "{error:?}"
-        );
-    }
-
-    #[test]
-    fn selected_context_outcome_records_new_context_id() {
-        let context_id = ::switchy_uuid::Uuid::from_u128(42);
-        let cx = Call::detached().with_outcome();
-        record_selected_context_outcome(&cx, context_id);
-
-        let expected = context_id.to_string();
-        assert_eq!(
-            cx.outcome_metadata()
-                .get(COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY)
-                .and_then(serde_json::Value::as_str),
-            Some(expected.as_str())
         );
     }
 

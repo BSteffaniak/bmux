@@ -15,7 +15,7 @@ fn offline_commands_route_to_sessions_without_starting_a_server() {
             &["kill-all-sessions"][..],
             "kill-all-sessions",
             0,
-            "no sessions",
+            "no tabs",
         ),
         (
             &["session", "kill", "missing"][..],

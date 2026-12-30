@@ -1160,6 +1160,13 @@ pub(super) fn forward_plugin_publications(
                     >(kind)
                 }
                 (k, bmux_plugin_sdk::PluginEventDelivery::State)
+                    if k == bmux_workspaces_plugin_api::whole_sessions_list_v1::STATE_KIND.as_str() =>
+                {
+                    server.spawn_plugin_bus_state_forwarder::<
+                        bmux_workspaces_plugin_api::whole_sessions_list_v1::SessionListSnapshot,
+                    >(kind)
+                }
+                (k, bmux_plugin_sdk::PluginEventDelivery::State)
                     if k == bmux_tabs_plugin_api::tabs_status::STATE_KIND.as_str() =>
                 {
                     server.spawn_plugin_bus_state_forwarder::<

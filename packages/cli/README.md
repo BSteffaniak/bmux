@@ -8,7 +8,7 @@ Command-line interface for bmux terminal multiplexer.
 
 - Local server lifecycle commands (`start`, `status`, `stop`)
 - Session lifecycle commands (new/list/attach/detach/kill)
-- Client listing command (list-clients / session clients)
+- Client listing command (list-clients / client list)
 - Session role controls (permissions/grant/revoke)
 - Window lifecycle commands (new/list/switch/kill)
 - Client follow controls (follow/unfollow)
@@ -20,7 +20,7 @@ Default launch behavior:
 
 - Running `bmux` with no subcommand now uses the server path only.
 - If the server is not running, bmux starts it in daemon mode.
-- If no session exists, bmux creates `tab-1` (or the next available `tab-N`) and attaches.
+- If no tab exists, bmux creates `tab-1` (or the next available `tab-N`) and attaches.
 
 The native autostart service runs `bmux server start` in the foreground so
 launchd, systemd, or Task Scheduler owns supervision and restart behavior; it
@@ -117,8 +117,8 @@ Shutdown behavior:
 
 - `bmux server stop` tries graceful IPC shutdown first.
 - If graceful shutdown times out, CLI falls back to PID-based termination.
-- A starting server restores the persisted snapshot by itself. A session that cannot be restored does not stop the others: whoever attaches first reads which one it was and why (`bmux server status` says it too), and a copy of the snapshot it was in is kept beside it as `bmux-snapshot-v1.unrestored-*.json`.
-- `bmux server restore --yes` restores the persisted snapshot into the running server. What runs or was made since the save stays as it is: sessions, workspaces, the places of tabs and personal views. Only what is missing comes back, after what is there. The command lists which sessions and workspaces it brought back, and which it left as they were. To go back to a copy of a snapshot, stop the server, put the copy in the snapshot's place and start it.
+- A starting server restores the persisted snapshot by itself. A tab that cannot be restored does not stop the others: whoever attaches first reads which one it was and why (`bmux server status` says it too), and a copy of the snapshot it was in is kept beside it as `bmux-snapshot-v1.unrestored-*.json`.
+- `bmux server restore --yes` restores the persisted snapshot into the running server. What runs or was made since the save stays as it is: sessions and their workspaces, tabs and their places, and personal views. Only what is missing comes back, after what is there. The command lists which tabs and workspaces it brought back, and which it left as they were. To go back to a copy of a snapshot, stop the server, put the copy in the snapshot's place and start it.
 - `--force-local` kill bypass is allowed only when your profile principal matches the server owner principal (`bmux server whoami-principal`).
 
 ## Remote Access Commands
@@ -279,54 +279,49 @@ Environment overrides:
 
 ## Session Commands
 
-Top-level and grouped forms are exact aliases.
+A session is everything open together: its workspaces, their tabs, and the panes
+in those. A server can have several, each with workspaces of its own. Top-level
+and grouped forms are exact aliases.
 
 ```bash
 # top-level
 bmux new-session dev
 bmux list-sessions
-bmux list-clients
-bmux list-clients --json
-bmux permissions --session dev
-bmux permissions --session dev --json
-bmux permissions --session dev --watch
-bmux grant --session dev --client 550e8400-e29b-41d4-a716-446655440000 --role writer
-bmux revoke --session dev --client 550e8400-e29b-41d4-a716-446655440000
 bmux list-sessions --json
 bmux attach dev
 bmux attach --follow 550e8400-e29b-41d4-a716-446655440000 --global
+bmux switch-session dev
+bmux rename-session dev work
 bmux detach
-bmux kill-session dev
-bmux kill-session dev --force-local
+bmux kill-session work
+bmux kill-session work --force-local
 bmux kill-all-sessions
 bmux kill-all-sessions --force-local
 
 # grouped aliases
 bmux session new dev
 bmux session list
-bmux session clients
-bmux session clients --json
-bmux session permissions --session dev
-bmux session permissions --session dev --json
-bmux session permissions --session dev --watch
-bmux session grant --session dev --client 550e8400-e29b-41d4-a716-446655440000 --role writer
-bmux session revoke --session dev --client 550e8400-e29b-41d4-a716-446655440000
-bmux session list --json
 bmux session attach dev
-bmux session attach --follow 550e8400-e29b-41d4-a716-446655440000 --global
+bmux session switch dev
+bmux session rename dev work
 bmux session detach
 bmux session detach --client 550e8400-e29b-41d4-a716-446655440000
 bmux session detach --others
-bmux session kill dev
-bmux session kill dev --force-local
+bmux session kill work
 bmux session kill-all
-bmux session kill-all --force-local
 ```
 
-Session target values for `attach`/`kill` support both:
+`attach` takes the name or id of a session, and shows the tab used last in it, or
+of a single tab. A name is a session's before it is a tab's. The other commands
+take the name or id of a session. No two sessions of a server have the same name;
+the one a server starts with has none until you give it one.
 
-- session name
-- session UUID
+`new-session` run in a shell makes the session and prints its id; attached
+windows stay where they are. `switch-session` takes along the attached client that
+shows the shell's pane, or your only one.
+
+`kill-session` ends every program in the session. It needs the running server;
+`kill-all-sessions` also removes what a stopped server would bring back.
 
 Attach also supports follow mode:
 
@@ -445,33 +440,32 @@ choose from, the command fails and changes nothing. `detach --others` detaches
 your other attached clients and leaves that one attached.
 
 `break-pane` and `join-pane` take that client along with the pane, which is the
-shell's own unless `--pane-id` or `--session` says otherwise. With `--stay` they
+shell's own unless `--pane-id` or `--tab` says otherwise. With `--stay` they
 move the pane alone and need no attached client.
 
 Tab target values for `switch`/`kill` support:
 
 - tab name
 - tab UUID
-- `active`: the tab of `--session`, or without it of the session the calling
-  client has selected (`kill-tab` run from a shell has none, so it needs
-  `--session`; `switch-tab` takes that of the client it acts on)
+- `active`: with `--session` the tab used last in that session, or without it the
+  one the calling client has selected (`kill-tab` run from a shell has none, so it
+  needs `--session`; `switch-tab` takes that of the client it acts on)
 
-`--session` takes a session name or UUID, and the command then acts on that
-session only. An unknown session, or a name several sessions share, is an error
-and changes nothing. `new-tab --session` creates the tab in the workspace of that
-session's tab; the new tab runs a session of its own. A session started with
-`session new` has no tab, so `list-tabs` and `kill-all-tabs` find nothing in it;
-end it with `kill-session`.
+`--session` takes the name or id of a session, and the command then acts on the
+tabs of that session only. An unknown one is an error and changes nothing.
+`new-tab --session` creates the tab beside the one used last there.
 
 The pane commands `focus-pane-in-direction`, `split-pane`, `resize-pane`,
 `zoom-pane`, `close-active-pane`, `restart-pane`, those for
 [floating panes](../../docs/floating-panes.md) and those that
 [move panes](../../docs/concepts.md#moving-panes) (`swap-pane`, `rotate-panes`,
-`select-layout`, `break-pane`, `join-pane`) take `--session` too.
+`select-layout`, `break-pane`, `join-pane`) take `--tab`, the name or id of the tab
+to act in. A name several tabs share is an error and changes nothing.
 
-When `--session` is omitted, `list-tabs` and `list-floating-panes` list those of
-every session and **`kill-all-tabs` closes every tab**. The other pane commands
-act in the session the calling client has selected.
+Without `--session`, `list-tabs` lists the tabs of every session and
+**`kill-all-tabs` closes every tab**. Without `--tab`, `list-floating-panes` lists
+those of every tab, and the other pane commands act in the tab the calling client
+has selected.
 
 Commands run through `bmux plugin run` or a key binding are checked like those
 typed at a shell: an argument the command does not declare is an error, and the
@@ -489,10 +483,10 @@ bmux follow 550e8400-e29b-41d4-a716-446655440000 --global
 bmux unfollow
 
 # grouped aliases
-bmux session clients
-bmux session follow 550e8400-e29b-41d4-a716-446655440000
-bmux session follow 550e8400-e29b-41d4-a716-446655440000 --global
-bmux session unfollow
+bmux client list
+bmux client follow 550e8400-e29b-41d4-a716-446655440000
+bmux client follow 550e8400-e29b-41d4-a716-446655440000 --global
+bmux client unfollow
 ```
 
 `follow` target must be a client UUID.
@@ -535,27 +529,18 @@ when you want a specific plugin to own the claim.
 
 ## Permission Commands
 
-Top-level and grouped forms are exact aliases.
+Roles are given for one tab.
 
 ```bash
-# top-level
-bmux permissions --session dev
-bmux permissions --session dev --json
-bmux permissions --session dev --watch
-bmux grant --session dev --client 550e8400-e29b-41d4-a716-446655440000 --role writer
-bmux revoke --session dev --client 550e8400-e29b-41d4-a716-446655440000
-
-# grouped aliases
-bmux session permissions --session dev
-bmux session permissions --session dev --json
-bmux session permissions --session dev --watch
-bmux session grant --session dev --client 550e8400-e29b-41d4-a716-446655440000 --role writer
-bmux session revoke --session dev --client 550e8400-e29b-41d4-a716-446655440000
+bmux permissions --tab dev
+bmux permissions --tab dev --json
+bmux grant --tab dev --client 550e8400-e29b-41d4-a716-446655440000 --role writer
+bmux revoke --tab dev --client 550e8400-e29b-41d4-a716-446655440000
 ```
 
 Role policy:
 
-- `owner`: can mutate session/window state and manage roles
+- `owner`: can change the tab and its panes and manage roles
 - `writer`: can send attach input only
 - `observer`: read-only attach
 
@@ -566,11 +551,10 @@ Role policy:
 - `bmux list-sessions --json`
 - `bmux session list --json`
 - `bmux list-clients --json`
-- `bmux session clients --json`
-- `bmux permissions --session <name|uuid> --json`
-- `bmux session permissions --session <name|uuid> --json`
+- `bmux client list --json`
+- `bmux permissions --tab <name|uuid> --json`
 - `bmux list-tabs --json`
-- `bmux window list --json`
+- `bmux tab list --json`
 
 Output format is a bare JSON array.
 

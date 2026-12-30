@@ -787,6 +787,11 @@ workspace_commands!(
     next_workspace,
     prev_workspace,
     last_workspace,
+    new_session,
+    list_sessions,
+    switch_session,
+    rename_session,
+    kill_session,
 );
 
 impl WorkspacesState for WorkspacesPlugin {
@@ -918,9 +923,14 @@ impl WholeSessionsCommandsV1 for WorkspacesPlugin {
         Ok(sessions::rename(&self.events(), &host, &selector, &name).await)
     }
 
-    async fn close_session(&self, cx: &Call, selector: SessionSelector) -> SessionResult {
-        let host = cx.require_host("close-session")?.clone();
-        Ok(sessions::close(&self.events(), &host, &selector).await)
+    async fn kill_session(
+        &self,
+        cx: &Call,
+        selector: SessionSelector,
+        force_local: bool,
+    ) -> SessionResult {
+        let host = cx.require_host("kill-session")?.clone();
+        Ok(sessions::kill(&self.events(), &host, &selector, force_local).await)
     }
 }
 
@@ -1025,10 +1035,11 @@ async fn list_contexts(host: &impl Host) -> Result<Vec<contexts_state::ContextSu
 async fn create_workspace_context(
     host: &impl Host,
     workspace_id: Uuid,
+    name: &str,
 ) -> Result<Uuid, WorkspaceCommandError> {
     contexts_commands::v1::Client::remote(host.clone())
         .create_context(
-            Some("tab-1".to_string()),
+            Some(name.to_string()),
             std::collections::BTreeMap::from([(
                 "workspace".to_string(),
                 workspace_attribute(workspace_id),
@@ -1635,7 +1646,7 @@ async fn select_workspace_target_with_contexts(
     };
     let context_id = match target {
         Some(id) => id,
-        None => create_workspace_context(host, workspace_id).await?,
+        None => create_workspace_context(host, workspace_id, "tab-1").await?,
     };
     if exact_context_id.is_some() {
         activate_exact_target(host, context_id).await?;
@@ -1950,6 +1961,14 @@ async fn run_command(
     cx: &Call,
     context: &NativeCommandContext,
 ) -> Result<(), String> {
+    match sessions::run_command(events, host, context).await? {
+        sessions::Ran::Another => {}
+        sessions::Ran::Told => return Ok(()),
+        sessions::Ran::Done(ack) => {
+            record_selected(cx, ack.selected_context_id);
+            return Ok(());
+        }
+    }
     let ack = match context.command.as_str() {
         "list-workspaces" => {
             for workspace in
@@ -2013,7 +2032,7 @@ async fn run_command(
         WorkspaceCommandError::NoPreviousWorkspace => "no previous workspace".to_string(),
         other => format!("{other:?}"),
     })?;
-    record_outcome(cx, &ack);
+    record_selected(cx, ack.selected_context_id);
     Ok(())
 }
 
@@ -2041,8 +2060,8 @@ fn parse_selector_argument(
     ))
 }
 
-fn record_outcome(cx: &Call, ack: &WorkspaceAck) {
-    if let Some(context_id) = ack.selected_context_id {
+fn record_selected(cx: &Call, selected: Option<Uuid>) {
+    if let Some(context_id) = selected {
         cx.record_outcome(SELECTED_CONTEXT_OUTCOME_KEY, serde_json::json!(context_id));
     }
 }
@@ -2526,13 +2545,7 @@ mod tests {
     fn command_outcome_records_selected_context_for_attach() {
         let context_id = Uuid::from_u128(42);
         let call = Call::detached().with_outcome();
-        record_outcome(
-            &call,
-            &WorkspaceAck {
-                id: Uuid::from_u128(2),
-                selected_context_id: Some(context_id),
-            },
-        );
+        record_selected(&call, Some(context_id));
         let expected = context_id.to_string();
         assert_eq!(
             call.outcome_metadata()
