@@ -285,10 +285,11 @@ impl Host {
             let own = state.builtin(rt, "internal/worker")?;
             let key = rt.key("begin");
             let begin = rt.get_v(&own, key)?;
+            // Before the other side hears of it: it may stop this one at once.
+            state.threads.has_begun.set(true);
             rt.call_function(&begin, &Value::Undefined, &[])?;
             Ok(())
         })?;
-        self.state.threads.has_begun.set(true);
         self.preload(preload)?;
         match run {
             Run::File(path) => {
