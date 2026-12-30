@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use bmux_clients_plugin_api::clients_run_v1;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, PluginHostServices};
 use bmux_shaders_plugin_api::shaders_types::{
@@ -88,6 +89,35 @@ fn assignment(text: &str) -> Result<(&str, ParameterValue), String> {
         value: (!value.is_empty()).then(|| value.to_owned()),
     };
     Ok((shader, value))
+}
+
+/// Open the Appearance panel at its effects, in the window this was typed or pressed in.
+pub async fn panel(cx: &Call, context: &NativeCommandContext) -> Outcome {
+    let client = Arguments(&context.arguments)
+        .client()
+        .map_err(author::Error::failed)?;
+    let pane = context
+        .invocation_source
+        .is_cli()
+        // simulation-safe: only a command line reads its own shell's environment
+        .then(|| std::env::var("BMUX_PANE_ID").ok()?.parse().ok())
+        .flatten();
+    let mut host = cx
+        .host()
+        .cloned()
+        .ok_or_else(|| author::Error::unavailable("no bmux server is reachable"))?;
+    clients_run_v1::client::run(
+        &mut host,
+        client,
+        pane,
+        "bmux.theme".to_owned(),
+        "pick-theme".to_owned(),
+        vec!["effects".to_owned()],
+    )
+    .await
+    .map_err(|error| author::Error::unavailable(error.to_string()))?
+    .map_err(author::Error::failed)?;
+    Ok(0)
 }
 
 /// One command for each shader, in the order they are named.

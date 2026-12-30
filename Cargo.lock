@@ -8122,22 +8122,15 @@ dependencies = [
 name = "bmux_shaders_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
- "bmux_appearance",
- "bmux_attach_input_protocol",
+ "bmux_clients_plugin_api",
  "bmux_codec",
- "bmux_color",
  "bmux_ipc",
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_plugin_test",
- "bmux_plugin_ui",
- "bmux_presentation_scene",
  "bmux_shaders_plugin_api",
  "bmux_tab_bar_plugin_api",
- "bmux_tui",
- "bmux_tui_components",
- "bmux_unicode_segmentation",
  "serde_json",
  "switchy_async",
  "switchy_log",
@@ -8149,7 +8142,6 @@ dependencies = [
 name = "bmux_shaders_plugin_api"
 version = "0.0.1-alpha.5"
 dependencies = [
- "bmux_attach_input_protocol",
  "bmux_codec",
  "bmux_ipc",
  "bmux_plugin_schema_macros",

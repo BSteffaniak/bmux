@@ -106,6 +106,7 @@ fn start(
         &native,
         size_file.as_deref().and_then(crate::window_size::load),
     );
+    let last_shaders = crate::window_shaders::last_path(&configuration.inputs.paths.state_dir);
     let palette = crate::configuration::terminal_palette(&configuration.bmux, &native.cursor);
     let pipeline_cache = configuration.inputs.paths.cache_dir.join("pipelines");
     let shaders = configuration.inputs.shaders_dir();
@@ -186,6 +187,7 @@ fn start(
             shaders,
             shader_packs,
             settings,
+            last_shaders,
         },
     )
 }
@@ -232,6 +234,8 @@ struct Drawing {
     shader_packs: Vec<std::path::PathBuf>,
     /// The shaders' settings, while the window is open.
     settings: Option<crate::window_shaders::Settings>,
+    /// Where the shaders of the last window are kept.
+    last_shaders: PathBuf,
 }
 
 fn run_window_prepared(
@@ -250,6 +254,7 @@ fn run_window_prepared(
     application.gpu = drawing.gpu;
     application.pipeline_cache = Some(drawing.pipeline_cache);
     application.shaders = WindowShaders::new(shaders, Some(drawing.shaders), &drawing.shader_packs);
+    application.shaders.remember(drawing.last_shaders);
     application.shaders.follow(drawing.settings);
     event_loop
         .run(options, application)

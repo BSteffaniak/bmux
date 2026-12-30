@@ -6,14 +6,18 @@ selection and explicit default control to save a startup preference.
 
 ## The Appearance Panel
 
-`theme pick` opens the panel in the attached client. It shows every theme as a
-small bmux in the theme's own colors, and changes borders. Moving through it
+`bmux appearance [themes|effects|borders]` opens the panel. Typed in a shell, it
+opens in the window that shows the pane; of several, in the one with the focus.
+It shows every theme as a small bmux in the theme's own colors, the shaders a
+bterm window can draw, and the borders. Moving through it
 changes the real window at once; Enter keeps the look and Esc puts back exactly
 what was there.
 
 - **All windows** (the usual choice) saves the look as the one windows start with
   and brings it to every attached window that has none of its own. **This
   window** (Ctrl+T) keeps it in the caller's window until that detaches.
+- **Effects** are shaders over the window. A stack kept here is drawn instead of
+  the configuration's and the theme's (`docs/bterm-shaders.md`).
 - Changes to borders lie on top of whatever theme is in use.
 - **Edit** changes a theme's colors, with a warning where text would be hard to
   read, and saves it as an ordinary file in the `themes` folder.
@@ -21,7 +25,7 @@ what was there.
 - `reduced_motion = true` in `[plugins.settings."bmux.theme"]` changes the panel's
   colors at once instead of fading them.
 
-The panel uses `appearance-v1` for what it shows and keeps, on top of the
+The panel uses `appearance-v2` and `appearance-v3` for what it shows and keeps, on top of the
 preview of `theme-control-v1`: whatever ends the preview, also a lost client,
 restores the window. A closed panel does nothing. Hosts that keep no
 presentation for the plugin get the prompt described below.

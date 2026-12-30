@@ -578,6 +578,14 @@ impl<W: AttachWorker> Application<W> {
         let Some(output) = self.output.as_ref().filter(|output| output.waiting()) else {
             return Ok(true);
         };
+        // A window that opens with its shaders does not show the plain picture first.
+        if self.last_output.is_none() {
+            startup_timing::mark("first_output");
+            if let Some(until) = self.shaders.opening(now) {
+                context.request_wake_at(until);
+                return Ok(false);
+            }
+        }
         let limited = self
             .renderer
             .as_ref()
@@ -1301,6 +1309,7 @@ impl<W: AttachWorker> Application<W> {
     /// Save the window's size for the next window (`[bterm.window].remember_size`), unless the
     /// screen chose it (maximized, fullscreen).
     fn remember_size(&self, context: &WindowContext<'_>) {
+        self.shaders.save();
         let Some(file) = &self.size_file else {
             return;
         };
@@ -1577,6 +1586,9 @@ fn shade(
         },
         now,
     );
+    if scene.is_some() {
+        startup_timing::mark("first_shaded_frame");
+    }
     renderer.set_shaders(scene);
     if let Some(graph) = renderer.shader_graph_mut() {
         graph.set_budget(shaders.budget());

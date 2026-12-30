@@ -1511,6 +1511,7 @@ Commands:
   toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
+  appearance                       Appearance: themes, effects and borders
   theme                            
   workspace                        
   help                             Print this message or the help of the given subcommand(s)
@@ -1759,6 +1760,7 @@ Commands:
   toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
+  appearance                       Appearance: themes, effects and borders
   theme                            
   workspace                        
   help                             Print this message or the help of the given subcommand(s)

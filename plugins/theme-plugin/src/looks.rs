@@ -18,6 +18,7 @@ use crate::{
     bundled_theme_presets, presets, resolve_live_selection, resolve_theme_stack,
     upsert_theme_catalog_entry,
 };
+use bmux_shaders_plugin_api::shaders_chosen_v1::{Choice, Chosen};
 
 const DECORATION: &str = "bmux.decoration";
 /// As long as a name in the gallery may be.
@@ -30,6 +31,8 @@ const READABLE: f64 = 3.0;
 pub struct Overrides {
     /// Instead of the border changes of all windows.
     pub borders: Option<Changes>,
+    /// Instead of the shaders of all windows, also when nothing was chosen.
+    pub effects: Option<Choice>,
     /// Instead of the theme it is named after.
     pub draft: Option<Draft>,
     /// The attachment did not ask for it: another window chose the look.
@@ -53,6 +56,11 @@ pub fn resolve(
     if changes.panes == Some(true) {
         theme.appearance.terminal = terminal_colors(&theme);
     }
+    theme.effects = host
+        .look
+        .effects
+        .as_ref()
+        .map_or_else(|| stored_effects(host), |effects| effects.chosen.clone());
     make_modes_readable(&mut theme.appearance);
     Ok(theme)
 }
@@ -165,6 +173,47 @@ pub fn stored_changes(host: &ThemeHost) -> Changes {
 
 pub fn store_changes(host: &ThemeHost, changes: &Changes) -> Result<(), String> {
     write(host, storage_key!("border_changes"), changes)
+}
+
+pub fn stored_effects(host: &ThemeHost) -> Option<Chosen> {
+    read::<Choice>(host, storage_key!("chosen_effects")).chosen
+}
+
+pub fn store_effects(host: &ThemeHost, effects: Option<Chosen>) -> Result<(), String> {
+    let choice = Choice { chosen: effects };
+    write(host, storage_key!("chosen_effects"), &choice)
+}
+
+/// More shaders than anybody stacks, and longer values than any parameter has.
+const MOST_EFFECTS: usize = 32;
+const LONGEST_VALUE: usize = 512;
+
+/// Refuse what no panel asks for: it would be stored, and sent to every window.
+pub fn check_effects(effects: Option<&Chosen>) -> Result<(), String> {
+    let Some(effects) = effects else {
+        return Ok(());
+    };
+    if effects.stack.len() > MOST_EFFECTS {
+        return Err(format!("at most {MOST_EFFECTS} shaders can be chosen"));
+    }
+    let long = |text: &str| text.len() > LONGEST_VALUE;
+    let too_long = effects.stack.iter().any(|one| {
+        let shader = &one.shader;
+        long(&shader.shader)
+            || shader.params.len() > 128
+            || shader
+                .params
+                .iter()
+                .any(|(name, value)| long(name) || long(value))
+            || [&shader.target, &shader.preset]
+                .into_iter()
+                .flatten()
+                .any(|text| long(text))
+    });
+    if too_long {
+        return Err("a shader's value is too long".to_owned());
+    }
+    Ok(())
 }
 
 pub fn favorites(host: &ThemeHost) -> Vec<String> {

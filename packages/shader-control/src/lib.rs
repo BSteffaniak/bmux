@@ -14,7 +14,7 @@ mod motion;
 
 pub use command::{Command, CommandError};
 pub use config::{ShaderConfiguration, ShaderSettings};
-pub use control::{Control, Entry, Place, Suspension, selects};
+pub use control::{Chosen, Control, Entry, Place, Suspension, selects};
 pub use files::FileWatch;
 pub use glass::{Glass, Pane};
 pub use library::{Library, Shelved};

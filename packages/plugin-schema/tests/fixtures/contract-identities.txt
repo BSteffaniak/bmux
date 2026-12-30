@@ -237,9 +237,13 @@ plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-records-v1 0c63de
 plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-events 6a84405031ebad6659a95710b13811ba5b7cbc87f49147ece74e8d27a53d188a
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-types 9ed3159d71e8b6e60fd27781d7f6b9a0477178be107b6a93cafb96daf6150ed1
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-theme-v1 629806428576c47042925a8aea9718f546c4c6dec0db0994f77dc7728baca090
+plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-chosen-v1 bc6b22b24689419783133474b4e8fc15120ac364ddab9f69de051f256dbb8438
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-orders-v1 49b197b0a558d80fd627c960fd81e63d39afb61058b1a597eeeae627da2bc844
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-window-v1 2574d9b16662235a87ac0b44c993891781cdbd0ee5013e5380103b98c7c5ae5e
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-state-v1 9a82b413a63987ff5d79d7995f1656e7d6f196e487ba8d4e60c02342d758d6bf
+plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-watch-v1 2db9db457df57832d0d753600ea73c71c2dcd573e1026f809717b6aedd5c073e
+plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-wanted-v1 39dbeba1121ec32769c6a9413891e3a99f98b3de747313a21f2bc09ef3471e9a
+plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-looks-v1 afca07cdad36d37c6dde0a86e1461136209a01005e78029bb4396adc73c3980c
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-control-v1 dc61db11ff70404da7825879a78091d20fa08ad946dd5c5f99b22cc8073b305a
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-participant-types-v1 b2339d93d78eda1263c1a9ed2715883f33ed0cd83a538526423c079abe82b504
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-participant-state-v1 81b98af8cab0e8fc81d40744f6af19ded07c85a2fdae8e6459ab613e03c293d6
@@ -282,6 +286,7 @@ plugins/theme-plugin/bpdl/theme-plugin.bpdl theme-state-v2 220b63baffe80afcb7dea
 plugins/theme-plugin/bpdl/theme-plugin.bpdl theme-control-v1 263c203111698b4a7b62c3a051bf7c2a5181b02aee46d505225f562807996c70
 plugins/theme-plugin/bpdl/theme-plugin.bpdl appearance-v1 d374452c62565e6830daba2ea8e020dae1e6d186c81c4a8c456028311fdb891f
 plugins/theme-plugin/bpdl/theme-plugin.bpdl appearance-v2 32d4a5293363e8e5e091238b1fa21cde49a2c6be720d33f550ba9677b8873a1d
+plugins/theme-plugin/bpdl/theme-plugin.bpdl appearance-v3 c0e1ca24127ce42384b0a7d7d05f8c1ad505fa37315d8fa3fdb02d979700251d
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-state b69080a80eb280b3041320c62c4bb43885f055a42ff0cb11ea1108e069c0d156
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-commands 4ea9850c2819369330f297cde81de4472f332be0db7849d6c835f4a03ce422e5
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-activation-v1 861ee1b55624322946ba2d2d99f7ca5a315bdab6ae481e1a057435acaac5c231

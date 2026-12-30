@@ -2,7 +2,8 @@
 
 use bmux_color::Rgb;
 use bmux_plugin::{
-    BorderGlyphs, ExtensionRect as Rect, RenderColor, RenderOp, RenderStyle, RenderTextSpan,
+    BorderGlyphs, ExtensionRect as Rect, RenderCell, RenderColor, RenderOp, RenderStyle,
+    RenderTextSpan,
 };
 use bmux_plugin_ui::Element;
 use bmux_presentation_scene::{RenderStylePatch, StateStyle};
@@ -90,6 +91,65 @@ impl Paint {
         if rect.w > 1 && rect.h > 1 {
             self.0.push(RenderOp::border(rect, glyphs, style));
         }
+    }
+
+    /// Give every cell of `rect` to `change`, with its place in `rect`, and paint what it makes of
+    /// them. Knows what [`Self::fill`], [`Self::text`], [`Self::colored`] and this painted
+    /// there, in glyphs of one column.
+    pub fn repaint(&mut self, rect: Rect, mut change: impl FnMut(u16, u16, &mut RenderCell)) {
+        let blank = RenderCell::sparse(RenderStyle::default());
+        let mut rows = vec![vec![blank; usize::from(rect.w)]; usize::from(rect.h)];
+        let mut put = |x: u16, y: u16, cell: RenderCell| {
+            let place = x.checked_sub(rect.x).zip(y.checked_sub(rect.y));
+            if let Some((x, y)) = place
+                && let Some(row) = rows.get_mut(usize::from(y))
+                && let Some(old) = row.get_mut(usize::from(x))
+            {
+                *old = cell;
+            }
+        };
+        for op in &self.0 {
+            match op {
+                RenderOp::ClearRect { rect, style } => {
+                    for y in rect.y..rect.y.saturating_add(rect.h) {
+                        for x in rect.x..rect.x.saturating_add(rect.w) {
+                            put(x, y, RenderCell::new(' ', *style));
+                        }
+                    }
+                }
+                RenderOp::TextRun { x, y, text, style } => {
+                    for (x, glyph) in (*x..).zip(text.chars()) {
+                        put(x, *y, RenderCell::new(glyph, *style));
+                    }
+                }
+                RenderOp::StyledText { x, y, spans } => {
+                    let glyphs = spans
+                        .iter()
+                        .flat_map(|span| span.text.chars().map(|glyph| (glyph, span.style)));
+                    for (x, (glyph, style)) in (*x..).zip(glyphs) {
+                        put(x, *y, RenderCell::new(glyph, style));
+                    }
+                }
+                RenderOp::CellGrid { x, y, rows } => {
+                    for (y, row) in (*y..).zip(rows) {
+                        for (x, cell) in (*x..).zip(row) {
+                            put(x, y, cell.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (y, row) in (0..).zip(&mut rows) {
+            for (x, cell) in (0..).zip(row) {
+                change(x, y, cell);
+            }
+        }
+        self.0.push(RenderOp::CellGrid {
+            x: rect.x,
+            y: rect.y,
+            rows,
+        });
     }
 
     pub fn push(&mut self, op: RenderOp) {

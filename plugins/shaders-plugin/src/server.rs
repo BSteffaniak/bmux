@@ -7,16 +7,24 @@ use bmux_plugin_sdk::WireEventSink;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_shaders_plugin_api::shaders_orders_v1;
 use bmux_shaders_plugin_api::shaders_types::{Orders, Report, ShaderCommand, Window};
+use bmux_shaders_plugin_api::shaders_wanted_v1::{self, Wanted};
+use bmux_shaders_plugin_api::shaders_watch_v1::Look;
 use switchy_async::sync::watch;
 use switchy_uuid::Uuid;
 
 use crate::ShadersPlugin;
-use crate::declaration::provides::{shaders_control_v1, shaders_state_v1, shaders_window_v1};
+use crate::declaration::provides::{
+    shaders_control_v1, shaders_looks_v1, shaders_state_v1, shaders_watch_v1, shaders_window_v1,
+};
 use crate::notices::Notices;
 use crate::registry::{Registry, Ticket};
 
 /// A window carries a command out with its next frame, or it is stuck.
 const PATIENCE: Duration = Duration::from_secs(5);
+
+/// How long a panel waits for news before it asks again: well within the 5 seconds that a client
+/// gives any call unless `general.server_timeout` says otherwise.
+const NEWS: Duration = Duration::from_secs(3);
 
 pub struct Server {
     registry: Mutex<Registry>,
@@ -49,7 +57,9 @@ impl Server {
             .retire(|client| sink.is_connected(client) == Some(false));
         for client in gone {
             // What was kept for it goes with its connection too.
-            let _ = sink.clear_retained_to(client, shaders_orders_v1::STATE_KIND.as_str());
+            for kind in [shaders_orders_v1::STATE_KIND, shaders_wanted_v1::STATE_KIND] {
+                let _ = sink.clear_retained_to(client, kind.as_str());
+            }
         }
     }
 
@@ -59,9 +69,80 @@ impl Server {
         let orders = registry.report(client, epoch, report);
         drop(registry);
         self.notices.show(problems);
+        self.heard();
+        orders
+    }
+
+    /// A window said something.
+    fn heard(&self) {
         self.reports
             .send_modify(|count| *count = count.wrapping_add(1));
-        orders
+    }
+
+    /// What `client` draws, as soon as that is not revision `seen`.
+    async fn watch(&self, client: Uuid, seen: Option<u64>) -> Option<Report> {
+        let mut reports = self.reports.subscribe();
+        let known = || {
+            self.registry()
+                .report_of(client)
+                .map(|report| report.revision)
+        };
+        let _ = bmux_plugin_sdk::rt::time::timeout(NEWS, async {
+            loop {
+                reports.borrow_and_update();
+                if seen.is_none() || known() != seen || reports.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+        .await;
+        self.registry().report_of(client).cloned()
+    }
+
+    /// Ask a window for its looks. None when no such window is known.
+    fn ask_for_looks(&self, client: Uuid) -> Result<Option<u64>, String> {
+        let sink = self
+            .sink
+            .as_ref()
+            .ok_or("this bmux cannot reach its windows")?;
+        // Sent under the lock: the last question kept for a window must be the newest.
+        let mut registry = self.registry();
+        let Some(asked) = registry.ask_for_looks(client) else {
+            return Ok(None);
+        };
+        let wanted =
+            serde_json::to_vec(&Wanted { looks: asked }).map_err(|error| error.to_string())?;
+        let kind = shaders_wanted_v1::STATE_KIND.as_str().to_owned();
+        let sent = sink.publish_retained_to(client, kind, wanted);
+        drop(registry);
+        sent.map_err(|error| error.to_string())?;
+        Ok(Some(asked))
+    }
+
+    async fn looks(&self, client: Uuid) -> Result<Vec<Look>, String> {
+        let mut reports = self.reports.subscribe();
+        let Some(asked) = self.ask_for_looks(client)? else {
+            return Ok(Vec::new());
+        };
+        bmux_plugin_sdk::rt::time::timeout(PATIENCE, async {
+            loop {
+                reports.borrow_and_update();
+                let looks = self.registry().looks(client, asked);
+                if let Some(looks) = looks {
+                    return Ok(looks);
+                }
+                if reports.changed().await.is_err() {
+                    return Err("the shaders plugin stopped".to_owned());
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err("the window did not say which shaders it has".to_owned()))
+    }
+
+    fn offer(&self, client: Uuid, looks: Vec<Look>) {
+        self.registry().offer(client, looks);
+        self.heard();
     }
 
     pub fn windows(&self) -> Vec<Window> {
@@ -141,6 +222,33 @@ impl shaders_window_v1::v1::ShadersWindowV1 for ShadersPlugin {
             .caller_client_id()
             .ok_or_else(|| author::Error::failed("only an attached window reports"))?;
         Ok(self.server()?.report(client, epoch, report))
+    }
+}
+
+fn caller(cx: &Call) -> author::Result<Uuid> {
+    cx.caller_client_id()
+        .ok_or_else(|| author::Error::failed("only an attached window has shaders"))
+}
+
+impl shaders_looks_v1::v1::ShadersLooksV1 for ShadersPlugin {
+    // Provider methods are `async fn` by signature; this one has nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn offer(&self, cx: &Call, looks: Vec<Look>) -> author::Result<()> {
+        self.server()?.offer(caller(cx)?, looks);
+        Ok(())
+    }
+}
+
+impl shaders_watch_v1::v1::ShadersWatchV1 for ShadersPlugin {
+    async fn watch(&self, cx: &Call, seen: Option<u64>) -> author::Result<Option<Report>> {
+        Ok(self.server()?.watch(caller(cx)?, seen).await)
+    }
+
+    async fn looks(&self, cx: &Call) -> author::Result<Vec<Look>> {
+        self.server()?
+            .looks(caller(cx)?)
+            .await
+            .map_err(author::Error::failed)
     }
 }
 

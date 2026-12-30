@@ -26,12 +26,16 @@ use bterm_native_renderer::{
     TerminalPalette,
 };
 
+mod last;
 mod link;
+mod looks;
 mod machine;
 mod saved;
 mod settings;
 mod words;
 
+use last::Last;
+pub use last::path as last_path;
 pub use link::Link;
 use machine::Machine;
 pub use settings::Settings;
@@ -43,6 +47,9 @@ const COSTS_EVERY: Duration = Duration::from_secs(2);
 const SUSPECT: Duration = Duration::from_secs(10);
 /// A device lost twice within this is every shader's doing.
 const LOST_AGAIN: Duration = Duration::from_secs(300);
+/// The first picture waits this long at most for the shaders over it, from when it could be
+/// shown: with what was built before, they need far less.
+const OPENING: Duration = Duration::from_millis(150);
 /// Commands the plugin gave up counting.
 const MOST_FAILURES: usize = 64;
 
@@ -218,6 +225,10 @@ pub struct WindowShaders {
     since: HashMap<u64, Instant>,
     lost: Option<Instant>,
     telling: Telling,
+    /// What was asked for last, for the next window.
+    last: Last,
+    /// Until when the window's first picture waits; none before there is one.
+    opening: Option<Instant>,
 }
 
 fn from_bytes(rgb: [u8; 3]) -> [f32; 3] {
@@ -283,6 +294,8 @@ impl WindowShaders {
         for root in packs {
             catalog.add_plugins_in(root);
         }
+        let link = Link::default();
+        link.set_catalog(catalog.clone());
         Self {
             control,
             settings: None,
@@ -291,7 +304,7 @@ impl WindowShaders {
             saved,
             compiler: None,
             wake: None,
-            link: Link::default(),
+            link,
             machine: Machine::default(),
             software: false,
             stale: true,
@@ -316,7 +329,52 @@ impl WindowShaders {
             since: HashMap::new(),
             lost: None,
             telling: Telling::default(),
+            last: Last::default(),
+            opening: None,
         }
+    }
+
+    /// Begin with what the last window that kept it in `file` was asked for, so that it is built
+    /// before the attachment can say anything. What the attachment then says counts.
+    pub fn remember(&mut self, file: PathBuf) {
+        self.last = Last::load(file);
+        let (theme, choice) = self.last.asked();
+        self.control.set_theme(words::theme_stack(theme));
+        self.control.set_chosen(words::chosen(choice));
+        if let Some(off) = self.last.off() {
+            self.control.stay_off_for(words::chosen(&off));
+        }
+        self.stale = true;
+    }
+
+    /// Keep what this window was asked for. For when it closes.
+    pub fn save(&self) {
+        if let Err(error) = self.last.save() {
+            eprintln!("bterm: the window's shaders are not remembered: {error}");
+        }
+    }
+
+    /// Until when the window's first picture, which could be shown `now`, waits for its shaders.
+    /// None once they are there or took too long, and always for a window without any.
+    pub fn opening(&mut self, now: Instant) -> Option<Instant> {
+        self.catch_up(now);
+        let until = *self.opening.get_or_insert(now + OPENING);
+        (now < until && self.is_building()).then_some(until)
+    }
+
+    /// Whether shaders that are to be drawn are still read or built.
+    fn is_building(&self) -> bool {
+        let Some(compiler) = self.compiler.as_ref().filter(|_| self.control.is_on()) else {
+            return false;
+        };
+        self.control.entries().iter().any(|entry| {
+            let built = || {
+                entry
+                    .drawn()
+                    .is_none_or(|package| !matches!(compiler.program(package), Build::Pending))
+            };
+            entry.enabled && (entry.loading || !built())
+        })
     }
 
     /// Takes the settings from their files from now on, whenever those change.
@@ -512,8 +570,18 @@ impl WindowShaders {
         }
         let news = self.link.news();
         if let Some(theme) = news.theme {
+            self.last.theme(&theme);
             self.control.set_theme(words::theme_stack(&theme));
             self.stale = true;
+        }
+        if let Some(choice) = &news.choice {
+            self.last.choice(choice);
+        }
+        if let Some(choice) = news.choice
+            && self.control.set_chosen(words::chosen(&choice))
+        {
+            self.stale = true;
+            self.note_everywhere(Happened::Other, now);
         }
         if let Some(appearance) = news.appearance {
             self.selection_colors = color(&appearance.selection_background);
@@ -590,6 +658,7 @@ impl WindowShaders {
             self.telling.last = None;
         }
         let mut did = false;
+        let was_off = self.control.is_switched_off();
         for numbered in orders.commands {
             if numbered.sequence <= self.telling.done {
                 continue;
@@ -604,6 +673,12 @@ impl WindowShaders {
                     error,
                 });
             }
+        }
+        let is_off = self.control.is_switched_off();
+        if was_off != is_off
+            && let Err(error) = self.last.set_off(is_off)
+        {
+            eprintln!("bterm: `shaders off` is not remembered: {error}");
         }
         if did {
             self.note_everywhere(Happened::Other, now);

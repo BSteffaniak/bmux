@@ -8,25 +8,33 @@ Without a shader nothing of this costs anything: no textures, no extra pass and 
 
 ## Try it
 
-In an attached bterm window:
+`bmux appearance effects`, typed in a bterm window or chosen from the command palette (Ctrl+Shift+P,
+then "Appearance"), shows every shader with its presets. The window draws the one under the cursor
+at once; Enter keeps it, Esc puts back what was there. `^A` adds a shader to the ones in use, and
+`^E` has a slider for everything. What you keep is there in every window and after a restart.
+
+When a shader leaves nothing readable, [there is a way out](#when-you-can-read-nothing).
+
+The commands do the same for as long as the window is open:
 
 ```sh
 bmux shaders toggle crt        # the tube, on and off
 bmux shaders use crt amber     # one of its presets
 bmux shaders set crt.curvature=0.12 crt.glow=0.8
 bmux shaders enable vignette --over focused-pane
-bmux shaders off               # draw none; `on` brings them back
+bmux shaders off               # draw none, also in new windows; `on` brings them back
 bmux shaders reset             # back to the configuration
 ```
 
-The panel has a slider for everything. Open it in the window from the command palette (Ctrl+Shift+P,
-then "Tune the shaders"), or [bind a key to it](#keys).
+`bmux shaders panel` opens the panel too, and you can [bind a key to it](#keys).
 
 `bmux shaders list` names every shader and `bmux shaders status` says what each window draws, how
-long the GPU takes for it and what is wrong. Changes made this way last until the window closes.
-`bmux shaders preset save NAME` keeps the stack under a name.
+long the GPU takes for it and what is wrong. Except for `off`, changes made with
+commands last until the window closes or you choose other effects in the panel. `bmux shaders preset save NAME` keeps the stack under a
+name.
 
-To have them at every start, write them in `bterm.toml`:
+You can also write them in `bterm.toml`. They are drawn until you keep others in the panel, and
+again after "As configured" there:
 
 ```toml
 [[bterm.shaders.stack]]
@@ -37,6 +45,18 @@ preset = "subtle"
 shader = "focus-dim"
 target = "unfocused-panes"
 ```
+
+## When you can read nothing
+
+Effects you keep come back with every window, so one that makes the text unreadable does too. Two
+ways out need no reading, also after a restart:
+
+- `bmux shaders off`, typed blind in the window or in any other terminal, draws none in the windows
+  that are open, and in those you open later. `bmux shaders on` brings them back, and so does
+  choosing effects in the panel. To get rid of them for good, open the panel (`bmux shaders panel`): its first card is "No effects", and
+  Enter keeps that.
+- `enabled = false` under `[bterm.shaders]` in `bterm.toml` draws none in any window, whatever was
+  kept. An open window follows as soon as the file is saved, and a new one starts that way.
 
 ## Built-in shaders
 
@@ -84,6 +104,7 @@ budget_frames = 90     # one that is over it for so many frames in a row is swit
 on_software = false    # shaders of several passes also where there is no GPU
 
 # Drawn in this order, panes before the window.
+# A stack kept in the Appearance panel is drawn instead of this one and the theme's.
 [[bterm.shaders.stack]]
 shader = "crt"                     # a name, or a path starting with ./, ~/ or /
 target = "window"                  # see below

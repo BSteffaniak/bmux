@@ -8,8 +8,9 @@ use super::view::Frame;
 use super::*;
 use crate::ThemeSelection;
 use crate::control_contract::appearance_v1::{Borders, Colors, Line, LineChange};
-use crate::control_contract::appearance_v2::{Changes, Entry};
+use crate::control_contract::appearance_v2::{Changes, Entry as Theme};
 use crate::control_contract::theme_control_v1::Snapshot;
+use bmux_shaders_plugin_api::shaders_types::{Entry, Parameter, ParameterKind};
 
 const NONE: AttachInputModifiers = AttachInputModifiers {
     shift: false,
@@ -20,7 +21,7 @@ const NONE: AttachInputModifiers = AttachInputModifiers {
     meta: false,
 };
 
-fn theme(name: &str, light: bool) -> Entry {
+fn theme(name: &str, light: bool) -> Theme {
     let (fg, bg) = if light {
         ("#202020", "#fafafa")
     } else {
@@ -32,7 +33,7 @@ fn theme(name: &str, light: bool) -> Entry {
         gradient_axis: "horizontal".to_owned(),
         ..Line::default()
     };
-    Entry {
+    Theme {
         name: name.to_owned(),
         description: format!("What {name} looks like"),
         own: name.starts_with("my"),
@@ -95,7 +96,7 @@ impl Test {
         let (asks, asked) = mpsc::unbounded_channel();
         let mut screen = Screen::new(asks);
         screen.show();
-        screen.take(some_themes(), true);
+        screen.take(some_themes(), None, true);
         Self {
             screen,
             asked,
@@ -119,6 +120,59 @@ impl Test {
             let modifiers = AttachInputModifiers { control, ..NONE };
             self.send(Msg::Key(key.to_owned(), modifiers));
         }
+    }
+
+    /// Go to the effects of a window that draws an amber tube.
+    fn effects(&mut self) {
+        self.press(&["tab"]);
+        let look = |shader: &str, preset: Option<&str>, tint: &str| Effect {
+            shader: shader.to_owned(),
+            preset: preset.map(str::to_owned),
+            about: format!("What {shader} does to everything in the window, at some length"),
+            targets: vec!["window".to_owned(), "pane".to_owned()],
+            moving: preset.is_some(),
+            tint: tint.to_owned(),
+        };
+        let kinds = [
+            ("curvature", ParameterKind::Float, "0.05"),
+            ("lines", ParameterKind::Int, "3"),
+            ("bezel", ParameterKind::Bool, "true"),
+            ("phosphor", ParameterKind::Choice, "amber"),
+            ("glow-color", ParameterKind::Color, "#ffb000"),
+            ("offset", ParameterKind::Vec2, "0.1, 0.2"),
+        ];
+        let parameters = kinds.map(|(name, kind, value)| Parameter {
+            name: name.to_owned(),
+            group: if name == "offset" { "Place" } else { "Tube" }.to_owned(),
+            kind,
+            max: 10.0,
+            choices: vec!["amber".to_owned(), "green".to_owned()],
+            value: value.to_owned(),
+            default_value: value.to_owned(),
+            ..Parameter::default()
+        });
+        self.screen.effects.take_report(Some(Report {
+            on: true,
+            entries: vec![Entry {
+                key: "crt@window".to_owned(),
+                shader: "crt".to_owned(),
+                target: "window".to_owned(),
+                targets: vec!["window".to_owned(), "pane".to_owned()],
+                enabled: true,
+                preset: Some("amber".to_owned()),
+                presets: vec!["amber".to_owned(), "green".to_owned()],
+                parameters: parameters.into(),
+                ..Entry::default()
+            }],
+            ..Report::default()
+        }));
+        self.screen.effects.take_looks(vec![
+            look("bloom", None, ""),
+            look("crt", Some("amber"), "#ffb000"),
+            look("crt", Some("green"), "#33ff66"),
+            look("vignette", None, ""),
+        ]);
+        self.asked();
     }
 
     fn asked(&mut self) -> Vec<Ask> {
@@ -204,7 +258,7 @@ fn choosing_a_theme_colors_the_panes_unless_they_are_told_not_to() {
 
     // One row of the borders, which taking back their changes leaves alone.
     let mut test = Test::new();
-    test.press(&["tab", "right", "down", "down", "down", "left"]);
+    test.press(&["tab", "tab", "right", "down", "down", "down", "left"]);
     let changes = test.last_shown().changes;
     assert_eq!(changes.panes, Some(true));
     assert_ne!(changes.focused, LineChange::default());
@@ -249,7 +303,7 @@ fn typing_finds_themes_and_settings() {
     for key in "gradient".chars() {
         test.press(&[&key.to_string()]);
     }
-    assert_eq!(test.screen.themes(), Vec::<&Entry>::new());
+    assert_eq!(test.screen.themes(), Vec::<&Theme>::new());
     assert_eq!(test.screen.spot(), Some(Spot::Setting(0)));
     test.press(&["enter"]);
     assert_eq!(test.screen.section, Section::Borders);
@@ -293,13 +347,13 @@ fn filters_leave_the_look_alone() {
     assert_eq!(test.last_shown().theme, "paper");
     test.press(&["ctrl+f"]);
     assert_eq!(test.asked(), [Ask::Favorite("paper".to_owned(), false)]);
-    assert_eq!(test.screen.themes(), Vec::<&Entry>::new());
+    assert_eq!(test.screen.themes(), Vec::<&Theme>::new());
 }
 
 #[test]
 fn borders_change_and_go_back_to_the_themes_own() {
     let mut test = Test::new();
-    test.press(&["tab"]);
+    test.press(&["tab", "tab"]);
     assert_eq!(test.screen.section, Section::Borders);
     test.press(&["right", "right", "right"]);
     let shown = test.last_shown();
@@ -325,7 +379,7 @@ fn borders_change_and_go_back_to_the_themes_own() {
 #[test]
 fn a_color_is_typed_moved_and_undone() {
     let mut test = Test::new();
-    test.press(&["tab", "down", "enter"]);
+    test.press(&["tab", "tab", "down", "enter"]);
     assert!(test.screen.picking.is_some());
     test.press(&["#", "0", "0", "f", "f", "0", "0"]);
     let shown = test.last_shown();
@@ -416,16 +470,32 @@ fn everything_fits_at_every_size() {
         (60, 20),
         (40, 12),
     ] {
-        for state in 0..7 {
+        for state in 0..12 {
             let mut test = Test::new();
             test.cx = ViewCx::sized(size.0, size.1);
             match state {
                 1 => test.press(&["b", "o", "r", "d", "e", "r"]),
-                2 => test.press(&["tab"]),
-                3 => test.press(&["tab", "down", "down", "right", "right", "down", "enter"]),
+                2 => test.press(&["tab", "tab"]),
+                3 => test.press(&[
+                    "tab", "tab", "down", "down", "right", "right", "down", "enter",
+                ]),
                 4 => test.press(&["ctrl+e"]),
                 5 => test.press(&["ctrl+e", "enter", "0"]),
                 6 => test.press(&["ctrl+e", "enter", "0", "enter", "ctrl+s"]),
+                7 => test.press(&["tab"]),
+                8 => {
+                    test.press(&["tab"]);
+                    test.screen.effects.take_report(None);
+                }
+                9 => test.effects(),
+                10 => {
+                    test.effects();
+                    test.press(&["right", "ctrl+e"]);
+                }
+                11 => {
+                    test.effects();
+                    test.press(&["ctrl+e", "end", "pagedown", "pagedown", "pagedown"]);
+                }
                 _ => {}
             }
             let drawn = test.drawn(size);
@@ -476,7 +546,7 @@ fn the_gallery_scrolls_with_the_cursor() {
 #[test]
 fn every_style_can_be_reached() {
     let mut test = Test::new();
-    test.press(&["tab"]);
+    test.press(&["tab", "tab"]);
     let mut seen = Vec::new();
     for _ in 0..STYLES.len() {
         test.press(&["right"]);
@@ -489,10 +559,121 @@ fn every_style_can_be_reached() {
 #[test]
 fn escape_from_a_picked_color_puts_back_the_themes_own() {
     let mut test = Test::new();
-    test.press(&["tab", "down"]);
+    test.press(&["tab", "tab", "down"]);
     let before = test.screen.now.clone();
     test.press(&["enter", "right", "right"]);
     assert_ne!(test.last_shown().changes, before.changes);
     test.press(&["esc"]);
     assert_eq!(test.last_shown(), before);
+}
+
+#[test]
+fn effects_are_tried_kept_and_put_back() {
+    let mut test = Test::new();
+    test.press(&["tab"]);
+    assert_eq!(
+        test.asked(),
+        [Ask::Effects],
+        "the window is asked only here"
+    );
+    let mut test = Test::new();
+    test.effects();
+    assert_eq!(test.asked(), [], "nothing is tried before the cursor moves");
+    let names = |look: &Look| -> Vec<String> {
+        let chosen = look.effects.as_ref().expect("a choice");
+        chosen
+            .stack
+            .iter()
+            .map(|one| one.shader.shader.clone())
+            .collect()
+    };
+    // It is on the amber tube, which is in use.
+    test.press(&["left"]);
+    let shown = test.last_shown();
+    assert_eq!(names(&shown), ["crt", "bloom"]);
+    assert_eq!(shown.theme, "aurora", "the theme stays");
+    test.press(&["ctrl+a", "right", "right"]);
+    assert_eq!(names(&test.last_shown()), ["crt", "bloom"]);
+    test.press(&["enter"]);
+    let asked = test.asked();
+    let [Ask::Keep(kept)] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    let chosen = kept.effects.as_ref().expect("a choice");
+    assert_eq!(chosen.stack[0].shader.preset.as_deref(), Some("green"));
+    test.screen.failed("no".to_owned());
+    test.press(&["esc"]);
+    assert_eq!(test.asked(), [Ask::Restore]);
+}
+
+#[test]
+fn a_slider_of_an_effect_changes_the_window_and_escape_leads_back_step_by_step() {
+    let mut test = Test::new();
+    test.effects();
+    test.press(&["ctrl+e"]);
+    assert!(test.screen.effects.tuning);
+    assert_eq!(test.asked(), []);
+    let rows = test.screen.effects.rows();
+    let first = rows
+        .iter()
+        .position(|row| matches!(row, super::effects::Row::Knob(0, _)))
+        .expect("a row for the first parameter");
+    test.send(Msg::Effects(super::effects::Msg::Turn(first, 0.5)));
+    let shown = test.last_shown().effects.expect("a choice");
+    assert_eq!(shown.stack[0].shader.params["curvature"], "5");
+    test.press(&["esc"]);
+    assert!(test.screen.open && !test.screen.effects.tuning);
+    test.press(&["ctrl+r"]);
+    assert_eq!(test.last_shown().effects, None, "as configured");
+}
+
+#[test]
+fn a_search_belongs_to_its_section() {
+    let mut test = Test::new();
+    test.effects();
+    test.press(&["g", "r", "e", "e", "n"]);
+    assert_eq!(test.screen.section, Section::Effects);
+    assert_eq!(test.screen.effect_cards(), [3]);
+    assert_eq!(test.asked(), [], "searching changes nothing");
+    test.press(&["down"]);
+    assert!(test.last_shown().effects.is_some());
+    test.press(&["tab", "tab"]);
+    assert_eq!(test.screen.themes().len(), 6);
+}
+
+#[test]
+fn a_command_names_a_section() {
+    let section = |argument: &str| section_named(&[argument.to_owned()]);
+    assert_eq!(section("effects"), Some(Section::Effects));
+    assert_eq!(section("borders"), Some(Section::Borders));
+    assert_eq!(section_named(&[]), None);
+}
+
+#[test]
+fn a_kept_look_says_its_effects_and_where_they_are() {
+    use bmux_shaders_plugin_api::shaders_chosen_v1::ChosenShader;
+    use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
+    let shader = |name: &str, enabled| ChosenShader {
+        shader: ThemeShader {
+            shader: name.to_owned(),
+            ..ThemeShader::default()
+        },
+        enabled,
+    };
+    let look = |stack, window_only| Look {
+        effects: Some(Chosen {
+            on: true,
+            stack,
+            chosen_at: 0,
+        }),
+        window_only,
+        ..Look::default()
+    };
+    assert_eq!(kept_note(&Look::default()), None);
+    assert_eq!(
+        kept_note(&look(Vec::new(), true)).as_deref(),
+        Some("no effects, only this window")
+    );
+    let two = vec![shader("crt", true), shader("bloom", false)];
+    assert_eq!(kept_note(&look(two, false)).as_deref(), Some("with CRT"));
 }

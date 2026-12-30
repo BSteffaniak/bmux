@@ -2,7 +2,8 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-//! Changing the shaders of bterm windows while they run: commands, keys and a panel.
+//! Changing the shaders of bterm windows while they run: commands and keys. Its panel is a section of the
+//! Appearance panel.
 //!
 //! The windows know their shaders; this plugin knows the windows ([`registry`], [`server`]).
 
@@ -13,45 +14,28 @@ pub mod declaration {
             schema: ::bmux_shaders_plugin_api::export_schema,
             crate_path: ::bmux_shaders_plugin_api,
         },
-        imports: {
-            attach_input: {
-                schema: ::bmux_attach_input_protocol::export_schema,
-                crate_path: ::bmux_attach_input_protocol,
-            },
-        },
     }
 }
 
 mod cli;
 mod notices;
-mod panel;
 mod registry;
 mod server;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
-use bmux_attach_input_protocol::extension_points::presentation_v1;
-use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationContributor};
 use bmux_plugin::wire_events::WireEventPort;
 use bmux_plugin_sdk::NativeCommandContext;
-use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
-use declaration::provides::{shaders_control_v1, shaders_state_v1, shaders_window_v1};
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use declaration::provides::{
+    shaders_control_v1, shaders_looks_v1, shaders_state_v1, shaders_watch_v1, shaders_window_v1,
+};
 use server::Server;
-
-const PLUGIN_ID: &str = "bmux.shaders";
 
 #[derive(Default)]
 pub struct ShadersPlugin {
     /// The windows of the server this instance runs in.
     server: OnceLock<Server>,
-    /// The panel of the attached client that keeps this instance, if one does.
-    panel: KeptSlot<panel::Shown>,
-}
-
-impl PresentationContributor for ShadersPlugin {
-    fn kept_presentation(&self) -> Option<Arc<KeptPresentation>> {
-        self.panel.presentation()
-    }
 }
 
 impl ShadersPlugin {
@@ -60,37 +44,13 @@ impl ShadersPlugin {
             .get()
             .ok_or_else(|| author::Error::unavailable("the shaders plugin is not active"))
     }
-
-    async fn toggle_panel(&self, cx: &Call) -> author::Result<i32> {
-        let unavailable = || {
-            author::Error::unavailable(
-                "the panel opens from a key: choose \"Tune the shaders\" in the command palette \
-                 (Ctrl+Shift+P unless you changed it), or bind one to `plugin:bmux.shaders:panel`",
-            )
-        };
-        if self.panel.presentation().is_none() {
-            return Err(unavailable());
-        }
-        // The panel outlives this command, and with it the command's host.
-        let route = cx
-            .blocking_entered("shaders-route", || {
-                bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
-            })
-            .await?
-            .map_err(author::Error::unavailable)?
-            .with_backpressure();
-        self.panel
-            .with(|panel| panel.toggle(route))
-            .ok_or_else(unavailable)?;
-        Ok(0)
-    }
 }
 
 macro_rules! commands {
     ($($name:ident = $id:literal),* $(,)?) => {
         impl declaration::Commands for ShadersPlugin {
-            async fn panel(&self, cx: &Call, _: NativeCommandContext) -> author::Result<i32> {
-                self.toggle_panel(cx).await
+            async fn panel(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+                cli::panel(cx, &context).await
             }
             async fn status(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
                 cli::status(cx, &context).await
@@ -124,28 +84,15 @@ impl Plugin for ShadersPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn shaders_window_v1::v1::ShadersWindowV1>()
             .provide::<dyn shaders_state_v1::v1::ShadersStateV1>()
+            .provide::<dyn shaders_watch_v1::v1::ShadersWatchV1>()
+            .provide::<dyn shaders_looks_v1::v1::ShadersLooksV1>()
             .provide::<dyn shaders_control_v1::v1::ShadersControlV1>()
-            .commands::<dyn declaration::Commands>()
-            // Each attachment keeps an instance for its panel.
-            .extend::<presentation_v1::Point>();
+            .commands::<dyn declaration::Commands>();
     }
 
     // Lifecycle hooks are `async fn` by signature; there is nothing to await.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
-        if let Some(presentation) =
-            KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities())
-        {
-            let host = cx.host()?;
-            let (panel, work) = panel::Shown::mount(&presentation);
-            cx.spawn("shaders", work)?;
-            match panel.follow_theme(&host) {
-                Ok(theme) => cx.spawn("shaders theme", theme)?,
-                Err(error) => switchy_log::warn!(%error, "the shaders panel shows its own colors"),
-            }
-            self.panel.set(presentation, panel);
-            return Ok(());
-        }
         let context = cx.native_with_capabilities();
         let sink =
             WireEventPort::for_activation(&context.capabilities).map(WireEventPort::into_sink);
@@ -158,12 +105,6 @@ impl Plugin for ShadersPlugin {
         let _ = self
             .server
             .set(Server::new(epoch, sink, notices::Notices::spawn(cx)?));
-        Ok(())
-    }
-
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // As above.
-    async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
-        self.panel.clear();
         Ok(())
     }
 }

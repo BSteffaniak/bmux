@@ -10,10 +10,4 @@
 bmux_plugin_schema_macros::schema! {
     source: "bpdl/shaders-plugin.bpdl",
     export: export_schema,
-    imports: {
-        attach_input: {
-            schema: ::bmux_attach_input_protocol::export_schema,
-            crate_path: ::bmux_attach_input_protocol,
-        },
-    },
 }

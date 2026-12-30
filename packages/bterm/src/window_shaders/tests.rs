@@ -245,3 +245,75 @@ fn cells_and_bounds_as_pixels() {
     );
     assert_eq!(bounds([]), [0.0; 4]);
 }
+
+/// The first picture waits for shaders that are known by then, and never for long.
+#[test]
+fn the_next_window_begins_with_the_shaders_of_the_last() {
+    use bmux_shaders_plugin_api::shaders_chosen_v1::{Choice, Chosen, ChosenShader};
+    use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
+    let root = bmux_test_tmp::FixtureDir::create("last-shaders").unwrap();
+    let file = last_path(&root.path().join("state"));
+    let choice = Choice {
+        chosen: Some(Chosen {
+            on: true,
+            stack: vec![ChosenShader {
+                shader: ThemeShader {
+                    shader: "vignette".to_owned(),
+                    ..ThemeShader::default()
+                },
+                enabled: true,
+            }],
+            chosen_at: 1,
+        }),
+    };
+    let mut first = shaders("");
+    first.remember(file.clone());
+    first.save();
+    assert!(!file.exists(), "nothing to keep");
+    first.last.choice(&choice);
+    first.save();
+
+    let mut next = shaders("");
+    next.remember(file.clone());
+    settled(&mut next);
+    let names = |shaders: &WindowShaders| -> Vec<String> {
+        let entries = shaders.control.entries().iter();
+        entries.map(|entry| entry.shader.clone()).collect()
+    };
+    assert_eq!(names(&next), ["vignette"]);
+    // Nothing builds without a renderer, and nothing is waited for.
+    assert_eq!(next.opening(Instant::now()), None);
+
+    // The way out needs no reading and holds from the first picture on.
+    let mut off = shaders("enabled = false");
+    off.remember(file.clone());
+    settled(&mut off);
+    assert!(!off.control.is_on());
+
+    // A command switched them off: also in the next window, until one switches them on.
+    let order = |sequence, on| wire::Orders {
+        epoch: 1,
+        commands: vec![wire::Numbered {
+            sequence,
+            command: wire::ShaderCommand::All { on: Some(on) },
+        }],
+    };
+    next.carry_out(order(1, false), Instant::now());
+    let window = || {
+        let mut shaders = shaders("");
+        shaders.remember(file.clone());
+        settled(&mut shaders);
+        shaders
+    };
+    let mut after = window();
+    assert_eq!(names(&after), ["vignette"]);
+    assert!(!after.control.is_on());
+    after.carry_out(order(1, true), Instant::now());
+    assert!(window().control.is_on());
+
+    std::fs::write(&file, "no JSON").unwrap();
+    let mut broken = shaders("");
+    broken.remember(file);
+    broken.catch_up(Instant::now());
+    assert!(broken.control.entries().is_empty());
+}

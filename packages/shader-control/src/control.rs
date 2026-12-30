@@ -1,6 +1,6 @@
 //! The stack a window draws: what the theme, the configuration and commands ask for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +21,8 @@ pub enum Place {
     Configuration,
     /// The named stack taken instead of the configured one.
     Preset,
+    /// The stack somebody chose for good.
+    Chosen,
     /// A command.
     Command,
 }
@@ -92,16 +94,16 @@ impl Entry {
     }
 }
 
-/// The preset a command chose, or none.
+/// The preset a command took, or none.
 #[derive(Debug, Clone, PartialEq)]
-struct Chosen(Option<String>);
+struct Taken(Option<String>);
 
 /// What a command changed in an entry.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Edit {
     enabled: Option<bool>,
     target: Option<TargetSelector>,
-    preset: Option<Chosen>,
+    preset: Option<Taken>,
     params: BTreeMap<String, RawValue>,
     animation: AnimationOverride,
 }
@@ -120,6 +122,34 @@ struct Machine {
     reduce_motion: bool,
 }
 
+/// A stack somebody chose for good, in place of the configured one and the theme's.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Chosen {
+    /// Whether shaders are drawn at all.
+    pub on: bool,
+    pub stack: Vec<StackEntry>,
+    /// Tells apart the same stack chosen at two times.
+    pub at: u64,
+}
+
+/// What commands changed while running.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Made {
+    on: Option<bool>,
+    preset: Option<String>,
+    added: Vec<StackEntry>,
+    edits: BTreeMap<String, Edit>,
+    /// Keys in the order commands gave them.
+    order: Vec<String>,
+}
+
+/// Stacks whose changes by commands are remembered while another one is chosen.
+const ASIDE: usize = 8;
+
+/// What was chosen when a command switched shaders off.
+#[derive(Debug, Clone, PartialEq)]
+struct Off(Option<Chosen>);
+
 /// Decides what a window draws.
 #[derive(Debug, Default)]
 pub struct Control {
@@ -129,12 +159,12 @@ pub struct Control {
     saved: BTreeMap<String, Preset>,
     machine: Machine,
 
-    on: Option<bool>,
-    preset: Option<String>,
-    added: Vec<StackEntry>,
-    edits: BTreeMap<String, Edit>,
-    /// Keys in the order commands gave them.
-    order: Vec<String>,
+    chosen: Option<Chosen>,
+    made: Made,
+    /// What commands made of stacks that are not chosen now, the newest last.
+    aside: VecDeque<(Option<Chosen>, Made)>,
+    /// The choice a command switched shaders off for, in this window or one before it.
+    off_for: Option<Off>,
 
     suspended: BTreeMap<String, (Suspension, [u8; 32])>,
     ids: BTreeMap<String, u64>,
@@ -166,6 +196,56 @@ impl Control {
         self.theme = stack;
     }
 
+    /// Takes a chosen stack, or goes back to the configured one and the theme's. What commands
+    /// changed belongs to the stack it was changed in, and comes back with that. Returns
+    /// whether this is another stack.
+    pub fn set_chosen(&mut self, chosen: Option<Chosen>) -> bool {
+        if self.chosen == chosen {
+            return false;
+        }
+        let made = self
+            .aside
+            .iter()
+            .position(|(stack, _)| *stack == chosen)
+            .and_then(|at| self.aside.remove(at))
+            .map_or_else(
+                || Made {
+                    on: self.is_off_for(chosen.as_ref()).then_some(false),
+                    ..Made::default()
+                },
+                |(_, made)| made,
+            );
+        let left = std::mem::replace(&mut self.chosen, chosen);
+        let made = std::mem::replace(&mut self.made, made);
+        if made != Made::default() {
+            self.aside.push_back((left, made));
+            if self.aside.len() > ASIDE {
+                self.aside.pop_front();
+            }
+        }
+        true
+    }
+
+    fn is_off_for(&self, chosen: Option<&Chosen>) -> bool {
+        self.off_for
+            .as_ref()
+            .is_some_and(|off| off.0.as_ref() == chosen)
+    }
+
+    /// Draw nothing while `chosen` is the choice, as a command said in an earlier window.
+    pub fn stay_off_for(&mut self, chosen: Option<Chosen>) {
+        if self.chosen == chosen {
+            self.made.on = Some(false);
+        }
+        self.off_for = Some(Off(chosen));
+    }
+
+    /// Whether a command switched shaders off for the choice there is now.
+    #[must_use]
+    pub fn is_switched_off(&self) -> bool {
+        self.is_off_for(self.chosen.as_ref())
+    }
+
     /// Takes the named stacks kept in files. Those of the configuration hide them.
     pub fn set_saved_presets(&mut self, presets: BTreeMap<String, Preset>) {
         self.saved = presets;
@@ -189,7 +269,10 @@ impl Control {
     /// Whether shaders are drawn at all.
     #[must_use]
     pub fn is_on(&self) -> bool {
-        self.on.unwrap_or(self.configuration.enabled)
+        self.made.on.unwrap_or_else(|| {
+            // Off in the configuration is the way out of a choice that made everything unreadable.
+            self.configuration.enabled && self.chosen.as_ref().is_none_or(|chosen| chosen.on)
+        })
     }
 
     /// Whether anybody asks for a shader, even one that is off.
@@ -201,7 +284,7 @@ impl Control {
     /// The named stack in use.
     #[must_use]
     pub fn preset(&self) -> Option<&str> {
-        self.preset.as_deref()
+        self.made.preset.as_deref()
     }
 
     /// Every named stack.
@@ -228,12 +311,15 @@ impl Control {
     /// The stack with its keys, before edits are applied.
     fn slots(&self) -> Vec<Slot> {
         let mut slots: Vec<(StackEntry, Place)> = Vec::new();
-        let named = self.preset.as_deref().and_then(|name| {
+        let named = self.made.preset.as_deref().and_then(|name| {
             let presets = self.presets();
             presets.get(name).map(|preset| preset.stack.clone())
         });
         if let Some(stack) = named {
             slots.extend(stack.into_iter().map(|entry| (entry, Place::Preset)));
+        } else if let Some(chosen) = &self.chosen {
+            let stack = chosen.stack.iter().cloned();
+            slots.extend(stack.map(|entry| (entry, Place::Chosen)));
         } else {
             let own = &self.configuration.stack;
             if self.configuration.from_theme {
@@ -251,7 +337,8 @@ impl Control {
             );
         }
         slots.extend(
-            self.added
+            self.made
+                .added
                 .iter()
                 .cloned()
                 .map(|entry| (entry, Place::Command)),
@@ -275,11 +362,11 @@ impl Control {
             })
             .collect();
         // Those that commands never moved stay after the ones that they followed.
-        if !self.order.is_empty() {
+        if !self.made.order.is_empty() {
             let mut last = 0;
             let mut ranks: BTreeMap<String, (usize, usize)> = BTreeMap::new();
             for (at, slot) in slots.iter().enumerate() {
-                if let Some(place) = self.order.iter().position(|key| *key == slot.key) {
+                if let Some(place) = self.made.order.iter().position(|key| *key == slot.key) {
                     last = place;
                     ranks.insert(slot.key.clone(), (place, 0));
                 } else {
@@ -307,7 +394,7 @@ impl Control {
     fn entry(&self, slot: Slot, id: u64, library: &Library) -> Entry {
         let Slot { key, entry, place } = slot;
         let none = Edit::default();
-        let edit = self.edits.get(&key).unwrap_or(&none);
+        let edit = self.made.edits.get(&key).unwrap_or(&none);
         let settings = self.configuration.shader.get(&entry.shader);
         let known = library.get(&entry.shader);
         let layers = Layers {
@@ -388,6 +475,11 @@ impl Control {
     pub fn command(&mut self, command: &Command, library: &Library) -> Result<(), CommandError> {
         self.resolve(library);
         self.carry_out(command, library)?;
+        if self.made.on == Some(false) {
+            self.off_for = Some(Off(self.chosen.clone()));
+        } else if self.is_switched_off() {
+            self.off_for = None;
+        }
         self.resolve(library);
         Ok(())
     }
@@ -450,7 +542,7 @@ impl Control {
                 })
             }
             Command::All { on } => {
-                self.on = Some(on.unwrap_or(!self.is_on()));
+                self.made.on = Some(on.unwrap_or(!self.is_on()));
                 Ok(())
             }
             Command::Preset { name } => {
@@ -464,7 +556,7 @@ impl Control {
                 let next = {
                     let presets = self.presets();
                     let mut names = presets.keys().map(|name| (*name).to_owned());
-                    match &self.preset {
+                    match &self.made.preset {
                         None => names.next(),
                         Some(current) => names.find(|name| name > current),
                     }
@@ -474,7 +566,7 @@ impl Control {
             }
             Command::Reset => {
                 self.take_preset(None);
-                self.on = None;
+                self.made.on = None;
                 self.suspended.clear();
                 Ok(())
             }
@@ -502,17 +594,17 @@ impl Control {
             self.resolve(library);
         }
         self.edit(shader, target, |edit| {
-            edit.preset = Some(Chosen(preset.map(str::to_owned)));
+            edit.preset = Some(Taken(preset.map(str::to_owned)));
             edit.params.clear();
         })
     }
 
     /// Changes to one stack mean nothing in another.
     fn take_preset(&mut self, name: Option<String>) {
-        self.preset = name;
-        self.added.clear();
-        self.edits.clear();
-        self.order.clear();
+        self.made.preset = name;
+        self.made.added.clear();
+        self.made.edits.clear();
+        self.made.order.clear();
     }
 
     fn matching<'a>(
@@ -542,7 +634,7 @@ impl Control {
         }
         for key in keys {
             self.suspended.remove(&key);
-            change(self.edits.entry(key).or_default());
+            change(self.made.edits.entry(key).or_default());
         }
         Ok(())
     }
@@ -554,11 +646,8 @@ impl Control {
         library: &Library,
     ) -> Result<(), CommandError> {
         // Asking for a shader is asking to see it.
-        self.on = if self.configuration.enabled {
-            None
-        } else {
-            Some(true)
-        };
+        self.made.on = None;
+        self.made.on = (!self.is_on()).then_some(true);
         if self.matching(shader, target).next().is_some() {
             return self.edit(shader, target, |edit| edit.enabled = Some(true));
         }
@@ -578,7 +667,7 @@ impl Control {
             }
         });
         self.check_target(shader, &target, library)?;
-        self.added.push(StackEntry::new(shader, target));
+        self.made.added.push(StackEntry::new(shader, target));
         Ok(())
     }
 
@@ -648,7 +737,7 @@ impl Control {
                 order.swap(at, to);
             }
         }
-        self.order = order;
+        self.made.order = order;
         Ok(())
     }
 
@@ -696,7 +785,7 @@ struct Layers<'a> {
 
 impl Layers<'_> {
     fn preset(&self) -> Option<String> {
-        let chosen = self.edit.preset.clone().map(|Chosen(preset)| preset);
+        let chosen = self.edit.preset.clone().map(|Taken(preset)| preset);
         chosen.unwrap_or_else(|| {
             self.entry
                 .preset
@@ -1041,5 +1130,94 @@ mod tests {
         assert!(!chosen("unfocused-panes", true) && chosen("unfocused-panes", false));
         assert!(chosen("pane:logs", false) && chosen("pane:7", false));
         assert!(!chosen("pane:8", true));
+    }
+
+    #[test]
+    fn a_chosen_stack_stands_alone_and_commands_come_back_with_theirs() {
+        let mut test = Test::new("stack = [{ shader = 'vignette' }]");
+        let window = TargetSelector::Window;
+        test.control
+            .set_theme(vec![StackEntry::new("scanlines", window.clone())]);
+        test.settle();
+        let strength = Some(RawValue::Number(0.8));
+        test.run(&set("vignette", "strength", strength)).unwrap();
+        test.run(&toggle("scanlines")).unwrap();
+        assert_eq!(test.keys(), ["vignette@window"]);
+
+        let chosen = |on| {
+            let stack = vec![StackEntry::new("crt", window.clone())];
+            Some(Chosen { on, stack, at: 1 })
+        };
+        assert!(test.control.set_chosen(chosen(true)));
+        assert!(!test.control.set_chosen(chosen(true)));
+        test.settle();
+        assert_eq!(test.keys(), ["crt@window"]);
+        assert_eq!(test.control.entries()[0].place, Place::Chosen);
+        test.run(&set("crt", "curvature", Some(RawValue::Number(0.2))))
+            .unwrap();
+        assert!((test.float(0, "curvature") - 0.2).abs() < 1.0e-6);
+
+        assert!(test.control.set_chosen(chosen(false)));
+        assert!(!test.control.is_on());
+
+        // Off in the configuration or by a command stays off, whatever was chosen.
+        let mut configuration = test.control.configuration().clone();
+        test.control.set_chosen(chosen(true));
+        configuration.enabled = false;
+        test.control.set_configuration(configuration.clone());
+        assert!(!test.control.is_on());
+        configuration.enabled = true;
+        test.control.set_configuration(configuration);
+        assert!(test.control.is_on());
+        test.run(&Command::All { on: Some(false) }).unwrap();
+        assert!(!test.control.is_on());
+        test.run(&Command::All { on: Some(true) }).unwrap();
+
+        test.control.set_chosen(None);
+        test.settle();
+        assert!(test.control.is_on());
+        assert_eq!(test.keys(), ["vignette@window"]);
+        assert!((test.float(1, "strength") - 0.8).abs() < 1.0e-6);
+
+        test.control.set_chosen(chosen(true));
+        test.settle();
+        assert!((test.float(0, "curvature") - 0.2).abs() < 1.0e-6);
+    }
+
+    /// What is switched off stays off in the next window, until a command or a new choice.
+    #[test]
+    fn shaders_switched_off_stay_off_for_that_choice() {
+        let chosen = |at| {
+            Some(Chosen {
+                on: true,
+                stack: vec![StackEntry::new("crt", TargetSelector::Window)],
+                at,
+            })
+        };
+        let mut test = Test::new("");
+        test.control.set_chosen(chosen(1));
+        assert!(!test.control.is_switched_off());
+        test.run(&Command::All { on: Some(false) }).unwrap();
+        assert!(test.control.is_switched_off());
+
+        for known_first in [true, false] {
+            let mut next = Test::new("");
+            if known_first {
+                next.control.set_chosen(chosen(1));
+            }
+            next.control.stay_off_for(chosen(1));
+            next.control.set_chosen(chosen(1));
+            assert!(!next.control.is_on());
+            // Tried and put back.
+            next.control.set_chosen(chosen(2));
+            assert!(next.control.is_on(), "the same shaders, chosen again");
+            next.control.set_chosen(chosen(1));
+            assert!(!next.control.is_on());
+            next.run(&Command::All { on: Some(true) }).unwrap();
+            assert!(next.control.is_on() && !next.control.is_switched_off());
+            next.control.set_chosen(None);
+            next.control.set_chosen(chosen(1));
+            assert!(next.control.is_on());
+        }
     }
 }

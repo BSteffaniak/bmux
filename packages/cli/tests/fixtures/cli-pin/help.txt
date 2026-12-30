@@ -145,6 +145,7 @@ Commands:
   toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
+  appearance                       Appearance: themes, effects and borders
   theme                            
   workspace                        
   help                             Print this message or the help of the given subcommand(s)
@@ -305,6 +306,7 @@ Commands:
   toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
+  appearance                       Appearance: themes, effects and borders
   theme                            
   workspace                        
   help                             Print this message or the help of the given subcommand(s)
@@ -465,6 +467,7 @@ Commands:
   toggle-pane-floating             Make a tiled pane floating, or put a floating pane back in the layout
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
+  appearance                       Appearance: themes, effects and borders
   theme                            
   workspace                        
   help                             Print this message or the help of the given subcommand(s)
@@ -6535,7 +6538,7 @@ Usage: bmux shaders [OPTIONS] <COMMAND>
 Commands:
   list     List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
   check    Read, check and translate shaders without a window; fails when one of them is broken
-  panel    Tune the shaders of attached bterm windows
+  panel    Choose and tune the effects of this window
   status   Show what each bterm window draws, how long it takes and what is wrong
   enable   Draw a shader
   disable  Stop drawing a shader
@@ -6565,7 +6568,7 @@ Usage: bmux shaders [OPTIONS] <COMMAND>
 Commands:
   list     List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
   check    Read, check and translate shaders without a window; fails when one of them is broken
-  panel    Tune the shaders of attached bterm windows
+  panel    Choose and tune the effects of this window
   status   Show what each bterm window draws, how long it takes and what is wrong
   enable   Draw a shader
   disable  Stop drawing a shader
@@ -6595,7 +6598,7 @@ Usage: bmux shaders [OPTIONS] <COMMAND>
 Commands:
   list     List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
   check    Read, check and translate shaders without a window; fails when one of them is broken
-  panel    Tune the shaders of attached bterm windows
+  panel    Choose and tune the effects of this window
   status   Show what each bterm window draws, how long it takes and what is wrong
   enable   Draw a shader
   disable  Stop drawing a shader
@@ -6711,11 +6714,12 @@ Options:
 
 $ bmux shaders panel --help
 exit 0 stdout
-Tune the shaders of attached bterm windows
+Choose and tune the effects of this window
 
 Usage: bmux shaders panel [OPTIONS]
 
 Options:
+      --client <CLIENT>             The window, by its id in `bmux list-clients`; the one that shows this pane when left out
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -6724,11 +6728,12 @@ Options:
 
 $ bmux shaders panel -h
 exit 0 stdout
-Tune the shaders of attached bterm windows
+Choose and tune the effects of this window
 
 Usage: bmux shaders panel [OPTIONS]
 
 Options:
+      --client <CLIENT>             The window, by its id in `bmux list-clients`; the one that shows this pane when left out
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -6737,11 +6742,12 @@ Options:
 
 $ bmux help shaders panel
 exit 0 stdout
-Tune the shaders of attached bterm windows
+Choose and tune the effects of this window
 
 Usage: bmux shaders panel [OPTIONS]
 
 Options:
+      --client <CLIENT>             The window, by its id in `bmux list-clients`; the one that shows this pane when left out
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -24095,11 +24101,63 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux appearance --help
+exit 0 stdout
+Appearance: themes, effects and borders
+
+Usage: bmux appearance [OPTIONS] [section]
+
+Arguments:
+  [section]  What to begin with [possible values: themes, effects, borders]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux list-clients`; the one that shows this pane when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux appearance -h
+exit 0 stdout
+Appearance: themes, effects and borders
+
+Usage: bmux appearance [OPTIONS] [section]
+
+Arguments:
+  [section]  What to begin with [possible values: themes, effects, borders]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux list-clients`; the one that shows this pane when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help appearance
+exit 0 stdout
+Appearance: themes, effects and borders
+
+Usage: bmux appearance [OPTIONS] [section]
+
+Arguments:
+  [section]  What to begin with [possible values: themes, effects, borders]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux list-clients`; the one that shows this pane when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux theme --help
 exit 0 stdout
 Usage: bmux theme [OPTIONS] [COMMAND]
 
 Commands:
+  pick     Appearance: themes, effects and borders
   show     Show the theme in effect
   refresh  Refresh the selected theme from configuration and files
 
@@ -24115,6 +24173,7 @@ exit 0 stdout
 Usage: bmux theme [OPTIONS] [COMMAND]
 
 Commands:
+  pick     Appearance: themes, effects and borders
   show     Show the theme in effect
   refresh  Refresh the selected theme from configuration and files
 
@@ -24130,10 +24189,62 @@ exit 0 stdout
 Usage: bmux theme [OPTIONS] [COMMAND]
 
 Commands:
+  pick     Appearance: themes, effects and borders
   show     Show the theme in effect
   refresh  Refresh the selected theme from configuration and files
 
 Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux theme pick --help
+exit 0 stdout
+Appearance: themes, effects and borders
+
+Usage: bmux theme pick [OPTIONS] [section]
+
+Arguments:
+  [section]  What to begin with [possible values: themes, effects, borders]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux list-clients`; the one that shows this pane when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux theme pick -h
+exit 0 stdout
+Appearance: themes, effects and borders
+
+Usage: bmux theme pick [OPTIONS] [section]
+
+Arguments:
+  [section]  What to begin with [possible values: themes, effects, borders]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux list-clients`; the one that shows this pane when left out
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help theme pick
+exit 0 stdout
+Appearance: themes, effects and borders
+
+Usage: bmux theme pick [OPTIONS] [section]
+
+Arguments:
+  [section]  What to begin with [possible values: themes, effects, borders]
+
+Options:
+      --client <CLIENT>             The window, by its id in `bmux list-clients`; the one that shows this pane when left out
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)

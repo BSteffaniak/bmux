@@ -31,6 +31,9 @@ const RING: u16 = 2;
 /// Cells of a setting's name.
 const LABEL: u16 = 12;
 
+mod effects;
+mod touch;
+
 type Parts = Placed<Msg>;
 
 /// How much room there is.
@@ -199,6 +202,8 @@ pub fn draw(screen: &Screen, cx: &ViewCx) -> Element<Msg> {
     }
     let mut caret = if let Some(editor) = &screen.editor {
         draw_editor(screen, editor, &look, &frame, &mut parts)
+    } else if screen.section == Section::Effects {
+        effects::body(screen, &look, &frame, &mut parts)
     } else if screen.section == Section::Borders {
         borders(screen, &look, &frame, &mut parts)
     } else {
@@ -307,6 +312,7 @@ fn ground(look: &Palette, frame: &Frame, parts: &mut Parts) {
 fn section_note(screen: &Screen, section: Section) -> Option<usize> {
     match (section, &screen.gallery) {
         (Section::Themes, Some(gallery)) => Some(gallery.themes.len()),
+        (Section::Effects, _) => screen.effects.count(),
         _ => None,
     }
 }
@@ -614,26 +620,16 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
     // Among the borders it is a row of theirs.
     let switched = screen.section == Section::Themes;
     let mut y = high + 2;
-    let x = if screen.is_kept(entry) {
-        out.text(0, y, "● ", on(look.accent, bg))
-    } else {
-        0
-    };
-    let kind = if entry.name.is_empty() {
-        ""
-    } else if entry.own {
-        "yours"
-    } else {
-        "built in"
-    };
-    let end = out.text_before(inside.w, y, kind, on(look.faint, bg));
-    out.text_to(
-        x,
-        y,
-        end.saturating_sub(1),
-        &title(entry),
-        on(look.fg, bg).bold(),
-    );
+    if screen.section == Section::Effects {
+        parts.push((inside, out.done()));
+        let room = inside.h.saturating_sub(y + below + 1);
+        let at = Rect::new(inside.x, inside.y + y, inside.w, room);
+        effects::about(screen, look, at, parts);
+        let row = Rect::new(inside.x, inside.y + inside.h - below, inside.w, below);
+        place_buttons(&some, &places, look, row, parts);
+        return;
+    }
+    name_line(&mut out, y, inside.w, (screen.is_kept(entry), entry), look);
     y += 1;
     let about = if entry.name.is_empty() {
         "What your configuration file names"
@@ -692,6 +688,31 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
         below,
     );
     place_buttons(&some, &places, look, row, parts);
+}
+
+/// The name of a theme, marked when it is the kept one, and whose it is.
+fn name_line(out: &mut Paint, y: u16, w: u16, (kept, entry): (bool, &Entry), look: &Palette) {
+    let bg = look.raised;
+    let x = if kept {
+        out.text(0, y, "● ", on(look.accent, bg))
+    } else {
+        0
+    };
+    let kind = if entry.name.is_empty() {
+        ""
+    } else if entry.own {
+        "yours"
+    } else {
+        "built in"
+    };
+    let end = out.text_before(w, y, kind, on(look.faint, bg));
+    out.text_to(
+        x,
+        y,
+        end.saturating_sub(1),
+        &title(entry),
+        on(look.fg, bg).bold(),
+    );
 }
 
 /// The colors that say most about a look.
@@ -759,6 +780,10 @@ fn actions(screen: &Screen, entry: &Entry) -> Vec<Button<Msg>> {
         return some;
     }
     let mut some = vec![Button::new("Use this look", "⏎", Msg::Do(Command::Keep)).primary()];
+    if screen.section == Section::Effects {
+        some.extend(effects::actions(screen));
+        return some;
+    }
     if screen.section == Section::Borders {
         if screen.can(Command::Reset) {
             some.push(Button::new(
@@ -1295,6 +1320,32 @@ fn hint_row(hints: &[(&str, &str, Msg)], look: &Palette, under: Rgb, at: Rect, p
     }
 }
 
+fn effect_hints(screen: &Screen, frame: &Frame) -> Vec<(&'static str, &'static str, Msg)> {
+    let esc = Msg::Key("esc".to_owned(), NONE);
+    let keep = ("⏎", "keep", Msg::Do(Command::Keep));
+    let peek = ("^P", "peek", Msg::Do(Command::Hide));
+    if screen.effects.tuning {
+        return vec![
+            keep,
+            ("esc", "back", esc),
+            ("←→", "change", Msg::Nothing),
+            ("space", "on/off", Msg::Nothing),
+            ("⌫", "take back", Msg::Nothing),
+            ("shift ↑↓", "order", Msg::Nothing),
+            peek,
+        ];
+    }
+    let mut some = vec![keep, ("esc", "restore", esc)];
+    if screen.effects.possible() && frame.stage.is_none() {
+        some.extend([
+            ("^A", "add", Msg::Effects(super::effects::Msg::Add)),
+            ("^E", "adjust", Msg::Effects(super::effects::Msg::Tune)),
+        ]);
+    }
+    some.extend([peek, ("tab", "borders", Msg::Section(Section::Borders))]);
+    some
+}
+
 fn footer(screen: &Screen, look: &Palette, frame: &Frame, parts: &mut Parts) {
     let bg = look.bg;
     let at = frame.footer;
@@ -1332,6 +1383,8 @@ fn footer(screen: &Screen, look: &Palette, frame: &Frame, parts: &mut Parts) {
             ("^P", "peek", act(Command::Hide)),
             ("tab", "themes", Msg::Section(Section::Themes)),
         ]
+    } else if screen.section == Section::Effects {
+        effect_hints(screen, frame)
     } else {
         let mut some = vec![("⏎", "keep", act(Command::Keep)), ("esc", "restore", esc())];
         if frame.stage.is_none() {
@@ -1342,7 +1395,7 @@ fn footer(screen: &Screen, look: &Palette, frame: &Frame, parts: &mut Parts) {
         }
         some.extend([
             ("^P", "peek", act(Command::Hide)),
-            ("tab", "borders", Msg::Section(Section::Borders)),
+            ("tab", "effects", Msg::Section(Section::Effects)),
             ("^L", "dark/light", Msg::Nothing),
         ]);
         some

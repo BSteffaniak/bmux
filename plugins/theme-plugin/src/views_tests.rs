@@ -104,6 +104,8 @@ async fn serve(plugin: &ThemePlugin, context: NativeServiceContext) -> ServiceRe
         control_contract::appearance_v1::v1::dispatch(plugin, call, context).await
     } else if context.request.service.interface_id == "appearance-v2" {
         control_contract::appearance_v2::v1::dispatch(plugin, call, context).await
+    } else if context.request.service.interface_id == "appearance-v3" {
+        control_contract::appearance_v3::v1::dispatch(plugin, call, context).await
     } else {
         control_contract::theme_control_v1::v1::dispatch(plugin, call, context).await
     };
@@ -416,6 +418,8 @@ struct Capture {
     liveness: Mutex<BTreeMap<switchy_uuid::Uuid, bool>>,
     /// The shaders kept for each client.
     shaders: Mutex<BTreeMap<switchy_uuid::Uuid, Vec<u8>>>,
+    /// The stack chosen for each client.
+    chosen: Mutex<BTreeMap<switchy_uuid::Uuid, Vec<u8>>>,
 }
 impl bmux_plugin_sdk::WireEventSink for Capture {
     fn is_connected(&self, recipient: switchy_uuid::Uuid) -> Option<bool> {
@@ -441,6 +445,13 @@ impl bmux_plugin_sdk::WireEventSink for Capture {
                 .insert(recipient, payload);
             return Ok(());
         }
+        if kind == bmux_shaders_plugin_api::shaders_chosen_v1::STATE_KIND.as_str() {
+            self.chosen
+                .lock()
+                .expect("chosen")
+                .insert(recipient, payload);
+            return Ok(());
+        }
         assert_eq!(kind, crate::RUNTIME_APPEARANCE_STATE_KIND.as_str());
         self.values
             .lock()
@@ -455,6 +466,10 @@ impl bmux_plugin_sdk::WireEventSink for Capture {
         recipient: switchy_uuid::Uuid,
         kind: &str,
     ) -> Result<(), bmux_plugin_sdk::WireEventSinkError> {
+        if kind == bmux_shaders_plugin_api::shaders_chosen_v1::STATE_KIND.as_str() {
+            self.chosen.lock().expect("chosen").remove(&recipient);
+            return Ok(());
+        }
         if kind == bmux_shaders_plugin_api::shaders_theme_v1::STATE_KIND.as_str() {
             self.shaders.lock().expect("shaders").remove(&recipient);
             return Ok(());
@@ -855,10 +870,13 @@ fn an_expired_preview_with_no_owner_call_is_restored() {
 
 mod looks {
     use super::*;
+    use bmux_shaders_plugin_api::shaders_chosen_v1::{Choice, Chosen, ChosenShader};
+    use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
     use control_contract::appearance_v1::client::{DeleteThemeRequest, SaveThemeRequest};
     use control_contract::appearance_v1::{Draft, LineChange};
     use control_contract::appearance_v2::client::{KeepRequest, ShowRequest};
     use control_contract::appearance_v2::{Changes, Gallery};
+    use control_contract::appearance_v3 as v3;
     use control_contract::theme_control_v1::client::{BeginPreviewRequest, CancelPreviewRequest};
 
     fn preset(name: &str) -> ThemeSelection {
@@ -1003,6 +1021,144 @@ mod looks {
 
         keep(&plugin, &a, retro(), true);
         assert_eq!(sent(), 1, "kept");
+    }
+
+    /// One effect as the whole stack.
+    fn stack(shader: &str) -> Chosen {
+        Chosen {
+            on: true,
+            stack: vec![ChosenShader {
+                shader: ThemeShader {
+                    shader: shader.to_owned(),
+                    ..ThemeShader::default()
+                },
+                enabled: true,
+            }],
+            chosen_at: 1,
+        }
+    }
+
+    fn look_with(shader: &str) -> v3::Look {
+        v3::Look {
+            selection: preset("ember"),
+            changes: Changes::default(),
+            draft: None,
+            effects: Some(stack(shader)),
+        }
+    }
+
+    /// A theme plugin that has just started, with what it tells bterm's windows.
+    fn started() -> (ThemePlugin, Arc<Capture>) {
+        let capture = Arc::new(Capture::default());
+        let events = Arc::new(bmux_plugin::EventBus::new());
+        let plugin = ThemePlugin::with_runtime(events, capture.clone());
+        *plugin.activation_host.write().expect("host") = Some(crate::tests::routed_services(
+            bmux_plugin::test_support::test_service_router(),
+        ));
+        (plugin, capture)
+    }
+
+    /// The effects a window was told last.
+    fn told(capture: &Capture, window: &NativeServiceContext) -> Option<Chosen> {
+        let client = window.caller_client_id.expect("caller");
+        let sent = capture.chosen.lock().expect("chosen").get(&client).cloned();
+        let choice: Choice = serde_json::from_slice(&sent?).expect("choice");
+        choice.chosen
+    }
+
+    fn try_effect(plugin: &ThemePlugin, window: &NativeServiceContext, shader: &str) -> u64 {
+        let token = begin(plugin, window);
+        let request = v3::client::ShowRequest {
+            token,
+            look: look_with(shader),
+        };
+        let shown: Result<(), String> = invoke(plugin, window, "appearance-v3", "show", &request);
+        shown.expect("shown");
+        token
+    }
+
+    fn keep_effect(
+        plugin: &ThemePlugin,
+        window: &NativeServiceContext,
+        shader: &str,
+        window_only: bool,
+    ) {
+        let request = v3::client::KeepRequest {
+            token: begin(plugin, window),
+            look: look_with(shader),
+            window_only,
+        };
+        let kept: Result<Snapshot, String> =
+            invoke(plugin, window, "appearance-v3", "keep", &request);
+        kept.expect("kept");
+    }
+
+    /// Effects that are tried go again, with Esc and when the window is lost.
+    #[test]
+    fn effects_that_are_tried_are_put_back() {
+        let preferences = Preferences::default();
+        let _router = install_test_service_router(router(&preferences, &Arc::new(Mutex::new(0))));
+        let (plugin, capture) = started();
+        let (a, b) = (context(1), context(2));
+        for window in [&a, &b] {
+            current(&plugin, window);
+        }
+        let token = try_effect(&plugin, &a, "crt");
+        assert_eq!(told(&capture, &a), Some(stack("crt")));
+        assert_eq!(told(&capture, &b), None, "only where it is tried");
+        let request = CancelPreviewRequest { token };
+        let cancelled: Result<(), String> =
+            invoke(&plugin, &a, "theme-control-v1", "cancel-preview", &request);
+        cancelled.expect("cancelled");
+        assert_eq!(told(&capture, &a), None, "put back");
+
+        // Nobody is there to put it back.
+        try_effect(&plugin, &a, "crt");
+        let view = plugin.view(&host(&a)).expect("view");
+        block(async {
+            let mut preview = view.state.preview.lock().await;
+            preview.as_mut().expect("preview").expires_at = std::time::Instant::now();
+        });
+        let services =
+            crate::tests::routed_services(bmux_plugin::test_support::test_service_router());
+        block(expire_unattended_previews(&plugin.views, &services));
+        assert_eq!(told(&capture, &a), None, "the preview ran out");
+    }
+
+    /// Kept effects are part of the look: new windows have them, also after the server started
+    /// again, and a panel that knows of none leaves them.
+    #[test]
+    fn kept_effects_are_there_for_new_windows() {
+        let preferences = Preferences::default();
+        let _router = install_test_service_router(router(&preferences, &Arc::new(Mutex::new(0))));
+        let (plugin, capture) = started();
+        let (a, b) = (context(1), context(2));
+        for window in [&a, &b] {
+            current(&plugin, window);
+        }
+        keep_effect(&plugin, &a, "bloom", false);
+        for window in [&a, &b] {
+            assert_eq!(
+                told(&capture, window),
+                Some(stack("bloom")),
+                "all that follow"
+            );
+        }
+        keep_effect(&plugin, &b, "vignette", true);
+        assert_eq!(told(&capture, &b), Some(stack("vignette")));
+        assert_eq!(told(&capture, &a), Some(stack("bloom")));
+        // Older panels know no effects.
+        keep(&plugin, &a, (preset("ember"), thick()), false);
+        assert_eq!(told(&capture, &a), Some(stack("bloom")));
+
+        // The server starts again.
+        let (plugin, capture) = started();
+        let new = context(3);
+        current(&plugin, &new);
+        assert_eq!(told(&capture, &new), Some(stack("bloom")));
+        let window: Result<v3::Window, String> =
+            invoke(&plugin, &new, "appearance-v3", "window", &());
+        assert_eq!(window.expect("window").look.effects, Some(stack("bloom")));
     }
 
     #[test]

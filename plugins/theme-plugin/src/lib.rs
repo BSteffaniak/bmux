@@ -18,6 +18,7 @@ use bmux_plugin_sdk::{
     HostConnectionInfo, PromptEvent, PromptResponse, PromptValue, ServiceKind, StorageGetRequest,
     StorageKey,
 };
+use bmux_shaders_plugin_api::shaders_chosen_v1::Chosen;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -42,6 +43,10 @@ pub mod control_contract {
             attach_input: {
                 schema: ::bmux_attach_input_protocol::export_schema,
                 crate_path: ::bmux_attach_input_protocol,
+            },
+            shaders: {
+                schema: ::bmux_shaders_plugin_api::export_schema,
+                crate_path: ::bmux_shaders_plugin_api,
             },
             theme_settings: {
                 schema: ::bmux_theme_plugin_api::export_schema,
@@ -1082,6 +1087,8 @@ struct ResolvedTheme {
     appearance: RuntimeAppearance,
     /// The ANSI colors the theme writes; empty when it writes none.
     palette: Vec<String>,
+    /// The shaders chosen instead of those the theme and a window's configuration ask for.
+    effects: Option<Chosen>,
     plugins: BTreeMap<String, bmux_toml::Value>,
     settings: ThemeSettingsConfig,
 }
@@ -2382,6 +2389,7 @@ fn resolve_theme_stack(catalog: &[ThemeCatalogEntry], stack: &[String]) -> Optio
         configured_provider_settings: BTreeMap::new(),
         appearance,
         palette: stack_palette(stack.iter().filter_map(|name| theme_by_name(catalog, name))),
+        effects: None,
         plugins,
         settings: theme_settings,
     })
@@ -2528,6 +2536,7 @@ fn resolve_split_theme_stack(
         configured_provider_settings: BTreeMap::new(),
         appearance,
         palette,
+        effects: None,
         plugins,
         settings: theme_settings,
     })
@@ -3198,7 +3207,7 @@ mod tests {
             move |caller, client, capability, kind, interface, operation, payload| {
                 if capability == "bmux.storage" && operation == "get" {
                     let request: StorageGetRequest = decode_service_message(&payload)?;
-                    if request.key.as_str() == "border_changes" {
+                    if ["border_changes", "chosen_effects"].contains(&request.key.as_str()) {
                         return encode_service_message(&StorageGetResponse { value: None });
                     }
                 }

@@ -9,13 +9,15 @@
 //! A client that loses its connection comes back as another window to the server, which gives it
 //! the look of all windows. If this one had kept a look of its own, the task keeps it again.
 
+mod effects;
 mod mini;
 mod screen;
 #[cfg(test)]
 mod tests;
 mod view;
 
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bmux_attach_input_protocol::kept::{KeptPresentation, follow_state};
@@ -27,26 +29,36 @@ use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::rt::time::sleep;
 use bmux_plugin_ui::{Mount, MountedUi, UiHandle};
 use bmux_plugin_ui_kit::Palette;
+use bmux_shaders_plugin_api::shaders_chosen_v1::Chosen;
+use bmux_shaders_plugin_api::shaders_types::Report;
+use bmux_shaders_plugin_api::shaders_watch_v1::{self as shaders, Look as Effect};
 use switchy_async::sync::{Notify, mpsc};
 use switchy_log::warn;
 
 use crate::control_contract::appearance_v1::client as themes;
-use crate::control_contract::appearance_v2::{Gallery, Window, client as looks};
+use crate::control_contract::appearance_v2::{Gallery, client as galleries};
+use crate::control_contract::appearance_v3::{self, Window, client as looks};
 use crate::control_contract::theme_control_v1::client as control;
 use crate::{
     CONFIGURED_SELECTION, PendingRestores, PickerControl, PickerInputs, PickerPreviewGuard,
     PickerTransport,
 };
+pub use screen::Section;
 use screen::{Ask, Look, Screen};
 
 /// The window follows this long after the last change, so that passing by a look costs nothing.
 const SETTLE: Duration = Duration::from_millis(70);
 /// While changes keep coming, as from a slider being dragged, it follows this often.
 const AT_LEAST: Duration = Duration::from_millis(250);
+/// A slider of an effect is followed about as often as windows draw.
+const SMOOTH: Duration = Duration::from_millis(16);
 /// Well within the 30 seconds that the server waits for the next.
 const RENEW: Duration = Duration::from_secs(5);
 /// Colors announced later than this after a look was shown are not that look's.
 const ANNOUNCED: Duration = Duration::from_millis(500);
+/// A question about the window's effects that got no answer is asked again after this, so often.
+const AGAIN: Duration = Duration::from_secs(1);
+const MISSED: u8 = 3;
 /// A fade between two themes: its steps, and how long each is shown.
 const FADE_STEPS: u8 = 6;
 const FADE_STEP: Duration = Duration::from_millis(27);
@@ -65,6 +77,27 @@ enum Event {
     /// The window's colors were announced: also the first thing a new connection does.
     Themed,
     Ask(Ask),
+    /// The window said what it draws, or that it draws no shaders.
+    Drawn(Result<Option<Report>, String>),
+    /// It said which shaders it has.
+    Effects(Result<Vec<Effect>, String>),
+}
+
+/// An answer that is waited for beside everything else. Never locked: the mutex only lets others
+/// look at who waits for it.
+type Answer<T> = Option<Mutex<Pin<Box<dyn Future<Output = Result<T, String>> + Send>>>>;
+
+/// The answer waited for; never, when there is none.
+async fn answered<T>(answer: &mut Answer<T>) -> Result<T, String> {
+    match answer {
+        Some(coming) => {
+            let coming = coming.get_mut().unwrap_or_else(PoisonError::into_inner);
+            let came = coming.as_mut().await;
+            *answer = None;
+            came
+        }
+        None => std::future::pending().await,
+    }
 }
 
 /// The panel of one attachment, taken down when dropped.
@@ -99,7 +132,12 @@ impl Shown {
             window: None,
             themed: Arc::clone(&themed),
             shown: switchy_time::Instant::now(),
+            leased: switchy_time::Instant::now(),
             preview: None,
+            last: None,
+            drawn: None,
+            missed: 0,
+            effects: None,
             pending,
         };
         (
@@ -113,7 +151,7 @@ impl Shown {
     }
 
     /// Open the panel; when it is open already, bring it back into sight.
-    pub fn open(&self, opened: Opened) {
+    pub fn open(&self, opened: Opened, section: Option<Section>) {
         let mut first = false;
         self.screen.update(|screen| {
             first = !screen.open;
@@ -121,6 +159,9 @@ impl Shown {
                 screen.show();
             } else {
                 screen.hidden = false;
+            }
+            if let Some(section) = section {
+                screen.turn(section);
             }
         });
         if first {
@@ -153,6 +194,14 @@ impl Shown {
             }
         })
     }
+}
+
+/// The section that a command's arguments name.
+pub fn section_named(arguments: &[String]) -> Option<Section> {
+    Section::ALL.into_iter().find(|section| {
+        let name = section.key();
+        arguments.iter().any(|argument| argument == name)
+    })
 }
 
 /// Whether the terminal is at the other end of an ssh connection. Such a one takes everything at
@@ -225,7 +274,16 @@ struct Work {
     themed: Arc<Notify>,
     /// When the window was last given a look: it is announced right after.
     shown: switchy_time::Instant,
+    /// When the server last heard of the preview.
+    leased: switchy_time::Instant,
     preview: Option<Preview>,
+    /// The look the window was given last.
+    last: Option<Look>,
+    /// What the window draws, as soon as that changes, while its effects are on show.
+    drawn: Answer<Option<Report>>,
+    /// How often in a row there was no answer to that.
+    missed: u8,
+    effects: Answer<Vec<Effect>>,
     pending: PendingRestores,
 }
 
@@ -254,7 +312,9 @@ impl Work {
                 },
                 () = self.themed.notified(), if self.window.is_some() => Some(Event::Themed),
                 () = sleep(left), if waiting.is_some() => None,
-                () = sleep(RENEW), if self.preview.is_some() && waiting.is_none() => {
+                drawn = answered(&mut self.drawn) => Some(Event::Drawn(drawn)),
+                effects = answered(&mut self.effects) => Some(Event::Effects(effects)),
+                () = sleep(RENEW.saturating_sub(self.leased.elapsed())), if self.preview.is_some() && waiting.is_none() => {
                     self.renew().await;
                     continue;
                 }
@@ -273,12 +333,26 @@ impl Work {
                 }
                 Some(Event::Ask(Ask::Show(look))) => {
                     let now = switchy_time::Instant::now();
+                    // Only effects are drawn anew at once: the theme stays.
+                    let quick = self.last.as_ref().is_some_and(|last| {
+                        let same = Look {
+                            effects: look.effects.clone(),
+                            ..last.clone()
+                        };
+                        same == look && last.effects != look.effects
+                    });
                     if waiting.is_none() {
-                        latest = now + AT_LEAST;
+                        latest = now + if quick { SMOOTH } else { AT_LEAST };
                     }
                     settled = now + SETTLE;
                     waiting = Some(look);
                 }
+                Some(Event::Ask(Ask::Effects)) => self.watch(None, Duration::ZERO),
+                Some(Event::Drawn(drawn)) => self.drew(drawn),
+                Some(Event::Effects(Ok(effects))) => self.screen.update(|screen| {
+                    screen.effects.take_looks(effects);
+                }),
+                Some(Event::Effects(Err(error))) => self.fail(error),
                 // It brings its own look, or ends the preview.
                 Some(Event::Ask(ask @ (Ask::Keep(_) | Ask::Save { .. } | Ask::Restore))) => {
                     waiting = None;
@@ -309,6 +383,68 @@ impl Work {
             .ok_or_else(|| "the panel is closed".to_owned())
     }
 
+    /// Have the window say what it draws once that is not `seen`; the first time, also which
+    /// shaders it has.
+    fn watch(&mut self, seen: Option<u64>, after: Duration) {
+        let Ok(control) = self.control() else {
+            return;
+        };
+        let mut own = PickerControl {
+            transport: control.transport.clone(),
+        };
+        self.drawn = Some(Mutex::new(Box::pin(async move {
+            if !after.is_zero() {
+                sleep(after).await;
+            }
+            shaders::client::watch(&mut own, seen).await.map_err(text)
+        })));
+        if seen.is_none() {
+            let mut own = control;
+            self.effects = Some(Mutex::new(Box::pin(async move {
+                shaders::client::looks(&mut own).await.map_err(text)
+            })));
+        }
+    }
+
+    /// Whether the panel shows the window's effects.
+    fn shows_effects(&self) -> bool {
+        self.screen
+            .read(|screen| screen.open && screen.section == Section::Effects)
+            .unwrap_or(false)
+    }
+
+    fn drew(&mut self, drawn: Result<Option<Report>, String>) {
+        // An answer that is lost or late says nothing about the window: it is asked again, until
+        // that has failed a few times.
+        let known = self.screen.read(|screen| {
+            let report = screen.effects.report();
+            report.map(|report| report.revision)
+        });
+        if let (Err(error), Some(Some(seen))) = (&drawn, known)
+            && self.missed < MISSED
+        {
+            warn!(%error, "the window did not say what it draws");
+            self.missed += 1;
+            if self.shows_effects() {
+                self.watch(Some(seen), AGAIN);
+            }
+            return;
+        }
+        self.missed = 0;
+        // Without the shaders plugin no window draws any.
+        let drawn = drawn
+            .inspect_err(|error| warn!(%error, "the window's shaders are not known"))
+            .ok()
+            .flatten();
+        let seen = drawn.as_ref().map(|report| report.revision);
+        self.screen
+            .update_if(|screen| screen.effects.take_report(drawn) && screen.open);
+        // Nothing is asked while nobody looks, nor of a window that draws none.
+        if seen.is_some() && self.shows_effects() {
+            self.watch(seen, Duration::ZERO);
+        }
+    }
+
     async fn ask_window(&self) -> Result<Window, String> {
         looks::window(&mut self.control()?).await.map_err(text)?
     }
@@ -324,9 +460,10 @@ impl Work {
             return false;
         };
         let before = self.window.replace(Known {
-            own: now
-                .window_only
-                .then(|| Look::kept(&now.selection, now.changes, true)),
+            own: now.window_only.then(|| {
+                let look = now.look;
+                Look::kept(&look.selection, look.changes, look.effects, true)
+            }),
             id: now.id,
             transport: control.transport,
         });
@@ -346,13 +483,16 @@ impl Work {
             }
             if self.opened.is_some() {
                 match self.gallery().await {
-                    Ok(gallery) => self.screen.update(|screen| {
-                        screen.take(gallery, true);
+                    Ok((gallery, effects)) => self.screen.update(|screen| {
+                        screen.take(gallery, effects, true);
                         // To be seen, if only the window is looked at.
                         screen.hidden = false;
                         screen.tell("Connected again, with the look from before", false);
                     }),
                     Err(error) => self.fail(error),
+                }
+                if self.shows_effects() {
+                    self.watch(None, Duration::ZERO);
                 }
             }
         }
@@ -389,19 +529,33 @@ impl Work {
         self.window = None;
         self.look_after_window().await;
         match self.gallery().await {
-            Ok(gallery) => self.screen.update(|screen| screen.take(gallery, true)),
+            Ok((gallery, effects)) => {
+                self.screen
+                    .update(|screen| screen.take(gallery, effects, true));
+            }
             Err(error) => self.fail(error),
+        }
+        if self.shows_effects() {
+            self.watch(None, Duration::ZERO);
         }
     }
 
-    async fn gallery(&self) -> Result<Gallery, String> {
-        looks::gallery(&mut self.control()?).await.map_err(text)?
+    /// The gallery, and the shaders the window has kept.
+    async fn gallery(&self) -> Result<(Gallery, Option<Chosen>), String> {
+        let gallery = galleries::gallery(&mut self.control()?)
+            .await
+            .map_err(text)??;
+        let window = self.ask_window().await?;
+        Ok((gallery, window.look.effects))
     }
 
     /// Read the gallery again, leaving the look on show.
     async fn read(&self) {
         match self.gallery().await {
-            Ok(gallery) => self.screen.update(|screen| screen.take(gallery, false)),
+            Ok((gallery, effects)) => {
+                self.screen
+                    .update(|screen| screen.take(gallery, effects, false));
+            }
             Err(error) => self.fail(error),
         }
     }
@@ -440,18 +594,14 @@ impl Work {
     async fn show(&mut self, look: &Look) {
         let shown = async {
             let token = self.token().await?;
-            looks::show(
-                &mut self.control()?,
-                token,
-                look.selection(),
-                look.changes.clone(),
-                look.draft.clone(),
-            )
-            .await
-            .map_err(text)?
+            looks::show(&mut self.control()?, token, wire(look))
+                .await
+                .map_err(text)?
         };
         let shown = shown.await;
         self.shown = switchy_time::Instant::now();
+        self.leased = self.shown;
+        self.last = Some(look.clone());
         if let Err(error) = shown {
             self.ended(error).await;
         }
@@ -461,6 +611,7 @@ impl Work {
         let Some(preview) = &self.preview else {
             return;
         };
+        self.leased = std::time::Instant::now();
         let renewed = match self.control() {
             Ok(mut control) => control::renew_preview(&mut control, preview.token)
                 .await
@@ -490,6 +641,7 @@ impl Work {
     async fn carry_out(&mut self, ask: Ask) {
         match ask {
             Ask::Show(look) => self.show(&look).await,
+            Ask::Effects => self.watch(None, Duration::ZERO),
             Ask::Restore => {
                 if self.restore().await {
                     self.report(Some("preview restored"));
@@ -499,7 +651,7 @@ impl Work {
             Ask::Keep(look) => match self.keep(&look).await {
                 Ok(()) => {
                     self.screen.update(Screen::done);
-                    self.report(None);
+                    self.report(kept_note(&look).as_deref());
                     self.settings_of(&look).await;
                     self.close();
                 }
@@ -556,15 +708,9 @@ impl Work {
 
     async fn keep(&mut self, look: &Look) -> Result<(), String> {
         let token = self.token().await?;
-        let kept = looks::keep(
-            &mut self.control()?,
-            token,
-            look.selection(),
-            look.changes.clone(),
-            look.window_only,
-        )
-        .await
-        .map_err(text);
+        let kept = looks::keep(&mut self.control()?, token, wire(look), look.window_only)
+            .await
+            .map_err(text);
         // The answer says that the preview ended, whether the look was kept or not. Without one,
         // the guard sees to it.
         if let Some(mut preview) = self.preview.take()
@@ -581,6 +727,9 @@ impl Work {
 
     fn close(&mut self) {
         self.opened = None;
+        self.last = None;
+        self.drawn = None;
+        self.effects = None;
         self.forget_window();
     }
 
@@ -624,8 +773,33 @@ impl Work {
     }
 }
 
+fn wire(look: &Look) -> appearance_v3::Look {
+    appearance_v3::Look {
+        selection: look.selection(),
+        changes: look.changes.clone(),
+        draft: look.draft.clone(),
+        effects: look.effects.clone(),
+    }
+}
+
 // By value, for `map_err`.
 #[allow(clippy::needless_pass_by_value)]
 fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+/// What a kept look says beside its theme's name; nothing when that is all of it.
+fn kept_note(look: &Look) -> Option<String> {
+    let effects = look.effects.as_ref().map(|chosen| {
+        let drawn = chosen.stack.iter().filter(|one| chosen.on && one.enabled);
+        let names: Vec<_> = drawn.map(|one| effects::name(&one.shader.shader)).collect();
+        if names.is_empty() {
+            return "no effects".to_owned();
+        }
+        // It travels quoted, as an argument.
+        format!("with {}", names.join(", ")).replace(['"', '\\'], "")
+    });
+    let window = look.window_only.then(|| "only this window".to_owned());
+    let said: Vec<_> = effects.into_iter().chain(window).collect();
+    (!said.is_empty()).then(|| said.join(", "))
 }

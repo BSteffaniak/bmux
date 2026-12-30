@@ -5,31 +5,37 @@
 //! and brings it to every view that follows the default, at once and without a call from its
 //! client; a view that kept a look of its own stays as it is.
 
-use super::{ThemePlugin, View, default_snapshot, select_default};
+use super::{Own, ThemePlugin, View, default_snapshot, select_default};
 use crate::control_contract::appearance_v1::{self, Draft};
-use crate::control_contract::appearance_v2::{Changes, Entry, Gallery, Window};
+use crate::control_contract::appearance_v2::{self, Changes, Entry, Gallery};
+use crate::control_contract::appearance_v3::{Look, Window};
 use crate::control_contract::provides::appearance_v1::v1::AppearanceV1;
 use crate::control_contract::provides::appearance_v2::v1::AppearanceV2;
+use crate::control_contract::provides::appearance_v3::v1::AppearanceV3;
 use crate::control_contract::theme_control_v1::Snapshot;
 use crate::looks::{self, Overrides};
-use crate::panel::{Opened, Shown};
+use crate::panel::{Opened, Section, Shown};
 use crate::{
     NativeCommandContext, Ports, ThemeHost, ThemeSelection, load_theme_catalog,
     resolve_live_selection,
 };
 use bmux_attach_input_protocol::kept::KeptPresentation;
+use bmux_clients_plugin_api::clients_run_v1;
 use bmux_plugin_sdk::author::{self, Activation, Call};
-use std::sync::{Arc, PoisonError};
+use bmux_shaders_plugin_api::shaders_chosen_v1::{Choice, Chosen};
 use switchy_thread::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+use switchy_uuid::Uuid;
 
 impl View {
-    /// Take the border changes of all windows again.
+    /// Take the changes and shaders of all windows again.
     pub(super) fn forget_changes(&self, host: &mut ThemeHost) {
         self.set_changes(None);
         host.look.borders = None;
+        host.look.effects = None;
     }
 
-    fn set_changes(&self, changes: Option<Changes>) {
+    fn set_changes(&self, changes: Option<Own>) {
         *self.changes.lock().unwrap_or_else(PoisonError::into_inner) = changes;
     }
 
@@ -116,21 +122,45 @@ impl ThemePlugin {
         &self,
         host: &ThemeHost,
         selection: ThemeSelection,
-        changes: Changes,
+        Own { changes, effects }: Own,
     ) -> Result<(), String> {
         let default = Arc::clone(&self.default);
         host.blocking("theme-make-default", move |host| {
-            let before = looks::stored_changes(host);
+            let before = (looks::stored_changes(host), looks::stored_effects(host));
             looks::store_changes(host, &changes)?;
+            if before.1 != effects
+                && let Err(error) = looks::store_effects(host, effects)
+            {
+                looks::store_changes(host, &before.0)?;
+                return Err(error);
+            }
             let kept = default_snapshot(&default, host)
                 .and_then(|now| select_default(&default, host, now.revision, selection));
             if let Err(error) = kept {
-                looks::store_changes(host, &before)?;
+                looks::store_changes(host, &before.0)?;
+                looks::store_effects(host, before.1)?;
                 return Err(error);
             }
             Ok(())
         })
         .await?
+    }
+
+    /// A look from a caller that knows of no shaders: those stay.
+    async fn with_kept_effects(
+        &self,
+        cx: &Call,
+        selection: ThemeSelection,
+        changes: Changes,
+        draft: Option<Draft>,
+    ) -> author::Result<Result<Look, String>> {
+        let kept = AppearanceV3::window(self, cx).await?;
+        Ok(kept.map(|kept| Look {
+            selection,
+            changes,
+            draft,
+            effects: kept.look.effects,
+        }))
     }
 
     /// Border changes from a caller that does not know of the panes' colors: those stay.
@@ -173,6 +203,7 @@ impl ThemePlugin {
         cx: &Call,
         context: &NativeCommandContext,
         (prompt, actions): Ports,
+        section: Option<Section>,
     ) -> author::Result<i32> {
         // The panel outlives this command, and with it the command's host.
         let context = context.clone();
@@ -192,10 +223,43 @@ impl ThemePlugin {
             })
             .await??;
         self.panel
-            .with(|panel| panel.open(opened))
+            .with(|panel| panel.open(opened, section))
             .ok_or_else(|| author::Error::unavailable("the appearance panel is closed"))?;
         Ok(crate::EXIT_OK)
     }
+}
+
+/// Open the panel in the window a command line was typed in, or in the one it names.
+pub(super) async fn open_in_window(cx: &Call, arguments: &[String]) -> author::Result<i32> {
+    let mut client = None;
+    let mut others = Vec::new();
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        let named = match argument.strip_prefix("--client") {
+            Some("") => arguments.next().map(String::as_str),
+            Some(rest) => rest.strip_prefix('='),
+            None => {
+                others.push(argument.clone());
+                continue;
+            }
+        };
+        let id = named.and_then(|named| named.parse::<Uuid>().ok());
+        client = Some(id.ok_or_else(|| {
+            author::Error::failed("--client takes the id of a window; see `bmux list-clients`")
+        })?);
+    }
+    let pane = switchy_env::var("BMUX_PANE_ID").ok();
+    let pane = pane.and_then(|pane| pane.parse().ok());
+    let mut host = cx
+        .host()
+        .cloned()
+        .ok_or_else(|| author::Error::unavailable("no bmux server is reachable"))?;
+    let (plugin, command) = ("bmux.theme".to_owned(), "pick-theme".to_owned());
+    clients_run_v1::client::run(&mut host, client, pane, plugin, command, others)
+        .await
+        .map_err(|error| author::Error::unavailable(error.to_string()))?
+        .map_err(author::Error::failed)?;
+    Ok(crate::EXIT_OK)
 }
 
 fn without_palette(entry: Entry) -> appearance_v1::Entry {
@@ -290,26 +354,13 @@ impl AppearanceV2 for ThemePlugin {
         Ok(gallery)
     }
 
-    async fn window(&self, cx: &Call) -> author::Result<Result<Window, String>> {
-        let (view, host, _operation) = self.enter_control(cx).await?;
-        let current = view
-            .state
-            .current(&host)
-            .await
-            .map_err(author::Error::failed)?;
-        let own = host.look.borders.clone();
-        let changes = match own {
-            Some(changes) => Ok(changes),
-            None => host
-                .blocking("theme-border-changes", looks::stored_changes)
-                .await
-                .map_err(author::Error::failed),
-        }?;
-        Ok(Ok(Window {
-            id: view.owner.to_string(),
-            window_only: view.explicit.load(Ordering::Acquire),
-            selection: current.selection,
-            changes,
+    async fn window(&self, cx: &Call) -> author::Result<Result<appearance_v2::Window, String>> {
+        let window = AppearanceV3::window(self, cx).await?;
+        Ok(window.map(|window| appearance_v2::Window {
+            id: window.id,
+            window_only: window.window_only,
+            selection: window.look.selection,
+            changes: window.look.changes,
         }))
     }
 
@@ -321,15 +372,13 @@ impl AppearanceV2 for ThemePlugin {
         changes: Changes,
         draft: Option<Draft>,
     ) -> author::Result<Result<(), String>> {
-        if let Err(error) = looks::check_changes(&changes) {
-            return Ok(Err(error));
+        match self
+            .with_kept_effects(cx, selection, changes, draft)
+            .await?
+        {
+            Ok(look) => AppearanceV3::show(self, cx, token, look).await,
+            Err(error) => Ok(Err(error)),
         }
-        let (view, mut host, _operation) = self.enter_control(cx).await?;
-        host.look.borders = Some(changes);
-        host.look.draft = draft;
-        let result = view.state.preview_theme(&host, token, &selection).await;
-        view.publish().await;
-        Ok(result)
     }
 
     async fn keep(
@@ -340,14 +389,92 @@ impl AppearanceV2 for ThemePlugin {
         changes: Changes,
         window_only: bool,
     ) -> author::Result<Result<Snapshot, String>> {
-        if let Err(error) = looks::check_changes(&changes) {
+        match self.with_kept_effects(cx, selection, changes, None).await? {
+            Ok(look) => AppearanceV3::keep(self, cx, token, look, window_only).await,
+            Err(error) => Ok(Err(error)),
+        }
+    }
+}
+
+fn check(look: &Look) -> Result<(), String> {
+    looks::check_changes(&look.changes)?;
+    looks::check_effects(look.effects.as_ref())
+}
+
+/// What all windows have that keep nothing of their own.
+fn shared(host: &ThemeHost) -> (Changes, Option<Chosen>) {
+    (looks::stored_changes(host), looks::stored_effects(host))
+}
+
+impl AppearanceV3 for ThemePlugin {
+    async fn window(&self, cx: &Call) -> author::Result<Result<Window, String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let current = view
+            .state
+            .current(&host)
+            .await
+            .map_err(author::Error::failed)?;
+        let own = host.look.borders.clone().zip(host.look.effects.clone());
+        let own = own.map(|(changes, effects)| (changes, effects.chosen));
+        let (changes, effects) = match own {
+            Some(own) => own,
+            None => host
+                .blocking("theme-changes", shared)
+                .await
+                .map_err(author::Error::failed)?,
+        };
+        Ok(Ok(Window {
+            id: view.owner.to_string(),
+            window_only: view.explicit.load(Ordering::Acquire),
+            look: Look {
+                selection: current.selection,
+                changes,
+                draft: None,
+                effects,
+            },
+        }))
+    }
+
+    async fn show(&self, cx: &Call, token: u64, look: Look) -> author::Result<Result<(), String>> {
+        if let Err(error) = check(&look) {
+            return Ok(Err(error));
+        }
+        let (view, mut host, _operation) = self.enter_control(cx).await?;
+        host.look.borders = Some(look.changes);
+        host.look.effects = Some(Choice {
+            chosen: look.effects,
+        });
+        host.look.draft = look.draft;
+        let shown = view
+            .state
+            .preview_theme(&host, token, &look.selection)
+            .await;
+        view.publish().await;
+        Ok(shown)
+    }
+
+    async fn keep(
+        &self,
+        cx: &Call,
+        token: u64,
+        look: Look,
+        window_only: bool,
+    ) -> author::Result<Result<Snapshot, String>> {
+        if let Err(error) = check(&look) {
             return Ok(Err(error));
         }
         let (view, mut host, operation) = self.enter_control(cx).await?;
-        host.look.borders = Some(changes.clone());
+        let own = Own {
+            changes: look.changes,
+            effects: look.effects,
+        };
+        host.look.borders = Some(own.changes.clone());
+        host.look.effects = Some(Choice {
+            chosen: own.effects.clone(),
+        });
         let kept = view
             .state
-            .confirm_preview(&host, token, selection.clone())
+            .confirm_preview(&host, token, look.selection.clone())
             .await;
         let result = match kept {
             Ok(snapshot) => {
@@ -355,13 +482,13 @@ impl AppearanceV2 for ThemePlugin {
                 let shared = if window_only {
                     Ok(false)
                 } else {
-                    self.make_default(&host, selection, changes.clone())
+                    self.make_default(&host, look.selection, own.clone())
                         .await
                         .map(|()| true)
                 };
                 let follows = matches!(shared, Ok(true));
                 view.explicit.store(!follows, Ordering::Release);
-                view.set_changes((!follows).then_some(changes));
+                view.set_changes((!follows).then_some(own));
                 shared.map(|_| snapshot).map_err(|error| {
                     format!("this window has it, but it could not be saved for the others: {error}")
                 })

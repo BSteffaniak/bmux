@@ -223,6 +223,46 @@ impl Mini {
         r as u32 * 299 + g as u32 * 587 + b as u32 * 114 > 140_000
     }
 
+    /// As a screen that has one color for everything shows it.
+    pub fn tinted(mut self, tint: Rgb) -> Self {
+        let glow = |color: Rgb| {
+            let [red, green, blue] = color.to_unit();
+            let light = 0.299f64.mul_add(red, 0.587f64.mul_add(green, 0.114 * blue));
+            // Dark is not quite black there.
+            mix(tint, Rgb::BLACK, light.mul_add(0.93, 0.07))
+        };
+        for color in [
+            &mut self.fg,
+            &mut self.bg,
+            &mut self.cursor,
+            &mut self.selection,
+            &mut self.bar,
+            &mut self.bar_text,
+            &mut self.tab,
+            &mut self.mode,
+            &mut self.good,
+            &mut self.bad,
+        ] {
+            *color = glow(*color);
+        }
+        for line in [
+            &mut self.borders.focused,
+            &mut self.borders.unfocused,
+            &mut self.borders.zoomed,
+        ] {
+            for text in [
+                &mut line.color,
+                &mut line.gradient_from,
+                &mut line.gradient_to,
+            ] {
+                if let Some(own) = color(text) {
+                    *text = glow(own).to_hex();
+                }
+            }
+        }
+        self
+    }
+
     /// Paint it over `rect`.
     pub fn draw(&self, out: &mut Paint, rect: Rect) {
         if rect.w < 4 || rect.h < 2 {

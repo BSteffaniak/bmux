@@ -4,6 +4,7 @@ plugin bmux.theme version 1;
 
 import theme_settings = bmux.theme_settings;
 import attach_input = bmux.attach_input;
+import shaders = bmux.shaders;
 
 capability THEME_CONTROL = bmux.theme.write;
 capability THEME_READ = bmux.theme.read;
@@ -251,6 +252,33 @@ interface appearance-v2 {
     command keep(token: u64, selection: theme-control-v1.selection, changes: changes, window-only: bool) -> result<theme-control-v1.snapshot, string>;
 }
 
+// appearance-v2's looks with the shaders chosen for them. Its gallery is that
+// of appearance-v2.
+@capability(THEME_CONTROL)
+@access(manage)
+interface appearance-v3 {
+    record look {
+        selection: theme-control-v1.selection,
+        changes: appearance-v2.changes,
+        draft: appearance-v1.draft?,
+        // Instead of the stack of a window's configuration and the theme's.
+        // Nobody chose while there is nothing.
+        effects: shaders.chosen?,
+    }
+
+    // What a window has kept, whatever it is trying now.
+    record window {
+        // As appearance-v1's.
+        id: string,
+        window-only: bool,
+        look: look,
+    }
+
+    @access(observe) command window() -> result<window, string>;
+    @access(input) command show(token: u64, look: look) -> result<unit, string>;
+    command keep(token: u64, look: look, window-only: bool) -> result<theme-control-v1.snapshot, string>;
+}
+
 /// What `bmux.theme` provides to and requires from the host and other plugins.
 world theme {
     provide theme-state;
@@ -258,20 +286,27 @@ world theme {
     provide theme-control-v1;
     provide appearance-v1;
     provide appearance-v2;
+    provide appearance-v3;
     // Keys and the pointer on the panel in each attached client.
     provide capability bmux.theme.panel;
     require capability bmux.storage;
     require capability bmux.decoration.write;
+    // Opens the panel for a command line, in the window it was typed in.
+    require optional capability bmux.clients.write;
     // External settings providers (`external = true` in a theme's
     // `[settings.providers.<id>]`); themes without one need no provider.
     require optional theme_settings.theme-settings-form;
     require optional theme_settings.theme-settings-commands;
+    // What a window that draws shaders draws, for the panel's effects.
+    require optional shaders.shaders-watch-v1;
 
     provide feature bmux.theme;
     require plugin bmux.decoration ">=0.0.1-alpha.0";
     publish "bmux.runtime/appearance" state;
     // What `[plugins."bmux.shaders"]` of the theme asks windows to draw.
     publish "bmux.shaders/shaders-theme-v1" state;
+    // The stack chosen in the Appearance panel.
+    publish "bmux.shaders/shaders-chosen-v1" state;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──
@@ -288,12 +323,15 @@ component {
 contribute attach_input.presentation@1 { order: 80 }
 
 // The picker outlives the command that opens it, so it runs on the
-// attachment's kept instance and is joined by that activation.
-cli-command pick-theme "Appearance: themes and borders" {
-    path theme pick;
+// attachment's kept instance and is joined by that activation. From a command
+// line it opens in the window that shows the pane.
+cli-command pick-theme "Appearance: themes, effects and borders" {
+    path appearance;
+    alias theme pick;
     execution caller-process;
     host-instance;
-    hidden;
+    positional 0 section: choice values("themes", "effects", "borders") summary "What to begin with";
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux list-clients`; the one that shows this pane when left out";
 }
 
 cli-command show-theme "Show the theme in effect" {

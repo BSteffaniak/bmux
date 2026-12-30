@@ -12,10 +12,12 @@ use bmux_clients_plugin_api::clients_watching_v1::{self, Watching};
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::HostConnectionInfo;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_shaders_plugin_api::shaders_chosen_v1::{self, Choice, Chosen};
 use bmux_shaders_plugin_api::shaders_theme_v1::{self, ThemeShaders};
 use control_contract::appearance_v2::Changes;
 use control_contract::provides::appearance_v1::v1::AppearanceV1;
 use control_contract::provides::appearance_v2::v1::AppearanceV2;
+use control_contract::provides::appearance_v3::v1::AppearanceV3;
 use control_contract::provides::theme_control_v1::v1::ThemeControlV1;
 use control_contract::provides::theme_state::v1::ThemeState;
 use control_contract::provides::theme_state_v2::v1::ThemeStateV2;
@@ -83,6 +85,20 @@ fn slot_mut<T>(
         .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
 }
 
+/// The changes to a theme and the shaders that a view keeps for itself.
+#[derive(Clone)]
+struct Own {
+    changes: Changes,
+    effects: Option<Chosen>,
+}
+
+/// What a client was told of shaders.
+#[derive(Default)]
+struct ShaderNews {
+    theme: ThemeShaders,
+    choice: Choice,
+}
+
 struct View {
     // Serializes initialization, mutation, expiry, and effective queries for
     // this view only, across the decoration calls they make.
@@ -99,14 +115,14 @@ struct View {
     /// [`View::close`], so a closed view is never retained again.
     published: Mutex<Option<super::RuntimeAppearance>>,
     /// The shaders last delivered, under the same lock's order: taken after it.
-    published_shaders: Mutex<ThemeShaders>,
+    published_shaders: Mutex<ShaderNews>,
     explicit: switchy_thread::sync::atomic::AtomicBool,
     scope: Mutex<Option<ConfigScopeTarget>>,
     /// The plugin settings this view last took its theme from. While they are
     /// not the plugin's, the owner's next call brings the view up to date.
     settings: Mutex<Option<bmux_toml::Value>>,
-    /// Border changes this view keeps for itself; otherwise those of all windows.
-    changes: Mutex<Option<Changes>>,
+    /// What this view keeps for itself; otherwise it has what all windows have.
+    changes: Mutex<Option<Own>>,
     /// Another look was chosen for all windows while this view had a preview.
     behind: switchy_thread::sync::atomic::AtomicBool,
 }
@@ -220,12 +236,17 @@ impl ThemePlugin {
         {
             return Err(author::Error::failed("theme view is closed"));
         }
-        host.look.borders.clone_from(
-            &*view
-                .changes
-                .lock()
-                .map_err(|_| author::Error::failed("theme view requires recovery"))?,
-        );
+        let own = view
+            .changes
+            .lock()
+            .map_err(|_| author::Error::failed("theme view requires recovery"))?
+            .clone();
+        if let Some(own) = own {
+            host.look.borders = Some(own.changes);
+            host.look.effects = Some(Choice {
+                chosen: own.effects,
+            });
+        }
         view.expire(&host).await;
         Ok((view, host, operation))
     }
@@ -387,6 +408,7 @@ impl Plugin for ThemePlugin {
             .provide::<dyn ThemeControlV1>()
             .provide::<dyn AppearanceV1>()
             .provide::<dyn AppearanceV2>()
+            .provide::<dyn AppearanceV3>()
             // Each attachment keeps an instance for its panel.
             .extend::<presentation_v1::Point>()
             .commands::<dyn control_contract::Commands>()
@@ -473,6 +495,11 @@ fn require_attachment(context: &NativeCommandContext) -> Result<(), PluginComman
 
 impl control_contract::Commands for ThemePlugin {
     async fn pick_theme(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        let section = crate::panel::section_named(&context.arguments);
+        // A command line has no window of its own.
+        if self.frontend.ports().is_err() && context.invocation_source.is_cli() {
+            return appearance::open_in_window(cx, &context.arguments).await;
+        }
         require_attachment(&context)?;
         let ports = self.frontend.ports().map_err(|error| {
             PluginCommandError::unavailable(format!(
@@ -481,7 +508,7 @@ impl control_contract::Commands for ThemePlugin {
             ))
         })?;
         if self.panel.presentation().is_some() {
-            return self.open_panel(cx, &context, ports).await;
+            return self.open_panel(cx, &context, ports, section).await;
         }
         super::pick_theme(cx, context, ports, self.pending_restores.clone()).await
     }
@@ -886,9 +913,9 @@ impl View {
             return;
         }
         let result = match self.effective().await {
-            Ok(theme) => self
-                .deliver(theme.appearance)
-                .and_then(|()| self.deliver_shaders(crate::shaders::of_theme(&theme.plugins))),
+            Ok(theme) => self.deliver(theme.appearance).and_then(|()| {
+                self.deliver_shaders(crate::shaders::of_theme(&theme.plugins), theme.effects)
+            }),
             Err(error) => Err(error),
         };
         if let Err(error) = result {
@@ -924,38 +951,47 @@ impl View {
         Ok(())
     }
 
-    /// Tells the client which shaders the theme asks for. A theme that never asked for any
-    /// sends nothing.
-    fn deliver_shaders(&self, shaders: ThemeShaders) -> Result<(), String> {
+    /// Tells the client which shaders the theme asks for, and which were chosen instead. What
+    /// nobody ever asked for or chose is not sent.
+    fn deliver_shaders(&self, theme: ThemeShaders, chosen: Option<Chosen>) -> Result<(), String> {
         // `close` takes it too, as in `deliver`.
         let order = self
             .published
             .lock()
             .map_err(|_| "appearance publication cache poisoned")?;
-        let mut published = self
+        let mut told = self
             .published_shaders
             .lock()
             .map_err(|_| "shader publication cache poisoned")?;
-        if self
-            .closed
-            .load(switchy_thread::sync::atomic::Ordering::Acquire)
-            || *published == shaders
-        {
+        if self.closed.load(switchy_thread::sync::atomic::Ordering::Acquire) {
             return Ok(());
         }
-        let payload = serde_json::to_vec(&shaders).map_err(|error| error.to_string())?;
-        self.selected_sink()
-            .ok_or("targeted shader delivery unavailable")?
-            .publish_retained_to(
-                self.owner,
-                shaders_theme_v1::STATE_KIND.as_str().to_owned(),
-                payload,
-            )
-            .map_err(|error| error.to_string())?;
-        *published = shaders;
-        drop(published);
+        let choice = Choice { chosen };
+        // The choice first: a window that has one does not look at the theme's.
+        if told.choice != choice {
+            self.tell(&shaders_chosen_v1::STATE_KIND, &choice)?;
+            told.choice = choice;
+        }
+        if told.theme != theme {
+            self.tell(&shaders_theme_v1::STATE_KIND, &theme)?;
+            told.theme = theme;
+        }
+        drop(told);
         drop(order);
         Ok(())
+    }
+
+    /// Keep a value for the client, in place of the last one of its kind.
+    fn tell(
+        &self,
+        kind: &bmux_plugin_sdk::PluginEventKind,
+        value: &impl serde::Serialize,
+    ) -> Result<(), String> {
+        let payload = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        self.selected_sink()
+            .ok_or("targeted shader delivery unavailable")?
+            .publish_retained_to(self.owner, kind.as_str().to_owned(), payload)
+            .map_err(|error| error.to_string())
     }
 
     fn close(&self) {
@@ -976,12 +1012,22 @@ impl View {
             .published_shaders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *shaders != ThemeShaders::default()
-            && let Some(sink) = self.selected_sink()
-            && let Err(error) =
-                sink.clear_retained_to(self.owner, shaders_theme_v1::STATE_KIND.as_str())
-        {
-            switchy_log::warn!(%error, "private shader cleanup failed");
+        let told = [
+            (
+                shaders.theme != ThemeShaders::default(),
+                shaders_theme_v1::STATE_KIND,
+            ),
+            (
+                shaders.choice != Choice::default(),
+                shaders_chosen_v1::STATE_KIND,
+            ),
+        ];
+        for (_, kind) in told.into_iter().filter(|(told, _)| *told) {
+            if let Some(sink) = self.selected_sink()
+                && let Err(error) = sink.clear_retained_to(self.owner, kind.as_str())
+            {
+                switchy_log::warn!(%error, "private shader cleanup failed");
+            }
         }
         drop(shaders);
         drop(published);

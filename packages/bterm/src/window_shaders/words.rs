@@ -6,8 +6,10 @@ use bmux_render_shaders::{
     AnimationMode, AnimationOverride, ParameterKind, RawValue, StackEntry, TargetKind,
     TargetSelector,
 };
-use bmux_shader_control::{Command, Control, Entry, Place};
-use bmux_shaders_plugin_api::{shaders_theme_v1 as theme, shaders_types as wire};
+use bmux_shader_control::{Chosen, Command, Control, Entry, Place};
+use bmux_shaders_plugin_api::{
+    shaders_chosen_v1 as choice, shaders_theme_v1 as theme, shaders_types as wire,
+};
 
 /// What a command asks of the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,27 +117,42 @@ pub fn order(command: &wire::ShaderCommand) -> Result<Order, String> {
     }))
 }
 
-/// The stack a theme asks for. Entries for something that is no target are left out.
+/// One shader of a stack; none when it is for something that is no target.
+fn stack_entry(shader: &theme::ThemeShader) -> Option<StackEntry> {
+    let target = target(shader.target.as_deref())
+        .inspect_err(|error| eprintln!("bterm: the look's {}: {error}", shader.shader))
+        .ok()?;
+    Some(StackEntry {
+        preset: shader.preset.clone(),
+        params: shader
+            .params
+            .iter()
+            .map(|(name, value)| (name.clone(), RawValue::parse(value)))
+            .collect(),
+        animation: animation_override(&shader.animation),
+        ..StackEntry::new(shader.shader.clone(), target.unwrap_or_default())
+    })
+}
+
+/// The stack a theme asks for.
 pub fn theme_stack(theme: &theme::ThemeShaders) -> Vec<StackEntry> {
-    theme
-        .stack
-        .iter()
-        .filter_map(|shader| {
-            let target = target(shader.target.as_deref())
-                .inspect_err(|error| eprintln!("bterm: the theme's {}: {error}", shader.shader))
-                .ok()?;
-            Some(StackEntry {
-                preset: shader.preset.clone(),
-                params: shader
-                    .params
-                    .iter()
-                    .map(|(name, value)| (name.clone(), RawValue::parse(value)))
-                    .collect(),
-                animation: animation_override(&shader.animation),
-                ..StackEntry::new(shader.shader.clone(), target.unwrap_or_default())
-            })
+    theme.stack.iter().filter_map(stack_entry).collect()
+}
+
+/// The stack somebody chose for this window, if one did.
+pub fn chosen(choice: &choice::Choice) -> Option<Chosen> {
+    let chosen = choice.chosen.as_ref()?;
+    let stack = chosen.stack.iter().filter_map(|one| {
+        Some(StackEntry {
+            enabled: one.enabled,
+            ..stack_entry(&one.shader)?
         })
-        .collect()
+    });
+    Some(Chosen {
+        on: chosen.on,
+        stack: stack.collect(),
+        at: chosen.chosen_at,
+    })
 }
 
 /// What an entry does right now, which the stack does not say.
@@ -263,6 +280,7 @@ fn entry(entry: &Entry, doing: &Doing) -> wire::Entry {
             Place::Theme => "theme",
             Place::Configuration => "configuration",
             Place::Preset => "preset",
+            Place::Chosen => "chosen",
             Place::Command => "command",
         }
         .to_owned(),

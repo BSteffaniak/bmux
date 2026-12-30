@@ -6,7 +6,6 @@
 
 plugin bmux.shaders version 1;
 
-import attach_input = bmux.attach_input;
 
 capability SHADERS_READ = bmux.shaders.read;
 capability SHADERS_WRITE = bmux.shaders.write;
@@ -149,6 +148,30 @@ interface shaders-theme-v1 {
     @state events theme-shaders;
 }
 
+/// The stack chosen for a window, in place of its configuration's and the theme's. The theme plugin
+/// keeps it for each client.
+interface shaders-chosen-v1 {
+    record chosen-shader {
+        shader: shaders-theme-v1.theme-shader,
+        /// One that is off keeps its place and its values.
+        enabled: bool,
+    }
+
+    record chosen {
+        /// Off draws none of them.
+        @default on: bool,
+        @default stack: list<chosen-shader>,
+        /// When it was chosen, in milliseconds since 1970. Whoever switched shaders off meant
+        /// what was on show then: the same shaders chosen again later are drawn.
+        @default chosen-at: u64,
+    }
+
+    /// Without one, the configuration and the theme decide.
+    record choice { @default chosen: chosen? }
+
+    @state events choice;
+}
+
 /// Kept for each registered window alone.
 interface shaders-orders-v1 {
     @state events shaders-types.orders;
@@ -168,6 +191,47 @@ interface shaders-state-v1 {
     query windows() -> list<shaders-types.window>;
 }
 
+/// For a panel in a window. A look is a shader with one of its presets.
+@capability(SHADERS_READ)
+@access(observe)
+interface shaders-watch-v1 {
+    record look {
+        shader: string,
+        /// None is the shader as it comes.
+        preset: string?,
+        about: string,
+        /// What it can be drawn over: window, pane.
+        targets: list<string>,
+        /// It draws while nothing else happens.
+        moving: bool,
+        /// The color it gives everything, as #rrggbb; empty when it leaves colors as they are.
+        tint: string,
+    }
+
+    /// What the caller's window draws, once that is not revision `seen`: until then this waits, but
+    /// not for ever. Nothing for a client that draws no shaders.
+    query watch(seen: u64?) -> shaders-types.report?;
+    /// Every shader the caller's window can draw, read by the window once somebody asks.
+    query looks() -> list<look>;
+}
+
+/// Asks a window for its looks. Kept for each registered window alone.
+interface shaders-wanted-v1 {
+    record wanted {
+        /// Counts how often they were asked for; 0 is never.
+        @default looks: u64,
+    }
+
+    @state events wanted;
+}
+
+/// For windows.
+@capability(SHADERS_WRITE)
+@access(input)
+interface shaders-looks-v1 {
+    command offer(looks: list<shaders-watch-v1.look>) -> unit;
+}
+
 @capability(SHADERS_WRITE)
 @access(input)
 interface shaders-control-v1 {
@@ -183,31 +247,32 @@ interface shaders-control-v1 {
 world shaders {
     provide shaders-window-v1;
     provide shaders-state-v1;
+    provide shaders-watch-v1;
+    provide shaders-looks-v1;
     provide shaders-control-v1;
-    // Keys and the pointer on the panel in each attached client.
-    provide capability bmux.shaders.panel;
+    // Opens the Appearance panel for `bmux shaders panel`.
+    require optional capability bmux.clients.write;
     // Says so when a shader breaks.
     require optional capability bmux.tab_bar.notify;
     publish "bmux.shaders/shaders-orders-v1" state;
+    publish "bmux.shaders/shaders-wanted-v1" state;
 }
 
 component {
     name "bmux Shaders";
     description "Changes the shaders of bterm windows while they run";
-    roles backend frontend;
+    roles backend;
     execution native-standard;
 }
 
 // `list` and `check` are bmux's own: they need no server.
 cli-shared-namespace shaders;
 
-cli-command panel "Tune the shaders of attached bterm windows" {
+cli-command panel "Choose and tune the effects of this window" {
     path shaders panel;
     execution caller-process;
-    host-instance;
+    option client: string value-name "CLIENT" summary "The window, by its id in `bmux list-clients`; the one that shows this pane when left out";
 }
-
-contribute attach_input.presentation@1 { order: 91 }
 
 cli-command status "Show what each bterm window draws, how long it takes and what is wrong" {
     path shaders status;

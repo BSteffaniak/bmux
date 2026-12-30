@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use bmux_shaders_plugin_api::shaders_types::{Numbered, Orders, Report, ShaderCommand, Window};
+use bmux_shaders_plugin_api::shaders_watch_v1::Look;
 use switchy_uuid::Uuid;
 
 use crate::notices::Problem;
@@ -18,6 +19,10 @@ struct Registered {
     waiting: VecDeque<Numbered>,
     /// Failures nobody asked about yet.
     failed: VecDeque<(u64, String)>,
+    /// How often it was asked for its looks, and said them.
+    asked: u64,
+    offered: u64,
+    looks: Vec<Look>,
 }
 
 /// A command given to one window.
@@ -124,6 +129,36 @@ impl Registry {
                 report: window.report.clone(),
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn report_of(&self, client: Uuid) -> Option<&Report> {
+        self.windows.get(&client).map(|window| &window.report)
+    }
+
+    /// Asks a window for its looks. Returns how often that was done, or nothing for a client
+    /// that draws no shaders.
+    pub fn ask_for_looks(&mut self, client: Uuid) -> Option<u64> {
+        let window = self.windows.get_mut(&client)?;
+        window.asked += 1;
+        Some(window.asked)
+    }
+
+    /// Takes the looks a window can draw: the answer to everything it was asked so far.
+    pub fn offer(&mut self, client: Uuid, looks: Vec<Look>) {
+        if let Some(window) = self.windows.get_mut(&client) {
+            window.offered = window.asked;
+            window.looks = looks;
+        }
+    }
+
+    /// The looks of a window, once it answered the question `asked`.
+    #[must_use]
+    pub fn looks(&self, client: Uuid, asked: u64) -> Option<Vec<Look>> {
+        self.windows.get(&client).map_or_else(
+            || Some(Vec::new()),
+            |window| (window.offered >= asked).then(|| window.looks.clone()),
+        )
     }
 
     /// Has the window of `client`, or every window, carry out `command`. Returns what each
@@ -359,5 +394,29 @@ mod tests {
             registry.order(None, &ShaderCommand::NextPreset).unwrap();
         }
         assert!(registry.order(None, &ShaderCommand::NextPreset).is_err());
+    }
+
+    #[test]
+    fn looks_are_those_said_after_they_were_asked_for() {
+        let mut registry = Registry::new(1);
+        assert_eq!(registry.ask_for_looks(A), None);
+        registry.report(A, 1, Report::default());
+        let asked = registry.ask_for_looks(A).unwrap();
+        assert_eq!(registry.looks(A, asked), None);
+        let looks = vec![Look {
+            shader: "crt".into(),
+            preset: Some("amber".into()),
+            about: String::new(),
+            targets: vec!["window".into()],
+            moving: true,
+            tint: "#ffb000".into(),
+        }];
+        registry.offer(A, looks.clone());
+        assert_eq!(registry.looks(A, asked), Some(looks));
+        let again = registry.ask_for_looks(A).unwrap();
+        assert_eq!(registry.looks(A, again), None);
+        // One that is gone never answers.
+        registry.retire(|_| true);
+        assert_eq!(registry.looks(A, again), Some(Vec::new()));
     }
 }

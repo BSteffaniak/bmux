@@ -569,7 +569,7 @@ class Smoke:
         last[0].save(self.out / f"{name}.png")
         return last[0]
 
-    def opens(self):
+    def starts(self):
         started = time.monotonic()
         with open(self.log, "wb") as log:
             self.process = subprocess.Popen(
@@ -582,6 +582,10 @@ class Smoke:
         wait("a window", lambda: self.running() and self.desktop.find_window(self.process.pid), 240)
         found = time.monotonic() - started
         self.desktop.focus()
+        return found
+
+    def opens(self):
+        found = self.starts()
         wait("more than 8 colours in the window",
              lambda: self.running() and len(set(self.desktop.capture().pixels)) > 8, 60)
         width, height = self.desktop.rectangle()[2:]
@@ -735,6 +739,52 @@ os.unlink({str(heard)!r})
             raise Failed(f"macOS would throttle, suspend or end it (flags {info[0]:#x})")
         return ""
 
+    def blinding(self):
+        """An effect that hides everything is kept in the Appearance panel, comes back with the
+        next window, and leaves by a command typed blind, for the window after it too."""
+        colour = 0x12FE9A
+        shaders = self.root / "home" / ".config" / "bmux" / "shaders"
+        shaders.mkdir(parents=True, exist_ok=True)
+        (shaders / "blind.wgsl").write_text(
+            '//! [shader]\n//! name = "blind"\n//! description = "Hides everything"\n//!\n'
+            '//! [[pass]]\n//! source = "blind.wgsl"\n\n'
+            "fn effect(pixel: FxPixel) -> vec4<f32> {\n"
+            f"    return vec4<f32>({0x12} / 255.0, {0xFE} / 255.0, {0x9A} / 255.0, 1.0);\n}}\n")
+
+        def is_blind(expected):
+            def looks():
+                self.running()
+                image = self.desktop.capture()
+                share = image.count(colour) / max(1, len(image.pixels))
+                return share > 0.9 if expected else not share
+
+            wait(f"a window that shows {'nothing' if expected else 'its text'}", looks, 60)
+
+        def again():
+            self.desktop.close_window()
+            wait("bterm's end after its window closed", lambda: self.process.poll() is not None, 30)
+            self.starts()
+
+        self.desktop.type_line(f"{self.bmux} shaders panel")
+        time.sleep(3)
+        self.desktop.xdotool("type", "--delay", "60", "blind")
+        self.desktop.xdotool("key", "Down")
+        is_blind(True)
+        self.desktop.xdotool("key", "Return")
+        time.sleep(2)
+        again()
+        is_blind(True)
+        self.desktop.type_line(f"{self.bmux} shaders off")
+        is_blind(False)
+        again()
+        self.picture("4-off-after-restart")
+        is_blind(False)
+        self.desktop.type_line(f"{self.bmux} shaders on")
+        is_blind(True)
+        self.desktop.type_line(f"{self.bmux} shaders off")
+        is_blind(False)
+        return "kept, back after a restart, off, and off after another"
+
     def resizing(self):
         width, height = self.desktop.rectangle()[2:]
         self.desktop.resize(width * 2 // 3, height * 2 // 3)
@@ -796,7 +846,8 @@ os.unlink({str(heard)!r})
             ("a typed command runs and its output is drawn", self.typing),
             *([("the cursor blinks beside changing output", self.blinking),
                ("a part that was covered is drawn again", self.exposing),
-               ("the wheel scrolls the way it is turned", self.scrolling)]
+               ("the wheel scrolls the way it is turned", self.scrolling),
+               ("an effect that hides everything has a way out", self.blinding)]
               if kind is LinuxDesktop else []),
             *([("bterm keeps running when memory runs out", self.low_memory)] if MACOS else []),
             ("a smaller window resizes the shell", self.resizing),

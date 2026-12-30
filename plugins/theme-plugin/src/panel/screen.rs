@@ -10,11 +10,14 @@ use bmux_color::{Rgb, ensure_contrast};
 use bmux_plugin::AttachInputModifiers;
 use bmux_plugin_ui::{Effects, Element, PluginUi, ViewCx};
 use bmux_plugin_ui_kit::Palette;
+use bmux_plugin_ui_kit::card::Grid;
 use bmux_plugin_ui_kit::control::{edit, one_line};
 use bmux_plugin_ui_kit::picker::{Part, Picker};
+use bmux_shaders_plugin_api::shaders_chosen_v1::Chosen;
 use bmux_text_edit::TextEditBuffer;
 use switchy_async::sync::mpsc;
 
+use super::effects::{self, Effects as EffectStack};
 use super::mini::{self, Mini, STYLES, style_index};
 use super::view::{self, Frame};
 use crate::ThemeSelection;
@@ -22,7 +25,7 @@ use crate::control_contract::appearance_v1::{Borders, Colors, Draft, Line, LineC
 use crate::control_contract::appearance_v2::{Changes, Entry, Gallery};
 
 /// What the panel's task is asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     /// Show this in the window, unless something else is asked for at once.
     Show(Look),
@@ -37,21 +40,30 @@ pub enum Ask {
         look: Look,
     },
     Delete(String),
+    /// Follow what the window draws while its effects are on show.
+    Effects,
 }
 
 /// A look, as the window shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Look {
     /// Empty for what the configuration names.
     pub theme: String,
     pub changes: Changes,
     pub draft: Option<Draft>,
+    /// The shaders instead of those of the configuration and the theme.
+    pub effects: Option<Chosen>,
     pub window_only: bool,
 }
 
 impl Look {
     /// The look a window has kept.
-    pub fn kept(selection: &ThemeSelection, changes: Changes, window_only: bool) -> Self {
+    pub fn kept(
+        selection: &ThemeSelection,
+        changes: Changes,
+        effects: Option<Chosen>,
+        window_only: bool,
+    ) -> Self {
         Self {
             theme: match selection {
                 ThemeSelection::Configured => String::new(),
@@ -59,6 +71,7 @@ impl Look {
             },
             changes,
             draft: None,
+            effects,
             window_only,
         }
     }
@@ -78,15 +91,34 @@ impl Look {
 pub enum Section {
     #[default]
     Themes,
+    Effects,
     Borders,
 }
 
+/// Milliseconds since 1970.
+fn now() -> u64 {
+    let since = switchy_time::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
 impl Section {
-    pub const ALL: [Self; 2] = [Self::Themes, Self::Borders];
+    /// What a command line calls it.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Themes => "themes",
+            Self::Effects => "effects",
+            Self::Borders => "borders",
+        }
+    }
+
+    pub const ALL: [Self; 3] = [Self::Themes, Self::Effects, Self::Borders];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Themes => "Themes",
+            Self::Effects => "Effects",
             Self::Borders => "Borders",
         }
     }
@@ -412,6 +444,7 @@ pub enum Msg {
     PickAt(Part, f64),
     PickBy(Part, i16),
     WindowOnly(bool),
+    Effects(effects::Msg),
     /// Whether panes use the theme's colors.
     Panes(bool),
     Do(Command),
@@ -469,6 +502,7 @@ pub struct Screen {
     pub pane: Pane,
     pub row: Row,
     panes_by: PanesBy,
+    pub effects: EffectStack,
     pub editor: Option<Editor>,
     pub picking: Option<Picking>,
     pub dialog: Option<Dialog>,
@@ -494,6 +528,7 @@ impl Screen {
             pane: Pane::default(),
             row: Row::Style,
             panes_by: PanesBy::Theme,
+            effects: EffectStack::default(),
             editor: None,
             picking: None,
             dialog: None,
@@ -513,19 +548,24 @@ impl Screen {
         self.editor = None;
         self.picking = None;
         self.dialog = None;
+        // They may have changed since, or this may be another window.
+        self.effects = EffectStack::default();
+        self.watch_effects();
     }
 
-    /// Take what there is to choose from. The first time after opening, the window's look is the
-    /// one on show.
-    pub fn take(&mut self, gallery: Gallery, opened: bool) {
+    /// Take what there is to choose from and the shaders the window has kept. The first time
+    /// after opening, the window's look is the one on show.
+    pub fn take(&mut self, gallery: Gallery, effects: Option<Chosen>, opened: bool) {
         self.kept = Look::kept(
             &gallery.current.selection,
             gallery.changes.clone(),
+            effects,
             gallery.window_only,
         );
         if opened {
             self.now = self.kept.clone();
             self.panes_by = PanesBy::Theme;
+            self.effects.open(self.now.effects.clone(), now());
         }
         self.gallery = Some(Arc::new(gallery));
         self.top = usize::MAX;
@@ -739,6 +779,100 @@ impl Screen {
         }
     }
 
+    /// Have the window say what it draws while that is on show.
+    fn watch_effects(&self) {
+        if self.open && self.section == Section::Effects {
+            let _ = self.asks.send(Ask::Effects);
+        }
+    }
+
+    /// The effects the search leaves.
+    pub fn effect_cards(&self) -> Vec<usize> {
+        self.effects.cards(&self.words())
+    }
+
+    /// The first row of their cards in sight. Until it is scrolled, the chosen card is.
+    pub fn effect_top(&self, grid: &Grid) -> usize {
+        if self.effects.top == usize::MAX {
+            let at = self.effect_cards();
+            let at = at.iter().position(|card| *card == self.effects.at());
+            grid.follow(0, at.unwrap_or(0))
+        } else {
+            self.effects.top.min(grid.last_top())
+        }
+    }
+
+    /// Do something to the effects, and show it.
+    fn change_effects(&mut self, msg: effects::Msg, cx: &ViewCx) {
+        if let effects::Msg::Scroll(up) = msg {
+            let grid = Frame::of(cx).grid(0, self.effect_cards().len());
+            self.effects.top = self
+                .effect_top(&grid)
+                .saturating_add_signed(-isize::from(up.signum()))
+                .min(grid.last_top());
+            return;
+        }
+        let keep = self.effects.update(msg);
+        self.show_effects(cx);
+        if keep {
+            self.keep();
+        }
+    }
+
+    /// Show the effects as they are now, with the chosen card in sight.
+    fn show_effects(&mut self, cx: &ViewCx) {
+        let cards = self.effect_cards();
+        let grid = Frame::of(cx).grid(0, cards.len());
+        if let Some(at) = cards.iter().position(|card| *card == self.effects.at()) {
+            self.effects.top = grid.follow(self.effect_top(&grid), at);
+        }
+        let shown = self.effects.shown();
+        if self.now.effects != shown {
+            self.now.effects = shown;
+            self.preview();
+        }
+    }
+
+    /// Whether `key` does something among the effects.
+    fn effect_key(&mut self, key: &str, modifiers: AttachInputModifiers, cx: &ViewCx) -> bool {
+        if self.effects.tuning {
+            if key == "enter" {
+                self.keep();
+            } else if self.effects.tune_key(key, modifiers) {
+                self.show_effects(cx);
+            }
+            return true;
+        }
+        let cards = self.effect_cards();
+        let grid = Frame::of(cx).grid(0, cards.len());
+        let page = isize::try_from(grid.shown_rows()).unwrap_or(1);
+        let step = match key {
+            "left" | "right" if modifiers.control => return false,
+            "up" => (0, -1),
+            "down" => (0, 1),
+            "left" => (-1, 0),
+            "right" => (1, 0),
+            "pageup" => (0, -page),
+            "pagedown" => (0, page),
+            "home" => (0, isize::MIN / 2),
+            "end" => (0, isize::MAX / 2),
+            "enter" => {
+                self.keep();
+                return true;
+            }
+            _ => return false,
+        };
+        let now = cards.iter().position(|card| *card == self.effects.at());
+        let to = match (now, step.1) {
+            (_, 1000..) => cards.len().saturating_sub(1),
+            (Some(now), -999..=999) => grid.step(now, step.0, step.1),
+            _ => 0,
+        };
+        self.effects.go(&cards, to);
+        self.show_effects(cx);
+        true
+    }
+
     /// Show the look in the window.
     fn preview(&self) {
         let mut look = self.now.clone();
@@ -801,10 +935,17 @@ impl Screen {
         }
     }
 
-    fn turn(&mut self, section: Section) {
+    /// Go to a section, unless a theme is being edited.
+    pub fn turn(&mut self, section: Section) {
         if self.editor.is_none() {
+            if self.section != section {
+                // What was searched for in one of them is not in the other.
+                self.search.clear();
+            }
             self.section = section;
             self.picking = None;
+            self.effects.tuning = false;
+            self.watch_effects();
         }
     }
 
@@ -832,12 +973,19 @@ impl Screen {
         self.open = false;
         self.busy = false;
         self.kept = self.now.clone();
+        self.effects.kept();
     }
 
     /// Whether a command does something now; its button is there only then.
     pub fn can(&self, command: Command) -> bool {
         let chosen = self.chosen();
         match command {
+            Command::Favorite | Command::Edit | Command::Delete
+                if self.section == Section::Effects =>
+            {
+                false
+            }
+            Command::Reset if self.section == Section::Effects => !self.effects.is_reset(),
             Command::Favorite | Command::Edit => {
                 self.editor.is_none() && chosen.is_some_and(|entry| !entry.name.is_empty())
             }
@@ -889,6 +1037,11 @@ impl Screen {
                     input: None,
                     problem: None,
                 });
+            }
+            Command::Reset if self.section == Section::Effects => {
+                self.effects.reset();
+                self.now.effects = None;
+                self.preview();
             }
             Command::Reset => {
                 self.now.changes = self.unbordered();
@@ -1289,6 +1442,8 @@ impl Screen {
             } else {
                 self.leave_editor();
             }
+        } else if self.section == Section::Effects && self.effects.tuning {
+            self.effects.tuning = false;
         } else if !self.search.is_empty() {
             self.search.clear();
             self.setting = None;
@@ -1323,21 +1478,35 @@ impl Screen {
             }
             return;
         }
-        if modifiers.control && self.shortcut(key) {
+        if modifiers.control && self.shortcut(key, cx) {
             return;
         }
         if self.picking.is_some() {
             self.pick_key(key, modifiers);
         } else if self.editor.is_some() {
             self.edit_key(key);
-        } else if self.section == Section::Borders && self.border_key(key, modifiers) {
+        } else if (self.section == Section::Borders && self.border_key(key, modifiers))
+            || (self.section == Section::Effects && self.effect_key(key, modifiers, cx))
+        {
+            // Done.
         } else {
             self.theme_key(key, modifiers, cx);
         }
     }
 
     /// Whether `key`, pressed with Control, is one.
-    fn shortcut(&mut self, key: &str) -> bool {
+    fn shortcut(&mut self, key: &str, cx: &ViewCx) -> bool {
+        if self.section == Section::Effects {
+            let msg = match key {
+                "a" => Some(effects::Msg::Add),
+                "e" => Some(effects::Msg::Tune),
+                _ => None,
+            };
+            if let Some(msg) = msg {
+                self.change_effects(msg, cx);
+                return true;
+            }
+        }
         let command = match key {
             "p" => Command::Hide,
             "s" if self.editor.is_some() => Command::Save,
@@ -1346,7 +1515,7 @@ impl Screen {
             "f" => Command::Favorite,
             "e" => Command::Edit,
             "x" => Command::Delete,
-            "r" if self.section == Section::Borders => Command::Reset,
+            "r" if self.section != Section::Themes => Command::Reset,
             "t" => {
                 self.now.window_only = !self.now.window_only;
                 return true;
@@ -1492,12 +1661,22 @@ impl Screen {
                 let before = self.search.text().to_owned();
                 edit(&mut self.search, key, modifiers);
                 if self.search.text() != before {
-                    self.section = Section::Themes;
-                    self.searched();
-                    self.follow(cx);
+                    self.found(cx);
                 }
             }
         }
+    }
+
+    /// Go to the first of what is searched for, among the effects or the themes.
+    fn found(&mut self, cx: &ViewCx) {
+        if self.section == Section::Effects {
+            // Nothing is shown in the window for it: a card is passed by, not chosen.
+            self.effects.top = usize::MAX;
+            return;
+        }
+        self.section = Section::Themes;
+        self.searched();
+        self.follow(cx);
     }
 
     fn pasted(&mut self, text: &str, cx: &ViewCx) {
@@ -1510,10 +1689,8 @@ impl Screen {
             picking.typed = TextEditBuffer::from_text(text);
             self.typed_color();
         } else if self.editor.is_none() {
-            self.section = Section::Themes;
             self.search.insert_str(&text);
-            self.searched();
-            self.follow(cx);
+            self.found(cx);
         }
     }
 }
@@ -1649,6 +1826,7 @@ impl PluginUi for Screen {
                 }
             }
             Msg::WindowOnly(only) => self.now.window_only = only,
+            Msg::Effects(msg) => self.change_effects(msg, &cx),
             Msg::Panes(themed) => {
                 self.row = Row::Inside;
                 self.set_panes(themed);
