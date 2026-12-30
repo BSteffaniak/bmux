@@ -27,6 +27,7 @@ bmux_cli = { workspace = true, features = [
     "bundled-plugin-recording",
     "bundled-plugin-sessions",
     "bundled-plugin-snapshot",
+    "bundled-plugin-tab-bar",
     "bundled-plugin-windows",
     "bundled-plugin-workspaces",
     "simulator",

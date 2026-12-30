@@ -8,7 +8,7 @@
 //! where the tab-bar companion renders them.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_tab_bar_plugin_api::{
@@ -18,6 +18,7 @@ use bmux_tab_bar_plugin_api::{
     status_items_list::{self, StatusItem, StatusItemSnapshot},
 };
 
+use switchy_thread::sync::Mutex;
 use switchy_uuid::Uuid;
 
 /// Most items one plugin may keep on the bar at once.
@@ -260,7 +261,7 @@ fn limit_u32(value: usize) -> u32 {
 /// Toast lifetimes are wall-clock based so a retained snapshot replayed to a
 /// late-joining attach client does not resurrect toasts that already expired.
 pub fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
+    switchy_time::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)

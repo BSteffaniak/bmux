@@ -116,7 +116,7 @@ impl PresentationVisibility {
 }
 
 fn read_remembered(file: &Path) -> Option<bool> {
-    match std::fs::read_to_string(file).ok()?.trim() {
+    match switchy_fs::sync::read_to_string(file).ok()?.trim() {
         SHOWN => Some(true),
         HIDDEN => Some(false),
         _ => None,
@@ -125,12 +125,12 @@ fn read_remembered(file: &Path) -> Option<bool> {
 
 fn write_remembered(file: &Path, visible: bool) -> std::io::Result<()> {
     if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent)?;
+        switchy_fs::sync::create_dir_all(parent)?;
     }
     // Replace the file whole so a concurrent reader never sees a partial write.
-    let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temporary, if visible { SHOWN } else { HIDDEN })?;
-    std::fs::rename(&temporary, file)
+    let temporary = file.with_extension(format!("{}.tmp", switchy_process::id()));
+    switchy_fs::sync::write(&temporary, if visible { SHOWN } else { HIDDEN })?;
+    switchy_fs::sync::rename(&temporary, file)
 }
 
 #[cfg(test)]

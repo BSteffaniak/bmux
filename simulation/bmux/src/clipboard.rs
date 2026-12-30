@@ -1,14 +1,12 @@
 //! Copying what a session shows.
 
-use std::time::Duration;
-
 use bmux_simvar_tui::Tone;
 use sim_support::invariants::checked;
 
 use crate::{
     Invariant,
     machine::{Machine, PROMPT},
-    person::{PATIENCE, Person},
+    person::{Person, wait},
     window::Window,
 };
 
@@ -22,8 +20,6 @@ const COPY: &str = "y";
 const LEAVE: [&str; 2] = ["\x01]"; 2];
 /// What another program copied before.
 const BEFORE: &str = "something else";
-/// How often someone looks whether it is done.
-const GLANCE: Duration = Duration::from_millis(20);
 
 /// Whether something that happens one time in `n` happens now (drawn apart from everything else).
 pub fn one_in(n: u64) -> bool {
@@ -75,9 +71,13 @@ pub async fn copy(
         person.wrong(
             Invariant::Copies,
             format!(
-                "{line:?} was copied at {}, and its clipboard has {:?}: {:#?}",
+                "{line:?} was copied at {}, and {}: {:#?}",
                 at.name(),
-                clipboard(),
+                if at.desktop() {
+                    format!("its clipboard has {:?}", clipboard())
+                } else {
+                    "its terminal was not given it".to_owned()
+                },
                 window.lines()
             ),
         );
@@ -89,16 +89,4 @@ pub async fn copy(
         }
     }
     Some(())
-}
-
-/// Wait until it is `done`. False if that takes too long.
-async fn wait(done: impl Fn() -> bool) -> bool {
-    let deadline = switchy_time::Instant::now() + PATIENCE;
-    while !done() {
-        if deadline.remaining().is_zero() {
-            return false;
-        }
-        switchy_async::time::sleep(GLANCE).await;
-    }
-    true
 }

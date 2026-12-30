@@ -322,6 +322,7 @@ simulator = [
     "bmux_session_terminal/simulator",
     "bmux_sessions_plugin?/simulator",
     "bmux_snapshot_plugin?/simulator",
+    "bmux_tab_bar_plugin?/simulator",
     "bmux_tabs_plugin?/simulator",
     "bmux_terminal/simulator",
     "bmux_tui/simulator",

@@ -1,0 +1,101 @@
+//! The tab bar of an attached `bmux`, which names the sessions there are and shows the one
+//! someone clicks.
+
+use std::time::Duration;
+
+use bmux_simvar_tui::Tone;
+use sim_support::invariants::checked;
+
+use crate::{
+    Invariant,
+    person::{PATIENCE, Person, wait},
+    window::Window,
+};
+
+/// How many columns the bar's workspace and status take at most.
+const STATUS: usize = 60;
+
+/// How long the screen stays as it is before someone clicks what they see on it.
+const LOOK: Duration = Duration::from_millis(300);
+
+fn below(n: u64) -> u64 {
+    switchy_simulation::stream("bmux_tabs")
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .below(n)
+}
+
+/// Whether someone goes to another tab, or makes one, now.
+pub fn wanted() -> bool {
+    below(2) == 0
+}
+
+/// The bar in `window` names the session shown, `shown`.
+pub async fn named(person: &Person<'_>, window: &Window, shown: &str) -> Option<()> {
+    checked(Invariant::Tabs);
+    if wait(|| find(window, shown).is_some()).await {
+        return Some(());
+    }
+    person.wrong(
+        Invariant::Tabs,
+        format!("the tab bar does not name {shown:?}: {:#?}", window.lines()),
+    );
+    None
+}
+
+/// Whether the bar in `window` has room to name all of `sessions` beside what else it shows.
+pub fn room<'a>(window: &Window, sessions: impl Iterator<Item = &'a String>) -> bool {
+    let names: usize = sessions.map(|name| name.len() + 5).sum();
+    names + STATUS <= window.width()
+}
+
+/// Click one of the `others`, sessions by id and name, on the bar in `window`. Returns its id, or
+/// `None` if the bar has no room for any.
+pub async fn click<'a>(
+    person: &Person<'_>,
+    window: &mut Window,
+    others: &[(&'a String, &'a String)],
+) -> Option<&'a String> {
+    settles(window).await;
+    let on_bar: Vec<_> = others
+        .iter()
+        .filter_map(|(id, name)| Some((*id, *name, find(window, name)?)))
+        .collect();
+    if on_bar.is_empty() {
+        return None;
+    }
+    let which = usize::try_from(below(on_bar.len() as u64)).ok()?;
+    let (id, name, (column, row)) = *on_bar.get(which)?;
+    sim_support::event("click", format!("the tab {name}"), Tone::Info);
+    // As terminals tell it (SGR), counted from 1: the button goes down, and up again.
+    let (column, row) = (column + 1, row + 1);
+    let clicked = window.press(&format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"));
+    person.does(Invariant::Tabs, clicked)?;
+    Some(id)
+}
+
+/// The screen stays as it is for a moment: a new tab or size may move what is on the bar.
+async fn settles(window: &Window) {
+    let deadline = switchy_time::Instant::now() + PATIENCE;
+    let mut seen = window.lines();
+    while !deadline.remaining().is_zero() {
+        switchy_async::time::sleep(LOOK).await;
+        let shown = window.lines();
+        if shown == seen {
+            return;
+        }
+        seen = shown;
+    }
+}
+
+/// The column and row at which `window` shows `name`, below everything the shell shows.
+fn find(window: &Window, name: &str) -> Option<(usize, usize)> {
+    let lines = window.lines();
+    lines.iter().enumerate().rev().find_map(|(row, line)| {
+        line.match_indices(name).find_map(|(at, _)| {
+            // `work-1` is not `work-10`.
+            let ends = !line[at + name.len()..].starts_with(|next: char| next.is_ascii_digit());
+            ends.then(|| (line[..at].chars().count(), row))
+        })
+    })
+}

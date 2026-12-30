@@ -25,6 +25,21 @@ pub use pointer::{
 
 use std::ops::Range;
 
+/// The time, for what depends on how quickly keys and clicks follow each other.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+// simulation-safe: only names the type; the reading is `switchy_time`'s
+pub fn now() -> std::time::Instant {
+    switchy_time::instant_now()
+}
+
+/// The time, for what depends on how quickly keys and clicks follow each other.
+#[cfg(target_arch = "wasm32")]
+#[must_use]
+pub fn now() -> web_time::Instant {
+    web_time::Instant::now()
+}
+
 /// A terminal visual cursor position measured in rows and columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -84,13 +84,14 @@ dylib-tokio = []
 # and QUIC's native endpoints. (`cargo sim server --coverage` fails if a line of another file runs.)
 # The host routes of the process and network APIs have the sockets each system has, and the
 # signal API the signals.
-os-named-in = ["rt/net.rs", "rt/process.rs", "rt/signal.rs"]
+os-named-in = ["rt/inherited_signals.rs", "rt/net.rs", "rt/process.rs", "rt/signal.rs"]
 only = [
     "background.rs",
     "identity.rs",
     "lib.rs",
     "rt/clock.rs",
     "rt/events.rs",
+    "rt/inherited_signals.rs",
     "rt/io.rs",
     "rt/mod.rs",
     "rt/net.rs",

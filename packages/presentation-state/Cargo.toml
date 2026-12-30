@@ -25,6 +25,8 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_fs = { workspace = true, features = ["std", "sync"] }
+switchy_process = { workspace = true }
 switchy_thread = { workspace = true, features = ["std"] }
 
 [features]
@@ -32,11 +34,6 @@ default          = []
 fail-on-warnings = ["bmux_codec/fail-on-warnings"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
-[package.metadata.switchy.simulation]
-# The facts attached clients are shown. Whether a client is visible, kept in a file, no
-# simulated client asks. (`cargo sim bmux --coverage` fails if a line of another file runs.)
-only = ["lib.rs"]
-
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.
 [target.'cfg(not(windows))'.dependencies]

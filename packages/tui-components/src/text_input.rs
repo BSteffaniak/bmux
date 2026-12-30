@@ -5,10 +5,6 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
-#[cfg(target_arch = "wasm32")]
-use web_time::Instant;
 
 use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
 use bmux_text_edit::keyboard::{
@@ -265,7 +261,7 @@ impl TextInputState {
                 {
                     return Err("invalid editor click state".to_owned());
                 }
-                let at = Instant::now()
+                let at = bmux_text_edit::now()
                     .checked_sub(click.age)
                     .ok_or("invalid editor click time")?;
                 Ok(ClickRecord {
@@ -1452,7 +1448,7 @@ impl<'policy> TextInputControl<'policy> {
         let count = state.mouse_selection.clicks.register(
             mouse.position.x,
             mouse.position.y,
-            Instant::now(),
+            bmux_text_edit::now(),
             &policy.click,
         );
         let granularity = granularity_for_click_count(policy.click_granularities, count);
@@ -3420,10 +3416,12 @@ struct ClickSnapshot {
 
 #[cfg(test)]
 mod snapshot_tests {
+    use std::time::Instant;
+
     use bmux_text_edit::{SelectionMode, TextEditBuffer, TextMotion};
 
     use super::{
-        ClickPolicy, ClickTracker, Instant, PointerSelection, SelectionGranularity, TextInputState,
+        ClickPolicy, ClickTracker, PointerSelection, SelectionGranularity, TextInputState,
     };
 
     #[test]

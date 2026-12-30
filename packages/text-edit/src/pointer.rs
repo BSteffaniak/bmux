@@ -8,6 +8,7 @@
 use std::ops::Range;
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::Instant;
 
 #[cfg(target_arch = "wasm32")]

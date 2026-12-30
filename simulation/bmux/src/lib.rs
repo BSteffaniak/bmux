@@ -29,6 +29,8 @@
 //! 11. Every simulated thread ends with the run.
 //! 12. What someone copies from a session is on the clipboard of the machine they sit at, or given
 //!     to their terminal if that machine has none.
+//! 13. The tab bar of an attached `bmux` names the session it shows, and clicking another one there
+//!     shows that one, as it was left.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
@@ -37,6 +39,7 @@ mod clipboard;
 mod gathering;
 mod machine;
 mod person;
+mod tabs;
 mod trouble;
 mod visit;
 mod window;
@@ -77,6 +80,8 @@ pub enum Invariant {
     ThreadsEnd,
     /// 12.
     Copies,
+    /// 13.
+    Tabs,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -93,6 +98,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Gathers,
         Self::ThreadsEnd,
         Self::Copies,
+        Self::Tabs,
     ];
 
     fn statement(self) -> &'static str {
@@ -109,6 +115,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Gathers => "machines that joined are one cluster",
             Self::ThreadsEnd => "every simulated thread ends with the run",
             Self::Copies => "what someone copies is on their clipboard",
+            Self::Tabs => "the tab bar names the tab shown, and shows the one clicked",
         }
     }
 

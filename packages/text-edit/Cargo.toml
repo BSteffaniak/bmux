@@ -17,6 +17,9 @@ bmux_unicode_segmentation = { workspace = true }
 bmux_wipe                 = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"], optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+switchy_time = { workspace = true, features = ["std"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time = { workspace = true }
 
@@ -33,8 +36,3 @@ fail-on-warnings = [
 ]
 keyboard = ["dep:bmux_keyboard"]
 serde = ["dep:serde", "bmux_keyboard?/serde"]
-
-# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
-[package.metadata.switchy.simulation]
-reason = "Text editing for terminal UIs (the dashboard, the client); never inside a run."
-runs   = false

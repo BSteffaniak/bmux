@@ -7539,6 +7539,8 @@ dependencies = [
  "bmux_codec",
  "serde",
  "switchy_async",
+ "switchy_fs 0.6.0",
+ "switchy_process",
  "switchy_thread",
 ]
 
@@ -8361,6 +8363,8 @@ dependencies = [
  "serde_json",
  "switchy_async",
  "switchy_log",
+ "switchy_thread",
+ "switchy_time",
  "switchy_uuid",
 ]
 
@@ -8512,6 +8516,7 @@ dependencies = [
  "bmux_wipe",
  "serde",
  "serde_json",
+ "switchy_time",
  "web-time",
 ]
 

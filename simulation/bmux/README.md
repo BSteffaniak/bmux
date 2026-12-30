@@ -22,7 +22,8 @@ They also attach, in a window of their own: a simulated terminal emulator
 asks. They type commands, read the answers from the screen, resize the window, and
 detach or close it. They copy an answer now and then (`src/clipboard.rs`): two in three
 machines have a desktop, with a clipboard its programs share; at the others `bmux` copies
-through the terminal.
+through the terminal. With several sessions they click from one to another on the tab bar
+(`src/tabs.rs`).
 
 Where there are several machines, one of them then lets someone at another use its
 `bmux` (`src/visit.rs`): they pair as people do, looking at both screens, and the
@@ -67,3 +68,5 @@ Invariants checked:
 11. Every simulated thread ends with the run.
 12. What someone copies from a session is on the clipboard of the machine they sit at, or given
     to their terminal if that machine has none.
+13. The tab bar of an attached `bmux` names the session it shows, and clicking another one there
+    shows that one, as it was left.

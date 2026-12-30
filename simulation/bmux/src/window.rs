@@ -110,6 +110,11 @@ impl Window {
         self.master.resize(size)
     }
 
+    /// How many columns it has.
+    pub fn width(&self) -> usize {
+        lock(&self.screen).stream.grid().width()
+    }
+
     /// The lines it shows.
     pub fn lines(&self) -> Vec<String> {
         let screen = lock(&self.screen);

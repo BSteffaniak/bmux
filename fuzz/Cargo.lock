@@ -362,6 +362,7 @@ dependencies = [
  "bmux_unicode_segmentation",
  "bmux_wipe",
  "serde",
+ "switchy_time",
  "web-time",
 ]
 

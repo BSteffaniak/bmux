@@ -538,6 +538,7 @@ dependencies = [
  "bmux_snapshot_plugin",
  "bmux_snapshot_plugin_api",
  "bmux_socket_path",
+ "bmux_tab_bar_plugin",
  "bmux_tab_bar_plugin_api",
  "bmux_tabs_plugin",
  "bmux_tabs_plugin_api",
@@ -1586,6 +1587,8 @@ dependencies = [
  "bmux_codec",
  "serde",
  "switchy_async",
+ "switchy_fs",
+ "switchy_process",
  "switchy_thread",
 ]
 
@@ -1980,6 +1983,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_tab_bar_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_attach_input_protocol",
+ "bmux_attach_view_protocol",
+ "bmux_cell_geometry",
+ "bmux_keyboard",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_plugin_ui",
+ "bmux_presentation_scene",
+ "bmux_presentation_state",
+ "bmux_tab_bar_plugin_api",
+ "bmux_tabs_plugin_api",
+ "bmux_text_edit",
+ "bmux_toml",
+ "bmux_tui",
+ "bmux_tui_components",
+ "bmux_unicode_segmentation",
+ "bmux_workspaces_plugin_api",
+ "serde",
+ "switchy_async",
+ "switchy_log",
+ "switchy_thread",
+ "switchy_time",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_tab_bar_plugin_api"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -2089,6 +2122,7 @@ dependencies = [
  "bmux_unicode_segmentation",
  "bmux_wipe",
  "serde",
+ "switchy_time",
  "web-time",
 ]
 

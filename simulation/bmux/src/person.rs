@@ -9,7 +9,7 @@ use switchy_pty::PtySize;
 use crate::{
     Invariant, Violations, clipboard, draw,
     machine::{Machine, PROMPT, Ran},
-    one_in,
+    one_in, tabs,
     trouble::{self, Relays, Trouble},
     window::Window,
 };
@@ -45,6 +45,8 @@ const RETYPED: Duration = Duration::from_secs(5);
 
 /// How long a server may still count someone who left at its own machine as attached.
 pub const HERE: Duration = Duration::from_secs(3);
+/// How often someone looks whether something is done.
+const GLANCE: Duration = Duration::from_millis(20);
 /// The keys that detach.
 const DETACH: &str = "\x01d";
 
@@ -105,7 +107,9 @@ impl<'a> Person<'a> {
                     checked(Invariant::StaysUp);
                     self.says(&["server", "status"], "running").await?;
                 }
-                1 | 2 => self.create().await?,
+                1 | 2 => {
+                    self.create().await?;
+                }
                 3 => self.kill().await?,
                 4 | 5 => self.attach().await?,
                 _ => self.list().await?,
@@ -139,7 +143,8 @@ impl<'a> Person<'a> {
         }
     }
 
-    pub async fn create(&mut self) -> Option<()> {
+    /// Create a session, and return its name.
+    pub async fn create(&mut self) -> Option<String> {
         let name = format!("work-{}", self.ever.len());
         let said = self
             .says(&["new-session", "--name", &name], "created session: ")
@@ -147,8 +152,8 @@ impl<'a> Person<'a> {
         let id = after(&said, "created session: ");
         self.ever
             .insert(id.clone(), (name.clone(), switchy_time::Instant::now()));
-        self.sessions.insert(id, name);
-        Some(())
+        self.sessions.insert(id, name.clone());
+        Some(name)
     }
 
     async fn kill(&mut self) -> Option<()> {
@@ -292,13 +297,12 @@ impl<'a> Person<'a> {
 
     /// Use the session `id` in `window`, which is attached to it and at the machine `at`, and
     /// leave it.
-    async fn uses(&mut self, at: &Machine, id: String, mut window: Window) -> Option<Left> {
+    async fn uses(&mut self, at: &Machine, mut id: String, mut window: Window) -> Option<Left> {
         checked(Invariant::Shows);
-        let there = self
-            .typed
-            .get(&id)
-            .map_or_else(|| PROMPT.trim_end().to_owned(), |line| answer(line));
-        self.sees(&mut window, &there).await?;
+        self.sees(&mut window, &self.last_shown(&id)).await?;
+        if let Some(name) = self.sessions.get(&id) {
+            tabs::named(self, &window, name).await?;
+        }
         for _ in 0..draw(5) {
             switchy_async::time::sleep(Duration::from_millis(draw(1_000))).await;
             if one_in(4) {
@@ -306,6 +310,16 @@ impl<'a> Person<'a> {
                 sim_support::event("resize", format!("{}x{}", size.cols, size.rows), Tone::Info);
                 self.does(Invariant::Shows, window.resize(size))?;
                 continue;
+            }
+            // From a shell in another window, while this one shows a session here.
+            if at.name() == self.name() && tabs::wanted() {
+                let made = self.create().await?;
+                if tabs::room(&window, self.sessions.values()) {
+                    tabs::named(self, &window, &made).await?;
+                }
+            }
+            if tabs::wanted() {
+                id = self.goes_to_another(id, &mut window).await?;
             }
             self.lines += 1;
             let line = format!("line-{}", self.lines);
@@ -318,6 +332,51 @@ impl<'a> Person<'a> {
             self.typed.insert(id.clone(), line);
         }
         self.leave(window).await
+    }
+
+    /// Click the tab of another session than `id` in `window`, which shows that one then. Returns
+    /// the one shown: still `id` if there is no other, or no telling them apart.
+    async fn goes_to_another(&self, id: String, window: &mut Window) -> Option<String> {
+        let left = self.typed.get(&id);
+        let others: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(other, _)| {
+                **other != id && (left.or_else(|| self.typed.get(*other))).is_some()
+            })
+            .collect();
+        let Some(other) = tabs::click(self, window, &others).await else {
+            return Some(id);
+        };
+        self.shows(window, &self.last_shown(other), Invariant::Tabs)
+            .await?;
+        // A session nothing was typed into shows no more than the last one did.
+        if let Some(left) = left.map(|line| answer(line)) {
+            let shows_left = || {
+                let lines = window.lines();
+                lines
+                    .iter()
+                    .any(|line| line.split_whitespace().any(|word| word == left))
+            };
+            if !wait(|| !shows_left()).await {
+                self.wrong(
+                    Invariant::Tabs,
+                    format!(
+                        "another tab was clicked, and {left:?} is still shown: {:#?}",
+                        window.lines()
+                    ),
+                );
+                return None;
+            }
+        }
+        Some(other.clone())
+    }
+
+    /// What the session `id` shows last.
+    fn last_shown(&self, id: &str) -> String {
+        self.typed
+            .get(id)
+            .map_or_else(|| PROMPT.trim_end().to_owned(), |line| answer(line))
     }
 
     /// Detach, or close the window.
@@ -595,6 +654,18 @@ impl<'a> Person<'a> {
             .map_err(|problem| self.wrong(Invariant::Answers, format!("bmux {command}: {problem}")))
             .ok()
     }
+}
+
+/// Wait until it is `done`. False if that takes too long.
+pub async fn wait(done: impl Fn() -> bool) -> bool {
+    let deadline = switchy_time::Instant::now() + PATIENCE;
+    while !done() {
+        if deadline.remaining().is_zero() {
+            return false;
+        }
+        switchy_async::time::sleep(GLANCE).await;
+    }
+    true
 }
 
 /// What the shell answers `line`.

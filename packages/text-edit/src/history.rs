@@ -5,6 +5,7 @@ use std::fmt;
 use std::ops::Range;
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
+// simulation-safe: only names the type; every reading is `switchy_time`'s
 use std::time::Instant;
 
 #[cfg(target_arch = "wasm32")]
@@ -269,7 +270,7 @@ impl TextEditBuffer {
         kind: EditKind,
         edit: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let now = self.history.input_time.take().unwrap_or_else(Instant::now);
+        let now = self.history.input_time.take().unwrap_or_else(crate::now);
         let before = self.retained_state();
         // Replacing a selection starts a step that following typing may join;
         // deleting a selection is a step of its own.
