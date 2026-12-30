@@ -810,13 +810,18 @@ mod tests {
             outcome.exit_reason,
             super::super::state::AttachExitReason::Detached
         );
+        // On the screen, not in the bytes: a frame writes only what changed. The attachment left
+        // the alternate screen when it ended, so what it showed there is read before that.
         let output = handle.output_bytes();
-        assert!(
-            output
-                .windows(b"hello!".len())
-                .any(|window| window == b"hello!"),
-            "rendered provider output did not contain expected bytes"
-        );
+        let left = output
+            .windows(b"\x1b[?1049l".len())
+            .position(|window| window == b"\x1b[?1049l")
+            .unwrap_or(output.len());
+        let limits = bmux_terminal_grid::GridLimits::default();
+        let mut screen = bmux_terminal_grid::TerminalGridStream::new(80, 24, limits).unwrap();
+        screen.process(&output[..left]);
+        let visible = bmux_terminal_grid::visible_text(screen.grid(), 0, 24);
+        assert!(visible.contains("hello!"), "{visible:?}");
         let state = state.lock().unwrap();
         assert_ne!(
             state.viewports,

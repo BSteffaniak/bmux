@@ -6357,6 +6357,8 @@ struct NativeView {
     graphics: TerminalGraphicsCache,
     /// Shown over the top row until it ends.
     notice: Option<NativeNotice>,
+    /// Holds the frame the terminal shows: a frame writes what changed in it.
+    presenter: bmux_attach_pipeline::frame_presenter::FramePresenter,
 }
 
 /// The terminal of a native provider attachment while it reopens: keys
@@ -6522,6 +6524,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
         pane_buffers: provider_pane_buffers_from_snapshot(&snapshot)?,
         graphics: TerminalGraphicsCache::new(),
         notice: NativeNotice::of(last.lost),
+        presenter: bmux_attach_pipeline::frame_presenter::FramePresenter::new(),
     };
     render_native_provider_scene(terminal, &mut view)?;
     let geometry = terminal.geometry();
@@ -6631,6 +6634,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
                 }
             } => {
                 view.notice = None;
+                view.presenter.forget();
                 render_native_provider_scene(terminal, &mut view)?;
             }
             // This view has no status line: what is wrong with a change is in the log.
@@ -6687,6 +6691,9 @@ async fn run_native_provider_session<T: AttachTerminal>(
                     };
                     let now = switchy_time::instant_now();
                     let event = if let Event::Resize(mut columns, mut rows) = event {
+                        // The terminal may have cut off what it showed, even when it has its old
+                        // size again by the next frame.
+                        view.presenter.forget();
                         // Coalesce consecutive immediately-ready resizes before pacing.
                         let mut stream_closed = false;
                         for _ in 0..MAX_PROVIDER_INPUT_BURST {
@@ -6859,6 +6866,7 @@ fn handle_native_provider_event<W: AttachTerminal>(
                 }
             }) {
                 view.scene.clone_from(replacement);
+                view.presenter.forget();
                 *focused_stream = focused_provider_stream_for_scene(
                     replacement,
                     &continuity.resume_state().streams,
@@ -6920,6 +6928,7 @@ fn render_native_provider_scene<W: AttachTerminal>(
         pane_buffers,
         graphics: terminal_graphics_cache,
         notice,
+        presenter,
     } = view;
     let scene = &*scene;
     let panes = scene
@@ -6944,10 +6953,29 @@ fn render_native_provider_scene<W: AttachTerminal>(
         .collect::<Vec<_>>();
     let geometry = terminal.geometry();
     let size = (geometry.cols, geometry.rows);
-    // Every scene is drawn in full, from a blank screen.
-    let frame = bmux_attach_pipeline::frame_presenter::FramePresenter::new().present(
+    // Panes draw the rows that changed since they were drawn last, over the frame shown. Where
+    // surfaces cover each other, and when nothing is shown yet, everything is drawn on a blank
+    // screen.
+    let area = bmux_tui::geometry::Rect::new(0, 0, size.0, size.1);
+    let full = presenter
+        .shown_cells()
+        .is_none_or(|cells| cells.area() != area)
+        || surfaces_overlap(scene);
+    let mut damage = bmux_attach_pipeline::FrameDamage::default();
+    if full {
+        damage.mark_full_frame();
+        for buffer in pane_buffers.values_mut() {
+            buffer.forget_drawn_rows();
+        }
+    } else {
+        // All of them: the focused one says where the cursor is, changed or not.
+        for pane in &panes {
+            damage.mark_content_surface(pane.id);
+        }
+    }
+    let frame = presenter.present(
         &bmux_attach_pipeline::frame_presenter::FrameSpec {
-            full: true,
+            full,
             size,
             margins: false,
             host: true,
@@ -6959,7 +6987,7 @@ fn render_native_provider_scene<W: AttachTerminal>(
                 &panes,
                 pane_buffers,
                 terminal_graphics_cache,
-                &bmux_attach_pipeline::FrameDamage::full_frame(),
+                &damage,
                 0,
                 0,
                 // Diagnostic scene dump renders live pane content only.
@@ -6982,6 +7010,7 @@ fn render_native_provider_scene<W: AttachTerminal>(
     match frame.presented {
         bmux_attach_pipeline::frame_presenter::Presented::Frame(bytes) => {
             terminal.write_all(&bytes)?;
+            presenter.recycle(bytes);
         }
         bmux_attach_pipeline::frame_presenter::Presented::Unchanged => {}
         bmux_attach_pipeline::frame_presenter::Presented::Unsupported(reason) => {
@@ -6990,6 +7019,21 @@ fn render_native_provider_scene<W: AttachTerminal>(
     }
     terminal.flush()?;
     Ok(())
+}
+
+/// Whether any two visible surfaces of `scene` share a cell.
+fn surfaces_overlap(scene: &bmux_attach_layout_protocol::AttachScene) -> bool {
+    let spans = |start: u16, length: u16| u32::from(start)..u32::from(start) + u32::from(length);
+    let shared =
+        |a: std::ops::Range<u32>, b: std::ops::Range<u32>| a.start.max(b.start) < a.end.min(b.end);
+    let visible = || scene.surfaces.iter().filter(|surface| surface.visible);
+    visible().enumerate().any(|(index, surface)| {
+        let a = surface.rect;
+        visible().skip(index + 1).any(|other| {
+            let b = other.rect;
+            shared(spans(a.x, a.w), spans(b.x, b.w)) && shared(spans(a.y, a.h), spans(b.y, b.h))
+        })
+    })
 }
 
 fn focused_provider_stream(snapshot: &AttachProviderSnapshot) -> Option<AttachStreamCursor> {
@@ -31357,9 +31401,13 @@ mod tests {
             pane_buffers: provider_pane_buffers_from_snapshot(&snapshot).unwrap(),
             graphics: TerminalGraphicsCache::new(),
             notice: None,
+            presenter: bmux_attach_pipeline::frame_presenter::FramePresenter::new(),
         };
         let (mut terminal, handle) = HeadlessAttachTerminal::new(10, 2);
         render_native_provider_scene(&mut terminal, &mut view).unwrap();
+        let whole = handle.output_bytes().len();
+        render_native_provider_scene(&mut terminal, &mut view).unwrap();
+        assert_eq!(handle.output_bytes().len(), whole, "nothing changed");
 
         let (fixed, fixed_epoch) = reset_frame(b"fixed");
         let repaired_cursor = bmux_client::AttachStreamCursor {
@@ -31398,6 +31446,9 @@ mod tests {
         rendered.process(&handle.output_bytes());
         let visible = bmux_terminal_grid::visible_text(rendered.grid(), 0, 2);
         assert!(visible.starts_with("fixedright"), "{visible:?}");
+        let change = handle.output_bytes().split_off(whole);
+        let change = String::from_utf8_lossy(&change);
+        assert!(!change.contains("right"), "only what changed: {change:?}");
     }
 
     #[test]
