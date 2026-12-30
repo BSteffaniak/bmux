@@ -248,7 +248,8 @@ fn node_can_be_either_end() {
         })();
         else process.on("message", (message, one) => {
           if (message === "socket") one.on("data", (piece) => { one.end(`${piece} from ${process.versions.bmux ? "bmux" : "node"}`); });
-          else { say(message, one.listening); one.close(); }
+          // (Closed first: as long as it listens, it could take the next connection.)
+          else { const isOpen = one.listening; one.close(() => say(message, isOpen)); }
         });
     "#;
     let directory = Directory::new("node");
