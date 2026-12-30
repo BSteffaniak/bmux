@@ -77,7 +77,9 @@ pub struct FetchLimits {
     pub max_body_bytes: Option<u64>,
     /// The deadline for each network exchange (connect, headers and body).
     pub timeout: Option<Duration>,
-    /// Network exchanges in flight at once; more wait.
+    /// Network exchanges in flight at once; more wait, in the order they came. How many
+    /// connections they share is the transport's business: with HTTP/2 and HTTP/3 it is one
+    /// per server, which takes about a hundred at once.
     pub max_concurrent: usize,
     /// The most redirects followed (the spec's limit is 20).
     pub max_redirects: u32,
@@ -88,7 +90,7 @@ impl Default for FetchLimits {
         Self {
             max_body_bytes: Some(bmux_html_models::ResourceLimits::DEFAULT_MAX_ASSET_BYTES),
             timeout: Some(Duration::from_secs(30)),
-            max_concurrent: 16,
+            max_concurrent: 128,
             max_redirects: 20,
         }
     }

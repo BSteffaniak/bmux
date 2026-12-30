@@ -498,24 +498,24 @@ fn a_long_id_does_not_multiply() {
 #[test]
 fn there_are_not_more_than_fetch_can_do_without() {
     let page = open(
-        "window.all = Array.from({ length: 40 }, (_, i) => {
+        "window.all = Array.from({ length: 72 }, (_, i) => {
             const source = new EventSource('s' + i);
             source.onerror = () => log('error ' + i + ' ' + source.readyState);
             return source;
         }); 0",
     );
-    let refused: Vec<String> = (32..40).map(|at| format!("error {at} 2")).collect();
+    let refused: Vec<String> = (64..72).map(|at| format!("error {at} 2")).collect();
     assert_eq!(page.out(), refused.join("|"));
-    for at in 0..32 {
+    for at in 0..64 {
         // (Not all may wait for their heads at the same time.)
         page.net.head(at, 200, STREAM);
         page.settle();
     }
     page.eval("fetch('a').then((r) => log(r.status)); 0");
     page.settle();
-    page.net.head(32, 200, &[]);
+    page.net.head(64, 200, &[]);
     assert_eq!(page.out(), "200");
     page.eval("all[3].close(); new EventSource('again'); 0");
     page.settle();
-    assert_eq!(page.net.requests().len(), 34);
+    assert_eq!(page.net.requests().len(), 66);
 }

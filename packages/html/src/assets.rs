@@ -556,8 +556,9 @@ struct DocumentState {
     csp_generation: u64,
 }
 
-/// Bodies that the scripts of one document may have open at once; further requests wait.
-pub const MAX_OPEN_BODIES: usize = 64;
+/// Bodies that one document may have open at once; further requests wait. (More than load beside
+/// the page at a time, see `ahead`, as those of scripts count too and none has precedence here.)
+pub const MAX_OPEN_BODIES: usize = 128;
 
 /// One document's fetchers: page assets on the host's own schemes (`file:`, `bmux-page:`),
 /// whose origins are opaque so every such fetch would count as cross-origin, skip opaque

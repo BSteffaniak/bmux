@@ -23,8 +23,11 @@ pub type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// before it does (on this thread).
 pub type Spawn = Arc<dyn Fn(Task) + Send + Sync>;
 
-/// Loads of one document at the same time (as many as browsers have over one connection).
-const MAX_RUNNING: usize = 96;
+/// Loads of one document at the same time, besides stylesheets. Those start at once: the page is
+/// not shown without them, and is not to wait for one until a script ended. (Servers often take
+/// 100 requests over one connection, and a client has the next wait in the order they came. So
+/// this leaves some for stylesheets that are found late.)
+const MAX_RUNNING: usize = 72;
 /// While this many stylesheets and scripts load, images wait: from a server that does not mind
 /// what is urgent, they would take bandwidth from what the page needs first. (Scripts do not
 /// wait for stylesheets, which would cost each a round trip.)
@@ -147,7 +150,7 @@ impl Store {
     fn startable(&mut self) -> Vec<Task> {
         let mut tasks = Vec::new();
         for urgency in 0..URGENCIES {
-            while self.running.iter().sum::<usize>() < MAX_RUNNING
+            while (urgency == 0 || self.running[1..].iter().sum::<usize>() < MAX_RUNNING)
                 && (urgency + 1 < URGENCIES
                     || self.running[..urgency].iter().sum::<usize>() < URGENT_ENOUGH)
                 && let Some(key) = self.waiting[urgency].pop_front()

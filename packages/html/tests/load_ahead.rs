@@ -830,6 +830,33 @@ fn stylesheets_go_before_scripts_that_can_wait() {
     assert_eq!(asked_for(4), ["a.css", "a.js", "b.js", "m.js"]);
 }
 
+/// However many scripts still come, a stylesheet that is found after them does not wait for one.
+#[test]
+fn a_late_stylesheet_does_not_wait_for_scripts() {
+    let names: Vec<String> = (0..200).map(|at| format!("{at}.js")).collect();
+    let mut files: Vec<_> = names.iter().map(|name| (name.as_str(), "")).collect();
+    files.push(("late.css", ""));
+    let held: Vec<_> = names.iter().map(String::as_str).collect();
+    let site = Site::new(&files, &held);
+    let mut early = engine(&site, true)
+        .begin_response(Some(BASE), policy(), &DocumentResponse::default())
+        .unwrap();
+    for name in &names {
+        early.source_came(&format!("<script src={name}></script>"));
+    }
+    early.source_came("<link rel=stylesheet href=late.css>");
+    let started = Instant::now();
+    while !site.requests().contains(&"late.css".to_string()) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "it waits: {}",
+            site.requests().len()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(site.requests().len() < 100);
+}
+
 /// Images that scripts ask for come beside the page: it goes on, and hears when they are there.
 #[test]
 fn images_of_scripts_do_not_hold_the_page() {
