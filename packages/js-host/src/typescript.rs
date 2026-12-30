@@ -20,6 +20,8 @@ const STACK_BYTES: usize = 16 << 20;
 pub struct Code {
     source: Arc<str>,
     erased: Option<JavaScript>,
+    /// The host wrote it: it is not what is in the file of its name.
+    is_ours: bool,
 }
 
 impl Default for Code {
@@ -40,7 +42,20 @@ impl Code {
         Self {
             source: source.into(),
             erased: None,
+            is_ours: false,
         }
+    }
+
+    /// JavaScript of the host's that stands for the file of its name.
+    pub fn ours(source: String) -> Self {
+        Self {
+            is_ours: true,
+            ..Self::plain(source)
+        }
+    }
+
+    pub const fn is_ours(&self) -> bool {
+        self.is_ours
     }
 
     /// TypeScript that is in no file, whose imports stay where they may be of values that are
@@ -56,7 +71,11 @@ impl Code {
 
     fn made(source: Arc<str>, options: &Options) -> Result<Self, bmux_ts::SyntaxError> {
         let erased = Some(bmux_ts::to_javascript(&source, options)?);
-        Ok(Self { source, erased })
+        Ok(Self {
+            source,
+            erased,
+            is_ours: false,
+        })
     }
 
     /// As it was written.

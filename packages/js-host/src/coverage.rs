@@ -1,0 +1,241 @@
+//! `NODE_V8_COVERAGE`: files in a directory that tell how often each part of a program ran, in the
+//! form of V8, for tools as `c8`.
+
+use std::cell::{Cell, RefCell};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use bmux_js::Runtime;
+use bmux_js::coverage::ScriptCoverage;
+use bmux_js_resolve::path_to_url;
+
+use crate::host::{Host, State, Stop};
+use crate::system::Stream;
+use crate::watching::quoted;
+
+/// The variable that names the directory.
+pub const VARIABLE: &str = "NODE_V8_COVERAGE";
+
+/// The directory that `env` names, for [`crate::HostOptions::coverage`]. It is made absolute in
+/// there, too: programs that this one starts may do so from another one.
+pub fn coverage_directory(env: &mut [(String, String)], current: &Path) -> Option<PathBuf> {
+    let (_, value) = env.iter_mut().find(|(name, _)| is_variable(name))?;
+    if value.is_empty() {
+        return None;
+    }
+    let directory = current.join(&value);
+    *value = directory.to_string_lossy().into_owned();
+    Some(directory)
+}
+
+/// Whether a variable is the one that names the directory.
+#[must_use]
+pub fn is_variable(name: &str) -> bool {
+    name == VARIABLE || cfg!(windows) && name.eq_ignore_ascii_case(VARIABLE)
+}
+
+/// Where the counts of a thread go.
+#[derive(Default)]
+pub struct Counting {
+    /// Nowhere without one, or once a script said so.
+    directory: Cell<Option<PathBuf>>,
+    /// The time in the name of its last file.
+    last: Cell<u128>,
+    /// The name of the script that is compiled next, if the host wrote it in place of a file.
+    ours: Rc<RefCell<Option<String>>>,
+}
+
+impl Counting {
+    /// Has `rt` count what is in files, if there is a directory for it.
+    pub fn new(rt: &mut Runtime, directory: Option<PathBuf>) -> Self {
+        let own = Self::default();
+        if directory.is_some() {
+            let ours = Rc::clone(&own.ours);
+            rt.count_coverage(move |name| {
+                ours.borrow().as_deref() != Some(name) && url_of(name).is_some()
+            });
+        }
+        own.directory.set(directory);
+        own
+    }
+
+    /// Notes what is compiled next, and whether the host wrote it.
+    pub fn compiles(&self, name: &str, is_ours: bool) {
+        *self.ours.borrow_mut() = is_ours.then(|| name.to_string());
+    }
+
+    /// Writes no more.
+    pub fn stop(&self) {
+        self.directory.take();
+    }
+}
+
+/// The URL of a script that is in a file.
+fn url_of(name: &str) -> Option<String> {
+    if name.starts_with("file:") {
+        return Some(name.to_string());
+    }
+    let path = Path::new(name);
+    let url = path.is_absolute().then(|| path_to_url(path))??;
+    Some(url.into_string())
+}
+
+impl State {
+    /// Writes the counts since the last time, if there is a directory for them.
+    pub fn write_coverage(&self, rt: &mut Runtime) {
+        let Some(directory) = self.counting.directory.take() else {
+            return;
+        };
+        let scripts = rt.coverage();
+        rt.reset_coverage();
+        // Files are not to replace each other.
+        let time = Duration::try_from_secs_f64(self.machine.wall_ms() / 1000.0);
+        let time = time.unwrap_or_default().as_millis();
+        let time = time.max(self.counting.last.get() + 1);
+        self.counting.last.set(time);
+        let worker = self.threads.worker.as_ref();
+        let name = format!(
+            "coverage-{}-{time}-{}.json",
+            std::process::id(),
+            worker.map_or(0, |worker| worker.id)
+        );
+        let text = report(&scripts, self.machine.elapsed().as_secs_f64());
+        let written = self
+            .machine
+            .write_whole(&directory.join(name), text.as_bytes());
+        if let Err(why) = written {
+            let line = format!("Cannot write the coverage: {why}\n");
+            let _ = self.machine.write(Stream::Err, line.as_bytes());
+        }
+        self.counting.directory.set(Some(directory));
+    }
+}
+
+/// What a file says.
+fn report(scripts: &[ScriptCoverage], time: f64) -> String {
+    let mut out = String::from("{\"result\":[");
+    let mut is_first = true;
+    for (number, script) in scripts.iter().enumerate() {
+        // (An empty file has nothing to tell, not even that it ran.)
+        let url = url_of(&script.name).filter(|_| !script.functions.is_empty());
+        let Some(url) = url else {
+            continue;
+        };
+        if !std::mem::take(&mut is_first) {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"scriptId\":\"{}\",\"url\":{},\"functions\":[",
+            number + 1,
+            quoted(&url)
+        );
+        for (at, function) in script.functions.iter().enumerate() {
+            let _ = write!(
+                out,
+                "{}{{\"functionName\":{},\"ranges\":[",
+                if at == 0 { "" } else { "," },
+                quoted(&function.name)
+            );
+            for (at, range) in function.ranges.iter().enumerate() {
+                let _ = write!(
+                    out,
+                    "{}{{\"startOffset\":{},\"endOffset\":{},\"count\":{}}}",
+                    if at == 0 { "" } else { "," },
+                    range.start,
+                    range.end,
+                    range.count
+                );
+            }
+            // As V8 has it: of one that never ran, nobody looked at the parts, but that for the
+            // fields of a class is compiled with it.
+            let ran = function.ranges.iter().any(|range| range.count > 0)
+                || function.name == "<instance_members_initializer>";
+            let _ = write!(out, "],\"isBlockCoverage\":{ran}}}");
+        }
+        out.push_str("]}");
+    }
+    let _ = write!(out, "],\"timestamp\":{time}}}");
+    out
+}
+
+impl Host {
+    /// Looks whether the script may write the files of its coverage, if it has to.
+    ///
+    /// # Errors
+    ///
+    /// * It may not, which its end would be late to say.
+    pub fn check_coverage(&self) -> Result<(), Stop> {
+        let counting = &self.state.counting;
+        let Some(directory) = counting.directory.take() else {
+            return Ok(());
+        };
+        let machine = &self.state.machine;
+        if let Err(why) = machine.may_write(&directory.join("coverage.json")) {
+            let text = format!("{VARIABLE}: the coverage cannot be written. {why}");
+            return Err(Stop::Error(text));
+        }
+        counting.directory.set(Some(directory));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bmux_js::coverage::{FunctionCoverage, Range};
+
+    use super::*;
+
+    #[test]
+    fn a_directory_becomes_absolute_for_other_programs() {
+        let env = |value: &str| vec![(VARIABLE.to_string(), value.to_string())];
+        let current = std::env::temp_dir();
+        let mut given = env("a");
+        let directory = coverage_directory(&mut given, &current);
+        assert_eq!(directory, Some(current.join("a")));
+        assert_eq!(given[0].1, current.join("a").to_string_lossy());
+        assert_eq!(coverage_directory(&mut env(""), &current), None);
+        assert_eq!(coverage_directory(&mut [], &current), None);
+    }
+
+    #[test]
+    fn a_report_is_json() {
+        let range = |start, end, count| Range { start, end, count };
+        let name = if cfg!(windows) {
+            "C:\\a b.js"
+        } else {
+            "/a b.js"
+        };
+        let script = |name: &str| ScriptCoverage {
+            name: name.into(),
+            functions: vec![
+                FunctionCoverage {
+                    name: "\"a\"\n".to_string(),
+                    ranges: vec![range(0, 9, 1), range(3, 4, 0)],
+                },
+                FunctionCoverage {
+                    name: String::new(),
+                    ranges: vec![range(5, 6, 0)],
+                },
+            ],
+        };
+        let text = report(
+            &[script("node:x"), script(name), script("file:///b.mjs?q")],
+            1.5,
+        );
+        let functions = r#"[{"functionName":"\"a\"\u000a","ranges":[{"startOffset":0,"endOffset":9,"count":1},{"startOffset":3,"endOffset":4,"count":0}],"isBlockCoverage":true},{"functionName":"","ranges":[{"startOffset":5,"endOffset":6,"count":0}],"isBlockCoverage":false}]"#;
+        let place = if cfg!(windows) {
+            "file:///C:/a%20b.js"
+        } else {
+            "file:///a%20b.js"
+        };
+        assert_eq!(
+            text,
+            format!(
+                r#"{{"result":[{{"scriptId":"2","url":"{place}","functions":{functions}}},{{"scriptId":"3","url":"file:///b.mjs?q","functions":{functions}}}],"timestamp":1.5}}"#
+            )
+        );
+    }
+}

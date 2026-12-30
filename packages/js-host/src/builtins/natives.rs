@@ -307,10 +307,15 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     rt.define_function(natives, "kill", 2, move |rt, _, args| {
         let pid = integer(rt, args, 0)?.unwrap_or(0);
         let signal = integer(rt, args, 1)?.unwrap_or(0);
+        // It may be the end.
+        if signal != 0 && u32::try_from(pid) == Ok(std::process::id()) {
+            own.write_coverage(rt);
+        }
         let sent = own.machine.kill(pid, signal);
         let error = sent.map_err(|why| denied(rt, &why))?.err().unwrap_or(0);
         Ok(Value::Number(f64::from(error)))
     });
+    define_coverage(rt, state, natives);
     define_permissions(rt, state, natives);
     define_measures(rt, state, natives);
     let clock = Rc::clone(state);
@@ -350,6 +355,20 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
                 Err(bmux_js::value::Throw::Value(error))
             }
         }
+    });
+}
+
+/// What tells which code ran (see [`crate::coverage`]).
+fn define_coverage(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
+    let own = Rc::clone(state);
+    rt.define_function(natives, "takeCoverage", 0, move |rt, _, _| {
+        own.write_coverage(rt);
+        Ok(Value::Undefined)
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "stopCoverage", 0, move |_, _, _| {
+        own.counting.stop();
+        Ok(Value::Undefined)
     });
 }
 

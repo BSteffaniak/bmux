@@ -145,7 +145,7 @@ fn needed(name: &str) -> Need {
         | "join_group" => Need::Network,
         "datagrams" | "listen" | "serve" | "share" | "may_share" | "take_server" => Need::Listen,
         "make_directory" | "make_directories" | "remove_directory" | "remove_file"
-        | "remove_all" | "symbolic_link" | "change" => Need::Write,
+        | "remove_all" | "symbolic_link" | "change" | "may_write" | "write_whole" => Need::Write,
         _ => Need::Read,
     }
 }
@@ -332,6 +332,8 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
         ("space", why(machine.space(none))),
         ("make_directory", why(machine.make_directory(none, 0))),
         ("make_directories", why(machine.make_directories(none, 0))),
+        ("may_write", why(machine.may_write(none))),
+        ("write_whole", why(machine.write_whole(none, b""))),
         ("remove_directory", why(machine.remove_directory(none))),
         ("remove_file", why(machine.remove_file(none))),
         ("remove_all", why(machine.remove_all(none))),

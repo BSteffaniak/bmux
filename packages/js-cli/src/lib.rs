@@ -32,7 +32,8 @@ use bmux_cli_output::printable;
 use bmux_config_composition::{AppDirs, Platform};
 use bmux_js_host::{
     Access, Channel, Host, HostOptions, Limits, NativeSystem, Preload, Runner, Stop,
-    inherited_test_options, inherited_watch, inherited_watch_file, on_script_thread, usual_path,
+    coverage_directory, inherited_test_options, inherited_watch, inherited_watch_file,
+    on_script_thread, usual_path,
 };
 use manager::Manager;
 use settings::Around;
@@ -336,15 +337,18 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     let mut tests = inherited_test_options(&mut env);
     let watched_by = inherited_watch(&mut env).filter(|_| channel.is_some());
     let system = Rc::new(NativeSystem::new());
+    let directory = directory();
+    let coverage = coverage_directory(&mut env, &directory);
     let options = HostOptions {
         argv: script_arguments(program),
         runner: data.map(|data| runner(data, node.is_some())),
         exec_argv: options,
         env,
-        directory: directory(),
+        directory,
         limits,
         access,
         vm_modules: node.as_ref().is_some_and(|node| node.vm_modules),
+        coverage,
         gc_interval: gc_interval(),
     };
     let mut host = Host::new(system, &options);
@@ -371,7 +375,9 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     if matches!(program, Program::Inputs) {
         host.open_prompt();
     }
-    let result = host.preload(&node.preload).and_then(|()| match program {
+    let result = host.check_coverage();
+    let result = result.and_then(|()| host.preload(&node.preload));
+    let result = result.and_then(|()| match program {
         // Node looks further than for this file.
         Program::File { path, .. } if is_node && !is_file(Path::new(path)) => {
             let path = host.program_of(Path::new(path))?;

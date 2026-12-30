@@ -19,6 +19,7 @@ use crate::builtins::Builtins;
 use crate::commonjs::{self, Imported};
 use crate::console::{self, Console};
 use crate::context::Context;
+use crate::coverage::Counting;
 use crate::held::Held;
 use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
 use crate::machine::Machine;
@@ -117,6 +118,9 @@ pub struct HostOptions {
     pub access: Access,
     /// `vm` has its classes for modules (Node's `--experimental-vm-modules`).
     pub vm_modules: bool,
+    /// The directory for files that tell which parts of the scripts ran, from
+    /// [`crate::coverage_directory`]. [`Host::check_coverage`] says whether it can be used.
+    pub coverage: Option<PathBuf>,
     /// Collect after every so many bytes allocated, which turns a value the host forgot to
     /// root into a failing test; `None` for the engine's own schedule.
     pub gc_interval: Option<usize>,
@@ -155,6 +159,8 @@ pub struct State {
     pub evaluated_code: RefCell<Option<String>>,
     /// The options for `node:test`: names and values in turn.
     pub test_options: RefCell<Vec<String>>,
+    /// Where it goes how often each part of the scripts ran.
+    pub counting: Counting,
     /// The files of modules that who started this program heard of.
     pub told: Told,
     /// The most that scripts may hold.
@@ -415,6 +421,7 @@ impl Host {
             None => Machine::new(system, &options.access, &options.directory),
         });
         let mut rt = runtime(&machine, options);
+        let counting = Counting::new(&mut rt, options.coverage.clone());
         let state = Rc::new_cyclic(|me| State {
             me: Weak::clone(me),
             listeners_of: RefCell::default(),
@@ -440,6 +447,7 @@ impl Host {
             channel: RefCell::default(),
             evaluated_code: RefCell::default(),
             test_options: RefCell::default(),
+            counting,
             told: Told::default(),
             heap_bytes: options.limits.heap_bytes,
             threads,
@@ -1300,6 +1308,7 @@ impl Host {
             Err(Stop::Time(_) | Stop::Memory(_) | Stop::Interrupted)
         );
         let code = self.last_words(result);
+        self.state.write_coverage(&mut self.rt);
         self.state.threads.stop();
         self.state.machine.signals().forget_all();
         self.state.machine.restore_terminals();

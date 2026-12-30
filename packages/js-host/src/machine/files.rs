@@ -307,6 +307,22 @@ impl Machine {
         }))
     }
 
+    /// Whether a file may be written. Needs [`Need::Write`].
+    pub fn may_write(&self, path: &Path) -> Result<(), Failure> {
+        self.reach(Need::Write, path)?;
+        Ok(())
+    }
+
+    /// Writes a new file, and the directories above it that are missing. Nobody sees half of it
+    /// under its name. Needs [`Need::Write`].
+    pub fn write_whole(&self, path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+        let real = self.reach(Need::Write, path)?;
+        let mut before = path.as_os_str().to_owned();
+        before.push(".tmp");
+        let before = self.reach(Need::Write, Path::new(&before))?;
+        Ok(disk::write_whole(&before, &real, bytes)?)
+    }
+
     /// Gives a file, link or directory another name. Needs [`Need::Read`] and [`Need::Write`] for
     /// the old one, since it could be read under the new, and [`Need::Write`] for the new one.
     pub fn rename(&self, from: &Path, to: &Path) -> Result<Task<()>, Failure> {

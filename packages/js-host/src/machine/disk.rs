@@ -496,6 +496,22 @@ pub fn remove_all(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Writes a file at `before`, and gives it the name `path` once it is complete.
+pub fn write_whole(before: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    let mut file = std::fs::File::create_new(before)?;
+    let written = io::Write::write_all(&mut file, bytes);
+    // (Windows gives no file another name that is open.)
+    drop(file);
+    let written = written.and_then(|()| rename(before, path));
+    if written.is_err() {
+        let _ = remove_file(before);
+    }
+    written
+}
+
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::rename(from, to)
 }

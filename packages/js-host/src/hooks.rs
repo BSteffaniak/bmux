@@ -138,7 +138,7 @@ impl State {
             return Ok(program.code.javascript().to_string());
         }
         let source = self.commonjs_as_module(name, path, &program.code, referrer)?;
-        self.compile_next(name, &Rc::new(Code::plain(source.clone())));
+        self.compile_next(name, &Rc::new(Code::ours(source.clone())));
         Ok(source)
     }
 

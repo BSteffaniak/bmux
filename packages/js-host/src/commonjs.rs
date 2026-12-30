@@ -286,6 +286,7 @@ impl State {
         } else {
             origins.remove(name);
         }
+        self.counting.compiles(name, code.is_ours());
         *self.compiling.borrow_mut() = (name.to_string(), Rc::clone(code));
     }
 

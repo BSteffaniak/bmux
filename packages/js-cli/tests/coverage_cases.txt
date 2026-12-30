@@ -1,0 +1,126 @@
+const fs = require("fs"), cp = require("child_process"), path = require("path"), { pathToFileURL } = require("url");
+const top = fs.realpathSync(process.argv[2]), only = process.argv[3];
+const inThread = `const { Worker, isMainThread, parentPort } = require("worker_threads"); function f() {} f();\n`;
+const cases = {
+  take: `const v8 = require("v8"); function f() {} f(); console.log(v8.takeCoverage()); f(); f(); console.log(v8.takeCoverage()); f();`,
+  stop: `const v8 = require("v8"); function f() {} f(); console.log(v8.stopCoverage()); f();`,
+  "take and stop": `const v8 = require("v8"); function f() {} f(); v8.takeCoverage(); f(); v8.stopCoverage();`,
+  exit: `function f() {} f(); process.exit(3);`,
+  throws: `function f() {} f(); throw 1;`,
+  "in exit": `process.on("exit", () => { const f = () => {}; f(); process.exitCode = 4; });`,
+  "kills itself": `function f() {} f(); process.kill(process.pid, "SIGKILL"); setTimeout(() => {}, 100000);`,
+  children: `console.log(require("path").relative(__dirname, process.env.NODE_V8_COVERAGE)); require("child_process").execFileSync(process.execPath, [__dirname + "/e.cjs"], { stdio: "inherit", cwd: "/" });`,
+  "no variable": `delete process.env.NODE_V8_COVERAGE; function f() {} f(); require("child_process").execFileSync(process.execPath, [__dirname + "/e.cjs"], { stdio: "inherit" });`,
+  worker: `${inThread}if (isMainThread) new Worker(__filename); else process.exit(0);`,
+  "worker that is ended": `${inThread}if (isMainThread) { const w = new Worker(__filename); w.on("message", () => w.terminate()); } else { parentPort.postMessage(1); setInterval(() => {}, 10); }`,
+  "worker that throws": `${inThread}if (isMainThread) new Worker(__filename).on("error", () => {}); else throw 1;`,
+  "worker without the variable": `${inThread}if (isMainThread) new Worker(__filename, { env: {} });`,
+  modules: ["c.mjs", `import { x } from "./d.mjs"; import e from "./e.cjs"; await import("./d.mjs?1"); x();`],
+  syntax: `function f({`,
+  contexts: `const vm = require("vm"), { pathToFileURL } = require("url"); vm.runInThisContext("function q() {}; q()", { filename: pathToFileURL(__dirname + "/x.js").href }); vm.runInThisContext("1", { filename: __dirname + "/y.js" }); vm.runInThisContext("2"); new Function("return 1")(); eval("3");`,
+  types: ["c.ts", `const x: number = 1;\nfunction f(a: string) { return a as string; }\nf(""); type A = { a: 1 }; const g = <T,>(a: T): T => a; g(1);`],
+  "first line": `#!/usr/bin/env node\nfunction f() {} f();`,
+  names: `require("fs").writeFileSync(__dirname + "/a b%#\\u00e9.js", "1"); require("./a b%#\\u00e9.js");`,
+  empty: ``,
+};
+let number = 0;
+for (const [name, given] of Object.entries(cases)) {
+  if (only && name !== only) continue;
+  const [file, code] = Array.isArray(given) ? given : ["c.js", given], own = path.join(top, String(number++));
+  fs.mkdirSync(own);
+  fs.writeFileSync(path.join(own, file), code);
+  fs.writeFileSync(path.join(own, "d.mjs"), "export function x() {}");
+  fs.writeFileSync(path.join(own, "e.cjs"), "module.exports = function () {}");
+  const run = cp.spawnSync(process.execPath, [file], { cwd: own, env: { ...process.env, NODE_V8_COVERAGE: "all/cov", NODE_NO_WARNINGS: "1" }, encoding: "utf8" });
+  console.log(`# ${name}:`, run.status ?? run.signal, run.stdout.trim().split(/\s+/).join(" "));
+  const all = path.join(own, "all", "cov"), names = fs.existsSync(all) ? fs.readdirSync(all) : [];
+  const parts = (one) => /^coverage-(\d+)-(\d+)-(\d+)\.json$/.exec(one)?.slice(1).map(Number) ?? [one];
+  const files = names.map((one) => [...parts(one), JSON.parse(fs.readFileSync(path.join(all, one), "utf8"))]);
+  // The program itself first, then those that it started, each with its main thread first.
+  files.sort((a, b) => (a[0] === run.pid ? 0 : 1) - (b[0] === run.pid ? 0 : 1) || a[0] - b[0] || a[2] - b[2] || a[1] - b[1]);
+  for (const [pid, , thread, { result, timestamp }] of files) {
+    console.log(pid === run.pid ? "own" : "child", thread, typeof timestamp);
+    for (const { url: given, scriptId, functions } of result) {
+      // (Node has the path of what is TypeScript.)
+      const url = path.isAbsolute(given) ? pathToFileURL(given).href : given;
+      if (!url.startsWith("file:")) continue;
+      const told = functions.map((f) => `${f.functionName || "-"}${f.isBlockCoverage ? "" : " (whole)"} ${f.ranges.map((r) => `${r.count} ${r.startOffset}-${r.endOffset}`).join(", ")}`);
+      console.log(`  ${url.replace(pathToFileURL(own).href, "")} ${typeof scriptId}: ${told.join("; ")}`);
+    }
+  }
+}
+---
+# take: 0 undefined undefined
+own 0 number
+  /c.js string: - 1 0-125; f 1 26-41
+own 0 number
+  /c.js string: f 2 26-41
+own 0 number
+  /c.js string: f 1 26-41
+# stop: 0 undefined
+# take and stop: 0 
+own 0 number
+  /c.js string: - 1 0-89; f 1 26-41
+# exit: 3 
+own 0 number
+  /c.js string: - 1 0-37; f 1 0-15
+# throws: 1 
+own 0 number
+  /c.js string: - 1 0-29; f 1 0-15
+# in exit: 4 
+own 0 number
+  /c.js string: - 1 0-77; - 1 19-75; f 1 37-45
+# kills itself: SIGKILL 
+own 0 number
+  /c.js string: - 1 0-88; f 1 0-15; - (whole) 0 70-78
+# children: 0 all/cov
+own 0 number
+  /c.js string: - 1 0-192
+child 0 number
+  /e.cjs string: - 1 0-31; module.exports (whole) 0 17-31
+# no variable: 0 
+own 0 number
+  /c.js string: - 1 0-160; f 1 37-52
+# worker: 0 
+own 0 number
+  /c.js string: - 1 0-156, 0 134-156; f 1 72-87
+own 1 number
+  /c.js string: - 1 0-156, 0 111-134; f 1 72-87
+# worker that is ended: 0 
+own 0 number
+  /c.js string: - 1 0-249, 0 186-249; f 1 72-87; - 1 163-182; - (whole) 0 233-241
+own 1 number
+  /c.js string: - 1 0-249, 0 111-186; f 1 72-87; - (whole) 0 163-182; - (whole) 0 233-241
+# worker that throws: 0 
+own 0 number
+  /c.js string: - 1 0-170, 0 156-170; f 1 72-87; - 1 146-154
+own 1 number
+  /c.js string: - 1 0-170, 0 111-156; f 1 72-87; - (whole) 0 146-154
+# worker without the variable: 0 
+own 0 number
+  /c.js string: - 1 0-147; f 1 72-87
+# modules: 0 
+own 0 number
+  /c.mjs string: - 1 0-85
+  /d.mjs string: - 1 0-22; x 1 7-22
+  /e.cjs string: - 1 0-31; module.exports (whole) 0 17-31
+  /d.mjs?1 string: - 1 0-22; x (whole) 0 7-22
+# syntax: 1 
+own 0 number
+# contexts: 0 
+own 0 number
+  /c.js string: - 1 0-287
+  /x.js string: - 1 0-20; q 1 0-15
+  /y.js string: - 1 0-1
+# types: 0 
+own 0 number
+  /c.ts string: - 1 0-128; f 1 21-66; g 1 107-121
+# first line: 0 
+own 0 number
+  /c.js string: - 1 0-40; f 1 20-35
+# names: 0 
+own 0 number
+  /c.js string: - 1 0-93
+  /a%20b%25%23%C3%A9.js string: - 1 0-1
+# empty: 0 
+own 0 number

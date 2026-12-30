@@ -494,7 +494,7 @@ impl State {
                 self.commonjs_as_module(name, path, &program.code, referrer)?
             }
         };
-        let code = Rc::new(Code::plain(source.clone()));
+        let code = Rc::new(Code::ours(source.clone()));
         self.compile_next(name, &code);
         Ok(source)
     }
@@ -513,7 +513,7 @@ impl State {
     /// The JavaScript of the module `name`, which is the JSON `text`.
     pub fn json_module(&self, name: &str, text: String) -> String {
         self.json.borrow_mut().insert(name.to_string(), text);
-        let code = Rc::new(Code::plain(JSON_MODULE.to_string()));
+        let code = Rc::new(Code::ours(JSON_MODULE.to_string()));
         self.compile_next(name, &code);
         JSON_MODULE.to_string()
     }

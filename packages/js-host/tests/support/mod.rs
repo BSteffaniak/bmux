@@ -238,6 +238,7 @@ pub fn run_by(
                 ),
             ],
             directory: directory.to_path_buf(),
+            coverage: None,
             limits,
             access,
             vm_modules: false,

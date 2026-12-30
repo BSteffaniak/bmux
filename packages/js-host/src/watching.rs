@@ -115,7 +115,7 @@ fn stamp(stat: &Stat) -> String {
 }
 
 /// `text` as JSON.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let mut out = String::from('"');
     for c in text.chars() {
         match c {

@@ -13,6 +13,7 @@ use super::files::{Define, given, number_of};
 use super::text;
 use crate::access::{Access, Need};
 use crate::copies::{Crossing, take_moved};
+use crate::coverage::is_variable;
 use crate::host::{HostOptions, Limits, State};
 use crate::machine::threads::{
     Environment, Full, Group, Half, Letter, Life, Parcel, Received, Why,
@@ -330,6 +331,10 @@ fn start(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
         turn_time: threads.like.limits.turn_time,
     };
     let exec_argv = texts(rt, args, 7)?;
+    // One that got variables of its own counts only if it is among them.
+    let coverage = threads.like.coverage.clone();
+    let coverage =
+        coverage.filter(|_| environment.is_some() || env.iter().any(|(name, _)| is_variable(name)));
     let options = HostOptions {
         argv: arguments,
         vm_modules: threads.like.vm_modules
@@ -342,6 +347,7 @@ fn start(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
         limits,
         runner: threads.like.runner.clone(),
         access: Access::Open,
+        coverage,
         gc_interval: threads.like.gc_interval,
     };
     let lost = |rt: &Runtime, at| {

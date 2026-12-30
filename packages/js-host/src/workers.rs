@@ -116,6 +116,7 @@ impl Threads {
             limits: options.limits.clone(),
             access: Access::Open,
             vm_modules: options.vm_modules,
+            coverage: options.coverage.clone(),
             gc_interval: options.gc_interval,
         };
         Self {

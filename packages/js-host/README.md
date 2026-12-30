@@ -682,10 +682,15 @@ extend. What would really act, also most classes when an object is made, throws
 - **`node:sea`**: `isSea()` is `false`, and there are no assets.
 - **Old names** (`_stream_readable`, `_http_agent`, `_tls_wrap` and others) give the parts of
   `stream`, `http` and `tls` that programs used under them. Node's own helpers beside these throw.
-- **`v8`**: `takeCoverage` and `stopCoverage` do nothing, and `NODE_V8_COVERAGE` neither: no coverage
-  is recorded. `serialize`, `deserialize` and their four classes, with the same bytes as Node, but
-  for what these tell of how V8 keeps a value (an array that had holes once, a whole number where
-  others have a fraction). No depth is too much for them, `structuredClone` or messages;
+- **`v8`**: `takeCoverage` and `stopCoverage`, and `NODE_V8_COVERAGE=DIRECTORY`: the same files as
+  Node writes, for `c8` and others, also of workers and of programs that a script starts. Only
+  scripts in files are in there, those of TypeScript and JSX with the places of the source; the
+  source maps that files name are not (the tools read them themselves). Node counts a line that it
+  adds to TypeScript, so there the whole of a file is longer than here, and it counts a byte order
+  mark. A restricted run needs to be allowed to write there, or it does not begin. `serialize`,
+  `deserialize` and their four classes, with the same bytes as Node, but for what these tell of
+  how V8 keeps a value (an array that had holes once, a whole number where others have a fraction).
+  No depth is too much for them, `structuredClone` or messages;
   `startupSnapshot.isBuildingSnapshot`, and `getHeapStatistics` with what scripts hold and may hold
   (`total_heap_size`, `total_physical_size`, `total_available_size`, `used_heap_size` and
   `heap_size_limit`). Its other numbers are not known and 0.
