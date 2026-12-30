@@ -165,7 +165,7 @@ impl Runtime {
             let requests = info.requests.iter().enumerate();
             requests.map(|(at, request)| {
                 let attributes: Option<&Attributes> = info.attributes_of(at);
-                let attributes = attributes.map(|all| all.to_vec()).unwrap_or_default();
+                let attributes = attributes.map_or_default(|all| all.to_vec());
                 (Rc::clone(request), attributes)
             })
         });
