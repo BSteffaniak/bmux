@@ -716,6 +716,39 @@ impl Runtime {
         Value::Object(g)
     }
 
+    /// An object with `properties` for which `guard` decides what is stored in it: whenever a
+    /// script or the host sets a property of the object itself, it is called with the name and the
+    /// value, and what it returns is stored; if it throws, nothing is. Defining a property (as
+    /// `Object.defineProperty` does) has a third argument, the descriptor. All properties are
+    /// writable, enumerable and configurable, and the object stays extensible.
+    ///
+    /// Otherwise it is an ordinary object, for scripts too, and reading from it is as fast.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `guard` is no function.
+    pub fn new_guarded_object<'a>(
+        &mut self,
+        guard: &Value,
+        properties: impl IntoIterator<Item = (&'a str, Value)>,
+    ) -> Value {
+        assert!(
+            self.is_callable(guard),
+            "the guard of an object is a function"
+        );
+        let guard = guard.as_object().expect("functions are objects");
+        let proto = Some(self.intrinsics.object_prototype);
+        let kind = crate::object::ObjectKind::Guarded(guard);
+        let g = self.alloc(crate::object::Object::new(proto, kind));
+        let empty = crate::shape::GUARDED_ROOT;
+        self.heap.obj_mut(g).set_shape_id(empty);
+        for (name, value) in properties {
+            let key = self.key(name);
+            self.define_value(g, key, value, crate::shape::WEC);
+        }
+        Value::Object(g)
+    }
+
     /// `obj[key]` for a key that is a value (a symbol, or converted with `ToPropertyKey`).
     ///
     /// # Errors

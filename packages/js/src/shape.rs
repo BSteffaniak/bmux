@@ -30,6 +30,17 @@ pub type ShapeId = u32;
 /// The empty shape.
 pub const ROOT: ShapeId = 0;
 
+/// The empty shape of the objects whose writes a guard checks (`ObjectKind::Guarded`).
+///
+/// No other object has it or a shape that starts there, so what the caches know about writing to the
+/// shapes of other objects never applies to these.
+pub const GUARDED_ROOT: ShapeId = 1;
+
+/// Whether `id` is an empty shape, where walks over the properties end.
+const fn is_root(id: ShapeId) -> bool {
+    id <= GUARDED_ROOT
+}
+
 /// Shapes with more properties than this build a lookup table instead of walking parents.
 const LINEAR_LIMIT: u32 = 8;
 
@@ -120,20 +131,21 @@ impl Default for Shapes {
 }
 
 impl Shapes {
-    /// Creates the tree with the empty root shape.
+    /// Creates the tree with the empty root shapes.
     #[must_use]
     pub fn new() -> Self {
+        let root = Shape {
+            parent: ROOT,
+            key: Atom(u32::MAX),
+            attrs: 0,
+            count: 0,
+            transitions: Transitions::None,
+            table: OnceCell::new(),
+            walks: std::cell::Cell::new(0),
+            dead: false,
+        };
         Self {
-            shapes: vec![Shape {
-                parent: ROOT,
-                key: Atom(u32::MAX),
-                attrs: 0,
-                count: 0,
-                transitions: Transitions::None,
-                table: OnceCell::new(),
-                walks: std::cell::Cell::new(0),
-                dead: false,
-            }],
+            shapes: vec![root.clone(), root],
             epoch: std::cell::Cell::new(1),
         }
     }
@@ -170,7 +182,7 @@ impl Shapes {
             });
         if walk {
             let mut cur = id;
-            while cur != ROOT {
+            while !is_root(cur) {
                 let s = &self.shapes[cur as usize];
                 if s.key == key {
                     return Some((s.count - 1, s.attrs));
@@ -182,7 +194,7 @@ impl Shapes {
         let table = s.table.get_or_init(|| {
             let mut t = Vec::with_capacity(s.count as usize);
             let mut cur = id;
-            while cur != ROOT {
+            while !is_root(cur) {
                 let s = &self.shapes[cur as usize];
                 t.push((s.key.0, (s.count - 1) | u32::from(s.attrs) << SLOT_BITS));
                 cur = s.parent;
@@ -250,7 +262,7 @@ impl Shapes {
     /// The last property added in this shape.
     #[must_use]
     pub fn last_key(&self, id: ShapeId) -> Option<Atom> {
-        (id != ROOT).then(|| self.shapes[id as usize].key)
+        (!is_root(id)).then(|| self.shapes[id as usize].key)
     }
 
     /// All properties in insertion order: (key, attributes); slot index = position.
@@ -258,7 +270,7 @@ impl Shapes {
     pub fn keys(&self, id: ShapeId) -> Vec<(Atom, Attrs)> {
         let mut out = Vec::with_capacity(self.shapes[id as usize].count as usize);
         let mut cur = id;
-        while cur != ROOT {
+        while !is_root(cur) {
             let s = &self.shapes[cur as usize];
             out.push((s.key, s.attrs));
             cur = s.parent;
@@ -271,7 +283,7 @@ impl Shapes {
     /// key of each newly marked shape.
     pub fn mark_chain(&self, id: ShapeId, marks: &mut [bool], mut key: impl FnMut(Atom)) {
         let mut cur = id;
-        while cur != ROOT {
+        while !is_root(cur) {
             let i = cur as usize;
             if i >= marks.len() || marks[i] {
                 return;
@@ -288,7 +300,7 @@ impl Shapes {
     /// name a freed shape simply never match again. Returns the number freed.
     pub fn sweep(&mut self, marks: &[bool]) -> usize {
         let mut freed = 0;
-        for i in 1..self.shapes.len() {
+        for i in GUARDED_ROOT as usize + 1..self.shapes.len() {
             if !marks.get(i).copied().unwrap_or(true) && !self.shapes[i].dead {
                 let s = &mut self.shapes[i];
                 s.dead = true;
@@ -324,10 +336,10 @@ impl Shapes {
         self.shapes.len()
     }
 
-    /// Whether only the root exists.
+    /// Whether only the roots exist.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.shapes.len() <= 1
+        self.shapes.len() <= GUARDED_ROOT as usize + 1
     }
 }
 
@@ -350,5 +362,15 @@ mod tests {
         }
         assert_eq!(s.lookup(cur, Atom(105)), Some((5, WEC)));
         assert_eq!(s.keys(b), vec![(Atom(1), WEC), (Atom(2), WEC)]);
+        // The other root starts shapes of its own.
+        let guarded = s.add(GUARDED_ROOT, Atom(1), WEC);
+        assert_ne!(guarded, a);
+        assert_eq!(s.lookup(guarded, Atom(1)), Some((0, WEC)));
+        assert_eq!(s.lookup(guarded, Atom(2)), None);
+        assert_eq!(s.keys(guarded), vec![(Atom(1), WEC)]);
+        assert_eq!(s.keys(GUARDED_ROOT), vec![]);
+        let marks = vec![false; s.len()];
+        s.sweep(&marks);
+        assert!(s.is_live(GUARDED_ROOT) && !s.is_live(guarded));
     }
 }

@@ -395,7 +395,9 @@ impl Heap {
         let inline = match (&o.props, &o.kind) {
             (Props::Shaped(s), _) if s.capacity() > 0 => 0,
             (Props::Dict(_), _) => 0,
-            (_, ObjectKind::Ordinary | ObjectKind::Host { .. }) => INITIAL_SLOTS,
+            (_, ObjectKind::Ordinary | ObjectKind::Host { .. } | ObjectKind::Guarded(_)) => {
+                INITIAL_SLOTS
+            }
             (_, ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_)) => 3,
             (_, ObjectKind::Error(_)) => 2,
             _ => 0,
@@ -1555,7 +1557,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
                 visit_value(f, n);
             }
         }
-        ObjectKind::Context(sandbox) => f.edge(*sandbox),
+        ObjectKind::Context(held) | ObjectKind::Guarded(held) => f.edge(*held),
         ObjectKind::ForIn(fi) => {
             external += fi.heap_bytes();
             visit_opt(f, fi.object);

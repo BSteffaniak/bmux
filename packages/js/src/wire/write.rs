@@ -811,7 +811,7 @@ const fn low(number: u64) -> u8 {
 
 fn form_of(rt: &Runtime, object: Gc) -> Form {
     match &rt.heap.obj(object).kind {
-        ObjectKind::Ordinary | ObjectKind::Context(_) => Form::Plain,
+        ObjectKind::Ordinary | ObjectKind::Guarded(_) | ObjectKind::Context(_) => Form::Plain,
         ObjectKind::Host { .. } => Form::Host,
         ObjectKind::Array { length, .. } => Form::Array(*length),
         ObjectKind::Error(_) => Form::Error,

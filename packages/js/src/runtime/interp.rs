@@ -3113,7 +3113,7 @@ impl Runtime {
     /// Records a setter found for `name` on `g` or its prototypes in set site `ic`.
     fn note_setter_ic(&self, g: Gc, name: Atom, ic: u32, code: &FunctionCode) {
         let recv = self.heap.obj(g);
-        let Some(shape) = recv.shape() else {
+        let Some(shape) = recv.shape().filter(|_| ic_kind_ok_to_set(&recv.kind)) else {
             return;
         };
         // Typed arrays ignore these, see `get_named_miss`.
@@ -3457,7 +3457,7 @@ impl Runtime {
         code: &FunctionCode,
     ) -> JsResult<()> {
         let recv = self.heap.obj(g);
-        let before = if ic_kind_ok(&recv.kind)
+        let before = if ic_kind_ok_to_set(&recv.kind)
             && recv.extensible()
             && !recv.is_proto()
             && recv.get_named(&self.shapes, name).is_none()
@@ -3545,7 +3545,7 @@ impl Runtime {
             }
         };
         let recv = self.heap.obj(g);
-        let cacheable = ic_kind_ok(&recv.kind)
+        let cacheable = ic_kind_ok_to_set(&recv.kind)
             && !(name == names::LENGTH && matches!(recv.kind, ObjectKind::Array { .. }));
         if recv.shape().is_none() && self.try_set_dict(g, name, &v) {
             return Ok(());
@@ -5836,6 +5836,12 @@ pub(super) const fn ic_kind_ok(kind: &ObjectKind) -> bool {
             | ObjectKind::Context(_)
             | ObjectKind::TypedArray(_)
     )
+}
+
+/// Whether what a set does to an object of this kind can be cached, too. (Its shape is one that
+/// only guarded objects have, so there is nothing to ask when a cache knows the shape.)
+const fn ic_kind_ok_to_set(kind: &ObjectKind) -> bool {
+    ic_kind_ok(kind) && !matches!(kind, ObjectKind::Guarded(_))
 }
 
 impl Runtime {

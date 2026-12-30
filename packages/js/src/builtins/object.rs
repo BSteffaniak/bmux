@@ -179,7 +179,10 @@ fn plain_own_keys(rt: &Runtime, g: Gc) -> Option<Vec<PropertyKey>> {
     let o = rt.heap.obj(g);
     if !matches!(
         o.kind,
-        ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Error(_)
+        ObjectKind::Ordinary
+            | ObjectKind::Guarded(_)
+            | ObjectKind::Function(_)
+            | ObjectKind::Error(_)
     ) {
         return None;
     }

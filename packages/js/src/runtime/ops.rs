@@ -498,7 +498,7 @@ impl Runtime {
             }
             return Ok(r);
         }
-        if self.sandbox_of(g).is_some() {
+        if self.sandbox_of(g).is_some() || matches!(self.heap.obj(g).kind, ObjectKind::Guarded(_)) {
             return Ok(false);
         }
         // A typed array whose length can still change (IsTypedArrayFixedLength false: length
@@ -708,8 +708,28 @@ impl Runtime {
             ObjectKind::Arguments { env: Some(_), .. } => Ok(self.arguments_define(g, key, desc)),
             ObjectKind::Namespace(_) => Ok(self.namespace_define(g, key, &desc)),
             &ObjectKind::Context(sandbox) => self.context_define((g, sandbox), key, desc),
+            &ObjectKind::Guarded(guard) => {
+                let value = desc.value.clone().unwrap_or_default();
+                let desc = self.from_property_descriptor(&desc);
+                self.guarded_set((g, guard), key, value, Some(desc))
+            }
             _ => Ok(self.ordinary_define(g, key, desc)),
         }
+    }
+
+    /// Asks `guard`, which `g` has, what to store as `key` of it, and stores that.
+    fn guarded_set(
+        &mut self,
+        (g, guard): (Gc, Gc),
+        key: PropertyKey,
+        value: Value,
+        desc: Option<Value>,
+    ) -> JsResult<bool> {
+        let name = self.key_to_value(key);
+        let args = [name, value, desc.unwrap_or_default()];
+        let stored = self.call(&Value::Object(guard), &Value::Undefined, &args)?;
+        self.define_value(g, key, stored, WEC);
+        Ok(true)
     }
 
     /// `OrdinaryDefineOwnProperty` / `ValidateAndApplyPropertyDescriptor`.
@@ -1332,6 +1352,9 @@ impl Runtime {
                             return Ok(true);
                         }
                     }
+                }
+                (&ObjectKind::Guarded(guard), _) => {
+                    return self.guarded_set((g, guard), key, v, None);
                 }
                 (ObjectKind::Array { .. } | ObjectKind::Ordinary, PropertyKey::Index(i)) => {
                     if let Some(vec) = o.elements.dense_vec()

@@ -1387,6 +1387,10 @@ pub enum ObjectKind {
         /// The internal slot.
         data: u64,
     },
+    /// An ordinary object for whose properties a function of the host decides what is stored
+    /// (see [`crate::Runtime::new_guarded_object`]). It reads as any other. Its shapes start at
+    /// [`shape::GUARDED_ROOT`].
+    Guarded(Gc),
     /// An Array exotic object.
     Array {
         /// The `length`.
