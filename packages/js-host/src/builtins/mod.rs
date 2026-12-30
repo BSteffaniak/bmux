@@ -72,6 +72,7 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/async-context",
         include_str!("internal/async-context.js"),
     ),
+    ("internal/any-case", include_str!("internal/any-case.js")),
     ("internal/broadcast", include_str!("internal/broadcast.js")),
     ("internal/compare", include_str!("internal/compare.js")),
     ("internal/copy", include_str!("internal/copy.js")),

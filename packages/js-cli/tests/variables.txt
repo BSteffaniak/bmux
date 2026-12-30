@@ -1,0 +1,50 @@
+const cp = require("child_process"), log = (...a) => console.log(...a), t = (f) => { try { return f(); } catch (e) { return [e.name, e.code, e.message]; } };
+const e = process.env, like = (re, o = e) => Object.keys(o).filter((k) => re.test(k));
+log("get", typeof e.PATH, e.PATH === e.path, e.Path === e.pAtH, e.toString === Object.prototype.toString, e.TOSTRING, e.nothing);
+log("in", "PATH" in e, "path" in e, "nothing" in e, Object.hasOwn(e, "PATH"), "toString" in e, "TOSTRING" in e);
+log("keys", like(/^path$/i).length);
+e.ZZ_One = 1; e.zz_ONE = 2;
+log("set", like(/^zz/i), e.ZZ_ONE, typeof e.zz_one);
+log("descriptor", Object.getOwnPropertyDescriptor(e, "ZZ_ONE"), Object.getOwnPropertyDescriptor(e, "zz_none"));
+log("define", t(() => { Object.defineProperty(e, "zz_one", { value: "3", writable: true, enumerable: true, configurable: true }); return [like(/^zz/i), e.ZZ_One]; }), t(() => Object.defineProperty(e, "zz_a", { value: "3" }) && 1));
+log("undefined", (e.zz_undefined = undefined, e.ZZ_UNDEFINED), (e.zz_null = null, e.ZZ_NULL), t(() => { e.zz_symbol = Symbol("x"); }), t(() => { e[Symbol.iterator] = 1; }), e[Symbol.iterator]);
+log("empty", (e.zz_empty = "", "ZZ_EMPTY" in e), e.ZZ_EMPTY === "");
+log("delete", delete e.ZZ_oNE, e.zz_one, "ZZ_One" in e, delete e.zz_never, like(/^zz/i));
+log("spread", like(/^zz/i, { ...e }), JSON.stringify(Object.entries(e).filter(([k]) => /^zz/i.test(k))));
+e.zz_big = "x"; delete e.zz_big; e.ZZ_BIG = "y"; log("again", like(/^zz_big/i));
+log("umlaut", (e["zz_\u00e4"] = "1", e["ZZ_\u00c4"]), (e["zz_\u00df"] = "1", e["ZZ_SS"]), (e["zz_\u0131"] = 1, e["zz_I"], e["ZZ_I"]));
+for (const k of like(/^zz/i)) delete e[k];
+const child = `console.log(JSON.stringify(Object.entries(process.env).filter(([k]) => /^zz|^path$/i.test(k)).map(([k, v]) => [k, v.length > 5 ? "long" : v])))`;
+const kid = (env) => { const r = cp.spawnSync(process.execPath, ["-e", child], { env, encoding: "utf8" }); return (r.stdout || r.stderr || String(r.error)).trim(); };
+const root = { SystemRoot: e.SystemRoot };
+log("child 1", kid({ ...root, zz_a: "1", ZZ_A: "2", Zz_a: "3" }));
+log("child 2", kid({ ...root, ZZ_A: "2", zz_a: "1" }));
+log("child 3", kid({ ...e, PATH: "new" }));
+log("child 4", kid({ ...e, path: "new" }));
+log("child 5", kid({ ...root, zz_a: undefined, ZZ_A: "u" }), kid({ ...root, ZZ_A: undefined, zz_a: "u" }), kid({ ...root, zz_n: null, zz_e: "" }));
+log("child 6", kid({ __proto__: { zz_p: "p" }, ...root, ZZ_P: "own" }));
+e.ZZ_mine = "m"; log("child 7", kid(undefined), kid({ ...e, zz_MINE: "n" }), kid({ ...root }));
+---
+get string true true true undefined undefined
+in true true false true true false
+keys 1
+set [ 'ZZ_One' ] 2 string
+descriptor { value: '2', writable: true, enumerable: true, configurable: true } undefined
+define [ [ 'ZZ_One' ], '3' ] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+]
+undefined undefined null [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] undefined
+empty true true
+delete true undefined false true [ 'zz_empty', 'zz_null', 'zz_undefined' ]
+spread [ 'zz_empty', 'zz_null', 'zz_undefined' ] [["zz_empty",""],["zz_null","null"],["zz_undefined","undefined"]]
+again [ 'ZZ_BIG' ]
+umlaut 1 undefined undefined
+child 1 [["PATH","long"],["ZZ_A","2"]]
+child 2 [["PATH","long"],["ZZ_A","2"]]
+child 3 [["PATH","new"]]
+child 4 [["Path","long"]]
+child 5 [["PATH","long"],["ZZ_A","u"]] [["PATH","long"]] [["PATH","long"],["zz_e",""],["zz_n","null"]]
+child 6 [["PATH","long"],["ZZ_P","own"]]
+child 7 [["Path","long"],["ZZ_mine","m"]] [["Path","long"],["ZZ_mine","m"]] [["PATH","long"]]

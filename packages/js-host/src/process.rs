@@ -190,10 +190,36 @@ pub fn complete_outputs(rt: &mut Runtime, state: &Rc<State>, later: &Rooted) {
     }
 }
 
-/// `process.argv`, whose first text is looked for when a script reads it or puts something in its
-/// place. From then on it is a plain property.
+/// `process.argv`, whose first text is looked for later.
 fn define_later_argv(rt: &mut Runtime, state: &Rc<State>, process: &Rooted, argv: &[String]) {
-    let put = |rt: &mut Runtime, process: &Rooted, value: Value| {
+    let own = Rc::clone(state);
+    let rest: Vec<_> = argv.iter().skip(1).cloned().collect();
+    define_later(rt, process, "argv", move |rt| {
+        let argv = std::iter::once(own.program.path()).chain(rest.iter().map(String::as_str));
+        let argv = argv.map(|text| rt.string_value(text)).collect();
+        Ok(Value::Object(rt.new_array(argv)))
+    });
+}
+
+/// `process.env` where the names of variables have no case.
+fn define_env_of_any_case(rt: &mut Runtime, state: &Rc<State>, process: &Rooted, env: &Rooted) {
+    let own = Rc::clone(state);
+    let env = env.clone();
+    define_later(rt, process, "env", move |rt| {
+        let any_case = own.builtin(rt, "internal/any-case")?;
+        rt.call(&any_case, &Value::Undefined, &[env.value()])
+    });
+}
+
+/// A property of `process` that is made when a script reads it or puts something in its place.
+/// From then on it is a plain one.
+fn define_later(
+    rt: &mut Runtime,
+    process: &Rooted,
+    name: &'static str,
+    value_of: impl Fn(&mut Runtime) -> JsResult<Value> + 'static,
+) {
+    let put = move |rt: &mut Runtime, process: &Rooted, value: Value| {
         let property = HostProperty {
             value: Some(value),
             writable: true,
@@ -201,22 +227,18 @@ fn define_later_argv(rt: &mut Runtime, state: &Rc<State>, process: &Rooted, argv
             configurable: true,
             ..HostProperty::default()
         };
-        rt.define_host_property(&process.value(), "argv", property)
+        rt.define_host_property(&process.value(), name, property)
     };
-    let own = Rc::clone(state);
     let object = process.clone();
-    let rest: Vec<_> = argv.iter().skip(1).cloned().collect();
-    let get = rt.create_function("argv", 0, move |rt, _, _| {
-        let argv = std::iter::once(own.program.path()).chain(rest.iter().map(String::as_str));
-        let argv = argv.map(|text| rt.string_value(text)).collect();
-        let argv = Value::Object(rt.new_array(argv));
-        let argv = rt.root_table().root(argv);
-        put(rt, &object, argv.value())?;
-        Ok(argv.value())
+    let get = rt.create_function(name, 0, move |rt, _, _| {
+        let value = value_of(rt)?;
+        let value = rt.root_table().root(value);
+        put(rt, &object, value.value())?;
+        Ok(value.value())
     });
     let get = rt.root_table().root(get);
     let object = process.clone();
-    let set = rt.create_function("argv", 1, move |rt, _, args| {
+    let set = rt.create_function(name, 1, move |rt, _, args| {
         put(rt, &object, args.first().cloned().unwrap_or_default())?;
         Ok(Value::Undefined)
     });
@@ -228,7 +250,7 @@ fn define_later_argv(rt: &mut Runtime, state: &Rc<State>, process: &Rooted, argv
         configurable: true,
         ..HostProperty::default()
     };
-    let defined = rt.define_host_property(&process.value(), "argv", property);
+    let defined = rt.define_host_property(&process.value(), name, property);
     debug_assert!(defined.is_ok(), "a new property of a plain object");
 }
 
@@ -255,7 +277,12 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Ro
         let value = rt.string_value(value);
         set(rt, env, name, value);
     }
-    set(rt, process, "env", Value::Object(env));
+    if cfg!(windows) {
+        let env = rt.root_table().root(Value::Object(env));
+        define_env_of_any_case(rt, state, &rooted, &env);
+    } else {
+        set(rt, process, "env", Value::Object(env));
+    }
     if !options.exec_argv.is_empty() {
         let argv = options.exec_argv.iter().map(|a| rt.string_value(a));
         let argv = argv.collect();

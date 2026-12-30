@@ -64,13 +64,13 @@
     const seen = new Set();
     const pairs = [];
     for (const name of isWindows ? names.sort() : names) {
-      const value = env[name];
-      if (value === undefined) continue;
       if (isWindows) {
         const key = name.toUpperCase();
         if (seen.has(key)) continue;
         seen.add(key);
       }
+      const value = env[name];
+      if (value === undefined) continue;
       wantClean(name, `options.env['${name}']`);
       wantClean(`${value}`, `options.env['${name}']`);
       pairs.push(`${name}=${value}`);

@@ -301,29 +301,51 @@ impl Group {
 }
 
 /// Environment variables that threads share.
+///
+/// By the names as the system compares them, with the names as they are.
 #[derive(Default)]
-pub struct Environment(Mutex<BTreeMap<String, String>>);
+pub struct Environment(Mutex<BTreeMap<String, (String, String)>>);
+
+/// On Windows, names have no case.
+fn compared(name: &str) -> String {
+    if !cfg!(windows) {
+        return name.to_string();
+    }
+    let upper = |letter: char| {
+        let mut upper = letter.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(one), None) if !one.is_ascii() => one,
+            _ => letter.to_ascii_uppercase(),
+        }
+    };
+    name.chars().map(upper).collect()
+}
 
 impl Environment {
     pub fn new(variables: impl IntoIterator<Item = (String, String)>) -> Self {
-        Self(Mutex::new(variables.into_iter().collect()))
+        let variables = variables.into_iter();
+        let all = variables.map(|(name, value)| (compared(&name), (name, value)));
+        Self(Mutex::new(all.collect()))
     }
 
     pub fn get(&self, name: &str) -> Option<String> {
-        locked(&self.0).get(name).cloned()
+        let all = locked(&self.0);
+        all.get(&compared(name)).map(|(_, value)| value.clone())
     }
 
     /// Sets a variable, or removes it.
     pub fn set(&self, name: String, value: Option<String>) {
         let mut all = locked(&self.0);
+        let key = compared(&name);
         match value {
-            Some(value) => drop(all.insert(name, value)),
-            None => drop(all.remove(&name)),
+            Some(value) => all.entry(key).or_insert((name, String::new())).1 = value,
+            None => drop(all.remove(&key)),
         }
     }
 
     pub fn names(&self) -> Vec<String> {
-        locked(&self.0).keys().cloned().collect()
+        let all = locked(&self.0);
+        all.values().map(|(name, _)| name.clone()).collect()
     }
 }
 
