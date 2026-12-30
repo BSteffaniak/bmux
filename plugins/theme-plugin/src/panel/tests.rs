@@ -229,6 +229,25 @@ fn typing_finds_themes_and_settings() {
     assert_eq!(found, ["paper"]);
 }
 
+/// From a server far away the themes arrive after someone began to type.
+#[test]
+fn what_was_typed_before_the_themes_arrived_finds_them() {
+    let mut test = Test::new();
+    let (asks, asked) = mpsc::unbounded_channel();
+    test.screen = Screen::new(asks);
+    test.asked = asked;
+    test.screen.show();
+    test.press(&["h", "a", "r", "b"]);
+    test.screen.take(some_themes(), true);
+    assert_eq!(test.screen.now.theme, "harbor");
+    test.press(&["enter"]);
+    let asked = test.asked();
+    assert!(
+        matches!(asked.last(), Some(Ask::Keep(look)) if look.theme == "harbor"),
+        "{asked:?}"
+    );
+}
+
 #[test]
 fn filters_leave_the_look_alone() {
     let mut test = Test::new();

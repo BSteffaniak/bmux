@@ -508,6 +508,10 @@ impl Screen {
         }
         self.gallery = Some(Arc::new(gallery));
         self.top = usize::MAX;
+        // Typed before there was anything to find.
+        if opened && !self.search.is_empty() {
+            self.searched();
+        }
     }
 
     pub fn tell(&mut self, text: impl Into<String>, bad: bool) {
