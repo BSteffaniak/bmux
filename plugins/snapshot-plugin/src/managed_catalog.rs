@@ -16,16 +16,22 @@ use switchy_time::Instant;
 /// first, before it writes with the lock held.
 const UNLOCKED_ATTEMPTS: usize = 5;
 
+/// Where a section says which target it belongs to, if it does.
+const OWNER: &str = "managed_target_identity";
+
 pub(crate) struct ManagedCatalog {
     path: PathBuf,
     legacy: PathBuf,
     target: String,
     identity: Value,
+    /// `identity` to the letter, as participants compare it.
+    label: String,
 }
 
 impl ManagedCatalog {
     pub(crate) fn new(legacy: &Path, target: String, identity: &str) -> Result<Self> {
         validate_target(&target)?;
+        let label = identity.to_owned();
         let identity: Value =
             serde_json::from_str(identity).map_err(|error| Error::Codec(error.to_string()))?;
         if !identity.is_object() {
@@ -38,6 +44,7 @@ impl ManagedCatalog {
             legacy: legacy.to_path_buf(),
             target,
             identity,
+            label,
         })
     }
 
@@ -143,6 +150,40 @@ impl ManagedCatalog {
         serde_json::from_value(entry["envelope"].clone())
             .map(Some)
             .map_err(|error| Error::Codec(error.to_string()))
+    }
+
+    /// What the server of `source` saved, as if this one had: for somebody who chose to go on
+    /// with it here. The entry itself is only read.
+    pub(crate) fn adopt(&self, source: &str) -> Result<CombinedSnapshotEnvelope> {
+        validate_target(source)?;
+        if source == self.target {
+            return Err(Error::Other(
+                "that layout is this server's own; restore it instead".into(),
+            ));
+        }
+        let mut catalog = self.read()?;
+        let entry = catalog["targets"]
+            .get_mut(source)
+            .ok_or_else(|| Error::Other(format!("no layout is saved for target {source}")))?;
+        let owner = entry["identity"].take();
+        let mut envelope: CombinedSnapshotEnvelope =
+            serde_json::from_value(entry["envelope"].take())
+                .map_err(|error| Error::Codec(error.to_string()))?;
+        for section in &mut envelope.sections {
+            let Ok(mut payload) = serde_json::from_slice::<Value>(&section.bytes) else {
+                continue;
+            };
+            let Some(Value::String(named)) = payload.get_mut(OWNER) else {
+                continue;
+            };
+            // Any other owner is a mistake that restoring it finds.
+            if serde_json::from_str::<Value>(named).is_ok_and(|named| named == owner) {
+                named.clone_from(&self.label);
+                section.bytes = serde_json::to_vec(&payload)
+                    .map_err(|error| Error::Codec(error.to_string()))?;
+            }
+        }
+        CombinedSnapshotEnvelope::build(envelope.sections)
     }
 
     fn verify_entry(&self, entry: &Value) -> Result<()> {
@@ -275,6 +316,47 @@ mod tests {
         assert!(wrong.load().is_err());
         assert!(wrong.save(&envelope).is_err());
     }
+    #[test]
+    fn an_adopted_layout_is_this_targets_and_the_saved_one_stays() {
+        use bmux_snapshot_plugin_api::envelope::SectionV1;
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let legacy = temp.path().join("legacy.json");
+        // As the environment has it: not how it would be written again.
+        let (one, two) = (r#"{ "build": "one" }"#, r#"{ "build": "two" }"#);
+        let old = ManagedCatalog::new(&legacy, "a".repeat(64), one).unwrap();
+        let new = ManagedCatalog::new(&legacy, "b".repeat(64), two).unwrap();
+        let section = |id: &str, payload: Value| SectionV1 {
+            id: id.into(),
+            version: 3,
+            bytes: serde_json::to_vec(&payload).unwrap(),
+        };
+        let saved = CombinedSnapshotEnvelope::build(vec![
+            section(
+                "panes",
+                json!({"managed_target_identity": one, "sessions": [1]}),
+            ),
+            section("others", json!({"managed_target_identity": "whose?"})),
+            section("names", json!(["work"])),
+        ])
+        .unwrap();
+        old.save(&saved).unwrap();
+        let before = std::fs::read(old.path()).unwrap();
+        let adopted = new.adopt(&"a".repeat(64)).unwrap();
+        adopted.validate().unwrap();
+        let payload =
+            |at: usize| -> Value { serde_json::from_slice(&adopted.sections[at].bytes).unwrap() };
+        assert_eq!(
+            payload(0),
+            json!({"managed_target_identity": two, "sessions": [1]})
+        );
+        assert_eq!(payload(1), json!({"managed_target_identity": "whose?"}));
+        assert_eq!(payload(2), json!(["work"]));
+        assert_eq!(std::fs::read(old.path()).unwrap(), before);
+        assert!(new.adopt(&"b".repeat(64)).is_err(), "its own");
+        assert!(new.adopt(&"c".repeat(64)).is_err(), "never saved");
+        assert!(new.adopt("../a").is_err());
+    }
+
     /// Startup and status read the catalog; another server's save, however
     /// slow, must not hold them up.
     #[test]

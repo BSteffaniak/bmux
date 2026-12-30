@@ -96,6 +96,16 @@ interface snapshot-commands {
     command restore-apply() -> result<snapshot-types.snapshot-apply-summary, snapshot-types.snapshot-error>;
 }
 
+// Layouts that servers of other builds or configurations saved. Starting one
+// here is always somebody's choice, never a fallback, and the saved one stays
+// as it is. Whoever asks makes sure that its server has stopped.
+@capability(SNAPSHOT_WRITE)
+@access(owner-local)
+interface snapshot-adopt-v1 {
+    // Adds what `target` saved and is missing here; what runs stays as it is.
+    command adopt(target: string) -> result<snapshot-types.snapshot-apply-summary, snapshot-types.snapshot-error>;
+}
+
 // A participant reports that the state it saves changed. The snapshot plugin
 // saves once the change has settled for its debounce window. Reports carry
 // no state: any number of them before a save is one save.
@@ -138,6 +148,7 @@ world snapshot {
     provide snapshot-participant-commands-v1;
     provide snapshot-state;
     provide snapshot-commands;
+    provide snapshot-adopt-v1;
     provide snapshot-changes-v1;
 
     provide feature bmux.snapshot;

@@ -15,7 +15,9 @@ the final snapshot in its persist-phase shutdown step. What it cannot restore
 does not stop the rest: whoever attaches first is told, a copy of the file is
 kept, and saving goes on. A restore into a running server
 (`bmux server restore --yes`) adds what is missing there, and leaves what runs as
-it is. Save, restore and status are the typed `snapshot-state` and
+it is. `snapshot-adopt-v1` does the same with the layout another managed target
+saved, which stays saved; whoever asks makes sure that its server has stopped.
+Save, restore and status are the typed `snapshot-state` and
 `snapshot-commands/v2` services of `bmux_snapshot_plugin_api`.
 
 ## Copies

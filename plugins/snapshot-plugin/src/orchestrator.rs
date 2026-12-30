@@ -1135,6 +1135,12 @@ impl BmuxSnapshotOrchestrator {
     /// Persistence is disabled, the final save was already made, the restore
     /// was refused, the file cannot be read, or some of it was not restored.
     pub async fn restore_apply(&self) -> SnapshotOrchestratorResult<LiveRestore> {
+        self.apply_live(None).await
+    }
+
+    /// [`Self::restore_apply`], or the same with what another `target` saved. That one stays
+    /// saved where it is, so nothing of it is lost if some of it cannot be restored.
+    async fn apply_live(&self, target: Option<String>) -> SnapshotOrchestratorResult<LiveRestore> {
         if self.path.is_none() {
             return Err(SnapshotOrchestratorError::Disabled);
         }
@@ -1144,12 +1150,33 @@ impl BmuxSnapshotOrchestrator {
                 "the final snapshot is saved; nothing is restored any more".into(),
             ));
         }
-        // What runs now can be saved again, whatever comes of this.
-        let reopened = self.reopen_writes(false).await;
-        let before = self.collect_sections().await;
-        let saved = self.read_envelope().await;
-        let restored = self.restore_locked(reopened.is_ok()).await;
-        self.record_saving(None);
+        let before;
+        let saved;
+        let restored;
+        if let Some(target) = target {
+            let source = self.read_adopted(target).await?;
+            self.validate_sections(&source).await?;
+            before = self.collect_sections().await;
+            saved = Ok(Some(source.clone()));
+            restored = self.apply_envelope(source).await.and_then(|applied| {
+                if applied.failures.is_empty() {
+                    Ok(applied.summary)
+                } else {
+                    Err(SnapshotOrchestratorError::Other(
+                        applied.failures.join("; "),
+                    ))
+                }
+            });
+            // It is this server's from now on.
+            self.dirty_flag().mark_dirty();
+        } else {
+            // What runs now can be saved again, whatever comes of this.
+            let reopened = self.reopen_writes(false).await;
+            before = self.collect_sections().await;
+            saved = self.read_envelope().await;
+            restored = self.restore_locked(reopened.is_ok()).await;
+            self.record_saving(None);
+        }
         let summary = restored?;
         let after = self.collect_sections().await;
         drop(finalized);
@@ -1176,7 +1203,17 @@ impl BmuxSnapshotOrchestrator {
         Ok(LiveRestore { summary, changes })
     }
 
-    /// [`Self::restore_apply`] in a task of its own, which ends the restore even
+    async fn read_adopted(
+        &self,
+        target: String,
+    ) -> SnapshotOrchestratorResult<CombinedSnapshotEnvelope> {
+        let catalog = self.managed_catalog.clone().ok_or_else(|| {
+            SnapshotOrchestratorError::Other("this server shares no saved layouts".into())
+        })?;
+        on_pool("snapshot-adopt", move || catalog.adopt(&target)).await
+    }
+
+    /// [`Self::restore_apply`], or with a `target` what that one saved, in a task of its own, which ends the restore even
     /// if whoever asked for it leaves: one that is abandoned halfway leaves
     /// nothing saved. One that hangs is, `limit` after they left, as it keeps
     /// every save waiting, the final one too.
@@ -1186,6 +1223,7 @@ impl BmuxSnapshotOrchestrator {
     pub async fn restore_to_the_end(
         self: &Arc<Self>,
         limit: std::time::Duration,
+        target: Option<String>,
     ) -> SnapshotOrchestratorResult<LiveRestore> {
         let (asking, left) = switchy_async::sync::oneshot::channel::<()>();
         let orchestrator = Arc::clone(self);
@@ -1195,7 +1233,7 @@ impl BmuxSnapshotOrchestrator {
                 bmux_plugin_sdk::rt::time::sleep(limit).await;
             };
             switchy_async::select! {
-                restored = orchestrator.restore_apply() => restored,
+                restored = orchestrator.apply_live(target) => restored,
                 () = hangs => {
                     warn!("{UNFINISHED} within {limit:?} after whoever asked for it left");
                     orchestrator.record_saving(None);
@@ -2835,10 +2873,9 @@ mod tests {
             orchestrator.save_now().await.unwrap();
 
             let restoring = Arc::clone(&orchestrator);
-            let asking =
-                switchy_async::task::spawn(
-                    async move { restoring.restore_to_the_end(limit).await },
-                );
+            let asking = switchy_async::task::spawn(async move {
+                restoring.restore_to_the_end(limit, None).await
+            });
             switchy_async::task::spawn_blocking(move || {
                 entered_rx.recv_timeout(bmux_test_support::wait::HANG_GUARD)
             })
@@ -3240,6 +3277,36 @@ mod tests {
         assert!(status.contains(kept[0].to_str().unwrap()), "{status}");
         orchestrator.finalize().await.unwrap();
         assert_eq!(files_beside(&path), kept);
+    }
+
+    /// What another build's server saved joins what runs here, and stays saved there.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_layout_joins_what_runs_and_stays_saved() {
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+        let catalog = |target: &str| {
+            crate::managed_catalog::ManagedCatalog::new(
+                &path,
+                target.repeat(64),
+                &format!(r#"{{"build":"{target}"}}"#),
+            )
+            .unwrap()
+        };
+        let theirs = sessions_source(&[2, 3], 0);
+        catalog("b").save(&theirs).unwrap();
+        let orchestrator =
+            orchestrator_of(&path, &running(&[1])).with_managed_catalog(Some(catalog("a")));
+        orchestrator.restore_if_present().await.unwrap();
+        assert!(orchestrator.apply_live(Some("c".repeat(64))).await.is_err());
+        let restored = orchestrator.apply_live(Some("b".repeat(64))).await.unwrap();
+        // The sessions' section; the fake plugin that gets it starts nothing.
+        assert_eq!(restored.summary.restored_plugins, 1);
+        let left = format!("session {}", switchy_uuid::Uuid::from_u128(1));
+        assert_eq!(restored.changes.unwrap().left, vec![left]);
+        assert_eq!(catalog("b").load().unwrap().unwrap(), theirs);
+        // It is saved as this server's now, too.
+        orchestrator.save_now().await.unwrap();
+        assert!(catalog("a").load().unwrap().is_some());
     }
 
     /// The targets' layouts are in one file, so a copy is an entry of it, and

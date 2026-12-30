@@ -55,7 +55,7 @@ use bmux_snapshot_plugin_api::snapshot_participant_types_v1::{
 use bmux_snapshot_plugin_api::snapshot_types;
 use bmux_snapshot_runtime::SnapshotOrchestratorError;
 use declaration::provides::{
-    snapshot_changes_v1, snapshot_commands, snapshot_participant_commands_v1,
+    snapshot_adopt_v1, snapshot_changes_v1, snapshot_commands, snapshot_participant_commands_v1,
     snapshot_participant_state_v1, snapshot_state,
 };
 use switchy_log::{debug, warn};
@@ -230,6 +230,7 @@ impl Plugin for SnapshotPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn snapshot_state::v1::SnapshotState>()
             .provide::<dyn snapshot_commands::v2::SnapshotCommands>()
+            .provide::<dyn snapshot_adopt_v1::v1::SnapshotAdoptV1>()
             .provide::<dyn snapshot_participant_state_v1::v1::SnapshotParticipantStateV1>()
             .provide::<dyn snapshot_participant_commands_v1::v1::SnapshotParticipantCommandsV1>()
             .provide::<dyn snapshot_changes_v1::v1::SnapshotChangesV1>()
@@ -451,31 +452,47 @@ impl snapshot_commands::v2::SnapshotCommands for SnapshotPlugin {
             .map_err(|err| error_response("save_failed", &err)))
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     async fn restore_apply(
         &self,
         _cx: &Call,
     ) -> author::Result<Result<snapshot_types::SnapshotApplySummary, snapshot_types::SnapshotError>>
     {
-        let orchestrator = match self.require_orchestrator() {
-            Ok(orchestrator) => orchestrator,
-            Err(error) => return Ok(Err(error)),
-        };
-        let restored = orchestrator.restore_to_the_end(RESTORE_LIMIT).await;
-        Ok(restored
-            .map(|restored| {
-                let (brought_back, left) = restored
-                    .changes
-                    .map(|changes| (changes.brought_back, changes.left))
-                    .unzip();
-                snapshot_types::SnapshotApplySummary {
-                    restored_plugins: restored.summary.restored_plugins as u64,
-                    failed_plugins: restored.summary.failed_plugins as u64,
-                    brought_back,
-                    left,
-                }
-            })
-            .map_err(|err| error_response("restore_failed", &err)))
+        Ok(self.apply_live(None).await)
+    }
+}
+
+impl snapshot_adopt_v1::v1::SnapshotAdoptV1 for SnapshotPlugin {
+    async fn adopt(
+        &self,
+        _cx: &Call,
+        target: String,
+    ) -> author::Result<Result<snapshot_types::SnapshotApplySummary, snapshot_types::SnapshotError>>
+    {
+        Ok(self.apply_live(Some(target)).await)
+    }
+}
+
+impl SnapshotPlugin {
+    /// Add what this server saved, or another `target`, and is missing.
+    async fn apply_live(
+        &self,
+        target: Option<String>,
+    ) -> Result<snapshot_types::SnapshotApplySummary, snapshot_types::SnapshotError> {
+        let orchestrator = self.require_orchestrator()?;
+        let restored = orchestrator
+            .restore_to_the_end(RESTORE_LIMIT, target)
+            .await
+            .map_err(|err| error_response("restore_failed", &err))?;
+        let (brought_back, left) = restored
+            .changes
+            .map(|changes| (changes.brought_back, changes.left))
+            .unzip();
+        Ok(snapshot_types::SnapshotApplySummary {
+            restored_plugins: restored.summary.restored_plugins as u64,
+            failed_plugins: restored.summary.failed_plugins as u64,
+            brought_back,
+            left,
+        })
     }
 }
 
