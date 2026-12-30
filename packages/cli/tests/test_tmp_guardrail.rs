@@ -238,3 +238,47 @@ fn guardrail_recognizes_test_code_and_system_tmp_roots() {
     )));
     assert!(!hits(&format!("cwd: {quote}/tmp{quote}.to_string()")));
 }
+
+#[cfg(unix)]
+#[test]
+fn nextest_setup_stops_for_a_group_or_world_writable_umask() {
+    let script = workspace_root().join("scripts/nextest-test-tmpdir.sh");
+    let root = bmux_test_tmp::scratch_dir("nextest-setup-guard");
+    let env_file = root.join("nextest.env");
+    let run = |umask: &str| {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg("umask \"$1\" && exec \"$2\"")
+            .arg("sh")
+            .arg(umask)
+            .arg(&script)
+            .env("NEXTEST_ENV", &env_file)
+            .env("BMUX_TEST_TMP_ROOT", &root)
+            .output()
+            .expect("run nextest setup script")
+    };
+    for umask in ["0002", "0000"] {
+        let refused = run(umask);
+        assert!(
+            !refused.status.success(),
+            "setup accepted umask {umask}: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        assert!(refused.stdout.is_empty(), "unexpected stdout");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(stderr.lines().count(), 1, "one message: {stderr}");
+        assert!(stderr.contains(&format!("umask {umask}")), "{stderr}");
+        assert!(stderr.contains("umask 022"), "{stderr}");
+        assert!(!env_file.exists(), "refused run wrote NEXTEST_ENV");
+    }
+
+    let accepted = run("0022");
+    assert!(
+        accepted.status.success(),
+        "setup refused umask 0022: {}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let env = std::fs::read_to_string(&env_file).expect("setup wrote NEXTEST_ENV");
+    assert!(env.contains("TMPDIR="), "{env}");
+    assert!(env.contains("BMUX_EXECUTABLE_DIGEST_CACHE="), "{env}");
+}

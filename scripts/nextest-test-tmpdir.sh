@@ -17,6 +17,14 @@
 # safely, and nothing accumulates beyond what tests fail to clean up.
 set -eu
 
+# A umask that lets group or others write makes build output and test directories
+# writable by other users, which bmux refuses. Stop before the run with what to do.
+mask=$(umask)
+if [ $((0$mask & 0022)) -ne $((0022)) ]; then
+    echo "nextest-test-tmpdir: umask $mask lets group or others write build and test paths, which bmux refuses; run with 'umask 022' and make existing build output private (chmod -R go-w target)" >&2
+    exit 1
+fi
+
 : "${NEXTEST_ENV:?nextest setup scripts receive NEXTEST_ENV}"
 
 dir="${BMUX_TEST_TMP_ROOT:-/tmp}/bmux-test-$(id -u)"
