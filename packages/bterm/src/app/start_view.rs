@@ -151,10 +151,12 @@ impl StartView {
         };
         self.still = still;
         scenes.hold_still(still);
-        // After a pause it goes on where it was.
+        // After a pause it goes on where it was. The way into a session takes its time and no
+        // more, also in a covered window, which gets few pictures.
+        let most = if self.decided { 2.0 } else { 0.1 };
         let seconds = self
             .last
-            .map_or(0.0, |last| (now - last).as_secs_f32().min(0.1));
+            .map_or(0.0, |last| (now - last).as_secs_f32().min(most));
         self.last = Some(now);
         let size = metrics.physical_size;
         let [cw, ch] = renderer.cell_size();
