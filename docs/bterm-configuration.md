@@ -594,14 +594,18 @@ own. A new window therefore asks what to open: a session that runs, on the serve
 of whichever build started it, one that such a server saved, or a new one. The
 session used last is chosen already, so Enter goes on where you left off.
 
+A session here is everything that is open together: all its workspaces, their
+tabs and their panes. Each is one card, which shows the tab used last, the other
+tabs beside it, and the workspaces below.
+
 - A running session is joined where it runs. Its server is not restarted,
   replaced or reconfigured, also when it is of another build.
 - A saved session is brought back by this build's server: its panes return where
   they were, with shells in their folders. It stays saved for the build that
   saved it, and is only brought back once that build's server has stopped.
 - A running session of another build can move to this one: `ctrl r`, and again to
-  confirm. That ends the other build's server and the programs in **all** its
-  sessions; their panes then open again here, with shells in their folders.
+  confirm. That ends the other build's server and **every** program in the
+  session; its panes then open again here, with shells in their folders.
 - "Always do this" does the same at every launch, without the screen: go on in the
   session used last, bring back the one saved last, or start a new one. When that
   is not possible, the screen is there again.
@@ -609,7 +613,7 @@ session used last is chosen already, so Enter goes on where you left off.
 | Key | What it does |
 | --- | --- |
 | arrows | choose another session |
-| letters | find a session by its name, folder or programs |
+| letters | find a session by its tabs, workspaces, folders or programs |
 | `enter` | go into the chosen one |
 | `ctrl a` | always do this |
 | `ctrl r` | move a running session of another build to this one |
