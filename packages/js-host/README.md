@@ -435,7 +435,6 @@ It connects as `fetch` does: the same permission, proxies, certificates and time
 - A server has 30 seconds to answer a close; after that the event `close` has the code 1006. Node
   waits forever.
 - `code` of a `CloseEvent` is a number from 0 to 65535.
-- `http.WebSocket` and `http.CloseEvent` are not there, only the globals.
 
 **`readline`**
 
@@ -475,7 +474,7 @@ It connects as `fetch` does: the same permission, proxies, certificates and time
 
 **`http`**
 
-- `setGlobalProxyFromEnv`, `WebSocket` and proxies of an `Agent` are missing.
+- `setGlobalProxyFromEnv` and proxies of an `Agent` are missing.
 - A connection reads and checks requests on another thread, with the
   [`switchy_http_wire`](https://github.com/MoosicBox/MoosicBox) crate. The script
   hears of a request when its head is complete, and of the next one on that

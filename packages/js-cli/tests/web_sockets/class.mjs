@@ -1,4 +1,6 @@
 // The class and what a connection does; `class.out` is what Node 24 prints.
+import http from "node:http";
+import * as module from "node:http";
 import { inspect } from "node:util";
 import { asked, port, server, url } from "./server.mjs";
 const shown = (value) => inspect(value).replaceAll(port, "PORT").replaceAll(/timeStamp: [\d.]+/g, "timeStamp");
@@ -15,6 +17,10 @@ console.log(WebSocket.length, WebSocket.name, WebSocket.prototype[Symbol.toStrin
 for (const name of ["WebSocket", "CloseEvent"]) {
   const { enumerable, writable, configurable } = Object.getOwnPropertyDescriptor(globalThis, name);
   console.log(name, enumerable, writable, configurable);
+}
+for (const name of ["WebSocket", "CloseEvent", "MessageEvent"]) {
+  const { enumerable, configurable, get, set } = Object.getOwnPropertyDescriptor(http, name);
+  console.log(name, enumerable, configurable, typeof get, typeof set, http[name] === globalThis[name], module[name] === http[name]);
 }
 properties(WebSocket);
 properties(WebSocket.prototype);

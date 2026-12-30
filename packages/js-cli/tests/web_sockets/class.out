@@ -1,6 +1,9 @@
 1 WebSocket WebSocket function undefined undefined
 WebSocket false true true
 CloseEvent false true true
+WebSocket true true function undefined true true
+CloseEvent true true function undefined true true
+MessageEvent true true function undefined true true
 CLOSED,true,false,false,false,false
 CLOSING,true,false,false,false,false
 CONNECTING,true,false,false,false,false

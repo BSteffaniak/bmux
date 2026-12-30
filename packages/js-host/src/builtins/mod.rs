@@ -381,10 +381,13 @@ pub fn costly(name: &str) -> &'static [&'static str] {
         "http" => &[
             "Agent",
             "ClientRequest",
+            "CloseEvent",
             "IncomingMessage",
+            "MessageEvent",
             "OutgoingMessage",
             "Server",
             "ServerResponse",
+            "WebSocket",
             "globalAgent",
         ],
         "http2" => &["Http2ServerRequest", "Http2ServerResponse", "constants"],

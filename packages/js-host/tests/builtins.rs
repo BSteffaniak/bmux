@@ -313,13 +313,10 @@ fn every_module_has_the_names_of_nodes() {
     let missing: Vec<_> = checked.out.split_whitespace().collect();
     let allowed = |name: &str| {
         let is_zstd = name.starts_with("zlib.") && name.contains("std");
-        // Their absence tells programs what there is.
-        let absent = ["http.CloseEvent", "http.MessageEvent", "http.WebSocket"];
         is_zstd
             || name.starts_with("constants.")
             || name.starts_with("_http_")
             || name == "async_hooks.asyncWrapProviders"
-            || absent.contains(&name)
     };
     assert!(missing.iter().all(|name| allowed(name)), "{missing:?}");
 }

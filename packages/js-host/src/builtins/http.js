@@ -48,6 +48,9 @@
     validateHeaderName, validateHeaderValue,
     maxHeaderSize: 16384,
   };
+  for (const [name, from] of Object.entries({ WebSocket: "web-sockets", CloseEvent: "web-sockets", MessageEvent: "messages" })) {
+    Object.defineProperty(exports, name, { get: () => require(`internal/${from}`)[name], enumerable: true, configurable: true });
+  }
   return lazily(exports, {
     Agent: () => clients().Agent,
     globalAgent: () => new (clients().Agent)({ keepAlive: true, scheduling: "lifo", timeout: 5000, proxyEnv: undefined }),
