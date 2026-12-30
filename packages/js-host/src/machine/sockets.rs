@@ -97,6 +97,8 @@ async fn connect(address: SocketAddr) -> io::Result<TcpStream> {
         let socket = socket2::Socket::new(kind, Type::STREAM, Some(Protocol::TCP))?;
         super::os::connect_in_one_attempt(&socket);
         socket.connect(&address.into())?;
+        // Tokio, on which bmux runs here, would wait in its own threads otherwise.
+        socket.set_nonblocking(true)?;
         Ok::<_, io::Error>(socket.into())
     });
     TcpStream::from_std(connecting.await.map_err(io::Error::other)??)
