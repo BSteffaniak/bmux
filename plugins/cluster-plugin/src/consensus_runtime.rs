@@ -1456,8 +1456,8 @@ impl ConsensusNode {
         }
     }
 
-    /// The machine a signed transition adds as a voter, unless it is a member already. This
-    /// node leads, and checked the transition as [`Self::apply_voter_transition`] does.
+    /// The machine a signed transition adds as a voter, unless it is one already. This node
+    /// leads, and checked the transition as [`Self::apply_voter_transition`] does.
     ///
     /// # Errors
     /// Rejects what [`Self::apply_voter_transition`] rejects before it proposes anything.
@@ -1485,10 +1485,10 @@ impl ConsensusNode {
             .iter()
             .find(|member| member.node_id == authorization.target_node_id)
             .filter(|_| {
-                !view
-                    .state
-                    .members
-                    .contains_key(&authorization.target_node_id)
+                !view.membership.as_ref().is_some_and(|stored| {
+                    let mut voters = stored.membership.configurations().iter().flatten();
+                    voters.any(|id| id.to_string() == authorization.target_node_id)
+                })
             })
             .cloned())
     }
@@ -1508,6 +1508,17 @@ impl ConsensusNode {
             return Err(VoterTransitionError::LeadershipChanged(
                 "voter-change authorization has a stale epoch: the voters changed after it was \
                  signed"
+                    .into(),
+            ));
+        }
+        // A joining member's record is committed before the voters change, so another change may
+        // meet it in this epoch.
+        if authorization.current_members_digest
+            != crate::control_codec::canonical_members_digest(current)
+                .map_err(VoterTransitionError::Failed)?
+        {
+            return Err(VoterTransitionError::LeadershipChanged(
+                "voter-change authorization has stale members: they changed after it was signed"
                     .into(),
             ));
         }
@@ -1576,21 +1587,22 @@ impl ConsensusNode {
         let epoch = membership_epoch(committed)
             .ok_or_else(|| failed("committed membership epoch is unavailable".into()))?;
         self.verify_voter_change(authorization, &epoch, &current, &proposed)?;
-        if authorization.current_members_digest == authorization.proposed_members_digest {
-            // Successful join retry: quorum and signature were checked above.
-            // A metadata entry alone is insufficient evidence of promotion.
-            if !voters
+        // Successful join retry: quorum and signature were checked above. A record alone is no
+        // evidence of promotion: with only that, an interrupted join goes on below.
+        if authorization.current_members_digest == authorization.proposed_members_digest
+            && voters
                 .iter()
                 .any(|id| id.to_string() == authorization.target_node_id)
-            {
-                return Err(failed(
-                    "acknowledged target is not a committed voter".into(),
-                ));
-            }
+        {
             return Ok(VoterTransitionApplied::Applied);
         }
-        let plan = crate::consensus_membership::validate_membership_transition(&current, &proposed)
-            .map_err(failed)?;
+        let mut plan =
+            crate::consensus_membership::validate_membership_transition(&current, &proposed)
+                .map_err(failed)?;
+        // Another member's record may be here before it is a voter, if its own join was
+        // interrupted: only that join makes it one, as it may be out of reach.
+        plan.voters
+            .retain(|id, _| voters.contains(id) || id.to_string() == authorization.target_node_id);
         crate::consensus_membership::preflight_publication(
             view.state.clone(),
             &authorization.actor_node_id,
@@ -1598,9 +1610,22 @@ impl ConsensusNode {
         )
         .map_err(failed)?;
         let removes_self = !plan.voters.contains_key(&self.inner.node_id);
+        let adds = authorization.action
+            == bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Add;
+        if adds {
+            // Its record comes first: once it is a voter it may lead, and a voter without its
+            // record would refuse it, and with it the log that has the record. This way
+            // whoever's log makes it a voter knows it.
+            self.publish_transition(authorization, proposed.clone())
+                .await?;
+        }
         self.change_voters_locked(plan.voters, Some(expected_term))
             .await
             .map_err(|error| match error {
+                // The record is committed, so what was signed for is stale now.
+                ConsensusWriteError::NotLeader(not_leader) if adds => {
+                    VoterTransitionError::LeadershipChanged(not_leader.to_string())
+                }
                 // Refused before anything was proposed: the caller may retry
                 // at the leader.
                 ConsensusWriteError::NotLeader(not_leader) => {
@@ -1624,11 +1649,14 @@ impl ConsensusNode {
             );
             return Ok(VoterTransitionApplied::LeaderRemovedItself);
         }
+        if adds {
+            return Ok(VoterTransitionApplied::Applied);
+        }
         self.publish_transition(authorization, proposed).await
     }
 
-    /// Commit the records of a voter change whose voters are committed, under the membership
-    /// submission lock.
+    /// Commit the records of a voter change, under the membership submission lock: before the
+    /// voters change for one it adds, and after that for one it removes.
     async fn publish_transition(
         &self,
         authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
@@ -1641,9 +1669,8 @@ impl ConsensusNode {
         )
         .await
         .map_err(|failure| match failure {
-            // Another node was elected after the voter change committed and
-            // this one may no longer publish: the next leader publishes the
-            // records under a fresh authorization.
+            // Another node was elected meanwhile and this one may no longer
+            // publish: the next leader goes on under a fresh authorization.
             crate::consensus_membership::PublishFailure::NotLeader(reason) => {
                 VoterTransitionError::LeadershipChanged(reason)
             }

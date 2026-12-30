@@ -1075,6 +1075,119 @@ async fn a_voter_taken_out_before_its_record_was_published_can_finish_leaving() 
     }
 }
 
+/// Once a machine is a voter it may lead, and a voter that refuses it hears of nothing any more.
+/// So the others know it before it is one, and still refuse whom nobody vouched for. Joining
+/// again finishes a join that was interrupted in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_voter_knows_a_machine_before_it_is_a_voter() {
+    use bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Add;
+    let mut cluster = EndpointCluster::new(3);
+    for index in 0..2 {
+        cluster.start(index).await;
+    }
+    let voters = (0..2)
+        .map(|index| (cluster.id(index), cluster.callers[index].endpoint.clone()))
+        .collect::<BTreeMap<_, _>>();
+    cluster.change_voters(voters).await;
+    let founder = cluster.id(0).to_string();
+    let publish = |node| {
+        let members = cluster.members[..2].to_vec();
+        crate::consensus_membership::publish_members(node, &founder, members)
+    };
+    cluster
+        .on_leader(publish, |error: &String| {
+            error.contains("NotLeader") || error.contains("QuorumUnavailable")
+        })
+        .await;
+
+    let joiner = cluster.id(2);
+    let joins = |node: ConsensusNode| {
+        let view = node.read_stale_view().unwrap();
+        let mut proposed = view.members.clone();
+        if !proposed.contains(&cluster.members[2]) {
+            proposed.push(cluster.members[2].clone());
+        }
+        let authorization = crate::consensus_membership::authorize_voter_change(
+            &cluster.cluster,
+            Add,
+            &joiner.to_string(),
+            &cluster.identities[0],
+            &membership_epoch(&node.applied_membership().unwrap()).unwrap(),
+            &view.members,
+            &proposed,
+        )
+        .unwrap();
+        async move { node.apply_voter_transition(&authorization, proposed).await }
+    };
+    let again = |error: &VoterTransitionError| !matches!(error, VoterTransitionError::Failed(_));
+    // As a voter's host answers a peer that asks it for a challenge.
+    let knows = |index: usize, peer: &str| {
+        crate::membership::peer_authentication_members(
+            cluster.callers[index].as_ref(),
+            cluster.node(index).read_stale_view().unwrap().members,
+            &cluster.id(index).to_string(),
+            peer,
+        )
+        .is_ok()
+    };
+    assert!(!knows(0, &joiner.to_string()) && !knows(1, &joiner.to_string()));
+
+    // It does not run yet, so it cannot become a voter.
+    let introduced = async {
+        for index in 0..2 {
+            let mut revisions = cluster.node(index).revision_watch();
+            while !knows(index, &joiner.to_string()) {
+                revisions.changed().await.unwrap();
+            }
+        }
+    };
+    tokio::time::timeout(HANG_GUARD, async {
+        tokio::select! {
+            _ = cluster.on_leader(joins, again) => panic!("it is a voter without running"),
+            () = introduced => {}
+        }
+    })
+    .await
+    .expect("the voters know it");
+    let stranger = EndpointCluster::new(1).id(0).to_string();
+    for index in 0..2 {
+        assert!(!cluster.node(index).committed_voter_ids().contains(&joiner));
+        assert!(!knows(index, &stranger));
+    }
+
+    cluster.start(2).await;
+    let joins = |node: ConsensusNode| {
+        let view = node.read_stale_view().unwrap();
+        let authorization = crate::consensus_membership::authorize_voter_change(
+            &cluster.cluster,
+            Add,
+            &joiner.to_string(),
+            &cluster.identities[0],
+            &membership_epoch(&node.applied_membership().unwrap()).unwrap(),
+            &view.members,
+            &view.members,
+        )
+        .unwrap();
+        async move {
+            node.apply_voter_transition(&authorization, view.members)
+                .await?;
+            Ok::<_, VoterTransitionError>(node.committed_voter_ids())
+        }
+    };
+    let voters = cluster
+        .on_leader(joins, |error| {
+            // What a leader that is behind signs for is stale.
+            !matches!(error, VoterTransitionError::Failed(reason)
+                if !reason.contains("already in progress"))
+        })
+        .await;
+    assert_eq!(voters, (0..3).map(|index| cluster.id(index)).collect());
+
+    for index in 0..3 {
+        cluster.stop(index).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removed_node_runs_no_more_though_another_of_its_id_does() {
     let mut cluster = EndpointCluster::new(1);
