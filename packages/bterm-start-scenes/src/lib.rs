@@ -5,6 +5,7 @@ mod deep_space;
 mod ink;
 mod kit;
 mod living_light;
+mod retro_glass;
 mod stage;
 
 use std::sync::Arc;
@@ -17,7 +18,9 @@ use bmux_start_screen::{Outcome, StartScreen};
 
 use deep_space::DeepSpace;
 use ink::Pen;
+pub use kit::Spot;
 use living_light::LivingLight;
+use retro_glass::RetroGlass;
 use stage::{Frame, Sky, Sprite, Stage};
 
 /// The window a scene is drawn in.
@@ -50,6 +53,8 @@ pub enum Gesture {
     /// The space bar, held or let go.
     Space(bool),
     Text(String),
+    /// Whether to always do this: control and A.
+    Always,
     /// Pixels from the window's top left corner.
     Moved([f32; 2]),
     Pressed,
@@ -77,6 +82,11 @@ impl Gesture {
                     LogicalKey::Named(NamedKey::Escape) => Self::Escape,
                     LogicalKey::Named(NamedKey::Tab) => Self::Tab,
                     LogicalKey::Named(NamedKey::Backspace) => Self::Backspace,
+                    LogicalKey::Character(text)
+                        if key.modifiers.control && text.eq_ignore_ascii_case("a") =>
+                    {
+                        Self::Always
+                    }
                     LogicalKey::Character(text)
                         if !key.modifiers.control && !key.modifiers.super_key =>
                     {
@@ -118,6 +128,9 @@ trait Scene {
         draw: Tools<'_>,
     ) -> (Frame, Vec<Sprite>);
 
+    /// What can be pressed in the last picture: its middle and size in pixels.
+    fn spots(&self) -> &[(Spot, [f32; 4])];
+
     /// What is behind everything.
     fn sky(&self) -> Sky;
 
@@ -145,9 +158,10 @@ pub struct Scenes {
 }
 
 /// Every scene, in the order one comes to them; `short` for a brief arrival.
-const SCENES: [(&str, fn(bool) -> Box<dyn Scene>); 2] = [
+const SCENES: [(&str, fn(bool) -> Box<dyn Scene>); 3] = [
     ("living-light", |short| Box::new(LivingLight::new(short))),
     ("deep-space", |short| Box::new(DeepSpace::new(short))),
+    ("retro-glass", |short| Box::new(RetroGlass::new(short))),
 ];
 
 /// What the scenes are called in settings, in order.
@@ -170,6 +184,21 @@ impl Scenes {
 
     pub fn gesture(&mut self, gesture: Gesture, screen: &mut StartScreen) -> Option<Outcome> {
         let outcome = self.scene.gesture(gesture, screen);
+        if outcome.is_some() {
+            self.scene.enter();
+        }
+        outcome
+    }
+
+    /// What can be pressed in the last picture, and where: its middle and size in pixels.
+    #[must_use]
+    pub fn spots(&self) -> &[(Spot, [f32; 4])] {
+        self.scene.spots()
+    }
+
+    /// Press `spot`, without a pointer.
+    pub fn press(&mut self, spot: Spot, screen: &mut StartScreen) -> Option<Outcome> {
+        let outcome = screen.handle(spot.input(screen));
         if outcome.is_some() {
             self.scene.enter();
         }

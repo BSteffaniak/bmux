@@ -21,6 +21,7 @@ pub const TOUCHES: usize = 8;
 pub enum Sky {
     LivingLight,
     DeepSpace,
+    RetroGlass,
 }
 
 impl Sky {
@@ -28,6 +29,7 @@ impl Sky {
         match self {
             Self::LivingLight => include_str!("../shaders/living_light.wgsl"),
             Self::DeepSpace => include_str!("../shaders/deep_space.wgsl"),
+            Self::RetroGlass => include_str!("../shaders/retro_glass.wgsl"),
         }
     }
 }
@@ -53,7 +55,8 @@ pub struct Frame {
     pub view: [f32; 4],
     /// Where things rush to, and how fast.
     pub push: [f32; 2],
-    pub pad: [f32; 2],
+    /// How much the window is an old monitor, and how warm it is, from 0 to 1.
+    pub tube: [f32; 2],
     pub touches: [[f32; 4]; TOUCHES],
 }
 
@@ -69,6 +72,9 @@ pub enum Kind {
     World,
     /// One that is being born.
     Newborn,
+    /// A picture on an old monitor. `more`: how badly it is received, how much colour it has, and
+    /// how strongly its edge glows.
+    Channel,
 }
 
 /// Something that hangs in the scene, placed from its middle; `Sprite` in `sprites.wgsl`.
@@ -116,6 +122,7 @@ impl Sprite {
             Kind::Shade => 4.0,
             Kind::World => 5.0,
             Kind::Newborn => 6.0,
+            Kind::Channel => 7.0,
         };
         let ([x, y, z], [w, h], [yaw, pitch]) = (self.at, self.size, self.turn);
         let ([r, g, b, a], [m0, m1, m2, m3]) = (self.color, self.more);

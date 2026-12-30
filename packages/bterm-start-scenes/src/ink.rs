@@ -51,6 +51,15 @@ impl Pixels {
     }
 }
 
+/// Which letters words are set in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Face {
+    /// Those of everything around sessions.
+    Words,
+    /// Those of a terminal, each as wide as the others.
+    Code,
+}
+
 /// How words are set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Type {
@@ -58,6 +67,7 @@ pub struct Type {
     pub weight: u16,
     /// Between letters, in parts of the size.
     pub tracking: f32,
+    pub face: Face,
 }
 
 /// Draws letters and pictures.
@@ -100,7 +110,11 @@ impl Pen {
 
     /// `text` in white, its baseline three quarters down.
     pub fn words(&self, text: &str, set: Type) -> Pixels {
-        let font = format!("{} {}px \"{WORDS}\", system-ui", set.weight, set.pixels);
+        let family = match set.face {
+            Face::Words => WORDS,
+            Face::Code => CODE,
+        };
+        let font = format!("{} {}px \"{family}\", system-ui", set.weight, set.pixels);
         let tracking = format!("{}px", set.pixels * set.tracking);
         let dress = |canvas: &mut Canvas2d| {
             canvas.set_font(&font);

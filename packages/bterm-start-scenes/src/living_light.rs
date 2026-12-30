@@ -473,7 +473,11 @@ impl Scene for LivingLight {
                 (12.5 * unit, 400, 0.01),
                 at,
                 0.5,
-                if screen.notice().is_some() { NOTICE } else { FAINT },
+                if screen.notice().is_some() {
+                    NOTICE
+                } else {
+                    FAINT
+                },
                 told,
             );
             sprites.push(hint);
@@ -561,7 +565,7 @@ impl Scene for LivingLight {
             seed: 0.0,
             view: [0.0; 4],
             push: [self.gust.value, 0.0],
-            pad: [0.0; 2],
+            tube: [0.0; 2],
             touches: self.kit.touches(),
             night: NIGHT,
             low: LOW,
@@ -573,6 +577,10 @@ impl Scene for LivingLight {
 
     fn sky(&self) -> Sky {
         Sky::LivingLight
+    }
+
+    fn spots(&self) -> &[(Spot, [f32; 4])] {
+        &self.kit.spots
     }
 
     fn enter(&mut self) {

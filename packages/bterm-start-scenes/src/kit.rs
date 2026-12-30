@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use bmux_start_screen::{Input, Session, SessionState, StartScreen};
 
-use crate::ink::{self, Ink, Type};
+use crate::ink::{self, Face, Ink, Type};
 use crate::stage::{Kind, Sprite, TOUCHES};
 use crate::{Gesture, Space, Tools};
 
@@ -17,11 +17,25 @@ pub const WHITE: [f32; 3] = [0.90, 0.93, 0.95];
 const FELT: f32 = 4.0;
 
 /// Something the pointer can press.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
+    /// The card at this place in [`StartScreen::cards`].
     Card(usize),
+    /// Goes on with the chosen card.
     Accept,
+    /// Whether to always do this.
     Always,
+}
+
+impl Spot {
+    /// What pressing it asks for.
+    pub(crate) const fn input(self, screen: &StartScreen) -> Input {
+        match self {
+            Self::Card(at) if at != screen.selected() => Input::Choose(at),
+            Self::Card(_) | Self::Accept => Input::Accept,
+            Self::Always => Input::ToggleAlways,
+        }
+    }
 }
 
 /// How words are set: pixels, weight, tracking.
@@ -53,7 +67,7 @@ pub struct Kit {
     /// What was shown where, for the pointer: middle and size.
     pub spots: Vec<(Spot, [f32; 4])>,
     pub pressed: bool,
-    words: HashMap<(String, u32, u16), Ink>,
+    words: HashMap<(String, u32, u16, Face), Ink>,
     pictures: HashMap<String, Ink>,
     pictured: [u32; 2],
     letters: Vec<(f32, f32, Ink)>,
@@ -115,6 +129,7 @@ impl Kit {
             Gesture::Enter => Input::Accept,
             Gesture::Escape => Input::Cancel,
             Gesture::Tab => Input::NextScene,
+            Gesture::Always => Input::ToggleAlways,
             Gesture::Backspace => Input::Erase,
             // Within a filter it is a letter like others.
             Gesture::Space(held) if screen.filter().is_empty() => Input::Peek(held),
@@ -139,11 +154,7 @@ impl Kit {
                 if let Some(at) = self.pointer {
                     self.touch(at, 1.0);
                 }
-                match self.spot()? {
-                    Spot::Card(at) if at != screen.selected() => Input::Choose(at),
-                    Spot::Card(_) | Spot::Accept => Input::Accept,
-                    Spot::Always => Input::ToggleAlways,
-                }
+                self.spot()?.input(screen)
             }
             Gesture::Space(false)
             | Gesture::Left
@@ -161,21 +172,57 @@ impl Kit {
         tools: &Tools<'_>,
         text: &str,
         (pixels, weight, tracking): Set,
+        at: [f32; 2],
+        align: f32,
+        color: [f32; 3],
+        opacity: f32,
+    ) -> Sprite {
+        let set = Type {
+            pixels,
+            weight,
+            tracking,
+            face: Face::Words,
+        };
+        self.set(tools, text, set, at, align, color, opacity)
+    }
+
+    /// Like [`Kit::words`], in the letters of a terminal.
+    #[allow(clippy::too_many_arguments)] // what it says, how and where
+    pub fn code(
+        &mut self,
+        tools: &Tools<'_>,
+        text: &str,
+        (pixels, weight): (f32, u16),
+        at: [f32; 2],
+        align: f32,
+        color: [f32; 3],
+        opacity: f32,
+    ) -> Sprite {
+        let set = Type {
+            pixels,
+            weight,
+            tracking: 0.0,
+            face: Face::Code,
+        };
+        self.set(tools, text, set, at, align, color, opacity)
+    }
+
+    #[allow(clippy::too_many_arguments)] // what it says, how and where
+    fn set(
+        &mut self,
+        tools: &Tools<'_>,
+        text: &str,
+        set: Type,
         [x, y]: [f32; 2],
         align: f32,
         color: [f32; 3],
         opacity: f32,
     ) -> Sprite {
-        let pixels = pixels.max(8.0).round();
-        let key = (text.to_owned(), pixels.to_bits(), weight);
-        let ink = self.words.entry(key).or_insert_with(|| {
-            let set = Type {
-                pixels,
-                weight,
-                tracking,
-            };
-            tools.stage.ink(&tools.pen.words(text, set))
-        });
+        let pixels = set.pixels.max(8.0).round();
+        let set = Type { pixels, ..set };
+        let key = (text.to_owned(), pixels.to_bits(), set.weight, set.face);
+        let kept = self.words.entry(key);
+        let ink = kept.or_insert_with(|| tools.stage.ink(&tools.pen.words(text, set)));
         let size = sizes(ink);
         // The ink has a fifth of its size of room at each side, and the baseline three quarters
         // down.

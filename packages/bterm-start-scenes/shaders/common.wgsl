@@ -15,7 +15,7 @@ struct Frame {
     warm: vec4f,
     view: vec4f,        // where the scene is seen from, in its own terms
     push: vec2f,        // where things rush to, and how fast
-    pad: vec2f,
+    tube: vec2f,        // how much the window is an old monitor, and how warm it is, 0 to 1
     touches: array<vec4f, 8>,  // where in pixels, seconds ago, how strongly
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -62,6 +62,11 @@ fn rings(pixel: vec2f, flat: f32, speed: f32, fine: f32) -> vec2f {
         push += away / r * wave * touch.w * exp(-touch.z * 1.7) * smoothstep(0.0, 0.04, touch.z);
     }
     return push;
+}
+
+fn box(p: vec2f, half: vec2f, radius: f32) -> f32 {
+    let q = abs(p) - half + radius;
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
 struct Whole {

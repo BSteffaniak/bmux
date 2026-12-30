@@ -24,6 +24,7 @@ const GLOW = 3.0;
 const SHADE = 4.0;
 const WORLD = 5.0;
 const NEWBORN = 6.0;
+const CHANNEL = 7.0;
 
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var smoothly: sampler;
@@ -44,11 +45,6 @@ fn place(sprite: Sprite, @builtin(vertex_index) index: u32) -> Point {
         vec4f(world.x / half.x, -world.y / half.y, 0.5 * w, w),
         local, sprite.size, sprite.turn, sprite.color, sprite.more, sprite.center.w,
     );
-}
-
-fn box(p: vec2f, half: vec2f, radius: f32) -> f32 {
-    let q = abs(p) - half + radius;
-    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
 fn hash3(p: vec3f) -> f32 {
@@ -225,11 +221,35 @@ fn newborn(p: vec2f) -> vec4f {
     return vec4f(color * smoothstep(1.9, 1.3, max(heart, r * 0.8)), min(wheel * 0.5, 0.6));
 }
 
+// A picture as a beam of one colour draws it. `more`: how badly it is received, how much of its own
+// colour it has, how strongly its edge glows.
+fn channel(uv: vec2f, across: vec2f, down: vec2f, in: Point, d: f32, soft: f32, inside: f32) -> vec4f {
+    let bad = in.more.x;
+    let t = frame.time;
+    // Badly received, lines lose their place, and the picture rolls.
+    let line = floor(uv.y * 150.0);
+    let slip = (noise(vec2f(line * 0.13, t * 23.0)) - 0.5) * 0.55 * bad * bad + (hash(vec2f(line, floor(t * 50.0))) - 0.5) * 0.05 * bad;
+    let at = vec2f(uv.x + slip, fract(uv.y + bad * bad * 0.9));
+    let own = textureSampleGrad(picture, smoothly, clamp(at, vec2f(0.0), vec2f(1.0)), across, down).rgb;
+    let light = dot(own, vec3f(0.30, 0.52, 0.18));
+    // Dim things still show: an eye sees more shades than a beam has.
+    let beam = pow(light, 0.72);
+    var color = mix(in.color.rgb * beam * 1.55, own, in.more.y);
+    let snow = hash3(vec3f(floor(uv * in.size.xy / 3.0), floor(t * 40.0) % 64.0) + 3.7);
+    color = mix(color, in.color.rgb * snow * snow * 0.85, smoothstep(0.02, 0.75, bad) * step(abs(at.x - 0.5), 0.5));
+    let edge = (1.0 - smoothstep(0.0, soft * 1.4, abs(d + soft) - soft * 0.5)) * inside;
+    let far = max(d, 0.0) / max(in.turn.z, 1.0);
+    let halo = in.color.rgb * 0.075 * pow(max(0.0, 1.0 - far), 3.0) * step(far, 1.0) * (1.0 - inside) * in.more.z;
+    return vec4f(color * inside * in.turn.w + in.color.rgb * edge * 0.75 * in.more.z + halo, inside) * in.opacity;
+}
+
 @fragment
 fn draw(in: Point) -> @location(0) vec4f {
     let half = in.size.xy * 0.5;
     let kind = in.size.w;
     let uv = in.local / in.size.xy + 0.5;
+    let across = dpdx(uv);
+    let down = dpdy(uv);
     let ink = textureSample(picture, smoothly, uv);
     let radius = min(in.size.z, min(half.x, half.y));
     let d = box(in.local, half, radius);
@@ -237,7 +257,7 @@ fn draw(in: Point) -> @location(0) vec4f {
     let inside = 1.0 - smoothstep(-soft, soft * 0.5, d);
 
     if kind == INK {
-        let shown = step(abs(uv.x - 0.5), 0.5) * step(abs(uv.y - 0.5), 0.5);
+        let shown = step(abs(uv.x - 0.5), 0.5) * step(abs(uv.y - 0.5), 0.5) * step(uv.x, 1.0 - in.more.x);
         return ink * vec4f(in.color.rgb, 1.0) * vec4f(vec3f(in.turn.w), 1.0) * in.opacity * shown;
     }
     if kind == GLOW {
@@ -275,6 +295,10 @@ fn draw(in: Point) -> @location(0) vec4f {
     }
     if kind == NEWBORN {
         return newborn(in.local / half.x) * vec4f(vec3f(in.turn.w), 1.0) * in.opacity;
+    }
+
+    if kind == CHANNEL {
+        return channel(uv, across, down, in, d, soft, inside);
     }
 
     // CARD. `more`: warmth, how much of it is there, how lit its edge is, a sheen's place.

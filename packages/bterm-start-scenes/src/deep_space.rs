@@ -480,7 +480,11 @@ impl Scene for DeepSpace {
         let at = [left, height * 0.5 - 40.0 * unit];
         let set = (12.5 * unit, 500, 0.01);
         let shown = quiet * smooth(0.9, 1.6, after);
-        let color = if screen.notice().is_some() { NOTICE } else { FAINT };
+        let color = if screen.notice().is_some() {
+            NOTICE
+        } else {
+            FAINT
+        };
         let hint = self.kit.words(&tools, hints, set, at, 0.0, color, shown);
         sprites.push(hint);
         if !screen.filter().is_empty() {
@@ -554,7 +558,7 @@ impl Scene for DeepSpace {
                 quiet,
             ],
             push: [self.rush.value * 0.9, -self.rush.value * 0.35],
-            pad: [0.0; 2],
+            tube: [0.0; 2],
             touches: self.kit.touches(),
         };
         (frame, sprites)
@@ -562,6 +566,10 @@ impl Scene for DeepSpace {
 
     fn sky(&self) -> Sky {
         Sky::DeepSpace
+    }
+
+    fn spots(&self) -> &[(Spot, [f32; 4])] {
+        &self.kit.spots
     }
 
     fn enter(&mut self) {
