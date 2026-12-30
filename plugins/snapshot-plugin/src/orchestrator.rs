@@ -1215,9 +1215,9 @@ impl BmuxSnapshotOrchestrator {
 
     /// [`Self::restore_apply`], or with a `target` what that one saved, in a
     /// task of its own, which ends the restore even if whoever asked for it
-    /// leaves: one that is abandoned halfway leaves
-    /// nothing saved. One that hangs is, `limit` after they left, as it keeps
-    /// every save waiting, the final one too.
+    /// leaves: one that is abandoned halfway leaves nothing saved. One that
+    /// hangs is, `limit` after they left, as it keeps every save waiting, the
+    /// final one too.
     ///
     /// # Errors
     /// As [`Self::restore_apply`], or the restore was abandoned.
