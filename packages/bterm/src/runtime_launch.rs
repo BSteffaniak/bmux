@@ -502,7 +502,7 @@ fn authenticate_managed_readiness(
     Ok(())
 }
 
-async fn connect_at_paths(
+pub(crate) async fn connect_at_paths(
     paths: &bmux_config::ConfigPaths,
     timeout: Duration,
 ) -> Result<bmux_client::BmuxClient> {
