@@ -31,8 +31,13 @@ const USUAL: (u16, u16) = (120, 36);
 pub enum Home {
     /// On a server that runs, with these roots.
     Running(RuntimeRoots),
-    /// In the layout that the server with this target id saved.
-    Saved(String),
+    /// In the layout that a server saved.
+    Saved {
+        /// Its target id.
+        target: String,
+        /// Where it runs, if somebody starts it again.
+        roots: RuntimeRoots,
+    },
 }
 
 /// A session one could go to.
@@ -50,30 +55,40 @@ pub struct Found {
     pub picture: Picture,
 }
 
-/// The sessions of every running server that belongs to the same installation and
-/// configuration sources as `identity`.
+/// A server that runs.
+#[derive(Debug)]
+pub struct Server {
+    /// Which build's companion it is; `None` for one that was started without bterm.
+    pub identity: Option<ManagedTargetIdentity>,
+    pub sessions: Vec<Found>,
+}
+
+/// The sessions of every running companion of the installation that `roots` belong to, and of
+/// the servers with the roots `others`.
 ///
 /// Servers that do not answer in time or are too old to tell are left out: they are no place
 /// to send someone. What they saved is found by [`saved`].
-pub async fn running(roots: &RuntimeRoots) -> Vec<(ManagedTargetIdentity, Vec<Found>)> {
-    let Some(parent) = roots.runtime_dir.parent() else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return Vec::new();
-    };
+pub async fn running(roots: &RuntimeRoots, others: Vec<RuntimeRoots>) -> Vec<Server> {
+    let parent = roots.runtime_dir.parent();
+    let entries = parent.and_then(|parent| std::fs::read_dir(parent).ok());
     let mut places: Vec<PathBuf> = entries
+        .into_iter()
+        .flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
         // Not its socket: on Windows that is no file.
         .filter(|place| place.join("server.pid").exists())
         .collect();
     places.sort();
+    let companions = places.into_iter().map(|place| RuntimeRoots {
+        runtime_dir: place,
+        ..roots.clone()
+    });
+    // Nobody listens where there is no such file.
+    let others = others
+        .into_iter()
+        .filter(|roots| roots.runtime_dir.join("server.pid").exists());
     let mut asked = switchy_async::task::JoinSet::new();
-    for place in places {
-        let roots = RuntimeRoots {
-            runtime_dir: place,
-            ..roots.clone()
-        };
+    for roots in companions.chain(others) {
         asked.spawn(async move {
             switchy_async::time::timeout(ANSWER, ask(&roots))
                 .await
@@ -85,29 +100,28 @@ pub async fn running(roots: &RuntimeRoots) -> Vec<(ManagedTargetIdentity, Vec<Fo
     while let Some(answer) = asked.join_next().await {
         found.extend(answer.ok().flatten());
     }
-    found.sort_by_key(|(identity, _)| identity.target_id().unwrap_or_default());
+    found.sort_by_key(|server: &Server| {
+        let identity = server.identity.as_ref();
+        identity.map(|identity| identity.target_id().unwrap_or_default())
+    });
     found
 }
 
-async fn ask(roots: &RuntimeRoots) -> Result<(ManagedTargetIdentity, Vec<Found>)> {
+async fn ask(roots: &RuntimeRoots) -> Result<Server> {
     let mut client = connect_at_paths(&roots.config_paths(), ANSWER).await?;
     let ready = pane_runtime_readiness_v1::client::runtime_readiness(&mut client).await?;
     bmux_error::ensure!(
         ready.execution_ready && !ready.fenced,
         "the server cannot be used"
     );
-    let identity: ManagedTargetIdentity = serde_json::from_str(
-        ready
-            .managed_target_identity
-            .as_deref()
-            .context("the server is nobody's companion")?,
-    )?;
+    let identity = ready.managed_target_identity.as_deref();
+    let identity = identity.map(serde_json::from_str).transpose()?;
     bmux_error::ensure!(
         ready.data_dir == roots.data_dir.to_string_lossy()
             && ready.state_dir == roots.state_dir.to_string_lossy(),
         "the server belongs to another installation"
     );
-    let mut found = Vec::new();
+    let mut sessions = Vec::new();
     for session in sessions_state::client::list_sessions(&mut client).await? {
         let listed = pane_runtime_state::client::list_panes(&mut client, Some(session.id)).await?;
         let panes = listed.map(|listed| listed.panes).unwrap_or_default();
@@ -122,7 +136,7 @@ async fn ask(roots: &RuntimeRoots) -> Result<(ManagedTargetIdentity, Vec<Found>)
             let text = text.map(|screen| screen.text).unwrap_or_default();
             shown.push((program_name(program), text));
         }
-        found.push(Found {
+        sessions.push(Found {
             home: Home::Running(roots.clone()),
             id: session.id,
             name: session.name,
@@ -132,7 +146,7 @@ async fn ask(roots: &RuntimeRoots) -> Result<(ManagedTargetIdentity, Vec<Found>)
             picture: beside(&shown),
         });
     }
-    Ok((identity, found))
+    Ok(Server { identity, sessions })
 }
 
 /// Panes whose arrangement is not known, side by side in rows of at most three.
@@ -298,16 +312,19 @@ pub fn saved(roots: &RuntimeRoots, scope_id: &str, live: &BTreeSet<String>) -> R
         if entry.identity.scope_id != scope_id || live.contains(&target) {
             continue;
         }
-        if let Some(sessions) = layout(&target, &entry.envelope) {
-            found.extend(sessions);
-        }
+        let roots = entry.identity.durable_roots.for_target(&target)?;
+        let home = Home::Saved { target, roots };
+        found.extend(layout(&home, &entry.envelope).unwrap_or_default());
     }
     // The one used last comes first.
     found.sort_by_key(|found| std::cmp::Reverse(found.used));
+    // One that was brought back by another build is saved by both.
+    let mut seen = BTreeSet::new();
+    found.retain(|found| seen.insert(found.id));
     Ok(found)
 }
 
-fn layout(target: &str, envelope: &CombinedSnapshotEnvelope) -> Option<Vec<Found>> {
+fn layout(home: &Home, envelope: &CombinedSnapshotEnvelope) -> Option<Vec<Found>> {
     envelope.validate().ok()?;
     let section = |id: &str| {
         let mut sections = envelope.sections.iter();
@@ -334,7 +351,7 @@ fn layout(target: &str, envelope: &CombinedSnapshotEnvelope) -> Option<Vec<Found
     Some(
         sessions
             .map(|session| Found {
-                home: Home::Saved(target.to_owned()),
+                home: home.clone(),
                 id: session.session_id,
                 name: names
                     .iter()
@@ -443,7 +460,14 @@ mod tests {
         Uuid::from_u128(at)
     }
 
+    /// The target `name`, as an id is written.
+    fn id_of(name: &str) -> String {
+        name.bytes().map(|byte| format!("{byte:02x}")).collect::<String>() + &"0".repeat(64 - 2 * name.len())
+    }
+
     fn entry(roots: &RuntimeRoots, scope: &str, name: &str, used: u64) -> Value {
+        // One session of its own.
+        let session = id(u128::from(used));
         let identity = ManagedTargetIdentity {
             schema_version: 1,
             compatibility_id: "some build".into(),
@@ -459,7 +483,7 @@ mod tests {
         };
         let leaf = |at: u128| json!({"kind": "leaf", "pane_id": id(at)});
         let panes = json!({"sessions": [{
-            "session_id": id(1),
+            "session_id": session,
             "panes": [pane(2, Some("nvim src/main.rs")), pane(3, None), pane(4, None)],
             "focused_pane_id": id(3),
             "layout_root": {"kind": "split", "direction": "vertical", "ratio": 0.6,
@@ -472,7 +496,7 @@ mod tests {
             section("bmux.pane_runtime/pane-runtime", &panes),
             section(
                 "bmux.sessions/session-manager",
-                &json!([{"id": id(1), "name": name}]),
+                &json!([{"id": session, "name": name}]),
             ),
             section(
                 "bmux.tabs/personal-views",
@@ -499,13 +523,13 @@ mod tests {
         let roots = write(
             root.path(),
             &json!({
-                "one": entry(&roots, SCOPE, "older", 10),
-                "two": entry(&roots, SCOPE, "newer", 20),
-                "elsewhere": entry(&roots, "another configuration", "foreign", 30),
-                "running": entry(&roots, SCOPE, "still there", 40),
+                id_of("one"): entry(&roots, SCOPE, "older", 10),
+                id_of("two"): entry(&roots, SCOPE, "newer", 20),
+                id_of("elsewhere"): entry(&roots, "another configuration", "foreign", 30),
+                id_of("running"): entry(&roots, SCOPE, "still there", 40),
             }),
         );
-        let live = BTreeSet::from(["running".to_owned()]);
+        let live = BTreeSet::from([id_of("running")]);
         let found = saved(&roots, SCOPE, &live).unwrap();
         let names: Vec<_> = found
             .iter()
@@ -513,7 +537,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["newer", "older"]);
         let newest = &found[0];
-        assert_eq!(newest.home, Home::Saved("two".into()));
+        assert!(matches!(&newest.home, Home::Saved { target, .. } if *target == id_of("two")));
         assert_eq!(newest.cwd.as_deref(), Some(Path::new("/work/3")));
         let panes = newest.picture.panes.iter();
         let areas: Vec<_> = panes
@@ -544,7 +568,7 @@ mod tests {
         let mut damaged = entry(&roots, SCOPE, "damaged", 50);
         damaged["envelope"]["checksum"] = json!(1);
         let good = entry(&roots, SCOPE, "good", 10);
-        let roots = write(root.path(), &json!({"a": damaged, "b": good}));
+        let roots = write(root.path(), &json!({id_of("a"): damaged, id_of("b"): good}));
         let found = saved(&roots, SCOPE, &BTreeSet::new()).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name.as_deref(), Some("good"));

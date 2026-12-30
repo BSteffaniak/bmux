@@ -148,6 +148,9 @@ pub struct StartScreen {
     filter: String,
     peek: bool,
     always: bool,
+    /// Whether settings decide what happens at a start, so that `always` has no say.
+    fixed: bool,
+    notice: Option<String>,
     scene: usize,
 }
 
@@ -165,8 +168,44 @@ impl StartScreen {
             filter: String::new(),
             peek: false,
             always: false,
+            fixed: false,
+            notice: None,
             scene: 0,
         }
+    }
+
+    /// Begin in this scene.
+    #[must_use]
+    pub const fn in_scene(mut self, scene: usize) -> Self {
+        self.scene = scene;
+        self
+    }
+
+    /// Whether the same was done at every start until now.
+    #[must_use]
+    pub const fn with_always(mut self, always: bool) -> Self {
+        self.always = always;
+        self
+    }
+
+    /// Settings decide what happens at a start: nothing here changes that.
+    #[must_use]
+    pub const fn with_fixed_start(mut self) -> Self {
+        self.fixed = true;
+        self
+    }
+
+    /// Say `notice`, such as why the last choice did not work.
+    #[must_use]
+    pub fn with_notice(mut self, notice: Option<String>) -> Self {
+        self.notice = notice;
+        self
+    }
+
+    /// Something to be told, until the next choice.
+    #[must_use]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     /// Everything there is to choose, in order. A fresh session is always the last.
@@ -214,6 +253,7 @@ impl StartScreen {
     }
 
     pub fn handle(&mut self, input: Input) -> Option<Outcome> {
+        self.notice = None;
         match input {
             Input::Previous => self.select(self.selected.saturating_sub(1)),
             Input::Next => self.select(self.selected + 1),
@@ -235,6 +275,9 @@ impl StartScreen {
             }
             Input::Peek(peek) => {
                 self.peek = peek && matches!(self.chosen(), Card::Session(_));
+            }
+            Input::ToggleAlways if self.fixed => {
+                self.notice = Some("Your settings decide what happens at a start".into());
             }
             Input::ToggleAlways => self.always = !self.always,
             Input::NextScene => self.scene += 1,
@@ -308,6 +351,22 @@ mod tests {
                 always: None
             })
         );
+    }
+
+    #[test]
+    fn a_notice_stays_until_somebody_does_something() {
+        let mut screen = screen().with_notice(Some("it is gone".into()));
+        assert_eq!(screen.notice(), Some("it is gone"));
+        screen.handle(Input::Next);
+        assert_eq!(screen.notice(), None);
+    }
+
+    #[test]
+    fn where_settings_decide_always_changes_nothing_and_says_so() {
+        let mut screen = screen().with_fixed_start();
+        screen.handle(Input::ToggleAlways);
+        assert!(!screen.always());
+        assert!(screen.notice().is_some());
     }
 
     #[test]

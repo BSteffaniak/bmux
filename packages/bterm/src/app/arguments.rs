@@ -45,6 +45,8 @@ pub struct Arguments {
     /// Not server identity or permission. Duplicate names share saved preferences,
     /// not live state. Without this option each window's pane zoom is ephemeral.
     pub view_binding: Option<String> [.long().check(validate_view_binding)],
+    /// Show the start screen, even where a launch was told to always do the same.
+    pub start_screen: bool [.long().conflicts_with_all(["session", "runtime_root", "runtime", "execution_context", "slot"])],
     /// Existing BMUX attachment target; omission uses BMUX's normal selection.
     pub session: Option<String> [.long()],
 }

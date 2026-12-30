@@ -19,6 +19,8 @@ const COLD: [f32; 4] = [0.16, 0.42, 0.62, 1.0];
 
 const QUIET: [f32; 3] = [0.36, 0.43, 0.49];
 const FAINT: [f32; 3] = [0.27, 0.325, 0.37];
+/// What somebody has to be told.
+const NOTICE: [f32; 3] = [WARM[0], WARM[1], WARM[2]];
 
 /// A card on its way.
 struct Place {
@@ -457,7 +459,9 @@ impl Scene for LivingLight {
             sprites.push(words);
 
             // What else there is, for who looks for it.
-            let hints = if screen.filter().is_empty() {
+            let hints = if let Some(notice) = screen.notice() {
+                notice
+            } else if screen.filter().is_empty() {
                 "← →  choose      type  to find      space  look closer      tab  another scene"
             } else {
                 "esc  show all      enter  open"
@@ -469,7 +473,7 @@ impl Scene for LivingLight {
                 (12.5 * unit, 400, 0.01),
                 at,
                 0.5,
-                FAINT,
+                if screen.notice().is_some() { NOTICE } else { FAINT },
                 told,
             );
             sprites.push(hint);

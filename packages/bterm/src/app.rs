@@ -25,6 +25,8 @@ mod pointer;
 mod recovery;
 mod shader_turn;
 mod startup;
+mod start;
+mod start_view;
 mod startup_screen;
 mod telemetry;
 mod worker;
@@ -112,6 +114,13 @@ pub trait AttachWorker: 'static {
     fn startup_phase(&self) -> Option<StartupPhase> {
         None
     }
+    /// Sessions to choose from, whenever there is a new choice to make.
+    fn start_offer(&mut self) -> Option<bmux_start_screen::StartScreen> {
+        None
+    }
+    /// What was chosen of the last offer.
+    #[allow(private_interfaces)] // only this module's window decides
+    fn start_decided(&mut self, _decision: start::Decision) {}
     fn event(&mut self, event: PlatformEvent, viewport: PresentationViewport) -> Result<()>;
     fn retry_presentation(&mut self, viewport_generation: u64) -> Result<()>;
     /// Tell the attachment whether the window seems seen, where the window system says so only
@@ -240,6 +249,9 @@ pub struct Application<W: AttachWorker> {
     blink: crate::cursor_blink::CursorBlink,
     /// Shown until the attachment's first frame, then gone.
     startup_screen: Option<StartupScreen>,
+    /// The start screen, until the chosen session shows.
+    start: Option<start_view::StartView>,
+    start_seen_before: bool,
     /// What is drawn over the output.
     shaders: WindowShaders,
 }
@@ -290,6 +302,8 @@ impl<W: AttachWorker> Application<W> {
             presented_pointer: Some(bterm_native_platform::CursorIcon::Default),
             blink: crate::cursor_blink::CursorBlink::default(),
             startup_screen: Some(StartupScreen::new(std::time::Instant::now())),
+            start: None,
+            start_seen_before: false,
             shaders: WindowShaders::new(
                 ShaderConfiguration::default(),
                 None,
@@ -648,6 +662,10 @@ impl<W: AttachWorker> Application<W> {
     /// Until the attachment's first frame, show what the window waits for. It is not a
     /// presentation: nothing in it takes input or settles a receipt.
     fn show_startup(&mut self, context: &WindowContext<'_>, event: &PlatformEvent) {
+        if self.start.is_some() {
+            self.show_start(context);
+            return;
+        }
         if self.last_output.is_some() {
             self.startup_screen = None;
         }
@@ -676,6 +694,68 @@ impl<W: AttachWorker> Application<W> {
         }
         if let Some(at) = screen.changes_at(now) {
             context.request_wake_at(at);
+        }
+    }
+
+    /// Begin the start screen when there is something to choose, and end it once the session it
+    /// led into can show.
+    fn advance_start(&mut self, now: std::time::Instant) {
+        if let Some(screen) = self.worker.start_offer() {
+            // A second offer comes when the first choice did not work.
+            let seen = self.start_seen_before || self.start.is_some();
+            self.start = Some(start_view::StartView::new(screen, seen, now));
+        }
+        let ready = self.output.as_ref().is_some_and(NativeOutputReceiver::waiting);
+        if self.start.as_ref().is_some_and(|start| start.done(ready, now)) {
+            self.start = None;
+            startup_timing::mark("start_screen_done");
+        }
+    }
+
+    fn show_start(&mut self, context: &WindowContext<'_>) {
+        let now = std::time::Instant::now();
+        let metrics = context.metrics();
+        if !self.active || metrics.physical_size.is_empty() || self.pacer.hidden(now) {
+            return;
+        }
+        let (Some(start), Some(renderer)) = (&mut self.start, &mut self.renderer) else {
+            return;
+        };
+        match start.draw(renderer, metrics, now) {
+            Ok(None) => startup_timing::mark("start_screen"),
+            Ok(Some(decision)) => self.worker.start_decided(decision),
+            Err(RenderError::Covered) => {
+                self.not_seen(context, now);
+                return;
+            }
+            // The attachment's frames meet the same failure and recover from it.
+            Err(error) => eprintln!("bterm: cannot show the start screen: {error}"),
+        }
+        if start.moves(self.focused, now) {
+            context.request_redraw();
+        }
+    }
+
+    /// Whether `event` was for the start screen.
+    fn start_input(&mut self, context: &WindowContext<'_>, event: &PlatformEvent) -> bool {
+        let Some(start) = &mut self.start else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        match event {
+            PlatformEvent::Input(input) => {
+                if let Some(decision) = start.input(input, now) {
+                    self.worker.start_decided(decision);
+                }
+                context.request_redraw();
+                true
+            }
+            PlatformEvent::Focused(_) | PlatformEvent::Resized(_) => {
+                start.stir(now);
+                context.request_redraw();
+                false
+            }
+            _ => false,
         }
     }
 
@@ -735,7 +815,8 @@ impl<W: AttachWorker> Application<W> {
             }
             _ => {}
         }
-        let consumed = self.window_action(context, &event, now)?;
+        let consumed =
+            self.window_action(context, &event, now)? || self.start_input(context, &event);
         self.typography.poll_save(now);
         if let Some(native) = self.worker.take_native_configuration() {
             self.reconfigure(context, native, now)?;
@@ -1045,11 +1126,13 @@ impl<W: AttachWorker> Application<W> {
         let mut recover = None;
         let now = std::time::Instant::now();
         let frame = self.frame_interval(context, now);
-        let show = self.output_turn(context, now)?;
+        self.advance_start(now);
+        // The session shows once the start screen is wholly inside it.
+        let show = self.output_turn(context, now)? && self.start.is_none();
         if let Some(output) = &self.output {
             if let Some(pending) = show.then(|| output.try_recv()).flatten() {
                 recover = self.show_output(context, pending, event, frame, now);
-            } else {
+            } else if self.start.is_none() {
                 self.show_again(context, event, now)?;
             }
         }

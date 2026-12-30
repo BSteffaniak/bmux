@@ -13,13 +13,13 @@ version     = { workspace = true }
 [dependencies]
 bmux_canvas       = { workspace = true, features = ["system"] }
 bmux_fonts        = { workspace = true, features = ["bundled-nerd-fonts"] }
+bmux_frontend_runtime = { workspace = true }
 bmux_gpu          = { workspace = true }
 bmux_start_screen = { workspace = true }
 bytemuck          = { workspace = true, features = ["derive"] }
 wgpu              = { workspace = true }
 
 [dev-dependencies]
-bmux_frontend_runtime = { workspace = true }
 bmux_raster           = { workspace = true }
 bmux_render_policy    = { workspace = true }
 bmux_tui              = { workspace = true }
@@ -32,6 +32,7 @@ default = []
 fail-on-warnings = [
     "bmux_canvas/fail-on-warnings",
     "bmux_fonts/fail-on-warnings",
+    "bmux_frontend_runtime/fail-on-warnings",
     "bmux_gpu/fail-on-warnings",
     "bmux_start_screen/fail-on-warnings",
 ]

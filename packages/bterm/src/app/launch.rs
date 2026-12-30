@@ -123,7 +123,18 @@ fn start(
     let managed = request.is_managed();
     // The window opens while this goes on, and shows how far it is.
     let captured = configuration.clone();
+    let memory = crate::start_memory::StartMemory::path(&configuration.inputs.paths.state_dir);
+    let seen_before = memory.exists();
+    // Whoever says what to open is not asked.
+    let named = arguments.session.is_some()
+        || !matches!(request, crate::runtime_selection::RuntimeRequest::Managed { .. });
+    let (start_link, start) = (!named)
+        .then(|| super::start::link(memory, arguments.start_screen))
+        .unzip();
     let connecting = AttachThread::start(move |status| {
+        if let Some(start) = start {
+            return start.connect(&request, &captured, status);
+        }
         let selection = request.resolve(&captured)?;
         startup_timing::mark("companion_verified");
         status.enter(StartupPhase::Connecting);
@@ -140,6 +151,7 @@ fn start(
             connection: startup::PreparedConnection { client, runtime },
             preparation,
             selection,
+            target: None,
         })
     })?;
     run_window_prepared(
@@ -151,6 +163,7 @@ fn start(
                 Some(preferences.clone()),
             )?),
             connecting: Some(connecting),
+            start: start_link,
             managed,
             config: Some(configuration.bmux.clone()),
             configuration: Some(configuration),
@@ -181,6 +194,7 @@ fn start(
         preferences,
         size_file,
         Drawing {
+            seen_before,
             palette,
             gpu,
             pipeline_cache,
@@ -225,6 +239,8 @@ fn window_options(
 
 /// How the window is drawn, as its configuration has it.
 struct Drawing {
+    /// Whether somebody saw the start screen arrive before.
+    seen_before: bool,
     palette: bterm_native_renderer::TerminalPalette,
     gpu: bmux_render_policy::AdapterRequest,
     pipeline_cache: PathBuf,
@@ -250,6 +266,7 @@ fn run_window_prepared(
     let shaders = native.shaders.clone();
     let mut application = Application::configured(worker, native, Some(preferences))?;
     application.size_file = size_file;
+    application.start_seen_before = drawing.seen_before;
     application.palette = drawing.palette;
     application.gpu = drawing.gpu;
     application.pipeline_cache = Some(drawing.pipeline_cache);

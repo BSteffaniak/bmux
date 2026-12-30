@@ -675,6 +675,15 @@ async fn probe_managed_paths(
     Ok(RuntimeProbe::Compatible)
 }
 
+/// Whether nothing runs, or starts, in `roots`, whose runtime may never have existed.
+pub(crate) async fn stopped(roots: &crate::runtime_paths::RuntimeRoots) -> Result<bool> {
+    if !roots.runtime_dir.exists() {
+        return Ok(true);
+    }
+    let probe = probe_paths(&roots.config_paths(), MANAGED_RPC_TIMEOUT).await?;
+    Ok(probe == RuntimeProbe::Absent)
+}
+
 async fn probe_paths(paths: &bmux_config::ConfigPaths, timeout: Duration) -> Result<RuntimeProbe> {
     match connect_at_paths(paths, timeout).await {
         Ok(_) => Ok(RuntimeProbe::Compatible),

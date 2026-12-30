@@ -9,6 +9,9 @@ mod stage;
 
 use std::sync::Arc;
 
+use bmux_frontend_runtime::input::{
+    InputEvent, KeyPhase, LogicalKey, NamedKey, PointerButton, ScrollDelta,
+};
 use bmux_gpu::{GpuContext, SharedTexture};
 use bmux_start_screen::{Outcome, StartScreen};
 
@@ -55,6 +58,53 @@ pub enum Gesture {
     Scrolled([f32; 2]),
 }
 
+impl Gesture {
+    /// What `input` is here, if anything.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // places in a window
+    pub fn of(input: &InputEvent) -> Option<Self> {
+        Some(match input {
+            InputEvent::Key(key) => {
+                let held = key.phase != KeyPhase::Release;
+                match &key.logical {
+                    LogicalKey::Named(NamedKey::Space) => Self::Space(held),
+                    _ if !held => return None,
+                    LogicalKey::Named(NamedKey::Left) => Self::Left,
+                    LogicalKey::Named(NamedKey::Right) => Self::Right,
+                    LogicalKey::Named(NamedKey::Up) => Self::Up,
+                    LogicalKey::Named(NamedKey::Down) => Self::Down,
+                    LogicalKey::Named(NamedKey::Enter) => Self::Enter,
+                    LogicalKey::Named(NamedKey::Escape) => Self::Escape,
+                    LogicalKey::Named(NamedKey::Tab) => Self::Tab,
+                    LogicalKey::Named(NamedKey::Backspace) => Self::Backspace,
+                    LogicalKey::Character(text)
+                        if !key.modifiers.control && !key.modifiers.super_key =>
+                    {
+                        Self::Text(text.to_string())
+                    }
+                    _ => return None,
+                }
+            }
+            InputEvent::PointerMoved { position } => {
+                Self::Moved([position.x as f32, position.y as f32])
+            }
+            InputEvent::PointerButton {
+                button: PointerButton::Left,
+                phase,
+                ..
+            } => match phase {
+                KeyPhase::Press => Self::Pressed,
+                _ => Self::Released,
+            },
+            InputEvent::Scroll { delta, .. } => Self::Scrolled(match delta {
+                ScrollDelta::Lines { x, y } => [-*x as f32, -*y as f32],
+                ScrollDelta::Pixels { x, y } => [-*x as f32 / 90.0, -*y as f32 / 90.0],
+            }),
+            _ => return None,
+        })
+    }
+}
+
 /// One look, with its own arrangement and its own way through the sessions.
 trait Scene {
     fn gesture(&mut self, gesture: Gesture, screen: &mut StartScreen) -> Option<Outcome>;
@@ -95,10 +145,15 @@ pub struct Scenes {
 }
 
 /// Every scene, in the order one comes to them; `short` for a brief arrival.
-const SCENES: [fn(bool) -> Box<dyn Scene>; 2] = [
-    |short| Box::new(LivingLight::new(short)),
-    |short| Box::new(DeepSpace::new(short)),
+const SCENES: [(&str, fn(bool) -> Box<dyn Scene>); 2] = [
+    ("living-light", |short| Box::new(LivingLight::new(short))),
+    ("deep-space", |short| Box::new(DeepSpace::new(short))),
 ];
+
+/// What the scenes are called in settings, in order.
+pub fn names() -> impl ExactSizeIterator<Item = &'static str> {
+    SCENES.iter().map(|(name, _)| *name)
+}
 
 impl Scenes {
     /// Draw on `context`. `short` shows the arrival in brief, for people who saw it before.
@@ -107,7 +162,7 @@ impl Scenes {
         Self {
             stage: Stage::new(context),
             pen: Pen::new(),
-            scene: SCENES[0](short),
+            scene: SCENES[0].1(short),
             shown: None,
             short,
         }
@@ -126,7 +181,7 @@ impl Scenes {
         let wanted = screen.scene() % SCENES.len();
         if self.shown != Some(wanted) {
             // One arrives once; other scenes just appear.
-            self.scene = SCENES[wanted](self.short || self.shown.is_some());
+            self.scene = SCENES[wanted].1(self.short || self.shown.is_some());
             self.shown = Some(wanted);
         }
         let tools = Tools {

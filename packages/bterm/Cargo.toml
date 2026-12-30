@@ -38,6 +38,8 @@ bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_sessions_plugin_api     = { workspace = true }
 bmux_snapshot_plugin_api     = { workspace = true }
 bmux_start_screen            = { workspace = true }
+bterm_start_scenes           = { workspace = true }
+bmux_contexts_plugin_api     = { workspace = true }
 bmux_tabs_plugin_api         = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 bmux_render_policy = { workspace = true }
@@ -101,6 +103,8 @@ fail-on-warnings = [
     "bmux_sessions_plugin_api/fail-on-warnings",
     "bmux_snapshot_plugin_api/fail-on-warnings",
     "bmux_start_screen/fail-on-warnings",
+    "bmux_contexts_plugin_api/fail-on-warnings",
+    "bterm_start_scenes/fail-on-warnings",
     "bmux_render_shaders/fail-on-warnings",
     "bmux_shader_control/fail-on-warnings",
     "bmux_shader_graph/fail-on-warnings",

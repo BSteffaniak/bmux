@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use bterm::runtime_paths::BtermPaths;
+use bterm::runtime_paths::{BtermPaths, RuntimeRoots};
 use bterm::sessions::{Found, running, saved};
 
 fn print(found: &Found) {
@@ -15,7 +15,7 @@ fn print(found: &Found) {
     let name = found.name.as_deref().unwrap_or("-");
     let kind = match &found.home {
         bterm::sessions::Home::Running(_) => "running",
-        bterm::sessions::Home::Saved(_) => "saved",
+        bterm::sessions::Home::Saved { .. } => "saved",
     };
     println!(
         "{kind:8} {name:12} {} windows, used {:?}, {programs:?} in {:?}",
@@ -37,10 +37,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let mut live = BTreeSet::new();
     let mut scopes = BTreeSet::new();
-    for (identity, sessions) in runtime.block_on(running(&roots)) {
-        live.insert(identity.target_id()?);
-        scopes.insert(identity.scope_id);
-        sessions.iter().for_each(print);
+    for server in runtime.block_on(running(&roots, vec![RuntimeRoots::standard("default")?])) {
+        if let Some(identity) = server.identity {
+            live.insert(identity.target_id()?);
+            scopes.insert(identity.scope_id);
+        }
+        server.sessions.iter().for_each(print);
     }
     println!("asked in {:?}", began.elapsed());
     for scope in scopes {

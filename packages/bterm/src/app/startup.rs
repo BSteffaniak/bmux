@@ -74,6 +74,8 @@ pub(super) struct Connected {
     pub(super) connection: PreparedConnection<bmux_client::BmuxClient>,
     pub(super) preparation: Option<NativePreparation>,
     pub(super) selection: RuntimeSelection,
+    /// The session that was chosen, in place of the one the window was asked for.
+    pub(super) target: Option<String>,
 }
 
 /// What the open window contributes to its attachment.
@@ -172,6 +174,7 @@ fn attach(connected: Connected, attachment: Attachment) -> Result<()> {
         connection: PreparedConnection { client, runtime },
         mut preparation,
         selection,
+        target: chosen,
     } = connected;
     let Attachment {
         mut host,
@@ -179,6 +182,7 @@ fn attach(connected: Connected, attachment: Attachment) -> Result<()> {
         config,
         target,
     } = attachment;
+    let target = chosen.unwrap_or(target);
     let paths = selection.roots().config_paths();
     host.set_config_paths(paths.clone());
     if let Some(preparation) = &mut preparation {

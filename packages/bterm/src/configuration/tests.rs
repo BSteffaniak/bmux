@@ -779,6 +779,9 @@ option_as_alt = "left"
 toggle_fullscreen = ["f11"]
 [bterm.attach]
 runtime = "default"
+[bterm.start]
+on_launch = "continue"
+scene = "deep-space"
 "##,
     );
     let resolved = input.resolve().unwrap();
@@ -792,6 +795,8 @@ runtime = "default"
     assert_eq!(native.keyboard.option_as_alt, OptionAsAlt::Left);
     assert_eq!(native.keyboard.toggle_fullscreen, ["f11"]);
     assert_eq!(native.attach.runtime.as_deref(), Some("default"));
+    assert_eq!(native.start.on_launch, Some(OnLaunch::Continue));
+    assert_eq!(native.start.scene.as_deref(), Some("deep-space"));
     let palette = terminal_palette(&resolved.bmux, &native.cursor);
     assert_eq!(palette.cursor, Some([0xff, 0x80, 0x00]));
     for invalid in [
@@ -801,6 +806,8 @@ runtime = "default"
         "[bterm.cursor]\nblink_interval_ms = 5\n",
         "[bterm.keyboard]\ntoggle_maximized = ['ctrl+nope']\n",
         "[bterm.attach]\nruntime = '../elsewhere'\n",
+        "[bterm.start]\nscene = 'nowhere'\n",
+        "[bterm.start]\non_launch = 'whatever'\n",
     ] {
         input.bterm = family("/invalid.toml", invalid);
         assert!(input.resolve().is_err(), "{invalid}");

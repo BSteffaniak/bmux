@@ -18,6 +18,8 @@ pub(super) struct BmuxWorker {
     pub(super) view_binding: Option<String>,
     /// Connects from before the window opens, then runs the attachment.
     pub(super) connecting: Option<AttachThread>,
+    /// Offers sessions to choose from, unless the command line named what to open.
+    pub(super) start: Option<super::start::StartLink>,
     /// Whether the companion is this bundle's own, which follows configuration changes.
     pub(super) managed: bool,
     pub(super) configuration: Option<crate::configuration::ResolvedConfiguration>,
@@ -411,6 +413,16 @@ impl AttachWorker for BmuxWorker {
         Ok(())
     }
 
+    fn start_offer(&mut self) -> Option<bmux_start_screen::StartScreen> {
+        self.start.as_ref()?.offer()
+    }
+
+    fn start_decided(&mut self, decision: super::start::Decision) {
+        if let Some(start) = &self.start {
+            start.decide(decision);
+        }
+    }
+
     fn startup_phase(&self) -> Option<StartupPhase> {
         self.connecting.as_ref().map(AttachThread::phase)
     }
@@ -546,6 +558,7 @@ impl AttachWorker for BmuxWorker {
         if let Some(handle) = self.handle.take() {
             let _ = handle.try_send(bmux_cli::attach::NativeAttachEvent::Close);
         }
+        self.start = None;
         self.connecting = None;
     }
 
@@ -775,6 +788,7 @@ impl BmuxWorker {
 #[cfg(test)]
 pub(super) fn worker_without_runtime() -> BmuxWorker {
     BmuxWorker {
+        start: None,
         view_binding: None,
         pane_zoom: None,
         connecting: None,

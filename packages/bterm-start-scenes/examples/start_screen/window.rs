@@ -10,7 +10,6 @@ use bmux_tui::{
 };
 use bterm_native_platform::{
     LogicalSize, PlatformError, PlatformEvent, WindowApplication, WindowContext, WindowOptions,
-    input::{InputEvent, KeyPhase, LogicalKey, NamedKey, PointerButton, ScrollDelta},
 };
 use bterm_native_renderer::{NativeRenderer, RenderError, RendererOptions};
 use bterm_start_scenes::{Gesture, Scenes, Space};
@@ -49,49 +48,6 @@ impl Window {
         if let Some(outcome) = scenes.gesture(gesture, &mut self.screen) {
             println!("{outcome:?}");
         }
-    }
-
-    fn input(&mut self, input: InputEvent) {
-        let gesture = match input {
-            InputEvent::Key(key) => {
-                let held = key.phase != KeyPhase::Release;
-                match &key.logical {
-                    LogicalKey::Named(NamedKey::Space) => Gesture::Space(held),
-                    _ if !held => return,
-                    LogicalKey::Named(NamedKey::Left) => Gesture::Left,
-                    LogicalKey::Named(NamedKey::Right) => Gesture::Right,
-                    LogicalKey::Named(NamedKey::Up) => Gesture::Up,
-                    LogicalKey::Named(NamedKey::Down) => Gesture::Down,
-                    LogicalKey::Named(NamedKey::Enter) => Gesture::Enter,
-                    LogicalKey::Named(NamedKey::Escape) => Gesture::Escape,
-                    LogicalKey::Named(NamedKey::Tab) => Gesture::Tab,
-                    LogicalKey::Named(NamedKey::Backspace) => Gesture::Backspace,
-                    LogicalKey::Character(text)
-                        if !key.modifiers.control && !key.modifiers.super_key =>
-                    {
-                        Gesture::Text(text.to_string())
-                    }
-                    _ => return,
-                }
-            }
-            InputEvent::PointerMoved { position } => {
-                Gesture::Moved([position.x as f32, position.y as f32])
-            }
-            InputEvent::PointerButton {
-                button: PointerButton::Left,
-                phase,
-                ..
-            } => match phase {
-                KeyPhase::Press => Gesture::Pressed,
-                _ => Gesture::Released,
-            },
-            InputEvent::Scroll { delta, .. } => Gesture::Scrolled(match delta {
-                ScrollDelta::Lines { x, y } => [-x as f32, -y as f32],
-                ScrollDelta::Pixels { x, y } => [-x as f32 / 90.0, -y as f32 / 90.0],
-            }),
-            _ => return,
-        };
-        self.gesture(gesture);
     }
 
     fn frame(&mut self, context: &mut WindowContext<'_>) -> Result<(), PlatformError> {
@@ -184,7 +140,11 @@ impl WindowApplication for Window {
                 }
                 context.request_redraw();
             }
-            PlatformEvent::Input(input) => self.input(input),
+            PlatformEvent::Input(input) => {
+                if let Some(gesture) = Gesture::of(&input) {
+                    self.gesture(gesture);
+                }
+            }
             PlatformEvent::CloseRequested => context.exit(),
             _ => {}
         }

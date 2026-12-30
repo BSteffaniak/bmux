@@ -122,6 +122,25 @@ impl RuntimeRequest {
     }
 }
 
+impl RuntimeRequest {
+    /// The installation a managed runtime keeps its layouts in, and which of them belong to the
+    /// same configuration sources; `None` for a runtime that was named.
+    ///
+    /// # Errors
+    /// The managed roots are not usable paths.
+    pub fn installation(
+        &self,
+        configuration: &ResolvedConfiguration,
+    ) -> Result<Option<(RuntimeRoots, String)>> {
+        let Self::Managed { roots, .. } = self else {
+            return Ok(None);
+        };
+        let durable = roots.normalized()?;
+        let scope = scope_id(&durable, &configured_scope(configuration)?)?;
+        Ok(Some((durable, scope)))
+    }
+}
+
 /// What tells apart the runtimes of differently selected configurations.
 fn configured_scope(configuration: &ResolvedConfiguration) -> Result<Vec<u8>> {
     let scope = configuration.inputs.options.scope.as_ref();

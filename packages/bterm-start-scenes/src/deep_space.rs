@@ -18,6 +18,8 @@ const LOW: [f32; 4] = [0.26, 0.050, 0.17, 1.0];
 const HIGH: [f32; 4] = [0.035, 0.085, 0.30, 1.0];
 const QUIET: [f32; 3] = [0.42, 0.48, 0.56];
 const FAINT: [f32; 3] = [0.24, 0.28, 0.34];
+/// What somebody has to be told.
+const NOTICE: [f32; 3] = [WARM[0], WARM[1], WARM[2]];
 
 /// A world on its way.
 struct Place {
@@ -468,7 +470,9 @@ impl Scene for DeepSpace {
         self.kit.spots.push((Spot::Always, area));
         sprites.push(words);
 
-        let hints = if screen.filter().is_empty() {
+        let hints = if let Some(notice) = screen.notice() {
+            notice
+        } else if screen.filter().is_empty() {
             "← →  fly      type  to find      space  look closer      tab  another scene"
         } else {
             "esc  show all      enter  open"
@@ -476,7 +480,8 @@ impl Scene for DeepSpace {
         let at = [left, height * 0.5 - 40.0 * unit];
         let set = (12.5 * unit, 500, 0.01);
         let shown = quiet * smooth(0.9, 1.6, after);
-        let hint = self.kit.words(&tools, hints, set, at, 0.0, FAINT, shown);
+        let color = if screen.notice().is_some() { NOTICE } else { FAINT };
+        let hint = self.kit.words(&tools, hints, set, at, 0.0, color, shown);
         sprites.push(hint);
         if !screen.filter().is_empty() {
             let at = [left, -height * 0.5 + 150.0 * unit];

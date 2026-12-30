@@ -316,6 +316,8 @@ pub struct NativeConfiguration {
     pub alerts: crate::alerts::AlertConfiguration,
     /// Which runtime to attach to, when the command line names none.
     pub attach: AttachConfiguration,
+    /// What a new window does first.
+    pub start: StartConfiguration,
     /// How the cursor is drawn where the program leaves it to the terminal.
     pub cursor: CursorConfiguration,
     pub keyboard: KeyboardConfiguration,
@@ -527,6 +529,45 @@ pub struct AttachConfiguration {
     /// instead of starting Bterm's own managed companion. `--runtime` overrides it; an
     /// explicit `--runtime-root`, slot or sandbox ignores it.
     pub runtime: Option<String>,
+}
+
+/// `[bterm.start]`: overrides what the start screen was told to remember.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct StartConfiguration {
+    /// What to do at every launch.
+    pub on_launch: Option<OnLaunch>,
+    /// The start screen's scene, by name, or `random` for another one each time. Without it, the
+    /// one that was switched to last.
+    pub scene: Option<String>,
+}
+
+/// What a launch does.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OnLaunch {
+    /// Show the start screen.
+    Ask,
+    /// Go on in the session used last: one that runs, else a saved one.
+    Continue,
+    /// Bring back the session saved last.
+    Saved,
+    /// Start a new session.
+    Fresh,
+}
+
+impl StartConfiguration {
+    fn validate(&self) -> Result<()> {
+        if let Some(scene) = &self.scene {
+            let known: Vec<_> = bterm_start_scenes::names().chain(["random"]).collect();
+            ensure!(
+                known.contains(&scene.as_str()),
+                "[bterm.start].scene is one of {}",
+                known.join(", ")
+            );
+        }
+        Ok(())
+    }
 }
 
 /// `[bterm.keyboard]`.
@@ -812,6 +853,7 @@ impl ConfigInputs {
         native.zoom.validate()?;
         native.window.validate()?;
         native.cursor.validate()?;
+        native.start.validate()?;
         let problems = native.shaders.problems();
         ensure!(problems.is_empty(), "{}", problems.join("; "));
         if let Some(runtime) = &native.attach.runtime {
