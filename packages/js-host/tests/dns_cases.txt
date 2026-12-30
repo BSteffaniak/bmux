@@ -335,7 +335,6 @@ run(async () => {
 resolve4 abc.com [ [ '10.0.0.4' ] ]
 ### an answer that is too long for a datagram
 run(async () => {
-  const server = await serve((message, send) => send(reply(message, [], 0x8380)));
   const long = net.createServer((socket) => {
     socket.on("error", () => {});
     socket.on("data", (data) => {
@@ -348,7 +347,14 @@ run(async () => {
     });
   });
   // (A port that is free for both kinds.)
-  await new Promise((done, failed) => { long.on("error", failed); long.listen(server.address().port, "127.0.0.1", done); });
+  let server, isFree = false;
+  while (!isFree) {
+    server = await serve((message, send) => send(reply(message, [], 0x8380)));
+    isFree = await new Promise((done) => {
+      long.once("error", () => done(false));
+      long.listen(server.address().port, "127.0.0.1", () => done(true));
+    });
+  }
   const found = await new Promise((done) => resolver([server]).resolveTxt("long.com", (error, all) => done(all)));
   log(found.length, found[299][0].length, found[299][0].slice(0, 6));
   await new Promise((done) => long.close(done));
