@@ -129,6 +129,60 @@ pub struct LazyHeader {
     pub outer_static_block: bool,
 }
 
+impl LazyHeader {
+    /// A header made from a function's place in `src` alone, for one that was never lazy: what
+    /// is around it is unknown, so everything that may be allowed there is. `None` when its
+    /// parameter list is not found at a glance (computed names, classes).
+    pub(crate) fn of_place(src: &str, arena: &Arena, code: &crate::bytecode::Code) -> Option<Self> {
+        use crate::ast::FunctionKind;
+        let span = Span::new(code.span.0, code.span.1);
+        src.get(span.start as usize..span.end as usize)?;
+        let offset = match code.kind {
+            FunctionKind::Arrow => span.start,
+            FunctionKind::ClassInitializer => return None,
+            _ => {
+                // `async function * name (` has the most tokens before it.
+                let mut lexer = Lexer::new(src, arena, false);
+                lexer.seek(span.start as usize);
+                (0..5).find_map(|at| match lexer.next_token().ok()? {
+                    Token {
+                        kind: TokenKind::Punct(Punct::LParen),
+                        span,
+                        ..
+                    } => Some(Some(span.start)),
+                    Token {
+                        kind: TokenKind::Punct(Punct::LBracket),
+                        ..
+                    } => Some(None),
+                    Token {
+                        kind: TokenKind::Identifier { name, .. },
+                        ..
+                    } if at == 0 && name.0 == "class" => Some(None),
+                    _ => None,
+                })??
+            }
+        };
+        Some(Self {
+            name: None,
+            kind: code.kind,
+            is_async: code.is_async,
+            is_generator: code.is_generator,
+            span,
+            offset,
+            ctx: Ctx {
+                strict: code.strict,
+                in_function: true,
+                return_ok: true,
+                super_prop: true,
+                super_call: true,
+                new_target: true,
+                ..Ctx::default()
+            },
+            outer_static_block: false,
+        })
+    }
+}
+
 /// Parses a lazily compiled function again (see [`crate::ast::LazyFunction`]), with its own
 /// parameters and body; functions nested in it are lazy again.
 ///

@@ -57,6 +57,8 @@ impl Default for ErrorSlots {
 pub struct StackTraces {
     /// How many bytes of source were parsed again to word errors (see `runtime::callee`).
     pub parsed_again: usize,
+    /// The latest messages worded so.
+    pub(crate) worded: std::collections::VecDeque<super::callee::Worded>,
     /// Line tables of the sources positions were last asked for.
     pub(crate) sources: Vec<SourceIndex>,
     /// Where code comes from that is not source itself.

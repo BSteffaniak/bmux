@@ -1,6 +1,10 @@
 //! How errors name what could not be called, constructed, iterated or taken apart.
 
-use bmux_js::{Runtime, RuntimeOptions};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use bmux_js::code_cache::compile_shared;
+use bmux_js::{ModuleCodeCache, Runtime, RuntimeOptions};
 
 /// One case overflows it.
 const STACK: usize = 16 * 1024 * 1024;
@@ -103,4 +107,56 @@ fn names_and_texts_have_bounds() {
         assert!((2048..2200).contains(&length), "{length}");
     }
     assert_eq!(lines.next(), Some("undefined is not a function"));
+}
+
+/// A code cache of whole scripts: every function was compiled before any ran.
+struct Whole;
+
+impl ModuleCodeCache for Whole {
+    fn lookup(&self, source: &str) -> Option<Arc<[u8]>> {
+        compile_shared(&Arc::from(source), "callees.js", false)
+    }
+
+    fn store(&self, _source: &str, _bytes: Vec<u8>) {}
+}
+
+fn say_from_cache(source: String) -> String {
+    let run = move || {
+        bmux_js::stack::set_thread_stack(STACK);
+        let mut rt = Runtime::new(RuntimeOptions::default());
+        rt.set_script_code_cache(Some(Rc::new(Whole)));
+        let said = rt.eval_script(&source, "callees.js");
+        rt.display_value(&said.unwrap())
+    };
+    let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);
+    thread.unwrap().join().unwrap()
+}
+
+#[test]
+fn code_from_a_cache_names_the_same() {
+    let said = say_from_cache(include_str!("callees.js").to_string());
+    let expected = include_str!("callees.txt").trim_end();
+    assert_eq!(said, expected);
+}
+
+/// What fails in a large script costs its own function's text, and the same failure only once:
+/// the bound for one runtime is not reached.
+#[test]
+fn a_failure_in_a_large_script_costs_little() {
+    let filler = "x".repeat(4 * 1024 * 1024);
+    let failing: String = (0..40)
+        .map(|at| format!("told(() => o.f{at}()), told(() => new o.g{at}()),"))
+        .collect();
+    let said = say_from_cache(format!(
+        "/*{filler}*/
+        const told = (act) => {{ try {{ act(); }} catch (error) {{ return error.message; }} }};
+        const o = {{}};
+        const all = () => [{failing}];
+        for (let i = 0; i < 100; i++) all();
+        all().join('\\n')"
+    ));
+    let expected: Vec<_> = (0..40)
+        .map(|at| format!("o.f{at} is not a function\no.g{at} is not a constructor"))
+        .collect();
+    assert_eq!(said, expected.join("\n"));
 }

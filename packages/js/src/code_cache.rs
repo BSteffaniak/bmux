@@ -1634,6 +1634,39 @@ pub fn deserialize_shared(
     }
 }
 
+/// Compiles a script (or module) without a runtime, on any thread, to the bytes a runtime that
+/// loads `source` takes from its code cache ([`crate::ModuleCodeCache::store_blob`]).
+///
+/// Every function is compiled, not only what runs at once, so the runtime neither parses nor
+/// compiles while the page waits; it decodes the functions that it calls. `None` for a source
+/// with a syntax error, or too deep for the thread's stack
+/// ([`crate::stack::set_thread_stack`]): the runtime that runs it then says so.
+#[must_use]
+pub fn compile_shared(source: &Arc<str>, name: &str, is_module: bool) -> Option<Arc<[u8]>> {
+    let mut atoms = Atoms::new();
+    let arena = crate::arena::Arena::new();
+    let options = crate::parser::ParseOptions {
+        module: is_module,
+        ..crate::parser::ParseOptions::default()
+    };
+    let program = crate::parser::parse(source, &arena, options).ok()?;
+    let mut compiler = crate::compiler::Compiler::new(
+        &mut atoms,
+        &arena,
+        source,
+        Arc::clone(source),
+        Arc::from(name),
+    );
+    let (code, info) = if is_module {
+        let (code, info) = compiler.compile_module(&program).ok()?;
+        (code, Some(info))
+    } else {
+        (compiler.compile_program(&program).ok()?, None)
+    };
+    drop(compiler);
+    shared(finish(&FunctionCode::new(code), &atoms, info.as_ref()))
+}
+
 /// Loads a module serialized by [`serialize_module`] (see [`deserialize`]).
 #[must_use]
 pub fn deserialize_module(

@@ -12,7 +12,9 @@ use crate::ast::{
     Block, Class, ExportDecl, Expr, ExprOrSpread, ForHead, ForInit, Function, LazyFunction,
     LogicalOp, MemberProp, PatProp, Pattern, Program, Prop, PropKey, Stmt, UnaryOp, VarDecl,
 };
-use crate::bytecode::{Instr, UnOp};
+use std::sync::Arc;
+
+use crate::bytecode::{FunctionCode, Instr, UnOp};
 use crate::compiler::places;
 use crate::lexer::Span;
 use crate::parser::{LazyHeader, ParseOptions};
@@ -26,8 +28,32 @@ const BUDGET: usize = 64 * 1024 * 1024;
 /// What V8 has for an expression it does not write out.
 const VALUE: &str = "(intermediate value)";
 
+/// How many messages are kept for the next failure at the same place.
+const KEPT: usize = 32;
+
+/// What a message depends on besides its source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Failure {
+    /// Its place in the source.
+    place: u32,
+    failed: Failed,
+    /// `undefined` or `null`, for the failures that name it.
+    nothing: &'static str,
+    /// The value is `undefined` or `null`.
+    is_nothing: bool,
+    is_async: bool,
+}
+
+/// The message of a failure: programs that try what may fail do it again and again.
+#[derive(Debug)]
+pub struct Worded {
+    source: Arc<str>,
+    failure: Failure,
+    message: Option<String>,
+}
+
 /// What failed.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failed {
     Call,
     Construct,
@@ -199,16 +225,37 @@ impl Runtime {
         let place = code
             .positions()?
             .at(u32::try_from(end.saturating_sub(1)).ok()?)?;
-        let search = Search {
-            source: &source,
+        let failure = Failure {
             place,
             failed,
             nothing: nothing_text(v),
             is_nothing: v.is_nullish(),
             is_async,
         };
+        let kept = self.traces.worded.iter();
+        if let Some(kept) = kept
+            .rev()
+            .find(|kept| kept.failure == failure && Arc::ptr_eq(&kept.source, &source))
+        {
+            return kept.message.clone();
+        }
+        let message = self.word(&code, &source, failure);
+        if self.traces.worded.len() >= KEPT {
+            self.traces.worded.pop_front();
+        }
+        self.traces.worded.push_back(Worded {
+            source,
+            failure,
+            message: message.clone(),
+        });
+        message
+    }
+
+    /// The message of a failure in `code`, if its place in the source is found.
+    fn word(&mut self, code: &FunctionCode, source: &str, failure: Failure) -> Option<String> {
+        let search = Search { source, failure };
         // A function that was compiled when it was called is parsed from its own start.
-        let mut header = code
+        let header = code
             .placeholder()
             .and_then(|code| code.lazy.as_ref().map(|lazy| (code, lazy)))
             .filter(|(_, lazy)| lazy.cached.is_none())
@@ -222,10 +269,29 @@ impl Runtime {
                 ctx: lazy.ctx,
                 outer_static_block: lazy.outer_static_block,
             });
+        if header.is_none() {
+            // One that was compiled with its script, or came from a code cache, is too, if it
+            // can be. (A script can be large, and what it tries can fail in many places.)
+            let arena = self.take_arena();
+            let guess = LazyHeader::of_place(source, &arena, code);
+            self.put_arena(arena);
+            if let Some(message) = guess.and_then(|guess| self.search_from(&search, Some(guess))) {
+                return Some(message);
+            }
+        }
+        self.search_from(&search, header)
+    }
+
+    /// Searches from the function `header` is of, or the start of the script, inwards.
+    fn search_from(
+        &mut self,
+        search: &Search<'_>,
+        mut header: Option<LazyHeader>,
+    ) -> Option<String> {
         loop {
             let outcome = match &header {
-                Some(header) => self.search_function(&search, header)?,
-                None => self.search_script(&search)?,
+                Some(header) => self.search_function(search, header)?,
+                None => self.search_script(search)?,
             };
             match outcome {
                 Outcome::Message(message) => return message,
@@ -322,13 +388,7 @@ const fn nothing_text(v: &Value) -> &'static str {
 /// What is looked for.
 struct Search<'s> {
     source: &'s str,
-    place: u32,
-    failed: Failed,
-    /// `undefined` or `null`, for the failures that name it.
-    nothing: &'static str,
-    /// The value is `undefined` or `null`.
-    is_nothing: bool,
-    is_async: bool,
+    failure: Failure,
 }
 
 impl Search<'_> {
@@ -352,17 +412,17 @@ impl Search<'_> {
 
     /// The message, unless one with the value itself is right.
     fn message(&self, found: Found<'_>) -> Option<String> {
-        let nothing = self.nothing;
+        let nothing = self.failure.nothing;
         Some(match found {
             Found::Callee(callee) => {
-                let what = if self.failed == Failed::Call {
+                let what = if self.failure.failed == Failed::Call {
                     "a function"
                 } else {
                     "a constructor"
                 };
                 format!("{} is not {what}", written(callee)?)
             }
-            Found::Iterated(value) if self.is_async => {
+            Found::Iterated(value) if self.failure.is_async => {
                 format!("{} is not async iterable", written(value)?)
             }
             Found::Iterated(value) => match value.unparen() {
@@ -372,7 +432,7 @@ impl Search<'_> {
                 ),
                 value => format!("{} is not iterable", written(value)?),
             },
-            Found::Arguments(value) if self.is_nothing => format!(
+            Found::Arguments(value) if self.failure.is_nothing => format!(
                 "{} is not iterable (cannot read property {nothing})",
                 written(value)?
             ),
@@ -438,13 +498,15 @@ impl<'w, 'a> Walk<'w, 'a> {
     /// Whether it goes on, and into `span`.
     fn enters(&self, span: Span) -> bool {
         self.found.is_none()
-            && span.start <= self.search.place
-            && self.search.place <= span.end
+            && span.start <= self.search.failure.place
+            && self.search.failure.place <= span.end
             && crate::stack::check(0).is_ok()
     }
 
     fn is_at(&self, failed: Failed, place: u32) -> bool {
-        self.found.is_none() && self.search.failed == failed && self.search.place == place
+        self.found.is_none()
+            && self.search.failure.failed == failed
+            && self.search.failure.place == place
     }
 
     fn body_of(&mut self, function: &'a Function<'a>) {
