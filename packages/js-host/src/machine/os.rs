@@ -42,6 +42,26 @@ pub fn connect_in_one_attempt(socket: &socket2::Socket) {
     }
 }
 
+/// The name of the network with number `scope`, as addresses have it after a `%`. (On Windows that
+/// is the number.)
+#[cfg(unix)]
+pub fn network_name(scope: u32) -> Option<String> {
+    let mut name = [0; libc::IF_NAMESIZE];
+    // SAFETY: the buffer is as long as the system wants it.
+    let found = unsafe { libc::if_indextoname(scope, name.as_mut_ptr()) };
+    if found.is_null() {
+        return None;
+    }
+    // SAFETY: it was found, so that the buffer has a name that ends with a zero.
+    let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+    Some(name.to_string_lossy().into_owned())
+}
+
+#[cfg(not(unix))]
+pub const fn network_name(_scope: u32) -> Option<String> {
+    None
+}
+
 /// Memory in bytes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Memory {

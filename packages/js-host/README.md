@@ -78,7 +78,7 @@ A module that cannot be parsed is an error whose message says where.
 ## Node's modules
 
 There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
-`diagnostics_channel`, `domain`, `events`, `fs`, `module`, `os`, `path`, `process`,
+`dgram`, `diagnostics_channel`, `domain`, `events`, `fs`, `module`, `os`, `path`, `process`,
 `punycode`, `querystring`, `readline`, `readline/promises`, `stream`, `stream/consumers`, `stream/promises`,
 `stream/web`, `string_decoder`, `sys`, `test`, `test/reporters`, `timers`, `timers/promises`, `tty`,
 `url`, `util`, `vm`, `worker_threads` and
@@ -91,7 +91,7 @@ so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
-act yet: `cluster`, `dgram`, `dns`, `dns/promises`, `http2`, `inspector`,
+act yet: `cluster`, `dns`, `dns/promises`, `http2`, `inspector`,
 `inspector/promises`, `perf_hooks`, `repl`, `sea`, `trace_events`, `v8` and
 `wasi`.
 [Their list](#modules-that-cannot-act-yet) says what works.
@@ -126,6 +126,15 @@ What else differs from Node:
   made when a script first asks for it.
 - Searching for UTF-16 text in a buffer with an odd number of bytes finds it or
   gives -1; Node can give a place where it is not.
+
+**`dgram`**
+
+- What waits for the script is at most 256 datagrams or about 256 KB for each socket. Beyond that nothing
+  is read, and the system drops what it has no room for. What waits to be sent counts as memory of the script.
+- A restricted script that only sends (it never calls `bind`) hears only those it sent to:
+  see [the permissions](#access).
+- A socket of `udp6` joins groups of IPv6 only, and `addSourceSpecificMembership` is for IPv4 only
+  (`ENOTSUP`). `bind` with `fd`, and `BlockList`, throw. `exclusive` does nothing.
 
 **`diagnostics_channel`**
 
@@ -566,7 +575,7 @@ reject with it. This works:
   histogram cannot be sent to another thread.
 - **`cluster`**: this program is the primary one and has no workers: `isPrimary`, `workers`,
   `setupPrimary` and `disconnect` work, `fork` throws.
-- **`dgram`** and **`wasi`**: their classes. No socket or module can be opened.
+- **`wasi`**: its class. No module can be started.
 - **`node:sqlite`** is the one module that is not there (`ERR_UNKNOWN_BUILTIN_MODULE`): programs that
   can do without it try to load it, and take a package such as `better-sqlite3` if that fails.
 - **`inspector`**: `url()` is `undefined`, since no debugger can come. What is told to one
@@ -613,11 +622,18 @@ model.
 | --------------- | ---------------------------------------------------------------------------- |
 | `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir`, what `fs` reads |
 | `write`         | what `fs` changes                                                            |
-| `network`       | `fetch`, connections of `net` and `http`, looking up names but `localhost`   |
-| `listen`        | servers of `net` and `http`, each port, or all                               |
+| `network`       | `fetch`, connections of `net` and `http`, sending with `dgram`, looking up names but `localhost` |
+| `listen`        | servers of `net` and `http`, `bind` of `dgram`: each port, or all            |
 | `child_process` | programs of `child_process`, `process.kill` of others, `os.setPriority`      |
 | `worker`        | `Worker` of `worker_threads`                                                |
 
+- **Datagrams** (`dgram`) need `network` to be sent, also as an answer: anybody can write another's address
+  on what they send. `bind` needs `listen` for its port, and for all ports if the system picks it.
+  A script that only sends needs no `listen`, but its socket then hears only the last 1024 addresses
+  (with their ports) that it sent to. What others send is dropped unseen, also the answers of
+  one that is no longer among the 1024, and those to a question to a group or a whole network, which come from
+  other addresses: so mDNS needs `listen`. Joining a group needs `network`, and `listen` for the port of
+  the socket.
 - **A socket with a path** (`net`, `socketPath` of `http`) needs `network`, and `read` and `write`
   for that path: whoever speaks with a server can have it do things. None of the three opens it alone.
   With `network` and all files, a script does reach every server of the machine that the person may,

@@ -6,6 +6,7 @@
 
 pub mod channel;
 pub mod children;
+pub mod datagrams;
 mod disk;
 pub mod exchange;
 pub mod files;
@@ -33,6 +34,7 @@ mod worker;
 use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::io;
+use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -40,6 +42,7 @@ use std::time::Duration;
 use bmux_js_resolve::FileKind;
 
 use children::{Plan, Started};
+use datagrams::{Berth, Datagrams, Group, Options, Sending, Setting};
 use exchange::Rules;
 use files::OpenFiles;
 use network::{Network, Times};
@@ -599,6 +602,74 @@ impl Machine {
             });
         }
         Ok(())
+    }
+
+    /// A socket for datagrams, of which `signal` tells what comes. Needs [`Need::Listen`] for the
+    /// port that the script names. For one that the system picks because the script sends without
+    /// having said where, it needs [`Need::Network`], and hears only those it has sent to unless
+    /// it may listen anywhere.
+    pub fn datagrams(
+        &self,
+        berth: Berth,
+        options: Options,
+        signal: Signal,
+    ) -> Result<Datagrams, Failure> {
+        let hears_all = match berth {
+            Berth::At(_) => {
+                self.may_listen(berth.port())?;
+                true
+            }
+            Berth::Any { .. } => {
+                self.need(Need::Network)?;
+                self.may_listen(0).is_ok()
+            }
+        };
+        let sockets = self.sockets()?;
+        Ok(Datagrams::open(sockets, berth, hears_all, options, signal)?)
+    }
+
+    /// What sends datagrams from `socket`. Needs [`Need::Network`], also to answer: anybody can
+    /// write any address on what they send.
+    pub fn sending(&self, socket: Rc<Datagrams>) -> Result<Sending, Failure> {
+        self.need(Need::Network)?;
+        Ok(Sending(socket))
+    }
+
+    /// Has `socket` speak with `address` alone. Needs [`Need::Network`].
+    pub fn connect_datagrams(
+        &self,
+        socket: &Datagrams,
+        address: SocketAddr,
+    ) -> Result<(), Failure> {
+        self.need(Need::Network)?;
+        Ok(socket.connect(address)?)
+    }
+
+    /// Sets something of `socket`. Needs [`Need::Network`] to send to all in a network, and
+    /// otherwise nothing.
+    pub fn set_datagrams(
+        &self,
+        socket: &Datagrams,
+        what: Setting,
+        value: u32,
+    ) -> Result<(), Failure> {
+        if matches!(what, Setting::Broadcast) {
+            self.need(Need::Network)?;
+        }
+        Ok(socket.set(what, value)?)
+    }
+
+    /// Has `socket` join a group. Needs [`Need::Network`], as others are told, and
+    /// [`Need::Listen`] for its port, as it hears all who send to the group.
+    pub fn join_group(&self, socket: &Datagrams, group: &Group) -> Result<(), Failure> {
+        self.need(Need::Network)?;
+        self.may_listen(socket.port)?;
+        Ok(socket.join(group, true)?)
+    }
+
+    /// Has `socket` leave a group. Needs nothing.
+    pub fn leave_group(socket: &Datagrams, group: &Group) -> io::Result<()> {
+        socket.join(group, false)
     }
 
     /// How many bytes wait to be sent, outside of the script's memory. Needs nothing.

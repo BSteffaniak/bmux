@@ -554,6 +554,12 @@ impl Weighed {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    /// They count as held no more.
+    pub fn into_bytes(mut self) -> Vec<u8> {
+        self.held.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+        std::mem::take(&mut self.bytes)
+    }
 }
 
 impl Drop for Weighed {

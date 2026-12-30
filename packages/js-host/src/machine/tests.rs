@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use bmux_js_resolve::FileKind;
 
+use super::datagrams::{Berth, Datagrams, Group, Options, Setting};
 use super::files::{Change, Copy, Flags, Subject};
 use super::sockets::{Listener, Listening, Spot};
 use super::tasks::Pool;
@@ -137,8 +138,9 @@ fn needed(name: &str) -> Need {
     match name {
         "kill" | "set_priority" | "spawn" => Need::ChildProcess,
         "start_thread" => Need::Worker,
-        "network" | "connecting" | "look_up" | "way" => Need::Network,
-        "listen" | "serve" => Need::Listen,
+        "network" | "connecting" | "look_up" | "way" | "sending" | "connect_datagrams"
+        | "set_datagrams" | "join_group" => Need::Network,
+        "datagrams" | "listen" | "serve" => Need::Listen,
         "make_directory" | "make_directories" | "remove_directory" | "remove_file"
         | "remove_all" | "symbolic_link" | "change" => Need::Write,
         _ => Need::Read,
@@ -152,6 +154,14 @@ fn listen(machine: &Machine, port: u16) -> Result<Listener, Failure> {
     };
     let spot = Spot::Port(Some(std::net::Ipv4Addr::LOCALHOST.into()), port);
     machine.listen(&spot, options, Pool::default().signal(1))
+}
+
+fn open_datagrams(machine: &Machine, berth: Berth) -> Result<Datagrams, Failure> {
+    machine.datagrams(berth, Options::default(), Pool::default().signal(1))
+}
+
+fn bound(port: u16) -> Berth {
+    Berth::At((std::net::Ipv4Addr::LOCALHOST, port).into())
 }
 
 fn serve(machine: &Machine, port: u16) -> Result<super::serve::Server, Failure> {
@@ -203,6 +213,62 @@ fn servers_need_their_port() {
     assert!(!one.permits(Need::Listen, None));
 }
 
+/// A machine that may do this much on the network.
+fn on_network(network: bool, listen: Ports) -> Machine {
+    let permissions = Permissions {
+        network,
+        listen,
+        ..Permissions::default()
+    };
+    let system = Rc::new(Pretend::default());
+    Machine::new(system, &Access::Restricted(permissions), Path::new("/p"))
+}
+
+/// What needs a permission with a socket for datagrams.
+fn datagrams_refused(closed: &Machine) -> Vec<(&'static str, Denied)> {
+    let open = on_network(false, Ports::Every);
+    let socket = Rc::new(open_datagrams(&open, bound(0)).ok().unwrap());
+    let to = (std::net::Ipv4Addr::LOCALHOST, 9).into();
+    let group = Group {
+        address: std::net::Ipv4Addr::new(239, 1, 2, 3).into(),
+        network: None,
+        scope: 0,
+        source: None,
+    };
+    let only_sends = open_datagrams(closed, Berth::Any { is_v6: false });
+    assert_eq!(denied(only_sends.err().unwrap()).need, Need::Network);
+    let sends = on_network(true, Ports::Only(vec![9]));
+    let own = open_datagrams(&sends, Berth::Any { is_v6: false })
+        .ok()
+        .unwrap();
+    assert!(sends.set_datagrams(&own, Setting::Broadcast, 1).is_ok());
+    let joined = sends.join_group(&own, &group);
+    assert_eq!(denied(joined.unwrap_err()).need, Need::Listen);
+    assert!(closed.set_datagrams(&socket, Setting::Hops, 5).is_ok());
+    vec![
+        (
+            "sending",
+            denied(closed.sending(Rc::clone(&socket)).err().unwrap()),
+        ),
+        (
+            "connect_datagrams",
+            denied(closed.connect_datagrams(&socket, to).unwrap_err()),
+        ),
+        (
+            "set_datagrams",
+            denied(
+                closed
+                    .set_datagrams(&socket, Setting::Broadcast, 1)
+                    .unwrap_err(),
+            ),
+        ),
+        (
+            "join_group",
+            denied(closed.join_group(&socket, &group).unwrap_err()),
+        ),
+    ]
+}
+
 /// What needs a permission in `files.rs`, tried on what is not there, and the network.
 fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
     fn why<T>(result: Result<T, Failure>) -> Denied {
@@ -218,11 +284,12 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
         shared: false,
     };
     let change = |subject, change| why(machine.change(subject, change));
-    vec![
+    let mut all = vec![
         ("network", why(machine.network(false))),
         ("connecting", why(machine.connecting())),
         ("look_up", why(machine.look_up("a.invalid".to_string()))),
         ("listen", why(listen(machine, 0))),
+        ("datagrams", why(open_datagrams(machine, bound(0)))),
         ("serve", why(serve(machine, 0))),
         ("open", why(machine.open(none, Flags(0), 0))),
         (
@@ -254,7 +321,9 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
             "change",
             change(Subject::Link(none), Change::Times(0.0, 0.0)),
         ),
-    ]
+    ];
+    all.extend(datagrams_refused(machine));
+    all
 }
 
 fn a_plan() -> super::children::Plan {
@@ -296,31 +365,30 @@ fn every_method_that_needs_a_permission_refuses_without() {
     machine.program_file(Path::new("/p/main.js")).unwrap();
     let other = Path::new("/p/other.js");
 
-    let failed = denied;
     let mut parent = 1;
     if parent == i32::try_from(std::process::id()).unwrap() {
         parent = 2;
     }
     // Signal 0 and the priority of a process that is not there: harmless if they get through.
     let refused = [
-        ("read", failed(machine.read(other).unwrap_err())),
+        ("read", denied(machine.read(other).unwrap_err())),
         (
             "read_start",
-            failed(machine.read_start(other, 1).unwrap_err()),
+            denied(machine.read_start(other, 1).unwrap_err()),
         ),
         ("kind", machine.kind(other).unwrap_err()),
         (
             "canonicalize",
-            failed(machine.canonicalize(other).unwrap_err()),
+            denied(machine.canonicalize(other).unwrap_err()),
         ),
         ("kill", machine.kill(parent, 0).unwrap_err()),
         (
             "set_priority",
             machine.set_priority(i32::MAX, 0).unwrap_err(),
         ),
-        ("spawn", failed(machine.spawn(&a_plan()).err().unwrap())),
+        ("spawn", denied(machine.spawn(&a_plan()).err().unwrap())),
         ("start_thread", machine.start_thread(|| {}).unwrap_err()),
-        ("way", failed(machine.way(other).err().unwrap())),
+        ("way", denied(machine.way(other).err().unwrap())),
     ];
     let refused: Vec<_> = refused.into_iter().chain(files_refused(&machine)).collect();
     assert!(system.read.borrow().is_empty());
@@ -358,6 +426,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "is_terminal",
             "is_written_at_once",
             "keep",
+            "leave_group",
             "may_wait",
             "needs",
             "new",
@@ -434,6 +503,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
         [
             "channel.rs",
             "children.rs",
+            "datagrams.rs",
             "disk.rs",
             "network.rs",
             "os.rs",

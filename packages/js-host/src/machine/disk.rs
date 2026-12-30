@@ -815,9 +815,11 @@ pub fn error_number(error: &io::Error) -> i32 {
         Some(87 | 122 | 1464 | 4390) => Some(-4071),                   // EINVAL
         Some(109 | 232 | 233 | 10058) => Some(-4047),                  // EPIPE
         Some(206) => Some(-4064),                                      // ENAMETOOLONG
-        Some(1 | 50) => Some(-4049),                                   // ENOTSUP
+        Some(1 | 50 | 10045) => Some(-4049),                           // ENOTSUP
         Some(1921) => Some(-4067),                                     // ELOOP
         Some(10013) => Some(-4092),                                    // EACCES
+        Some(10040) => Some(-4065),                                    // EMSGSIZE
+        Some(10042) => Some(-4035),                                    // ENOPROTOOPT
         Some(10047) => Some(-4089),                                    // EAFNOSUPPORT
         Some(10048) => Some(-4091),                                    // EADDRINUSE
         Some(10049) => Some(-4090),                                    // EADDRNOTAVAIL

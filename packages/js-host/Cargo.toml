@@ -51,6 +51,7 @@ libc = { workspace = true }
 rustix = { workspace = true, features = [
     "event",
     "fs",
+    "net",
     "process",
     "system",
     "termios",

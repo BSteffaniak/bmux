@@ -9,6 +9,7 @@ pub mod buffer;
 mod children;
 pub mod contexts;
 mod crypto;
+mod datagrams;
 pub mod files;
 mod natives;
 mod network;

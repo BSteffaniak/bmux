@@ -22,7 +22,7 @@ pub fn address(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Option<I
     Ok(text(rt, args, at)?.parse().ok())
 }
 
-fn port(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<u16> {
+pub fn port(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<u16> {
     bits(rt, args, at).map(|port| u16::try_from(port).unwrap_or(0))
 }
 
@@ -197,6 +197,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
     Define::object(rt, state, |define| {
         define_servers(define);
         super::serve::define(define);
+        super::datagrams::define(define, state);
         // A handle for one connection, which closes when it is gone.
         define.now("socket", |rt, state, _| match state.machine.connecting() {
             Ok(sockets) => Ok(state.held.add(rt, Rc::new(sockets.socket()))),

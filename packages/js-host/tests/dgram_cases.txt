@@ -1,0 +1,468 @@
+const dgram = require("dgram"), log = console.log;
+const until = (one, name) => new Promise((done) => one.once(name, (...args) => done(args)));
+const show = (error) => error && [error.name, error.code, error.syscall ?? "", error.message.replace(/:\d{2,5}$/, ":PORT")].join(" | ");
+const tryAll = (socket, all) => {
+  for (const one of all) {
+    let result;
+    try { result = one(socket); } catch (error) { result = show(error); }
+    log(String(one).slice(5), result === socket ? "itself" : result);
+  }
+};
+const open = async (type, address = type === "udp6" ? "::1" : "127.0.0.1") => {
+  const socket = dgram.createSocket(type);
+  socket.bind(0, address);
+  await until(socket, "listening");
+  return socket;
+};
+### a socket that only sends gets a port, and hears the answer
+(async () => {
+  const server = await open("udp4");
+  server.on("message", (message, from) => server.send(`${message}!`, from.port, from.address));
+  let sent;
+  const client = dgram.createSocket("udp4");
+  client.on("listening", () => log("listening", { ...client.address(), port: 0 }));
+  client.send("hello", server.address().port, "127.0.0.1", (error, size) => { sent = [error, size]; });
+  const [message, from] = await until(client, "message");
+  while (!sent) await new Promise(setImmediate);
+  log("sent", sent);
+  log(message, { ...from, port: from.port === server.address().port });
+  client.close(() => log("closed"));
+  server.close();
+})();
+---
+listening { address: '0.0.0.0', family: 'IPv4', port: 0 }
+sent [ null, 5 ]
+<Buffer 68 65 6c 6c 6f 21> { address: '127.0.0.1', family: 'IPv4', port: true, size: 6 }
+closed
+### all ways to send
+(async () => {
+  const server = await open("udp4"), { port } = server.address(), client = dgram.createSocket("udp4");
+  const sizes = [], told = (error, size) => sizes.push([error, size]);
+  const send = async (...args) => {
+    client.send(...args);
+    log(String((await until(server, "message"))[0]));
+  };
+  await send("text", port);
+  await send("text", port, "127.0.0.1");
+  await send("text", port, "localhost");
+  await send("text", port, null);
+  await send("text", port, "");
+  await send("text", String(port));
+  await send("abcdef", 1, 3, port);
+  await send("abcdef", "1", "3", port, "127.0.0.1");
+  await send(Buffer.from("abcdef"), 2, 4, port, "127.0.0.1", told);
+  await send(["a", Buffer.from("b"), new Uint8Array([99, 100])], port);
+  await send(new DataView(new TextEncoder().encode("a view").buffer, 2), port);
+  await send([], port, told);
+  await send("", port, "127.0.0.1", told);
+  client.sendto("abcdef", 1, 2, port, "127.0.0.1");
+  log(String((await until(server, "message"))[0]));
+  while (sizes.length < 3) await new Promise(setImmediate);
+  log(sizes);
+  client.close();
+  server.close();
+})();
+---
+text
+text
+text
+text
+text
+text
+bcd
+bcd
+cdef
+abcd
+view
+
+
+bc
+[ [ null, 4 ], [ null, 0 ], [ null, 0 ] ]
+### what is no datagram is refused
+(async () => {
+  const socket = await open("udp4");
+  tryAll(socket, [
+    (s) => s.send("abc", 5, 3, 9), (s) => s.send("abc", 1, 9, 9), (s) => s.send([1], 9), (s) => s.send("a"), (s) => s.send("a", 9, 5),
+    (s) => s.send(), (s) => s.send("a", 0), (s) => s.send("a", 70000), (s) => s.send("abc", 0, 2, 9.5), (s) => s.send(5, 5),
+    (s) => s.sendto("x"), (s) => s.sendto("x", 0, 1, 9), (s) => s.bind(), (s) => s.connect(), (s) => s.connect(0), (s) => s.connect("9x"), (s) => s.connect(9, 5),
+    (s) => s.remoteAddress(), (s) => s.disconnect(),
+  ]);
+  socket.close();
+})();
+---
+> s.send("abc", 5, 3, 9) RangeError | ERR_BUFFER_OUT_OF_BOUNDS |  | "offset" is outside of buffer bounds
+> s.send("abc", 1, 9, 9) RangeError | ERR_BUFFER_OUT_OF_BOUNDS |  | "length" is outside of buffer bounds
+> s.send([1], 9) TypeError | ERR_INVALID_ARG_TYPE |  | The "buffer list arguments" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array
+> s.send("a") RangeError | ERR_SOCKET_BAD_PORT |  | Port should be > 0 and < 65536. Received undefined.
+> s.send("a", 9, 5) TypeError | ERR_INVALID_ARG_TYPE |  | The "address" argument must be of type string. Received type number (5)
+> s.send() TypeError | ERR_INVALID_ARG_TYPE |  | The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined
+> s.send("a", 0) RangeError | ERR_SOCKET_BAD_PORT |  | Port should be > 0 and < 65536. Received type number (0).
+> s.send("a", 70000) RangeError | ERR_SOCKET_BAD_PORT |  | Port should be > 0 and < 65536. Received type number (70000).
+> s.send("abc", 0, 2, 9.5) RangeError | ERR_SOCKET_BAD_PORT |  | Port should be > 0 and < 65536. Received type number (9.5).
+> s.send(5, 5) TypeError | ERR_INVALID_ARG_TYPE |  | The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)
+> s.sendto("x") TypeError | ERR_INVALID_ARG_TYPE |  | The "offset" argument must be of type number. Received undefined
+> s.sendto("x", 0, 1, 9) TypeError | ERR_INVALID_ARG_TYPE |  | The "address" argument must be of type string. Received undefined
+> s.bind() Error | ERR_SOCKET_ALREADY_BOUND |  | Socket is already bound
+> s.connect() RangeError | ERR_SOCKET_BAD_PORT |  | Port should be > 0 and < 65536. Received undefined.
+> s.connect(0) RangeError | ERR_SOCKET_BAD_PORT |  | Port should be > 0 and < 65536. Received type number (0).
+> s.connect("9x") RangeError | ERR_SOCKET_BAD_PORT |  | Port should be > 0 and < 65536. Received type string ('9x').
+> s.connect(9, 5) TypeError | ERR_INVALID_ARG_TYPE |  | The "address" argument must be of type string. Received type number (5)
+> s.remoteAddress() Error | ERR_SOCKET_DGRAM_NOT_CONNECTED |  | Not connected
+> s.disconnect() Error | ERR_SOCKET_DGRAM_NOT_CONNECTED |  | Not connected
+### what cannot be sent is told
+(async () => {
+  const socket = dgram.createSocket("udp4");
+  socket.send(Buffer.alloc(70000), 9, "127.0.0.1", (error, size) => {
+    log(show(error), size, Object.keys(error));
+    // Without a callback nobody hears of it.
+    socket.on("error", () => log("never"));
+    socket.send(Buffer.alloc(70000), 9, "127.0.0.1");
+    socket.send("x", 9, "::1", (error) => {
+      log(show(error));
+      socket.close();
+    });
+  });
+})();
+---
+Error | EMSGSIZE | send | send EMSGSIZE 127.0.0.1:9 undefined [ 'errno', 'code', 'syscall', 'address', 'port' ]
+Error | EINVAL | send | send EINVAL ::1:9
+### a name without an address
+(async () => {
+  const lookup = (name, family, callback) => {
+    if (!name.endsWith("invalid")) return setImmediate(callback, null, name, family);
+    log(name, family);
+    setImmediate(callback, Object.assign(new Error("none"), { code: "ENOTFOUND" }));
+  };
+  const socket = dgram.createSocket({ type: "udp4", lookup });
+  socket.send("x", 9, "one.invalid", (error) => log("callback", show(error)));
+  await until(socket, "listening");
+  socket.send("x", 9, "two.invalid");
+  log("event", show((await until(socket, "error"))[0]));
+  socket.connect(9, "three.invalid", (error) => log("connecting", show(error)));
+  await new Promise((done) => setTimeout(done, 20));
+  socket.connect(9, "four.invalid");
+  log("event", show((await until(socket, "error"))[0]));
+  socket.close();
+  const other = dgram.createSocket({ type: "udp4", lookup });
+  other.bind(0, "five.invalid", () => log("never"));
+  log("event", show((await until(other, "error"))[0]));
+  other.bind(0);
+  await until(other, "listening");
+  log("bound after all");
+  other.close();
+})();
+---
+one.invalid 4
+two.invalid 4
+callback Error | ENOTFOUND |  | none
+event Error | ENOTFOUND |  | none
+three.invalid 4
+connecting Error | ENOTFOUND |  | none
+four.invalid 4
+event Error | ENOTFOUND |  | none
+five.invalid 4
+event Error | ENOTFOUND |  | none
+bound after all
+### a connected socket
+(async () => {
+  const server = await open("udp4"), { port } = server.address(), stranger = await open("udp4");
+  const client = dgram.createSocket("udp4");
+  client.connect(port, () => log("connected"));
+  tryAll(client, [(s) => s.connect(9), (s) => s.bind(9), (s) => s.remoteAddress(), (s) => s.disconnect()]);
+  await until(client, "connect");
+  const { address, family, port: there } = client.remoteAddress();
+  log(address, family, there === port, client.address().address);
+  tryAll(client, [(s) => s.connect(9), (s) => s.send("x", 0, 1, 9), (s) => s.send("x", 0, 1, 9, "127.0.0.1")]);
+  client.send("one");
+  const [message, from] = await until(server, "message");
+  log(String(message));
+  client.send("another", 2, 3);
+  log(String((await until(server, "message"))[0]));
+  let sent;
+  client.send(["a", "b"], (error, size) => { sent = [error, size]; });
+  log(String((await until(server, "message"))[0]));
+  while (!sent) await new Promise(setImmediate);
+  log(sent);
+  stranger.send("I am nobody", from.port, from.address);
+  server.send("I am", from.port, from.address);
+  log(String((await until(client, "message"))[0]));
+  client.disconnect();
+  tryAll(client, [(s) => s.disconnect(), (s) => s.remoteAddress(), (s) => s.send("x")]);
+  client.send("again", port);
+  log(String((await until(server, "message"))[0]));
+  for (const socket of [server, stranger, client]) socket.close();
+})();
+---
+> s.connect(9) Error | ERR_SOCKET_DGRAM_IS_CONNECTED |  | Already connected
+> s.bind(9) Error | ERR_SOCKET_ALREADY_BOUND |  | Socket is already bound
+> s.remoteAddress() Error | ERR_SOCKET_DGRAM_NOT_CONNECTED |  | Not connected
+> s.disconnect() Error | ERR_SOCKET_DGRAM_NOT_CONNECTED |  | Not connected
+connected
+127.0.0.1 IPv4 true 127.0.0.1
+> s.connect(9) Error | ERR_SOCKET_DGRAM_IS_CONNECTED |  | Already connected
+> s.send("x", 0, 1, 9) Error | ERR_SOCKET_DGRAM_IS_CONNECTED |  | Already connected
+> s.send("x", 0, 1, 9, "127.0.0.1") Error | ERR_SOCKET_DGRAM_IS_CONNECTED |  | Already connected
+one
+oth
+ab
+[ null, 2 ]
+I am
+> s.disconnect() Error | ERR_SOCKET_DGRAM_NOT_CONNECTED |  | Not connected
+> s.remoteAddress() Error | ERR_SOCKET_DGRAM_NOT_CONNECTED |  | Not connected
+> s.send("x") RangeError | ERR_SOCKET_BAD_PORT |  | Port should be > 0 and < 65536. Received undefined.
+again
+### sockets of the newer addresses
+(async () => {
+  const server = dgram.createSocket("udp6");
+  server.bind({ port: 0, address: "::1" }, () => log("bound", { ...server.address(), port: 0 }));
+  await until(server, "listening");
+  server.send("six", server.address().port);
+  const [message, from] = await until(server, "message");
+  log(String(message), { ...from, port: 0 });
+  tryAll(server, [(s) => s.setTTL(3), (s) => s.setMulticastTTL(3), (s) => s.setMulticastLoopback(true), (s) => s.setMulticastInterface("x")]);
+  server.close();
+  const both = dgram.createSocket("udp6"), old = dgram.createSocket("udp4");
+  both.bind(0);
+  await until(both, "listening");
+  log({ ...both.address(), port: 0 });
+  old.send("four", both.address().port, "127.0.0.1");
+  log({ ...(await until(both, "message"))[1], port: 0 });
+  both.close();
+  const alone = dgram.createSocket({ type: "udp6", ipv6Only: true }), beside = dgram.createSocket("udp4");
+  alone.bind(0);
+  await until(alone, "listening");
+  beside.bind(alone.address().port, () => log("beside it"));
+  await until(beside, "listening");
+  for (const socket of [old, alone, beside]) socket.close();
+})();
+---
+bound { address: '::1', family: 'IPv6', port: 0 }
+six { address: '::1', family: 'IPv6', port: 0, size: 3 }
+> s.setTTL(3) 3
+> s.setMulticastTTL(3) 3
+> s.setMulticastLoopback(true) true
+> s.setMulticastInterface("x") Error | EINVAL | setMulticastInterface | setMulticastInterface EINVAL
+{ address: '::', family: 'IPv6', port: 0 }
+{ address: '::ffff:127.0.0.1', family: 'IPv6', port: 0, size: 4 }
+beside it
+### a port that somebody has
+(async () => {
+  const first = await open("udp4"), { port } = first.address();
+  const second = dgram.createSocket("udp4");
+  second.bind(port, "127.0.0.1", () => log("never"));
+  const [error] = await until(second, "error");
+  log(show(error), Object.keys(error));
+  second.bind(0, "127.0.0.1", () => log("another"));
+  await until(second, "listening");
+  first.close();
+  second.close();
+  const shared = [1, 2].map(() => dgram.createSocket({ type: "udp4", reuseAddr: true }));
+  shared[0].bind(0);
+  await until(shared[0], "listening");
+  shared[1].bind(shared[0].address().port, () => log("shared"));
+  await until(shared[1], "listening");
+  for (const socket of shared) socket.close();
+})();
+---
+Error | EADDRINUSE | bind | bind EADDRINUSE 127.0.0.1:PORT [ 'errno', 'code', 'syscall', 'address', 'port' ]
+another
+shared
+### a socket that is not open
+(async () => {
+  const socket = dgram.createSocket("udp4");
+  tryAll(socket, [
+    (s) => s.address(), (s) => s.setTTL(4), (s) => s.setBroadcast(true), (s) => s.getRecvBufferSize(), (s) => s.setSendBufferSize(5000), (s) => s.getSendQueueSize(),
+    (s) => s.getSendQueueCount(), (s) => s.setMulticastLoopback(true), (s) => s.setMulticastInterface("127.0.0.1"), (s) => s.ref(), (s) => s.unref(),
+  ]);
+  socket.close(() => log("closed"));
+  tryAll(socket, [
+    (s) => s.close(), (s) => s.address(), (s) => s.bind(), (s) => s.connect(5), (s) => s.send("x", 9), (s) => s.addMembership("239.1.2.3"), (s) => s.remoteAddress(), (s) => s.disconnect(), (s) => s.ref(),
+  ]);
+  const early = dgram.createSocket("udp4");
+  early.on("listening", () => log("never"));
+  early.on("close", () => log("closed early"));
+  early.bind(0);
+  early.close();
+  const sending = dgram.createSocket("udp4");
+  sending.send("x", 9, () => log("never"));
+  sending.close(() => log("closed before it was sent"));
+})();
+---
+> s.address() Error | EBADF | getsockname | getsockname EBADF
+> s.setTTL(4) Error | EBADF | setTTL | setTTL EBADF
+> s.setBroadcast(true) Error | EBADF | setBroadcast | setBroadcast EBADF
+> s.getRecvBufferSize() SystemError | ERR_SOCKET_BUFFER_SIZE | uv_recv_buffer_size | Could not get or set buffer size: uv_recv_buffer_size returned EBADF (bad file descriptor)
+> s.setSendBufferSize(5000) SystemError | ERR_SOCKET_BUFFER_SIZE | uv_send_buffer_size | Could not get or set buffer size: uv_send_buffer_size returned EBADF (bad file descriptor)
+> s.getSendQueueSize() 0
+> s.getSendQueueCount() 0
+> s.setMulticastLoopback(true) Error | EBADF | setMulticastLoopback | setMulticastLoopback EBADF
+> s.setMulticastInterface("127.0.0.1") Error | EBADF | setMulticastInterface | setMulticastInterface EBADF
+> s.ref() itself
+> s.unref() itself
+> s.close() Error | ERR_SOCKET_DGRAM_NOT_RUNNING |  | Not running
+> s.address() Error | ERR_SOCKET_DGRAM_NOT_RUNNING |  | Not running
+> s.bind() Error | ERR_SOCKET_DGRAM_NOT_RUNNING |  | Not running
+> s.connect(5) Error | ERR_SOCKET_DGRAM_NOT_RUNNING |  | Not running
+> s.send("x", 9) Error | ERR_SOCKET_DGRAM_NOT_RUNNING |  | Not running
+> s.addMembership("239.1.2.3") Error | ERR_SOCKET_DGRAM_NOT_RUNNING |  | Not running
+> s.remoteAddress() Error | ERR_SOCKET_DGRAM_NOT_RUNNING |  | Not running
+> s.disconnect() Error | ERR_SOCKET_DGRAM_NOT_CONNECTED |  | Not connected
+> s.ref() itself
+closed
+closed early
+closed before it was sent
+### settings
+(async () => {
+  const socket = await open("udp4", "0.0.0.0");
+  tryAll(socket, [
+    (s) => s.setTTL(0), (s) => s.setTTL(5), (s) => s.setTTL(255), (s) => s.setTTL(256), (s) => s.setTTL(1.5), (s) => s.setTTL("a"), (s) => s.setMulticastTTL(0), (s) => s.setMulticastTTL(300),
+    (s) => s.setMulticastTTL(-1), (s) => s.setMulticastTTL(), (s) => s.setMulticastLoopback(false), (s) => s.setMulticastLoopback(0), (s) => s.setBroadcast(true), (s) => s.setBroadcast(0),
+    (s) => s.setMulticastInterface("127.0.0.1"), (s) => s.setMulticastInterface("x"), (s) => s.setMulticastInterface(5),
+    (s) => s.addMembership(), (s) => s.addMembership(5), (s) => s.addMembership("1.2.3.4"), (s) => s.addMembership("239.1.2.3", "x"),
+    (s) => s.addSourceSpecificMembership("127.0.0.1"), (s) => s.addSourceSpecificMembership(5, "232.1.1.1"), (s) => s.dropMembership(),
+    (s) => s.setRecvBufferSize("a"), (s) => s.setRecvBufferSize(1e10), (s) => s.setRecvBufferSize(-1), (s) => s.setRecvBufferSize(), (s) => s.setRecvBufferSize(9000), (s) => s.getRecvBufferSize() >= 9000,
+    (s) => s.setSendBufferSize(9000), (s) => s.getSendBufferSize() >= 9000, (s) => s.getSendQueueSize(), (s) => s.getSendQueueCount(),
+  ]);
+  socket.close();
+  const big = dgram.createSocket({ type: "udp4", recvBufferSize: 20000, sendBufferSize: 30000 });
+  big.bind(0);
+  await until(big, "listening");
+  log(big.getRecvBufferSize() >= 20000, big.getSendBufferSize() >= 30000);
+  big.close();
+})();
+---
+> s.setTTL(0) Error | EINVAL | setTTL | setTTL EINVAL
+> s.setTTL(5) 5
+> s.setTTL(255) 255
+> s.setTTL(256) Error | EINVAL | setTTL | setTTL EINVAL
+> s.setTTL(1.5) 1.5
+> s.setTTL("a") TypeError | ERR_INVALID_ARG_TYPE |  | The "ttl" argument must be of type number. Received type string ('a')
+> s.setMulticastTTL(0) 0
+> s.setMulticastTTL(300) Error | EINVAL | setMulticastTTL | setMulticastTTL EINVAL
+> s.setMulticastTTL(-1) Error | EINVAL | setMulticastTTL | setMulticastTTL EINVAL
+> s.setMulticastTTL() TypeError | ERR_INVALID_ARG_TYPE |  | The "ttl" argument must be of type number. Received undefined
+> s.setMulticastLoopback(false) false
+> s.setMulticastLoopback(0) 0
+> s.setBroadcast(true) undefined
+> s.setBroadcast(0) undefined
+> s.setMulticastInterface("127.0.0.1") undefined
+> s.setMulticastInterface("x") Error | EINVAL | setMulticastInterface | setMulticastInterface EINVAL
+> s.setMulticastInterface(5) TypeError | ERR_INVALID_ARG_TYPE |  | The "interfaceAddress" argument must be of type string. Received type number (5)
+> s.addMembership() TypeError | ERR_MISSING_ARGS |  | The "multicastAddress" argument must be specified
+> s.addMembership(5) Error | EINVAL | addMembership | addMembership EINVAL
+> s.addMembership("1.2.3.4") Error | EINVAL | addMembership | addMembership EINVAL
+> s.addMembership("239.1.2.3", "x") Error | EINVAL | addMembership | addMembership EINVAL
+> s.addSourceSpecificMembership("127.0.0.1") TypeError | ERR_INVALID_ARG_TYPE |  | The "groupAddress" argument must be of type string. Received undefined
+> s.addSourceSpecificMembership(5, "232.1.1.1") TypeError | ERR_INVALID_ARG_TYPE |  | The "sourceAddress" argument must be of type string. Received type number (5)
+> s.dropMembership() TypeError | ERR_MISSING_ARGS |  | The "multicastAddress" argument must be specified
+> s.setRecvBufferSize("a") TypeError | ERR_SOCKET_BAD_BUFFER_SIZE |  | Buffer size must be a positive integer
+> s.setRecvBufferSize(1e10) TypeError | ERR_SOCKET_BAD_BUFFER_SIZE |  | Buffer size must be a positive integer
+> s.setRecvBufferSize(-1) TypeError | ERR_SOCKET_BAD_BUFFER_SIZE |  | Buffer size must be a positive integer
+> s.setRecvBufferSize() TypeError | ERR_SOCKET_BAD_BUFFER_SIZE |  | Buffer size must be a positive integer
+> s.setRecvBufferSize(9000) undefined
+> s.getRecvBufferSize() >= 9000 true
+> s.setSendBufferSize(9000) undefined
+> s.getSendBufferSize() >= 9000 true
+> s.getSendQueueSize() 0
+> s.getSendQueueCount() 0
+true true
+### what makes no socket
+for (const options of [undefined, 5, "udp", { type: "x" }, { type: "udp4", lookup: 5 }, { type: "udp4", signal: 5 }, { type: "udp4", recvBufferSize: "a" },
+  { type: "udp4", recvBufferSize: -5 }, { type: "udp4", sendBufferSize: 1.5 }, { type: "udp4", sendBlockList: 5 }, { type: "udp4", receiveBlockList: {} }]) {
+  try { dgram.createSocket(options); log("made"); } catch (error) { log(show(error)); }
+}
+const socket = dgram.createSocket("udp4");
+try { socket.bind(0, 5); } catch (error) { log(show(error)); }
+log(socket instanceof require("events"), socket.type, Object.keys(socket), Object.keys(dgram).sort());
+---
+TypeError | ERR_SOCKET_BAD_TYPE |  | Bad socket type specified. Valid types are: udp4, udp6
+TypeError | ERR_SOCKET_BAD_TYPE |  | Bad socket type specified. Valid types are: udp4, udp6
+TypeError | ERR_SOCKET_BAD_TYPE |  | Bad socket type specified. Valid types are: udp4, udp6
+TypeError | ERR_SOCKET_BAD_TYPE |  | Bad socket type specified. Valid types are: udp4, udp6
+TypeError | ERR_INVALID_ARG_TYPE |  | The "lookup" argument must be of type function. Received type number (5)
+TypeError | ERR_INVALID_ARG_TYPE |  | The "options.signal" property must be an instance of AbortSignal. Received type number (5)
+TypeError | ERR_INVALID_ARG_TYPE |  | The "options.recvBufferSize" property must be of type number. Received type string ('a')
+RangeError | ERR_OUT_OF_RANGE |  | The value of "options.recvBufferSize" is out of range. It must be >= 0 && <= 4294967295. Received -5
+RangeError | ERR_OUT_OF_RANGE |  | The value of "options.sendBufferSize" is out of range. It must be an integer. Received 1.5
+TypeError | ERR_INVALID_ARG_TYPE |  | The "options.sendBlockList" property must be an net.BlockList. Received type number (5)
+TypeError | ERR_INVALID_ARG_TYPE |  | The "options.receiveBlockList" property must be an net.BlockList. Received an instance of Object
+TypeError | ERR_INVALID_ARG_TYPE |  | The "hostname" argument must be of type string. Received type number (5)
+true udp4 [ '_events', '_eventsCount', '_maxListeners', 'type' ] [ 'Socket', '_createSocketHandle', 'createSocket' ]
+### ways to close
+(async () => {
+  const stop = new AbortController(), socket = dgram.createSocket({ type: "udp4", signal: stop.signal });
+  socket.bind();
+  stop.abort();
+  await until(socket, "close");
+  log("by a signal");
+  const other = await open("udp4");
+  await other[Symbol.asyncDispose]();
+  log("by disposing");
+  await other[Symbol.asyncDispose]();
+  const last = await open("udp4");
+  log(last.unref() === last);
+  process.on("exit", () => log("nobody waits for it"));
+})();
+---
+by a signal
+by disposing
+true
+nobody waits for it
+### a listener for messages, in their order
+(async () => {
+  const seen = [], socket = dgram.createSocket("udp4", (message, from) => {
+    seen.push(`${message} ${from.size}`);
+    if (seen.length === 50) {
+      log(seen.join());
+      socket.close();
+    }
+  });
+  socket.bind(0, "127.0.0.1", function () {
+    log(this === socket);
+    for (let i = 0; i < 50; i++) socket.send(`m${i}`, socket.address().port, "127.0.0.1");
+  });
+})();
+---
+true
+m0 2,m1 2,m2 2,m3 2,m4 2,m5 2,m6 2,m7 2,m8 2,m9 2,m10 3,m11 3,m12 3,m13 3,m14 3,m15 3,m16 3,m17 3,m18 3,m19 3,m20 3,m21 3,m22 3,m23 3,m24 3,m25 3,m26 3,m27 3,m28 3,m29 3,m30 3,m31 3,m32 3,m33 3,m34 3,m35 3,m36 3,m37 3,m38 3,m39 3,m40 3,m41 3,m42 3,m43 3,m44 3,m45 3,m46 3,m47 3,m48 3,m49 3
+### the longest datagram
+(async () => {
+  const socket = await open("udp4"), bytes = Buffer.alloc(65507, "ab");
+  if (socket.getSendBufferSize() < 200000) socket.setSendBufferSize(200000);
+  socket.send(bytes, socket.address().port, "127.0.0.1");
+  const [message, { size }] = await until(socket, "message");
+  log(size, message.equals(bytes), Buffer.isBuffer(message));
+  socket.close();
+})();
+---
+65507 true true
+### a group
+(async () => {
+  const member = await open("udp4", process.platform === "win32" ? "127.0.0.1" : "0.0.0.0"), { port } = member.address(), sender = await open("udp4");
+  tryAll(member, [
+    (s) => s.addMembership("239.7.8.9", "127.0.0.1"), (s) => s.dropMembership("239.7.8.9", "127.0.0.1"), (s) => s.dropMembership("239.7.8.9", "127.0.0.1"),
+    (s) => s.addSourceSpecificMembership("127.0.0.1", "232.7.8.9", "127.0.0.1"), (s) => s.dropSourceSpecificMembership("127.0.0.1", "232.7.8.9", "127.0.0.1"),
+    (s) => s.addMembership("239.7.8.9", "127.0.0.1"),
+  ]);
+  sender.setMulticastInterface("127.0.0.1");
+  sender.setMulticastLoopback(true);
+  sender.send("to all", port, "239.7.8.9");
+  log(String((await until(member, "message"))[0]));
+  // One that is not bound gets a port at once.
+  const early = dgram.createSocket("udp4");
+  early.addMembership("239.7.8.9", "127.0.0.1");
+  log(early.address().port > 0);
+  early.bind(0);
+  log(show((await until(early, "error"))[0]));
+  for (const socket of [member, sender, early]) socket.close();
+})();
+---
+> s.addMembership("239.7.8.9", "127.0.0.1") undefined
+> s.dropMembership("239.7.8.9", "127.0.0.1") undefined
+> s.dropMembership("239.7.8.9", "127.0.0.1") Error | EADDRNOTAVAIL | dropMembership | dropMembership EADDRNOTAVAIL
+> s.addSourceSpecificMembership("127.0.0.1", "232.7.8.9", "127.0.0.1") undefined
+> s.dropSourceSpecificMembership("127.0.0.1", "232.7.8.9", "127.0.0.1") undefined
+> s.addMembership("239.7.8.9", "127.0.0.1") undefined
+to all
+true
+Error | EINVAL | bind | bind EINVAL 0.0.0.0
