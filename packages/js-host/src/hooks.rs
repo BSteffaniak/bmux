@@ -392,7 +392,7 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
             })
         });
         rt.set_module_hooks(engine);
-        let given = hooks.as_ref().map(Rooted::value).unwrap_or_default();
+        let given = hooks.as_ref().map_or_default(Rooted::value);
         *own.module_hooks.borrow_mut() = hooks;
         own.loader(rt, "setHooks", &[given])
     });

@@ -452,7 +452,7 @@ fn define_environment(define: &mut Define<'_>) {
     });
     define.now("variables", |rt, state, _| {
         let shared = state.threads.environment.borrow().clone();
-        let names = shared.map(|shared| shared.names()).unwrap_or_default();
+        let names = shared.map_or_default(|shared| shared.names());
         let names = names.iter().map(|name| rt.string_value(name)).collect();
         Ok(list(rt, names))
     });

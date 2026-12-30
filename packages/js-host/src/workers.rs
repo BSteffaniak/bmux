@@ -264,7 +264,7 @@ fn run(job: Job) -> End {
         (_, code) => code,
     };
     let why = host.state.threads.worker.as_ref();
-    let why = why.map(|worker| worker.why.take()).unwrap_or_default();
+    let why = why.map_or_default(|worker| worker.why.take());
     End { code, why }
 }
 
