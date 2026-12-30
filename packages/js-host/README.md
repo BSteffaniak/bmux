@@ -78,7 +78,7 @@ A module that cannot be parsed is an error whose message says where.
 ## Node's modules
 
 There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
-`dgram`, `diagnostics_channel`, `dns`, `dns/promises`, `domain`, `events`, `fs`, `module`, `os`, `path`, `process`,
+`cluster`, `dgram`, `diagnostics_channel`, `dns`, `dns/promises`, `domain`, `events`, `fs`, `module`, `os`, `path`, `process`,
 `punycode`, `querystring`, `readline`, `readline/promises`, `stream`, `stream/consumers`, `stream/promises`,
 `stream/web`, `string_decoder`, `sys`, `test`, `test/reporters`, `timers`, `timers/promises`, `tty`,
 `url`, `util`, `vm`, `worker_threads` and
@@ -91,7 +91,7 @@ so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
-act yet: `cluster`, `http2`, `inspector`,
+act yet: `http2`, `inspector`,
 `inspector/promises`, `perf_hooks`, `repl`, `sea`, `trace_events`, `v8` and
 `wasi`.
 [Their list](#modules-that-cannot-act-yet) says what works.
@@ -127,6 +127,23 @@ What else differs from Node:
 - Searching for UTF-16 text in a buffer with an odd number of bytes finds it or
   gives -1; Node can give a place where it is not.
 
+**`cluster`**
+
+- The primary program opens a port and hands the socket to each worker that asks for it. The
+  workers then take connections by themselves, whoever is free first, as with `SCHED_NONE` of
+  Node. Taking turns (`SCHED_RR`, the usual of Node) is not available: who asks for it, by
+  `schedulingPolicy` or `NODE_CLUSTER_SCHED_POLICY=rr`, is warned once and goes on without, and
+  `schedulingPolicy` is always `SCHED_NONE`.
+- Servers of `net`, `tls`, `http` and `https` are shared, on Unix also those at a path. On
+  Windows, a worker listens at a path by itself, so that only one can.
+- A server with `exclusive: true` and sockets of `dgram` are the worker's own: a second worker
+  that wants the same port gets `EADDRINUSE`, unless both set `reuseAddr`.
+- A worker that leaves serves the connections it has taken, and the others take the rest. One that
+  is killed loses its own.
+- A worker can have 1024 ports open that it shares; more are `EMFILE`.
+- `cluster.fork` needs the permission to start programs, and a worker is restricted as the
+  primary program is. Both check whether they may listen.
+
 **`dgram`**
 
 - What waits for the script is at most 256 datagrams or about 256 KB for each socket. Beyond that nothing
@@ -134,7 +151,7 @@ What else differs from Node:
 - A restricted script that only sends (it never calls `bind`) hears only those it sent to:
   see [the permissions](#access).
 - A socket of `udp6` joins groups of IPv6 only, and `addSourceSpecificMembership` is for IPv4 only
-  (`ENOTSUP`). `bind` with `fd`, and `BlockList`, throw. `exclusive` does nothing.
+  (`ENOTSUP`). `bind` with `fd`, and `BlockList`, throw.
 
 **`diagnostics_channel`**
 
@@ -183,7 +200,6 @@ What else differs from Node:
   they throw for other programs than `bmux js`, and a script that Node started has no
   `process.send`. Sending a socket or server throws. One that Node sends does not arrive, which Node
   warns of; the messages after it do.
-  So `cluster` cannot start others.
 - `fork` passes on the options before the script (`process.execArgv`), such as `--permission` and
   `--max-heap`, but only if `execPath` is `process.execPath`.
 - The channel is always a descriptor of its own, whatever the place of `'ipc'` in `stdio`:
@@ -410,7 +426,7 @@ What else differs from Node:
   can reach it. That holds for `http`, too. Name `127.0.0.1` or `localhost` if they should not.
 - There are no file
   descriptors, no `localAddress`, `localPort`, `onread` or `reusePort`, no
-  `BlockList` and no `SocketAddress`. Each of these throws. `exclusive` does nothing.
+  `BlockList` and no `SocketAddress`. Each of these throws.
 - Sockets with a path are files on Unix (and `\0name` on Linux) and named pipes on Windows. A
   server that closes removes its file only if that is still the one it made. Relative
   paths go from the script's working directory; only outside of Linux does the whole path need to fit
@@ -616,8 +632,6 @@ extend. What would really act, also most classes when an object is made, throws
   else is recorded, and `supportedEntryTypes` says so. There is no `nodeTiming`, and `timerify`
   throws. `eventLoopUtilization`, `monitorEventLoopDelay` and `createHistogram` work, but a
   histogram cannot be sent to another thread.
-- **`cluster`**: this program is the primary one and has no workers: `isPrimary`, `workers`,
-  `setupPrimary` and `disconnect` work, `fork` throws.
 - **`wasi`**: its class. No module can be started.
 - **`node:sqlite`** is the one module that is not there (`ERR_UNKNOWN_BUILTIN_MODULE`): programs that
   can do without it try to load it, and take a package such as `better-sqlite3` if that fails.

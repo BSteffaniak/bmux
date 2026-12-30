@@ -20,6 +20,8 @@
   const kSent = Symbol("bytes sent"), kReceived = Symbol("bytes received"), kReset = Symbol("reset"), kPeer = Symbol("addresses"), kIdle = Symbol("timeout"), kOptions = Symbol("options");
   // How a server listens that speaks more than TCP; it then also has `_unlisten`.
   const kServe = Symbol("serve");
+  // A server that was closed, but has yet to hear of connections it took.
+  const kShutting = Symbol("shutting");
   const { defineProperties, getOwnPropertyDescriptors } = Object;
   // Sockets that are open: one that nobody holds stays open, too.
   const open = new Set();
@@ -546,37 +548,59 @@
   inherit(Server, EventEmitter);
 
   // How it listens at a path, for the host.
-  const AT_PATH = 2, READABLE = 4, WRITABLE = 8;
+  const AT_PATH = 2, READABLE = 4, WRITABLE = 8, SHARED = 16;
+  // How `cluster` gets the socket, in a program that another one started for that.
+  let share = null;
   // (`address` may be a path; `how` is what the host says of it.)
-  function serve(server, address, port, backlog, how) {
+  function serve(server, address, port, backlog, how, exclusive) {
+    const isPath = Boolean(how & AT_PATH);
+    // (There, nobody can hand on what listens at a path.)
+    if (!share || exclusive || (isPath && process.platform === "win32")) return openAt(server, address, port, backlog, how);
+    share.ask(address, port, backlog, how, (error, native, key) => {
+      if (error) {
+        server.emit("error", typeof error === "number" ? errorAt(error, "bind", address ?? null, isPath ? undefined : port || undefined) : error);
+        return;
+      }
+      if (server._handle) return share.refused(key, native);
+      openAt(server, address, port, backlog, how, native, key);
+    });
+  }
+  function openAt(server, address, port, backlog, how, native, key) {
+    const isShared = native !== undefined;
     const tell = (error, accepted) => {
       if (!accepted || !server._handle) return;
       accept(server, accepted);
     };
     let found;
     try {
-      found = server[kServe] ? server[kServe](address, port, backlog, how) : host.listen(tell, address, port, backlog, how);
+      const place = isShared ? [native, port, backlog, how | SHARED] : [address, port, backlog, how];
+      found = server[kServe] ? server[kServe](...place) : host.listen(tell, ...place);
     } catch (denied) {
+      if (isShared) share.closed(key);
       nextTick(() => server.emit("error", denied));
       return;
     }
     if (typeof found === "number") {
+      if (isShared) share.closed(key);
       const [, message] = errors.get(found) ?? errors.get(UNKNOWN);
       const error = errorAt(found, "listen", address ?? "::", port);
       error.message = error.message.replace(error.code, `${error.code}: ${message}`);
       nextTick(() => server.emit("error", error));
       return;
     }
-    server._handle = { id: found[0], address: found[1], port: found[2], path: how & AT_PATH ? address : undefined };
+    // (Which is what `shut` needs, if others have the socket, too.)
+    const shut = isShared && !server[kServe] ? found.splice(1, 1)[0] : undefined;
+    server._handle = { id: found[0], address: found[1], port: found[2], path: how & AT_PATH ? address : undefined, shut, key };
+    if (isShared) share.opened(server, key, Boolean(how & AT_PATH), address, port);
     if (server._unref) server.unref();
     nextTick(() => {
       if (server._handle) server.emit("listening");
     });
   }
 
-  function accept(server, [native, localAddress, localPort, remoteAddress, remotePort]) {
+  function accept(server, [native, localAddress, localPort, remoteAddress, remotePort], { path } = server._handle) {
     const { maxConnections } = server;
-    const isPipe = localAddress === undefined && server._handle.path !== undefined;
+    const isPipe = localAddress === undefined && path !== undefined;
     if (typeof maxConnections === "number" && server._connections >= maxConnections) {
       host.close(native, false);
       if (isPipe) return void server.emit("drop");
@@ -617,13 +641,13 @@
         port = wantPort(port, "options.port");
         if (options.signal) stopWith(this, options.signal);
         if (!options.host) {
-          serve(this, undefined, port, backlog, Number(Boolean(options.ipv6Only)));
+          serve(this, undefined, port, backlog, Number(Boolean(options.ipv6Only)), options.exclusive);
           return this;
         }
         const { host: name } = options;
         require("dns").lookup(name, (error, address) => {
           if (error) this.emit("error", error);
-          else serve(this, address, port, backlog, Number(Boolean(options.ipv6Only)));
+          else serve(this, address, port, backlog, Number(Boolean(options.ipv6Only)), options.exclusive);
         });
         return this;
       }
@@ -632,7 +656,7 @@
         if (process.platform === "win32" && (readableAll || writableAll)) throw unavailable("net.Server.listen", " with readableAll or writableAll on Windows");
         if (options.signal) stopWith(this, options.signal);
         this._pipeName = path;
-        serve(this, path, -1, backlog, AT_PATH + (readableAll ? READABLE : 0) + (writableAll ? WRITABLE : 0));
+        serve(this, path, -1, backlog, AT_PATH + (readableAll ? READABLE : 0) + (writableAll ? WRITABLE : 0), options.exclusive);
         return this;
       }
       if (!("port" in options || "path" in options)) throw invalidValue("options", options, 'must have the property "port" or "path"');
@@ -654,16 +678,32 @@
         else this.once("close", () => callback(fail(Error, "ERR_SERVER_NOT_RUNNING", "Server is not running.")));
       }
       if (this._handle) {
-        const { id } = this._handle;
+        const handle = this._handle;
         this._handle = null;
-        if (this[kServe]) this._unlisten();
-        else host.unlisten(id);
+        if (handle.key !== undefined) share.closed(handle.key);
+        if (this[kServe]) {
+          this._unlisten(handle.key !== undefined);
+          // (Then connections may still come that this program took and the others cannot.)
+          if (handle.key !== undefined) return this;
+        } else {
+          const late = handle.shut ? host.shut(handle.shut) : [];
+          host.unlisten(handle.id);
+          if (late.length > 0) {
+            this[kShutting] = true;
+            nextTick(() => {
+              this[kShutting] = false;
+              for (const one of late) accept(this, one, handle);
+              this._emitCloseIfDrained();
+            });
+            return this;
+          }
+        }
       }
       this._emitCloseIfDrained();
       return this;
     },
     _emitCloseIfDrained() {
-      if (this._handle || this._connections) return;
+      if (this._handle || this._connections || this[kShutting]) return;
       nextTick(() => this.emit("close"));
     },
     [Symbol.asyncDispose]() {
@@ -699,5 +739,6 @@
     return connect(socket, options, callback);
   }
 
-  return { Socket, Server, createConnection, normalize, kServe, attach, calm };
+  const shareBy = (one) => { share = one; };
+  return { Socket, Server, createConnection, normalize, kServe, kShutting, attach, calm, shareBy };
 })

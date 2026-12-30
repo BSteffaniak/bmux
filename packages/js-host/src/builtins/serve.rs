@@ -141,10 +141,11 @@ fn hear(
         Said::Freed(..) => 8,
         Said::Hello(_) => 9,
         Said::Failed(_) => 10,
+        Said::Shut => 11,
     };
     list.add(kind.into());
     match said {
-        Said::Open(..) | Said::Came(Event::Left) | Said::Sent => {}
+        Said::Open(..) | Said::Came(Event::Left) | Said::Sent | Said::Shut => {}
         Said::Came(Event::Request(head)) => {
             // `method, target, whether HTTP/1.1, whether a body follows, whether it may stay`,
             // and the fields.

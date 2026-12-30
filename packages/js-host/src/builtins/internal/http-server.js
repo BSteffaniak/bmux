@@ -6,7 +6,7 @@
   const { inherit } = require("internal/stand-ins");
   const { Readable, Stream } = require("internal/streams");
   const net = require("net");
-  const { Socket, kServe, attach, calm } = require("internal/sockets");
+  const { Socket, kServe, kShutting, attach, calm } = require("internal/sockets");
   const { STATUS_CODES, validateHeaderName, validateHeaderValue } = require("http");
   const { nextTick } = process;
   const host = natives.sockets();
@@ -16,7 +16,7 @@
   const CHUNK = 1, LAST = 2, STAYS = 4, TELLS = 8;
   const IF_IDLE = 0, WHEN_SENT = 1, AT_ONCE = 2;
   // The kinds of what it says.
-  const OPEN = 0, REQUEST = 1, BODY = 2, END = 3, TROUBLE = 4, LEFT = 5, SENT = 6, CLOSED = 7, FREED = 8, HELLO = 9, FAILED = 10;
+  const OPEN = 0, REQUEST = 1, BODY = 2, END = 3, TROUBLE = 4, LEFT = 5, SENT = 6, CLOSED = 7, FREED = 8, HELLO = 9, FAILED = 10, SHUT = 11;
   const HIGH = 64 * 1024;
 
   const kLine = Symbol("connection"), kHeaders = Symbol("headers"), kTrailers = Symbol("trailers"), kDistinct = Symbol("headersDistinct"), kTrailersDistinct = Symbol("trailersDistinct");
@@ -897,7 +897,9 @@
       for (const line of this[kLines].values()) if (line.requests && !line.response) line.hangUp(IF_IDLE);
     },
     // Of `net`: the door closes, but the connections go on.
-    _unlisten() {
+    // If others have the socket, too, all are served that this one took: `SHUT` comes after them.
+    _unlisten(isShared) {
+      this[kShutting] = isShared;
       host.closeDoor(this[kHandle]);
       settle(this);
     },
@@ -938,7 +940,8 @@
   function settle(server) {
     if (server[kWork] === undefined) return;
     const { size } = server[kLines];
-    if (!server._handle && size === 0) {
+    if (server[kShutting]) host.keepListening(server[kWork], true);
+    else if (!server._handle && size === 0) {
       host.unlisten(server[kWork]);
       server[kWork] = undefined;
     } else host.keepListening(server[kWork], size > 0 || !server._unref);
@@ -949,6 +952,13 @@
     if (kind === OPEN) return open(server, id, said);
     if (kind === HELLO) return choose(server, id, said[2]);
     if (kind === FAILED) return noHandshake(server, said[2], said[3]);
+    if (kind === SHUT) {
+      server[kShutting] = false;
+      server.closeIdleConnections();
+      settle(server);
+      server._emitCloseIfDrained();
+      return;
+    }
     const line = server[kLines].get(id);
     if (!line) return;
     switch (kind) {

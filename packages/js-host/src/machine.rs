@@ -18,6 +18,7 @@ mod pipes;
 pub mod replies;
 pub mod resolving;
 pub mod serve;
+pub mod sharing;
 pub mod signals;
 #[cfg(unix)]
 mod socket_files;
@@ -50,6 +51,7 @@ use files::OpenFiles;
 use network::{Network, Times};
 use resolving::{Asking, Settings};
 use serve::{Secure, Server};
+use sharing::{Guests, Shared};
 use signals::Signals;
 use sockets::{Found, Listener, Listening, Sockets, Spot};
 use streams::{Door, Way};
@@ -568,10 +570,71 @@ impl Machine {
                 return Ok(self.sockets()?.door(*address, *port, options)?);
             }
             Spot::Path(path, modes) => (path, *modes),
+            Spot::Shared(shared) => {
+                self.may_serve(&shared.spot)?;
+                let is_path = matches!(shared.spot, Spot::Path(..));
+                let socket = shared.take()?;
+                let worker = self.sockets()?.worker();
+                return Ok(worker.within(|| Door::shared(socket, is_path))?);
+            }
         };
+        let (real, is_checked) = self.path_to_serve(path)?;
+        let worker = self.sockets()?.worker();
+        worker
+            .within(|| Door::at(&real, options.backlog, modes, is_checked))?
+            .ok_or_else(|| self.denied(Need::Write, path, None).into())
+    }
+
+    /// Fails unless a server may be at `spot`.
+    fn may_serve(&self, spot: &Spot) -> Result<(), Failure> {
+        match spot {
+            Spot::Port(_, port) => Ok(self.may_listen(*port)?),
+            Spot::Path(path, _) => self.path_to_serve(path).map(drop),
+            Spot::Shared(shared) => self.may_serve(&shared.spot),
+        }
+    }
+
+    /// The socket of a server at `spot`, for other programs (`cluster`). Needs [`Need::Listen`] and
+    /// what else [`Self::listen`] does.
+    pub fn share(&self, spot: Spot, options: Listening) -> Result<Shared, Failure> {
+        match &spot {
+            Spot::Port(address, port) => {
+                self.may_listen(*port)?;
+                let socket = sockets::open_port(*address, *port, options)?;
+                Ok(Shared::new(socket, spot))
+            }
+            #[cfg(unix)]
+            Spot::Path(path, modes) => {
+                let (real, is_checked) = self.path_to_serve(path)?;
+                let found = socket_files::listen(&real, options.backlog, *modes, is_checked)?;
+                let (socket, made) = found.ok_or_else(|| self.denied(Need::Write, path, None))?;
+                Ok(Shared::at_path(socket, made, spot))
+            }
+            _ => Err(io::Error::from(io::ErrorKind::Unsupported).into()),
+        }
+    }
+
+    /// Has a socket kept that comes over the channel of `guests`, for a server at `spot`: others
+    /// are closed. Needs [`Need::Listen`] and what else [`Self::listen`] does.
+    pub fn want_shared(&self, guests: &Guests, spot: &Spot) -> Result<(), Failure> {
+        self.may_serve(spot)?;
+        guests.want();
+        Ok(())
+    }
+
+    /// The socket that came first over the channel of `guests`, if it is one for a server at `spot`;
+    /// `text` describes it on Windows. Needs [`Need::Listen`] and what else [`Self::listen`] does.
+    pub fn given_shared(&self, guests: &Guests, text: &str, spot: Spot) -> Result<Shared, Failure> {
+        self.may_serve(&spot)?;
+        Ok(guests.next(text, spot)?)
+    }
+
+    /// Where the socket of a server at `path` really is, and whether that has to be checked when
+    /// it is made.
+    fn path_to_serve(&self, path: &Path) -> Result<(PathBuf, bool), Failure> {
         if !self.permits(Need::Listen, None) {
             return Err(Failure::Denied(Denied {
-                path: Some(path.clone()),
+                path: Some(path.to_path_buf()),
                 ..self.refused(Need::Listen)
             }));
         }
@@ -581,11 +644,7 @@ impl Machine {
         // Where a link leads must be open, though none is followed: there would be the file.
         self.reach(Need::Write, path)?;
         let real = self.reach_entry(Need::Write, path)?;
-        let is_checked = !self.permits(Need::Write, None);
-        let worker = self.sockets()?.worker();
-        worker
-            .within(|| Door::at(&real, options.backlog, modes, is_checked))?
-            .ok_or_else(|| self.denied(Need::Write, path, None).into())
+        Ok((real, !self.permits(Need::Write, None)))
     }
 
     /// Fails unless all files may be read and changed: `path` is in no directory that could be

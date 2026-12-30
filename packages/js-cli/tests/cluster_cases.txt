@@ -1,0 +1,293 @@
+const cluster = require("cluster"), net = require("net"), http = require("http"), fs = require("fs");
+const { isPrimary, worker } = cluster, log = (...all) => console.log(...all);
+const told = (who, name) => new Promise((done) => { who.once(name, (...all) => done(all)); });
+const listen = (server, ...where) => new Promise((done, fail) => { server.on("error", fail).listen(...where, () => done(server.address())); });
+const hide = (text) => String(text).replace(/\d{4,}/g, "N");
+const where = (address) => ({ ...address, port: address.port > 0 ? "N" : address.port });
+const get = (port, host = "127.0.0.1") => new Promise((done, fail) => {
+  let text = "";
+  net.connect(port, host).setEncoding("utf8").on("data", (piece) => { text += piece; }).on("end", () => done(text)).on("error", fail);
+});
+### the life of a worker
+if (isPrimary) {
+  log(cluster.isWorker, cluster.isMaster, cluster.worker, cluster.workers, cluster.settings, cluster.SCHED_NONE, cluster.SCHED_RR);
+  for (const name of ["setup", "fork", "online", "listening", "disconnect", "exit"]) {
+    cluster.on(name, (one, ...more) => log("cluster", name, one instanceof cluster.Worker ? one.id : Object.keys(one), ...more.map((it) => (it?.port ? where(it) : it))));
+  }
+  cluster.setupPrimary({ args: ["x", "y"] });
+  const one = cluster.fork({ FOO: "1" });
+  for (const name of ["online", "listening", "disconnect", "exit"]) one.on(name, (...all) => log("worker", name, one.state, ...all.map((it) => (it?.port ? where(it) : it))));
+  log(one.id, one.state, one.isConnected(), one.isDead(), Object.keys(cluster.workers), one.exitedAfterDisconnect, one === cluster.workers[1], one.process.connected);
+  one.once("message", async (message) => {
+    log(...message);
+    const [, { port }] = [0, (await told(one, "message"))[0]];
+    log(await get(port));
+    log(one.disconnect() === one, one.exitedAfterDisconnect);
+    await told(one, "exit");
+    log(one.isDead(), one.isConnected(), one.state, cluster.workers, one.exitedAfterDisconnect);
+  });
+} else {
+  process.send([cluster.isWorker, cluster.isPrimary, worker.id, worker.process === process, worker.state, worker.isConnected(), worker.isDead(), process.argv.slice(2), process.env.FOO, process.env.NODE_UNIQUE_ID ?? null]);
+  cluster.on("listening", () => log("nobody hears this"));
+  listen(net.createServer((client) => client.end("served")), 0).then(async (address) => {
+    await new Promise((done) => { setTimeout(done, 50); });
+    process.send(address);
+  });
+}
+---
+false true undefined {} {} 1 2
+1 none true false [ '1' ] undefined true true
+cluster setup [ 'args', 'exec', 'execArgv', 'silent' ]
+cluster setup [ 'args', 'exec', 'execArgv', 'silent' ]
+cluster fork 1
+worker online online
+cluster online 1
+true false 1 true online true false [ 'x', 'y' ] 1 null
+worker listening listening { addressType: 4, address: null, port: 'N', fd: undefined }
+cluster listening 1 { addressType: 4, address: null, port: 'N', fd: undefined }
+served
+true true
+worker disconnect disconnected
+cluster disconnect 1
+worker exit dead 0 null
+cluster exit 1 0 null
+true false dead {} true
+### messages
+if (isPrimary) {
+  const one = cluster.fork();
+  cluster.on("message", function (from, message, handle) { log("cluster", from === one, message, handle, this === cluster); });
+  one.on("message", function (message) {
+    log("worker", message, this === one);
+    if (message.end) one.disconnect();
+    else one.send({ back: message });
+  });
+} else {
+  worker.on("message", (message) => log("in the worker", message));
+  process.on("message", () => process.send({ end: true }));
+  worker.send({ a: 1 });
+}
+---
+cluster true { a: 1 } undefined true
+worker { a: 1 } true
+in the worker { back: { a: 1 } }
+cluster true { end: true } undefined true
+worker { end: true } true
+### workers share ports, also those that the system picks
+if (isPrimary) {
+  const got = [];
+  cluster.on("message", (from, ports) => {
+    got[from.id] = ports;
+    if (got.filter(Boolean).length < 2) return;
+    log("the same", `${got[1]}` === `${got[2]}`, "different", new Set(got[1]).size);
+    cluster.disconnect(() => log("gone", Object.keys(cluster.workers)));
+  });
+  cluster.fork();
+  cluster.fork();
+} else {
+  (async () => {
+    const ports = [];
+    for (let i = 0; i < 3; i++) ports.push((await listen(net.createServer(), 0, "127.0.0.1")).port);
+    ports.push((await listen(http.createServer(), 0)).port);
+    process.send(ports);
+  })();
+}
+---
+the same true different 4
+gone []
+### a port is free when the last has closed it
+if (isPrimary) {
+  const one = cluster.fork();
+  one.on("message", (port) => {
+    const own = net.createServer();
+    own.on("error", (error) => { log(error.code); one.send(1); });
+    own.listen(port, "127.0.0.1", () => { log("free"); own.close(() => one.send(1)); });
+  });
+} else {
+  (async () => {
+    const go = async (port) => {
+      process.send(port);
+      await told(process, "message");
+    };
+    const server = net.createServer(), { port } = await listen(server, 0, "127.0.0.1");
+    await go(port);
+    server.close();
+    await told(server, "close");
+    await go(port);
+    log("again", (await listen(net.createServer(), port, "127.0.0.1")).port === port);
+    await listen(net.createServer(), port, "127.0.0.1").catch((error) => log(error.code, error.syscall, hide(error.message)));
+    worker.disconnect();
+  })();
+}
+---
+EADDRINUSE
+free
+again true
+EADDRINUSE bind bind EADDRINUSE 127.0.0.1:N
+### where nobody can listen
+if (isPrimary) {
+  const server = net.createServer().listen(0, "127.0.0.1", () => cluster.fork({ PORT: server.address().port }).on("exit", () => server.close()));
+} else {
+  (async () => {
+    const port = Number(process.env.PORT);
+    for (const place of [{ port, host: "127.0.0.1" }, { port, host: "127.0.0.1", exclusive: true }, { port: 0, host: "192.0.2.1" }]) {
+      await listen(net.createServer(), place).then(log, (error) => log(error.code, error.syscall, error.address, error.port === port, hide(error.message)));
+    }
+    await listen(http.createServer(), port, "127.0.0.1").catch((error) => log(error.code, error.syscall));
+    process.disconnect();
+  })();
+}
+---
+EADDRINUSE bind 127.0.0.1 true bind EADDRINUSE 127.0.0.1:N
+EADDRINUSE listen 127.0.0.1 true listen EADDRINUSE: address already in use 127.0.0.1:N
+EADDRNOTAVAIL bind 192.0.2.1 false bind EADDRNOTAVAIL 192.0.2.1
+EADDRINUSE bind
+### how workers end
+if (isPrimary) {
+  (async () => {
+    const last = async (how, act) => {
+      const one = cluster.fork({ HOW: how });
+      await told(one, "message");
+      if (act) log(how, act(one));
+      else one.send("go");
+      const [[code, signal]] = await Promise.all([told(one, "exit"), told(one, "disconnect")]);
+      log(how, code, signal, one.exitedAfterDisconnect, one.isDead(), one.isConnected());
+      return one;
+    };
+    await last("exit");
+    await last("kill()", (one) => one.kill());
+    await last("process.kill()", (one) => one.process.kill());
+    await last("destroy(SIGINT)", (one) => one.destroy("SIGINT"));
+    await last("own kill()");
+    await last("own disconnect()");
+    await last("own disconnect() with a server");
+    const one = await last("process.disconnect()");
+    log(one.send("late", (error) => log(error.code)));
+  })();
+} else {
+  const timer = setInterval(() => {}, 1000), how = process.env.HOW;
+  process.once("message", async () => {
+    if (how === "exit") process.exit(3);
+    if (how === "own kill()") log(worker.kill());
+    if (how === "process.disconnect()") process.disconnect();
+    if (!how.startsWith("own disconnect()")) return;
+    clearInterval(timer);
+    const server = net.createServer().on("close", () => log("closed", server.listening));
+    if (how.endsWith("server")) await listen(server, 0);
+    worker.on("disconnect", () => log("disconnected", process.connected));
+    log(worker.disconnect() === worker, worker.exitedAfterDisconnect);
+  });
+  process.send("here");
+}
+---
+exit 3 null false true false
+kill() undefined
+kill() null SIGTERM false true false
+process.kill() true
+process.kill() null SIGTERM false true false
+destroy(SIGINT) undefined
+destroy(SIGINT) null SIGINT false true false
+undefined
+own kill() 0 null true true false
+true true
+disconnected false
+own disconnect() 0 null true true false
+true true
+closed false
+disconnected false
+own disconnect() with a server 0 null true true false
+process.disconnect() 0 null false true false
+false
+ERR_IPC_CHANNEL_CLOSED
+### the connections of a worker that leaves
+if (isPrimary) {
+  const one = cluster.fork();
+  cluster.on("listening", (from, { port }) => {
+    const client = net.connect(port, "127.0.0.1").setEncoding("utf8");
+    client.once("data", async (text) => {
+      log(text);
+      one.disconnect();
+      await new Promise((done) => { setTimeout(done, 200); });
+      log("still", one.isConnected(), one.isDead());
+      client.end("bye");
+    });
+    client.on("close", () => log("closed"));
+  });
+  one.on("exit", (code) => log("exit", code));
+} else {
+  net.createServer((client) => {
+    client.write("hi");
+    client.setEncoding("utf8").on("data", (text) => log("heard", text));
+  }).listen(0, "127.0.0.1");
+}
+---
+hi
+still true false
+heard bye
+closed
+exit 0
+### idle connections of http end
+if (isPrimary) {
+  const one = cluster.fork();
+  one.on("exit", (code) => log("exit", code));
+  cluster.on("listening", (from, { port }) => {
+    const client = net.connect(port, "127.0.0.1", () => client.write("GET / HTTP/1.1\r\nhost: a\r\n\r\n"));
+    client.setEncoding("utf8").once("data", (text) => {
+      log(text.split("\r\n")[0]);
+      one.disconnect();
+    });
+  });
+} else http.createServer((request, response) => response.end("hi")).listen(0, "127.0.0.1");
+---
+HTTP/1.1 200 OK
+exit 0
+### a script that knows of no cluster
+if (isPrimary) {
+  const file = `${__dirname}/plain.js`;
+  fs.writeFileSync(file, `require("http").createServer((request, response) => response.end("plain")).listen(0, "127.0.0.1"); console.log(typeof process.env.NODE_UNIQUE_ID)`);
+  cluster.setupPrimary({ exec: file });
+  const one = cluster.fork();
+  cluster.on("listening", async (from, { port }) => {
+    log(await (await fetch(`http://127.0.0.1:${port}`)).text());
+    one.disconnect();
+  });
+  one.on("exit", (code) => log("exit", code));
+}
+---
+undefined
+plain
+exit 0
+### options of workers
+if (isPrimary) {
+  cluster.setupPrimary({ silent: true, args: ["a"], execArgv: [] });
+  const one = cluster.fork({ NODE_UNIQUE_ID: "77", A: "b" });
+  let text = "";
+  one.process.stdout.setEncoding("utf8").on("data", (piece) => { text += piece; }).on("end", () => {
+    log(text);
+    cluster.setupPrimary({ silent: false, serialization: "advanced" });
+    log(cluster.settings.silent, cluster.settings.args, cluster.settings.serialization, cluster.fork.length);
+    cluster.fork().on("message", (message) => log(message));
+  });
+} else {
+  log(process.argv.slice(2), worker.id, process.env.A);
+  if (worker.id === 2) process.send({ map: new Map([[1, 2n]]) });
+  listen(net.createServer(), 0).then(() => process.disconnect());
+}
+---
+[ 'a' ] 1 b
+
+false [ 'a' ] advanced 1
+[ 'a' ] 2 undefined
+{ map: Map(1) { 1 => 2n } }
+### Worker alone
+const bare = new cluster.Worker();
+for (const act of [() => bare.send(1), () => bare.isDead(), () => bare.isConnected()]) {
+  try { log(act()); } catch (error) { log(error.name); }
+}
+log(bare.id, bare.state, bare.process, cluster.Worker() instanceof cluster.Worker, Object.getOwnPropertyNames(cluster.Worker.prototype).sort().join());
+cluster.disconnect(() => log("nobody was there"));
+---
+TypeError
+TypeError
+TypeError
+0 none undefined true constructor,destroy,disconnect,isConnected,isDead,kill,send
+nobody was there

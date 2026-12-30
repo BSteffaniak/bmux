@@ -18,7 +18,7 @@ const tracing = createTracing({ categories: ["node", "v8"] });
 told(() => [tracing, tracing.enabled, tracing.categories, tracing.disable(), getEnabledCategories()]);
 console.log("# cluster");
 const cluster = require("cluster");
-told(() => [cluster.isPrimary, cluster.isMaster, cluster.isWorker, cluster.worker, cluster.workers, cluster.settings, cluster.schedulingPolicy, cluster instanceof EE]);
+told(() => [cluster.isPrimary, cluster.isMaster, cluster.isWorker, cluster.worker, cluster.workers, cluster.settings, cluster instanceof EE]);
 told(() => [cluster.setupMaster === cluster.setupPrimary, cluster.Worker.prototype instanceof EE, new cluster.Worker({ id: 3 }), cluster.Worker() instanceof cluster.Worker]);
 cluster.on("setup", (settings) => console.log("setup", settings === cluster.settings));
 told(() => cluster.setupPrimary({ exec: "a.js", silent: true, more: 1 }));
@@ -59,7 +59,7 @@ TypeError ERR_INVALID_ARG_TYPE The "options.categories[0]" property must be of t
   undefined
 ]
 # cluster
-[ true, true, false, undefined, {}, {}, 2, true ]
+[ true, true, false, undefined, {}, {}, true ]
 [
   true,
   true,

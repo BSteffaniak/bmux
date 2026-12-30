@@ -6,6 +6,7 @@
   const { _errnoException: systemError, _exceptionWithHostPort: errorAt } = require("util");
   const { errors } = require("internal/system");
   const EventEmitter = require("events");
+  const shared = require("internal/leaving");
   const { nextTick } = process;
   const host = natives.sockets();
   const { later } = host;
@@ -145,6 +146,7 @@
         return failBinding(socket, state, denied);
       }
       if (failed) return failBinding(socket, state, errorAt(failed, "bind", state.family === 6 ? "::" : "0.0.0.0"));
+      shared.datagrams?.add(socket);
       nowBound(socket, state);
     });
   }
@@ -190,6 +192,7 @@
         return failBinding(this, state, denied);
       }
       if (failed) return failBinding(this, state, errorAt(failed, "bind", found, port));
+      if (!first?.exclusive) shared.datagrams?.add(this);
       nowBound(this, state);
     });
     return this;
@@ -302,6 +305,7 @@
     const state = running(this);
     state.isClosed = true;
     state.waiting = null;
+    shared.datagrams?.delete(this);
     if (state.handle) host.closeDatagrams(state.handle.id, state.handle.native);
     state.handle = null;
     nextTick(() => this.emit("close"));

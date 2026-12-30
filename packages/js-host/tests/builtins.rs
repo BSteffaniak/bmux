@@ -329,12 +329,11 @@ fn every_module_has_the_names_of_nodes() {
 fn what_would_act_says_what_is_missing() {
     let run = run(r#"
         const { Session, open } = require("inspector");
-        const cluster = require("cluster"), repl = require("repl");
+        const repl = require("repl");
         const { HTTPParser, freeParser } = require("_http_common"), { WASI } = require("wasi");
         for (const act of [
             () => open(), () => new Session().connect(), () => repl.start(), () => new repl.REPLServer(),
             () => require("trace_events").createTracing({ categories: ["node"] }).enable(),
-            () => cluster.fork(), () => new cluster.Worker().send(1),
             () => new WASI({ version: "preview1" }), () => new HTTPParser(), () => freeParser(),
             () => new (require("_stream_wrap"))(), () => { process.report.reportOnSignal = true; },
         ]) {
@@ -351,8 +350,6 @@ fn what_would_act_says_what_is_missing() {
         "repl.start()",
         "repl.REPLServer()",
         "trace_events.Tracing.enable()",
-        "cluster.fork()",
-        "cluster.Worker.send()",
         "wasi.WASI()",
         "_http_common.HTTPParser()",
         "_http_common.freeParser()",

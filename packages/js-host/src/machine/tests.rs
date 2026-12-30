@@ -12,6 +12,7 @@ use bmux_js_resolve::FileKind;
 
 use super::datagrams::{Berth, Datagrams, Group, Options, Setting};
 use super::files::{Change, Copy, Flags, Subject};
+use super::sharing::Guests;
 use super::sockets::{Listener, Listening, Spot};
 use super::tasks::Pool;
 use super::{Failure, Machine};
@@ -142,20 +143,21 @@ fn needed(name: &str) -> Need {
         | "name_servers" | "sending" | "connect_datagrams" | "set_datagrams" | "join_group" => {
             Need::Network
         }
-        "datagrams" | "listen" | "serve" => Need::Listen,
+        "datagrams" | "listen" | "serve" | "share" | "want_shared" | "given_shared" => Need::Listen,
         "make_directory" | "make_directories" | "remove_directory" | "remove_file"
         | "remove_all" | "symbolic_link" | "change" => Need::Write,
         _ => Need::Read,
     }
 }
 
+const LISTENING: Listening = Listening {
+    backlog: 1,
+    ipv6_only: false,
+};
+
 fn listen(machine: &Machine, port: u16) -> Result<Listener, Failure> {
-    let options = Listening {
-        backlog: 1,
-        ipv6_only: false,
-    };
     let spot = Spot::Port(Some(std::net::Ipv4Addr::LOCALHOST.into()), port);
-    machine.listen(&spot, options, Pool::default().signal(1))
+    machine.listen(&spot, LISTENING, Pool::default().signal(1))
 }
 
 fn open_datagrams(machine: &Machine, berth: Berth) -> Result<Datagrams, Failure> {
@@ -280,6 +282,8 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
             Ok(_) => panic!("not denied"),
         }
     }
+    let port = || Spot::Port(Some(std::net::Ipv4Addr::LOCALHOST.into()), 0);
+    let guests = Guests::default();
     let none = Path::new("/closed/none");
     let copy = Copy {
         exclusive: false,
@@ -297,6 +301,12 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
         ),
         ("name_servers", machine.name_servers().unwrap_err()),
         ("listen", why(listen(machine, 0))),
+        ("share", why(machine.share(port(), LISTENING))),
+        ("want_shared", why(machine.want_shared(&guests, &port()))),
+        (
+            "given_shared",
+            why(machine.given_shared(&guests, "", port())),
+        ),
         ("datagrams", why(open_datagrams(machine, bound(0)))),
         ("serve", why(serve(machine, 0))),
         ("open", why(machine.open(none, Flags(0), 0))),
@@ -518,6 +528,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "pipes.rs",
             "resolving.rs",
             "serve.rs",
+            "sharing.rs",
             "signals.rs",
             "socket_files.rs",
             "sockets.rs",

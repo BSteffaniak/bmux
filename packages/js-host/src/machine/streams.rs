@@ -128,9 +128,32 @@ pub enum Door {
     },
     #[cfg(windows)]
     Pipe(paths::Server),
+    /// Others have the same.
+    Shared(Box<Self>),
 }
 
 impl Door {
+    /// One of a socket that others have, too, where sockets of the thread for them are made.
+    pub fn shared(socket: socket2::Socket, is_path: bool) -> io::Result<Self> {
+        #[cfg(unix)]
+        if is_path {
+            let listener = UnixListener::from_std(socket.into())?;
+            return Ok(Self::Shared(Box::new(Self::Unix {
+                made: None,
+                listener,
+            })));
+        }
+        if is_path {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let listener = TcpListener::from_std(socket.into())?;
+        Ok(Self::Shared(Box::new(Self::Tcp(listener))))
+    }
+
+    pub const fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(_))
+    }
+
     pub fn poll_accept(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Stream>> {
         match self {
             Self::Tcp(door) => door
@@ -142,6 +165,7 @@ impl Door {
                 .map_ok(|(stream, _)| Stream::Unix(stream)),
             #[cfg(windows)]
             Self::Pipe(door) => door.poll_accept(cx).map_ok(Stream::Server),
+            Self::Shared(door) => door.poll_accept(cx),
         }
     }
 
@@ -149,6 +173,7 @@ impl Door {
     pub fn address(&self) -> io::Result<Option<SocketAddr>> {
         match self {
             Self::Tcp(door) => door.local_addr().map(Some),
+            Self::Shared(door) => door.address(),
             #[cfg(any(unix, windows))]
             _ => Ok(None),
         }

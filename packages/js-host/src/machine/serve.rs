@@ -61,6 +61,8 @@ pub enum Said {
     Freed(Stream, Option<Box<Session>>, Vec<u8>),
     /// It is closed, by an error or not. This is the last.
     Closed(Option<io::Error>),
+    /// The server has a socket that others have, too, and was closed: no other connection comes.
+    Shut,
 }
 
 /// What the script and the connections of a server share.
@@ -157,9 +159,9 @@ impl Desk {
     ///
     /// All else that is said comes at most once for each connection that is open, or that the
     /// script still hears of, or if the script asks for it: so the queue is bounded.
-    fn poll_room(&self, id: u64, cx: &Context<'_>) -> Poll<()> {
+    fn poll_room(&self, id: u64, most: usize, cx: &Context<'_>) -> Poll<()> {
         let mut queue = lock(&self.said);
-        if queue.said.len() < QUEUE {
+        if queue.said.len() < most {
             return Poll::Ready(());
         }
         queue.waiting.insert(id, cx.waker().clone());
@@ -427,7 +429,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let mut heard = false;
         loop {
             if self.request.is_some() {
-                if self.desk.poll_room(self.id, cx).is_pending() {
+                if self.desk.poll_room(self.id, QUEUE, cx).is_pending() {
                     return heard;
                 }
                 if let Some(request) = self.request.take() {
@@ -583,6 +585,18 @@ struct Door {
     listener: Option<streams::Door>,
     rules: Rules,
     secure: Option<Secure>,
+    /// If the socket is shared, what the clients have that are greeted: who has taken a
+    /// connection has to serve it.
+    last: Option<Arc<Last>>,
+}
+
+/// Says that no other connection comes, when all are gone that had this.
+struct Last(Arc<Desk>);
+
+impl Drop for Last {
+    fn drop(&mut self) {
+        self.0.say(0, Said::Shut);
+    }
 }
 
 /// A connection that nobody has heard of.
@@ -591,6 +605,7 @@ struct Visitor {
     line: Arc<Line>,
     addresses: Addresses,
     rules: Rules,
+    last: Option<Arc<Last>>,
 }
 
 /// Greets a client in TLS; then it is a connection like others.
@@ -606,6 +621,7 @@ async fn greet(
         line,
         addresses,
         rules,
+        last,
     } = visitor;
     let mut handshake = Handshake::new(stream, secure.asks);
     let mut asked = false;
@@ -637,7 +653,7 @@ async fn greet(
         }
     })
     .await;
-    let is_open = lock(&door).listener.is_some();
+    let is_open = last.is_some() || lock(&door).listener.is_some();
     let wire = match done {
         // Nobody hears of those that come after the server closed.
         Ok(Some(())) if is_open => handshake.wire(),
@@ -656,8 +672,9 @@ async fn greet(
         return;
     };
     // (A connection is told of only while there is room.)
-    std::future::poll_fn(|cx| desk.poll_room(id, cx)).await;
+    std::future::poll_fn(|cx| desk.poll_room(id, QUEUE, cx)).await;
     desk.say(id, Said::Open(addresses, Some(Box::new(facts))));
+    drop(last);
     let one = Connection::new(id, wire, line, desk, rules);
     connection(one).await;
 }
@@ -682,12 +699,16 @@ impl Server {
         signal: Signal,
     ) -> io::Result<Self> {
         let address = listener.address()?;
+        let desk = Arc::new(Desk::new(signal));
+        let last = listener
+            .is_shared()
+            .then(|| Arc::new(Last(Arc::clone(&desk))));
         let door = Arc::new(Mutex::new(Door {
             listener: Some(listener),
             rules,
             secure,
+            last,
         }));
-        let desk = Arc::new(Desk::new(signal));
         let accepting = accept(Arc::clone(&door), Arc::clone(&desk), disk::most_open() / 2);
         let task = sockets.worker().spawn(accepting);
         Ok(Self {
@@ -734,10 +755,13 @@ impl Server {
         }
     }
 
-    /// Takes no more connections. The address is free again.
+    /// Takes no more connections. The address is free again. If the socket is shared,
+    /// [`Said::Shut`] follows.
     pub fn close(&self) {
-        let listener = lock(&self.door).listener.take();
-        drop(listener);
+        let mut door = lock(&self.door);
+        let gone = (door.listener.take(), door.last.take());
+        drop(door);
+        drop(gone);
         self.task.abort();
     }
 }
@@ -760,20 +784,22 @@ async fn accept(door: Arc<Mutex<Door>>, desk: Arc<Desk>, most: usize) {
     loop {
         let accepted = std::future::poll_fn(|cx| {
             ready!(desk.poll_fewer(most, cx));
-            ready!(desk.poll_room(ACCEPTS, cx));
+            let is_shared = lock(&door).last.is_some();
+            // (What others could take does not wait here.)
+            ready!(desk.poll_room(ACCEPTS, if is_shared { 1 } else { QUEUE }, cx));
             let mut door = lock(&door);
             let Some(listener) = &mut door.listener else {
                 return Poll::Ready(None);
             };
             let accepted = ready!(listener.poll_accept(cx));
-            let (rules, secure) = (door.rules, door.secure.clone());
+            let (rules, secure, last) = (door.rules, door.secure.clone(), door.last.clone());
             drop(door);
-            Poll::Ready(Some(accepted.map(|stream| (stream, rules, secure))))
+            Poll::Ready(Some(accepted.map(|stream| (stream, rules, secure, last))))
         });
         let error = match accepted.await {
             None => return,
             Some(Err(error)) => error,
-            Some(Ok((stream, rules, secure))) => match stream.addresses() {
+            Some(Ok((stream, rules, secure, last))) => match stream.addresses() {
                 Ok(addresses) => {
                     // (Without it, answers are slower, not wrong.)
                     if let Some(stream) = stream.tcp() {
@@ -786,12 +812,14 @@ async fn accept(door: Arc<Mutex<Door>>, desk: Arc<Desk>, most: usize) {
                             line,
                             addresses,
                             rules,
+                            last,
                         };
                         let (desk, door) = (Arc::clone(&desk), Arc::clone(&door));
                         drop(spawn(greet(visitor, stream, secure, desk, door)));
                         continue;
                     }
                     desk.say(id, Said::Open(addresses, None));
+                    drop(last);
                     let stream = Wire::Plain(stream);
                     let one = Connection::new(id, stream, line, Arc::clone(&desk), rules);
                     drop(spawn(connection(one)));
@@ -1089,6 +1117,7 @@ mod tests {
             listener: Some(listener),
             rules: site.rules,
             secure: None,
+            last: None,
         }));
         site.worker.spawn(accept(door, Arc::clone(&site.desk), 2));
         let address = site.listener.local_addr().unwrap();

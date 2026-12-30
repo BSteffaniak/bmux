@@ -25,6 +25,8 @@
   const FULL = 128 * 1024;
   // How long the end of a program waits for that of its channel, in milliseconds.
   const WAIT = 200;
+  // What `cluster` needs of a channel is under this.
+  const kOwn = Symbol("channel");
   // Messages of Node itself, which scripts do not see.
   const OWN = /^NODE_./;
 
@@ -188,7 +190,12 @@
       if (typeof message?.cmd === "string" && OWN.test(message.cmd)) {
         // A socket came along that nobody takes. Else no message would follow.
         if (message.cmd === "NODE_HANDLE") write({ cmd: "NODE_HANDLE_NACK" });
-        else nextTick(() => target.emit("internalMessage", message, undefined));
+        else {
+          nextTick(() => {
+            own.hear?.(message);
+            target.emit("internalMessage", message, undefined);
+          });
+        }
         return true;
       }
       const weight = bytes.length + EACH;
@@ -219,10 +226,10 @@
       if (callback) callback(error);
       else target.emit("error", error);
     };
-    // Whether there is room for more.
-    function write(message, callback) {
+    // Whether there is room for more. (`guest` is a socket that goes along.)
+    function write(message, callback, guest) {
       let bytes = messages.write(message), isWaiting = true;
-      if (next === queue.length) {
+      if (guest === undefined && next === queue.length) {
         const written = host.writeNow(writer, bytes);
         if (written === bytes.length) {
           if (callback) nextTick(callback, null);
@@ -231,13 +238,13 @@
         if (written > 0) bytes = bytes.subarray(written);
         else isWaiting = false;
       }
-      queue.push({ bytes, callback, isWaiting });
+      queue.push({ bytes, callback, isWaiting, guest });
       waiting += bytes.length;
       if (queue.length - next === 1) writeNext();
       return waiting < FULL;
     }
     function writeNext() {
-      const { bytes, callback, isWaiting } = queue[next];
+      const { bytes, callback, isWaiting, guest } = queue[next];
       later.write((error, result) => {
         // (What was closed told all of them.)
         if (!isOpen) return;
@@ -251,7 +258,7 @@
         // As in Node, what had to wait is not told that the other end is gone by now.
         if (error && !isWaiting) failed(error, callback);
         else callback?.(null);
-      }, writer, bytes);
+      }, writer, bytes, guest);
     }
 
     // ---------- the end ----------
@@ -282,10 +289,25 @@
       close();
     }
 
+    let isKept = keeps, holds = 0;
+    function settle() {
+      keeps = isKept || holds > 0;
+      if (reading !== null) host.keep(reading, keeps);
+    }
     const control = new Control((keep) => {
-      keeps = keep;
-      if (reading !== null) host.keep(reading, keep);
+      isKept = keep;
+      settle();
     });
+    const own = {
+      reader, hear: undefined,
+      post: write,
+      // The program goes on as long as somebody holds it.
+      hold(holds_) {
+        holds += holds_ ? 1 : -1;
+        settle();
+      },
+    };
+    defineProperty(target, kOwn, { value: own, configurable: true });
     target.channel = control;
     target.send = function (message, handle, options, callback) {
       if (typeof handle === "function") [handle, options, callback] = [undefined, undefined, handle];
@@ -347,5 +369,5 @@
     process.on("removeListener", (name) => { if (isOfIt(name)) control.unrefCounted(); });
   }
 
-  return { connect, join };
+  return { connect, join, kOwn };
 })

@@ -523,6 +523,17 @@ impl Host {
     /// like.
     pub fn connect(&mut self, channel: Channel) {
         self.state.channel.replace(Some(channel));
+        // A worker of `cluster` shares its ports, whether its script knows of that or not.
+        let process = self.process.clone();
+        let _ = self.guarded(|rt, state| {
+            let env = rt.key("env");
+            let env = rt.get_v(&process.value(), env)?;
+            let id = rt.key("NODE_UNIQUE_ID");
+            if !matches!(rt.get_v(&env, id)?, Value::Undefined) {
+                state.builtin(rt, "cluster")?;
+            }
+            Ok(())
+        });
     }
 
     /// The signals that the script listens for, for a program with a prompt. That has to see to

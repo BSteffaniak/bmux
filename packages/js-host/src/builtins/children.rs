@@ -14,6 +14,8 @@ use crate::host::State;
 use crate::machine::channel::{Channel, Messages};
 use crate::machine::children::{Bounds, Broken, Child, End, KILL, Leads, Pipe, Plan, Started};
 use crate::machine::files::error_number;
+#[cfg(unix)]
+use crate::machine::sharing::Shared;
 use crate::machine::tasks::Reply;
 
 /// How many arguments [`plan`] reads.
@@ -283,14 +285,24 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
             #[allow(clippy::cast_precision_loss)] // No array is that long.
             Ok(Value::Number(count as f64))
         });
-        // `(pipe, bytes)`
+        // `(pipe, bytes, shared or undefined)`: with the socket along, on Unix.
         define.elsewhere(
             "write",
             |rt, state, args| {
                 let bytes = copied(rt, args.get(1))?;
                 rt.want_room(bytes.len())?;
+                #[cfg(unix)]
+                let guest = match (state.held.get::<Shared>(rt, args.get(2)))
+                    .map(|shared| shared.guest())
+                    .transpose()
+                {
+                    Ok(guest) => guest.flatten(),
+                    Err(error) => return Ok(Err(error.into())),
+                };
+                #[cfg(not(unix))]
+                let guest = None;
                 Ok(Ok(on_pipe(rt, state, args, move |pipe, reply| {
-                    pipe.write(bytes, reply);
+                    pipe.write(bytes, guest, reply);
                 })))
             },
             nothing,

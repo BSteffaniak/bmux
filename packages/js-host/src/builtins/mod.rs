@@ -122,6 +122,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/wire", include_str!("internal/wire.js")),
     ("internal/keys", include_str!("internal/keys.js")),
     ("internal/lines", include_str!("internal/lines.js")),
+    ("internal/leaving", include_str!("internal/leaving.js")),
     ("internal/look-up", include_str!("internal/look-up.js")),
     ("internal/resolver", include_str!("internal/resolver.js")),
     ("internal/messages", include_str!("internal/messages.js")),

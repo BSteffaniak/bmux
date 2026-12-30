@@ -22,6 +22,7 @@ use switchy_async::net::{TcpListener, TcpStream};
 use switchy_async::net_runtime::task::JoinHandle;
 use switchy_async::net_runtime::time::sleep;
 
+use super::sharing::Shared;
 use super::streams::{Addresses, Door, Stream, Way};
 use super::tasks::{Reply, Signal};
 use super::worker::Worker;
@@ -154,17 +155,7 @@ impl Sockets {
 
     /// Opens a port of `address`, or of all if there is none.
     pub fn door(&self, address: Option<IpAddr>, port: u16, options: Listening) -> io::Result<Door> {
-        let listen = |address: IpAddr| listener(SocketAddr::new(address, port), options);
-        let socket = match address {
-            Some(address) => listen(address)?,
-            // As Node: the addresses of both kinds, if the system has the newer one.
-            None => match listen(Ipv6Addr::UNSPECIFIED.into()) {
-                Err(error) if error.kind() != io::ErrorKind::AddrInUse => {
-                    listen(Ipv4Addr::UNSPECIFIED.into()).map_err(|_| error)?
-                }
-                listener => listener?,
-            },
-        };
+        let socket = open_port(address, port, options)?;
         self.worker
             .within(|| TcpListener::from_std(socket.into()))
             .map(Door::Tcp)
@@ -188,6 +179,25 @@ impl Sockets {
     }
 }
 
+/// The socket of a port of `address`, or of all if there is none.
+pub fn open_port(
+    address: Option<IpAddr>,
+    port: u16,
+    options: Listening,
+) -> io::Result<socket2::Socket> {
+    let listen = |address: IpAddr| listener(SocketAddr::new(address, port), options);
+    if let Some(address) = address {
+        return listen(address);
+    }
+    // As Node: the addresses of both kinds, if the system has the newer one.
+    match listen(Ipv6Addr::UNSPECIFIED.into()) {
+        Err(error) if error.kind() != io::ErrorKind::AddrInUse => {
+            listen(Ipv4Addr::UNSPECIFIED.into()).map_err(|_| error)
+        }
+        listener => listener,
+    }
+}
+
 /// How a server listens.
 #[derive(Clone, Copy, Debug)]
 pub struct Listening {
@@ -198,11 +208,13 @@ pub struct Listening {
 }
 
 /// Where a server listens.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Spot {
     /// On a port of an address, or of all if there is none.
     Port(Option<IpAddr>, u16),
     Path(PathBuf, Modes),
+    /// With a socket that others have, too.
+    Shared(Rc<Shared>),
 }
 
 /// What everybody may do with the path of a server. Without, that is what the system says.
@@ -243,7 +255,9 @@ impl Waiting {
         let Some(door) = &mut self.door else {
             return Poll::Ready(None);
         };
-        if self.accepted.len() >= QUEUE {
+        // (What others could take does not wait here.)
+        let most = if door.is_shared() { 1 } else { QUEUE };
+        if self.accepted.len() >= most {
             self.room = Some(cx.waker().clone());
             return Poll::Pending;
         }
@@ -287,6 +301,19 @@ impl Listener {
     /// `None` if it has a path.
     pub const fn address(&self) -> Option<SocketAddr> {
         self.address
+    }
+
+    /// Takes no more connections. Returns those that nobody has seen yet, which are lost for others
+    /// that share the socket.
+    pub fn shut(&self) -> Vec<Socket> {
+        let mut waiting = lock(&self.waiting);
+        let (door, accepted) = (waiting.door.take(), std::mem::take(&mut waiting.accepted));
+        drop(waiting);
+        drop(door);
+        let sockets = accepted.into_iter();
+        sockets
+            .map(|stream| self.sockets.socket_of(Some(stream)))
+            .collect()
     }
 
     /// The connection that came first.

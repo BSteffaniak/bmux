@@ -1,0 +1,242 @@
+//! `cluster`: programs that share their ports.
+//!
+//! `cluster_cases.txt` holds what all scripts begin with, and scripts, which are the primary program
+//! and its workers, with what Node 24 prints for them.
+#![cfg(any(unix, windows))]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // The files and processes of tests.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use bmux_test_tmp::FixtureDir;
+
+const CASES: &str = include_str!("cluster_cases.txt");
+
+/// A directory that is gone after the test.
+struct Directory(FixtureDir);
+
+impl Directory {
+    fn new(name: &str) -> Self {
+        let name = format!("bmux-js-cluster-{name}-{}", std::process::id());
+        Self(FixtureDir::create(&name).unwrap())
+    }
+
+    fn file(&self, code: &str) -> PathBuf {
+        let path = self.0.path().join("case.js");
+        let cases = CASES.replace("\r\n", "\n");
+        let (tools, _) = cases.split_once("### ").unwrap();
+        std::fs::write(&path, format!("{tools}{code}")).unwrap();
+        path
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = self.0.remove();
+    }
+}
+
+/// What `code` prints, errors last.
+fn run(directory: &Directory, args: &[&str], code: &str) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bmux-js"));
+    command.args(args).arg(directory.file(code));
+    command
+        .stdin(Stdio::null())
+        .env("NO_COLOR", "1")
+        .env("NODE_NO_WARNINGS", "1")
+        .env_remove("NODE_CLUSTER_SCHED_POLICY")
+        .env("TMPDIR", bmux_test_tmp::root());
+    let output = command.output().unwrap();
+    let texts = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));
+    texts.concat().replace("\r\n", "\n")
+}
+
+#[test]
+fn workers_do_what_those_of_node_do() {
+    let directory = Directory::new("cases");
+    let mut failed = String::new();
+    for case in CASES.replace("\r\n", "\n").split("### ").skip(1) {
+        let (name, rest) = case.split_once('\n').unwrap();
+        // The system there does not send signals, but ends programs.
+        if cfg!(windows) && name == "how workers end" {
+            continue;
+        }
+        let (code, expected) = rest.split_once("---\n").unwrap();
+        let found = run(&directory, &[], code);
+        if found != expected {
+            writeln!(failed, "{name}\nexpected:\n{expected}found:\n{found}").unwrap();
+        }
+    }
+    assert!(failed.is_empty(), "{failed}");
+}
+
+/// Clients ask all the time, each over a connection of its own, while workers end and others start:
+/// each gets its answer, and all the workers of the beginning answer some.
+///
+/// Who works for a moment on each request is asked less than others, so that all come to it.
+const LOAD: &str = r#"
+if (isPrimary) {
+  const HOW = process.argv[2], WORKERS = 4, CLIENTS = 24, ROUNDS = 6;
+  const answers = new Map(), errors = [], early = new Set();
+  let port, isOver = false, asked = 0;
+  const start = async () => {
+    const one = cluster.fork({ HOW, PORT: port });
+    await told(one, "listening");
+    return one;
+  };
+  const ask = () => new Promise((done) => {
+    let text = "";
+    const failed = (error) => { errors.push(error.code ?? error.message); done(); };
+    const heard = (piece) => { text += piece; };
+    const ended = () => {
+      if (!/^\d+$/.test(text)) errors.push(`answer '${text}'`);
+      answers.set(text, (answers.get(text) ?? 0) + 1);
+      done();
+    };
+    if (HOW === "net") net.connect(port, "127.0.0.1").setEncoding("utf8").on("data", heard).on("end", ended).on("error", failed);
+    else http.get({ port, host: "127.0.0.1", agent: false }, (response) => response.setEncoding("utf8").on("data", heard).on("end", ended).on("error", failed)).on("error", failed);
+  });
+  (async () => {
+    // One that is free.
+    const free = net.createServer();
+    ({ port } = await listen(free, 0, "127.0.0.1"));
+    free.close();
+    await told(free, "close");
+    const workers = [];
+    while (workers.length < WORKERS) workers.push(await start());
+    const clients = Array.from({ length: CLIENTS }, async () => {
+      while (!isOver) {
+        asked++;
+        await ask();
+      }
+    });
+    const first = workers.map((one) => `${one.id}`);
+    while (!first.every((id) => answers.has(id))) await new Promise((done) => { setTimeout(done, 5); });
+    for (let i = 0; i < ROUNDS; i++) {
+      const next = await start(), old = workers.shift();
+      workers.push(next);
+      old.disconnect();
+      const [code] = await told(old, "exit");
+      if (code !== 0) errors.push(`exit ${code}`);
+      while (!answers.has(`${next.id}`)) await new Promise((done) => { setTimeout(done, 5); });
+    }
+    isOver = true;
+    await Promise.all(clients);
+    const count = [...answers.values()].reduce((all, one) => all + one, 0);
+    log(answers.size, count === asked, errors);
+    cluster.disconnect();
+  })();
+} else {
+  const work = () => { const end = Date.now() + 2; while (Date.now() < end); };
+  const port = Number(process.env.PORT);
+  if (process.env.HOW === "net") net.createServer((client) => { work(); client.end(`${worker.id}`); }).listen(port, "127.0.0.1");
+  else http.createServer((request, response) => { work(); response.end(`${worker.id}`); }).listen(port, "127.0.0.1");
+}
+"#;
+
+#[test]
+fn no_connection_is_lost_while_workers_change() {
+    for how in ["net", "http"] {
+        let directory = Directory::new(how);
+        let code = LOAD.replace("process.argv[2]", &format!("'{how}'"));
+        assert_eq!(run(&directory, &[], &code), "10 true []\n", "{how}");
+    }
+}
+
+#[test]
+fn who_asks_for_turns_is_told_once() {
+    let directory = Directory::new("policy");
+    let code = "
+        cluster.schedulingPolicy = cluster.SCHED_NONE;
+        process.on('warning', ({ message }) => log(message));
+        cluster.schedulingPolicy = cluster.SCHED_RR;
+        cluster.schedulingPolicy = cluster.SCHED_RR;
+        log(cluster.schedulingPolicy === cluster.SCHED_NONE);
+    ";
+    let found = run(&directory, &[], code);
+    let expected = "true\ncluster.SCHED_RR is not available in bmux js: the workers take \
+                    connections by themselves, as with cluster.SCHED_NONE.\n";
+    assert_eq!(found, expected);
+}
+
+/// The worker is restricted as the primary program is, and neither listens where it may not.
+#[test]
+fn a_restricted_run_listens_where_it_may() {
+    let directory = Directory::new("access");
+    let code = "
+        if (isPrimary) {
+          cluster.on('listening', () => log('listens'));
+          cluster.fork().on('message', (message) => log(...message));
+        } else {
+          net.createServer().on('error', (error) => {
+            process.send([error.code, error.permission]);
+            process.disconnect();
+          }).listen(0, '127.0.0.1');
+        }
+    ";
+    let args = ["--permission", "--allow-fs-read=*", "--allow-child-process"];
+    assert_eq!(run(&directory, &args, code), "ERR_ACCESS_DENIED Listen\n");
+}
+
+/// Two workers at a path, whose file goes with the last of them.
+#[cfg(unix)]
+#[test]
+fn workers_share_a_path() {
+    let directory = Directory::new("path");
+    let code = r#"
+        const path = `${__dirname}/s`;
+        if (isPrimary) {
+          (async () => {
+            const [one, two] = [cluster.fork(), cluster.fork()];
+            await Promise.all([one, two].map((it) => told(it, "listening").then(([address]) => log(address.addressType, address.address === path))));
+            one.disconnect();
+            await told(one, "exit");
+            net.connect(path).setEncoding("utf8").on("data", async (text) => {
+              log(text);
+              two.disconnect();
+              await told(two, "exit");
+              log(fs.existsSync(path));
+            });
+          })();
+        } else net.createServer((client) => client.end(`${worker.id}`)).listen(path);
+    "#;
+    assert_eq!(run(&directory, &[], code), "-1 true\n-1 true\n2\nfalse\n");
+}
+
+/// A worker cannot have the primary program open ports without end.
+#[test]
+fn a_worker_has_only_so_many_ports() {
+    let directory = Directory::new("most");
+    let code = "
+        if (isPrimary) {
+          cluster.fork().on('message', (message) => log(message));
+          return;
+        }
+        let count = 0;
+        const more = () => net.createServer().on('error', (error) => {
+          process.send(['EMFILE'].includes(error.code) && count <= 1024 ? 'no more' : `${error.code} ${count}`);
+          process.disconnect();
+        }).listen(0, '127.0.0.1', () => { count++; more(); });
+        more();
+    ";
+    assert_eq!(run(&directory, &[], code), "no more\n");
+}
+
+/// Sockets of `dgram` are the worker's own, and do not hold it up when it leaves.
+#[test]
+fn a_worker_that_leaves_closes_its_sockets() {
+    let directory = Directory::new("datagrams");
+    let code = "
+        if (isPrimary) {
+          const one = cluster.fork();
+          one.on('message', () => one.disconnect());
+          one.on('exit', (code) => log('exit', code));
+        } else {
+          const socket = require('dgram').createSocket('udp4');
+          socket.on('close', () => log('closed'));
+          socket.bind(0, '127.0.0.1', () => process.send(1));
+        }
+    ";
+    assert_eq!(run(&directory, &[], code), "closed\nexit 0\n");
+}

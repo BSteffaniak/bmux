@@ -23,6 +23,9 @@ use switchy_process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus,
 
 use super::channel::{Channel, Messages};
 use super::disk::Handle;
+#[cfg(unix)]
+use super::sharing;
+use super::sharing::{Guest, Guests};
 use super::tasks::Reply;
 
 /// The threads here do next to nothing.
@@ -246,9 +249,9 @@ enum Side {
     In(Arc<ChildStdin>),
     Out(ChildStdout),
     Err(ChildStderr),
-    /// A channel, which goes both ways.
+    /// A channel, which goes both ways, and what comes over it along with bytes.
     #[cfg(unix)]
-    Channel(Arc<UnixStream>),
+    Channel(Arc<UnixStream>, Arc<Guests>),
     /// The two pipes that are one.
     #[cfg(windows)]
     Reader(io::PipeReader),
@@ -268,7 +271,7 @@ impl Side {
                 Self::Out(pipe) => pipe.read(&mut piece),
                 Self::Err(pipe) => pipe.read(&mut piece),
                 #[cfg(unix)]
-                Self::Channel(socket) => (&**socket).read(&mut piece),
+                Self::Channel(socket, guests) => guests.read(socket, &mut piece),
                 #[cfg(windows)]
                 Self::Reader(pipe) => pipe.read(&mut piece),
                 #[cfg(windows)]
@@ -291,8 +294,13 @@ impl Side {
         }
     }
 
-    /// Writes all of it.
-    fn write(&mut self, mut bytes: &[u8], quit: &AtomicBool) -> io::Result<()> {
+    /// Writes all of it, with `guest` along.
+    fn write(
+        &mut self,
+        mut bytes: &[u8],
+        #[cfg_attr(not(unix), allow(unused_mut, unused_variables))] mut guest: Guest,
+        quit: &AtomicBool,
+    ) -> io::Result<()> {
         #[cfg(windows)]
         let mut tries = 0;
         while !bytes.is_empty() {
@@ -300,7 +308,10 @@ impl Side {
             let written = match self {
                 Self::In(pipe) => (&**pipe).write(bytes),
                 #[cfg(unix)]
-                Self::Channel(socket) => (&**socket).write(bytes),
+                Self::Channel(socket, _) => guest.as_ref().map_or_else(
+                    || (&**socket).write(bytes),
+                    |guest| sharing::write_with(socket, bytes, guest),
+                ),
                 #[cfg(windows)]
                 Self::Writer(pipe) => (&**pipe).write(bytes),
                 _ => return Err(io::ErrorKind::Unsupported.into()),
@@ -314,6 +325,9 @@ impl Side {
                 }
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(count) => {
+                    // It went with the first of them.
+                    #[cfg(unix)]
+                    drop(guest.take());
                     bytes = bytes.get(count..).unwrap_or_default();
                     #[cfg(windows)]
                     (tries = 0);
@@ -338,8 +352,8 @@ impl Side {
                 Self::In(pipe) => PollFd::new(pipe, PollFlags::OUT),
                 Self::Out(pipe) => PollFd::new(pipe, PollFlags::IN),
                 Self::Err(pipe) => PollFd::new(pipe, PollFlags::IN),
-                Self::Channel(socket) if writes => PollFd::new(&**socket, PollFlags::OUT),
-                Self::Channel(socket) => PollFd::new(&**socket, PollFlags::IN),
+                Self::Channel(socket, _) if writes => PollFd::new(&**socket, PollFlags::OUT),
+                Self::Channel(socket, _) => PollFd::new(&**socket, PollFlags::IN),
             };
             let ready = poll(&mut [file], Some(&moment));
             if quit.load(Ordering::Relaxed) {
@@ -373,7 +387,7 @@ fn is_passing(error: &io::Error) -> bool {
 
 enum Job {
     Read(Reply<Vec<u8>>),
-    Write(Vec<u8>, Reply<()>),
+    Write(Vec<u8>, Guest, Reply<()>),
     WriteUnheard(Vec<u8>),
 }
 
@@ -404,6 +418,8 @@ pub struct Pipe {
     direct: Option<Direct>,
     /// How many pieces the thread has yet to write.
     unwritten: Arc<AtomicUsize>,
+    /// Of a channel: what may come along with bytes.
+    pub guests: Arc<Guests>,
 }
 
 impl Pipe {
@@ -411,7 +427,7 @@ impl Pipe {
         let direct = match &side {
             Side::In(pipe) if gives_up(pipe) => Some(Direct::In(Arc::clone(pipe))),
             #[cfg(unix)]
-            Side::Channel(socket) => Some(Direct::Channel(Arc::clone(socket))),
+            Side::Channel(socket, _) => Some(Direct::Channel(Arc::clone(socket))),
             // Else the last message before the end would be lost, which its thread has yet to write.
             #[cfg(windows)]
             Side::Writer(pipe) if super::channel::wait_no_longer(pipe).is_ok() => {
@@ -419,11 +435,17 @@ impl Pipe {
             }
             _ => None,
         };
+        let guests = match &side {
+            #[cfg(unix)]
+            Side::Channel(_, guests) => Arc::clone(guests),
+            _ => Arc::default(),
+        };
         Self {
             state: RefCell::new(Use::Idle(side)),
             quit: Arc::default(),
             direct,
             unwritten: Arc::default(),
+            guests,
         }
     }
 
@@ -431,7 +453,7 @@ impl Pipe {
     #[cfg(unix)]
     pub fn both(channel: Channel) -> [Self; 2] {
         let socket = Arc::new(channel.socket);
-        [Arc::clone(&socket), socket].map(|socket| Self::new(Side::Channel(socket)))
+        [Arc::clone(&socket), socket].map(|socket| Self::new(Side::Channel(socket, Arc::default())))
     }
 
     #[cfg(windows)]
@@ -451,10 +473,10 @@ impl Pipe {
         self.ask(Job::Read(reply));
     }
 
-    /// Writes all of it.
-    pub fn write(&self, bytes: Vec<u8>, reply: Reply<()>) {
+    /// Writes all of it, with `guest` along if it is a channel.
+    pub fn write(&self, bytes: Vec<u8>, guest: Guest, reply: Reply<()>) {
         self.unwritten.fetch_add(1, Ordering::Relaxed);
-        self.ask(Job::Write(bytes, reply));
+        self.ask(Job::Write(bytes, guest, reply));
     }
 
     /// Writes what there is room for now and returns how much that was: nothing while something
@@ -529,14 +551,14 @@ fn serve(mut side: Side, jobs: &Receiver<Job>, quit: &AtomicBool, unwritten: &At
     for job in jobs {
         match job {
             Job::Read(reply) => reply.send(side.read(quit)),
-            Job::Write(bytes, reply) => {
-                let written = side.write(&bytes, quit);
+            Job::Write(bytes, guest, reply) => {
+                let written = side.write(&bytes, guest, quit);
                 // Before the script hears of it and writes more.
                 unwritten.fetch_sub(1, Ordering::Release);
                 reply.send(written);
             }
             Job::WriteUnheard(bytes) => {
-                let _ = side.write(&bytes, quit);
+                let _ = side.write(&bytes, None, quit);
                 unwritten.fetch_sub(1, Ordering::Release);
             }
         }
@@ -545,6 +567,12 @@ fn serve(mut side: Side, jobs: &Receiver<Job>, quit: &AtomicBool, unwritten: &At
 
 /// Starts of programs come one after another: see [`super::channel::open`].
 static STARTS: Mutex<()> = Mutex::new(());
+
+/// Holds up the starts of programs, which would inherit what is open for a moment.
+#[cfg(target_vendor = "apple")]
+pub(super) fn alone() -> MutexGuard<'static, ()> {
+    locked(&STARTS)
+}
 
 /// Starts a program. `file` gives a file for each of its streams that leads to one.
 pub(super) fn start(plan: &Plan, file: impl Fn(i32) -> io::Result<Handle>) -> io::Result<Started> {
@@ -802,7 +830,7 @@ impl Started {
         if let Some(mut to) = to {
             let quit = Arc::clone(&quits.0);
             // That it reads no more is no error.
-            help(Box::new(move || drop(to.write(&input, &quit))))?;
+            help(Box::new(move || drop(to.write(&input, None, &quit))))?;
         }
         let mut whole = Whole {
             written: [&out, &err].map(|side| side.as_ref().map(|_| Vec::new())),
