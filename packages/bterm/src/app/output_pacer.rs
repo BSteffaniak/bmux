@@ -13,6 +13,9 @@ const CALLBACK_LATE: Duration = Duration::from_millis(250);
 /// How often a window whose compositor asks for nothing shows a frame all the same: were the
 /// compositor's answer lost, the window would otherwise never change again.
 const CALLBACK_LOST: Duration = Duration::from_secs(1);
+/// How seldom it does so in the end. Each such frame asks for an answer anew, so the longer
+/// none comes, the surer it is that nobody sees the window, and each costs as much as any other.
+const CALLBACK_LOST_AT_MOST: Duration = Duration::from_secs(10);
 
 /// How long a compositor is silent before the attachment is told that the window is hidden, and
 /// so stops what moves by itself: a compositor that was only busy is not to make it stutter.
@@ -113,7 +116,9 @@ impl OutputPacer {
             return (!self.told_covered).then_some(refused + CALLBACK_LOST);
         }
         let since = self.silent_since().filter(|_| !self.covered)?;
-        Some(self.shown.map_or(since, |shown| shown.max(since)) + CALLBACK_LOST)
+        let last = self.shown.map_or(since, |shown| shown.max(since));
+        let silence = last.saturating_duration_since(since);
+        Some(last + silence.clamp(CALLBACK_LOST, CALLBACK_LOST_AT_MOST))
     }
 
     /// What to do with new output at `now`. It is `limited` to the display's rate where frames
@@ -351,6 +356,32 @@ mod tests {
         // What the window system says itself holds at once.
         pacer.note(&PlatformEvent::Occluded(true), None, last + ms(9_001));
         assert!(pacer.surely_hidden(last + ms(9_001)));
+    }
+
+    /// Output keeps coming in a window that a Wayland compositor no longer shows.
+    #[test]
+    fn a_window_that_stays_silent_is_drawn_ever_less_often_until_it_is_seen() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        pacer.shown(start, FRAME, true);
+        let mut shown = Vec::new();
+        for at in (0..60_000).step_by(100).map(ms) {
+            pacer.note(&PlatformEvent::Wake, Some(start), start + at);
+            match pacer.turn(start + at, true) {
+                Turn::Show if at >= CALLBACK_LATE => {
+                    pacer.shown(start + at, FRAME, true);
+                    shown.push(at.as_secs());
+                }
+                Turn::Discard => pacer.discarded(start + at),
+                _ => {}
+            }
+        }
+        assert_eq!(shown, [1, 2, 4, 8, 16, 26, 36, 46, 56]);
+        // Seen again, it shows what it missed at once.
+        let back = start + ms(60_000);
+        assert!(pacer.note(&PlatformEvent::FrameShown, None, back));
+        assert!(pacer.take_outdated());
+        assert_eq!(pacer.turn(back, true), Turn::Show);
     }
 
     #[test]
@@ -641,9 +672,9 @@ mod tests {
         assert!(pacer.note(&PlatformEvent::FrameShown, None, answered));
         assert!(pacer.take_outdated());
         assert_eq!(pacer.turn(answered, true), Turn::Show);
-        // Without one, a frame a second is shown, though the first is still unanswered.
+        // Without one, a frame is shown now and then, though the first is still unanswered.
         pacer.shown(answered, FRAME, true);
-        for second in 1..4 {
+        for second in [1, 2, 4] {
             let now = answered + CALLBACK_LOST * second;
             assert!(!pacer.note(&wake, Some(answered), now));
             assert_eq!(pacer.turn(now, true), Turn::Show);
@@ -651,7 +682,7 @@ mod tests {
             assert_eq!(pacer.turn(now + ms(1), true), Turn::Discard);
         }
         // Focus says that it is seen, for a while.
-        let pointed = answered + CALLBACK_LOST * 4;
+        let pointed = answered + CALLBACK_LOST * 5;
         assert!(pacer.note(&PlatformEvent::Focused(true), Some(answered), pointed));
         assert!(!pacer.hidden(pointed + ms(100)));
         assert!(pacer.hidden(pointed + CALLBACK_LATE));
