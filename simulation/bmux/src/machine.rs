@@ -31,7 +31,8 @@ const VOLATILE: [&str; 2] = ["/run", "/tmp"];
 /// How long a command may take.
 const COMMAND: Duration = Duration::from_mins(5);
 /// The environment of a login on the machine.
-const LOGIN: [(&str, &str); 6] = [
+const LOGIN: [(&str, &str); 7] = [
+    ("COLORTERM", "truecolor"),
     ("HOME", HOME),
     ("LANG", "en_US.UTF-8"),
     ("PATH", "/usr/local/bin:/usr/bin:/bin"),

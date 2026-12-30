@@ -148,7 +148,7 @@ struct ThemePreview {
     original: LiveTheme,
     displayed: ResolvedTheme,
     owners: BTreeSet<String>,
-    expires_at: std::time::Instant,
+    expires_at: switchy_time::Instant,
 }
 
 /// What a theme body runs with: the host services of the invocation that
@@ -289,9 +289,9 @@ impl Drop for DetachTask {
 struct ThemeView {
     selection: switchy_async::sync::Mutex<Option<LiveTheme>>,
     preview: std::sync::Arc<switchy_async::sync::Mutex<Option<ThemePreview>>>,
-    preview_sequence: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    recovery_required: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    refreshed_settings: std::sync::Mutex<Option<bmux_toml::Value>>,
+    preview_sequence: std::sync::Arc<switchy_thread::sync::atomic::AtomicU64>,
+    recovery_required: std::sync::Arc<switchy_thread::sync::atomic::AtomicBool>,
+    refreshed_settings: switchy_thread::sync::Mutex<Option<bmux_toml::Value>>,
     /// The plugin's external settings providers, shared by every view
     /// (`providers` documents their global semantics).
     providers: std::sync::Arc<providers::ExternalProviders>,
@@ -366,7 +366,7 @@ impl ThemeView {
     fn check_recovery(&self) -> Result<(), String> {
         if self
             .recovery_required
-            .load(std::sync::atomic::Ordering::Acquire)
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
         {
             return Err(
                 "theme rollback failed; restart or repair the theme owner before further operations"
@@ -465,7 +465,7 @@ impl ThemeView {
                 .is_err()
             {
                 self.recovery_required
-                    .store(true, std::sync::atomic::Ordering::Release);
+                    .store(true, switchy_thread::sync::atomic::Ordering::Release);
             }
             return Err(error);
         }
@@ -498,8 +498,8 @@ impl ThemeView {
         let token = self
             .preview_sequence
             .try_update(
-                std::sync::atomic::Ordering::SeqCst,
-                std::sync::atomic::Ordering::SeqCst,
+                switchy_thread::sync::atomic::Ordering::SeqCst,
+                switchy_thread::sync::atomic::Ordering::SeqCst,
                 |value| value.checked_add(1),
             )
             .map_err(|_| "preview sequence exhausted")?
@@ -515,7 +515,7 @@ impl ThemeView {
             displayed: original.resolved.clone(),
             original,
             owners,
-            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            expires_at: switchy_time::Instant::now() + std::time::Duration::from_secs(30),
         });
         drop(preview);
         Ok(token)
@@ -530,11 +530,11 @@ impl ThemeView {
         let active = preview.as_mut().ok_or("no active preview")?;
         if active.owner != owner
             || active.token != token
-            || std::time::Instant::now() >= active.expires_at
+            || switchy_time::Instant::now() >= active.expires_at
         {
             return Err("stale or foreign preview".into());
         }
-        active.expires_at = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        active.expires_at = switchy_time::Instant::now() + std::time::Duration::from_secs(30);
         drop(preview);
         Ok(())
     }
@@ -553,7 +553,7 @@ impl ThemeView {
         let active = preview.as_mut().ok_or("no active preview")?;
         if active.token != token
             || active.owner != owner
-            || std::time::Instant::now() >= active.expires_at
+            || switchy_time::Instant::now() >= active.expires_at
         {
             return Err("stale or foreign preview".into());
         }
@@ -565,7 +565,7 @@ impl ThemeView {
         if let Err(error) = self.apply_theme(host, &theme, &owners).await {
             if let Err(restore) = self.restore_preview(host, &active.original.resolved).await {
                 self.recovery_required
-                    .store(true, std::sync::atomic::Ordering::Release);
+                    .store(true, switchy_thread::sync::atomic::Ordering::Release);
                 return Err(format!("{error}; preview recovery failed: {restore}"));
             }
             *preview = None;
@@ -589,7 +589,7 @@ impl ThemeView {
         let active = preview.as_ref().ok_or("no active preview")?;
         if active.token != token
             || active.owner != owner
-            || std::time::Instant::now() >= active.expires_at
+            || switchy_time::Instant::now() >= active.expires_at
         {
             return Err("stale or foreign preview".into());
         }
@@ -625,14 +625,14 @@ impl ThemeView {
             if let Err(error) = disposal {
                 *preview = None;
                 self.recovery_required
-                    .store(true, std::sync::atomic::Ordering::Release);
+                    .store(true, switchy_thread::sync::atomic::Ordering::Release);
                 return Err(format!(
                     "selection committed, but checkpoint disposal requires recovery: {error}"
                 ));
             }
         } else if let Err(error) = self.restore_preview(host, &active.original.resolved).await {
             self.recovery_required
-                .store(true, std::sync::atomic::Ordering::Release);
+                .store(true, switchy_thread::sync::atomic::Ordering::Release);
             return Err(format!(
                 "theme confirmation failed and checkpoint restoration requires recovery: {error}"
             ));
@@ -656,7 +656,7 @@ impl ThemeView {
             .await
             .inspect_err(|_| {
                 self.recovery_required
-                    .store(true, std::sync::atomic::Ordering::Release);
+                    .store(true, switchy_thread::sync::atomic::Ordering::Release);
             })?;
         *preview = None;
         drop(preview);
@@ -739,7 +739,7 @@ impl ThemeView {
             let restored = self.apply_theme(host, &current.resolved, &owners).await;
             restored.map_err(|restore| {
                 self.recovery_required
-                    .store(true, std::sync::atomic::Ordering::Release);
+                    .store(true, switchy_thread::sync::atomic::Ordering::Release);
                 format!("{error}; recovery failed: {restore}")
             })?;
             return Err(error);
@@ -806,7 +806,7 @@ impl ThemeView {
         if let Err(error) = self.apply_theme(host, &theme, &owners).await {
             if let Err(restore_error) = self.apply_theme(host, &current.resolved, &owners).await {
                 self.recovery_required
-                    .store(true, std::sync::atomic::Ordering::Release);
+                    .store(true, switchy_thread::sync::atomic::Ordering::Release);
                 return Err(format!("{error}; theme recovery failed: {restore_error}"));
             }
             return Err(error);
@@ -1225,7 +1225,7 @@ async fn show_theme(cx: &Call, context: &NativeCommandContext) -> Result<i32, Pl
             |note| format!("theme: {name} ({note})"),
         );
     if context.invocation_source.is_cli() {
-        println!("{message}");
+        switchy_process::println!("{message}");
     }
     cx.set_status_message(message);
     Ok(EXIT_OK)
@@ -1494,7 +1494,9 @@ impl bmux_plugin_sdk::TypedDispatchClient for PickerControl {
 /// runs when the instance is torn down while its attachment stays connected
 /// and can no longer spawn work.
 #[derive(Clone, Default)]
-pub(crate) struct PendingRestores(std::sync::Arc<std::sync::Mutex<BTreeMap<u64, PickerTransport>>>);
+pub(crate) struct PendingRestores(
+    std::sync::Arc<switchy_thread::sync::Mutex<BTreeMap<u64, PickerTransport>>>,
+);
 
 impl PendingRestores {
     fn add(&self, token: u64, transport: PickerTransport) {
@@ -2850,10 +2852,10 @@ fn load_theme_catalog(config_dir_candidates: &[std::path::PathBuf]) -> Vec<Theme
     // so the first candidate overrides fallback directories and bundled defaults.
     for dir in config_dir_candidates.iter().rev() {
         let themes_dir = dir.join("themes");
-        let Ok(read_dir) = std::fs::read_dir(themes_dir) else {
+        let Ok(files) = switchy_fs::sync::read_dir_sorted(themes_dir) else {
             continue;
         };
-        for entry in read_dir.flatten() {
+        for entry in files {
             let path = entry.path();
             if path.extension().and_then(std::ffi::OsStr::to_str) == Some("toml") {
                 load_theme_file(&path, &mut entries);
@@ -2869,7 +2871,7 @@ fn load_theme_file(path: &Path, entries: &mut Vec<ThemeCatalogEntry>) {
     let Some(name) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
         return;
     };
-    let text = match std::fs::read_to_string(path) {
+    let text = match switchy_fs::sync::read_to_string(path) {
         Ok(text) => text,
         Err(error) => {
             warn!(path = %path.display(), %error, "failed reading theme file");
@@ -3268,14 +3270,14 @@ mod tests {
     async fn checked_theme_mismatch_prevents_actual_provider_invocation() {
         use bmux_plugin_sdk::PluginContract;
         // Every provider body that runs reads the explicit default first.
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0));
         let observed = Arc::clone(&calls);
         let router: TestServiceRouter = Arc::new(
             // The test router ABI returns PluginError by value.
             #[allow(clippy::result_large_err)]
             move |_, _, capability, _, _, operation, _| {
                 assert_eq!((capability, operation), ("bmux.storage", "get"));
-                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                observed.fetch_add(1, switchy_thread::sync::atomic::Ordering::SeqCst);
                 encode_service_message(&StorageGetResponse { value: None })
             },
         );
@@ -3308,7 +3310,7 @@ mod tests {
             let result = control_contract::theme_state::v1::dispatch(&plugin, call, context).await;
             assert_eq!(result.is_ok(), accepted, "{result:?}");
             assert_eq!(
-                calls.load(std::sync::atomic::Ordering::SeqCst) > 0,
+                calls.load(switchy_thread::sync::atomic::Ordering::SeqCst) > 0,
                 accepted,
                 "only an accepted frame reaches the provider"
             );
@@ -3649,7 +3651,7 @@ mod tests {
     /// an invocation's host services do once the invocation has returned.
     pub fn routed_services_while(
         captured: Option<TestServiceRouter>,
-        open: Option<Arc<std::sync::atomic::AtomicBool>>,
+        open: Option<Arc<switchy_thread::sync::atomic::AtomicBool>>,
     ) -> bmux_plugin_sdk::PluginHostServices {
         // The test router ABI returns PluginError by value.
         #[allow(clippy::result_large_err)]
@@ -3661,7 +3663,7 @@ mod tests {
                   payload: Vec<u8>| {
                 if open
                     .as_ref()
-                    .is_some_and(|open| !open.load(std::sync::atomic::Ordering::Acquire))
+                    .is_some_and(|open| !open.load(switchy_thread::sync::atomic::Ordering::Acquire))
                 {
                     return Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
                         details: "invocation closed".into(),
@@ -3712,7 +3714,7 @@ mod tests {
     #[switchy_async::test]
     async fn picker_checked_fixture_validates_before_mock_effects() {
         use bmux_plugin_sdk::{HostServiceRequest, PluginContract};
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use switchy_thread::sync::atomic::{AtomicUsize, Ordering};
         let effects = Arc::new(AtomicUsize::new(0));
         let observed = effects.clone();
         let router: TestServiceRouter = Arc::new(
@@ -4726,7 +4728,7 @@ mod tests {
         assert!(
             plugin
                 .recovery_required
-                .load(std::sync::atomic::Ordering::Acquire)
+                .load(switchy_thread::sync::atomic::Ordering::Acquire)
         );
         assert!(plugin.invoke_service(&context).error.is_some());
     }
@@ -4798,7 +4800,7 @@ mod tests {
         assert!(
             !plugin
                 .recovery_required
-                .load(std::sync::atomic::Ordering::Acquire)
+                .load(switchy_thread::sync::atomic::Ordering::Acquire)
         );
         assert_eq!(
             active_runtime_appearance(&context)
@@ -5066,7 +5068,7 @@ mod tests {
         assert!(
             !plugin
                 .recovery_required
-                .load(std::sync::atomic::Ordering::Acquire)
+                .load(switchy_thread::sync::atomic::Ordering::Acquire)
         );
     }
 
@@ -5092,7 +5094,7 @@ mod tests {
                 resolved: original,
             },
             owners: BTreeSet::from(["bmux.decoration".into()]),
-            expires_at: std::time::Instant::now(),
+            expires_at: switchy_time::Instant::now(),
         };
         let calls = Arc::new(Mutex::new(0));
         let observed = calls.clone();
@@ -5161,7 +5163,7 @@ mod tests {
         assert!(
             plugin
                 .recovery_required
-                .load(std::sync::atomic::Ordering::Acquire)
+                .load(switchy_thread::sync::atomic::Ordering::Acquire)
         );
         assert_eq!(
             plugin
@@ -5309,7 +5311,7 @@ mod tests {
         assert!(
             !plugin
                 .recovery_required
-                .load(std::sync::atomic::Ordering::Acquire)
+                .load(switchy_thread::sync::atomic::Ordering::Acquire)
         );
     }
 

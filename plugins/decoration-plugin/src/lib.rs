@@ -34,12 +34,14 @@ mod views;
 pub mod glyphs;
 pub mod scripting;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque, hash_map::DefaultHasher};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, hash_map::DefaultHasher};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
+use switchy_thread::sync::Mutex;
+use switchy_time::Instant;
 
 use arc_swap::ArcSwap;
 use bmux_clients_plugin_api::clients_watching_v1::Watching;
@@ -144,24 +146,24 @@ struct State {
     scene_host: Option<Arc<views::SceneHost>>,
     /// Revision source shared by every view runtime of one plugin instance,
     /// so a connection's replacement lifetime never reuses a revision.
-    scene_revisions: Arc<std::sync::atomic::AtomicU64>,
+    scene_revisions: Arc<switchy_thread::sync::atomic::AtomicU64>,
     hook_scope: u64,
     /// Per-pane overrides. Panes without an override fall through to
     /// [`State::default_border`].
-    panes: HashMap<Uuid, PaneDecoration>,
+    panes: BTreeMap<Uuid, PaneDecoration>,
     /// Per-surface live geometry observed from the attach runtime.
     ///
     /// Keys are attach surface ids, not pane ids. Tiled pane surfaces usually use
     /// the pane id as their surface id, but floating panes have distinct surface
     /// ids while still pointing at a pane-backed PTY.
-    geometry: HashMap<Uuid, PaneGeometry>,
+    geometry: BTreeMap<Uuid, PaneGeometry>,
     /// Visible pane-backed surface ids in attach layout order. Target selectors
     /// use this for stable visible-index matching and script payload ordering.
     visible_surface_order: Vec<Uuid>,
     /// Per-pane focus/zoom/lifecycle. Kept separate from
     /// `panes` (style) so mutators don't have to allocate a
     /// `PaneDecoration` row just to flip a focus bit.
-    activity: HashMap<Uuid, PaneActivity>,
+    activity: BTreeMap<Uuid, PaneActivity>,
     /// Global default, used for any pane without a specific override.
     /// `BorderStyle` has `@default ascii` in the BPDL schema, so
     /// `BorderStyle::default()` yields `BorderStyle::Ascii`.
@@ -286,9 +288,9 @@ impl State {
 
 #[derive(Clone, Debug)]
 struct DecorationReadModel {
-    panes: HashMap<Uuid, PaneDecoration>,
-    geometry: HashMap<Uuid, PaneGeometry>,
-    activity: HashMap<Uuid, PaneActivity>,
+    panes: BTreeMap<Uuid, PaneDecoration>,
+    geometry: BTreeMap<Uuid, PaneGeometry>,
+    activity: BTreeMap<Uuid, PaneActivity>,
     default_border: BorderStyle,
     current_theme: Option<DecorationThemeExtension>,
     scene: DecorationScene,
@@ -297,9 +299,9 @@ struct DecorationReadModel {
 impl Default for DecorationReadModel {
     fn default() -> Self {
         Self {
-            panes: HashMap::new(),
-            geometry: HashMap::new(),
-            activity: HashMap::new(),
+            panes: BTreeMap::new(),
+            geometry: BTreeMap::new(),
+            activity: BTreeMap::new(),
             default_border: BorderStyle::default(),
             current_theme: None,
             scene: empty_scene(),
@@ -308,7 +310,7 @@ impl Default for DecorationReadModel {
 }
 
 struct DecorationRuntime {
-    command_tx: Mutex<Option<std::sync::mpsc::SyncSender<DecorationEngineCommand>>>,
+    command_tx: Mutex<Option<switchy_thread::sync::mpsc::SyncSender<DecorationEngineCommand>>>,
     read_model: ArcSwap<DecorationReadModel>,
     host_async_handle: Mutex<Option<HostAsyncHandle>>,
     /// The host runtime captured at activation. The engine runs on its own
@@ -320,23 +322,23 @@ struct DecorationRuntime {
     /// This activation's scene host, set at activation.
     scene_host: Mutex<Option<Arc<views::SceneHost>>>,
     /// Private-scene revision source shared with this instance's views.
-    scene_revisions: Arc<std::sync::atomic::AtomicU64>,
+    scene_revisions: Arc<switchy_thread::sync::atomic::AtomicU64>,
     recipient: Option<Uuid>,
     /// Who is watching the clients, as the clients plugin last published it;
     /// shared by an instance's runtimes. `None` (no clients plugin) counts
     /// everyone as watched.
-    watching: Arc<std::sync::RwLock<Option<Arc<Watching>>>>,
+    watching: Arc<switchy_thread::sync::RwLock<Option<Arc<Watching>>>>,
     hook_scope: u64,
     stopped: switchy_async::sync::watch::Sender<bool>,
     subscription_generation: switchy_async::sync::watch::Sender<u64>,
     #[cfg(test)]
-    active_subscriptions: std::sync::atomic::AtomicUsize,
+    active_subscriptions: switchy_thread::sync::atomic::AtomicUsize,
 }
 
 /// A fresh namespace for one runtime's input hook ids. Only uniqueness
 /// matters, so it is drawn at random rather than from a process counter.
 fn next_hook_scope() -> u64 {
-    Uuid::new_v4().as_u64_pair().0
+    switchy_random::Rng::new().next_u64()
 }
 
 impl Default for DecorationRuntime {
@@ -355,7 +357,7 @@ impl Default for DecorationRuntime {
             stopped: switchy_async::sync::watch::channel(false).0,
             subscription_generation: switchy_async::sync::watch::channel(0).0,
             #[cfg(test)]
-            active_subscriptions: std::sync::atomic::AtomicUsize::new(0),
+            active_subscriptions: switchy_thread::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -375,7 +377,9 @@ impl SharedState {
         Self::default()
     }
 
-    fn command_tx(&self) -> Option<std::sync::mpsc::SyncSender<DecorationEngineCommand>> {
+    fn command_tx(
+        &self,
+    ) -> Option<switchy_thread::sync::mpsc::SyncSender<DecorationEngineCommand>> {
         self.runtime
             .command_tx
             .lock()
@@ -383,7 +387,10 @@ impl SharedState {
             .and_then(|guard| guard.clone())
     }
 
-    fn set_command_tx(&self, tx: std::sync::mpsc::SyncSender<DecorationEngineCommand>) -> bool {
+    fn set_command_tx(
+        &self,
+        tx: switchy_thread::sync::mpsc::SyncSender<DecorationEngineCommand>,
+    ) -> bool {
         let Ok(mut guard) = self.runtime.command_tx.lock() else {
             return false;
         };
@@ -1705,7 +1712,7 @@ fn publish_scene_if_changed(state: &mut State) -> bool {
         // Instance-wide monotonicity also fences retired lifetimes on one connection.
         state.scene_revision = state
             .scene_revisions
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .fetch_add(1, switchy_thread::sync::atomic::Ordering::Relaxed)
             + 1;
         scene.revision = state.scene_revision;
         state.last_published_scene = Some(scene.clone());
@@ -1871,7 +1878,7 @@ fn restore_script_state(state: &mut State) -> Result<(), String> {
     let suspended = state
         .script_checkpoint_started
         .take()
-        .map_or(Duration::ZERO, |start| start.elapsed());
+        .map_or(Duration::ZERO, switchy_time::Instant::elapsed);
     if let Some(start) = checkpoint.script_started_at {
         checkpoint.script_started_at = start.checked_add(suspended);
     }
@@ -2211,7 +2218,7 @@ impl SubscriptionCount {
     fn new(runtime: Arc<DecorationRuntime>) -> Self {
         runtime
             .active_subscriptions
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            .fetch_add(1, switchy_thread::sync::atomic::Ordering::SeqCst);
         Self(runtime)
     }
 }
@@ -2220,7 +2227,7 @@ impl Drop for SubscriptionCount {
     fn drop(&mut self) {
         self.0
             .active_subscriptions
-            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            .fetch_sub(1, switchy_thread::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -3011,7 +3018,7 @@ fn resolve_decoration_script(
     }
     let looks_like_path = trimmed.contains('/') || trimmed.contains('.');
     if looks_like_path {
-        if std::path::Path::new(trimmed).is_absolute() {
+        if switchy_fs::is_absolute(trimmed) {
             let candidate = PathBuf::from(trimmed);
             return match read_decoration_script(&candidate) {
                 Ok(source) => Some(ResolvedScript {

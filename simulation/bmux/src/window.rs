@@ -1,13 +1,14 @@
 //! A terminal window: the program in it, and what its screen shows.
 
 use std::{
+    collections::BTreeSet,
     io::{self, Read as _, Write as _},
     time::Duration,
 };
 
 use bmux_terminal_grid::{
-    GridLimits, ProtocolState, SequenceHeader, SequenceObserver, TerminalGrid, TerminalGridStream,
-    TerminalProtocolTracker, visible_text_lines,
+    Color, GridLimits, PhysicalRow, ProtocolState, SequenceHeader, SequenceObserver, TerminalGrid,
+    TerminalGridStream, TerminalProtocolTracker, visible_text_lines,
 };
 use bmux_terminal_protocol::{ProtocolProfile, TerminalProtocolEngine};
 use switchy_pty::{ChildExit, PtyChild, PtyInput, PtyMaster, PtyPair, PtySize, SpawnCommand};
@@ -113,6 +114,29 @@ impl Window {
     /// How many columns it has.
     pub fn width(&self) -> usize {
         lock(&self.screen).stream.grid().width()
+    }
+
+    /// How many rows it has.
+    pub fn height(&self) -> usize {
+        lock(&self.screen).stream.grid().height()
+    }
+
+    /// The backgrounds of what it shows, in red, green and blue.
+    pub fn backgrounds(&self) -> BTreeSet<(u8, u8, u8)> {
+        let screen = lock(&self.screen);
+        let grid = screen.stream.grid();
+        let styles = grid.palette().styles();
+        let rows = grid.display_rows(0, grid.height());
+        let backgrounds = rows
+            .iter()
+            .flat_map(PhysicalRow::cells)
+            .filter_map(|cell| match styles.get(cell.style().0 as usize)?.bg? {
+                Color::Rgb { r, g, b } => Some((r, g, b)),
+                Color::Indexed(_) => None,
+            })
+            .collect();
+        drop(screen);
+        backgrounds
     }
 
     /// The lines it shows.

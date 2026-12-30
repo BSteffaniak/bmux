@@ -491,7 +491,9 @@ dependencies = [
  "bmux_contexts_plugin_api",
  "bmux_control_catalog_plugin_api",
  "bmux_cpu_dispatch",
+ "bmux_decoration_plugin",
  "bmux_decoration_plugin_api",
+ "bmux_decoration_plugin_renderer",
  "bmux_diagnostic_log",
  "bmux_env",
  "bmux_error",
@@ -546,6 +548,7 @@ dependencies = [
  "bmux_terminal_grid",
  "bmux_terminal_protocol",
  "bmux_text_edit",
+ "bmux_theme_plugin",
  "bmux_toml",
  "bmux_tui",
  "bmux_tui_components",
@@ -966,6 +969,35 @@ name = "bmux_cpu_dispatch"
 version = "0.0.1-alpha.5"
 
 [[package]]
+name = "bmux_decoration_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "arc-swap",
+ "bmux_attach_layout_protocol",
+ "bmux_clients_plugin_api",
+ "bmux_config_composition",
+ "bmux_decoration_plugin_api",
+ "bmux_pane_runtime_plugin_api",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_scene_protocol",
+ "bmux_tabs_plugin_api",
+ "bmux_toml",
+ "mlua",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_error_derive",
+ "switchy_fs",
+ "switchy_log",
+ "switchy_random",
+ "switchy_thread",
+ "switchy_time",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_decoration_plugin_api"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -976,6 +1008,27 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_scene_protocol",
  "serde",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_decoration_plugin_renderer"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_attach_layout_protocol",
+ "bmux_decoration_plugin_api",
+ "bmux_plugin",
+ "bmux_plugin_sdk",
+ "bmux_presentation_scene",
+ "bmux_scene_protocol",
+ "bmux_scene_protocol_render",
+ "libm",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_log",
+ "switchy_thread",
+ "switchy_time",
  "switchy_uuid",
 ]
 
@@ -1537,6 +1590,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_plugin_ui_kit"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_appearance",
+ "bmux_color",
+ "bmux_plugin",
+ "bmux_plugin_ui",
+ "bmux_presentation_scene",
+ "bmux_text_edit",
+ "bmux_unicode_segmentation",
+]
+
+[[package]]
 name = "bmux_ports_gateway"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -1888,6 +1954,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_shaders_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_attach_input_protocol",
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_simvar_tui"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -2127,6 +2206,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_theme_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_appearance",
+ "bmux_attach_input_protocol",
+ "bmux_clients_plugin_api",
+ "bmux_codec",
+ "bmux_color",
+ "bmux_config",
+ "bmux_config_composition",
+ "bmux_decoration_plugin_api",
+ "bmux_ipc",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_plugin_ui",
+ "bmux_plugin_ui_kit",
+ "bmux_presentation_scene",
+ "bmux_scene_protocol",
+ "bmux_shaders_plugin_api",
+ "bmux_text_edit",
+ "bmux_theme_plugin_api",
+ "bmux_toml",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_fs",
+ "switchy_log",
+ "switchy_process",
+ "switchy_thread",
+ "switchy_time",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_theme_plugin_api"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -2244,6 +2358,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
+dependencies = [
+ "memchr",
+ "serde_core",
+]
+
+[[package]]
 name = "btparse"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2327,6 +2451,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -4119,6 +4245,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobserver"
+version = "0.1.36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4325,6 +4461,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "lua-src"
+version = "551.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc850974ab58b3b4bb65ac2415a077861a1c16b087629ee01cd04ccb9c82be61"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "luajit-src"
+version = "210.7.5+63c8f1a"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a98fb6f037124098f4c2283286a0431a4bb0b1d243b90ca1a4d34dd268ea5b96"
+dependencies = [
+ "cc",
+ "which",
+]
+
+[[package]]
+name = "luau0-src"
+version = "0.24.1+luau748"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab2f621c6f730cd6bce953ba86144e1c3acd1e7b4f0032bfac14d31ea2c9fb34"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "mac-addr"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4338,6 +4502,12 @@ checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
 dependencies = [
  "regex-automata",
 ]
+
+[[package]]
+name = "maybe-dangling"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59dbb09ed53f8e4f314e353dc6c1853ae5b4c480a668a422657804a544ea9f65"
 
 [[package]]
 name = "mdns-sd"
@@ -4408,6 +4578,37 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mlua"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9d9ed6deb2d17dbd89b71140f7fb8c6a3e5d897cd1bbc82ffaec1658bed6983"
+dependencies = [
+ "bstr",
+ "either",
+ "libc",
+ "maybe-dangling",
+ "mlua-sys",
+ "num-traits",
+ "parking_lot",
+ "rustc-hash 2.1.3",
+]
+
+[[package]]
+name = "mlua-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8db86de232224cf3909104dd1a2b46eaf94f0f31e137dd15f1ff185a1e54a31f"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "lua-src",
+ "luajit-src",
+ "luau0-src",
+ "pkg-config",
 ]
 
 [[package]]
@@ -5016,6 +5217,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 
 [[package]]
+name = "parking_lot"
+version = "0.12.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
+dependencies = [
+ "lock_api",
+ "parking_lot_core",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "redox_syscall",
+ "smallvec",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5466,6 +5690,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e925444704b5f17d32bf42f5b6e2df050bceebc3dcd6e71cc73dafe8092e839"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "redox_syscall"
+version = "0.5.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+dependencies = [
+ "bitflags",
 ]
 
 [[package]]
@@ -7745,6 +7978,15 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
+name = "which"
+version = "8.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02dcfab1bfc27ac683a5d3575510a6790986484b7ff56ccfc0aece0ec490f7db"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "widestring"

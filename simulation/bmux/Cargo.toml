@@ -28,6 +28,7 @@ bmux_cli = { workspace = true, features = [
     "bundled-plugin-sessions",
     "bundled-plugin-snapshot",
     "bundled-plugin-tab-bar",
+    "bundled-plugin-theme",
     "bundled-plugin-windows",
     "bundled-plugin-workspaces",
     "simulator",

@@ -98,7 +98,7 @@ impl Shown {
             opened: None,
             window: None,
             themed: Arc::clone(&themed),
-            shown: std::time::Instant::now(),
+            shown: switchy_time::Instant::now(),
             preview: None,
             pending,
         };
@@ -213,7 +213,7 @@ struct Work {
     window: Option<Known>,
     themed: Arc<Notify>,
     /// When the window was last given a look: it is announced right after.
-    shown: std::time::Instant,
+    shown: switchy_time::Instant,
     preview: Option<Preview>,
     pending: PendingRestores,
 }
@@ -226,10 +226,10 @@ impl Work {
     ) {
         // The look the window does not show yet, and until when it may wait.
         let mut waiting: Option<Look> = None;
-        let mut settled = std::time::Instant::now();
+        let mut settled = switchy_time::Instant::now();
         let mut latest = settled;
         loop {
-            let now = std::time::Instant::now();
+            let now = switchy_time::Instant::now();
             let left = settled.min(latest).saturating_duration_since(now);
             let event = switchy_async::select! {
                 biased;
@@ -261,7 +261,7 @@ impl Work {
                     }
                 }
                 Some(Event::Ask(Ask::Show(look))) => {
-                    let now = std::time::Instant::now();
+                    let now = switchy_time::Instant::now();
                     if waiting.is_none() {
                         latest = now + AT_LEAST;
                     }
@@ -440,7 +440,7 @@ impl Work {
             .map_err(text)?
         };
         let shown = shown.await;
-        self.shown = std::time::Instant::now();
+        self.shown = switchy_time::Instant::now();
         if let Err(error) = shown {
             self.ended(error).await;
         }

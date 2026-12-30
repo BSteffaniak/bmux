@@ -11678,7 +11678,8 @@ fn extension_animation_deadline(view_state: &AttachViewState, now: Instant) -> O
         .snapshot()
         .iter()
         .filter_map(|extension| extension.next_frame_at())
-        .min()?;
+        .min()?
+        .into_std();
     Some(if view_state.dirty.extension_needs_redraw {
         next.max(now + OWED_ANIMATION_RETRY)
     } else {
@@ -28509,8 +28510,8 @@ mod tests {
             fn name(&self) -> &'static str {
                 "self-animated"
             }
-            fn next_frame_at(&self) -> Option<Instant> {
-                Some(self.0)
+            fn next_frame_at(&self) -> Option<switchy_time::Instant> {
+                Some(self.0.into())
             }
         }
         let session = Uuid::new_v4();

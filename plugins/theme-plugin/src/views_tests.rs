@@ -681,7 +681,7 @@ fn an_expired_preview_restores_after_its_opening_call_returned() {
             .await
             .as_mut()
             .expect("active preview")
-            .expires_at = std::time::Instant::now();
+            .expires_at = switchy_time::Instant::now();
     });
     assert_eq!(*restores.lock().expect("restores"), 0);
 
@@ -833,7 +833,7 @@ fn an_expired_preview_with_no_owner_call_is_restored() {
             .await
             .as_mut()
             .expect("active preview")
-            .expires_at = std::time::Instant::now();
+            .expires_at = switchy_time::Instant::now();
     });
 
     block(expire_unattended_previews(&plugin.views, &activation));
@@ -992,7 +992,7 @@ mod looks {
         let view = plugin.view(&host(&a)).expect("view");
         block(async {
             let mut preview = view.state.preview.lock().await;
-            preview.as_mut().expect("preview").expires_at = std::time::Instant::now();
+            preview.as_mut().expect("preview").expires_at = switchy_time::Instant::now();
         });
         let services =
             crate::tests::routed_services(bmux_plugin::test_support::test_service_router());

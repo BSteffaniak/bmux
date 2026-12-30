@@ -100,7 +100,7 @@ fn breath(pulse: &ColorPulse, elapsed: Duration) -> f64 {
     let period = u128::from(pulse.period_ms.max(1));
     #[allow(clippy::cast_precision_loss)] // Below one period: exact enough to draw.
     let phase = (elapsed.as_millis() % period) as f64 / period as f64;
-    0.5 + 0.5 * (phase * std::f64::consts::TAU).sin()
+    0.5 + 0.5 * libm::sin(phase * std::f64::consts::TAU)
 }
 
 /// `color` (RGB only) blended toward `crest` by `toward` and scaled by `scale`.

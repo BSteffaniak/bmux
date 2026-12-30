@@ -57,8 +57,9 @@ use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::Mutex;
+use switchy_time::Instant;
 
 /// Rolling window size for P95 perf sampling.
 pub const PERF_WINDOW_FRAMES: usize = 60;
@@ -356,9 +357,11 @@ mod lua_backend {
     use serde_json::Value as JsonValue;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use switchy_thread::sync::Mutex;
+    use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+    use switchy_time::Instant;
 
     /// Wall-clock budget for one `decorate` call, including any host service
     /// calls the script makes. Generous: a frame normally takes microseconds;
@@ -494,6 +497,15 @@ mod lua_backend {
             // via `bmux.log(...)` below. `dofile` / `loadfile` /
             // `loadstring` aren't exposed by the chosen StdLib set.
             let _ = lua.globals().set("print", Value::Nil);
+            // Lua seeds its random numbers from the clock and an address: in a simulated run no
+            // script may use them unnoticed.
+            #[cfg(feature = "simulator")]
+            for random in ["random", "randomseed"] {
+                let _ = lua
+                    .globals()
+                    .get::<Table>("math")
+                    .and_then(|math| math.set(random, Value::Nil));
+            }
             // Install the `bmux.*` helper table scripts use to
             // construct paint commands.
             install_bmux_helpers(&lua, access).expect("installing bmux helpers");

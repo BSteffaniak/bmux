@@ -75,7 +75,7 @@ pub async fn click<'a>(
 }
 
 /// The screen stays as it is for a moment: a new tab or size may move what is on the bar.
-async fn settles(window: &Window) {
+pub async fn settles(window: &Window) {
     let deadline = switchy_time::Instant::now() + PATIENCE;
     let mut seen = window.lines();
     while !deadline.remaining().is_zero() {

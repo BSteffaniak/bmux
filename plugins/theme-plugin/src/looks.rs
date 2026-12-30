@@ -338,7 +338,7 @@ pub fn check_changes(changes: &BorderChanges) -> Result<(), String> {
 /// The text of the theme `name` and, when it is the user's own, its file.
 fn source(host: &ThemeHost, name: &str) -> Result<(String, Option<PathBuf>), String> {
     if let Some(path) = own_file(host, name) {
-        let text = std::fs::read_to_string(&path)
+        let text = switchy_fs::sync::read_to_string(&path)
             .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
         return Ok((text, Some(path)));
     }
@@ -363,7 +363,7 @@ pub fn own_file(host: &ThemeHost, name: &str) -> Option<PathBuf> {
         .config_dir_candidate_paths()
         .iter()
         .map(|folder| folder.join("themes").join(format!("{name}.toml")))
-        .find(|path| path.is_file())
+        .find(|path| switchy_fs::sync::metadata(path).is_ok_and(|found| found.is_file()))
 }
 
 /// Whether `name` can be that of a theme file on every system.
@@ -518,7 +518,7 @@ pub fn save(host: &ThemeHost, name: &str, draft: &Draft, replace: bool) -> Resul
 
 pub fn delete(host: &ThemeHost, name: &str) -> Result<(), String> {
     let path = own_file(host, name).ok_or_else(|| format!("{name} is not one of your themes"))?;
-    std::fs::remove_file(&path)
+    switchy_fs::sync::remove_file(&path)
         .map_err(|error| format!("{} cannot be deleted: {error}", path.display()))?;
     set_favorite(host, name, false)
 }

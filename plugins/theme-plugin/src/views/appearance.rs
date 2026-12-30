@@ -17,8 +17,8 @@ use crate::{
 };
 use bmux_attach_input_protocol::kept::KeptPresentation;
 use bmux_plugin_sdk::author::{self, Activation, Call};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+use switchy_thread::sync::atomic::Ordering;
 
 impl View {
     /// Take the border changes of all windows again.

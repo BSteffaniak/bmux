@@ -9,7 +9,7 @@ use switchy_pty::PtySize;
 use crate::{
     Invariant, Violations, clipboard, draw,
     machine::{Machine, PROMPT, Ran},
-    one_in, tabs,
+    one_in, tabs, themes,
     trouble::{self, Relays, Trouble},
     window::Window,
 };
@@ -66,6 +66,8 @@ pub struct Person<'a> {
     typed: BTreeMap<String, String>,
     /// How many lines were typed.
     lines: u32,
+    /// The theme windows start with.
+    theme: themes::Kept,
 }
 
 impl<'a> Person<'a> {
@@ -78,6 +80,7 @@ impl<'a> Person<'a> {
             crashed: None,
             typed: BTreeMap::new(),
             lines: 0,
+            theme: None,
         }
     }
 
@@ -303,6 +306,7 @@ impl<'a> Person<'a> {
         if let Some(name) = self.sessions.get(&id) {
             tabs::named(self, &window, name).await?;
         }
+        themes::look(self, &window, self.theme).await?;
         for _ in 0..draw(5) {
             switchy_async::time::sleep(Duration::from_millis(draw(1_000))).await;
             if one_in(4) {
@@ -316,6 +320,12 @@ impl<'a> Person<'a> {
                 let made = self.create().await?;
                 if tabs::room(&window, self.sessions.values()) {
                     tabs::named(self, &window, &made).await?;
+                }
+            }
+            if themes::wanted(&window) {
+                match themes::tries(self, &mut window, self.theme).await? {
+                    themes::Tried::Left(kept) => self.theme = kept,
+                    themes::Tried::Trying => return self.closes(window).await,
                 }
             }
             if tabs::wanted() {
@@ -379,24 +389,30 @@ impl<'a> Person<'a> {
             .map_or_else(|| PROMPT.trim_end().to_owned(), |line| answer(line))
     }
 
+    /// Close the window, which ends `bmux`.
+    async fn closes(&self, window: Window) -> Option<Left> {
+        checked(Invariant::Detaches);
+        sim_support::event("close", "the window", Tone::Warn);
+        let mut child = window.close();
+        let deadline = switchy_time::Instant::now() + PATIENCE;
+        while matches!(child.try_wait(), Ok(None)) {
+            if deadline.remaining().is_zero() {
+                self.wrong(
+                    Invariant::Detaches,
+                    "bmux still runs after its window was closed",
+                );
+                return None;
+            }
+            switchy_async::time::sleep(Duration::from_millis(20)).await;
+        }
+        Some(Left::Closed)
+    }
+
     /// Detach, or close the window.
     pub async fn leave(&self, mut window: Window) -> Option<Left> {
         checked(Invariant::Detaches);
         if one_in(4) {
-            sim_support::event("close", "the window", Tone::Warn);
-            let mut child = window.close();
-            let deadline = switchy_time::Instant::now() + PATIENCE;
-            while matches!(child.try_wait(), Ok(None)) {
-                if deadline.remaining().is_zero() {
-                    self.wrong(
-                        Invariant::Detaches,
-                        "bmux still runs after its window was closed",
-                    );
-                    return None;
-                }
-                switchy_async::time::sleep(Duration::from_millis(20)).await;
-            }
-            return Some(Left::Closed);
+            return self.closes(window).await;
         }
         sim_support::event("detach", "", Tone::Info);
         self.does(Invariant::Detaches, window.press(DETACH))?;

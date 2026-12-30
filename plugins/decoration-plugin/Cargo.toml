@@ -39,7 +39,11 @@ switchy_async = { workspace = true, features = [
     "util",
 ] }
 switchy_error_derive = { workspace = true }
+switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
+switchy_random = { workspace = true, features = ["rand"] }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
@@ -92,6 +96,15 @@ fail-on-warnings = [
 scripting-lua54 = ["dep:mlua", "mlua/lua54", "mlua/vendored", "mlua/send"]
 scripting-luajit = ["dep:mlua", "mlua/luajit", "mlua/vendored", "mlua/send"]
 scripting-luau = ["dep:mlua", "mlua/luau", "mlua/vendored", "mlua/send"]
+# Deterministic simulation (see simulation/).
+simulator = [
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
+    "switchy_fs/simulator",
+    "switchy_random/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

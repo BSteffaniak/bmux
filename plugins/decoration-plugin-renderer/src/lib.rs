@@ -26,8 +26,8 @@
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use bmux_plugin::{
     AttachInputEndpoint, AttachInputHook, AttachInputHookFilter, AttachRenderExtension,
@@ -45,6 +45,8 @@ use bmux_scene_protocol::scene_protocol::{
 };
 use bmux_scene_protocol_render::capabilities::{SceneRenderCapabilities, capability_query_matches};
 use bmux_scene_protocol_render::paint::interpolate_style;
+use switchy_thread::sync::Mutex;
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 mod animation;

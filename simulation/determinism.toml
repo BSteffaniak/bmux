@@ -24,6 +24,8 @@ forbid = [
     "futures::select",
     "futures_util::select",
     "ctrlc",
+    "parking_lot",
+    "parking_lot_core",
     "dispatch2",
     "nix",
     "rustix",
@@ -115,8 +117,8 @@ reason = "Error values (backtraces only when RUST_BACKTRACE asks)."
 [[audit]]
 name = "arc-swap"
 version = "=1.9.5"
-verdict = "not-run"
-reason = "Linked through iroh-dns; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+verdict = "pure"
+reason = "A shared value that is replaced without a lock, which the decoration plugin publishes its state through. Read 2026-12-30: no clock, randomness or environment. Its list of the threads that read is of the whole process, and only settles reference counts: what is loaded is what was stored last, and nothing waits."
 
 [[audit]]
 name = "arrayref"
@@ -207,6 +209,12 @@ name = "block2"
 version = "^0.6"
 verdict = "not-run"
 reason = "Linked through dispatch2, netdev, objc2-core-foundation; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "bstr"
+version = "=1.14.0"
+verdict = "pure"
+reason = "Byte strings, for mlua: text and byte handling. Read 2026-12-30: no clock, randomness, thread, file, environment or process-wide state."
 
 [[audit]]
 name = "btparse"
@@ -1151,6 +1159,12 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "maybe-dangling"
+version = "=0.1.2"
+verdict = "pure"
+reason = "A wrapper type, for mlua. Read 2026-12-30: no state at all."
+
+[[audit]]
 name = "mdns-sd"
 version = "^0.21"
 verdict = "not-run"
@@ -1191,6 +1205,18 @@ name = "mio"
 version = "^1"
 verdict = "not-run"
 reason = "Linked through mdns-sd, tokio; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "mlua"
+version = "=0.12.3"
+verdict = "restricted"
+reason = "Lua for decoration scripts, over the vendored Luau. The plugin opens only strings, math, tables, utf8 and coroutines: no clock, files or environment. `math.random` is seeded from the clock and an address, so the plugin takes it away in a simulated run. Tables keyed by strings and numbers are walked in an order their contents decide. Its own lock is only taken under the plugin's, so nothing waits for it."
+
+[[audit]]
+name = "mlua-sys"
+version = "=0.14.0"
+verdict = "restricted"
+reason = "FFI declarations of the vendored Luau, reached only through mlua. Luau reads the clock to seed `math.random` (see mlua) and to pace its garbage collection, which no script can see: finalizers do not exist, and the bundled scripts hold no weak tables."
 
 [[audit]]
 name = "moosicbox_assert"
@@ -1437,6 +1463,18 @@ name = "parking"
 version = "=2.2.1"
 verdict = "not-run"
 reason = "Linked through futures-lite; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "parking_lot"
+version = "=0.12.5"
+verdict = "restricted"
+reason = "The lock inside mlua, which no two threads want at once (see mlua), so no thread is ever parked. Forbidden in scanned crates (`parking_lot`)."
+
+[[audit]]
+name = "parking_lot_core"
+version = "=0.9.12"
+verdict = "restricted"
+reason = "Parks the threads that wait for a parking_lot lock, and reads the clock then; none does (see parking_lot). Forbidden in scanned crates (`parking_lot_core`)."
 
 [[audit]]
 name = "pem-rfc7468"
@@ -1717,8 +1755,8 @@ reason = "Linked through bmux_render_shaders, which checks and translates shader
 [[audit]]
 name = "rustc-hash"
 version = "=2.1.3"
-verdict = "not-run"
-reason = "Linked through iroh, n0-dns-resolver, noq, noq-proto; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+verdict = "pure"
+reason = "A hasher without a seed; its random one is a feature that nothing enables. Read 2026-12-30. mlua only looks up in its maps, some by address, and never walks them."
 
 [[audit]]
 name = "rustix"

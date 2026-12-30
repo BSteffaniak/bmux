@@ -727,7 +727,7 @@ pub trait AttachRenderExtension: Send + Sync {
     /// may skip that frame while nobody can see the view. The revisions the extension reports
     /// must change with what it draws. The default, `None`, never asks for a frame.
     // simulation-safe: only names the type; every reading is `switchy_time`'s
-    fn next_frame_at(&self) -> Option<std::time::Instant> {
+    fn next_frame_at(&self) -> Option<switchy_time::Instant> {
         None
     }
 

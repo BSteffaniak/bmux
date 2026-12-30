@@ -7,8 +7,9 @@
 //! through command handles and the read model snapshot maintained by the engine.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use switchy_time::Instant;
 
 use bmux_decoration_plugin_api::decoration_commands::NotifyError;
 use bmux_decoration_plugin_api::decoration_events::PaneEvent;
@@ -69,7 +70,7 @@ pub(crate) enum DecorationEngineCommand {
         // Boxed: input events are much larger than the other commands.
         event: Box<AttachInputEvent>,
         enqueued_at: Instant,
-        reply: std::sync::mpsc::Sender<AttachInputResult>,
+        reply: switchy_thread::sync::mpsc::Sender<AttachInputResult>,
     },
     PaneEvent(PaneEvent),
     FocusSnapshot(bmux_pane_runtime_plugin_api::pane_runtime_focus::SessionFocusStateMap),
@@ -82,7 +83,7 @@ pub(crate) enum DecorationEngineCommand {
         reply: Option<switchy_async::sync::oneshot::Sender<bool>>,
     },
     CopyOverrides {
-        panes: std::collections::HashMap<Uuid, crate::PaneDecoration>,
+        panes: std::collections::BTreeMap<Uuid, crate::PaneDecoration>,
         reply: switchy_async::sync::oneshot::Sender<()>,
     },
     LayoutAndFocus {
@@ -393,7 +394,7 @@ impl DecorationEngine {
         outcome
     }
 
-    fn copy_overrides(&mut self, panes: std::collections::HashMap<Uuid, crate::PaneDecoration>) {
+    fn copy_overrides(&mut self, panes: std::collections::BTreeMap<Uuid, crate::PaneDecoration>) {
         self.state.panes = panes;
         publish_scene_if_changed(&mut self.state);
         self.publish_read_model();
@@ -515,7 +516,7 @@ impl DecorationEngine {
         &mut self,
         event: AttachInputEvent,
         enqueued_at: Instant,
-        reply: &std::sync::mpsc::Sender<AttachInputResult>,
+        reply: &switchy_thread::sync::mpsc::Sender<AttachInputResult>,
     ) {
         let queue_wait = enqueued_at.elapsed();
         if queue_wait >= INPUT_QUEUE_WAIT_WARN {
@@ -602,7 +603,7 @@ pub(crate) fn send_attach_input_soft(
     let Some(tx) = state.command_tx() else {
         return SoftInputReply::Unavailable;
     };
-    let (reply, rx) = std::sync::mpsc::channel();
+    let (reply, rx) = switchy_thread::sync::mpsc::channel();
     let command = DecorationEngineCommand::AttachInput {
         event: Box::new(event),
         enqueued_at: Instant::now(),
@@ -610,13 +611,17 @@ pub(crate) fn send_attach_input_soft(
     };
     match tx.try_send(command) {
         Ok(()) => {}
-        Err(std::sync::mpsc::TrySendError::Full(_)) => return SoftInputReply::QueueFull,
-        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return SoftInputReply::Unavailable,
+        Err(switchy_thread::sync::mpsc::TrySendError::Full(_)) => return SoftInputReply::QueueFull,
+        Err(switchy_thread::sync::mpsc::TrySendError::Disconnected(_)) => {
+            return SoftInputReply::Unavailable;
+        }
     }
     match rx.recv_timeout(timeout) {
         Ok(result) => SoftInputReply::Replied(result),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => SoftInputReply::Deferred,
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => SoftInputReply::Unavailable,
+        Err(switchy_thread::sync::mpsc::RecvTimeoutError::Timeout) => SoftInputReply::Deferred,
+        Err(switchy_thread::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            SoftInputReply::Unavailable
+        }
     }
 }
 
@@ -626,7 +631,7 @@ fn recv_engine_reply_blocking<T: Send + 'static>(
     // A blocking receive is refused inside the runtime's context; wait on a
     // thread of its own there.
     if bmux_plugin_sdk::rt::runtime_available() {
-        return std::thread::spawn(move || rx.blocking_recv().ok())
+        return switchy_thread::thread::spawn(move || rx.blocking_recv().ok())
             .join()
             .ok()
             .flatten();
@@ -649,9 +654,9 @@ pub(crate) fn ensure_decoration_engine(shared: &SharedState) {
     if shared.command_tx().is_some() {
         return;
     }
-    let (tx, rx) = std::sync::mpsc::sync_channel(ENGINE_COMMAND_BUFFER);
+    let (tx, rx) = switchy_thread::sync::mpsc::sync_channel(ENGINE_COMMAND_BUFFER);
     let engine = DecorationEngine::new(shared.clone(), rx);
-    let spawn_result = std::thread::Builder::new()
+    let spawn_result = switchy_thread::thread::Builder::new()
         .name("decoration.engine".to_string())
         .spawn(move || engine.run());
     if spawn_result.is_err() {
@@ -693,7 +698,8 @@ pub(crate) fn with_engine_state<R: Send + 'static>(
     shared: &SharedState,
     f: impl FnOnce(&mut State) -> R + Send + 'static,
 ) -> R {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use switchy_thread::sync::Mutex;
 
     let result = Arc::new(Mutex::new(None));
     let result_for_command = Arc::clone(&result);

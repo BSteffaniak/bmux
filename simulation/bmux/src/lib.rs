@@ -31,6 +31,9 @@
 //!     to their terminal if that machine has none.
 //! 13. The tab bar of an attached `bmux` names the session it shows, and clicking another one there
 //!     shows that one, as it was left.
+//! 14. The theme someone keeps is that of the window, and of every one opened later, also after the
+//!     server was started again. One they only tried is gone once they leave the panel, also if
+//!     their window closes meanwhile.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
@@ -40,6 +43,7 @@ mod gathering;
 mod machine;
 mod person;
 mod tabs;
+mod themes;
 mod trouble;
 mod visit;
 mod window;
@@ -82,6 +86,8 @@ pub enum Invariant {
     Copies,
     /// 13.
     Tabs,
+    /// 14.
+    Looks,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -99,6 +105,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::ThreadsEnd,
         Self::Copies,
         Self::Tabs,
+        Self::Looks,
     ];
 
     fn statement(self) -> &'static str {
@@ -116,6 +123,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::ThreadsEnd => "every simulated thread ends with the run",
             Self::Copies => "what someone copies is on their clipboard",
             Self::Tabs => "the tab bar names the tab shown, and shows the one clicked",
+            Self::Looks => "a theme someone keeps stays, and one they only try does not",
         }
     }
 

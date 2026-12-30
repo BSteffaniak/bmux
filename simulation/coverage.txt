@@ -38,7 +38,9 @@ simulated bmux_contexts_plugin
 simulated bmux_contexts_plugin_api
 simulated bmux_control_catalog_plugin_api
 simulated bmux_cpu_dispatch
+simulated bmux_decoration_plugin
 simulated bmux_decoration_plugin_api
+simulated bmux_decoration_plugin_renderer
 simulated bmux_diagnostic_log
 simulated bmux_error
 simulated bmux_event_models
@@ -69,9 +71,10 @@ simulated bmux_plugin_schema
 simulated bmux_plugin_sdk
 simulated bmux_plugin_test
 simulated bmux_plugin_ui
+simulated bmux_plugin_ui_kit
 simulated bmux_ports_plugin_api
 simulated bmux_presentation_scene
-partial bmux_presentation_state
+simulated bmux_presentation_state
 simulated bmux_pty
 simulated bmux_raster
 simulated bmux_recording_bootstrap
@@ -91,6 +94,7 @@ simulated bmux_session_state
 simulated bmux_session_terminal
 simulated bmux_sessions_plugin
 simulated bmux_sessions_plugin_api
+simulated bmux_shaders_plugin_api
 simulated bmux_snapshot_plugin
 partial bmux_snapshot_plugin_api
 simulated bmux_snapshot_protocol
@@ -102,9 +106,12 @@ simulated bmux_tabs_plugin_api
 simulated bmux_terminal
 simulated bmux_terminal_grid
 simulated bmux_terminal_protocol
+simulated bmux_text_edit
+simulated bmux_theme_plugin
 simulated bmux_theme_plugin_api
 simulated bmux_toml
 simulated bmux_tui
+partial bmux_tui_components
 simulated bmux_unicode_segmentation
 simulated bmux_web_renderer
 simulated bmux_wipe

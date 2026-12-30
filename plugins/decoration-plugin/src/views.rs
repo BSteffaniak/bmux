@@ -3,13 +3,14 @@
 #[path = "views_tests.rs"]
 mod tests;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bmux_decoration_plugin_api::{
     decoration_commands::client as commands, decoration_view_v1::client as view,
 };
 use bmux_scene_protocol::scene_protocol::DecorationScene;
+use switchy_thread::sync::Mutex;
 use switchy_uuid::Uuid;
 
 use crate::{
@@ -61,9 +62,9 @@ impl Default for ViewRegistry {
         let weak = Arc::downgrade(&entries);
         let host = Arc::new(Mutex::new(None::<Arc<SceneHost>>));
         let reaper_host = Arc::clone(&host);
-        std::thread::spawn(move || {
+        switchy_thread::thread::spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs(5));
+                switchy_thread::thread::sleep(Duration::from_secs(5));
                 let Some(entries) = weak.upgrade() else {
                     break;
                 };
@@ -167,7 +168,7 @@ impl Drop for ViewRegistry {
 pub(super) struct SceneOutbox {
     slots: Mutex<BTreeMap<Uuid, SceneSlot>>,
     /// Whether the pull source is registered with the host (false when it cannot pull).
-    registered: std::sync::OnceLock<bool>,
+    registered: switchy_thread::sync::OnceLock<bool>,
 }
 
 #[derive(Default)]
@@ -179,7 +180,7 @@ struct SceneSlot {
 }
 
 impl SceneOutbox {
-    fn slots(&self) -> std::sync::MutexGuard<'_, BTreeMap<Uuid, SceneSlot>> {
+    fn slots(&self) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<Uuid, SceneSlot>> {
         self.slots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

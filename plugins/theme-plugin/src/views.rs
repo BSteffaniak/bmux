@@ -20,7 +20,8 @@ use control_contract::provides::theme_state::v1::ThemeState;
 use control_contract::theme_control_v1::Snapshot;
 use control_contract::theme_state::Appearance;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use switchy_thread::sync::Mutex;
 
 mod appearance;
 
@@ -39,15 +40,15 @@ pub struct ThemePlugin {
     detach_task: Mutex<Option<DetachTask>>,
     /// Wakes the detach watcher: a view or a preview began.
     watch_views: Arc<switchy_async::sync::Notify>,
-    preview_sequence: Arc<std::sync::atomic::AtomicU64>,
+    preview_sequence: Arc<switchy_thread::sync::atomic::AtomicU64>,
     /// The external settings providers every view shares (`providers`).
     providers: Arc<super::providers::ExternalProviders>,
-    events: std::sync::RwLock<Option<Arc<bmux_plugin::EventBus>>>,
+    events: switchy_thread::sync::RwLock<Option<Arc<bmux_plugin::EventBus>>>,
     sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
     /// The wire sink the activation's host offered, used when no explicit
     /// runtime sink was composed. `None` before activation.
-    host_sink: std::sync::RwLock<Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>>,
-    roots: std::sync::RwLock<Option<ActivationRoots>>,
+    host_sink: switchy_thread::sync::RwLock<Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>>,
+    roots: switchy_thread::sync::RwLock<Option<ActivationRoots>>,
     /// The frontend activation's prompt and action ports (an attachment's
     /// kept instance, which runs the picker).
     frontend: bmux_plugin::activation_ports::ActivationPorts,
@@ -57,10 +58,10 @@ pub struct ThemePlugin {
     /// The activation's own host services (attributed to this plugin, with no
     /// attachment), held for the activation's lifetime. Expiry of a preview
     /// whose owner stopped renewing it restores through them.
-    activation_host: std::sync::RwLock<Option<bmux_plugin_sdk::PluginHostServices>>,
+    activation_host: switchy_thread::sync::RwLock<Option<bmux_plugin_sdk::PluginHostServices>>,
     /// The appearance panel of the attachment that keeps this instance, if one does.
     panel: KeptSlot<super::panel::Shown>,
-    tasks: std::sync::OnceLock<bmux_plugin_sdk::HostAsyncHandle>,
+    tasks: switchy_thread::sync::OnceLock<bmux_plugin_sdk::HostAsyncHandle>,
 }
 
 impl PresentationContributor for ThemePlugin {
@@ -70,8 +71,11 @@ impl PresentationContributor for ThemePlugin {
 }
 
 fn slot_mut<T>(
-    slot: &std::sync::RwLock<T>,
-) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, bmux_plugin_sdk::PluginCommandError> {
+    slot: &switchy_thread::sync::RwLock<T>,
+) -> std::result::Result<
+    switchy_thread::sync::RwLockWriteGuard<'_, T>,
+    bmux_plugin_sdk::PluginCommandError,
+> {
     slot.write()
         .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
 }
@@ -87,13 +91,13 @@ struct View {
     /// call running it.
     owner: switchy_uuid::Uuid,
     sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
-    closed: std::sync::atomic::AtomicBool,
+    closed: switchy_thread::sync::atomic::AtomicBool,
     /// The last appearance delivered; its lock also orders delivery against
     /// [`View::close`], so a closed view is never retained again.
     published: Mutex<Option<super::RuntimeAppearance>>,
     /// The shaders last delivered, under the same lock's order: taken after it.
     published_shaders: Mutex<ThemeShaders>,
-    explicit: std::sync::atomic::AtomicBool,
+    explicit: switchy_thread::sync::atomic::AtomicBool,
     scope: Mutex<Option<ConfigScopeTarget>>,
     /// The plugin settings this view last took its theme from. While they are
     /// not the plugin's, the owner's next call brings the view up to date.
@@ -101,7 +105,7 @@ struct View {
     /// Border changes this view keeps for itself; otherwise those of all windows.
     changes: Mutex<Option<BorderChanges>>,
     /// Another look was chosen for all windows while this view had a preview.
-    behind: std::sync::atomic::AtomicBool,
+    behind: switchy_thread::sync::atomic::AtomicBool,
 }
 
 impl ThemePlugin {
@@ -118,7 +122,7 @@ impl ThemePlugin {
         sink: Arc<dyn bmux_plugin_sdk::WireEventSink>,
     ) -> Self {
         let mut plugin = Self::default();
-        plugin.events = std::sync::RwLock::new(Some(events));
+        plugin.events = switchy_thread::sync::RwLock::new(Some(events));
         plugin.sink = Some(sink);
         plugin
     }
@@ -182,14 +186,14 @@ impl ThemePlugin {
                 },
                 owner: client,
                 sink: self.selected_sink(),
-                closed: std::sync::atomic::AtomicBool::new(false),
+                closed: switchy_thread::sync::atomic::AtomicBool::new(false),
                 published: Mutex::new(None),
                 published_shaders: Mutex::default(),
-                explicit: std::sync::atomic::AtomicBool::new(false),
+                explicit: switchy_thread::sync::atomic::AtomicBool::new(false),
                 scope: Mutex::new(None),
                 settings: Mutex::new(host.settings.clone()),
                 changes: Mutex::new(None),
-                behind: std::sync::atomic::AtomicBool::new(false),
+                behind: switchy_thread::sync::atomic::AtomicBool::new(false),
             })
         })))
     }
@@ -207,7 +211,10 @@ impl ThemePlugin {
         let mut host = self.host(cx)?;
         let view = self.view(&host)?;
         let operation = Arc::clone(&view.operation).lock_owned().await;
-        if view.closed.load(std::sync::atomic::Ordering::Acquire) {
+        if view
+            .closed
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
+        {
             return Err(author::Error::failed("theme view is closed"));
         }
         host.look.borders.clone_from(
@@ -592,7 +599,7 @@ impl ThemeControlV1 for ThemePlugin {
         };
         if result.is_ok() {
             view.explicit
-                .store(false, std::sync::atomic::Ordering::Release);
+                .store(false, switchy_thread::sync::atomic::Ordering::Release);
             view.publish().await;
         }
         Ok(result)
@@ -846,14 +853,17 @@ impl View {
     async fn settle_explicit<T>(&self, result: Result<T, String>) -> Result<T, String> {
         if result.is_ok() {
             self.explicit
-                .store(true, std::sync::atomic::Ordering::Release);
+                .store(true, switchy_thread::sync::atomic::Ordering::Release);
         }
         self.publish().await;
         result
     }
 
     async fn publish(&self) {
-        if self.closed.load(std::sync::atomic::Ordering::Acquire) {
+        if self
+            .closed
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
+        {
             return;
         }
         let result = match self.effective().await {
@@ -873,7 +883,9 @@ impl View {
             .lock()
             .map_err(|_| "appearance publication cache poisoned")?;
         // Checked under the publication lock, which `close` takes too.
-        if self.closed.load(std::sync::atomic::Ordering::Acquire)
+        if self
+            .closed
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
             || published.as_ref() == Some(&appearance)
         {
             return Ok(());
@@ -905,7 +917,11 @@ impl View {
             .published_shaders
             .lock()
             .map_err(|_| "shader publication cache poisoned")?;
-        if self.closed.load(std::sync::atomic::Ordering::Acquire) || *published == shaders {
+        if self
+            .closed
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
+            || *published == shaders
+        {
             return Ok(());
         }
         let payload = serde_json::to_vec(&shaders).map_err(|error| error.to_string())?;
@@ -930,7 +946,7 @@ impl View {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.closed
-            .store(true, std::sync::atomic::Ordering::Release);
+            .store(true, switchy_thread::sync::atomic::Ordering::Release);
         if let Some(sink) = self.selected_sink()
             && let Err(error) =
                 sink.clear_retained_to(self.owner, super::RUNTIME_APPEARANCE_STATE_KIND.as_str())
@@ -960,7 +976,7 @@ impl View {
         target: Option<ConfigScopeTarget>,
     ) -> Result<(), String> {
         let stale = self.state.selection.lock().await.is_some()
-            && (self.behind.load(std::sync::atomic::Ordering::Acquire)
+            && (self.behind.load(switchy_thread::sync::atomic::Ordering::Acquire)
                 || self
                     .settings
                     .lock()
@@ -980,7 +996,7 @@ impl View {
         let previous = lock()?.clone();
         let settled = self.settle(host, target, true).await;
         self.behind
-            .store(false, std::sync::atomic::Ordering::Release);
+            .store(false, switchy_thread::sync::atomic::Ordering::Release);
         self.settings
             .lock()
             .map_err(|_| "settings require recovery")?
@@ -1034,7 +1050,7 @@ impl View {
             let before = self.state.current_settings(host)?;
             if (&before.theme, &before.themes) != (&settings.theme, &settings.themes) {
                 self.explicit
-                    .store(false, std::sync::atomic::Ordering::Release);
+                    .store(false, switchy_thread::sync::atomic::Ordering::Release);
             }
         }
         // Latest requested baseline is independent of an explicit/preview overlay.
@@ -1052,14 +1068,16 @@ impl View {
         }
         if state.is_some()
             && !outdated
-            && (self.explicit.load(std::sync::atomic::Ordering::Acquire)
+            && (self
+                .explicit
+                .load(switchy_thread::sync::atomic::Ordering::Acquire)
                 || self.state.preview.lock().await.is_some())
         {
             return Ok(());
         }
         let explicit = self
             .explicit
-            .load(std::sync::atomic::Ordering::Acquire)
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
             .then(|| state.as_ref().map(|live| live.snapshot.selection.clone()))
             .map(|chosen| chosen.ok_or("theme not initialized"))
             .transpose()?;
@@ -1107,7 +1125,7 @@ impl View {
         let mut preview = self.state.preview.lock().await;
         if preview
             .as_ref()
-            .is_none_or(|preview| std::time::Instant::now() < preview.expires_at)
+            .is_none_or(|preview| switchy_time::Instant::now() < preview.expires_at)
         {
             return;
         }
@@ -1136,7 +1154,7 @@ impl View {
             drop(preview);
             self.state
                 .recovery_required
-                .store(true, std::sync::atomic::Ordering::Release);
+                .store(true, switchy_thread::sync::atomic::Ordering::Release);
             switchy_log::warn!(?restored, "unattended preview expiry requires recovery");
         }
     }
@@ -1151,7 +1169,7 @@ impl View {
             .await
             .as_ref()
             .and_then(|preview| {
-                (std::time::Instant::now() >= preview.expires_at).then_some(preview.token)
+                (switchy_time::Instant::now() >= preview.expires_at).then_some(preview.token)
             });
         if let Some(token) = expired {
             if let Err(error) = self.state.cancel_preview(host, token).await {
@@ -1166,7 +1184,7 @@ impl View {
         if self
             .state
             .recovery_required
-            .load(std::sync::atomic::Ordering::Acquire)
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
         {
             return Err("theme view requires recovery".into());
         }

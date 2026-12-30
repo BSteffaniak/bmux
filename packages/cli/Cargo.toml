@@ -291,6 +291,8 @@ everyday-plugins = [
 # Everything the program runs, simulated: files, processes, threads, time, sockets and
 # terminals of the simulation run (simulation/).
 simulator = [
+    "bmux_decoration_plugin?/simulator",
+    "bmux_decoration_plugin_renderer?/simulator",
     "bmux_attach_pipeline/simulator",
     "bmux_cli_args/simulator",
     "bmux_client/simulator",
@@ -325,6 +327,7 @@ simulator = [
     "bmux_tab_bar_plugin?/simulator",
     "bmux_tabs_plugin?/simulator",
     "bmux_terminal/simulator",
+    "bmux_theme_plugin?/simulator",
     "bmux_tui/simulator",
     "bmux_workspaces_plugin?/simulator",
     "dep:switchy_pty",
