@@ -178,10 +178,8 @@ impl StartView {
         if scenes.arrived() {
             self.arrived.get_or_insert(now);
         }
-        let regions: Vec<_> = scenes
-            .spots()
-            .iter()
-            .map(|(spot, place)| region(*spot, &self.screen, cells(*place, [cw, ch], area)))
+        let regions: Vec<_> = told_of(scenes.spots())
+            .map(|(spot, place)| region(spot, &self.screen, cells(place, [cw, ch], area)))
             .collect();
         self.presentation.resize(area);
         self.presentation.set_picture_capabilities(capabilities);
@@ -218,6 +216,15 @@ fn region_id(spot: Spot) -> String {
         Spot::Accept => "start.accept".into(),
         Spot::Always => "start.always".into(),
     }
+}
+
+/// Each of `spots` once. A scene may show the same thing in two places, a star and what it is
+/// opened to; the later one is in front.
+fn told_of(spots: &[(Spot, [f32; 4])]) -> impl Iterator<Item = (Spot, [f32; 4])> + '_ {
+    let again = |at: usize, spot| spots[at + 1..].iter().any(|(other, _)| *other == spot);
+    let each = spots.iter().copied().enumerate();
+    each.filter(move |(at, (spot, _))| !again(*at, *spot))
+        .map(|(_, told)| told)
 }
 
 /// The cells under a place given by its middle and size.
@@ -298,6 +305,17 @@ mod tests {
         assert_eq!(fresh.selected, Some(false));
         let accept = region(Spot::Accept, &screen, area).accessibility.unwrap();
         assert_eq!(accept.label.as_deref(), Some("Bring back"));
+    }
+
+    #[test]
+    fn what_a_scene_shows_twice_is_told_once_where_it_is_in_front() {
+        let spots = [
+            (Spot::Card(0), [1.0; 4]),
+            (Spot::Card(1), [2.0; 4]),
+            (Spot::Card(0), [3.0; 4]),
+        ];
+        let told: Vec<_> = told_of(&spots).collect();
+        assert_eq!(told, [spots[1], spots[2]]);
     }
 
     #[test]

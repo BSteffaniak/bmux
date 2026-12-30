@@ -167,12 +167,28 @@ impl Start {
                 Err(error) if matches!(chosen, Goal::Fresh) => return Err(error),
                 Err(error) => {
                     eprintln!("bterm: cannot open the session: {error:#}");
-                    notice = Some(format!("That session cannot be opened: {error}"));
                     runtime = executor()?;
                     found = runtime.block_on(find(request, configuration, &memory))?;
+                    notice = Some(failure(&chosen, &found, &error));
                 }
             }
         }
+    }
+}
+
+/// Why `chosen` was not opened, for people, given what there is `now`.
+fn failure(chosen: &Goal, now: &[Found], error: &bmux_error::Error) -> String {
+    let (Goal::To(chosen) | Goal::Moved(chosen)) = chosen else {
+        return format!("A new session cannot be opened: {}", error.root_cause());
+    };
+    let ran = matches!(chosen.home, Home::Running { .. });
+    match now.iter().find(|session| session.id == chosen.id) {
+        Some(Found {
+            home: Home::Saved { .. },
+            ..
+        }) if ran => "It has ended meanwhile, and can be brought back as it was saved".into(),
+        None if ran => "It has ended meanwhile".into(),
+        _ => format!("It cannot be opened: {}", error.root_cause()),
     }
 }
 
@@ -536,6 +552,17 @@ mod tests {
             clients: 0,
             picture: bmux_start_screen::Picture::default(),
         }
+    }
+
+    #[test]
+    fn a_failure_says_what_became_of_the_session() {
+        let error = bmux_error::Error::msg("refused").context("selected runtime /tmp/long");
+        let ran = Goal::To(found(1, "one", false));
+        let told = |now: &[Found]| failure(&ran, now, &error);
+        assert!(told(&[found(1, "one", true)]).contains("brought back"));
+        assert_eq!(told(&[found(2, "two", true)]), "It has ended meanwhile");
+        let still = told(&[found(1, "one", false)]);
+        assert_eq!(still, "It cannot be opened: refused");
     }
 
     fn id(goal: Option<Goal>) -> Option<u128> {
