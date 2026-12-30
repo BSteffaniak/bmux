@@ -1,7 +1,7 @@
 //! The start screen with made-up sessions, in a window or, with `--shots DIR`, as pictures.
 //!
 //! `--short` shows the arrival in brief, `--scene N` begins with
-//! another one, `--size WxH` sets the size of the pictures.
+//! another one, `--empty` is the first launch of all, `--size WxH` sets the size of the pictures.
 
 mod sessions;
 mod shots;

@@ -367,25 +367,15 @@ impl Scene for RetroGlass {
 
         // What the chosen one is, written as if it came down a line.
         let under = picture_top + picture[1];
-        let (title, details, accept) = match screen.chosen() {
-            Card::Session(session) => {
-                let running = session.state == SessionState::Running;
-                let programs = session.programs().join(" ");
-                let state = if running { "running" } else { "saved" };
-                let parts = [state, &session.place, &programs];
-                let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-                (
-                    session.name.clone(),
-                    parts.join(" · "),
-                    if running { "CONTINUE" } else { "BRING BACK" },
-                )
-            }
-            Card::Fresh => (
-                "new session".to_owned(),
-                "an empty session, ready when you are".to_owned(),
-                "START",
-            ),
+        let words = screen.told();
+        let state = match screen.chosen() {
+            Card::Session(session) if session.state == SessionState::Running => "running",
+            Card::Session(_) => "saved",
+            Card::Fresh => "ready",
         };
+        let title = words.title;
+        let details = format!("{state} · {}", words.details.join(" · "));
+        let accept = words.accept.to_uppercase();
         let from = self.since.min(time - self.warms * 0.8);
         let title_size = 27.0 * unit;
         let detail_size = 15.0 * unit;
@@ -478,25 +468,23 @@ impl Scene for RetroGlass {
         cursor.color = [BRIGHT[0], BRIGHT[1], BRIGHT[2], 1.0];
         cursor.opacity = told * blink(time);
         sprites.extend([words, cursor]);
-        let hints = match screen.notice() {
-            Some(notice) => notice,
-            None if filter.is_empty() => {
-                "↑↓ choose   type to find   space look closer   ctrl+a always   tab another scene"
-            }
-            None => "esc show all   enter open",
-        };
         let room = letters(right - end - small * 3.0, small);
-        // Whole hints only.
-        let mut fitting = hints;
-        while screen.notice().is_none() && fitting.chars().count() > room {
-            fitting = fitting.rsplit_once("   ").map_or("", |(before, _)| before);
+        let mut hints = Vec::new();
+        for (key, does) in screen.hints(("↑↓", "choose")) {
+            // Whole hints only.
+            hints.push(format!("{key} {does}"));
+            if hints.join("   ").chars().count() > room {
+                hints.pop();
+                break;
+            }
         }
+        let hints = hints.join("   ");
+        let text = cut(screen.notice().unwrap_or(&hints), room);
         let color = if screen.notice().is_some() {
             BRIGHT
         } else {
             FAINT
         };
-        let text = cut(fitting, room);
         sprites.push(
             self.kit
                 .code(&tools, &text, (small, 400), [right, line], 1.0, color, told),

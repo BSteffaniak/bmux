@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use bmux_start_screen::{Card, Input, Outcome, SessionState, Spring, StartScreen};
 
-use crate::kit::{Kit, Mark, Spot, WARM, WHITE, blink, mix, smooth};
+use crate::kit::{Kit, Mark, Spot, WARM, WHITE, blink, foot, mix, smooth};
 use crate::stage::{Frame, Kind, Sky, Sprite};
 use crate::{Gesture, Scene, Space, Tools};
 
@@ -327,32 +327,13 @@ impl Scene for LivingLight {
         // What the chosen one is.
         let told = quiet * smooth(0.35, 0.95, after);
         let under = middle + hero[1] / 2.0;
-        let (name, details, accept) = match screen.chosen() {
-            Card::Session(session) => {
-                let running = session.state == SessionState::Running;
-                let mut parts = vec![session.place.clone()];
-                let programs = session.programs().join(", ");
-                if !programs.is_empty() {
-                    parts.push(programs);
-                }
-                parts.push(session.used.clone());
-                (
-                    session.name.clone(),
-                    parts.join("   ·   "),
-                    if running { "Continue" } else { "Bring back" },
-                )
-            }
-            Card::Fresh => (
-                "Something new".to_owned(),
-                "An empty session, ready when you are".to_owned(),
-                "Start fresh",
-            ),
-        };
+        let words = screen.told();
+        let details = words.line("   ·   ");
         if told > 0.0 {
             let at = [0.0, under + 66.0 * unit];
             sprites.push(self.kit.words(
                 &tools,
-                &name,
+                &words.title,
                 (36.0 * unit, 600, -0.018),
                 at,
                 0.5,
@@ -376,7 +357,7 @@ impl Scene for LivingLight {
             let center = [0.0, low];
             let words = self.kit.words(
                 &tools,
-                accept,
+                words.accept,
                 (16.0 * unit, 600, 0.0),
                 [0.0, center[1] + 5.5 * unit],
                 0.5,
@@ -459,17 +440,11 @@ impl Scene for LivingLight {
             sprites.push(words);
 
             // What else there is, for who looks for it.
-            let hints = if let Some(notice) = screen.notice() {
-                notice
-            } else if screen.filter().is_empty() {
-                "← →  choose      type  to find      space  look closer      tab  another scene"
-            } else {
-                "esc  show all      enter  open"
-            };
+            let hints = foot(screen, ("← →", "choose"));
             let at = [0.0, height * 0.5 - 24.0 * unit];
             let hint = self.kit.words(
                 &tools,
-                hints,
+                &hints,
                 (12.5 * unit, 400, 0.01),
                 at,
                 0.5,

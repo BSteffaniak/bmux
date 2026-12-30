@@ -119,6 +119,33 @@ pub enum Input {
     NextScene,
 }
 
+/// The words for a card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub title: String,
+    /// Where it is and what runs in it, as far as that is known.
+    pub details: Vec<String>,
+    /// When it was used last; empty where that is not known.
+    pub used: String,
+    /// What accepting it does.
+    pub accept: &'static str,
+}
+
+impl Told {
+    /// Everything but the title, in one line.
+    #[must_use]
+    pub fn line(&self, between: &str) -> String {
+        let used = (!self.used.is_empty()).then_some(&self.used);
+        let parts: Vec<_> = self
+            .details
+            .iter()
+            .chain(used)
+            .map(String::as_str)
+            .collect();
+        parts.join(between)
+    }
+}
+
 /// What was decided.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -227,6 +254,63 @@ impl StartScreen {
         self.shown
             .get(self.selected)
             .map_or(Card::Fresh, |at| Card::Session(&self.sessions[*at]))
+    }
+
+    /// What there is to say about the chosen card.
+    #[must_use]
+    pub fn told(&self) -> Told {
+        let (title, details, used, accept) = match self.chosen() {
+            Card::Session(session) => {
+                let programs = session.programs().join(", ");
+                let details = vec![session.place.clone(), programs];
+                let accept = match session.state {
+                    SessionState::Running => "Continue",
+                    SessionState::Saved => "Bring back",
+                };
+                (session.name.clone(), details, session.used.clone(), accept)
+            }
+            // The first launch of all.
+            Card::Fresh if self.sessions.is_empty() => (
+                "Welcome".into(),
+                vec!["Everything you open here waits for you, also after you leave".into()],
+                String::new(),
+                "Start",
+            ),
+            Card::Fresh => (
+                "Something new".into(),
+                vec!["An empty session, ready when you are".into()],
+                String::new(),
+                "Start fresh",
+            ),
+        };
+        Told {
+            title,
+            details: details
+                .into_iter()
+                .filter(|part| !part.trim().is_empty())
+                .collect(),
+            used,
+            accept,
+        }
+    }
+
+    /// The keys that do something now and what they do; `along` are those of the scene, for going
+    /// from card to card.
+    #[must_use]
+    pub fn hints(&self, along: (&'static str, &'static str)) -> Vec<(&'static str, &'static str)> {
+        if self.sessions.is_empty() {
+            return vec![("enter", "start"), ("tab", "another scene")];
+        }
+        if !self.filter.is_empty() {
+            return vec![("esc", "show all"), ("enter", "open")];
+        }
+        vec![
+            along,
+            ("type", "to find"),
+            ("space", "look closer"),
+            ("ctrl a", "always"),
+            ("tab", "another scene"),
+        ]
     }
 
     #[must_use]
@@ -351,6 +435,16 @@ mod tests {
                 always: None
             })
         );
+    }
+
+    #[test]
+    fn the_first_launch_of_all_is_welcomed() {
+        assert_eq!(StartScreen::new(Vec::new()).told().title, "Welcome");
+        assert_eq!(StartScreen::new(Vec::new()).hints(("←", "go")).len(), 2);
+        let mut screen = screen();
+        assert_eq!(screen.told().line(", "), "~/work, now");
+        screen.handle(Input::Choose(3));
+        assert_eq!(screen.told().accept, "Start fresh");
     }
 
     #[test]

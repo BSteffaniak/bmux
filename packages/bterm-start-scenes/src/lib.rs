@@ -143,7 +143,11 @@ trait Scene {
     fn entered(&self) -> f32;
 }
 
+/// By then everything has arrived, in seconds.
+const STILL: f32 = 2.0;
+
 /// What a scene makes its letters and pictures with.
+#[derive(Clone, Copy)]
 struct Tools<'a> {
     pen: &'a Pen,
     stage: &'a Stage,
@@ -157,6 +161,7 @@ pub struct Scenes {
     /// Which one it is, as [`StartScreen::scene`] counts them.
     shown: Option<usize>,
     short: bool,
+    still: bool,
 }
 
 /// Every scene, in the order one comes to them; `short` for a brief arrival.
@@ -182,7 +187,13 @@ impl Scenes {
             scene: SCENES[0].1(short),
             shown: None,
             short,
+            still: false,
         }
+    }
+
+    /// Whether everything is where it goes at once, for people who want no motion.
+    pub const fn hold_still(&mut self, still: bool) {
+        self.still = still;
     }
 
     pub fn gesture(&mut self, gesture: Gesture, screen: &mut StartScreen) -> Option<Outcome> {
@@ -220,7 +231,14 @@ impl Scenes {
             pen: &self.pen,
             stage: &self.stage,
         };
-        let (frame, sprites) = self.scene.arrange(seconds, screen, space, tools);
+        let mut arranged = self.scene.arrange(seconds, screen, space, tools);
+        if self.still {
+            // Some things set out only when others have arrived.
+            for _ in 0..4 {
+                arranged = self.scene.arrange(STILL, screen, space, tools);
+            }
+        }
+        let (frame, sprites) = arranged;
         self.stage
             .draw(self.scene.sky(), &frame, &sprites, space.size)
     }

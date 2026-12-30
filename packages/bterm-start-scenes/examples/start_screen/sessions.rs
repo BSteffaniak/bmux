@@ -1,6 +1,6 @@
 //! Sessions nobody has, to look at the start screen with.
 
-use bmux_start_screen::{Color, Input, Pane, Picture, Session, SessionState, StartScreen, Text};
+use bmux_start_screen::{Color, Pane, Picture, Session, SessionState, StartScreen, Text};
 
 const INK: Color = Color(201, 209, 217);
 const DIM: Color = Color(98, 114, 128);
@@ -211,13 +211,10 @@ fn editor() -> Pane {
     )
 }
 
-/// A start screen in its scene number `scene`.
+/// A start screen in its scene number `scene`, with `--empty` that of the first launch of all.
 pub fn screen(scene: usize) -> StartScreen {
-    let mut screen = StartScreen::new(all());
-    for _ in 0..scene {
-        screen.handle(Input::NextScene);
-    }
-    screen
+    let empty = std::env::args().any(|argument| argument == "--empty");
+    StartScreen::new(if empty { Vec::new() } else { all() }).in_scene(scene)
 }
 
 fn all() -> Vec<Session> {

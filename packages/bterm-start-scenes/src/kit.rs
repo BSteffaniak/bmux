@@ -308,6 +308,14 @@ impl Kit {
     }
 }
 
+/// What stands at the bottom: a notice, or the keys there are.
+pub fn foot(screen: &StartScreen, along: (&'static str, &'static str)) -> String {
+    let hints = screen.hints(along);
+    let hints = hints.iter().map(|(key, does)| format!("{key}  {does}"));
+    let hints = hints.collect::<Vec<_>>().join("      ");
+    screen.notice().map_or(hints, str::to_owned)
+}
+
 /// A cursor's light at `time`: on, off and on again, softly.
 pub fn blink(time: f32) -> f32 {
     0.25 + 0.75 * smooth(-0.25, 0.25, (time * 3.6).sin())

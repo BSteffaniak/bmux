@@ -236,7 +236,7 @@ fn channel(uv: vec2f, across: vec2f, down: vec2f, in: Point, d: f32, soft: f32, 
     let light = dot(own, vec3f(0.30, 0.52, 0.18));
     // Dim things still show: an eye sees more shades than a beam has.
     let beam = pow(light, 0.72);
-    var color = mix(in.color.rgb * beam * 1.55, own, in.more.y);
+    var color = mix(in.color.rgb * (beam * 1.55 + 0.012), own, in.more.y);
     let snow = hash3(vec3f(floor(uv * in.size.xy / 3.0), floor(t * 40.0) % 64.0) + 3.7);
     color = mix(color, in.color.rgb * snow * snow * 0.85, smoothstep(0.02, 0.75, bad) * step(abs(at.x - 0.5), 0.5));
     let edge = (1.0 - smoothstep(0.0, soft * 1.4, abs(d + soft) - soft * 0.5)) * inside;

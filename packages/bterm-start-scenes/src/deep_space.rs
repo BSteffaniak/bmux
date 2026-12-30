@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use bmux_start_screen::{Card, Input, Outcome, SessionState, Spring, StartScreen};
 
-use crate::kit::{Kit, Mark, Spot, WARM, WHITE, blink, mix, smooth};
+use crate::kit::{Kit, Mark, Spot, WARM, WHITE, blink, foot, mix, smooth};
 use crate::stage::{Frame, Kind, Sky, Sprite};
 use crate::{Gesture, Scene, Space, Tools};
 
@@ -334,37 +334,26 @@ impl Scene for DeepSpace {
         }
 
         // What it is. The words of a new place come one line after another.
-        let (state, name, details, accept, id) = match screen.chosen() {
-            Card::Session(session) => {
-                let running = session.state == SessionState::Running;
-                let programs = session.programs().join(", ");
-                let details = [session.place.clone(), programs];
-                (
-                    if running { "RUNNING" } else { "ASLEEP" },
-                    session.name.clone(),
-                    details.map(|part| part.trim().to_owned()).join("   ·   "),
-                    if running { "Continue" } else { "Bring back" },
-                    format!("{}   ·   {}", session.id, session.used),
-                )
+        let words = screen.told();
+        let (state, id) = match screen.chosen() {
+            Card::Session(session) if session.state == SessionState::Running => {
+                ("RUNNING", session.id.as_str())
             }
-            Card::Fresh => (
-                "NOT YET NAMED",
-                "Something new".to_owned(),
-                "An empty session, ready when you are".to_owned(),
-                "Start fresh",
-                String::new(),
-            ),
+            Card::Session(session) => ("ASLEEP", session.id.as_str()),
+            Card::Fresh => ("NOT YET NAMED", ""),
         };
         if self.told_of == id {
             self.told += seconds * f32::from(u8::from(after > 0.55));
         } else {
-            self.told_of.clone_from(&id);
+            id.clone_into(&mut self.told_of);
             self.told = 0.0;
         }
-        let used = match screen.chosen() {
-            Card::Session(session) => format!("{state}   ·   {}", session.used.to_uppercase()),
-            Card::Fresh => state.to_owned(),
+        let used = if words.used.is_empty() {
+            state.to_owned()
+        } else {
+            format!("{state}   ·   {}", words.used.to_uppercase())
         };
+        let details = words.details.join("   ·   ");
         let told = self.told;
         let line = |after: f32| smooth(after, after + 0.45, told) * quiet;
         let left = -width * 0.5 + width * 0.075;
@@ -385,7 +374,7 @@ impl Scene for DeepSpace {
         ));
         sprites.push(self.kit.words(
             &tools,
-            &name,
+            &words.title,
             (76.0 * unit, 300, -0.02),
             [slide(0.06) - 4.0 * unit, top + 78.0 * unit],
             0.0,
@@ -407,7 +396,7 @@ impl Scene for DeepSpace {
         let over = self.kit.over(Spot::Accept);
         let words = self.kit.words(
             &tools,
-            accept,
+            words.accept,
             (16.0 * unit, 600, 0.01),
             [slide(0.18) + 28.0 * unit, y + 5.5 * unit],
             0.0,
@@ -470,13 +459,7 @@ impl Scene for DeepSpace {
         self.kit.spots.push((Spot::Always, area));
         sprites.push(words);
 
-        let hints = if let Some(notice) = screen.notice() {
-            notice
-        } else if screen.filter().is_empty() {
-            "← →  fly      type  to find      space  look closer      tab  another scene"
-        } else {
-            "esc  show all      enter  open"
-        };
+        let hints = foot(screen, ("← →", "fly"));
         let at = [left, height * 0.5 - 40.0 * unit];
         let set = (12.5 * unit, 500, 0.01);
         let shown = quiet * smooth(0.9, 1.6, after);
@@ -485,7 +468,7 @@ impl Scene for DeepSpace {
         } else {
             FAINT
         };
-        let hint = self.kit.words(&tools, hints, set, at, 0.0, color, shown);
+        let hint = self.kit.words(&tools, &hints, set, at, 0.0, color, shown);
         sprites.push(hint);
         if !screen.filter().is_empty() {
             let at = [left, -height * 0.5 + 150.0 * unit];

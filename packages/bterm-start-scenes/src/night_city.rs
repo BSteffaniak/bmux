@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use bmux_start_screen::{Card, Input, Outcome, SessionState, Spring, StartScreen};
 
-use crate::kit::{Kit, Mark, Spot, WHITE, blink, mix, smooth};
+use crate::kit::{Kit, Mark, Spot, WHITE, blink, foot, mix, smooth};
 use crate::stage::{Frame, Kind, Sky, Sprite};
 use crate::{Gesture, Scene, Space, Tools};
 
@@ -332,27 +332,8 @@ impl Scene for NightCity {
             Card::Session(session) if session.state == SessionState::Saved => [0.62, 0.72, 0.95],
             _ => NEON[screen.selected() % NEON.len()],
         };
-        let (name, details, accept) = match screen.chosen() {
-            Card::Session(session) => {
-                let programs = session.programs().join(", ");
-                let parts = [session.place.as_str(), &programs, &session.used];
-                let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-                (
-                    session.name.clone(),
-                    parts.join("   ·   "),
-                    if session.state == SessionState::Running {
-                        "Continue"
-                    } else {
-                        "Bring back"
-                    },
-                )
-            }
-            Card::Fresh => (
-                "Something new".to_owned(),
-                "An empty session, ready when you are".to_owned(),
-                "Start fresh",
-            ),
-        };
+        let words = screen.told();
+        let details = words.line("   ·   ");
         // It is dark enough there to read.
         let mut shade = Sprite::new(
             Kind::Shade,
@@ -368,7 +349,10 @@ impl Scene for NightCity {
         let title = (40.0 * unit, 500, 0.0);
         let at = [center, under + 62.0 * unit];
         let lit = tone.map(|part| mix(part, 1.0, 0.62) * 1.35);
-        sprites.push(self.kit.words(&tools, &name, title, at, 0.5, lit, told));
+        sprites.push(
+            self.kit
+                .words(&tools, &words.title, title, at, 0.5, lit, told),
+        );
         let at = [center, under + 95.0 * unit];
         let set = (15.0 * unit, 400, 0.0);
         sprites.push(self.kit.words(&tools, &details, set, at, 0.5, QUIET, told));
@@ -378,7 +362,7 @@ impl Scene for NightCity {
         let over = self.kit.over(Spot::Accept);
         let words = self.kit.words(
             &tools,
-            accept,
+            words.accept,
             (16.5 * unit, 600, 0.01),
             [center, low + 5.8 * unit],
             0.5,
@@ -450,13 +434,7 @@ impl Scene for NightCity {
         sprites.extend([frame, light, words]);
 
         // What else there is.
-        let hints = if let Some(notice) = screen.notice() {
-            notice
-        } else if screen.filter().is_empty() {
-            "↑ ↓  along the street      type  to find      space  look closer      tab  another scene"
-        } else {
-            "esc  show all      enter  open"
-        };
+        let hints = foot(screen, ("↑ ↓", "along the street"));
         let at = [0.0, height * 0.5 - 22.0 * unit];
         let color = if screen.notice().is_some() {
             NEON[2]
@@ -464,7 +442,7 @@ impl Scene for NightCity {
             FAINT
         };
         let set = (12.5 * unit, 400, 0.01);
-        sprites.push(self.kit.words(&tools, hints, set, at, 0.5, color, told));
+        sprites.push(self.kit.words(&tools, &hints, set, at, 0.5, color, told));
 
         if !screen.filter().is_empty() {
             let text = screen.filter().to_owned();
