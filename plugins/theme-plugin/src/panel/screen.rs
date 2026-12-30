@@ -20,7 +20,7 @@ use switchy_async::sync::mpsc;
 
 use super::effects::{self, Effects as EffectStack};
 use super::mini::{self, Mini, STYLES, style_index};
-use super::server::{FEWER_THEMES, OLDER, Server};
+use super::server::{FEWER_THEMES, OLDER, RESTART, Server};
 use super::view::{self, Frame};
 use crate::ThemeSelection;
 use crate::control_contract::appearance_v1::{Borders, Colors, Draft, Line, LineChange};
@@ -492,6 +492,8 @@ pub struct Screen {
     pub gallery: Option<Arc<Gallery>>,
     /// What the window's server can do.
     pub server: Server,
+    /// How to get a newer one.
+    pub restart: &'static str,
     pub notice: Option<(String, bool)>,
     /// Something is being kept or saved: no more of it until that is done.
     pub busy: bool,
@@ -524,6 +526,7 @@ impl Screen {
             look: Palette::default(),
             gallery: None,
             server: Server::default(),
+            restart: RESTART,
             notice: None,
             busy: false,
             section: Section::default(),

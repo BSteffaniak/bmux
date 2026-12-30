@@ -8563,6 +8563,7 @@ dependencies = [
  "bmux_presentation_scene",
  "bmux_scene_protocol",
  "bmux_shaders_plugin_api",
+ "bmux_snapshot_plugin_api",
  "bmux_terminal_protocol",
  "bmux_test_support",
  "bmux_text_edit",

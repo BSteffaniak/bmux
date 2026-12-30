@@ -14,7 +14,7 @@ use bmux_shaders_plugin_api::shaders_types::ParameterKind;
 use super::super::effects::knob::{self, Part};
 use super::super::effects::{self, Effects, LATE, MOVES, Msg as Act, Row};
 use super::super::screen::{Command, Msg, Screen};
-use super::{Frame, OLDER, Parts, RESTART, RING, Size, say};
+use super::{Frame, OLDER, Parts, RING, Size, say};
 
 const LABEL: u16 = 20;
 
@@ -36,7 +36,7 @@ fn cards(screen: &Screen, look: &Palette, frame: &Frame, parts: &mut Parts) -> O
     let bg = look.bg;
     let effects = &screen.effects;
     if !screen.server.is_whole() {
-        say(OLDER, RESTART, look, frame.body, parts);
+        say(OLDER, screen.restart, look, frame.body, parts);
         return None;
     }
     if !effects.possible() || !effects.ready() {

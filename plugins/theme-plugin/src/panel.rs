@@ -474,8 +474,16 @@ impl Work {
             return false;
         };
         self.server = server;
-        self.screen
-            .update_if(|screen| std::mem::replace(&mut screen.server, server) != server);
+        let restart = if server.is_whole() {
+            server::RESTART
+        } else {
+            server::restart(&mut control).await
+        };
+        self.screen.update_if(|screen| {
+            let before = (screen.server, screen.restart);
+            (screen.server, screen.restart) = (server, restart);
+            before != (server, restart)
+        });
         let before = self.window.replace(Known {
             own: now.window_only.then(|| {
                 let look = now.look;

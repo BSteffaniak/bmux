@@ -48,6 +48,10 @@ pub mod control_contract {
                 schema: ::bmux_shaders_plugin_api::export_schema,
                 crate_path: ::bmux_shaders_plugin_api,
             },
+            snapshot: {
+                schema: ::bmux_snapshot_plugin_api::export_schema,
+                crate_path: ::bmux_snapshot_plugin_api,
+            },
             theme_settings: {
                 schema: ::bmux_theme_plugin_api::export_schema,
                 crate_path: ::bmux_theme_plugin_api,
@@ -3181,6 +3185,7 @@ mod tests {
                 .or_else(|| <control_contract::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface))
                 .or_else(|| <bmux_theme_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface))
                 .or_else(|| <bmux_shaders_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface))
+                .or_else(|| <bmux_snapshot_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface))
                     .expect("mock service must have a declared generated contract");
                 let request =
                     bmux_plugin_sdk::service_contract::decode_for(interface, contract, &payload)?
@@ -4745,6 +4750,7 @@ mod tests {
     #[switchy_async::test]
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     async fn a_window_shows_and_keeps_looks_on_an_older_server() {
+        use bmux_snapshot_plugin_api::snapshot_types::{SnapshotError, SnapshotStatusPayload};
         use control_contract::theme_control_v1::Snapshot;
         use control_contract::{appearance_v1, appearance_v2};
         use panel::server::{self, Server};
@@ -4784,6 +4790,17 @@ mod tests {
                             changes: server::borders_only(&appearance_v2::Changes::default()),
                         },
                     ))),
+                    // It saves its tabs in the one case, and has nothing that would in the other.
+                    ("snapshot-state", "status") if kind == Server::Themes => Some(
+                        encode_service_message(&Ok::<_, SnapshotError>(SnapshotStatusPayload {
+                            enabled: true,
+                            path: None,
+                            snapshot_exists: true,
+                            last_write_epoch_ms: Some(1),
+                            last_restore_epoch_ms: None,
+                            last_restore_error: None,
+                        })),
+                    ),
                     ("appearance-v1", "show") | ("theme-control-v1", "preview") => {
                         Some(encode_service_message(&Ok::<(), String>(())))
                     }
@@ -4812,6 +4829,9 @@ mod tests {
             let (window, found) = server::window(&mut control).await.expect("a window");
             assert_eq!(found, kind);
             assert_eq!(window.look.selection, snapshot.selection);
+            let restart = server::restart(&mut control).await;
+            let with_tabs = restart == server::RESTART_WITH_TABS;
+            assert_eq!(with_tabs, kind == Server::Themes);
             if kind == Server::Themes {
                 let inputs = PickerInputs {
                     settings: ThemePluginSettings::default(),

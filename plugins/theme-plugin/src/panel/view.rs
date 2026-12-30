@@ -17,7 +17,7 @@ use super::screen::{
     AXES, Command, Dialog, Editor, Filter, Msg, Pane, Picking, Question, Role, Row, SETTINGS,
     Screen, Section, Spot, title, window,
 };
-use super::server::{OLDER, RESTART};
+use super::server::OLDER;
 use crate::control_contract::appearance_v1::{Colors, Line};
 use crate::control_contract::appearance_v2::Entry;
 
@@ -451,7 +451,7 @@ fn gallery(
     let grid = frame.grid(settings.len(), themes.len());
     if themes.is_empty() {
         if screen.search.is_empty() && !screen.server.has_borders() {
-            say(OLDER, RESTART, look, frame.body, parts);
+            say(OLDER, screen.restart, look, frame.body, parts);
         } else if settings.is_empty() {
             let y = frame.body.y + frame.body.h / 3;
             let (what, how) = if screen.search.is_empty() {
@@ -855,7 +855,7 @@ fn borders(
     parts: &mut Parts,
 ) -> Option<(u16, u16)> {
     if !screen.server.has_borders() {
-        say(OLDER, RESTART, look, frame.body, parts);
+        say(OLDER, screen.restart, look, frame.body, parts);
         return None;
     }
     let bg = look.bg;

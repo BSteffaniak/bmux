@@ -691,7 +691,7 @@ fn a_window_that_knows_nothing_of_late_effects_has_no_row_for_them() {
 
 #[test]
 fn an_older_server_says_so_and_what_it_can_do_stays() {
-    use super::server::Server;
+    use super::server::{RESTART, RESTART_WITH_TABS, Server};
     for size in [(160, 48), (100, 30), (56, 20)] {
         let older = |server| {
             let mut test = Test::new();
@@ -712,6 +712,13 @@ fn an_older_server_says_so_and_what_it_can_do_stays() {
             test.press(&["tab"]);
             assert_eq!(test.asked(), [], "it cannot say what the window draws");
             says(test, true);
+            for restart in [RESTART, RESTART_WITH_TABS] {
+                let mut test = older(server);
+                test.screen.restart = restart;
+                test.press(&["tab"]);
+                let with_tabs = restart == RESTART_WITH_TABS;
+                assert_eq!(test.drawn(size).contains("your tabs"), with_tabs);
+            }
             let mut test = older(server);
             test.press(&["tab", "tab"]);
             assert_eq!(test.screen.section, Section::Borders);

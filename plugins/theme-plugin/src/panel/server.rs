@@ -5,6 +5,7 @@
 
 use bmux_ipc::ErrorCode;
 use bmux_plugin_sdk::{TypedDispatchClientError, TypedServiceClientError};
+use bmux_snapshot_plugin_api::snapshot_state;
 use switchy_log::warn;
 
 use super::{Look, wire};
@@ -19,7 +20,24 @@ use crate::{
 
 pub const OLDER: &str = "The bmux server is older than this window. Restart it to use this part.";
 pub const RESTART: &str =
-    "`bmux server stop` ends it, and it starts again with bmux. Saved sessions come back.";
+    "`bmux server stop` ends it and the programs in it. bmux starts it again.";
+pub const RESTART_WITH_TABS: &str =
+    "`bmux server stop` ends it and the programs in it. bmux starts it again, with your tabs.";
+
+/// How to get a newer server. People stop theirs because of it, so it speaks of the tabs only
+/// when the server says that it saves them, and nothing went wrong with it.
+pub async fn restart(control: &mut PickerControl) -> &'static str {
+    match snapshot_state::client::status(control).await {
+        Ok(Ok(status))
+            if status.enabled
+                && status.last_write_epoch_ms.is_some()
+                && status.last_restore_error.is_none() =>
+        {
+            RESTART_WITH_TABS
+        }
+        _ => RESTART,
+    }
+}
 
 /// What to say when the gallery leaves out the themes that came after such a server.
 pub const FEWER_THEMES: &str = "More themes are there once the older bmux server is restarted.";

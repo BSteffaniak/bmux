@@ -128,7 +128,7 @@ fn unanswered(error: &str) -> String {
     let older = ["no checked BPDL provider", "no provider for service"];
     if older.iter().any(|words| error.contains(words)) {
         "The bmux server is older than this window. Restart it to use this part. `bmux server \
-         stop` ends it, and it starts again with bmux. Saved sessions come back."
+         stop` ends it and the programs in it. bmux starts it again."
             .to_owned()
     } else {
         error.to_owned()
