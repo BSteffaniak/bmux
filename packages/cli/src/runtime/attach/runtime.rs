@@ -38763,6 +38763,8 @@ mod tests {
         );
     }
 
+    // Only these builds ask a terminal at the start.
+    #[cfg(any(unix, feature = "simulator"))]
     #[test]
     fn the_startup_probe_waits_for_the_rest_of_a_reply_that_has_begun() {
         let long_ago = switchy_time::instant_now()
