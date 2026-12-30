@@ -15,7 +15,7 @@ use bmux_cli::attach::{
     run_native_with_client,
 };
 use bmux_client::BmuxClient;
-use bmux_clients_plugin_api::clients_state;
+use bmux_clients_plugin_api::{clients_presence_state_v1, clients_state};
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
 use bmux_contexts_plugin_api::{contexts_commands, contexts_state};
 use bmux_error::{Context as _, Result, ensure};
@@ -151,6 +151,27 @@ impl Fixture {
         .context("a tab without a session")
     }
 
+    /// Until the server knows that `view` has focus, or has not; the others keep theirs.
+    async fn hears_focus(&mut self, view: &View, focused: bool) -> Result<()> {
+        let until = Instant::now() + support::HANG_GUARD;
+        loop {
+            let present =
+                clients_presence_state_v1::client::list_presence(&mut self.control).await?;
+            let as_told = present.iter().all(|client| {
+                client.terminal_focused == (focused || client.client_id.to_string() != view.id)
+            });
+            if as_told && present.len() > 1 {
+                return Ok(());
+            }
+            ensure!(
+                Instant::now() < until,
+                "view {} is not known to have focus {focused}: {present:?}",
+                view.name
+            );
+            switchy_async::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn tabs(&mut self) -> Result<Vec<String>> {
         let mut names: Vec<_> = contexts_state::client::list_contexts(&mut self.control)
             .await?
@@ -269,6 +290,12 @@ impl View {
             );
             switchy_async::time::sleep(Duration::from_millis(10)).await;
         }
+        Ok(())
+    }
+
+    fn focus(&self, focused: bool) -> Result<()> {
+        let event = NativeAttachEvent::Input(InputEvent::Focus(focused));
+        self.handle.try_send(event)?;
         Ok(())
     }
 
@@ -439,6 +466,11 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
         a.shows(alpha).await?;
         // Both show it now.
         fixture.all_refused(Some(alpha_pane), &[], SEVERAL).await?;
+        // Each view tells the server whether it has focus.
+        for focused in [false, true] {
+            c.focus(focused)?;
+            fixture.hears_focus(&c, focused).await?;
+        }
         let named = ["goto-tab", "2", "--client", &a.id];
         fixture.ok(Some(alpha_pane), &named).await?;
         a.shows(gamma).await?;

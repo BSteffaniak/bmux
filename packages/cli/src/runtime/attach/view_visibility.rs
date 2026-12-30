@@ -14,8 +14,10 @@
 pub(super) struct ViewVisibility {
     occluded: bool,
     suspended: bool,
-    /// What the server was last told (visible until told otherwise).
-    reported: bool,
+    /// The host is a window that says when it is covered; a terminal never does.
+    tells: bool,
+    /// What this connection's server was last told; it counts the view visible before.
+    reported: Option<bool>,
     /// A frame is due though nobody can see it: the first one, and one the host asked for.
     frame_due: bool,
 }
@@ -25,7 +27,8 @@ impl Default for ViewVisibility {
         Self {
             occluded: false,
             suspended: false,
-            reported: true,
+            tells: false,
+            reported: None,
             frame_due: true,
         }
     }
@@ -45,6 +48,11 @@ impl ViewVisibility {
     /// A frame was drawn.
     pub(super) const fn frame_drawn(&mut self) {
         self.frame_due = false;
+    }
+
+    /// The host is a window: it says when it is covered.
+    pub(super) const fn set_tells(&mut self) {
+        self.tells = true;
     }
 
     /// The window was covered or minimized (`true`), or shows again.
@@ -71,16 +79,26 @@ impl ViewVisibility {
     /// as told.
     pub(super) const fn take_report(&mut self) -> Option<bool> {
         let visible = self.visible();
-        if visible == self.reported {
+        if visible != matches!(self.reported, Some(false)) {
             return None;
         }
-        self.reported = visible;
+        self.reported = Some(visible);
         Some(visible)
+    }
+
+    /// What to tell a server that has heard nothing yet of a view that can tell: without focus,
+    /// it takes one that never told for hidden.
+    pub(super) const fn take_introduction(&mut self) -> Option<bool> {
+        if !self.tells || self.reported.is_some() {
+            return None;
+        }
+        self.reported = Some(self.visible());
+        self.reported
     }
 
     /// A new connection's server knows nothing of this view: it counts it visible.
     pub(super) const fn reconnected(&mut self) {
-        self.reported = true;
+        self.reported = None;
     }
 }
 
@@ -101,6 +119,20 @@ mod tests {
         view.set_suspended(false);
         assert_eq!(view.take_report(), Some(true));
         assert_eq!(view.take_report(), None);
+    }
+
+    #[test]
+    fn only_a_window_introduces_itself_once_to_each_server() {
+        let mut view = ViewVisibility::default();
+        assert_eq!(view.take_introduction(), None, "a terminal cannot tell");
+        view.set_tells();
+        assert_eq!(view.take_introduction(), Some(true));
+        assert_eq!(view.take_introduction(), None);
+        assert_eq!(view.take_report(), None);
+        view.reconnected();
+        view.set_occluded(true);
+        assert_eq!(view.take_report(), Some(false));
+        assert_eq!(view.take_introduction(), None, "it has told already");
     }
 
     #[test]

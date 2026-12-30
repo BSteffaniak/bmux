@@ -4479,6 +4479,7 @@ async fn a_window_resized_while_reconnecting_shows_the_banner_and_then_the_view_
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn focus_and_visibility_that_changed_while_reconnecting_reach_the_new_connection() {
     use bmux_clients_plugin_api::clients_presence_commands_v1::client::SetTerminalFocusRequest;
+    use bmux_clients_plugin_api::clients_view_visibility_v1::client::SetViewVisibleRequest;
     use bmux_frontend_runtime::input::InputEvent;
     let attachment = NativeAttachment::start(no_clipboard).await;
     attachment.send(NativeAttachEvent::Visibility { visible: false });
@@ -4499,8 +4500,13 @@ async fn focus_and_visibility_that_changed_while_reconnecting_reach_the_new_conn
         .map(|request| request.focused)
         .collect();
     assert_eq!(focus, [false], "the window lost the keyboard");
-    // A new connection counts a view as visible until it hears otherwise.
-    assert_eq!(server.served("set-view-visible"), 0, "the view shows");
+    // It is seen all the same, which a server only takes from a view that says so.
+    let visible: Vec<bool> = server
+        .asked::<SetViewVisibleRequest>("set-view-visible")
+        .into_iter()
+        .map(|request| request.visible)
+        .collect();
+    assert_eq!(visible, [true], "the view shows");
     attachment.end().await;
 }
 

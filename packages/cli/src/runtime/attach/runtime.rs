@@ -9164,6 +9164,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         .background_repaint_pacer
                         .note_local_input(SystemAttachClock.now());
                 }
+                if matches!(result, AttachHostEvent::Native(_)) {
+                    view_state.view_visibility.set_tells();
+                }
                 if shows_view(&result) && view_state.view_visibility.set_seen() {
                     report_view_visibility(&mut client, &mut view_state).await;
                 }
@@ -11463,7 +11466,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     view_state.view_visibility.reconnected();
     report_view_visibility(&mut client, &mut view_state).await;
     if !view_state.terminal_focused {
-        report_terminal_focus(&mut client, false).await;
+        report_terminal_focus(&mut client, &mut view_state, false).await;
     }
     attach_plugins.reconnected();
     resume_view_after_reconnect(&mut view_state, reattached.info);
@@ -20826,23 +20829,21 @@ impl ClipboardSyncTrigger {
 /// Tell the server whether this client's terminal has focus, so what it shows
 /// counts as looked at only while a person can see it. Best effort: a server
 /// without the clients plugin's presence interface keeps counting it focused.
-async fn report_terminal_focus(client: &mut StreamingBmuxClient, focused: bool) {
-    use bmux_clients_plugin_api::clients_presence_commands_v1::client::SetTerminalFocusRequest;
-    let Ok(payload) = bmux_plugin_sdk::encode_service_message(&SetTerminalFocusRequest { focused })
-    else {
-        return;
-    };
-    if let Err(error) = client
-        .invoke_service_raw(
-            "bmux.clients.write",
-            InvokeServiceKind::Command,
-            "clients-presence-commands-v1",
-            "set-terminal-focus",
-            payload,
-        )
-        .await
-    {
-        switchy_log::debug!(%error, "terminal focus not reported");
+///
+/// A window introduces itself before its first loss of focus: it is still seen beside another.
+async fn report_terminal_focus(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    focused: bool,
+) {
+    use bmux_clients_plugin_api::clients_presence_commands_v1::client;
+    if !focused && let Some(visible) = view_state.view_visibility.take_introduction() {
+        set_view_visible(client, visible).await;
+    }
+    match client::set_terminal_focus(client, focused).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => switchy_log::warn!(?error, "terminal focus not taken"),
+        Err(error) => switchy_log::debug!(%error, "terminal focus not reported"),
     }
 }
 
@@ -20853,25 +20854,17 @@ async fn report_view_visibility(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
 ) {
-    use bmux_clients_plugin_api::clients_view_visibility_v1::client::SetViewVisibleRequest;
-    let Some(visible) = view_state.view_visibility.take_report() else {
-        return;
-    };
-    let Ok(payload) = bmux_plugin_sdk::encode_service_message(&SetViewVisibleRequest { visible })
-    else {
-        return;
-    };
-    if let Err(error) = client
-        .invoke_service_raw(
-            "bmux.clients.write",
-            InvokeServiceKind::Command,
-            "clients-view-visibility-v1",
-            "set-view-visible",
-            payload,
-        )
-        .await
-    {
-        switchy_log::debug!(%error, "view visibility not reported");
+    if let Some(visible) = view_state.view_visibility.take_report() {
+        set_view_visible(client, visible).await;
+    }
+}
+
+async fn set_view_visible(client: &mut StreamingBmuxClient, visible: bool) {
+    use bmux_clients_plugin_api::clients_view_visibility_v1::client;
+    match client::set_view_visible(client, visible).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => switchy_log::warn!(?error, "view visibility not taken"),
+        Err(error) => switchy_log::debug!(%error, "view visibility not reported"),
     }
 }
 
@@ -21235,7 +21228,7 @@ pub async fn handle_attach_terminal_event(
         _ => None,
     } {
         set_terminal_focused(view_state, focused);
-        report_terminal_focus(client, focused).await;
+        report_terminal_focus(client, view_state, focused).await;
     }
     match &normalized_event {
         Some(TerminalInputEvent::FocusGained) => {
