@@ -26,6 +26,7 @@ import operator
 import os
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import signal
 import struct
@@ -691,7 +692,11 @@ print("\\x1b[?1006l\\x1b[?1000l", end="", flush=True)
 termios.tcsetattr(0, termios.TCSANOW, before)
 os.unlink({str(heard)!r})
 """)
-        self.desktop.type_line(f"python3 {program}")
+        # This Python by its path: a login shell need not find one by name (on NixOS it does not).
+        line = shlex.join([sys.executable, str(program)])
+        if Path(self.environment["SHELL"]).name == "nu":
+            line = f"^{line}"
+        self.desktop.type_line(line)
         wait("the program that asks for the mouse", lambda: self.running() and heard.exists(), 20)
         _, _, width, height = self.desktop.rectangle()
         self.desktop.xdotool("mousemove", "--window", self.desktop.window, width // 2, height // 2)
