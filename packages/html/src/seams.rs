@@ -312,6 +312,10 @@ pub trait Dom {
         self.set_inner_html(node, html)
     }
 
+    /// The `<iframe>`s put into the document since the last call, in that order. One may have
+    /// left it again, or be there twice.
+    fn take_inserted_frames(&mut self) -> Vec<NodeId>;
+
     /// Whether a node is in the document (this one, not an inert one).
     fn is_connected(&self, node: NodeId) -> bool {
         let document = self.document();

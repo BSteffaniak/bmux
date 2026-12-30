@@ -198,6 +198,8 @@ pub struct SimulatorPage {
     events: events::Events,
     iterators: iterators::Iterators,
     ranges: ranges::Ranges,
+    /// See [`Dom::take_inserted_frames`].
+    inserted_frames: Vec<NodeId>,
     /// The elements whose contents are still to be added, the innermost last.
     parsing: Vec<Open>,
     /// The script that the parse stopped at first, until it is asked for.
@@ -240,6 +242,7 @@ impl SimulatorPage {
             events: events::Events::default(),
             iterators: iterators::Iterators::default(),
             ranges: ranges::Ranges::default(),
+            inserted_frames: Vec::new(),
             parsing: vec![Open {
                 parent: DOCUMENT,
                 namespace: None,
@@ -394,6 +397,12 @@ impl SimulatorPage {
                 .unwrap_or(node.children.len());
             node.children.insert(at, child);
             self.ranges.inserted(NodeId(parent), at);
+        }
+        if self.connected(child) {
+            let mut inside = vec![child];
+            self.descendants(child, &mut inside);
+            inside.retain(|id| self.nodes[id].tag == "iframe");
+            self.inserted_frames.extend(inside.into_iter().map(NodeId));
         }
         self.dirty = true;
     }
@@ -959,6 +968,10 @@ impl Dom for SimulatorPage {
             text: html.to_string(),
         });
         Ok(())
+    }
+
+    fn take_inserted_frames(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.inserted_frames)
     }
 
     fn is_connected(&self, node: NodeId) -> bool {

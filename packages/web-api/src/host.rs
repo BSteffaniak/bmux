@@ -222,6 +222,9 @@ pub trait WebHost {
     fn move_node_iterator(&self, iterator: u64, node: NodeId, before: bool);
     /// Forget a place.
     fn drop_node_iterator(&self, iterator: u64);
+    /// The `<iframe>`s put into the document since the last call, in that order. One may have
+    /// left it again, or be there twice.
+    fn take_inserted_frames(&self) -> Vec<NodeId>;
     /// Whether a node is in the document (this one, not an inert one).
     fn is_connected(&self, node: NodeId) -> bool;
     /// Whether a node is in a document, this one or an inert one.
@@ -481,11 +484,12 @@ pub trait WebHost {
         let _ = handle;
     }
     /// The document of the browsing context `element` (an `<iframe>`) hosts: its `srcdoc`,
-    /// or its `src` fetched under the page policy, or `about:blank`. Called once per frame,
-    /// when a script first reaches it or the document finishes loading. `None` when the host
-    /// has no frames (the default) or the element has no browsing context.
-    fn open_frame(&self, element: NodeId) -> Option<FrameDocument> {
-        let _ = element;
+    /// or its `src` fetched under the page policy, or `about:blank`. `within` are the URLs of
+    /// the documents it would be in: one of them loads as an empty document, as it would never
+    /// end. Called once per frame, when a script first reaches it or it is its turn to load.
+    /// `None` when the host has no frames (the default) or the element has no browsing context.
+    fn open_frame(&self, element: NodeId, within: &[String]) -> Option<FrameDocument> {
+        let _ = (element, within);
         None
     }
     /// The browsing context of the `<iframe>` `element` ended (it left the document, or gets

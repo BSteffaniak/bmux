@@ -110,6 +110,8 @@ pub struct Dom {
     /// See [`Dom::order_version`].
     pub(crate) order_version: u64,
     pub(crate) activations: Vec<Activation>,
+    /// The `<iframe>`s put into the document since [`Dom::take_inserted_frames`].
+    pub(crate) inserted_frames: Vec<NodeId>,
     pub(crate) known: KnownAtoms,
     /// Elements that had a top-layer or target state set ([`Dom::top_layer_and_targets`]);
     /// entries whose state was cleared or that were removed are dropped when listed.
@@ -125,6 +127,7 @@ pub struct KnownAtoms {
     pub(crate) optgroup: Atom,
     pub(crate) option: Atom,
     pub(crate) script: Atom,
+    pub(crate) iframe: Atom,
     pub(crate) slot: Atom,
     pub(crate) template: Atom,
 }
@@ -136,6 +139,7 @@ impl KnownAtoms {
             optgroup: atoms.intern("optgroup"),
             option: atoms.intern("option"),
             script: atoms.intern("script"),
+            iframe: atoms.intern("iframe"),
             slot: atoms.intern("slot"),
             template: atoms.intern("template"),
         }
@@ -195,6 +199,7 @@ impl Dom {
             sheet_version: 0,
             order_version: 0,
             activations: Vec::new(),
+            inserted_frames: Vec::new(),
             flagged: std::collections::BTreeSet::new(),
             selectors: SelectorCache::default(),
         };

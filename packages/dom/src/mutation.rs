@@ -644,7 +644,30 @@ impl Dom {
                 .is_some_and(|e| !e.script.parser_inserted && !e.script.already_started)
         {
             self.activations.push(Activation::ScriptConnected(node));
+        } else if self.is_html_atom(node, self.known.iframe) {
+            self.note_inserted_frame(node);
         }
+    }
+
+    fn note_inserted_frame(&mut self, node: NodeId) {
+        let mut list = std::mem::take(&mut self.inserted_frames);
+        // (Nobody may ask for them, as in a page without scripts.)
+        if list.len() == list.capacity() {
+            list.sort_unstable();
+            list.dedup();
+            list.retain(|&frame| self.get(frame).is_some() && self.is_connected(frame));
+            list.reserve(list.len().max(4));
+        }
+        if list.last() != Some(&node) {
+            list.push(node);
+        }
+        self.inserted_frames = list;
+    }
+
+    /// The `<iframe>`s put into the main document (or a shadow tree there) since the last call,
+    /// in that order. One may have left it again, or be there twice.
+    pub fn take_inserted_frames(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.inserted_frames)
     }
 
     /// Mark a newly connected subtree for styling and queue its parent's child-list change.

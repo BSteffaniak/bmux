@@ -1416,7 +1416,8 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let href = s.resolve(&a.string(0)?);
         if s.frame.parent.is_some() {
             // A frame navigates itself, not the page.
-            return crate::frames::navigate(rt, &state, &href);
+            crate::frames::navigate(&state, &href);
+            return Ok(());
         }
         s.host.navigate(&href);
         JsResult::Ok(())

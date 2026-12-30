@@ -3,9 +3,11 @@
 //! `contentWindow` / `contentDocument`, `parent` / `top` / `frames` / `frameElement`, and
 //! `postMessage`.
 //!
-//! A frame is created the first time a script reaches it (`contentWindow`, `frames[i]`) or when
-//! its parent document finishes loading, whichever is first: documents without frames pay
-//! nothing. Its scripts run then, and `load` fires at the `<iframe>`. Same-origin windows are
+//! A frame is created the first time a script reaches it (`contentWindow`, `frames[i]`), or
+//! after its parent document's `DOMContentLoaded`, or, for one put in later, in the next tick:
+//! documents without frames pay nothing. Its scripts run then, and `load` fires at the
+//! `<iframe>`, in a task of its own if a script's use made the frame. It fires for a document
+//! that could not be loaded or shown, too. Same-origin windows are
 //! the frame's global object itself; a cross-origin one is a restricted window object made by
 //! the viewing realm (`postMessage`, `location` assignment, `closed`, `frames`, `length`,
 //! `parent`, `top`, `self` / `window`, `focus` / `blur` / `close`). Engines with a single realm
@@ -22,10 +24,23 @@ use crate::natives::{self, number};
 use crate::platform::{self, State};
 use crate::runtime::{Call, JsResult, JsRuntime, RealmId, in_realm};
 
+/// The most frames of a page that are open at once, those in frames included. More stay empty.
+const MAX_FRAMES: usize = 1000;
+
+/// How deep frames may be in frames. Deeper ones stay empty.
+const MAX_DEPTH: usize = 10;
+
+/// How often `load` of a page waits for frames that came while it waited for others.
+pub const ROUNDS_BEFORE_LOAD: usize = 8;
+
 /// Every browsing context of a page, by frame id (0 is the top-level document).
 #[derive(Default)]
 pub struct Frames {
-    states: RefCell<Vec<Weak<State>>>,
+    states: RefCell<BTreeMap<usize, Weak<State>>>,
+    /// The next id.
+    next: Cell<usize>,
+    /// Whether frames wait for the next tick, to load or to have their `load` told.
+    work: Cell<bool>,
     /// The next opaque origin's number.
     opaque: Cell<u64>,
 }
@@ -33,27 +48,42 @@ pub struct Frames {
 impl Frames {
     /// A fresh frame id.
     fn allocate(&self) -> usize {
-        let mut states = self.states.borrow_mut();
-        states.push(Weak::new());
-        states.len() - 1
+        let id = self.next.get();
+        self.next.set(id + 1);
+        id
     }
 
     /// Records `state` under its id.
     pub fn register(&self, state: &Rc<State>) {
-        if let Some(slot) = self.states.borrow_mut().get_mut(state.frame.id) {
-            *slot = Rc::downgrade(state);
+        let mut states = self.states.borrow_mut();
+        // (Now and then, those that are gone.)
+        if state.frame.id.is_multiple_of(64) {
+            states.retain(|_, state| state.strong_count() > 0);
         }
+        states.insert(state.frame.id, Rc::downgrade(state));
+    }
+
+    /// Whether frames wait for the next tick.
+    #[must_use]
+    pub const fn has_work(&self) -> bool {
+        self.work.get()
+    }
+
+    /// Whether frames waited for this tick.
+    #[must_use]
+    pub const fn take_work(&self) -> bool {
+        self.work.replace(false)
     }
 
     fn get(&self, id: usize) -> Option<Rc<State>> {
-        self.states.borrow().get(id).and_then(Weak::upgrade)
+        self.states.borrow().get(&id).and_then(Weak::upgrade)
     }
 
     /// The browsing context whose realm is `realm`.
     fn by_realm(&self, realm: RealmId) -> Option<Rc<State>> {
         self.states
             .borrow()
-            .iter()
+            .values()
             .filter_map(Weak::upgrade)
             .find(|state| state.frame.realm == realm)
     }
@@ -65,18 +95,19 @@ impl Frames {
         }
         self.states
             .borrow()
-            .iter()
+            .values()
             .filter_map(Weak::upgrade)
             .find(|state| state.frame.layout == frame)
     }
 
-    /// Every live browsing context below the top-level one, in creation order.
+    /// Every open browsing context below the top-level one, in creation order. (A script may
+    /// hold the window of one that is closed.)
     pub fn nested(&self) -> Vec<Rc<State>> {
         self.states
             .borrow()
-            .iter()
-            .skip(1)
-            .filter_map(Weak::upgrade)
+            .range(1..)
+            .filter_map(|(_, state)| state.upgrade())
+            .filter(|state| !state.frame.is_closed.get())
             .collect()
     }
 
@@ -173,6 +204,14 @@ pub struct FrameInfo {
     pub layout: bmux_html_models::FrameId,
     /// Child contexts by `<iframe>` element (`None`: the host has no frame for it).
     pub children: RefCell<BTreeMap<NodeId, Option<Rc<State>>>>,
+    /// The `<iframe>`s whose documents are still to load, in that order.
+    waiting: RefCell<Vec<NodeId>>,
+    /// The `<iframe>`s that `load` is still to be told at, with their contexts' ids.
+    news: RefCell<Vec<(NodeId, Option<usize>)>>,
+    /// The document has loaded (its window's `load` is due or was fired).
+    pub is_loaded: Cell<bool>,
+    /// Its `<iframe>` left the document or shows another one.
+    is_closed: Cell<bool>,
     /// All contexts of the page.
     pub frames: Rc<Frames>,
 }
@@ -192,6 +231,10 @@ impl FrameInfo {
             inherits_base: false,
             layout: bmux_html_models::FrameId::TOP,
             children: RefCell::new(BTreeMap::new()),
+            waiting: RefCell::default(),
+            news: RefCell::default(),
+            is_loaded: Cell::new(false),
+            is_closed: Cell::new(false),
             frames,
         }
     }
@@ -251,7 +294,87 @@ fn same_origin(a: &State, b: &State) -> bool {
     a.frame.origin == b.frame.origin
 }
 
+/// Whether `state`'s document is still shown: it, and those it is in, did not leave.
+pub fn is_open(state: &State) -> bool {
+    !state.frame.is_closed.get()
+        && state.frame.parent.is_none_or(|(parent, element)| {
+            state
+                .frame
+                .frames
+                .get(parent)
+                .is_some_and(|parent| parent.host.is_connected(element) && is_open(&parent))
+        })
+}
+
+/// Has the `<iframe>`s put into `state`'s document wait for their turn to load. One that was
+/// moved loads again, as in browsers.
+pub fn note_inserted(state: &State) {
+    let inserted = state.host.take_inserted_frames();
+    for element in inserted {
+        if state.frame.children.borrow().contains_key(&element) {
+            close(state, element);
+        }
+        wait(state, element);
+    }
+    let frame = &state.frame;
+    if frame.is_loaded.get() && (!frame.waiting.borrow().is_empty() || has_news(state)) {
+        frame.frames.work.set(true);
+    }
+}
+
+/// Has `element`'s document load when it is its turn.
+fn wait(state: &State, element: NodeId) {
+    let mut waiting = state.frame.waiting.borrow_mut();
+    if !waiting.contains(&element) {
+        waiting.push(element);
+    }
+    if state.frame.is_loaded.get() {
+        state.frame.frames.work.set(true);
+    }
+}
+
+/// The `<iframe>`s of `state`'s document that wait for their turn to load.
+pub fn take_waiting(state: &State) -> Vec<NodeId> {
+    note_inserted(state);
+    state.frame.waiting.take()
+}
+
+/// Whether there are frames whose `load` is still to be told.
+pub fn has_news(state: &State) -> bool {
+    !state.frame.news.borrow().is_empty()
+}
+
+/// Fires `load` at the `<iframe>`s of `state`'s document whose frames loaded (in its realm).
+///
+/// # Errors
+///
+/// * A listener hit a resource bound.
+pub fn tell_loads<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
+    for (element, id) in state.frame.news.take() {
+        let is_shown = state
+            .frame
+            .children
+            .borrow()
+            .get(&element)
+            .is_some_and(|child| child.as_ref().map(|child| child.frame.id) == id);
+        if is_shown && state.host.is_connected(element) && is_open(state) {
+            platform::engine_call(rt, "frameLoaded", vec![rt.number(number(element))])?;
+        }
+    }
+    Ok(())
+}
+
+/// What became of a frame.
+enum Started {
+    /// The engine has no frames.
+    Unsupported,
+    /// It stays without a document.
+    Empty,
+    Loaded(Rc<State>),
+}
+
 /// The browsing context `element` hosts, creating it (and running its scripts) on first use.
+/// `load` at the element is left to [`tell_loads`].
 ///
 /// # Errors
 ///
@@ -261,16 +384,54 @@ pub fn open<'js, R: JsRuntime<'js>>(
     parent: &Rc<State>,
     element: NodeId,
 ) -> JsResult<Option<Rc<State>>> {
+    note_inserted(parent);
     if let Some(known) = parent.frame.children.borrow().get(&element) {
         return Ok(known.clone());
     }
+    if !parent.host.is_connected(element) || !is_open(parent) {
+        return Ok(None);
+    }
+    parent.frame.waiting.borrow_mut().retain(|&e| e != element);
     // Recorded first: a frame its own scripts reach again while loading is not opened twice.
     parent.frame.children.borrow_mut().insert(element, None);
-    let Some(document) = parent.host.open_frame(element) else {
-        return Ok(None);
+    let child = match start(rt, parent, element)? {
+        Started::Unsupported => return Ok(None),
+        Started::Empty => None,
+        Started::Loaded(child) => Some(child),
+    };
+    let id = child.as_ref().map(|child| child.frame.id);
+    parent.frame.news.borrow_mut().push((element, id));
+    if parent.frame.is_loaded.get() {
+        parent.frame.frames.work.set(true);
+    }
+    Ok(child)
+}
+
+fn start<'js, R: JsRuntime<'js>>(rt: &R, parent: &Rc<State>, element: NodeId) -> JsResult<Started> {
+    let mut within = vec![address(parent)];
+    let mut outer = Rc::clone(parent);
+    while let Some((next, _)) = parent_of(&outer) {
+        within.push(address(&next));
+        outer = next;
+    }
+    let refused = if within.len() > MAX_DEPTH {
+        Some(format!("frames may be only {MAX_DEPTH} deep in frames"))
+    } else if parent.frame.frames.nested().len() >= MAX_FRAMES {
+        Some(format!("a page may have only {MAX_FRAMES} frames"))
+    } else {
+        None
+    };
+    if let Some(why) = refused {
+        parent
+            .host
+            .log(ConsoleLevel::Error, format!("a frame stays empty: {why}"));
+        return Ok(Started::Empty);
+    }
+    let Some(document) = parent.host.open_frame(element, &within) else {
+        return Ok(Started::Empty);
     };
     let Some(realm) = rt.create_realm() else {
-        return Ok(None);
+        return Ok(Started::Unsupported);
     };
     let child = new_state(parent, document, realm, element);
     let installed = in_realm(rt, realm, || platform::install_platform(rt, &child));
@@ -279,7 +440,7 @@ pub fn open<'js, R: JsRuntime<'js>>(
         parent
             .host
             .log(ConsoleLevel::Error, format!("cannot start a frame: {text}"));
-        return Ok(None);
+        return Ok(Started::Empty);
     }
     parent
         .frame
@@ -287,10 +448,13 @@ pub fn open<'js, R: JsRuntime<'js>>(
         .borrow_mut()
         .insert(element, Some(Rc::clone(&child)));
     in_realm(rt, realm, || run_document(rt, &child))?;
-    in_realm(rt, parent.frame.realm, || {
-        platform::engine_call(rt, "frameLoaded", vec![rt.number(number(element))]).map(|_| ())
-    })?;
-    Ok(Some(child))
+    Ok(Started::Loaded(child))
+}
+
+/// The URL of `state`'s document without its fragment.
+fn address(state: &State) -> String {
+    let url = state.url();
+    url.split('#').next().unwrap_or_default().to_string()
 }
 
 fn new_state(
@@ -330,6 +494,10 @@ fn new_state(
             inherits_base,
             layout: document.frame,
             children: RefCell::new(BTreeMap::new()),
+            waiting: RefCell::default(),
+            news: RefCell::default(),
+            is_loaded: Cell::new(false),
+            is_closed: Cell::new(false),
             frames: Rc::clone(&frames),
         },
         host,
@@ -339,14 +507,34 @@ fn new_state(
 }
 
 /// Runs a frame document's scripts as a parser would (in the frame's realm, within the turn
-/// that opened it), opens its own frames, then fires `DOMContentLoaded` and `load`.
+/// that opened it), fires `DOMContentLoaded`, loads its own frames, then fires `load`. All of
+/// that ends when the frame leaves its page.
 fn run_document<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
     if state.frame.scripts {
         platform::run_scripts_in(rt, state)?;
     } else {
         platform::engine_call(rt, "interactive", Vec::new())?;
     }
-    open_all(rt, state)?;
+    if !is_open(state) {
+        return Ok(());
+    }
+    platform::engine_call(rt, "contentLoaded", Vec::new())?;
+    for _ in 0..ROUNDS_BEFORE_LOAD {
+        tell_loads(rt, state)?;
+        let elements = take_waiting(state);
+        if elements.is_empty() {
+            break;
+        }
+        for element in elements {
+            open(rt, state, element)?;
+            tell_loads(rt, state)?;
+        }
+    }
+    if !is_open(state) {
+        return Ok(());
+    }
+    state.frame.is_loaded.set(true);
+    note_inserted(state);
     platform::engine_call(rt, "loaded", Vec::new()).map(|_| ())
 }
 
@@ -355,12 +543,8 @@ fn run_document<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<(
 /// # Errors
 ///
 /// * A frame's script hit a resource bound.
-pub fn open_all<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
-    let host = &state.host;
-    let iframes = host
-        .query_selector_all(host.document(), "iframe")
-        .unwrap_or_default();
-    for element in iframes {
+fn open_all<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
+    for element in take_waiting(state) {
         open(rt, state, element)?;
     }
     Ok(())
@@ -373,8 +557,16 @@ fn close(state: &State, element: NodeId) {
     if let Some(child) = closed {
         if let Some(child) = child {
             close_requests(&child);
+            mark_closed(&child);
         }
         state.host.close_frame(element);
+    }
+}
+
+fn mark_closed(state: &State) {
+    state.frame.is_closed.set(true);
+    for child in state.frame.children.borrow().values().flatten() {
+        mark_closed(child);
     }
 }
 
@@ -389,8 +581,9 @@ pub fn close_requests(state: &State) {
 }
 
 /// Closes the browsing contexts of `<iframe>`s that left `state`'s document, and of those in
-/// its frames.
+/// its frames, and has those that came wait for their turn to load.
 pub fn close_removed(state: &State) {
+    note_inserted(state);
     let mut removed = Vec::new();
     let mut open = Vec::new();
     for (&element, child) in state.frame.children.borrow().iter() {
@@ -590,10 +783,9 @@ pub fn install<'js, R: JsRuntime<'js>>(
         let Some(node) = element_arg(rt, call)? else {
             return Ok(rt.undefined());
         };
-        let had = s.frame.children.borrow().contains_key(&node);
         close(s, node);
-        if had && s.host.is_connected(node) {
-            open(rt, s, node)?;
+        if s.host.is_connected(node) {
+            wait(s, node);
         }
         Ok(rt.undefined())
     });
@@ -690,7 +882,7 @@ pub fn install<'js, R: JsRuntime<'js>>(
             return Ok(rt.undefined());
         };
         let href = call.arg(1).map_or(Ok(String::new()), |v| rt.to_string(v))?;
-        navigate(rt, &target, &href)?;
+        navigate(&target, &href);
         Ok(rt.undefined())
     });
     // The document URL (`location.href`, `document.URL`) and, for a frame whose base URL is
@@ -708,15 +900,16 @@ pub fn install<'js, R: JsRuntime<'js>>(
 }
 
 /// Navigates a frame to `href` (resolved against the frame's document): its `<iframe>`'s
-/// `src` changes, and a new document and realm replace the old ones.
-pub fn navigate<'js, R: JsRuntime<'js>>(rt: &R, target: &Rc<State>, href: &str) -> JsResult<()> {
+/// `src` changes, and a new document and realm take the place of the old ones, at the first use
+/// or in the next tick.
+pub fn navigate(target: &State, href: &str) {
     let Some((parent, element)) = parent_of(target) else {
         target.host.navigate(href);
-        return Ok(());
+        return;
     };
     let url = target.resolve(href);
     let _ = parent.host.set_attribute(element, "src", &url);
     parent.host.remove_attribute(element, "srcdoc");
     close(&parent, element);
-    open(rt, &parent, element).map(|_| ())
+    wait(&parent, element);
 }

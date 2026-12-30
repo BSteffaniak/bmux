@@ -492,6 +492,11 @@ impl Dom for NativeDom {
         self.dom.set_html_unsafe(id, html).map_err(error)
     }
 
+    fn take_inserted_frames(&mut self) -> Vec<NodeId> {
+        let frames = self.dom.take_inserted_frames();
+        frames.into_iter().map(ext).collect()
+    }
+
     fn is_connected(&self, node: NodeId) -> bool {
         self.id(node).is_some_and(|id| self.dom.is_connected(id))
     }

@@ -141,6 +141,11 @@ const PAGES: &[(&str, End, &str)] = &[
         "let n = 0; (function next() { const f = document.createElement('iframe'); f.srcdoc = '<p>' + R('x', 1e5); document.body.append(f); f.contentWindow; setTimeout(() => { f.remove(); if (++n < 100) next(); }, 1); })();",
     ),
     (
+        "frames nobody reads, taken out again",
+        End::Runs,
+        "let n = 0; (function next() { const f = document.createElement('iframe'); f.srcdoc = '<p>' + R('x', 1e5); f.onload = () => { f.remove(); if (++n < 100) next(); else document.title = 'done'; }; document.body.append(f); })();",
+    ),
+    (
         "elements dropped between turns",
         End::Runs,
         "const v = R('x', 1e6); let n = 0; (function next() { for (let i = 0; i < 5; i++) document.createElement('p').title = v + n + i; if (++n < 40) setTimeout(next, 16); else document.title = 'done'; })();",

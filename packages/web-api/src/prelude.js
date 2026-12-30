@@ -2443,7 +2443,6 @@
 
   // ---------- document ----------
   let activeId = -1;
-  let loaded = false;
   let currentScript = null;
   let readyState = "loading";
   let pageHidden = false;
@@ -4755,8 +4754,7 @@
       milestone("domInteractive");
       fire(G.document, new Event("readystatechange"));
     }),
-    loaded: hostEntry(function () {
-      loaded = true;
+    contentLoaded: hostEntry(function () {
       if (readyState === "loading") {
         readyState = "interactive";
         milestone("domInteractive");
@@ -4765,6 +4763,9 @@
       milestone("domContentLoadedEventStart");
       fire(G.document, new Event("DOMContentLoaded", { bubbles: true }));
       milestone("domContentLoadedEventEnd");
+    }),
+    // The frames are there, too.
+    loaded: hostEntry(function () {
       readyState = "complete";
       milestone("domComplete");
       fire(G.document, new Event("readystatechange"));

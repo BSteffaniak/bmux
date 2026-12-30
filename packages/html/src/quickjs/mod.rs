@@ -104,65 +104,88 @@ fn decode_image(bytes: &[u8]) -> Option<RasterImage> {
 pub type FramePages = Rc<dyn Fn(&str, AssetLoader, u64) -> SharedPage>;
 
 impl PageHost {
-    /// The source, URL, whether it inherits its parent's origin, and response of a frame's
-    /// document: its `srcdoc`, or its `src` fetched (and refused when its framing headers
-    /// forbid `ancestors`), or an empty `about:blank`.
+    /// What a frame shows: its `srcdoc`, or its `src` fetched (and refused when its framing
+    /// headers forbid `ancestors`), or an empty `about:blank`.
     fn frame_source(
         &self,
         srcdoc: Option<String>,
         src: Option<String>,
         ancestors: &[String],
-    ) -> (String, String, bool, DocumentResponse) {
-        let blank = || {
-            (
-                String::new(),
-                "about:blank".to_string(),
-                true,
-                DocumentResponse::default(),
-            )
+        within: &[String],
+    ) -> FrameSource {
+        if let Some(html) = srcdoc {
+            return FrameSource {
+                html,
+                url: "about:srcdoc".to_string(),
+                ..FrameSource::blank()
+            };
+        }
+        let Some(url) = src.map(|src| self.assets.resolve_href(&src)) else {
+            return FrameSource::blank();
         };
-        srcdoc.map_or_else(
-            || {
-                src.map_or_else(blank, |src| {
-                    let url = self.assets.resolve_href(&src);
-                    if url == "about:blank" {
-                        return blank();
-                    }
-                    match self.assets.fetch_frame(&url) {
-                        Ok((url, bytes, response)) => {
-                            if let Err(refusal) = framing_allowed(&url, &response, ancestors) {
-                                self.log(
-                                    ConsoleLevel::Error,
-                                    format!("refused to display {url} in a frame: {refusal}"),
-                                );
-                                return blank();
-                            }
-                            (
-                                String::from_utf8_lossy(&bytes).into_owned(),
-                                url,
-                                false,
-                                response,
-                            )
-                        }
-                        Err(error) => {
-                            self.log(
-                                ConsoleLevel::Error,
-                                format!("cannot load frame {url}: {}", error.message),
-                            );
-                            blank()
-                        }
-                    }
-                })
+        let address = url.split('#').next().unwrap_or_default();
+        if url == "about:blank" || within.iter().any(|outer| outer == address) {
+            return FrameSource::blank();
+        }
+        // The page learns nothing about why there is no document.
+        let refused = |why: String| {
+            self.log(ConsoleLevel::Error, why);
+            FrameSource {
+                refused: true,
+                ..FrameSource::blank()
+            }
+        };
+        match self.assets.fetch_frame(&url) {
+            Ok((url, bytes, response)) => match framing_allowed(&url, &response, ancestors) {
+                Ok(()) => FrameSource {
+                    html: String::from_utf8_lossy(&bytes).into_owned(),
+                    url,
+                    inherit: false,
+                    refused: false,
+                    response,
+                },
+                Err(why) => refused(format!("refused to display {url} in a frame: {why}")),
             },
-            |doc| {
-                (
-                    doc,
-                    "about:srcdoc".to_string(),
-                    true,
-                    DocumentResponse::default(),
-                )
-            },
-        )
+            Err(error) => refused(format!("cannot load frame {url}: {}", error.message)),
+        }
+    }
+}
+
+/// Whether a frame with this `sandbox` attribute runs scripts, and whether it has an origin of
+/// its own.
+fn sandbox_flags(sandbox: Option<&str>) -> (bool, bool) {
+    let Some(tokens) = sandbox else {
+        return (true, false);
+    };
+    let allows = |name: &str| {
+        tokens
+            .split_ascii_whitespace()
+            .any(|token| token.eq_ignore_ascii_case(name))
+    };
+    (allows("allow-scripts"), !allows("allow-same-origin"))
+}
+
+/// The document of a frame before it is parsed.
+struct FrameSource {
+    html: String,
+    url: String,
+    /// It has its parent's origin and policies.
+    inherit: bool,
+    /// There is none, or it must not be shown: the parent sees an empty document of another
+    /// origin.
+    refused: bool,
+    response: DocumentResponse,
+}
+
+impl FrameSource {
+    fn blank() -> Self {
+        Self {
+            html: String::new(),
+            url: "about:blank".to_string(),
+            inherit: true,
+            refused: false,
+            response: DocumentResponse::default(),
+        }
     }
 }
 
@@ -564,6 +587,10 @@ impl WebHost for PageHost {
         self.page.borrow().template_host(node)
     }
 
+    fn take_inserted_frames(&self) -> Vec<NodeId> {
+        self.page.borrow_mut().take_inserted_frames()
+    }
+
     fn is_connected(&self, node: NodeId) -> bool {
         self.page.borrow().is_connected(node)
     }
@@ -940,7 +967,7 @@ impl WebHost for PageHost {
         self.ask(Activation::CloseWindow { handle }, 0);
     }
 
-    fn open_frame(&self, element: NodeId) -> Option<FrameDocument> {
+    fn open_frame(&self, element: NodeId, within: &[String]) -> Option<FrameDocument> {
         let pages = self.frame_pages.as_ref()?;
         let (srcdoc, src, sandbox) = {
             let page = self.page.borrow();
@@ -957,20 +984,20 @@ impl WebHost for PageHost {
                 page.attribute(element, "sandbox"),
             )
         };
-        let tokens: Vec<String> = sandbox.as_deref().map_or_default(|s| {
-            s.split_ascii_whitespace()
-                .map(str::to_ascii_lowercase)
-                .collect()
-        });
-        let sandboxed = sandbox.is_some();
-        let scripts = !sandboxed || tokens.iter().any(|t| t == "allow-scripts");
-        let opaque = sandboxed && !tokens.iter().any(|t| t == "allow-same-origin");
+        let (scripts, opaque) = sandbox_flags(sandbox.as_deref());
         let base = self.assets.base().to_string();
         // `srcdoc` wins over `src`; a frame with neither (or `about:blank`) is an empty
         // document. Both inherit the parent's origin and policies.
         let mut ancestors = vec![self.origin.clone()];
         ancestors.extend(self.ancestors.iter().cloned());
-        let (source, url, inherit, response) = self.frame_source(srcdoc, src, &ancestors);
+        let FrameSource {
+            html: source,
+            url,
+            inherit,
+            refused,
+            response,
+        } = self.frame_source(srcdoc, src, &ancestors, within);
+        let opaque = opaque || refused;
         let document_base = if inherit { base } else { url.clone() };
         let assets = match self.assets.frame(&document_base, inherit, &response) {
             Ok(assets) => assets,

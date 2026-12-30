@@ -2543,6 +2543,10 @@ impl Dom for NativePage {
         self.native.template_host(node)
     }
 
+    fn take_inserted_frames(&mut self) -> Vec<NodeId> {
+        self.native.take_inserted_frames()
+    }
+
     fn is_connected(&self, node: NodeId) -> bool {
         self.native.is_connected(node)
     }

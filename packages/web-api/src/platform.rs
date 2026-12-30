@@ -492,6 +492,9 @@ pub fn run_scripts_in<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsRe
     let mut asynchronous = Vec::new();
     let mut deferred = Vec::new();
     for node in scripts {
+        if !crate::frames::is_open(state) {
+            return Ok(());
+        }
         let was = engine_call(rt, "markRun", vec![rt.number(number(node))])?;
         if rt.to_bool(&was) {
             continue;
@@ -513,11 +516,17 @@ pub fn run_scripts_in<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsRe
         }
     }
     for (node, classic) in asynchronous {
-        run_one_script(rt, state, node, classic)?;
+        if crate::frames::is_open(state) {
+            run_one_script(rt, state, node, classic)?;
+        }
     }
-    engine_call(rt, "interactive", Vec::new())?;
+    if crate::frames::is_open(state) {
+        engine_call(rt, "interactive", Vec::new())?;
+    }
     for (node, classic) in deferred {
-        run_one_script(rt, state, node, classic)?;
+        if crate::frames::is_open(state) {
+            run_one_script(rt, state, node, classic)?;
+        }
     }
     Ok(())
 }
@@ -1007,9 +1016,40 @@ impl<E: JsEngine> WebPlatform<E> {
         for (node, classic) in deferred {
             self.run_script(node, classic)?;
         }
-        // Frames load before their parent: their `load` events come first.
-        self.turn(|rt, state| crate::frames::open_all(rt, state))?;
+        self.turn(|rt, _| engine_call(rt, "contentLoaded", Vec::new()).map(|_| ()))?;
+        // `load` waits for the frames, and for those that they or their events add; not for a
+        // page that adds more and more.
+        let state = Rc::clone(&self.state);
+        for _ in 0..crate::frames::ROUNDS_BEFORE_LOAD {
+            if !self.load_frames(&state)? {
+                break;
+            }
+        }
+        state.frame.is_loaded.set(true);
+        crate::frames::note_inserted(&state);
         self.turn(|rt, _| engine_call(rt, "loaded", Vec::new()).map(|_| ()))
+    }
+
+    /// Loads the frames that wait in the document of `state`, each in a turn of its own.
+    /// Returns whether there were any.
+    fn load_frames(&mut self, state: &Rc<State>) -> Result<bool, Stopped> {
+        let realm = state.frame.realm;
+        let elements = crate::frames::take_waiting(state);
+        let found = !elements.is_empty() || crate::frames::has_news(state);
+        if crate::frames::has_news(state) {
+            self.turn(|rt, _| {
+                crate::runtime::in_realm(rt, realm, || crate::frames::tell_loads(rt, state))
+            })?;
+        }
+        for element in elements {
+            self.turn(|rt, _| {
+                crate::runtime::in_realm(rt, realm, || {
+                    crate::frames::open(rt, state, element)?;
+                    crate::frames::tell_loads(rt, state)
+                })
+            })?;
+        }
+        Ok(found)
     }
 
     /// Run one script element in its own turn (with `currentScript` set for
@@ -1083,6 +1123,13 @@ impl<E: JsEngine> WebPlatform<E> {
             Ok(())
         })?;
         self.last_tick = self.last_tick.max(now);
+        if self.state.frame.frames.take_work() {
+            for document in self.documents() {
+                if document.frame.is_loaded.get() {
+                    self.load_frames(&document)?;
+                }
+            }
+        }
         self.run_answers(ms)?;
         // A long-lived document offers what it compiled while it lives (paced: see
         // `OFFER_AFTER` and `OFFER_MIN_BYTES`).
@@ -1225,12 +1272,11 @@ impl<E: JsEngine> WebPlatform<E> {
         frame: bmux_html_models::FrameId,
         href: &str,
     ) -> Result<(), Stopped> {
-        self.turn(|rt, state| {
-            state
-                .frame
-                .frames
-                .by_layout(frame)
-                .map_or(Ok(()), |child| crate::frames::navigate(rt, &child, href))
+        self.turn(|_, state| {
+            if let Some(child) = state.frame.frames.by_layout(frame) {
+                crate::frames::navigate(&child, href);
+            }
+            Ok(())
         })
     }
 
@@ -1316,7 +1362,10 @@ impl<E: JsEngine> WebPlatform<E> {
         }
         let frames = self.state.frame.frames.nested();
         let is_due = |state: &State| state.host.requests().is_some_and(PageRequests::is_due);
-        if is_due(&self.state) || frames.iter().any(|frame| is_due(frame)) {
+        if self.state.frame.frames.has_work()
+            || is_due(&self.state)
+            || frames.iter().any(|frame| is_due(frame))
+        {
             return Some(self.last_tick);
         }
         let ms = self.engine.enter(|rt| {

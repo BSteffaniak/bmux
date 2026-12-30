@@ -65,6 +65,12 @@ fn assets(request: &AssetRequest) -> Option<Vec<u8>> {
              addEventListener('message', (e) => { parent.postMessage('echo:' + e.data, '*'); });\
              </script><p id=p>from src</p>"
         }
+        "https://app.test/site/loop.html" => {
+            "<script>window.loads = 0</script><iframe src='loop.html#again' onload='loads++'></iframe>"
+        }
+        url if url.starts_with("https://app.test/site/again.html?") => {
+            "<script>if (++top.count < 30) location.href = 'again.html?' + top.count</script>"
+        }
         _ => return None,
     };
     Some(body.as_bytes().to_vec())
@@ -114,6 +120,104 @@ macro_rules! frames_suite {
                 assert_eq!(eval(&document, "typeof w.document"), "object");
                 eval(&document, "document.body.append(f)");
                 assert_eq!((eval(&document, "f.contentWindow !== w && runs + ':' + frames.length"), shown()), ("2:1".to_string(), usize::from(native)));
+            }
+
+            /// The order is Chromium's, except that it fires `load` of a frame without `src` and
+            /// `srcdoc` at once when it is put in.
+            #[test]
+            fn events_of_frames_and_their_page_come_in_order() {
+                let document = load(
+                    r#"<body><script>
+                    window.log = []; window.say = (what) => log.push(what);
+                    document.onreadystatechange = () => say(document.readyState);
+                    document.addEventListener('DOMContentLoaded', () => say('content'));
+                    addEventListener('load', () => say('window'));
+                    </script>
+                    <iframe id=a onload="say('a')" srcdoc="<script>parent.say('a script'); document.addEventListener('DOMContentLoaded', () => parent.say('a content')); addEventListener('load', () => parent.say('a window'))</script><iframe srcdoc='<script>top.say(1)</script>' onload='top.say(2)'></iframe>"></iframe>
+                    <iframe id=missing src="missing.html" onload="say('missing ' + this.contentDocument)"></iframe>
+                    <script>say('last')</script></body>"#,
+                );
+                assert_eq!(
+                    eval(&document, "log.join()"),
+                    "last,interactive,content,a script,a content,1,2,a window,a,missing null,complete,window"
+                );
+            }
+
+            #[test]
+            fn frames_put_in_later_load_by_themselves() {
+                let document = load("<body></body>");
+                let script = "
+                    window.log = []; window.say = (what) => log.push(what);
+                    window.make = (name, inner) => {
+                        const frame = document.createElement('iframe');
+                        frame.onload = () => say(name);
+                        if (inner !== undefined) frame.srcdoc = `<script>parent.say('${name} script'); ${inner}</script>`;
+                        document.body.append(frame);
+                        return frame;
+                    };
+                    make('blank'); make('one', '');
+                    make('gone', '').remove();
+                    window.away = make('away', 'parent.away.remove(); setTimeout(() => top.say(\\'late\\')); </script><script>top.say(\\'second\\')');
+                    make('read', '').contentWindow.x = 1;
+                    document.body.insertAdjacentHTML('beforeend', `<div><iframe srcdoc='<script>parent.say(\"markup\")</script>'></iframe></div>`);
+                    say('end'); log.join()";
+                assert_eq!(eval(&document, script), "read script,end");
+                assert!(document.next_wake().unwrap().is_some());
+                settle(&document);
+                assert_eq!(
+                    eval(&document, "log.join()"),
+                    "read script,end,read,blank,one script,one,away script,markup"
+                );
+                assert!(document.next_wake().unwrap().is_none());
+                // One that is moved loads again, and so does one with another document.
+                eval(&document, "log.length = 0; const [, one] = document.querySelectorAll('iframe'); document.body.prepend(one)");
+                settle(&document);
+                assert_eq!(eval(&document, "log.join()"), "one script,one");
+                eval(&document, "log.length = 0; document.querySelector('iframe').srcdoc = 'x'");
+                settle(&document);
+                assert_eq!(eval(&document, "log.join()"), "one");
+            }
+
+            #[test]
+            fn frames_have_limits() {
+                // Its own document in a frame, and one in itself, stay empty.
+                let document = load(
+                    r#"<body><script>window.loads = 0</script><iframe src="loop.html" onload="loads++"></iframe><iframe src=#x onload="loads++"></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(
+                        &document,
+                        "const w = frames[0], inner = w.frames[0]; [loads, w.loads, inner.location.href, inner.document.querySelectorAll('body *').length].join()"
+                    ),
+                    "2,1,about:blank,0"
+                );
+                // Frames in frames without end.
+                let document = load(
+                    r#"<body><script>
+                    window.depth = 0;
+                    window.text = '<script>top.depth++; const f = document.createElement("iframe"); f.srcdoc = top.text; document.documentElement.append(f)<\/script>';
+                    </script><script>const f = document.createElement('iframe'); f.srcdoc = text; document.body.append(f)</script></body>"#,
+                );
+                settle(&document);
+                assert_eq!(eval(&document, "depth"), "10");
+                // A frame that asks for another one does not hold back `load`.
+                let document = load(
+                    r#"<body><script>
+                    window.count = 0; window.at = 0;
+                    addEventListener('load', () => { at = count; });
+                    window.more = () => { if (++count < 40) { const f = document.createElement('iframe'); f.onload = more; document.body.append(f); } };
+                    more();
+                    </script></body>"#,
+                );
+                assert_eq!(eval(&document, "at > 0 && at < 20"), "true");
+                settle(&document);
+                assert_eq!(eval(&document, "count"), "40");
+                // A document that goes elsewhere again and again.
+                let document = load(
+                    r#"<body><script>window.count = 0</script><iframe srcdoc="<script>top.count++; location.href = 'again.html?' + top.count</script>"></iframe></body>"#,
+                );
+                settle(&document);
+                assert_eq!(eval(&document, "count > 1 && document.readyState"), "complete");
             }
 
             #[test]
@@ -248,6 +352,27 @@ macro_rules! frames_suite {
             }
 
             #[test]
+            fn frames_put_in_later_are_sandboxed() {
+                let document = load("<body></body>");
+                eval(
+                    &document,
+                    "window.got = []; addEventListener('message', (e) => got.push(e.data + ' ' + e.origin));
+                    for (const [name, sandbox] of [['none', ''], ['scripts', 'allow-scripts']]) {
+                        const f = document.createElement('iframe');
+                        f.setAttribute('sandbox', sandbox);
+                        f.srcdoc = `<script>parent.postMessage('${name} ran', '*')</script>`;
+                        f.onload = () => got.push(name + ' ' + f.contentDocument);
+                        document.body.append(f);
+                    }",
+                );
+                settle(&document);
+                assert_eq!(
+                    eval(&document, "got.sort().join()"),
+                    "none null,scripts null,scripts ran null"
+                );
+            }
+
+            #[test]
             fn changing_srcdoc_loads_a_new_document() {
                 let document = load(
                     r#"<body><iframe id=f srcdoc="<i>one</i>"></iframe></body>"#,
@@ -351,7 +476,7 @@ fn fetched_frames_follow_their_response_headers() {
             .load(
                 r#"<body><script>window.got = []; addEventListener('message', (e) => got.push(e.data));</script>
                 <iframe src="https://frames.test/plain.html"></iframe>
-                <iframe src="https://frames.test/deny.html"></iframe>
+                <iframe src="https://frames.test/deny.html" onload="got.push('deny:' + this.contentDocument)"></iframe>
                 <iframe src="https://frames.test/sameorigin.html"></iframe>
                 <iframe src="https://frames.test/ancestors.html"></iframe>
                 <iframe src="https://frames.test/none.html"></iframe>
@@ -378,7 +503,7 @@ fn fetched_frames_follow_their_response_headers() {
         assert_eq!(refused.len(), 3, "{refused:?}");
         assert_eq!(
             eval(&document, "got.sort().join(' ')"),
-            "ancestors:eval noeval:EvalError plain:eval"
+            "ancestors:eval deny:null noeval:EvalError plain:eval"
         );
     }
 }

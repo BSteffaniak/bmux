@@ -229,3 +229,26 @@ fn a_page_knows_what_was_refused_in_its_frames() {
     );
     assert!(page.net.requests().is_empty());
 }
+
+/// The rule goes for scripts in a frame that a script puts in later, too.
+#[cfg(feature = "bmux_js")]
+#[test]
+fn frames_put_in_later_do_not_reach_the_local_network() {
+    let (page, _) = page(
+        Some(AddressKind::Public),
+        true,
+        "<body><script>
+            addEventListener('load', () => setTimeout(() => {
+                const frame = document.createElement('iframe');
+                frame.srcdoc = `<script>fetch('http://127.0.0.1:81/').catch((e) => parent.out.push(e.name))<\\/script>`;
+                document.body.append(frame);
+            }));
+        </script></body>",
+    );
+    assert_eq!(page.out(), "TypeError");
+    assert_eq!(
+        first_refusal(&page),
+        refusal("page.test", AddressKind::Loopback)
+    );
+    assert!(page.net.requests().is_empty());
+}
