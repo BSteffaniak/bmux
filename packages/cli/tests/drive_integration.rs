@@ -581,7 +581,7 @@ fn the_prefix_detaches_with_an_empty_configuration() {
     // Pressed twice, it reaches the program once: `od` prints the byte.
     ui.act(&["type", "head -n1 | od -An -tx1", "--enter"]);
     ui.act(&["press", "C-a", "C-a", "x", "Enter"]);
-    ui.act(&["wait", "--text", "01 78 0a", "--timeout", "60"]);
+    ui.act(&["wait", "--text", "01 +78 +0a", "--timeout", "60"]);
     ui.act(&["press", "C-a", "d"]);
     ui.act(&["wait", "--exit", "--timeout", "60"]);
     ui.act(&["expect", "--exit-code", "0"]);
