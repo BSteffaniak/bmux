@@ -362,6 +362,8 @@ pub struct MatchingContext<'a, E: Element> {
     pub quirks_mode: QuirksMode,
     /// The anchor of the relative selector being matched (internal).
     relative_anchor: Option<E>,
+    /// Whether what depends on `:has()` matches, whatever is there.
+    supposes_has: bool,
 }
 
 impl<'a, E: Element> MatchingContext<'a, E> {
@@ -375,7 +377,16 @@ impl<'a, E: Element> MatchingContext<'a, E> {
             scope: None,
             quirks_mode,
             relative_anchor: None,
+            supposes_has: false,
         }
+    }
+
+    /// This context, for elements that a selector could match if `:has()` in it held or did not:
+    /// those whose match a change somewhere in the tree can turn.
+    #[must_use]
+    pub const fn supposing_has(mut self) -> Self {
+        self.supposes_has = true;
+        self
     }
 
     /// A context using `bloom` for ancestor rejection.
@@ -388,6 +399,7 @@ impl<'a, E: Element> MatchingContext<'a, E> {
             scope: None,
             quirks_mode,
             relative_anchor: None,
+            supposes_has: false,
         }
     }
 
@@ -407,6 +419,7 @@ impl<'a, E: Element> MatchingContext<'a, E> {
             scope: self.scope.clone(),
             quirks_mode: self.quirks_mode,
             relative_anchor: self.relative_anchor.clone(),
+            supposes_has: self.supposes_has,
         }
     }
 }
@@ -792,6 +805,7 @@ fn match_has<E: Element>(
             scope: context.scope.clone(),
             quirks_mode: context.quirks_mode,
             relative_anchor: Some(element.clone()),
+            supposes_has: false,
         };
         // Sibling-led relative selectors may still descend afterwards (for example
         // `:has(+ a b)`), so the search domain follows the leading combinator and the rest of
@@ -873,6 +887,15 @@ fn match_pseudo_class<E: Element>(
     element: &E,
     context: &MatchingContext<'_, E>,
 ) -> bool {
+    if context.supposes_has
+        && matches!(
+            pseudo,
+            PseudoClass::Has(_) | PseudoClass::Not(_) | PseudoClass::Nth(_)
+        )
+        && pseudo.asks_has()
+    {
+        return true;
+    }
     match pseudo {
         PseudoClass::Is(list) | PseudoClass::Where(list) => {
             let nested = context.nested();

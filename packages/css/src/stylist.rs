@@ -22,6 +22,10 @@ use crate::stylesheet::{
 };
 use crate::values::length::ContainerSize;
 
+mod changes;
+
+pub use changes::{ChangedRules, SheetsChange};
+
 /// An element the stylist can style: selector matching plus style inputs.
 pub trait StyledElement: Element {
     /// A stable identity for the element, used as the key in a [`StyleMap`].
@@ -273,11 +277,14 @@ impl RestyleHint {
     pub const DESCENDANTS: Self = Self(2);
     /// The element's later siblings and their descendants.
     pub const LATER_SIBLINGS: Self = Self(4);
-    /// Everything (used for `:has()` dependencies).
+    /// Everything.
     pub const DOCUMENT: Self = Self(8);
     /// The element's children (each child itself; their descendants only where what they
     /// inherit changes).
     pub const CHILDREN: Self = Self(16);
+    /// The elements that rules with `:has()` may be for ([`Stylist::elements_of_has`]), wherever
+    /// they are. For a [`StyleMap`] it is everything.
+    pub const HAS: Self = Self(32);
 
     /// The union.
     #[must_use]
@@ -390,7 +397,7 @@ impl InvalidationMap {
     /// The precise form of [`Self::children_changed`]: the hint for the parent itself, and
     /// for the siblings of the changed children the reach says (with the hint each such
     /// sibling restyles with), instead of restyling every child. `None` when selectors
-    /// reach further than siblings (`:has()`).
+    /// reach further than siblings (or, with [`RestyleHint::HAS`], what `:has()` is for).
     fn children_changed_reach(
         &self,
         children: &[&str],
@@ -439,6 +446,15 @@ impl InvalidationMap {
     }
 
     fn add_selector(&mut self, selector: &Selector, outer: RestyleHint) {
+        if outer.intersects(RestyleHint::HAS) {
+            // Whatever it depends on, the same elements are looked at.
+            for compound in &selector.compounds {
+                for simple in &compound.simple {
+                    self.add_simple(simple, RestyleHint::HAS, &compound.simple, true);
+                }
+            }
+            return;
+        }
         let mut position = RestyleHint::SELF;
         let mut chain: u8 = 0;
         for compound in &selector.compounds {
@@ -508,10 +524,18 @@ impl InvalidationMap {
                 }
                 PseudoClass::Has(relatives) => {
                     for relative in relatives.iter() {
-                        self.add_selector(&relative.selector, RestyleHint::DOCUMENT);
+                        self.add_selector(&relative.selector, RestyleHint::HAS);
                     }
-                    self.structural = self.structural.union(RestyleHint::DOCUMENT);
+                    self.structural = self.structural.union(RestyleHint::HAS);
                 }
+                PseudoClass::Nth(nth) if hint.intersects(RestyleHint::HAS) => {
+                    for selector in nth.of.iter().flat_map(SelectorList::selectors) {
+                        self.add_selector(selector, hint);
+                    }
+                }
+                // (In `:has()`, any change of children counts.)
+                PseudoClass::OnlyChild | PseudoClass::OnlyOfType | PseudoClass::Empty
+                    if hint.intersects(RestyleHint::HAS) => {}
                 PseudoClass::Nth(nth) => {
                     let edge = nth.a == 0 && nth.b == 1 && nth.of.is_none();
                     match nth.kind {
@@ -570,6 +594,10 @@ struct CascadeData {
     entries: Vec<RuleEntry>,
     rules: RuleMap,
     pseudo_rules: BTreeMap<PseudoElement, RuleMap>,
+    /// Those of both with `:has()`.
+    has_rules: RuleMap,
+    /// Whether there are others with `:has()`, that reach elements by way of a shadow tree.
+    has_rules_beyond: bool,
     /// Rules whose subject is the shadow host (`:host`, `:host()`, `:host-context()`).
     host_rules: Vec<u32>,
     /// `::slotted()` rules.
@@ -750,6 +778,7 @@ impl Collector<'_> {
             self.data
                 .invalidation
                 .add_selector(selector, RestyleHint::NONE);
+            let asks_has = selector.asks_has();
             let shadow = selector.subject().iter().find_map(|simple| match simple {
                 SimpleSelector::Slotted(_) => Some(0),
                 SimpleSelector::Part(_) => Some(1),
@@ -758,6 +787,11 @@ impl Collector<'_> {
                 }
                 _ => None,
             });
+            if asks_has && shadow.is_some() {
+                self.data.has_rules_beyond = true;
+            } else if asks_has {
+                self.data.has_rules.insert(selector, index, self.quirks);
+            }
             match (shadow, &selector.pseudo_element) {
                 // Pseudo-elements of shadow subjects are not generated.
                 (Some(_), Some(_)) => {}
@@ -911,7 +945,7 @@ impl StyleMap {
 
     /// Records an invalidation for an element.
     pub fn invalidate(&mut self, id: u64, hint: RestyleHint) {
-        if hint.intersects(RestyleHint::DOCUMENT) {
+        if hint.intersects(RestyleHint::DOCUMENT.union(RestyleHint::HAS)) {
             self.full = true;
             return;
         }
@@ -1071,17 +1105,7 @@ impl Stylist {
     /// into it (`::slotted()`); its `::part()` rules reach into nested shadow trees.
     /// Returns whether they changed (the caller should then restyle everything).
     pub fn set_scoped_stylesheets(&mut self, sheets: BTreeMap<u64, Vec<Arc<Stylesheet>>>) -> bool {
-        let same = sheets.len() == self.scoped_sheets.len()
-            && sheets.iter().zip(&self.scoped_sheets).all(|(a, b)| {
-                a.0 == b.0
-                    && a.1.len() == b.1.len()
-                    && a.1.iter().zip(b.1).all(|(x, y)| Arc::ptr_eq(x, y))
-            });
-        if !same {
-            self.scoped_sheets = sheets;
-            self.rebuild();
-        }
-        !same
+        !self.replace_scoped_stylesheets(sheets).is_empty()
     }
 
     /// The shadow tree stylesheets ([`Stylist::set_scoped_stylesheets`]).
@@ -1172,6 +1196,7 @@ impl Stylist {
             collector.finish_layers();
             data.invalidation.merge(&tree.invalidation);
             data.has_container_rules |= tree.has_container_rules;
+            data.has_rules_beyond |= tree.has_rules_beyond || !tree.has_rules.is_empty();
             scoped.insert(scope, tree);
         }
         self.data = data;

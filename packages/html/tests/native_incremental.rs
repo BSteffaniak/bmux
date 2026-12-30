@@ -194,16 +194,73 @@ fn insert_into_wide(document: &Document, rng: &mut Rng) -> Option<String> {
         .unwrap()
 }
 
+/// A `<style>` that comes or goes in `#sheets`, when the page has it.
+fn change_sheets(document: &Document, rng: &mut Rng) -> Option<String> {
+    let choice = rng.below(1000);
+    let sheets = [
+        "li { color: green } .text a { background: #ff0 }",
+        "h2::before { content: '# '; color: blue }",
+        "p:has(code) { border-left: 1px solid red } .text { --tint: #080 }",
+        "body { color: #333 } em { color: var(--tint, red) }",
+        "@layer late { li { color: purple; text-decoration: underline } }",
+        "ul:not(:has(em)) li { font-weight: bold }",
+        "@media (min-width: 1px) { .title { color: teal } }",
+    ];
+    document
+        .with_page(move |hosted| {
+            let mut page = hosted.page.borrow_mut();
+            let place = page.element_by_id("sheets")?;
+            let children = page.children(place);
+            if choice.is_multiple_of(3)
+                && let Some(&sheet) = children.get(choice % children.len().max(1))
+            {
+                let _ = page.remove(sheet);
+                return Some(format!("sheet {sheet:?} goes"));
+            }
+            let css = sheets[choice % sheets.len()];
+            let element = page.create_element("style");
+            let text = page.create_text(css);
+            page.insert_before(element, text, None).unwrap();
+            let before = children.get(choice % (children.len() + 1)).copied();
+            let _ = page.insert_before(place, element, before);
+            Some(format!("sheet {css} before {before:?}"))
+        })
+        .unwrap()
+}
+
+/// What scripts read of the style of every element.
+fn computed(document: &Document) -> Vec<(NodeId, Option<String>, Option<String>)> {
+    let elements = elements(document);
+    document
+        .with_page(move |hosted| {
+            let mut page = hosted.page.borrow_mut();
+            elements
+                .into_iter()
+                .map(|node| {
+                    let mut read = |property| page.computed_property(node, property);
+                    (node, read("color"), read("font-weight"))
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
 /// A layout from scratch of the page after the mutations of `steps + 1` steps of seed
 /// `seed`: a new document given them, laid out once.
-fn from_scratch(source: &str, seed: u64, step: usize) -> std::sync::Arc<LayoutSnapshot> {
+fn from_scratch(
+    source: &str,
+    seed: u64,
+    step: usize,
+) -> (Document, std::sync::Arc<LayoutSnapshot>) {
     let document = load(source);
     let mut rng = Rng(seed);
     for _ in 0..=step {
         mutate(&document, &mut rng);
         insert_into_wide(&document, &mut rng);
+        change_sheets(&document, &mut rng);
     }
-    document.layout(VIEWPORT)
+    let snapshot = document.layout(VIEWPORT);
+    (document, snapshot)
 }
 
 fn first_difference(expected: &LayoutSnapshot, actual: &LayoutSnapshot) -> Option<String> {
@@ -273,6 +330,28 @@ fn incremental_relayout_of_a_wide_container_matches_a_layout_from_scratch() {
     check_random_mutations(&wide_page(), 40);
 }
 
+/// Sheets that come and go, `:has()` and shadow trees.
+#[test]
+fn incremental_styles_match_styles_from_scratch() {
+    let page = page()
+        .replace(
+            "</style>",
+            "div:has(> .big) { background: #fee }
+             ul:has(li:nth-child(4)) li { color: navy }
+             h2:not(:has(+ .text)) { color: maroon }
+             body:has(#pane .hidden) em { color: olive }
+             .abs:has(em, .float)::before { content: 'has ' }</style>",
+        )
+        .replace(
+            "<div class=\"abs\">Positioned</div>",
+            "<div id=\"sheets\"></div><div class=\"abs\">Positioned</div>
+             <section><template shadowrootmode=\"open\"><style>:host { color: blue }
+             ::slotted(p) { font-weight: bold } b { color: red }</style><b>In</b><slot></slot>
+             </template><p>Slotted</p></section>",
+        );
+    check_random_mutations(&page, 60);
+}
+
 fn check_random_mutations(source: &str, steps: usize) {
     for seed in [
         0x9e37_79b9_7f4a_7c15_u64,
@@ -288,13 +367,24 @@ fn check_random_mutations(source: &str, steps: usize) {
             if let Some(change) = insert_into_wide(&document, &mut rng) {
                 log.push(change);
             }
+            log.extend(change_sheets(&document, &mut rng));
             let incremental = document.layout(VIEWPORT);
-            let expected = from_scratch(source, seed, step);
+            let (scratch, expected) = from_scratch(source, seed, step);
             if let Some(difference) = first_difference(&expected, &incremental) {
                 panic!(
                     "seed {seed:#x} step {step}: {difference}\nmutations:\n{}",
                     log.join("\n")
                 );
+            }
+            // (Not after every step: it is brought up to date for several at once too.)
+            if step.is_multiple_of(3) {
+                for (expected, given) in computed(&scratch).iter().zip(computed(&document)) {
+                    assert!(
+                        *expected == given,
+                        "seed {seed:#x} step {step}: {expected:?} is {given:?}\nmutations:\n{}",
+                        log.join("\n")
+                    );
+                }
             }
         }
     }
@@ -320,9 +410,10 @@ fn switching_the_cell_size_and_back_matches_a_layout_from_scratch() {
         for step in 0..30 {
             let change = mutate(&document, &mut rng);
             insert_into_wide(&document, &mut rng);
+            change_sheets(&document, &mut rng);
             let _ = document.layout(other);
             let switched = document.layout(VIEWPORT);
-            let expected = from_scratch(&source, seed, step);
+            let (_, expected) = from_scratch(&source, seed, step);
             if let Some(difference) = first_difference(&expected, &switched) {
                 panic!("step {step} ({change}): {difference}");
             }

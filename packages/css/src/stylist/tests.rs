@@ -509,7 +509,7 @@ fn style_sharing_between_siblings() {
 #[test]
 fn has_invalidates_everything() {
     let s = stylist("div:has(.on) { color: red }");
-    assert!(s.hint_for_class("on").intersects(RestyleHint::DOCUMENT));
+    assert!(s.hint_for_class("on").intersects(RestyleHint::HAS));
 }
 
 #[test]
@@ -678,4 +678,111 @@ fn contain_intrinsic_size() {
         *style(&s, &tree, "e").contain_intrinsic_width(),
         plain(None)
     );
+}
+
+/// Styling only what a change of the sheets reaches gives what styling everything does.
+#[test]
+fn a_change_of_sheets_restyles_as_much_as_it_has_to() {
+    const COMMON: &str =
+        "html { color: black; --a: 1px } p { padding-top: 4px } em, span { color: teal }
+        div { display: block } .q { padding-top: 9px } h1 { color: gray } h2 { color: gray }";
+    let texts = [
+        "p { color: red } .x > p { padding-top: var(--a) }",
+        ".z { color: blue } .z em { color: lime !important }",
+        "#a { --a: 7px; font-size: 20px } span { padding-top: 2em }",
+        "@layer one { p { color: green } } @layer two { #p { color: navy } }",
+        "@layer two, one; em { padding-top: 3px }",
+        "#s::before { content: 'x'; color: red } .x ~ .z { color: olive }",
+        "html { font-size: 30px } em { padding-top: 1rem }",
+        "@media (min-width: 5000px) { p { color: pink } }",
+        "@property --a { syntax: '*'; inherits: false; initial-value: 2px }",
+        "p { color: red } .y { color: maroon } .x > p { padding-top: var(--a) }",
+        "div:has(span) { color: purple } body :not(.x) { padding-top: 6px }",
+        "@layer { .y { color: aqua } }",
+    ];
+    let tree = Tree::parse(DOC);
+    let common = sheet(COMMON, Origin::Author);
+    let sheets: Vec<_> = texts.iter().map(|css| sheet(css, Origin::Author)).collect();
+    let mut seed = 7_u32;
+    let mut next = |below: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (seed >> 16) as usize % below
+    };
+    let mut current = Vec::new();
+    let mut s = Stylist::new(Device::with_viewport(800.0, 600.0));
+    let mut map = StyleMap::new();
+    let mut kinds = [0; 3];
+    for step in 0..1200 {
+        match next(4) {
+            0 if !current.is_empty() => {
+                current.remove(next(current.len()));
+            }
+            1 if !current.is_empty() => {
+                let at = next(current.len());
+                current[at] = sheets[next(sheets.len())].clone();
+            }
+            2 if current.len() > 1 => {
+                let (a, b) = (next(current.len()), next(current.len()));
+                current.swap(a, b);
+            }
+            _ if current.len() < 5 => {
+                current.insert(next(current.len() + 1), sheets[next(sheets.len())].clone());
+            }
+            _ => {}
+        }
+        let mut all = vec![common.clone()];
+        all.extend(current.iter().cloned());
+        match s.replace_stylesheets(all.clone()) {
+            SheetsChange::Nothing => kinds[0] += 1,
+            SheetsChange::Rules(rules) => {
+                kinds[1] += 1;
+                for id in s.elements_reached(&tree.node(0), &rules) {
+                    map.invalidate(id, RestyleHint::SELF);
+                }
+            }
+            SheetsChange::Everything => {
+                kinds[2] += 1;
+                map.invalidate_all();
+            }
+        }
+        s.restyle(&tree.node(0), &mut map, &NoContainers);
+        let mut fresh = Stylist::new(Device::with_viewport(800.0, 600.0));
+        fresh.set_stylesheets(all);
+        let mut expected = StyleMap::new();
+        fresh.restyle(&tree.node(0), &mut expected, &NoContainers);
+        for (id, style) in &expected.styles {
+            let given = &map.styles[id];
+            assert_eq!(given.primary, style.primary, "step {step}, element {id}");
+            assert_eq!(given.pseudos, style.pseudos, "step {step}, element {id}");
+        }
+    }
+    assert!(kinds.iter().all(|&kind| kind > 40), "{kinds:?}");
+}
+
+#[test]
+fn a_late_sheet_reaches_only_its_elements() {
+    let tree = Tree::parse(DOC);
+    let first = sheet(
+        "p { color: red } div { color: blue } em { color: red }",
+        Origin::Author,
+    );
+    let mut s = Stylist::without_user_agent_sheet(Device::with_viewport(800.0, 600.0));
+    s.set_stylesheets(vec![first.clone()]);
+    let late = sheet(".z em { color: lime }", Origin::Author);
+    let SheetsChange::Rules(rules) = s.replace_stylesheets(vec![first.clone(), late]) else {
+        panic!("only rules came");
+    };
+    let em = tree.by_id("e").index as u64;
+    assert_eq!(s.elements_reached(&tree.node(0), &rules), [em]);
+    // A sheet with a rule more is the same otherwise.
+    let more = sheet(
+        "p { color: red } #s { color: red } div { color: blue } em { color: red }",
+        Origin::Author,
+    );
+    s.set_stylesheets(vec![first]);
+    let SheetsChange::Rules(rules) = s.replace_stylesheets(vec![more]) else {
+        panic!("only a rule came");
+    };
+    let span = tree.by_id("s").index as u64;
+    assert_eq!(s.elements_reached(&tree.node(0), &rules), [span]);
 }

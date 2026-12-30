@@ -13,7 +13,9 @@ use bmux_css::properties::values::{Content, ContentItem, Image, ListStyleType, S
 use bmux_css::properties::{ComputedValues, InheritedValues, PropertyDeclarationBlock};
 use bmux_css::selectors::{Element, ElementState, PseudoElement};
 use bmux_css::stylesheet::{ImportResolver, Origin, ParseOptions, Stylesheet};
-use bmux_css::stylist::{NoContainers, RestyleHint, StyleMap, StyledElement, Stylist};
+use bmux_css::stylist::{
+    NoContainers, RestyleHint, SheetsChange, StyleMap, StyledElement, Stylist,
+};
 use bmux_css::values::color::AbsoluteColor;
 use bmux_css::values::length::ComputedLengthPercentage;
 use bmux_dom::{Dom as Arena, ElementRef, NodeId as Id};
@@ -571,7 +573,6 @@ impl Styles {
             );
             self.page_stylist
                 .set_scoped_stylesheets(self.stylist.scoped_stylesheets().clone());
-            self.page_map.invalidate_all();
         }
         let root = dom.document_element(dom.document())?;
         // (Only what is noted is visited. An element that is pending and was not restyled is not
@@ -590,8 +591,7 @@ impl Styles {
 
     /// Notes that `page_map` has to follow the restyle of `restyled`.
     fn note_page_dirty(&mut self, dom: &Arena, restyled: &[u64]) {
-        if self.page_sheets_stale || self.page_map.is_empty() || self.page_map.restyles_everything()
-        {
+        if self.page_map.is_empty() || self.page_map.restyles_everything() {
             // It visits every element.
             self.page_dirty.clear();
             return;
@@ -606,6 +606,99 @@ impl Styles {
                 at = dom.flat_tree_parent(parent);
             }
         }
+    }
+
+    /// Styles every element again, with the sheets there are now.
+    const fn restyle_everything(&mut self) {
+        self.map.invalidate_all();
+        self.page_map.invalidate_all();
+        self.page_sheets_stale = true;
+    }
+
+    /// Notes what changes of the DOM have to be restyled for.
+    fn take_invalidations(&mut self, dom: &mut Arena) {
+        let mut changes_has = false;
+        for (id, hint) in dom.flush_invalidations(&self.stylist) {
+            changes_has |= hint.intersects(RestyleHint::HAS);
+            let hint = RestyleHint(hint.0 & !RestyleHint::HAS.0);
+            for (id, hint) in element_invalidations(dom, id, hint) {
+                self.map.invalidate(id, hint);
+                self.page_map.invalidate(id, hint);
+            }
+        }
+        if !changes_has || self.map.restyles_everything() {
+            return;
+        }
+        let reached = dom
+            .document_element(dom.document())
+            .and_then(|root| Hinted::new(dom, root, &self.style_gate))
+            .map(|root| self.stylist.elements_of_has(&root));
+        match reached {
+            Some(Some(reached)) => self.restyle_these(dom, &reached),
+            Some(None) => {
+                self.map.invalidate_all();
+                self.page_map.invalidate_all();
+            }
+            None => {}
+        }
+    }
+
+    /// Restyles the elements `reached`.
+    fn restyle_these(&mut self, dom: &mut Arena, reached: &[u64]) {
+        for &bits in reached {
+            self.map.invalidate(bits, RestyleHint::SELF);
+            self.page_map.invalidate(bits, RestyleHint::SELF);
+            if let Some(element) = Id::from_bits(bits) {
+                dom.mark_for_restyle(element, false);
+            }
+        }
+    }
+
+    /// Styles shadow trees with `sheets` from now on: those whose sheets changed are restyled
+    /// with their hosts and what is in their slots.
+    fn replace_scoped_sheets(
+        &mut self,
+        dom: &mut Arena,
+        sheets: BTreeMap<u64, Vec<Arc<Stylesheet>>>,
+    ) {
+        // (What changed before is told by the rules there were.)
+        self.take_invalidations(dom);
+        let changed = self.stylist.replace_scoped_stylesheets(sheets);
+        self.page_sheets_stale |= !changed.is_empty();
+        let hosts = changed
+            .into_iter()
+            .filter_map(Id::from_bits)
+            .filter(|&root| dom.is_alive(root))
+            .filter_map(|root| dom.shadow_host(root))
+            .filter(|&host| dom.is_alive(host) && dom.is_connected(host))
+            .collect::<Vec<_>>();
+        let hint = RestyleHint::SELF.union(RestyleHint::DESCENDANTS);
+        for host in hosts {
+            self.map.invalidate(host.to_bits(), hint);
+            self.page_map.invalidate(host.to_bits(), hint);
+            dom.mark_for_restyle(host, true);
+        }
+    }
+
+    /// Styles with `sheets` from now on. Only elements that rules which came or went are for
+    /// are restyled, where that can be told.
+    fn replace_sheets(&mut self, dom: &mut Arena, sheets: Vec<Arc<Stylesheet>>) {
+        // (What changed before is told by the rules there were.)
+        self.take_invalidations(dom);
+        self.page_sheets_stale = true;
+        let rules = match self.stylist.replace_stylesheets(sheets) {
+            SheetsChange::Nothing => return,
+            SheetsChange::Everything => return self.restyle_everything(),
+            SheetsChange::Rules(rules) => rules,
+        };
+        if self.map.restyles_everything() {
+            return;
+        }
+        let reached = dom
+            .document_element(dom.document())
+            .and_then(|root| Hinted::new(dom, root, &self.style_gate))
+            .map_or_default(|root| self.stylist.elements_reached(&root, &rules));
+        self.restyle_these(dom, &reached);
     }
 
     /// Bring styles up to date with the DOM and the viewport. Returns whether any prepared
@@ -628,8 +721,7 @@ impl Styles {
         if (!size_only || self.viewport_dependent || self.version.is_none())
             && self.stylist.set_device(device.clone())
         {
-            self.map.invalidate_all();
-            self.page_sheets_stale = true;
+            self.restyle_everything();
         }
         if self.cell != Some(viewport.cell_px) {
             self.cell = Some(viewport.cell_px);
@@ -648,31 +740,20 @@ impl Styles {
             self.version = Some((dom.sheet_version(), adopted.1));
             sheets_changed |= self.collect_sheets(dom, assets);
             let scoped = self.collect_scoped(dom, adopted.0, assets);
-            if self.stylist.set_scoped_stylesheets(scoped) {
-                self.map.invalidate_all();
-                self.page_sheets_stale = true;
-            }
+            self.replace_scoped_sheets(dom, scoped);
         }
         // Sheets that just turned out to query the viewport see the current one.
         if self.viewport_dependent && self.stylist.set_device(device) {
-            self.map.invalidate_all();
-            self.page_sheets_stale = true;
+            self.restyle_everything();
         }
         if sheets_changed {
             let mut all: Vec<Arc<Stylesheet>> = self.cell_sheet.iter().cloned().collect();
             all.extend(self.sheets.iter().map(|(_, sheet)| Arc::clone(sheet)));
-            self.stylist.set_stylesheets(all);
-            self.map.invalidate_all();
-            self.page_sheets_stale = true;
+            self.replace_sheets(dom, all);
         }
         // The cell sheet's selectors are a superset of the page's, so its hints cover both
         // cascades.
-        for (id, hint) in dom.flush_invalidations(&self.stylist) {
-            for (id, hint) in element_invalidations(dom, id, hint) {
-                self.map.invalidate(id, hint);
-                self.page_map.invalidate(id, hint);
-            }
-        }
+        self.take_invalidations(dom);
         self.drop_freed(dom);
         let document = dom.document();
         let Some(root) = dom.document_element(document) else {

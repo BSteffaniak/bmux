@@ -590,6 +590,16 @@ impl Dom {
         }
     }
 
+    /// Have the element `node` restyled next time, for something else than a change of the
+    /// tree (rules that came or went). The [`StyleMap`] has to be told too.
+    ///
+    /// With `subtree`, everything in it is restyled.
+    pub fn mark_for_restyle(&mut self, node: NodeId, subtree: bool) {
+        if self.is_alive(node) {
+            self.mark_style_dirty(node, subtree);
+        }
+    }
+
     /// Whether `node` or a shadow-including descendant is marked for restyling (its own
     /// dirty bits; a slot always counts, as its assigned nodes are marked through their
     /// host).
@@ -1054,6 +1064,10 @@ impl Dom {
     }
 
     fn apply_hint(&mut self, node: NodeId, hint: RestyleHint) {
+        if hint == RestyleHint::HAS {
+            // For other elements than this.
+            return;
+        }
         if hint.intersects(RestyleHint::DOCUMENT) {
             let document = self.node(node).owner;
             if let Some(root) = self.document_element(document) {

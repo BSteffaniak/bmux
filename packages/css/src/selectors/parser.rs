@@ -335,6 +335,42 @@ pub enum PseudoElement {
     Webkit(Arc<str>),
 }
 
+impl PseudoClass {
+    /// Whether it asks for `:has()`, itself or in a selector it takes.
+    #[must_use]
+    pub fn asks_has(&self) -> bool {
+        match self {
+            Self::Has(_) => true,
+            Self::Is(list) | Self::Where(list) | Self::Not(list) | Self::HostContext(list) => {
+                list.selectors().iter().any(Selector::asks_has)
+            }
+            Self::Host(list) => list
+                .as_ref()
+                .is_some_and(|list| list.selectors().iter().any(Selector::asks_has)),
+            Self::Nth(nth) => nth
+                .of
+                .as_ref()
+                .is_some_and(|list| list.selectors().iter().any(Selector::asks_has)),
+            _ => false,
+        }
+    }
+}
+
+impl Selector {
+    /// Whether `:has()` is anywhere in it.
+    #[must_use]
+    pub fn asks_has(&self) -> bool {
+        self.compounds
+            .iter()
+            .flat_map(|compound| &compound.simple)
+            .any(|simple| match simple {
+                SimpleSelector::PseudoClass(pseudo) => pseudo.asks_has(),
+                SimpleSelector::Slotted(list) => list.selectors().iter().any(Self::asks_has),
+                _ => false,
+            })
+    }
+}
+
 impl PseudoElement {
     fn from_name(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
