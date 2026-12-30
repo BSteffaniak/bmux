@@ -29,7 +29,7 @@ struct Window {
 
 impl Window {
     fn begin_again(&mut self) {
-        self.screen = StartScreen::new(crate::sessions::all());
+        self.screen = crate::sessions::screen(self.screen.scene());
         if let Some((renderer, scenes)) = &mut self.drawing {
             *scenes = Scenes::new(renderer.context(), self.short);
         }
@@ -192,7 +192,7 @@ impl WindowApplication for Window {
     }
 }
 
-pub fn open(short: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn open(scene: usize, short: bool) -> Result<(), Box<dyn std::error::Error>> {
     let options = WindowOptions {
         title: "bterm".into(),
         initial_size: LogicalSize {
@@ -204,7 +204,7 @@ pub fn open(short: bool) -> Result<(), Box<dyn std::error::Error>> {
     bterm_native_platform::run(
         options,
         Window {
-            screen: StartScreen::new(crate::sessions::all()),
+            screen: crate::sessions::screen(scene),
             presentation: PresentationState::new(Rect::new(0, 0, 1, 1)),
             drawing: None,
             last: None,

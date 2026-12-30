@@ -22,6 +22,8 @@ const INK = 1.0;
 const PILL = 2.0;
 const GLOW = 3.0;
 const SHADE = 4.0;
+const WORLD = 5.0;
+const NEWBORN = 6.0;
 
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var smoothly: sampler;
@@ -47,6 +49,167 @@ fn place(sprite: Sprite, @builtin(vertex_index) index: u32) -> Point {
 fn box(p: vec2f, half: vec2f, radius: f32) -> f32 {
     let q = abs(p) - half + radius;
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+fn hash3(p: vec3f) -> f32 {
+    var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yxz + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+fn noise3(p: vec3f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let e = vec2f(0.0, 1.0);
+    return mix(
+        mix(mix(hash3(i), hash3(i + e.yxx), u.x), mix(hash3(i + e.xyx), hash3(i + e.yyx), u.x), u.y),
+        mix(mix(hash3(i + e.xxy), hash3(i + e.yxy), u.x), mix(hash3(i + e.xyy), hash3(i + e.yyy), u.x), u.y),
+        u.z,
+    );
+}
+
+fn cloud3(p: vec3f, fine: i32) -> f32 {
+    var sum = 0.0;
+    var weight = 0.5;
+    var q = p;
+    for (var i = 0; i < fine; i++) {
+        sum += weight * noise3(q);
+        q = q.yzx * 2.03 + 11.7;
+        weight *= 0.5;
+    }
+    return sum;
+}
+
+fn spin(p: vec3f, by: f32) -> vec3f {
+    let c = cos(by);
+    let s = sin(by);
+    return vec3f(p.x * c + p.z * s, p.y, p.z * c - p.x * s);
+}
+
+// Where the sun is, seen from every world: up on the left, a little before them.
+const SUN = vec3f(-0.74, -0.48, 0.47);
+
+// A world. `more`: which one (0 to 1), how much goes on there, how awake it is, how far it turned.
+fn world(p: vec2f, soft: f32, more: vec4f) -> vec4f {
+    let which = more.x;
+    let awake = more.z;
+    let r = length(p);
+    let sun = normalize(SUN);
+    let kind = fract(which * 7.31);
+    let hue = fract(which * 3.77);
+
+    // Colours of its own: two of the ground, one of the air.
+    let deep = 0.5 + 0.5 * cos(6.283 * (hue + vec3f(0.0, 0.33, 0.62)));
+    let pale = 0.5 + 0.5 * cos(6.283 * (hue + 0.17 + vec3f(0.05, 0.28, 0.55)));
+    let air = mix(vec3f(0.18, 0.46, 1.0), pale, 0.45);
+
+    var color = vec3f(0.0);
+    var there = 0.0;
+    if r < 1.0 + soft {
+        let z = sqrt(max(0.0, 1.0 - r * r));
+        let normal = vec3f(p, z);
+        // Leaning a little, and turning.
+        let lean = (hue - 0.5) * 0.9;
+        let tipped = vec3f(p.x * cos(lean) + p.y * sin(lean), p.y * cos(lean) - p.x * sin(lean), z);
+        let at = spin(tipped, more.w);
+        var ground: vec3f;
+        var wet = 0.0;
+        var land = 0.0;
+        if kind < 0.42 {
+            // Bands of gas, stirred where they meet.
+            let stir = cloud3(at * vec3f(2.2, 5.0, 2.2) + which * 40.0, 4) - 0.47;
+            let band = at.y * 7.5 + stir * 3.4;
+            let bands = 0.5 + 0.5 * sin(band) * cos(band * 0.37 + which * 9.0);
+            let fine = cloud3(vec3f(at.x * 3.0, at.y * 26.0 + stir * 9.0, at.z * 3.0), 3);
+            ground = mix(deep * 0.42, pale * 0.95, bands) * (0.55 + 0.9 * fine);
+        } else {
+            // Land and sea, with weather over them.
+            let shape = cloud3(at * 2.1 + which * 70.0, 6);
+            let rough = cloud3(at * 8.0 + 9.0, 4);
+            land = smoothstep(0.47, 0.50, shape + (rough - 0.47) * 0.16);
+            let sea = mix(vec3f(0.006, 0.030, 0.075), deep * 0.12, 0.4);
+            let soil = mix(deep * 0.30, pale * 0.42, smoothstep(0.35, 0.65, rough)) * (0.55 + 0.9 * smoothstep(0.48, 0.70, shape));
+            ground = mix(sea, soil, land);
+            ground = mix(ground, vec3f(0.62, 0.70, 0.78), smoothstep(0.80, 0.90, abs(at.y) + (rough - 0.47) * 0.35));
+            let swirl = cloud3(at * 1.7 + 30.0, 3) * 2.2;
+            let weather = smoothstep(0.50, 0.74, cloud3(at * vec3f(2.6, 4.4, 2.6) + swirl + which * 20.0, 5));
+            ground = mix(ground, vec3f(0.80, 0.84, 0.88), weather * 0.82);
+            wet = (1.0 - land) * (1.0 - weather);
+        }
+        let day = dot(normal, sun);
+        let light = smoothstep(-0.10, 0.75, day);
+        color = ground * light * mix(0.30, 1.75, awake);
+        // The sun on the sea, and the red line between day and night.
+        let shine = pow(max(0.0, dot(normal, normalize(sun + vec3f(0.0, 0.0, 1.0)))), 60.0);
+        color += vec3f(1.0, 0.86, 0.66) * shine * wet * 0.9 * awake;
+        color += frame.warm.rgb * exp(-pow((day - 0.02) * 9.0, 2.0)) * 0.05 * awake;
+
+        // At night one sees where something goes on.
+        let night = smoothstep(0.06, -0.16, day);
+        let towns = noise3(at * 21.0 + which * 30.0) * noise3(at * 58.0);
+        let roads = 1.0 - smoothstep(0.0, 0.055, abs(noise3(at * 13.0 + 5.0) - 0.5));
+        let busy = smoothstep(0.52 - 0.30 * more.y, 0.78 - 0.22 * more.y, towns * 1.45 + roads * 0.20);
+        let pulse = 0.75 + 0.25 * sin(frame.time * 2.0 + at.y * 30.0 + at.x * 21.0);
+        color += frame.warm.rgb * busy * night * z * (0.25 + 4.2 * more.y) * pulse * awake * mix(0.45, 1.0, land);
+
+        // Air, thickest at the edge.
+        let rim = pow(1.0 - z, 2.6);
+        color += air * rim * (0.08 + 1.5 * smoothstep(-0.35, 0.7, day)) * mix(0.35, 1.15, awake);
+        there = 1.0 - smoothstep(1.0 - soft, 1.0 + soft * 0.2, r);
+        color *= there;
+    }
+    // Air beyond the edge.
+    let over = max(r - 1.0, 0.0);
+    let side = dot(p / max(r, 0.001), normalize(sun.xy));
+    let glow = (exp(-over * 26.0) * 0.55 + exp(-over * 7.0) * 0.13) * smoothstep(-0.55, 0.9, side);
+    color += air * glow * (1.0 - there) * mix(0.35, 1.15, awake);
+    return vec4f(color, there);
+}
+
+// Its ring, before (`front`) or behind it: colour, and how much it hides.
+fn ring(p: vec2f, more: vec4f, front: bool) -> vec4f {
+    let which = more.x;
+    let c = 0.94;
+    let s = -0.34;
+    let q = vec2f(p.x * c + p.y * s, (p.y * c - p.x * s) / 0.20);
+    let r = length(q);
+    let here = ((q.y >= 0.0) == front);
+    if !here || r < 1.35 || r > 2.35 { return vec4f(0.0); }
+    let grooves = noise(vec2f(r * 34.0, which * 9.0)) * 0.6 + noise(vec2f(r * 95.0, 4.0)) * 0.4;
+    let body = smoothstep(1.35, 1.45, r) * smoothstep(2.35, 2.22, r) * (0.25 + 0.75 * grooves);
+    let gap = smoothstep(0.0, 0.025, abs(r - 1.93) - 0.022);
+    // The world's shadow lies across the part behind it, away from the sun.
+    let away = vec2f(0.84, 0.54);
+    let shade = smoothstep(0.86, 1.05, abs(dot(q, vec2f(-away.y, away.x)))) + step(dot(q, away), 0.0);
+    let pale = 0.5 + 0.5 * cos(6.283 * (fract(which * 3.77) + 0.17 + vec3f(0.05, 0.18, 0.35)));
+    let thick = body * gap * 0.85;
+    return vec4f(mix(pale, vec3f(0.9, 0.82, 0.72), 0.5) * thick * 0.62 * min(shade + 0.04, 1.0) * mix(0.3, 1.0, more.z), thick);
+}
+
+// A star being born: a hot heart in a wheel of dust.
+fn newborn(p: vec2f) -> vec4f {
+    let t = frame.time;
+    let q = vec2f(p.x * 0.96 - p.y * 0.28, (p.y * 0.96 + p.x * 0.28) / 0.34);
+    let r = length(q);
+    let turn = atan2(q.y, q.x);
+    // Dust nearer the heart goes round faster.
+    let arms = turn * 2.0 + log(r + 0.05) * 5.5 - t * 0.35;
+    let place = vec2f(cos(turn - t * 0.18 / (r + 0.25)), sin(turn - t * 0.18 / (r + 0.25))) * (1.5 + r * 3.2);
+    let dust = cloud(place + 5.0);
+    let wheel = exp(-pow((r - 0.72) * 1.9, 2.0)) * (0.35 + 0.65 * (0.5 + 0.5 * cos(arms))) * smoothstep(0.22, 0.75, dust) * smoothstep(1.9, 1.2, r);
+    let hot = mix(vec3f(1.0, 0.30, 0.10), vec3f(1.0, 0.78, 0.50), exp(-r * 1.6));
+    let heart = length(p);
+    let breath = 1.0 + 0.10 * sin(t * 1.4);
+    var color = hot * wheel * 2.3;
+    color += vec3f(1.0, 0.80, 0.56) * (9.0 * exp(-heart * heart * 260.0) + 0.75 * exp(-heart * 9.0)) * breath;
+    color += frame.warm.rgb * exp(-heart * 3.0) * 0.30 * breath;
+    // Two thin jets, as young stars have.
+    let up = vec2f(-0.28, -0.96);
+    let along = abs(dot(p, up));
+    let beside = dot(p, vec2f(up.y, -up.x));
+    color += vec3f(0.35, 0.62, 1.0) * exp(-pow(beside / (0.010 + along * 0.05), 2.0)) * exp(-along * 2.6) * smoothstep(0.02, 0.12, along) * 0.8;
+    return vec4f(color * smoothstep(1.9, 1.3, max(heart, r * 0.8)), min(wheel * 0.5, 0.6));
 }
 
 @fragment
@@ -79,6 +242,26 @@ fn draw(in: Point) -> @location(0) vec4f {
         let fill = in.color.rgb * in.color.a * inside;
         let rim = in.color.rgb * in.more.y * line * up;
         return vec4f(fill + rim, in.color.a * inside + in.more.z * inside) * in.opacity;
+    }
+
+    if kind == WORLD {
+        let p = in.local / half.x;
+        let near = soft / half.x;
+        let whole = world(p, near, in.more);
+        var color = whole.rgb;
+        var there = whole.a;
+        if fract(in.more.x * 5.13) > 0.55 {
+            let back = ring(p, in.more, false);
+            color += back.rgb * (1.0 - there);
+            there += back.a * (1.0 - there);
+            let front = ring(p, in.more, true);
+            color = color * (1.0 - front.a) + front.rgb;
+            there = there + front.a * (1.0 - there);
+        }
+        return vec4f(color * in.turn.w, there) * in.opacity;
+    }
+    if kind == NEWBORN {
+        return newborn(in.local / half.x) * vec4f(vec3f(in.turn.w), 1.0) * in.opacity;
     }
 
     // CARD. `more`: warmth, how much of it is there, how lit its edge is, a sheen's place.

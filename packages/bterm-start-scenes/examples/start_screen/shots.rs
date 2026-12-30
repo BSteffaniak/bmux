@@ -4,7 +4,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use bmux_gpu::{ContextOptions, GpuContext, ReadbackRing, wgpu};
-use bmux_start_screen::StartScreen;
 use bterm_start_scenes::{Gesture, Scenes, Space};
 
 const FRAME: f32 = 1.0 / 60.0;
@@ -12,6 +11,7 @@ const FRAME: f32 = 1.0 / 60.0;
 pub fn take(
     directory: &Path,
     size: [u32; 2],
+    scene: usize,
     short: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(directory)?;
@@ -19,7 +19,7 @@ pub fn take(
     let context = GpuContext::create(&request, &ContextOptions::default(), None)?.context;
     println!("{}", context.summary());
     let mut scenes = Scenes::new(&context, short);
-    let mut screen = StartScreen::new(crate::sessions::all());
+    let mut screen = crate::sessions::screen(scene);
     let space = Space { size, scale: 2.0 };
     let [width, height] = size.map(|side| side as f32);
     let moments: Vec<(&str, f32, Vec<Gesture>)> = vec![
@@ -57,7 +57,10 @@ pub fn take(
     // `BTERM_SHOTS` names the moments to take, for a quicker look.
     let wanted = std::env::var("BTERM_SHOTS").unwrap_or_default();
     let taken = |name: &str| wanted.is_empty() || wanted.split(',').any(|part| name.contains(part));
-    let last_taken = moments.iter().rposition(|(name, ..)| taken(name)).unwrap_or(0);
+    let last_taken = moments
+        .iter()
+        .rposition(|(name, ..)| taken(name))
+        .unwrap_or(0);
     let mut time = 0.0;
     let mut took = Vec::new();
     for (name, until, gestures) in moments.into_iter().take(last_taken + 1) {

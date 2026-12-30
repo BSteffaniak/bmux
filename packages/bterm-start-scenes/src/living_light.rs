@@ -8,22 +8,17 @@ use std::collections::HashMap;
 
 use bmux_start_screen::{Card, Input, Outcome, SessionState, Spring, StartScreen};
 
-use crate::ink::{self, Ink, Type};
-use crate::stage::{Frame, Kind, Sprite};
+use crate::kit::{Kit, Mark, Spot, WARM, WHITE, blink, mix, smooth};
+use crate::stage::{Frame, Kind, Sky, Sprite};
 use crate::{Gesture, Scene, Space, Tools};
 
 const NIGHT: [f32; 4] = [0.0042, 0.0078, 0.0135, 1.0];
 const LOW: [f32; 4] = [0.045, 0.62, 0.44, 1.0];
 const HIGH: [f32; 4] = [0.035, 0.16, 0.62, 1.0];
-const WARM: [f32; 4] = [1.0, 0.46, 0.13, 1.0];
 const COLD: [f32; 4] = [0.16, 0.42, 0.62, 1.0];
 
-const WHITE: [f32; 3] = [0.90, 0.93, 0.95];
 const QUIET: [f32; 3] = [0.36, 0.43, 0.49];
 const FAINT: [f32; 3] = [0.27, 0.325, 0.37];
-
-/// Words set once, by what they say and how.
-type Words = HashMap<(String, u32, u16), Ink>;
 
 /// A card on its way.
 struct Place {
@@ -33,24 +28,11 @@ struct Place {
     here: Spring,
 }
 
-/// Something the pointer can press.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Spot {
-    Card(usize),
-    Accept,
-    Always,
-}
-
 pub struct LivingLight {
-    time: f32,
+    kit: Kit,
     /// When the name rises and the sky begins to light up.
     dawn: f32,
     places: HashMap<String, Place>,
-    pictures: HashMap<String, Ink>,
-    pictured: [u32; 2],
-    words: Words,
-    letters: Vec<(f32, f32, Ink)>,
-    lettered: f32,
     /// The name's way from the middle to its place at the top.
     risen: Spring,
     light: Spring,
@@ -59,23 +41,17 @@ pub struct LivingLight {
     always: Spring,
     press: Spring,
     dive: Spring,
-    pointer: Option<[f32; 2]>,
-    /// What was shown where, for the pointer: middle and size.
-    spots: Vec<(Spot, [f32; 4])>,
+    /// How fast the row goes by: a gust in the sky.
+    gust: Spring,
     scrolled: f32,
 }
 
 impl LivingLight {
     pub fn new(short: bool) -> Self {
         Self {
-            time: 0.0,
+            kit: Kit::default(),
             dawn: if short { 0.15 } else { 1.45 },
             places: HashMap::new(),
-            pictures: HashMap::new(),
-            pictured: [0; 2],
-            words: Words::new(),
-            letters: Vec::new(),
-            lettered: 0.0,
             risen: Spring::new(0.0, 0.85, 0.0),
             light: Spring::new(0.0, 0.7, 0.0),
             lean: [Spring::new(0.0, 0.5, 0.0), Spring::new(0.0, 0.5, 0.0)],
@@ -83,76 +59,10 @@ impl LivingLight {
             always: Spring::new(0.0, 0.3, 0.2),
             press: Spring::new(0.0, 0.2, 0.0),
             dive: Spring::new(0.0, 0.62, 0.0),
-            pointer: None,
-            spots: Vec::new(),
+            gust: Spring::new(0.0, 0.8, 0.0),
             scrolled: 0.0,
         }
     }
-
-    fn spot(&self) -> Option<Spot> {
-        let [x, y] = self.pointer?;
-        let within = |[left, top, width, height]: [f32; 4]| {
-            (x - left).abs() * 2.0 <= width && (y - top).abs() * 2.0 <= height
-        };
-        // The last drawn lies on top.
-        let found = self.spots.iter().rev().find(|(_, area)| within(*area));
-        found.map(|(spot, _)| *spot)
-    }
-
-    /// `text`, as a sprite whose baseline starts, is centred on or ends at `x`.
-    #[allow(clippy::too_many_arguments)] // what it says, how and where
-    fn words(
-        &mut self,
-        tools: &Tools<'_>,
-        text: &str,
-        (pixels, weight, tracking): (f32, u16, f32),
-        [x, y]: [f32; 2],
-        align: f32,
-        color: [f32; 3],
-        opacity: f32,
-    ) -> Sprite {
-        let pixels = pixels.max(8.0).round();
-        let key = (text.to_owned(), pixels.to_bits(), weight);
-        let ink = self.words.entry(key).or_insert_with(|| {
-            let set = Type {
-                pixels,
-                weight,
-                tracking,
-            };
-            tools.stage.ink(&tools.pen.words(text, set))
-        });
-        let size = sizes(ink);
-        // The ink has a fifth of its size of room at each side, and the baseline three quarters down.
-        let left = x - (size[0] - pixels * 0.4) * align - pixels * 0.2;
-        let top = y - (size[1] * 0.75).round();
-        let mut sprite = Sprite::new(
-            Kind::Ink,
-            [
-                left.round() + size[0] / 2.0,
-                top.round() + size[1] / 2.0,
-                0.0,
-            ],
-            size,
-        );
-        sprite.color = [color[0], color[1], color[2], 1.0];
-        sprite.opacity = opacity;
-        sprite.ink = Some(ink.clone());
-        sprite
-    }
-}
-
-#[allow(clippy::cast_precision_loss)] // sizes of textures
-fn sizes(ink: &Ink) -> [f32; 2] {
-    ink.size.map(|side| side as f32)
-}
-
-fn smooth(from: f32, to: f32, at: f32) -> f32 {
-    let t = ((at - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn mix(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 /// Where a card stands in the row, `offset` places from the chosen one: right of the middle, before
@@ -175,34 +85,11 @@ impl Scene for LivingLight {
         if self.dive.goal > 0.0 {
             return None;
         }
+        let before = screen.selected();
+        let [width, height] = self.kit.space;
         let input = match gesture {
             Gesture::Left | Gesture::Up => Input::Previous,
             Gesture::Right | Gesture::Down => Input::Next,
-            Gesture::Enter => Input::Accept,
-            Gesture::Escape => Input::Cancel,
-            Gesture::Tab => Input::NextScene,
-            Gesture::Backspace => Input::Erase,
-            // Within a filter it is a letter like others.
-            Gesture::Space(held) if screen.filter().is_empty() => Input::Peek(held),
-            Gesture::Space(true) => Input::Type(" ".into()),
-            Gesture::Space(false) => return None,
-            Gesture::Text(text) => Input::Type(text),
-            Gesture::Moved(to) => {
-                self.pointer = Some(to);
-                return None;
-            }
-            Gesture::Pressed => {
-                self.press.goal = 1.0;
-                return None;
-            }
-            Gesture::Released => {
-                self.press.goal = 0.0;
-                match self.spot()? {
-                    Spot::Card(at) if at != screen.selected() => Input::Choose(at),
-                    Spot::Card(_) | Spot::Accept => Input::Accept,
-                    Spot::Always => Input::ToggleAlways,
-                }
-            }
             Gesture::Scrolled([x, y]) => {
                 self.scrolled += if x.abs() > y.abs() { x } else { y };
                 if self.scrolled.abs() < 1.0 {
@@ -216,8 +103,26 @@ impl Scene for LivingLight {
                     Input::Previous
                 }
             }
+            other => {
+                if matches!(other, Gesture::Text(_) | Gesture::Backspace) {
+                    // A letter is a drop in the water before it.
+                    #[allow(clippy::cast_precision_loss)] // a few letters
+                    let along = screen.filter().chars().count() as f32 * 0.02;
+                    self.kit.touch([width * (0.5 + along), height * 0.86], 0.9);
+                }
+                self.kit.input(other, screen)?
+            }
         };
-        screen.handle(input)
+        let outcome = screen.handle(input);
+        #[allow(clippy::cast_precision_loss)] // a few cards
+        let moved = screen.selected() as f32 - before as f32;
+        if moved != 0.0 {
+            // The row draws the air along, and its wake runs over the water.
+            self.gust.value += moved.signum();
+            self.kit
+                .touch([width * (0.5 - 0.2 * moved.signum()), height * 0.74], 1.6);
+        }
+        outcome
     }
 
     // One picture from back to front, which reads best in one piece.
@@ -229,8 +134,8 @@ impl Scene for LivingLight {
         space: Space,
         tools: Tools<'_>,
     ) -> (Frame, Vec<Sprite>) {
-        self.time += seconds;
-        let time = self.time;
+        self.kit.begin(seconds, space);
+        let time = self.kit.time;
         let [width, height] = space.pixels();
         // A length that fits any window; a point on one of the usual size.
         let unit = (height / 900.0).min(width / 1240.0);
@@ -240,8 +145,10 @@ impl Scene for LivingLight {
             self.risen.goal = 1.0;
         }
         self.peek.goal = f32::from(u8::from(screen.peeks()));
+        self.press.goal = f32::from(u8::from(self.kit.pressed));
         self.always.goal = f32::from(u8::from(screen.always()));
         let from_middle = self
+            .kit
             .pointer
             .map_or([0.0; 2], |[x, y]| [x / width - 0.5, y / height - 0.5]);
         for (spring, goal) in self.lean.iter_mut().zip(from_middle) {
@@ -252,6 +159,7 @@ impl Scene for LivingLight {
             &mut self.peek,
             &mut self.always,
             &mut self.press,
+            &mut self.gust,
             &mut self.dive,
         ] {
             spring.advance(seconds);
@@ -271,13 +179,8 @@ impl Scene for LivingLight {
         let middle = -height * 0.055;
 
         let mut sprites = Vec::new();
-        self.spots.clear();
 
         // Cards, the furthest first.
-        if self.pictured != space.size {
-            self.pictured = space.size;
-            self.pictures.clear();
-        }
         let cards: Vec<Card<'_>> = screen.cards().collect();
         let mut row = Vec::new();
         for (at, card) in cards.iter().enumerate() {
@@ -304,7 +207,7 @@ impl Scene for LivingLight {
         row.sort_by(|a, b| b.3.abs().total_cmp(&a.3.abs()));
 
         let mut lamp = 0.0;
-        for (at, card, id, offset, here) in row {
+        for (at, card, _, offset, here) in row {
             let chosen = at == screen.selected();
             let ([x, z], turn, light) = stand(offset, hero);
             let near = 1.0 - offset.abs().min(1.0);
@@ -315,7 +218,7 @@ impl Scene for LivingLight {
             let look = if chosen { peek } else { 0.0 };
             let grown = mix(mix(1.0, 1.0 / 0.46, into), 1.0 / 0.46 * 0.84, look);
             let size = hero.map(|side| side * grown);
-            let hover = self.spot() == Some(Spot::Card(at));
+            let hover = self.kit.spot() == Some(Spot::Card(at));
             let mut sprite = Sprite::new(
                 Kind::Card,
                 [
@@ -374,12 +277,7 @@ impl Scene for LivingLight {
                 if near > 0.5 { sheen } else { -5.0 },
             ];
             if let Card::Session(session) = card {
-                let known = running;
-                let picture = self.pictures.entry(id).or_insert_with(|| {
-                    let pixels = tools.pen.picture(&session.picture, space.size, known);
-                    tools.stage.ink(&pixels)
-                });
-                sprite.ink = Some(picture.clone());
+                sprite.ink = Some(self.kit.picture(&tools, session));
             }
             // Its shadow on the sky behind it.
             let mut shade = Sprite::new(
@@ -396,7 +294,7 @@ impl Scene for LivingLight {
 
             let depth = height * 1.7;
             let seen = depth / (depth - sprite.at[2]);
-            self.spots.push((
+            self.kit.spots.push((
                 Spot::Card(at),
                 [
                     width / 2.0 + sprite.at[0] * seen,
@@ -448,7 +346,7 @@ impl Scene for LivingLight {
         };
         if told > 0.0 {
             let at = [0.0, under + 66.0 * unit];
-            sprites.push(self.words(
+            sprites.push(self.kit.words(
                 &tools,
                 &name,
                 (36.0 * unit, 600, -0.018),
@@ -458,7 +356,7 @@ impl Scene for LivingLight {
                 told,
             ));
             let at = [0.0, under + 97.0 * unit];
-            sprites.push(self.words(
+            sprites.push(self.kit.words(
                 &tools,
                 &details,
                 (15.0 * unit, 400, 0.0),
@@ -470,7 +368,7 @@ impl Scene for LivingLight {
 
             // What Enter does.
             let center = [0.0, height * 0.5 - 118.0 * unit];
-            let words = self.words(
+            let words = self.kit.words(
                 &tools,
                 accept,
                 (16.0 * unit, 600, 0.0),
@@ -480,7 +378,7 @@ impl Scene for LivingLight {
                 told,
             );
             let size = [words.size[0] + 52.0 * unit, 46.0 * unit];
-            let over = f32::from(u8::from(self.spot() == Some(Spot::Accept)));
+            let over = f32::from(u8::from(self.kit.spot() == Some(Spot::Accept)));
             let mut glow = Sprite::new(
                 Kind::Glow,
                 [0.0, center[1], 0.0],
@@ -498,7 +396,7 @@ impl Scene for LivingLight {
             pill.opacity = told;
             sprites.push(pill);
             sprites.push(words);
-            self.spots.push((
+            self.kit.spots.push((
                 Spot::Accept,
                 [width / 2.0, height / 2.0 + center[1], size[0], size[1]],
             ));
@@ -506,7 +404,7 @@ impl Scene for LivingLight {
             // Whether to do so always.
             let y = height * 0.5 - 68.0 * unit;
             let on = self.always.value;
-            let words = self.words(
+            let words = self.kit.words(
                 &tools,
                 "Always do this",
                 (13.5 * unit, 450, 0.0),
@@ -543,7 +441,7 @@ impl Scene for LivingLight {
             knob.color = [WHITE[0], WHITE[1], WHITE[2], 1.0];
             knob.opacity = told * mix(0.7, 1.0, on);
             sprites.push(knob);
-            self.spots.push((
+            self.kit.spots.push((
                 Spot::Always,
                 [
                     width / 2.0 + (left + words.at[0]) / 2.0,
@@ -561,7 +459,7 @@ impl Scene for LivingLight {
                 "esc  show all      enter  open"
             };
             let at = [0.0, height * 0.5 - 24.0 * unit];
-            let hint = self.words(
+            let hint = self.kit.words(
                 &tools,
                 hints,
                 (12.5 * unit, 400, 0.01),
@@ -575,7 +473,7 @@ impl Scene for LivingLight {
         if !screen.filter().is_empty() {
             let text = screen.filter().to_owned();
             let at = [0.0, -height * 0.5 + 122.0 * unit];
-            let found = self.words(
+            let found = self.kit.words(
                 &tools,
                 &text,
                 (22.0 * unit, 500, 0.0),
@@ -602,73 +500,33 @@ impl Scene for LivingLight {
 
         // The name, and the cursor it comes out of.
         let tall = (height * 0.085).min(width * 0.06);
-        if (self.lettered - tall).abs() > 0.5 {
-            self.lettered = tall;
-            self.letters = ink::name(tall)
-                .into_iter()
-                .map(|letter| (letter.left, letter.width, tools.stage.ink(&letter.pixels)))
-                .collect();
-        }
         let shrink = mix(1.0, 0.27, risen);
         let small = tall * shrink;
-        let cursor_width = 0.46;
-        let whole = ink::NAME_WIDTH + 0.46 + cursor_width;
-        let top = mix(-small * 0.5, -height * 0.5 + 52.0 * unit, risen);
-        // It is written from left to right; the cursor goes before.
-        let written = smooth(0.42, 1.18, time / (self.dawn / 1.45).max(0.4));
-        let front = mix(
-            whole / 2.0 - cursor_width / 2.0,
-            whole - cursor_width,
-            written,
-        );
-        let mut letters = Vec::new();
-        for (left, wide, ink) in &self.letters {
-            let there = smooth(left + 0.1, left + 0.9, front + 0.35);
-            let size = sizes(ink).map(|side| side * shrink);
-            let mut sprite = Sprite::new(
-                Kind::Ink,
-                [
-                    (left + wide / 2.0 - whole / 2.0 - (1.0 - there) * 0.25) * small,
-                    top + (0.5 - ink::LETTER_RISE / 2.0) * small,
-                    0.0,
-                ],
-                size,
-            );
-            sprite.ink = Some(ink.clone());
-            // Hot as it is written, then cooling to white.
-            let heat = (1.0 - smooth(0.0, 0.9, (after + 0.35).max(0.0))).max(1.0 - there);
-            sprite.color = [1.0, mix(0.95, 0.62, heat), mix(0.92, 0.30, heat), 1.0];
-            sprite.brightness = mix(0.92, 2.2, heat);
-            sprite.opacity = there * quiet;
-            letters.push(sprite);
-        }
-        let mut cursor = Sprite::new(
-            Kind::Pill,
-            [
-                (front + cursor_width / 2.0 - whole / 2.0) * small,
-                top + 0.36 * small,
-                0.0,
-            ],
-            [cursor_width * small, 1.40 * small],
-        );
-        let blink = if after > 1.5 {
-            0.25 + 0.75 * smooth(-0.25, 0.25, (time * 3.6).sin())
-        } else {
-            1.0
-        };
         let born = smooth(0.0, 0.32, time);
-        cursor.radius = 0.06 * small;
-        let hot = mix(4.5, 1.7, risen);
-        cursor.color = [WARM[0] * hot, WARM[1] * hot, WARM[2] * hot, 1.0];
-        cursor.opacity = born * quiet * blink;
-        let mut halo = Sprite::new(Kind::Glow, cursor.at, [small * 1.0, small * 1.6]);
+        let (name, written_at) = self.kit.mark(
+            &tools,
+            &Mark {
+                middle: 0.0,
+                top: mix(-small * 0.5, -height * 0.5 + 52.0 * unit, risen),
+                tall,
+                shrink,
+                written: smooth(0.42, 1.18, time / (self.dawn / 1.45).max(0.4)),
+                heat: 1.0 - smooth(0.0, 0.9, (after + 0.35).max(0.0)),
+                cursor: mix(4.5, 1.7, risen),
+                opacity: quiet,
+                lit: born * if after > 1.5 { blink(time) } else { 1.0 },
+            },
+        );
+        let mut halo = Sprite::new(
+            Kind::Glow,
+            [written_at[0], written_at[1], 0.0],
+            [small, small * 1.6],
+        );
         halo.spread = small * 4.0;
         halo.color = WARM;
         halo.opacity = 0.34 * born * stays * (1.0 - risen);
-        let written_at = cursor.at;
         sprites.push(halo);
-        sprites.extend(letters);
-        sprites.push(cursor);
+        sprites.extend(name);
 
         // The lamp is the cursor first, then stands behind the chosen session.
         let behind = [self.light.value * 0.8, middle + hero[1] * 0.12];
@@ -685,7 +543,7 @@ impl Scene for LivingLight {
         };
         let frame = Frame {
             size: [width, height],
-            pointer: self.pointer.unwrap_or([-width, -height]),
+            pointer: self.kit.pointer.unwrap_or([-width, -height]),
             light: [width / 2.0 + lamp[0], height / 2.0 + lamp[1]],
             time,
             dawn: smooth(-0.25, 2.1, after),
@@ -693,12 +551,20 @@ impl Scene for LivingLight {
             dive,
             perspective: height * 1.7,
             seed: 0.0,
+            view: [0.0; 4],
+            push: [self.gust.value, 0.0],
+            pad: [0.0; 2],
+            touches: self.kit.touches(),
             night: NIGHT,
             low: LOW,
             high: HIGH,
             warm: WARM,
         };
         (frame, sprites)
+    }
+
+    fn sky(&self) -> Sky {
+        Sky::LivingLight
     }
 
     fn enter(&mut self) {

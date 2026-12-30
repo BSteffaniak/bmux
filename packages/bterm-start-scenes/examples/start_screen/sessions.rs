@@ -1,6 +1,6 @@
 //! Sessions nobody has, to look at the start screen with.
 
-use bmux_start_screen::{Color, Pane, Picture, Session, SessionState, Text};
+use bmux_start_screen::{Color, Input, Pane, Picture, Session, SessionState, StartScreen, Text};
 
 const INK: Color = Color(201, 209, 217);
 const DIM: Color = Color(98, 114, 128);
@@ -211,7 +211,16 @@ fn editor() -> Pane {
     )
 }
 
-pub fn all() -> Vec<Session> {
+/// A start screen in its scene number `scene`.
+pub fn screen(scene: usize) -> StartScreen {
+    let mut screen = StartScreen::new(all());
+    for _ in 0..scene {
+        screen.handle(Input::NextScene);
+    }
+    screen
+}
+
+fn all() -> Vec<Session> {
     let tests = pane(
         [76, 0, 52, 24],
         "cargo",

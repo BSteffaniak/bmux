@@ -13,6 +13,10 @@ struct Frame {
     low: vec4f,
     high: vec4f,
     warm: vec4f,
+    view: vec4f,        // where the scene is seen from, in its own terms
+    push: vec2f,        // where things rush to, and how fast
+    pad: vec2f,
+    touches: array<vec4f, 8>,  // where in pixels, seconds ago, how strongly
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -43,6 +47,21 @@ fn cloud(p: vec2f) -> f32 {
         weight *= 0.5;
     }
     return sum;
+}
+
+// The rings that touches send out, at `pixel`: which way and how much they push. `flat` makes
+// them lie down, `speed` is in heights a second.
+fn rings(pixel: vec2f, flat: f32, speed: f32, fine: f32) -> vec2f {
+    var push = vec2f(0.0);
+    for (var i = 0; i < 8; i++) {
+        let touch = frame.touches[i];
+        let away = (pixel - touch.xy) / frame.size.y * vec2f(1.0, flat);
+        let r = length(away) + 0.0001;
+        let front = r - touch.z * speed;
+        let wave = sin(front * fine) * exp(-front * front * fine * fine * 0.022);
+        push += away / r * wave * touch.w * exp(-touch.z * 1.7) * smoothstep(0.0, 0.04, touch.z);
+    }
+    return push;
 }
 
 struct Whole {

@@ -1,7 +1,9 @@
 //! The scenes bterm's start screen is drawn in, on the window's GPU.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
+mod deep_space;
 mod ink;
+mod kit;
 mod living_light;
 mod stage;
 
@@ -10,9 +12,10 @@ use std::sync::Arc;
 use bmux_gpu::{GpuContext, SharedTexture};
 use bmux_start_screen::{Outcome, StartScreen};
 
+use deep_space::DeepSpace;
 use ink::Pen;
 use living_light::LivingLight;
-use stage::{Frame, Sprite, Stage};
+use stage::{Frame, Sky, Sprite, Stage};
 
 /// The window a scene is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +68,9 @@ trait Scene {
         draw: Tools<'_>,
     ) -> (Frame, Vec<Sprite>);
 
+    /// What is behind everything.
+    fn sky(&self) -> Sky;
+
     /// Begin to go into the chosen session.
     fn enter(&mut self);
 
@@ -83,7 +89,16 @@ pub struct Scenes {
     stage: Stage,
     pen: Pen,
     scene: Box<dyn Scene>,
+    /// Which one it is, as [`StartScreen::scene`] counts them.
+    shown: Option<usize>,
+    short: bool,
 }
+
+/// Every scene, in the order one comes to them; `short` for a brief arrival.
+const SCENES: [fn(bool) -> Box<dyn Scene>; 2] = [
+    |short| Box::new(LivingLight::new(short)),
+    |short| Box::new(DeepSpace::new(short)),
+];
 
 impl Scenes {
     /// Draw on `context`. `short` shows the arrival in brief, for people who saw it before.
@@ -92,7 +107,9 @@ impl Scenes {
         Self {
             stage: Stage::new(context),
             pen: Pen::new(),
-            scene: Box::new(LivingLight::new(short)),
+            scene: SCENES[0](short),
+            shown: None,
+            short,
         }
     }
 
@@ -106,12 +123,19 @@ impl Scenes {
 
     /// The picture `seconds` after the last one.
     pub fn draw(&mut self, seconds: f32, screen: &StartScreen, space: Space) -> Arc<SharedTexture> {
+        let wanted = screen.scene() % SCENES.len();
+        if self.shown != Some(wanted) {
+            // One arrives once; other scenes just appear.
+            self.scene = SCENES[wanted](self.short || self.shown.is_some());
+            self.shown = Some(wanted);
+        }
         let tools = Tools {
             pen: &self.pen,
             stage: &self.stage,
         };
         let (frame, sprites) = self.scene.arrange(seconds, screen, space, tools);
-        self.stage.draw(&frame, &sprites, space.size)
+        self.stage
+            .draw(self.scene.sky(), &frame, &sprites, space.size)
     }
 
     /// Whether the window is wholly inside the chosen session.

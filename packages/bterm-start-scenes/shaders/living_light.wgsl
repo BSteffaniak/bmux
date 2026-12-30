@@ -48,7 +48,11 @@ fn ridge(x: f32, rough: f32, tall: f32) -> f32 {
 }
 
 // All that is over the horizon.
-fn heavens(p: vec2f, lit: f32) -> vec3f {
+fn heavens(at: vec2f, day: f32) -> vec3f {
+    // A gust leans the curtains, more the higher they reach, and they wake near the pointer.
+    let p = vec2f(at.x + frame.push.x * 0.16 * (HORIZON - at.y), at.y);
+    let hand = at - (frame.pointer - frame.size * 0.5) / frame.size.y;
+    let lit = day * (1.0 + 0.75 * exp(-dot(hand, hand) * 16.0) + 0.35 * min(abs(frame.push.x), 1.0));
     var color = frame.night.rgb * (0.55 + 0.9 * smoothstep(-0.5, HORIZON, p.y));
     let far = curtain(p * vec2f(0.8, 1.0) + vec2f(4.0, 0.0), -0.17, 0.30, 5.0, 2.7);
     let middle = curtain(p, -0.07, 0.22, 7.0, 0.0);
@@ -56,14 +60,14 @@ fn heavens(p: vec2f, lit: f32) -> vec3f {
     color += lit * frame.high.rgb * far * 0.46;
     color += lit * mix(frame.low.rgb, frame.high.rgb, smoothstep(0.02, -0.44, p.y)) * middle * 0.74;
     color += lit * frame.low.rgb * near * 0.24;
-    color += stars(p) * frame.dawn;
+    color += stars(at) * frame.dawn;
 
     // Air glows where it is thickest, and the mountains stand before it.
     let up = HORIZON - p.y;
     color += lit * mix(frame.low.rgb, frame.high.rgb, 0.55) * 0.050 * exp(-up * 13.0);
-    let back = smoothstep(-0.0016, 0.0016, ridge(p.x + 7.0, 1.7, 0.120) - up);
+    let back = smoothstep(-0.0016, 0.0016, ridge(at.x + 7.0, 1.7, 0.120) - up);
     color = mix(color, frame.night.rgb * 1.5 + lit * frame.high.rgb * 0.018, back);
-    let front = smoothstep(-0.0016, 0.0016, ridge(p.x + 2.0, 2.6, 0.062) - up);
+    let front = smoothstep(-0.0016, 0.0016, ridge(at.x + 2.0, 2.6, 0.062) - up);
     return mix(color, frame.night.rgb * 0.42, front);
 }
 
@@ -89,7 +93,8 @@ fn sky(in: Whole) -> @location(0) vec4f {
         let t = frame.time;
         let stir = noise(place * vec2f(1.0, 1.6) + vec2f(t * 0.10, t * 0.45))
             + 0.55 * noise(place * vec2f(2.7, 4.3) + vec2f(-t * 0.22, t * 0.8))
-            + 0.30 * noise(place * vec2f(6.1, 9.7) + vec2f(t * 0.3, -t * 1.1)) - 0.92;
+            + 0.30 * noise(place * vec2f(6.1, 9.7) + vec2f(t * 0.3, -t * 1.1)) - 0.92
+            + 2.2 * dot(rings(pixel, 3.4, 0.30, 85.0), vec2f(0.4, 1.0)) * smoothstep(0.0, 0.03, deep);
         let seen = vec2f(p.x + stir * 0.020 * near, HORIZON - deep * 1.15 - 0.002 + stir * 0.13 * near);
         color = heavens(seen, lit) * mix(0.70, 0.36, near);
         // The lamp lies on it as a broken path, where ripples turn towards it.

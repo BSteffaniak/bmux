@@ -13,6 +13,24 @@ const SHOWN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SPREADS: usize = 6;
 /// Pictures the window may still show while the next one is drawn.
 const SHARED: usize = 3;
+/// How many touches a frame knows of.
+pub const TOUCHES: usize = 8;
+
+/// What is furthest back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sky {
+    LivingLight,
+    DeepSpace,
+}
+
+impl Sky {
+    const fn shader(self) -> &'static str {
+        match self {
+            Self::LivingLight => include_str!("../shaders/living_light.wgsl"),
+            Self::DeepSpace => include_str!("../shaders/deep_space.wgsl"),
+        }
+    }
+}
 
 /// What every pass knows of the frame; `Frame` in `common.wgsl`.
 #[repr(C)]
@@ -31,6 +49,12 @@ pub struct Frame {
     pub low: [f32; 4],
     pub high: [f32; 4],
     pub warm: [f32; 4],
+    /// Where the scene is seen from, in its own terms.
+    pub view: [f32; 4],
+    /// Where things rush to, and how fast.
+    pub push: [f32; 2],
+    pub pad: [f32; 2],
+    pub touches: [[f32; 4]; TOUCHES],
 }
 
 /// What a sprite is drawn as.
@@ -41,6 +65,10 @@ pub enum Kind {
     Pill,
     Glow,
     Shade,
+    /// `size` across; `more`: which one, how much goes on, whether it wakes, how far it turned.
+    World,
+    /// One that is being born.
+    Newborn,
 }
 
 /// Something that hangs in the scene, placed from its middle; `Sprite` in `sprites.wgsl`.
@@ -86,6 +114,8 @@ impl Sprite {
             Kind::Pill => 2.0,
             Kind::Glow => 3.0,
             Kind::Shade => 4.0,
+            Kind::World => 5.0,
+            Kind::Newborn => 6.0,
         };
         let ([x, y, z], [w, h], [yaw, pitch]) = (self.at, self.size, self.turn);
         let ([r, g, b, a], [m0, m1, m2, m3]) = (self.color, self.more);
@@ -131,7 +161,6 @@ struct Targets {
 }
 
 struct Pipelines {
-    sky: wgpu::RenderPipeline,
     copy: wgpu::RenderPipeline,
     sprites: wgpu::RenderPipeline,
     bright: wgpu::RenderPipeline,
@@ -144,10 +173,13 @@ struct Pipelines {
 pub struct Stage {
     context: GpuContext,
     pipelines: Pipelines,
+    /// The skies seen so far.
+    skies: Vec<(Sky, wgpu::RenderPipeline)>,
     frame: wgpu::Buffer,
     frame_bind: wgpu::BindGroup,
     read_layout: wgpu::BindGroupLayout,
     beside_layout: wgpu::BindGroupLayout,
+    frame_layout: wgpu::BindGroupLayout,
     smoothly: wgpu::Sampler,
     blank: wgpu::BindGroup,
     targets: Option<Targets>,
@@ -228,10 +260,12 @@ impl Stage {
         Self {
             context: context.clone(),
             pipelines,
+            skies: Vec::new(),
             frame,
             frame_bind,
             read_layout,
             beside_layout,
+            frame_layout,
             smoothly,
             blank,
             targets: None,
@@ -241,6 +275,20 @@ impl Stage {
 
     pub const fn context(&self) -> &GpuContext {
         &self.context
+    }
+
+    fn sky(&self, sky: Sky) -> wgpu::RenderPipeline {
+        let device = self.context.device();
+        make(
+            device,
+            &module(device, sky.shader()),
+            ["whole", "sky"],
+            &[Some(&self.frame_layout)],
+            LIGHT,
+            None,
+            &[],
+            wgpu::PrimitiveTopology::TriangleList,
+        )
     }
 
     /// Keep `pixels` on the GPU to draw with.
@@ -331,11 +379,16 @@ impl Stage {
     /// Draw `sprites`, the first of them furthest back, before the sky.
     pub fn draw(
         &mut self,
+        sky: Sky,
         frame: &Frame,
         sprites: &[Sprite],
         size: [u32; 2],
     ) -> Arc<SharedTexture> {
         self.resize(size);
+        if self.skies.iter().all(|(made, _)| *made != sky) {
+            let made = self.sky(sky);
+            self.skies.push((sky, made));
+        }
         let mut shown = self.free(size);
         let device = self.context.device();
         let queue = self.context.queue();
@@ -362,7 +415,9 @@ impl Stage {
             }
             pass.draw(0..3, 0..1);
         };
-        fill(&targets.sky.view, &self.pipelines.sky, &[], false);
+        let made = self.skies.iter().find(|(made, _)| *made == sky);
+        let (_, made) = made.expect("made above");
+        fill(&targets.sky.view, made, &[], false);
         let scene = &targets.scene;
         fill(
             &scene.view,
@@ -563,57 +618,28 @@ impl Pipelines {
         read: &wgpu::BindGroupLayout,
         beside: &wgpu::BindGroupLayout,
     ) -> Self {
-        let module = |source: &str| {
-            let source = [include_str!("../shaders/common.wgsl"), source].concat();
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: None,
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            })
+        let module = |source| module(device, source);
+        let make = |module: &wgpu::ShaderModule,
+                    names: [&str; 2],
+                    binds: usize,
+                    format,
+                    blend,
+                    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                    topology| {
+            let layouts = [Some(frame), Some(read), Some(beside)];
+            make(
+                device,
+                module,
+                names,
+                &layouts[..=binds],
+                format,
+                blend,
+                buffers,
+                topology,
+            )
         };
-        let sky = module(include_str!("../shaders/living_light.wgsl"));
         let sprites = module(include_str!("../shaders/sprites.wgsl"));
         let finish = module(include_str!("../shaders/finish.wgsl"));
-        let make = |module: &wgpu::ShaderModule,
-                    [vertex, fragment]: [&str; 2],
-                    binds: usize,
-                    format: wgpu::TextureFormat,
-                    blend: Option<wgpu::BlendState>,
-                    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                    topology: wgpu::PrimitiveTopology| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: None,
-                bind_group_layouts: &[Some(frame), Some(read), Some(beside)][..=binds],
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(vertex),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    ..wgpu::PrimitiveState::default()
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         let added = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::One,
@@ -626,7 +652,6 @@ impl Pipelines {
             0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
         ];
         Self {
-            sky: make(&sky, ["whole", "sky"], 0, LIGHT, None, &[], list),
             copy: whole("copy", None),
             bright: whole("bright", None),
             shrink: whole("shrink", None),
@@ -653,4 +678,59 @@ impl Pipelines {
             ),
         }
     }
+}
+
+/// `source` after what every shader begins with.
+fn module(device: &wgpu::Device, source: &str) -> wgpu::ShaderModule {
+    let source = [include_str!("../shaders/common.wgsl"), source].concat();
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    })
+}
+
+#[allow(clippy::too_many_arguments)] // all that differs between the pipelines
+fn make(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    [vertex, fragment]: [&str; 2],
+    binds: &[Option<&wgpu::BindGroupLayout>],
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    topology: wgpu::PrimitiveTopology,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: binds,
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vertex),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology,
+            ..wgpu::PrimitiveState::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
