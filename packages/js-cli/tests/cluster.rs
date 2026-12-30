@@ -81,8 +81,11 @@ if (isPrimary) {
   const answers = new Map(), errors = [], early = new Set();
   let port, isOver = false, asked = 0;
   const start = async () => {
-    const one = cluster.fork({ HOW, PORT: port });
-    await told(one, "listening");
+    const one = cluster.fork({ HOW });
+    // All ask for port 0, and get the same one.
+    const [address] = await told(one, "listening");
+    port ??= address.port;
+    if (address.port !== port) errors.push(`port ${address.port}`);
     return one;
   };
   const ask = () => new Promise((done) => {
@@ -98,11 +101,6 @@ if (isPrimary) {
     else http.get({ port, host: "127.0.0.1", agent: false }, (response) => response.setEncoding("utf8").on("data", heard).on("end", ended).on("error", failed)).on("error", failed);
   });
   (async () => {
-    // One that is free.
-    const free = net.createServer();
-    ({ port } = await listen(free, 0, "127.0.0.1"));
-    free.close();
-    await told(free, "close");
     const workers = [];
     while (workers.length < WORKERS) workers.push(await start());
     const clients = Array.from({ length: CLIENTS }, async () => {
@@ -129,9 +127,8 @@ if (isPrimary) {
   })();
 } else {
   const work = () => { const end = Date.now() + 2; while (Date.now() < end); };
-  const port = Number(process.env.PORT);
-  if (process.env.HOW === "net") net.createServer((client) => { work(); client.end(`${worker.id}`); }).listen(port, "127.0.0.1");
-  else http.createServer((request, response) => { work(); response.end(`${worker.id}`); }).listen(port, "127.0.0.1");
+  if (process.env.HOW === "net") net.createServer((client) => { work(); client.end(`${worker.id}`); }).listen(0, "127.0.0.1");
+  else http.createServer((request, response) => { work(); response.end(`${worker.id}`); }).listen(0, "127.0.0.1");
 }
 "#;
 
