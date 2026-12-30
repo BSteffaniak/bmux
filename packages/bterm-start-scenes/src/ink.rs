@@ -38,7 +38,7 @@ impl Pixels {
     fn of(canvas: &Canvas2d, colored: bool) -> Self {
         let mut rgba = canvas.surface().data.clone();
         if !colored {
-            for pixel in rgba.chunks_exact_mut(4) {
+            for pixel in rgba.as_chunks_mut::<4>().0 {
                 let opacity = pixel[3];
                 pixel[..3].fill(opacity);
             }

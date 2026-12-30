@@ -166,8 +166,11 @@ pub struct Scenes {
     still: bool,
 }
 
-/// Every scene, in the order one comes to them; `short` for a brief arrival.
-const SCENES: [(&str, fn(bool) -> Box<dyn Scene>); 4] = [
+/// Makes a scene, which arrives in brief when told so.
+type Begin = fn(bool) -> Box<dyn Scene>;
+
+/// Every scene by name, in the order one comes to them.
+const SCENES: [(&str, Begin); 4] = [
     ("living-light", |short| Box::new(LivingLight::new(short))),
     ("deep-space", |short| Box::new(DeepSpace::new(short))),
     ("retro-glass", |short| Box::new(RetroGlass::new(short))),
