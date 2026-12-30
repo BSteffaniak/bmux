@@ -140,7 +140,7 @@ impl Pen {
             canvas.fill_rect(left, top + height - rule, width, rule);
         }
         // JetBrains Mono's letters are three fifths of their size wide.
-        let pixels = cw / 0.6;
+        let pixels = (cw / 0.6).min(ch / 1.2);
         canvas.set_font(&format!("400 {pixels}px \"{CODE}\""));
         let baseline = ch * 0.76;
         if !known {
@@ -156,6 +156,8 @@ impl Pen {
             );
             return;
         }
+        // Letters keep to their columns where cells are wider than they are.
+        canvas.set_letter_spacing(&format!("{}px", pixels.mul_add(-0.6, cw)));
         for text in &pane.text {
             let Color(r, g, b) = text.color;
             canvas.set_fill_color(&format!("rgb({r}, {g}, {b})"));

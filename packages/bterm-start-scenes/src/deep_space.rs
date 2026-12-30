@@ -142,7 +142,9 @@ impl Scene for DeepSpace {
         self.kit.begin(seconds, space);
         let time = self.kit.time;
         let [width, height] = self.kit.space;
-        let unit = (height / 900.0).min(width / 1240.0);
+        let unit = (height / 900.0).min(width / 860.0);
+        // In a tall window the worlds are above and the words below them.
+        let tall = 1.0 - smooth(0.95, 1.35, width / height);
         let after = time - self.dawn;
         #[allow(clippy::cast_precision_loss)] // a few worlds
         let selected = screen.selected() as f32;
@@ -185,7 +187,8 @@ impl Scene for DeepSpace {
         let mut sprites = Vec::new();
 
         // Worlds, the furthest first.
-        let zoom = height * 1.22;
+        let zoom = mix(height * 1.22, width * 1.25, tall);
+        let origin = [-width * 0.12 * tall, -height * 0.17 * tall];
         let mut seen = Vec::new();
         for (at, card) in screen.cards().enumerate() {
             let id = match card {
@@ -222,7 +225,13 @@ impl Scene for DeepSpace {
             let x = x - aside * 0.16 - dive * 0.5;
             let y = y - down * 0.10;
             let away = (-z).max(0.2);
-            let middle = [x / away * zoom, y / away * zoom, 0.0];
+            let middle = [
+                origin[0] * (1.0 - dive) + x / away * zoom,
+                origin[1] * (1.0 - dive)
+                    + y / away * zoom
+                    + height * 0.10 * tall * offset.clamp(0.0, 1.0),
+                0.0,
+            ];
             let radius = zoom / away;
             let near = 1.0 - offset.abs().min(1.0);
             if at == screen.selected() {
@@ -277,11 +286,15 @@ impl Scene for DeepSpace {
         if let Card::Session(session) = screen.chosen() {
             let settled = 1.0 - smooth(0.05, 0.45, (self.flight.value - selected).abs());
             let there = (settled * smooth(0.5, 1.2, after)).max(dive).max(peek);
-            let part = 0.31;
+            let part = mix(0.31, 0.36, tall);
+            let rest = [
+                width * mix(0.300, 0.23, tall),
+                height * mix(0.235, -0.03, tall),
+            ];
             let grown = mix(mix(part, 1.0, dive), 0.82, peek);
             let at = [
-                mix(mix(width * 0.300, 0.0, dive), 0.0, peek) - aside * 26.0 * unit * (1.0 - dive),
-                mix(mix(height * 0.235, 0.0, dive), 0.0, peek) - down * 18.0 * unit * (1.0 - dive),
+                mix(mix(rest[0], 0.0, dive), 0.0, peek) - aside * 26.0 * unit * (1.0 - dive),
+                mix(mix(rest[1], 0.0, dive), 0.0, peek) - down * 18.0 * unit * (1.0 - dive),
                 (1.0 - there) * -height * 0.3,
             ];
             let mut pane = Sprite::new(Kind::Card, at, [width * grown, height * grown]);
@@ -354,7 +367,7 @@ impl Scene for DeepSpace {
         let line = |after: f32| smooth(after, after + 0.45, told) * quiet;
         let left = -width * 0.5 + width * 0.075;
         let slide = |after: f32| left - (1.0 - smooth(after, after + 0.6, told)) * 26.0 * unit;
-        let top = -height * 0.075;
+        let top = height * mix(-0.075, 0.24, tall);
         let tint = match screen.chosen() {
             Card::Session(session) if session.state == SessionState::Saved => [0.34, 0.52, 0.78],
             _ => [0.95, 0.52, 0.22],
@@ -485,9 +498,9 @@ impl Scene for DeepSpace {
         }
 
         // The name, and the cursor it comes out of: the first star.
-        let tall = (height * 0.085).min(width * 0.06);
+        let letters = (height * 0.085).min(width * 0.06);
         let shrink = mix(1.0, 0.24, risen);
-        let small = tall * shrink;
+        let small = letters * shrink;
         let born = smooth(0.0, 0.32, time);
         let half = small * 3.74;
         let (name, cursor) = self.kit.mark(
@@ -495,7 +508,7 @@ impl Scene for DeepSpace {
             &Mark {
                 middle: mix(0.0, left + half, risen),
                 top: mix(-small * 0.5, -height * 0.5 + 54.0 * unit, risen),
-                tall,
+                tall: letters,
                 shrink,
                 written: smooth(0.42, 1.18, time / (self.dawn / 1.45).max(0.4)),
                 heat: 1.0 - smooth(0.0, 0.9, (after + 0.35).max(0.0)),

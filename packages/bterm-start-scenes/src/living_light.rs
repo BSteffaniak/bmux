@@ -138,7 +138,9 @@ impl Scene for LivingLight {
         let time = self.kit.time;
         let [width, height] = space.pixels();
         // A length that fits any window; a point on one of the usual size.
-        let unit = (height / 900.0).min(width / 1240.0);
+        let unit = (height / 900.0).min(width / 860.0);
+        // A tall window has room for a larger card.
+        let part = mix(0.60, 0.46, smooth(0.7, 1.3, width / height));
         let after = time - self.dawn;
 
         if after > 0.0 {
@@ -175,7 +177,7 @@ impl Scene for LivingLight {
         let risen = self.risen.value;
 
         // Cards are the window made small, so that one can grow into it.
-        let hero = [width * 0.46, height * 0.46];
+        let hero = [width * part, height * part];
         let middle = -height * 0.055;
 
         let mut sprites = Vec::new();
@@ -216,7 +218,7 @@ impl Scene for LivingLight {
             }
             let into = if chosen { dive } else { 0.0 };
             let look = if chosen { peek } else { 0.0 };
-            let grown = mix(mix(1.0, 1.0 / 0.46, into), 1.0 / 0.46 * 0.84, look);
+            let grown = mix(mix(1.0, 1.0 / part, into), 1.0 / part * 0.84, look);
             let size = hero.map(|side| side * grown);
             let hover = self.kit.spot() == Some(Spot::Card(at));
             let mut sprite = Sprite::new(
@@ -367,7 +369,9 @@ impl Scene for LivingLight {
             ));
 
             // What Enter does.
-            let center = [0.0, height * 0.5 - 118.0 * unit];
+            // Under the words, and never far from them.
+            let low = (height * 0.5 - 118.0 * unit).min(under + 172.0 * unit);
+            let center = [0.0, low];
             let words = self.kit.words(
                 &tools,
                 accept,
@@ -402,7 +406,7 @@ impl Scene for LivingLight {
             ));
 
             // Whether to do so always.
-            let y = height * 0.5 - 68.0 * unit;
+            let y = low + 50.0 * unit;
             let on = self.always.value;
             let words = self.kit.words(
                 &tools,
