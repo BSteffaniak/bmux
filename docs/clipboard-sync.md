@@ -21,8 +21,9 @@ nothing.
 On an ordinary Linux desktop the server and your terminal share one clipboard, and nothing is
 handed over.
 
-bmux looks at the clipboard when you attach, when the terminal gets the focus, and at the first
-input after a pause of two seconds. An attach that may only watch hands over nothing.
+This applies to `bmux attach` and to bterm alike. bmux looks at the clipboard when you attach, when
+the terminal gets the focus, and at the first input after a pause of two seconds. An attach that
+may only watch hands over nothing.
 
 ## What is never handed over
 

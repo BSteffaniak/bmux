@@ -1286,9 +1286,6 @@ pub struct AttachViewState {
     /// the server shares this machine. Set from the live client at attach and
     /// on every reconnect; never from config, which a reload could change.
     pub(super) local_transport: bool,
-    /// The connection requires service contracts, as bterm's do: such an attachment has never
-    /// handed over its clipboard, and does not start to unasked.
-    pub(super) keeps_clipboard: bool,
     /// A read-only attachment (see `AttachTerminal::read_only`).
     pub read_only: bool,
     pub decoration_lifetime: Uuid,
@@ -2130,7 +2127,6 @@ impl AttachViewState {
             committed_source: None,
             observation_only: false,
             local_transport: false,
-            keeps_clipboard: false,
             read_only: false,
             decoration_lifetime: Uuid::new_v4(),
             decoration_layout_revision: 0,
@@ -2820,7 +2816,6 @@ impl AttachViewState {
     #[must_use]
     pub const fn clipboard_remote_sync_focus_lazy_enabled(&self) -> bool {
         self.local_transport
-            && !self.keeps_clipboard
             && self.can_write
             && !self.observation_only
             && self.clipboard_remote_sync.enabled
@@ -3454,9 +3449,6 @@ mod tests {
         assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
         assert!(!state.should_trigger_activity_clipboard_sync(t0 + Duration::from_secs(3600)));
         state.local_transport = true;
-        state.keeps_clipboard = true;
-        assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
-        state.keeps_clipboard = false;
         state.can_write = false;
         assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
         state.can_write = true;

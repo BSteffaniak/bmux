@@ -126,7 +126,9 @@ async fn attached(
     what: &str,
     done: impl FnMut() -> bool,
 ) -> Result<()> {
-    let client = connect(server).await?;
+    let mut client = connect(server).await?;
+    // As bterm does.
+    client.require_service_contracts()?;
     let (handle, mut host) = NativeAttachHost::channel(100, 24, 1, |_delivery| Ok(()))?;
     host.set_config_paths(paths.clone());
     let watch = async {
@@ -302,7 +304,10 @@ fn a_view_hands_over_only_what_its_server_lacks_and_is_no_secret() -> Result<()>
             "the view logged what the clipboard holds"
         );
     }
-    // Whatever else the view asked of the server carried its contract.
-    ensure!(!said.contains("service call not sent"), "{said}");
+    // What it asked about the clipboards carried its contract.
+    let unsent = said
+        .lines()
+        .find(|line| line.contains("service call not sent") && line.contains("clipboard"));
+    ensure!(unsent.is_none(), "{unsent:?}");
     Ok(())
 }

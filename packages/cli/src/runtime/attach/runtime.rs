@@ -8748,8 +8748,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         copy_place,
     );
     view_state.local_transport = local_transport;
-    view_state.keeps_clipboard =
-        bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(&client);
     view_state.outer_paste_capture_enabled =
         outer_paste_capture_enabled(attach_config.behavior.bracketed_paste);
     // Register the generic attach-layout state channel so any plugin
@@ -11597,8 +11595,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // Another server may have been started from another desktop.
     view_state.clipboard_sync_state.wanted = None;
     view_state.local_transport = local_transport;
-    view_state.keeps_clipboard =
-        bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(&client);
     outage.settle_viewport(terminal)?;
     let released = std::mem::take(&mut outage.released);
     let typed_input_dropped = outage.typed_input_dropped;
