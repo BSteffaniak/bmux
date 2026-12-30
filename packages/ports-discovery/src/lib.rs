@@ -142,8 +142,8 @@ impl Snapshot {
     }
 
     /// Read the trees rooted at `roots`: their processes and the listening
-    /// TCP sockets those hold, with each process's command line and working
-    /// directory. At most [`MAX_TREE_PROCESSES`] processes are followed.
+    /// TCP sockets those hold, with the command line and working directory of
+    /// each process that listens. At most [`MAX_TREE_PROCESSES`] processes are followed.
     ///
     /// # Errors
     ///
@@ -174,7 +174,7 @@ impl Snapshot {
             }
             #[cfg(target_os = "linux")]
             let table = linux::listening_table();
-            let listening = parents
+            let listening: Vec<Listening> = parents
                 .keys()
                 .flat_map(|&pid| {
                     #[cfg(target_os = "macos")]
@@ -183,20 +183,25 @@ impl Snapshot {
                     return linux::listening(pid, &table);
                 })
                 .collect();
-            let pids: Vec<sysinfo::Pid> = parents
-                .keys()
-                .map(|&pid| sysinfo::Pid::from_u32(pid))
+            // Only what listens is described: mostly nothing does.
+            let mut pids: Vec<sysinfo::Pid> = listening
+                .iter()
+                .map(|listening| sysinfo::Pid::from_u32(listening.pid))
                 .collect();
+            pids.sort_unstable();
+            pids.dedup();
             let mut system =
                 sysinfo::System::new().map_err(|error| Error(format!("process table: {error}")))?;
-            system.refresh_processes_specifics(
-                sysinfo::ProcessesToUpdate::Some(&pids),
-                true,
-                sysinfo::ProcessRefreshKind::nothing()
-                    .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
-                    .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet)
-                    .with_environ(sysinfo::UpdateKind::OnlyIfNotSet),
-            );
+            if !pids.is_empty() {
+                system.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::Some(&pids),
+                    true,
+                    sysinfo::ProcessRefreshKind::nothing()
+                        .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
+                        .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet)
+                        .with_environ(sysinfo::UpdateKind::OnlyIfNotSet),
+                );
+            }
             let processes = parents
                 .into_iter()
                 .map(|(pid, parent)| {
