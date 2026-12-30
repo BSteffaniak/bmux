@@ -97,10 +97,10 @@ fn draw(in: Point) -> @location(0) vec4f {
     var face = mix(glass, ink.rgb + glass * (1.0 - ink.a), in.more.y) * in.turn.w;
     let band = (uv.x + uv.y * 0.35) - in.more.w;
     face += vec3f(0.55, 0.75, 0.9) * exp(-band * band * 60.0) * 0.05;
-    face += warm * pointer * 0.035;
+    face += warm * pointer * 0.012;
 
     // Around it: the light it gives off.
     let far = max(d, 0.0) / max(in.turn.z, 1.0);
-    let halo = in.color.rgb * in.color.a * pow(max(0.0, 1.0 - far), 3.0) * (1.0 - inside);
+    let halo = in.color.rgb * in.color.a * (0.75 * pow(max(0.0, 1.0 - far), 4.0) + 0.6 * exp(-far * 16.0) * (1.0 - far)) * step(far, 1.0) * (1.0 - inside);
     return vec4f((face * inside + rim) + halo, inside) * in.opacity;
 }

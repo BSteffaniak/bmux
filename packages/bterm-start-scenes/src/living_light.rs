@@ -20,7 +20,7 @@ const COLD: [f32; 4] = [0.16, 0.42, 0.62, 1.0];
 
 const WHITE: [f32; 3] = [0.90, 0.93, 0.95];
 const QUIET: [f32; 3] = [0.36, 0.43, 0.49];
-const FAINT: [f32; 3] = [0.19, 0.235, 0.275];
+const FAINT: [f32; 3] = [0.27, 0.325, 0.37];
 
 /// Words set once, by what they say and how.
 type Words = HashMap<(String, u32, u16), Ink>;
@@ -163,10 +163,10 @@ fn stand(offset: f32, size: [f32; 2]) -> ([f32; 2], f32, f32) {
     let first = first * first * (3.0 - 2.0 * first);
     let more = (far - 1.0).max(0.0);
     let side = offset.signum();
-    let x = side * size[0] * (0.80 * first + 0.42 * more);
-    let z = -size[0] * (0.42 * first + 0.26 * more);
-    let turn = -side * (0.52 * first + 0.05 * more.min(2.0));
-    let light = mix(1.0, 0.42, first) * (1.0 - 0.28 * more).max(0.12);
+    let x = side * size[0] * (1.02 * first + 0.52 * more);
+    let z = -size[0] * (1.10 * first + 0.70 * more);
+    let turn = -side * (0.62 * first + 0.04 * more.min(2.0));
+    let light = mix(1.0, 0.62, first) * (1.0 - 0.30 * more).max(0.12);
     ([x, z], turn, light)
 }
 
@@ -358,9 +358,9 @@ impl Scene for LivingLight {
                 tint[0],
                 tint[1],
                 tint[2],
-                glow * (0.45 + 0.75 * near) * still,
+                glow * (0.05 + 0.33 * near) * still,
             ];
-            sprite.spread = (70.0 + 50.0 * near) * unit * still;
+            sprite.spread = (110.0 + 90.0 * near) * unit * still;
             let lift = f32::from(u8::from(hover && !chosen)) * 0.25;
             sprite.brightness = mix(light + lift, 1.0, into.max(look));
             let sheen = -0.6 + 2.6 * smooth(0.5, 2.3, after - 0.2) + self.lean[0].value * 0.5;
@@ -476,7 +476,7 @@ impl Scene for LivingLight {
                 (16.0 * unit, 600, 0.0),
                 [0.0, center[1] + 5.5 * unit],
                 0.5,
-                [0.10, 0.045, 0.012],
+                [0.055, 0.018, 0.003],
                 told,
             );
             let size = [words.size[0] + 52.0 * unit, 46.0 * unit];
@@ -488,12 +488,12 @@ impl Scene for LivingLight {
             );
             glow.color = WARM;
             glow.spread = 40.0 * unit;
-            glow.opacity = told * (0.16 + 0.12 * over);
+            glow.opacity = told * (0.07 + 0.08 * over);
             sprites.push(glow);
             let mut pill = Sprite::new(Kind::Pill, [0.0, center[1], 0.0], size);
             pill.radius = size[1] / 2.0;
             let shine = 1.0 + 0.16 * over;
-            pill.color = [1.0 * shine, 0.60 * shine, 0.27 * shine, 1.0];
+            pill.color = [0.92 * shine, 0.47 * shine, 0.17 * shine, 1.0];
             pill.more = [1.0 * unit, 0.22, 0.0, 0.0];
             pill.opacity = told;
             sprites.push(pill);
@@ -612,7 +612,7 @@ impl Scene for LivingLight {
         let shrink = mix(1.0, 0.27, risen);
         let small = tall * shrink;
         let cursor_width = 0.46;
-        let whole = ink::NAME_WIDTH + 0.36 + cursor_width;
+        let whole = ink::NAME_WIDTH + 0.46 + cursor_width;
         let top = mix(-small * 0.5, -height * 0.5 + 52.0 * unit, risen);
         // It is written from left to right; the cursor goes before.
         let written = smooth(0.42, 1.18, time / (self.dawn / 1.45).max(0.4));
@@ -639,17 +639,17 @@ impl Scene for LivingLight {
             let heat = (1.0 - smooth(0.0, 0.9, (after + 0.35).max(0.0))).max(1.0 - there);
             sprite.color = [1.0, mix(0.95, 0.62, heat), mix(0.92, 0.30, heat), 1.0];
             sprite.brightness = mix(0.92, 2.2, heat);
-            sprite.opacity = there * stays;
+            sprite.opacity = there * quiet;
             letters.push(sprite);
         }
         let mut cursor = Sprite::new(
             Kind::Pill,
             [
                 (front + cursor_width / 2.0 - whole / 2.0) * small,
-                top + 0.32 * small,
+                top + 0.36 * small,
                 0.0,
             ],
-            [cursor_width * small, 1.36 * small],
+            [cursor_width * small, 1.40 * small],
         );
         let blink = if after > 1.5 {
             0.25 + 0.75 * smooth(-0.25, 0.25, (time * 3.6).sin())
@@ -660,7 +660,7 @@ impl Scene for LivingLight {
         cursor.radius = 0.06 * small;
         let hot = mix(4.5, 1.7, risen);
         cursor.color = [WARM[0] * hot, WARM[1] * hot, WARM[2] * hot, 1.0];
-        cursor.opacity = born * stays * blink;
+        cursor.opacity = born * quiet * blink;
         let mut halo = Sprite::new(Kind::Glow, cursor.at, [small * 1.0, small * 1.6]);
         halo.spread = small * 4.0;
         halo.color = WARM;

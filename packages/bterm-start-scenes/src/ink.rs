@@ -84,7 +84,7 @@ impl Pen {
 
     /// `text` in white, its baseline three quarters down.
     pub fn words(&self, text: &str, set: Type) -> Pixels {
-        let font = format!("{} {}px system-ui, \"{CODE}\"", set.weight, set.pixels);
+        let font = format!("{} {}px \"Avenir Next\", system-ui", set.weight, set.pixels);
         let tracking = format!("{}px", set.pixels * set.tracking);
         let dress = |canvas: &mut Canvas2d| {
             canvas.set_font(&font);

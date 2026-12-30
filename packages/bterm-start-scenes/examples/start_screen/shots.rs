@@ -54,9 +54,13 @@ pub fn take(
         ("16-deeper", 18.3, vec![]),
         ("17-inside", 20.0, vec![]),
     ];
+    // `BTERM_SHOTS` names the moments to take, for a quicker look.
+    let wanted = std::env::var("BTERM_SHOTS").unwrap_or_default();
+    let taken = |name: &str| wanted.is_empty() || wanted.split(',').any(|part| name.contains(part));
+    let last_taken = moments.iter().rposition(|(name, ..)| taken(name)).unwrap_or(0);
     let mut time = 0.0;
     let mut took = Vec::new();
-    for (name, until, gestures) in moments {
+    for (name, until, gestures) in moments.into_iter().take(last_taken + 1) {
         for gesture in gestures {
             scenes.gesture(gesture, &mut screen);
         }
@@ -71,7 +75,9 @@ pub fn take(
         if let Some(error) = context.take_error() {
             return Err(error.into());
         }
-        let Some(shown) = last else { continue };
+        let Some(shown) = last.filter(|_| taken(name)) else {
+            continue;
+        };
         let mut ring = ReadbackRing::<1>::new(&context, "start screen");
         let mut encoder = context
             .device()

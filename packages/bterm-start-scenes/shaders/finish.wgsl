@@ -18,7 +18,7 @@ fn four(uv: vec2f, reach: f32) -> vec3f {
 fn bright(in: Whole) -> @location(0) vec4f {
     let color = min(four(in.uv, 1.0), vec3f(12.0));
     let light = max(color.r, max(color.g, color.b));
-    return vec4f(color * smoothstep(0.55, 1.6, light), 1.0);
+    return vec4f(color * smoothstep(0.95, 2.2, light), 1.0);
 }
 
 @fragment
@@ -53,7 +53,7 @@ fn film(color: vec3f) -> vec3f {
 fn grade(in: Whole) -> @location(0) vec4f {
     let still = 1.0 - frame.dive;
     var color = textureSampleLevel(source, smoothly, in.uv, 0.0).rgb;
-    color += textureSampleLevel(bloom, smoothly, in.uv, 0.0).rgb * 0.42 * still;
+    color += textureSampleLevel(bloom, smoothly, in.uv, 0.0).rgb * 0.20 * still;
     color = film(color);
     // Grain hides the steps between dark shades, which eight bits cannot hide.
     let pixel = floor(in.uv * frame.size);
