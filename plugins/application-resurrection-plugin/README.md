@@ -48,10 +48,15 @@ missing or mismatched referenced checkpoints rather than adopting another
 command's
 state. Shell metadata and identity transitions share a lock during snapshot
 capture.
-Interrupted transitions can therefore produce an explicit recovery error, not an
-offer for the wrong invocation. Old snapshots without a checkpoint launch
-normally;
-old snapshots with an unassociated checkpoint fail without overwriting it.
+A server killed between saving a record and saving its pane leaves two that do
+not match. The launch contract refuses such a record. The pane runtime then
+starts the pane as an ordinary shell in its last directory, runs nothing and says
+in one line what was not run again: whether that had ended is not known. A pane
+that ran a program of its own gets the user's default shell. The record is copied
+to `set-aside/` first (`resurrection-recovery-v1`; the newest 32 are kept, one
+for each pane). Everything else that is wrong with a record (missing, damaged,
+unsupported, unreadable) remains an explicit error in the pane, and the record is
+not overwritten. Old snapshots without a checkpoint launch normally.
 
 Shell markers carry fresh per-launch tokens from private integration
 directories.

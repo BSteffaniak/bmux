@@ -54,6 +54,9 @@ mod host {
         ) -> Result<PreparedLaunch, String> {
             match *self {}
         }
+        pub fn set_aside(&self, _: &str, _: Option<&str>) -> Result<bool, String> {
+            match *self {}
+        }
         pub fn bind(&self, _: &str, _: &str, _: u32) -> Result<bool, String> {
             match *self {}
         }
@@ -77,7 +80,9 @@ use bmux_application_resurrection_plugin_api::resurrection_launch_v1::HostError;
 use bmux_application_resurrection_plugin_api::resurrection_launch_v2::PreparedLaunch;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::{NativeLifecycleContext, PluginCommandError};
-use declaration::provides::{resurrection_host_v1, resurrection_launch_v1, resurrection_launch_v2};
+use declaration::provides::{
+    resurrection_host_v1, resurrection_launch_v1, resurrection_launch_v2, resurrection_recovery_v1,
+};
 
 /// Statically bundleable, independently disableable host adapter.
 #[derive(Default)]
@@ -90,7 +95,8 @@ impl Plugin for ApplicationResurrectionPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn resurrection_host_v1::v1::ResurrectionHostV1>()
             .provide::<dyn resurrection_launch_v1::v1::ResurrectionLaunchV1>()
-            .provide::<dyn resurrection_launch_v2::v1::ResurrectionLaunchV2>();
+            .provide::<dyn resurrection_launch_v2::v1::ResurrectionLaunchV2>()
+            .provide::<dyn resurrection_recovery_v1::v1::ResurrectionRecoveryV1>();
     }
 
     fn activate(
@@ -310,6 +316,20 @@ impl resurrection_launch_v2::v1::ResurrectionLaunchV2 for ApplicationResurrectio
                 replay,
                 host::IdentityCheck::Expected(expected_invocation.as_deref()),
             )
+        })
+    }
+}
+
+impl resurrection_recovery_v1::v1::ResurrectionRecoveryV1 for ApplicationResurrectionPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn set_aside(
+        &self,
+        cx: &Call,
+        key: String,
+        expected_invocation: Option<String>,
+    ) -> author::Result<Result<bool, HostError>> {
+        self.with_host(cx, |host| {
+            host.set_aside(&key, expected_invocation.as_deref())
         })
     }
 }

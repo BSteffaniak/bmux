@@ -355,6 +355,7 @@ async fn restore_missing(
             payload
                 .sessions
                 .retain(|entry| !ran.contains(&SessionId(entry.session_id)));
+            start_unmatched_as_shells(host, &mut payload).await;
             let (host, owned) = (
                 host.clone(),
                 recorded.iter().copied().collect::<BTreeSet<_>>(),
@@ -368,6 +369,60 @@ async fn restore_missing(
         Err(error) => Err(error),
     };
     settle(host, recorded, ran, restored).await
+}
+
+/// Panes whose saved state and resurrection record are of different invocations start as
+/// ordinary shells: the server was killed between saving the two, so nobody knows whether the
+/// saved command had ended. Running it again could do harm.
+async fn start_unmatched_as_shells(
+    host: &crate::runtime::PaneRuntimeHost,
+    payload: &mut PaneRuntimeSnapshotV1,
+) {
+    let panes = payload
+        .sessions
+        .iter_mut()
+        .flat_map(|session| &mut session.panes);
+    for pane in panes {
+        let launched = pane.launch_command.is_some();
+        if pane.resume_policy == ExecutionResumePolicy::Nonresumable
+            || !(launched || pane.active_command.is_some())
+            || !crate::runtime::has_resurrection_record(launched, &pane.shell)
+        {
+            continue;
+        }
+        let expected = pane.execution_token.clone();
+        match crate::application_resurrection::set_aside(host, pane.id.to_string(), expected).await
+        {
+            Ok(true) => {
+                if let Some(command) = start_as_shell(pane) {
+                    warn!(pane_id = %pane.id, "saved command not run again: its record is another invocation's");
+                    host.will_not_run_again(pane.id, command);
+                }
+            }
+            Ok(false) => {}
+            // Whatever is wrong with the record, starting the pane says it.
+            Err(error) => warn!(pane_id = %pane.id, %error, "resurrection record not compared"),
+        }
+    }
+}
+
+/// Make `pane` start as a shell that runs nothing; returns what it would have run.
+fn start_as_shell(pane: &mut PaneRuntimeSnapshotV1Pane) -> Option<String> {
+    pane.execution_token = None;
+    pane.active_command_source = None;
+    let command = pane.active_command.take();
+    let Some(launch) = pane.launch_command.take() else {
+        return command;
+    };
+    // Its shell is not the user's choice for this pane: none stands for their default.
+    pane.shell = String::new();
+    pane.last_known_cwd = pane.last_known_cwd.take().or(launch.cwd);
+    Some(
+        std::iter::once(launch.program)
+            .chain(launch.args)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 fn start_missing(
@@ -1556,6 +1611,38 @@ mod tests {
         );
         assert_eq!(decoded.sessions[0].focused_pane_id, Some(pane_id));
         assert_eq!(decoded.sessions[0].panes[0].padding_override, None);
+    }
+
+    /// Neither a shell's command nor a pane's own program runs again; the directory stays.
+    #[test]
+    fn an_unmatched_pane_starts_as_a_shell() {
+        let pane = |extra: serde_json::Value| {
+            let mut pane = serde_json::json!({
+                "id": crate::ids::new_uuid(), "shell": "/bin/zsh", "execution_token": "old",
+            });
+            pane.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<super::PaneRuntimeSnapshotV1Pane>(pane).unwrap()
+        };
+        let mut shell = pane(serde_json::json!({
+            "active_command": "deploy", "active_command_source": "verbatim",
+            "last_known_cwd": "/work",
+        }));
+        assert_eq!(super::start_as_shell(&mut shell).as_deref(), Some("deploy"));
+        let mut program = pane(serde_json::json!({
+            "launch_command": {"program": "ssh", "args": ["host"], "cwd": "/srv", "env": {}},
+        }));
+        assert_eq!(
+            super::start_as_shell(&mut program).as_deref(),
+            Some("ssh host")
+        );
+        for (pane, own_shell, cwd) in [(shell, "/bin/zsh", "/work"), (program, "", "/srv")] {
+            assert_eq!(pane.shell, own_shell);
+            assert_eq!(pane.last_known_cwd.as_deref(), Some(cwd));
+            assert!(pane.active_command.is_none() && pane.active_command_source.is_none());
+            assert!(pane.launch_command.is_none() && pane.execution_token.is_none());
+        }
     }
 
     #[test]

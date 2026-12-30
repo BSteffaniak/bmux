@@ -40,11 +40,25 @@ interface resurrection-launch-v2 {
         -> result<prepared-launch, resurrection-launch-v1.host-error>;
 }
 
+// An interface of its own: another command would change the identity of
+// `resurrection-launch-v2`, which pane runtimes built before call.
+@capability(RESURRECTION_HOST)
+@access(owner-local)
+interface resurrection-recovery-v1 {
+    // Whether the launch `key` has a sound record of another invocation than
+    // `expected-invocation`: the server was killed between saving the two. The
+    // record is then set aside, and stays in place until the launch is prepared
+    // without a replay. Any other fault of a record is an error or `false`.
+    command set-aside(key: string, expected-invocation: string?)
+        -> result<bool, resurrection-launch-v1.host-error>;
+}
+
 /// What `bmux.application_resurrection` provides to and requires from the host and other plugins.
 world application-resurrection {
     provide resurrection-host-v1;
     provide resurrection-launch-v1;
     provide resurrection-launch-v2;
+    provide resurrection-recovery-v1;
 
     provide feature bmux.application_resurrection;
 }

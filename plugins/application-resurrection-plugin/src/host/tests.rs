@@ -626,3 +626,57 @@ fn inspection_failure_returns_a_public_rejection_without_claiming_ownership() {
     assert_eq!(code, "ownership_verification_unavailable");
     assert!(entry.state.lock().unwrap().claim.is_none());
 }
+
+/// Killed between a command boundary and the pane's save: the record is another invocation's.
+#[test]
+fn only_a_sound_record_of_another_invocation_is_set_aside() {
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
+    let file = directory.path().join(format!("{key}.json"));
+    let aside = directory.path().join(SET_ASIDE).join(format!("{key}.json"));
+    let host = Host::new(directory.path().to_owned()).unwrap();
+    assert!(!host.set_aside(&key, Some("missing")).unwrap());
+    let launch = host
+        .prepare_checked(&key, false, true, false, IdentityCheck::Expected(None))
+        .unwrap();
+    assert!(host.set_aside(&key, None).is_err(), "it runs");
+    host.close(&key, &launch.endpoint).unwrap();
+    assert!(!host.set_aside(&key, Some(&launch.invocation)).unwrap());
+    assert!(!aside.exists());
+    let mut record = load_checkpoint(&file).unwrap().unwrap();
+    record.descriptor = Some("{\"session\":1}".into());
+    save(&file, &record).unwrap();
+    for expected in [Some("another"), None] {
+        assert!(host.set_aside(&key, expected).unwrap());
+        assert_eq!(load_checkpoint(&aside).unwrap().unwrap(), record);
+        // Until the launch replaces it, a kill leaves the same state.
+        assert_eq!(load_checkpoint(&file).unwrap().unwrap(), record);
+    }
+    // The shell that starts instead has a record of its own; killed again at once, that one
+    // is another invocation's too, but holds nothing.
+    let plain = host
+        .prepare_checked(&key, true, true, false, IdentityCheck::Expected(None))
+        .unwrap();
+    assert_ne!(plain.invocation, launch.invocation);
+    host.close(&key, &plain.endpoint).unwrap();
+    assert!(host.set_aside(&key, Some("another")).unwrap());
+    assert_eq!(load_checkpoint(&aside).unwrap().unwrap(), record);
+    // A damaged record is refused as before, and left alone.
+    std::fs::write(&file, "{").unwrap();
+    assert!(host.set_aside(&key, Some("another")).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"{");
+}
+
+#[test]
+fn few_records_are_kept_aside() {
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let host = Host::new(directory.path().to_owned()).unwrap();
+    for _ in 0..SET_ASIDE_LIMIT + 3 {
+        let key = switchy_uuid::Uuid::new_v4().to_string();
+        let record = Execution::manual().committed;
+        save(&directory.path().join(format!("{key}.json")), &record).unwrap();
+        assert!(host.set_aside(&key, None).unwrap());
+    }
+    let kept = std::fs::read_dir(directory.path().join(SET_ASIDE)).unwrap();
+    assert_eq!(kept.count(), SET_ASIDE_LIMIT);
+}

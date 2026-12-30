@@ -279,6 +279,8 @@ pub(crate) struct PaneRuntimeHost {
     input_scopes: Arc<input_authority::InputScopes>,
     /// This activation's application-resurrection client, when enabled.
     resurrection: Arc<crate::application_resurrection::ResurrectionClient>,
+    /// What panes that are about to be restored do not run again, to be said in them.
+    not_run_again: Arc<Mutex<BTreeMap<Uuid, String>>>,
     /// Owned pane cleanup tasks still settling for this activation.
     shutdown_owners: Arc<Mutex<BTreeMap<Uuid, PaneShutdownOwner>>>,
     /// How this activation settles its panes before the final snapshot; set
@@ -358,6 +360,7 @@ impl PaneRuntimeHost {
             human_input: Arc::default(),
             input_scopes: Arc::default(),
             resurrection: Arc::default(),
+            not_run_again: Arc::default(),
             shutdown_owners: Arc::default(),
             snapshot_freeze: Arc::default(),
             keep_commands: Arc::default(),
@@ -520,6 +523,13 @@ impl PaneRuntimeHost {
     ) {
         let _ = self.snapshot_changes.set(changes);
         let _ = self.snapshot_removals.set(removals);
+    }
+
+    /// The pane `pane_id` is restored without `command`: say so in it when it starts.
+    pub(crate) fn will_not_run_again(&self, pane_id: Uuid, command: String) {
+        if let Ok(mut panes) = self.not_run_again.lock() {
+            panes.insert(pane_id, command);
+        }
     }
 
     /// Panes were closed: have that saved without delay, or they would come back, their
@@ -849,6 +859,30 @@ fn shells_support_compatible_replay(previous: &str, resolved: &str) -> bool {
         }
         (left, right) => left == right,
     }
+}
+
+/// Whether a pane of `shell`, or that runs a program of its own, has a record with the
+/// application resurrection plugin.
+pub(crate) fn has_resurrection_record(launched: bool, shell: &str) -> bool {
+    launched
+        || matches!(
+            shell_kind_for_path(shell),
+            ShellKind::Bash | ShellKind::Zsh | ShellKind::Fish | ShellKind::Nu
+        )
+}
+
+/// What a pane shows whose command was not run again.
+fn not_run_again_notice(command: &str) -> String {
+    const LONGEST: usize = 200;
+    let mut shown: String = command
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(LONGEST)
+        .collect();
+    if command.chars().count() > LONGEST {
+        shown.push('…');
+    }
+    format!("[bmux] not run again, it may have ended before the server was stopped: {shown}\r\n")
 }
 
 fn valid_resurrection_cwd(cwd: Option<&str>) -> Option<String> {
@@ -9461,12 +9495,25 @@ impl SessionRuntimeManager {
                     return;
                 }
             };
+            let not_run_again = host
+                .not_run_again
+                .lock()
+                .ok()
+                .and_then(|mut panes| panes.remove(&pane_id));
+            if let Some(command) = not_run_again {
+                push_pane_runtime_notice(
+                    &host,
+                    &home_for_task,
+                    pane_id,
+                    &output_buffer_for_reader,
+                    &terminal_grid_for_reader,
+                    &output_dirty_for_reader,
+                    not_run_again_notice(&command),
+                );
+            }
             let application_resume = if managed_program
-                || (launch.is_none()
-                    && !matches!(
-                        shell_kind_for_path(&shell),
-                        ShellKind::Bash | ShellKind::Zsh | ShellKind::Fish | ShellKind::Nu
-                    )) {
+                || !has_resurrection_record(launch.is_some(), &shell)
+            {
                 None
             } else {
                 let expected_invocation = resurrection_state_for_reader
@@ -21893,6 +21940,13 @@ exit 7"#
             end(&mut state);
             assert_eq!(state.active_command.as_deref(), Some("editor"));
         }
+    }
+
+    #[test]
+    fn the_notice_of_a_command_is_one_line() {
+        let notice = not_run_again_notice("printf 'a\n\u{1b}[2Jb'");
+        assert!(notice.ends_with(": printf 'a  [2Jb'\r\n"), "{notice}");
+        assert!(not_run_again_notice(&"x".repeat(9000)).chars().count() < 300);
     }
 
     /// Many short commands in a row end unsaved: only the end of one that a restore would

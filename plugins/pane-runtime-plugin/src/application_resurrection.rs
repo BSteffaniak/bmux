@@ -69,6 +69,33 @@ pub(crate) async fn prepare(
     }))
 }
 
+/// Whether the record of the pane `key` is another invocation's than the saved pane's; the
+/// plugin has then set it aside.
+pub(crate) async fn set_aside(
+    host: &crate::runtime::PaneRuntimeHost,
+    key: String,
+    expected_invocation: Option<String>,
+) -> Result<bool, String> {
+    let Some(caller) = host
+        .resurrection()
+        .0
+        .read()
+        .map_err(|e| e.to_string())?
+        .clone()
+    else {
+        return Ok(false);
+    };
+    let mut dispatch = ServiceCallerDispatchClient::new_async(caller.as_ref());
+    bmux_application_resurrection_plugin_api::resurrection_recovery_v1::client::set_aside(
+        &mut dispatch,
+        key,
+        expected_invocation,
+    )
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:?}"))
+}
+
 impl std::fmt::Debug for Launch {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter

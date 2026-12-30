@@ -33,6 +33,11 @@ const LIMIT: u64 = 16_384;
 /// grants no authority: ownership is re-verified after every wait.
 pub(super) const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// Where records are kept whose pane started without them.
+const SET_ASIDE: &str = "set-aside";
+/// How many of them are kept, one for each pane at most.
+const SET_ASIDE_LIMIT: usize = 32;
+
 #[derive(Clone, Copy)]
 pub enum IdentityCheck<'a> {
     Legacy,
@@ -146,6 +151,39 @@ impl Host {
             .map(|launch| launch.endpoint)
     }
 
+    /// Whether the record of the launch `key` is sound but of another invocation than
+    /// `expected`; a copy of it is then set aside. The record itself stays until a launch
+    /// replaces it, so that a kill in between leaves the same state.
+    pub fn set_aside(&self, key: &str, expected: Option<&str>) -> Result<bool, String> {
+        check_key(key)?;
+        let entries = self.entries.lock().map_err(|e| e.to_string())?;
+        if entries
+            .get(key)
+            .is_some_and(|entry| !entry.stopped.load(Ordering::SeqCst))
+        {
+            return Err("resurrection launch is running".into());
+        }
+        let name = format!("{key}.json");
+        let Some(checkpoint) = load_checkpoint(&self.root.join(&name))? else {
+            return Ok(false);
+        };
+        if expected == Some(checkpoint.invocation.to_string().as_str()) {
+            return Ok(false);
+        }
+        let aside = self.root.join(SET_ASIDE);
+        std::fs::create_dir_all(&aside).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let target = aside.join(name);
+        // A second crash leaves a record of nothing: it does not replace what was kept.
+        let holds_something = checkpoint.descriptor.is_some() || !checkpoint.commands.is_empty();
+        if holds_something || !target.exists() {
+            save(&target, &checkpoint)?;
+            keep_newest(&aside, SET_ASIDE_LIMIT);
+        }
+        Ok(true)
+    }
+
     pub fn prepare_checked(
         &self,
         key: &str,
@@ -157,12 +195,7 @@ impl Host {
         bmux_application_resurrection_plugin_api::resurrection_launch_v2::PreparedLaunch,
         String,
     > {
-        if key.is_empty()
-            || key.len() > 100
-            || !key.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-        {
-            return Err("invalid launch key".into());
-        }
+        check_key(key)?;
         let mut entries = self.entries.lock().map_err(|e| e.to_string())?;
         if entries.len() >= 1024 && !entries.contains_key(key) {
             return Err("resurrection launch limit reached".into());
@@ -404,6 +437,34 @@ fn stop_and_drain(entry: &Entry) -> Result<(), String> {
     entry.changed.notify_all();
     state.execution.end();
     Ok(())
+}
+
+fn check_key(key: &str) -> Result<(), String> {
+    if key.is_empty() || key.len() > 100 || !key.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+    {
+        return Err("invalid launch key".into());
+    }
+    Ok(())
+}
+
+/// Remove all but the `limit` files of `directory` written last.
+fn keep_newest(directory: &Path, limit: usize) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut files = entries
+        .flatten()
+        .filter_map(|entry| {
+            let written = entry.metadata().ok()?.modified().ok()?;
+            Some((written, entry.path()))
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    for (_, path) in files.iter().take(files.len().saturating_sub(limit)) {
+        if let Err(error) = std::fs::remove_file(path) {
+            switchy_log::warn!(%error, "old resurrection record not removed");
+        }
+    }
 }
 
 fn load_checkpoint(path: &Path) -> Result<Option<Checkpoint>, String> {

@@ -500,20 +500,9 @@ async fn refusal_in_the_pane_is_shown(
     );
 }
 
-async fn nested_round_trip(
-    shell: bool,
-    shell_program: &str,
-    abrupt: bool,
-    pane_count: usize,
-    restarts: usize,
-    nested: &[&str],
-) {
-    for nested_shell in nested {
-        support::shell_path(nested_shell);
-    }
-    let mut server = support::ServerEnv::new("application-resurrection");
-    server.isolate_shell_config();
-    server.share_shell_callback_images();
+/// Give the shells of `server` startup files that append the shell's pid to the returned file at
+/// every prompt.
+fn record_prompts(server: &support::ServerEnv) -> std::path::PathBuf {
     // Supported startup integration for shells without an inherited vendor
     // autoload directory. No user startup files are modified by the product.
     // Every shell appends its pid here at each prompt: input is typed only once
@@ -562,6 +551,24 @@ add-zsh-hook precmd __fixture_ready
         ),
     )
     .unwrap();
+    shell_ready
+}
+
+async fn nested_round_trip(
+    shell: bool,
+    shell_program: &str,
+    abrupt: bool,
+    pane_count: usize,
+    restarts: usize,
+    nested: &[&str],
+) {
+    for nested_shell in nested {
+        support::shell_path(nested_shell);
+    }
+    let mut server = support::ServerEnv::new("application-resurrection");
+    server.isolate_shell_config();
+    server.share_shell_callback_images();
+    let shell_ready = record_prompts(&server);
     server.write_config(&format!(
         "[general]\ndefault_shell = '{shell_program}'\n[behavior]\nrestore_last_layout = true\n",
     ));
@@ -909,4 +916,151 @@ async fn manual_launch_after_restore(
         welcome["restore"].is_null(),
         "manual invocation consumed stale restoration offer: {welcome}"
     );
+}
+
+/// Types `line` into the session's only pane.
+async fn type_line(endpoint: &bmux_ipc::IpcEndpoint, session: switchy_uuid::Uuid, line: &str) {
+    let mut connection = bmux_client::BmuxClient::connect(endpoint, HANG_GUARD, "typing-test")
+        .await
+        .unwrap();
+    // Input needs an attached client.
+    layout_root(&mut connection, session).await;
+    let panes = bmux_pane_runtime_plugin_api::pane_runtime_state::client::list_panes(
+        &mut connection,
+        Some(session),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    client::pane_direct_input(
+        &mut connection,
+        session,
+        panes.panes[0].id,
+        format!("{line}\n").into_bytes(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+/// The saved command and invocation of the only pane.
+fn saved_pane(server: &support::ServerEnv) -> Option<(String, String)> {
+    let file = std::fs::read(server.data_dir.join("runtime/bmux-snapshot-v1.json")).ok()?;
+    let file: serde_json::Value = serde_json::from_slice(&file).ok()?;
+    file["sections"].as_array()?.iter().find_map(|section| {
+        let bytes: Vec<u8> = serde_json::from_value(section["bytes"].clone()).ok()?;
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let pane = &payload["sessions"][0]["panes"][0];
+        Some((
+            pane["active_command"].as_str()?.to_owned(),
+            pane["execution_token"].as_str()?.to_owned(),
+        ))
+    })
+}
+
+/// Killed after a command ended and before that was saved, the server starts the pane's shell
+/// again, and nothing in it: not the command, which would do its work twice.
+#[switchy_async::test]
+async fn a_command_that_ended_before_a_kill_does_not_run_again() {
+    for shell in ["bash", "zsh", "fish"] {
+        let mut server = support::ServerEnv::new("application-resurrection");
+        server.isolate_shell_config();
+        server.share_shell_callback_images();
+        let ready = record_prompts(&server);
+        server.write_config(&format!(
+            "[general]\ndefault_shell = '{}'\n",
+            support::shell_path(shell)
+        ));
+        let [job, runs, may_end] =
+            ["job.sh", "runs", "may-end"].map(|name| server.root().join(name));
+        std::fs::write(
+            &job,
+            format!(
+                "echo ran >> '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
+                runs.display(),
+                may_end.display()
+            ),
+        )
+        .unwrap();
+        server.start();
+        let endpoint = server.endpoint();
+        let mut connection = bmux_client::BmuxClient::connect(&endpoint, HANG_GUARD, "ended-test")
+            .await
+            .unwrap();
+        let session = client::new_session_with_runtime(&mut connection, Some("ended".into()))
+            .await
+            .unwrap()
+            .unwrap()
+            .session_id;
+        drop(connection);
+        wait_for_shells(&ready, 1, &server).await;
+        type_line(&endpoint, session, &format!("sh '{}'", job.display())).await;
+        let deadline = Instant::now() + HANG_GUARD;
+        let running = loop {
+            if let Some((command, invocation)) = saved_pane(&server) {
+                assert!(command.contains("job.sh"), "{shell}: {command}");
+                break invocation;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{shell}: the command was never saved"
+            );
+            switchy_async::time::sleep(Duration::from_millis(25)).await;
+        };
+        let snapshot = server.data_dir.join("runtime/bmux-snapshot-v1.json");
+        let while_it_ran = std::fs::read(&snapshot).unwrap();
+
+        // It ends, which is recorded at once, and saved with the panes a moment later.
+        std::fs::write(&may_end, "").unwrap();
+        let records = server.state_dir.join("application-resurrection");
+        let record = || {
+            std::fs::read_dir(&records)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|path| path.is_file())
+                .map(|path| std::fs::read_to_string(path).unwrap())
+                .unwrap()
+        };
+        while record().contains(&running) {
+            assert!(
+                Instant::now() < deadline,
+                "{shell}: the command never ended"
+            );
+            switchy_async::time::sleep(Duration::from_millis(25)).await;
+        }
+        // Twice: a second kill right after the first restart changes nothing.
+        for start in 1..=2 {
+            server.kill();
+            std::fs::write(&snapshot, &while_it_ran).unwrap();
+            server.start();
+            wait_for_shells(&ready, start + 1, &server).await;
+            let alive = server.root().join(format!("alive-{start}"));
+            type_line(
+                &endpoint,
+                session,
+                &format!("echo yes > '{}'", alive.display()),
+            )
+            .await;
+            wait_for(&alive, "yes", &server).await;
+            let output = server.server_output();
+            assert!(output.contains("not run again"), "{shell}: {output}");
+            assert!(!output.contains("failed to start"), "{shell}: {output}");
+        }
+        let aside = std::fs::read_dir(records.join("set-aside")).unwrap();
+        assert_eq!(aside.count(), 1, "{shell}");
+        // Once that is saved, the pane is like any other.
+        while saved_pane(&server).is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "{shell}: the shell was never saved"
+            );
+            switchy_async::time::sleep(Duration::from_millis(25)).await;
+        }
+        server.restart();
+        wait_for_shells(&ready, 4, &server).await;
+        assert!(!server.server_output().contains("not run again"), "{shell}");
+        assert_eq!(std::fs::read_to_string(&runs).unwrap(), "ran\n", "{shell}");
+        server.finish();
+    }
 }
