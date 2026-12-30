@@ -106,7 +106,7 @@ nested `bash` launches, add this to the end of `.bashrc`:
 
 ```bash
 if [[ -x ${BMUX_SHELL_CALLBACK:-} && -n ${BMUX_ROOT_SHELL_PID:-} && $BMUX_ROOT_SHELL_PID != $$ ]]; then
-  eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
+  eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash 2>/dev/null)"
 fi
 ```
 
@@ -114,14 +114,16 @@ For nested Zsh, add to `.zshrc`:
 
 ```zsh
 if [[ -x ${BMUX_SHELL_CALLBACK:-} ]]; then
-  eval "$("$BMUX_SHELL_CALLBACK" __shell-integration zsh)"
+  eval "$("$BMUX_SHELL_CALLBACK" __shell-integration zsh 2>/dev/null)"
 fi
 ```
 
 `-x` matters: the callback is a copy of the server's executable, which bmux removes some
 time after the server has ended (see "Shell callback images" in
 `plugins/pane-runtime-plugin/README.md`). A tmux server or an editor started from a pane may
-still start shells then. They run without the hooks and print nothing.
+still start shells then. They run without the hooks and print nothing. `2>/dev/null`
+matters when the copy is still there but cannot start, because the libraries it needs were
+removed (by `nix-collect-garbage`, for example); it has no other errors to show here.
 
 BMUX does not edit user startup files. Its generated Zsh startup directory also
 handles nested Zsh when that directory is inherited. Shells started without user

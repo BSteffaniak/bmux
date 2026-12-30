@@ -159,6 +159,25 @@ fn shipped_executable_serves_private_shell_callback_modes() {
         !output.status.success() && stderr.contains("application host unavailable"),
         "shell callback must fail closed in its private mode, not CLI parsing: {output:?}"
     );
+    // The hooks discard standard error, where the shell says that a callback cannot start.
+    // The callback's own errors still arrive.
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "exec \"$0\" __shell-invocation prompt /bin/sh 1 '' / 3 3>&2 2>/dev/null",
+            ])
+            .arg(support::bmux_binary())
+            .env_remove("APPLICATION_RESURRECTION_HOST")
+            .output()
+            .expect("run shipped bmux executable");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains("application host unavailable"),
+            "{output:?}"
+        );
+    }
 }
 
 #[switchy_async::test]
@@ -248,8 +267,9 @@ async fn nested_shell_survives_repeated_sigkill() {
 }
 
 /// Starts `shell` as a program that outlived its pane does (a tmux server, an editor): on a
-/// terminal of its own, with the pane's environment `environment`. Types `exit 7` and returns
-/// everything it wrote and its exit code.
+/// terminal of its own, with the pane's environment `environment`. Runs a command that fails with
+/// 7, then exits with the status the user sees after it. Returns everything it wrote and its
+/// exit code.
 #[cfg(unix)]
 fn shell_of_a_daemon(shell: &str, environment: &[String]) -> (String, Option<i32>) {
     use bmux_pty::{PtyCommand, PtyEvent, PtySize};
@@ -266,6 +286,14 @@ fn shell_of_a_daemon(shell: &str, environment: &[String]) -> (String, Option<i32
     let writer = process.writer().unwrap();
     let mut output = Vec::new();
     let deadline = Instant::now() + HANG_GUARD;
+    // Nushell shows an error of its own for a command that fails.
+    let mut failed = shell == "nu";
+    let exit = if failed { "exit 7\r" } else { "exit $?\r" };
+    let exit = if shell == "fish" {
+        "exit $status\r"
+    } else {
+        exit
+    };
     let mut typed = None::<Instant>;
     loop {
         match process.next_event_timeout(Duration::from_millis(100)) {
@@ -282,13 +310,23 @@ fn shell_of_a_daemon(shell: &str, environment: &[String]) -> (String, Option<i32
                     let _ = writer.write(b"\x1b[1;1R".to_vec());
                 }
                 output.extend_from_slice(&bytes);
+                if !failed && output.windows(6).any(|part| part == b"FAILED") {
+                    failed = true;
+                    typed = None;
+                }
             }
             // Quiet: at its prompt. A shell still starting may drop what is typed, so it is
             // typed again after a while.
             None if !output.is_empty()
                 && typed.is_none_or(|typed| typed.elapsed() > Duration::from_secs(10)) =>
             {
-                let _ = writer.write(b"exit 7\r".to_vec());
+                // What it prints is not in the typed line, which the terminal echoes.
+                let line = if failed {
+                    exit
+                } else {
+                    "sh -c 'printf %s%s FAI LED; exit 7'\r"
+                };
+                let _ = writer.write(line.as_bytes().to_vec());
                 typed = Some(Instant::now());
             }
             None => {}
@@ -302,8 +340,9 @@ fn shell_of_a_daemon(shell: &str, environment: &[String]) -> (String, Option<i32
 }
 
 /// A program started from a pane can open new shells on terminals of their own (tmux, an
-/// editor): while the pane runs, long after its server ended, and after its callback image was
-/// removed. They work, and show no error. A refusal in the pane's own terminal is still shown
+/// editor): while the pane runs, long after its server ended, after the libraries its callback
+/// image needs were removed, and after the image was. They work, and show no error but the
+/// user's own. A refusal in the pane's own terminal is still shown
 /// and logged.
 #[cfg(unix)]
 #[switchy_async::test]
@@ -317,8 +356,9 @@ async fn shells_in_a_terminal_of_their_own_print_no_error() {
     // generated startup directory on.
     std::fs::write(
         home.join(".bashrc"),
-        r#"if [[ -x ${BMUX_SHELL_CALLBACK:-} && -n ${BMUX_ROOT_SHELL_PID:-} && $BMUX_ROOT_SHELL_PID != $$ ]]; then
-  eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
+        r#"echo 'own message' >&2
+if [[ -x ${BMUX_SHELL_CALLBACK:-} && -n ${BMUX_ROOT_SHELL_PID:-} && $BMUX_ROOT_SHELL_PID != $$ ]]; then
+  eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash 2>/dev/null)"
 fi
 "#,
     )
@@ -328,7 +368,8 @@ fi
     std::fs::write(
         home.join(".zshrc"),
         format!(
-            "[[ -e '{0}' ]] || __fixture_save() {{ env -0 > '{1}' && mv '{1}' '{0}'; }}\n\
+            "echo 'own message' >&2\n\
+             [[ -e '{0}' ]] || __fixture_save() {{ env -0 > '{1}' && mv '{1}' '{0}'; }}\n\
              (( $+functions[__fixture_save] )) && precmd_functions+=(__fixture_save)\n",
             saved.display(),
             partial.display()
@@ -385,8 +426,13 @@ fi
     std::fs::set_permissions(&callback, std::fs::Permissions::from_mode(0o700)).unwrap();
     *entry = format!("{name}{}", callback.display());
 
-    for (server_runs, image_exists) in [(true, true), (false, true), (false, false)] {
-        if !server_runs && image_exists {
+    for (server_runs, image) in [
+        (true, "works"),
+        (false, "works"),
+        (false, "cannot start"),
+        (false, "gone"),
+    ] {
+        if !server_runs && image == "works" {
             assert!(
                 !server.server_output().contains("shell callback rejected"),
                 "{}",
@@ -395,7 +441,10 @@ fi
             refusal_in_the_pane_is_shown(&mut connection, session.session_id, &server).await;
             server.stop();
         }
-        if !image_exists {
+        if image == "cannot start" {
+            // As a program whose loader is gone, so not run through a shell instead.
+            std::fs::write(&callback, "#!/nonexistent/loader\n").unwrap();
+        } else if image == "gone" {
             std::fs::remove_file(&callback).unwrap();
         }
         for shell in ["bash", "zsh", "fish", "nu"] {
@@ -414,18 +463,22 @@ fi
             ] {
                 assert!(
                     !shown.contains(complaint),
-                    "{shell}, server runs: {server_runs}, image exists: {image_exists}: {output}"
+                    "{shell}, server runs: {server_runs}, image {image}: {output}"
                 );
             }
+            assert!(
+                !matches!(shell, "bash" | "zsh") || shown.contains("own message"),
+                "{shell}, image {image}: {output}"
+            );
             assert_eq!(
                 code,
                 Some(7),
-                "{shell}, server runs: {server_runs}, image exists: {image_exists}: {output}"
+                "{shell}, server runs: {server_runs}, image {image}: {output}"
             );
             let calls = std::fs::read_to_string(&calls).unwrap_or_default();
             assert_eq!(
                 calls.contains("__shell-invocation location"),
-                image_exists,
+                image == "works",
                 "{shell} hooks: {calls:?}; {output}"
             );
         }

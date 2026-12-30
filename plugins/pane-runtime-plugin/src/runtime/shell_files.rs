@@ -109,7 +109,8 @@ fn contents(share: &Path) -> [(String, String); 9] {
 
 /// Loads the hooks of a Fish below the pane's shell.
 const NESTED_FISH_HOOKS: &str = r#"if status is-interactive; and set -q BMUX_SHELL_CALLBACK; and set -q APPLICATION_RESURRECTION_HOST; and test -x "$BMUX_SHELL_CALLBACK"
-  $BMUX_SHELL_CALLBACK __shell-integration fish | source
+  # `sh` turns into the callback. Fish itself would say when that cannot start.
+  /bin/sh -c 'exec "$0" __shell-integration fish' "$BMUX_SHELL_CALLBACK" 2>/dev/null | source
 end
 "#;
 

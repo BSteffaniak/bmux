@@ -35,9 +35,14 @@ pub fn try_run() -> Result<Option<u8>, String> {
     if args.first().map(String::as_str) != Some("__shell-invocation") {
         return Ok(None);
     }
-    let [_, operation, shell, shell_pid, text, cwd] = args.as_slice() else {
+    let [_, operation, shell, shell_pid, text, cwd, errors @ ..] = args.as_slice() else {
         return Err("invalid shell invocation callback".into());
     };
+    match errors {
+        [] => {}
+        [descriptor] if descriptor == "3" => show_errors_on_descriptor_3(),
+        _ => return Err("invalid shell invocation callback".into()),
+    }
     let endpoint = std::env::var("APPLICATION_RESURRECTION_HOST")
         .map_err(|_| "application host unavailable")?;
     let path = endpoint
@@ -102,6 +107,17 @@ pub fn try_run() -> Result<Option<u8>, String> {
         print!("\u{1b}]633;bmux;{token};nested-ready\u{7}");
     }
     Ok(Some(0))
+}
+
+/// Make descriptor 3 standard error. The hooks discard standard error until here: what is
+/// written there before is that this program cannot start.
+fn show_errors_on_descriptor_3() {
+    // SAFETY: only descriptor numbers are passed, and nothing here owns descriptor 3. If the
+    // caller did not open it, both calls fail and change nothing.
+    unsafe {
+        libc::dup2(3, libc::STDERR_FILENO);
+        libc::close(3);
+    }
 }
 
 /// Whether connecting failed because no host listens there any more: its socket is gone, or
@@ -222,7 +238,8 @@ mod tests {
             let directory = bmux_test_tmp::scratch_dir("bmux-nested-bash");
             let callback = executable(
                 &directory.join("callback"),
-                "[ \"$2\" = location ] || printf '%s\\n' \"$2\" >&2",
+                // Errors come through descriptor 3, as the hooks ask for.
+                "[ \"$2\" = location ] || printf '%s\\n' \"$2\" >&3",
             );
             let script = format!(
                 r"TEST_VERSINFO=({version})

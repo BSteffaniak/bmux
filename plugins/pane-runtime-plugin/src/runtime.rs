@@ -5404,8 +5404,9 @@ fi
 
 if [[ -n "${BMUX_ROOT_SHELL_PID:-}" && "$BMUX_ROOT_SHELL_PID" != "$$" && -n "${BMUX_SHELL_CALLBACK:-}" ]]; then
   # Gone once its server is, for shells a tmux or an editor starts later.
+  # Its only errors here are that it cannot start (its libraries may be gone, too).
   if [[ -x "$BMUX_SHELL_CALLBACK" ]]; then
-    eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
+    eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash 2>/dev/null)"
   fi
   return
 fi
@@ -5542,8 +5543,9 @@ fi
 
 if [[ -n "${BMUX_ROOT_SHELL_PID:-}" && "$BMUX_ROOT_SHELL_PID" != "$$" && -n "${BMUX_SHELL_CALLBACK:-}" ]]; then
   # Gone once its server is, for shells a tmux or an editor starts later.
+  # Its only errors here are that it cannot start (its libraries may be gone, too).
   if [[ -x "$BMUX_SHELL_CALLBACK" ]]; then
-    eval "$("$BMUX_SHELL_CALLBACK" __shell-integration zsh)"
+    eval "$("$BMUX_SHELL_CALLBACK" __shell-integration zsh 2>/dev/null)"
   fi
   return
 fi
@@ -5723,7 +5725,8 @@ def __bmux_nested_callback [operation: string, text: string, cwd: string] {
   })
   # A job still listed would make `exit` warn about it.
   while ($job in (job list | get id)) { sleep 1ms }
-  if $answer.exit_code != 0 and ($answer.stderr | is-not-empty) {
+  # 126 and 127: it cannot start, for example because its libraries are gone, too.
+  if $answer.exit_code not-in [0 126 127] and ($answer.stderr | is-not-empty) {
     error make --unspanned { msg: ($answer.stderr | str trim) }
   }
   $answer.stdout
@@ -5741,7 +5744,7 @@ def __bmux_nested_callback [operation: string, text: string, cwd: string] {
   let answer = (try {
     ^$env.BMUX_SHELL_CALLBACK __shell-invocation $operation $nu.current-exe ($nu.pid | into string) $text $cwd | complete
   } catch { { exit_code: 1, stdout: '', stderr: '' } })
-  if $answer.exit_code != 0 and ($answer.stderr | str length) > 0 {
+  if ($answer.exit_code not-in [0 126 127]) and ($answer.stderr | str length) > 0 {
     error make --unspanned { msg: ($answer.stderr | str trim) }
   }
   $answer.stdout
