@@ -51,7 +51,11 @@ fn contexts_and_their_scripts_are_as_in_node() {
 /// Before the first case is what all begin with.
 #[test]
 fn lines_are_read_and_edited_as_in_node() {
-    let all = include_str!("readline_cases.txt").replace("\r\n", "\n");
+    let mut all = include_str!("readline_cases.txt").replace("\r\n", "\n");
+    if cfg!(windows) {
+        // As in Node, Ctrl-Z does nothing there.
+        all = all.replace("\nSIGTSTP\n", "\n");
+    }
     let (tools, _) = all.split_once("### ").unwrap();
     check(&all, |program| {
         let argv = vec!["bmux".to_string()];

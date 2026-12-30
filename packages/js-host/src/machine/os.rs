@@ -362,7 +362,55 @@ pub(super) fn kill(pid: i32, signal: i32) -> Result<(), i32> {
     sent.map_err(|error| -error.raw_os_error())
 }
 
-#[cfg(not(unix))]
+/// As libuv: Windows has no signals, but four of them end the program at once.
+#[cfg(windows)]
+pub(super) fn kill(pid: i32, signal: i32) -> Result<(), i32> {
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER};
+    use windows_sys::Win32::Foundation::{GetLastError, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        TerminateProcess,
+    };
+    // libuv's numbers there.
+    const ENOSYS: i32 = -4054;
+    const EPERM: i32 = -4048;
+    const ESRCH: i32 = -4040;
+    const UNKNOWN: i32 = -4094;
+    if !matches!(signal, 0 | 2 | 3 | 9 | 15) {
+        return Err(ENOSYS);
+    }
+    let pid = match pid {
+        0 => std::process::id(),
+        pid => u32::try_from(pid).map_err(|_| ESRCH)?,
+    };
+    let ends = if signal == 0 { 0 } else { PROCESS_TERMINATE };
+    // SAFETY: It only takes numbers.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | ends, 0, pid) };
+    if handle.is_null() {
+        // SAFETY: It takes nothing.
+        return Err(match unsafe { GetLastError() } {
+            ERROR_INVALID_PARAMETER => ESRCH,
+            ERROR_ACCESS_DENIED => EPERM,
+            _ => UNKNOWN,
+        });
+    }
+    // SAFETY: It is new, and nobody else has it.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut code = 0;
+    // SAFETY: The handle is open, and may be asked.
+    let is_known = unsafe { GetExitCodeProcess(handle.as_raw_handle(), &raw mut code) } != 0;
+    if !is_known || code != STILL_ACTIVE.cast_unsigned() {
+        return Err(ESRCH);
+    }
+    // SAFETY: The handle is open, and may end it.
+    if signal != 0 && unsafe { TerminateProcess(handle.as_raw_handle(), 1) } == 0 {
+        return Err(EPERM);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(super) const fn kill(_pid: i32, _signal: i32) -> Result<(), i32> {
     // libuv's number for `ENOSYS` there.
     Err(-4054)

@@ -127,7 +127,11 @@
     if (result < 0) throw failed(result, "kill");
     return true;
   });
-  add("abort", function abort() { process.kill(process.pid, "SIGABRT"); });
+  add("abort", function abort() {
+    // (Windows has no signal for it, and this is the code that Node ends with.)
+    if (process.platform === "win32") process.reallyExit(134);
+    process.kill(process.pid, "SIGABRT");
+  });
   add("reallyExit", function reallyExit(code) {
     process._exiting = true;
     process.exit(code);

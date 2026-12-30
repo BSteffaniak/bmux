@@ -174,7 +174,8 @@ SyntaxError true 1
 (async () => {
   const worker = new Worker("/no/such/file.js");
   const [error, code] = await Promise.all([heard(worker, "error"), heard(worker, "exit")]);
-  console.log(error.code, error.message.split("\n")[0], code);
+  // (Windows adds the drive.)
+  console.log(error.code, error.message.split("\n")[0].replaceAll("\\", "/").replace(/'\w:/, "'"), code);
 })();
 ---
 MODULE_NOT_FOUND Cannot find module '/no/such/file.js' 1

@@ -175,13 +175,18 @@ impl Life {
 #[cfg(not(unix))]
 impl Life {
     fn signal(&self, signal: i32) -> Result<(), i32> {
-        // `ESRCH`, `ENOSYS` and `UNKNOWN` of libuv there. It ends programs for these signals.
+        // As in Node, what is no signal that ends programs there is taken for `SIGKILL`.
+        let signal = if matches!(signal, 0 | 2 | 3 | 15) {
+            signal
+        } else {
+            9
+        };
+        // `ESRCH` and `UNKNOWN` of libuv there.
         let mut child = locked(&self.child);
         let sent = match (child.as_mut(), signal) {
             (None, _) => Err(-4040),
             (Some(_), 0) => Ok(()),
-            (Some(child), 2 | 3 | 9 | 15) => child.kill().map_err(|_| -4094),
-            (Some(_), _) => Err(-4054),
+            (Some(child), _) => child.kill().map_err(|_| -4094),
         };
         if sent.is_ok() && signal != 0 {
             self.signal.store(signal, Ordering::Relaxed);

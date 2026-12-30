@@ -919,6 +919,8 @@ mod tests {
         );
     }
 
+    /// (On Windows, `--watch` says that it cannot be done.)
+    #[cfg(not(windows))]
     #[test]
     fn what_is_watched_does_not_watch() {
         let watch = |arguments: &[&str]| match call(arguments).what {

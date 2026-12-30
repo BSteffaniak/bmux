@@ -298,12 +298,17 @@ fn modules_run_before_the_script_of_a_thread() {
         "first.js",
         "globalThis.first = (globalThis.first ?? 0) + 1;",
     );
-    let first = first.to_str().unwrap().replace('\\', "/");
+    // As people write it: in an address, the path of `//?/C:` would end at the question mark.
+    let shown = |path: &PathBuf| {
+        let path = path.to_str().unwrap().replace('\\', "/");
+        path.strip_prefix("//?/").unwrap_or(&path).to_string()
+    };
+    let first = shown(&first);
     let module = directory.file(
         "script.mjs",
         "import { workerData } from 'node:worker_threads'; console.log(first, workerData, process.argv.length, await 5);",
     );
-    let module = module.to_str().unwrap().replace('\\', "/");
+    let module = shown(&module);
     check(
         &format!(
             "new Worker('{module}', {{ workerData: 1, argv: ['a'], execArgv: ['--require', '{first}', '--import=file://{}{first}'] }})",
