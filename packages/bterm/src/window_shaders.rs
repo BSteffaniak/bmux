@@ -905,6 +905,12 @@ impl WindowShaders {
         }
     }
 
+    /// Whether the system says that whoever sits here wants no motion.
+    pub fn wants_no_motion(&mut self, now: Instant) -> bool {
+        self.machine.look(now, self.waker());
+        self.machine.facts().reduce_motion
+    }
+
     /// What shaders draw over `shot`; `None` for nothing at all.
     pub fn scene(&mut self, shot: &Shot<'_>, now: Instant) -> Option<ShaderScene> {
         self.catch_up(now);

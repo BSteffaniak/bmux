@@ -402,6 +402,14 @@ impl VerifiedCompanion {
     }
 }
 
+/// What tells the bundle that `companion` is in from others, without looking at what is in it.
+pub(crate) fn build_of(companion: &Path) -> Result<String> {
+    let parent = companion
+        .parent()
+        .context("companion has no bundle directory")?;
+    Ok(read_manifest(&parent.join(BUNDLE_MANIFEST))?.1)
+}
+
 /// The manifest at `path` and its digest, which covers every artifact's.
 fn read_manifest(path: &Path) -> Result<(BundleManifest, String)> {
     /// What a manifest of any schema has.

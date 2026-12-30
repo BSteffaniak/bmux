@@ -57,6 +57,8 @@ pub enum Gesture {
     Text(String),
     /// Whether to always do this: control and A.
     Always,
+    /// Move the session to this version: control and R.
+    Move,
     /// Pixels from the window's top left corner.
     Moved([f32; 2]),
     Pressed,
@@ -84,14 +86,14 @@ impl Gesture {
                     LogicalKey::Named(NamedKey::Escape) => Self::Escape,
                     LogicalKey::Named(NamedKey::Tab) => Self::Tab,
                     LogicalKey::Named(NamedKey::Backspace) => Self::Backspace,
-                    LogicalKey::Character(text)
-                        if key.modifiers.control && text.eq_ignore_ascii_case("a") =>
-                    {
-                        Self::Always
+                    LogicalKey::Character(text) if key.modifiers.control => {
+                        match text.to_ascii_lowercase().as_str() {
+                            "a" => Self::Always,
+                            "r" => Self::Move,
+                            _ => return None,
+                        }
                     }
-                    LogicalKey::Character(text)
-                        if !key.modifiers.control && !key.modifiers.super_key =>
-                    {
+                    LogicalKey::Character(text) if !key.modifiers.super_key => {
                         Self::Text(text.to_string())
                     }
                     _ => return None,

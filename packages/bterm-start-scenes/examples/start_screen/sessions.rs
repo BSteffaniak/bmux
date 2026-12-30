@@ -57,6 +57,7 @@ fn session(name: &str, place: &str, used: &str, activity: f32, panes: Vec<Pane>)
         },
         used: used.into(),
         activity,
+        moves: None,
         picture: Picture {
             columns: COLUMNS,
             rows: ROWS,

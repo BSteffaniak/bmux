@@ -611,7 +611,7 @@ override it:
 ```toml
 [bterm.start]
 on_launch = "ask"        # or "continue", "saved", "fresh"
-scene = "deep-space"     # or "living-light", or "random" for another each time
+scene = "deep-space"     # or "living-light", "retro-glass", "night-city", or "random" for another each time
 ```
 
 ## Attaching to your BMUX server

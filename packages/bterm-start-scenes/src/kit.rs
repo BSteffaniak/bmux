@@ -130,6 +130,7 @@ impl Kit {
             Gesture::Escape => Input::Cancel,
             Gesture::Tab => Input::NextScene,
             Gesture::Always => Input::ToggleAlways,
+            Gesture::Move => Input::Move,
             Gesture::Backspace => Input::Erase,
             // Within a filter it is a letter like others.
             Gesture::Space(held) if screen.filter().is_empty() => Input::Peek(held),

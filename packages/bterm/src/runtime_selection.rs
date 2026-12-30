@@ -139,6 +139,15 @@ impl RuntimeRequest {
         let scope = scope_id(&durable, &configured_scope(configuration)?)?;
         Ok(Some((durable, scope)))
     }
+
+    /// Which build's companion this would start; `None` for a runtime that was named, or a bundle
+    /// that cannot be read.
+    pub(crate) fn build(&self) -> Option<String> {
+        let Self::Managed { companion, .. } = self else {
+            return None;
+        };
+        crate::compatibility::build_of(companion).ok()
+    }
 }
 
 /// What tells apart the runtimes of differently selected configurations.

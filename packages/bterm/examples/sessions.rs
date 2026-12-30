@@ -14,7 +14,7 @@ fn print(found: &Found) {
         .collect();
     let name = found.name.as_deref().unwrap_or("-");
     let kind = match &found.home {
-        bterm::sessions::Home::Running(_) => "running",
+        bterm::sessions::Home::Running { .. } => "running",
         bterm::sessions::Home::Saved { .. } => "saved",
     };
     println!(

@@ -58,6 +58,9 @@ pub struct Session {
     /// How much goes on in it, from 0 to 1.
     pub activity: f32,
     pub picture: Picture,
+    /// How many programs would end if everything on its server were moved to this version; `None`
+    /// where that cannot be, or is so already.
+    pub moves: Option<usize>,
 }
 
 impl Session {
@@ -116,6 +119,8 @@ pub enum Input {
     /// Look into the chosen session, or stop.
     Peek(bool),
     ToggleAlways,
+    /// End the running session and open it again in this version, once asked twice.
+    Move,
     NextScene,
 }
 
@@ -162,6 +167,10 @@ pub enum Outcome {
     Fresh {
         always: Option<Always>,
     },
+    /// End the running session with this id and open it again in this version.
+    Move {
+        id: String,
+    },
 }
 
 /// The start screen, whatever it looks like.
@@ -178,6 +187,8 @@ pub struct StartScreen {
     /// Whether settings decide what happens at a start, so that `always` has no say.
     fixed: bool,
     notice: Option<String>,
+    /// Whether the next thing may be a move.
+    asked: bool,
     scene: usize,
 }
 
@@ -197,6 +208,7 @@ impl StartScreen {
             always: false,
             fixed: false,
             notice: None,
+            asked: false,
             scene: 0,
         }
     }
@@ -304,13 +316,13 @@ impl StartScreen {
         if !self.filter.is_empty() {
             return vec![("esc", "show all"), ("enter", "open")];
         }
-        vec![
-            along,
-            ("type", "to find"),
-            ("space", "look closer"),
-            ("ctrl a", "always"),
-            ("tab", "another scene"),
-        ]
+        let movable = matches!(self.chosen(), Card::Session(session) if session.moves.is_some());
+        let mut hints = vec![along, ("type", "to find"), ("space", "look closer")];
+        if movable {
+            hints.push(("ctrl r", "move to this version"));
+        }
+        hints.extend([("ctrl a", "always"), ("tab", "another scene")]);
+        hints
     }
 
     #[must_use]
@@ -338,6 +350,7 @@ impl StartScreen {
 
     pub fn handle(&mut self, input: Input) -> Option<Outcome> {
         self.notice = None;
+        let asked = std::mem::take(&mut self.asked) && input == Input::Move;
         match input {
             Input::Previous => self.select(self.selected.saturating_sub(1)),
             Input::Next => self.select(self.selected + 1),
@@ -364,6 +377,26 @@ impl StartScreen {
                 self.notice = Some("Your settings decide what happens at a start".into());
             }
             Input::ToggleAlways => self.always = !self.always,
+            Input::Move => {
+                let Card::Session(session) = self.chosen() else {
+                    return None;
+                };
+                let (id, moves) = (session.id.clone(), session.moves);
+                match moves {
+                    Some(_) if asked => return Some(Outcome::Move { id }),
+                    Some(ends) => {
+                        let ends = match ends {
+                            1 => "1 program ends".to_owned(),
+                            ends => format!("{ends} programs end"),
+                        };
+                        self.notice = Some(format!(
+                            "{ends}, and all on that server opens again here: ctrl r again to do it"
+                        ));
+                        self.asked = true;
+                    }
+                    None => {}
+                }
+            }
             Input::NextScene => self.scene += 1,
         }
         None
@@ -415,6 +448,7 @@ mod tests {
             used: "now".into(),
             activity: 0.0,
             picture: Picture::default(),
+            moves: None,
         }
     }
 
@@ -445,6 +479,20 @@ mod tests {
         assert_eq!(screen.told().line(", "), "~/work, now");
         screen.handle(Input::Choose(3));
         assert_eq!(screen.told().accept, "Start fresh");
+    }
+
+    #[test]
+    fn a_session_is_only_moved_by_asking_twice_in_a_row() {
+        let mut session = session("work", SessionState::Running);
+        session.moves = Some(2);
+        let mut screen = StartScreen::new(vec![session]);
+        assert_eq!(screen.handle(Input::Move), None);
+        assert!(screen.notice().unwrap().starts_with("2 programs end"));
+        // Anything else is a no.
+        screen.handle(Input::Peek(true));
+        assert_eq!(screen.handle(Input::Move), None);
+        let id = "id-work".to_owned();
+        assert_eq!(screen.handle(Input::Move), Some(Outcome::Move { id }));
     }
 
     #[test]

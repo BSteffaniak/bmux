@@ -661,7 +661,7 @@ impl<W: AttachWorker> Application<W> {
 
     /// Until the attachment's first frame, show what the window waits for. It is not a
     /// presentation: nothing in it takes input or settles a receipt.
-    fn show_startup(&mut self, context: &WindowContext<'_>, event: &PlatformEvent) {
+    fn show_startup(&mut self, context: &mut WindowContext<'_>, event: &PlatformEvent) {
         if self.start.is_some() {
             self.show_start(context);
             return;
@@ -712,7 +712,7 @@ impl<W: AttachWorker> Application<W> {
         }
     }
 
-    fn show_start(&mut self, context: &WindowContext<'_>) {
+    fn show_start(&mut self, context: &mut WindowContext<'_>) {
         let now = std::time::Instant::now();
         let metrics = context.metrics();
         if !self.active || metrics.physical_size.is_empty() || self.pacer.hidden(now) {
@@ -721,7 +721,8 @@ impl<W: AttachWorker> Application<W> {
         let (Some(start), Some(renderer)) = (&mut self.start, &mut self.renderer) else {
             return;
         };
-        match start.draw(renderer, metrics, now) {
+        let still = self.shaders.wants_no_motion(now);
+        match start.draw(renderer, metrics, still, now) {
             Ok(None) => startup_timing::mark("start_screen"),
             Ok(Some(decision)) => self.worker.start_decided(decision),
             Err(RenderError::Covered) => {
@@ -733,6 +734,31 @@ impl<W: AttachWorker> Application<W> {
         }
         if start.moves(self.focused, now) {
             context.request_redraw();
+        }
+        let cell = renderer.cell_size();
+        let size = metrics.physical_size;
+        if let Some(scene) = start.news() {
+            self.semantic_generation = self.semantic_generation.saturating_add(1);
+            let covered = |pixels: u32, cell: f32| (pixels as f32 / cell).ceil() as u16;
+            if let Err(error) = context.commit_accessibility(
+                self.semantic_generation,
+                scene,
+                bterm_native_platform::accessibility::AccessibilityGeometry {
+                    clip: bmux_tui::geometry::Rect::new(
+                        0,
+                        0,
+                        covered(size.width, cell[0]),
+                        covered(size.height, cell[1]),
+                    ),
+                    origin_x: 0.0,
+                    origin_y: 0.0,
+                    cell_width: f64::from(cell[0]),
+                    cell_height: f64::from(cell[1]),
+                },
+            ) {
+                context.invalidate_accessibility();
+                eprintln!("bterm: accessibility of the start screen rejected: {error:?}");
+            }
         }
     }
 
@@ -1399,9 +1425,10 @@ impl<W: AttachWorker> Application<W> {
 
     /// Pass on what assistive technology asked of the output shown last.
     fn forward_accessibility(&mut self, context: &mut WindowContext<'_>) -> Result<()> {
-        let Some(last) = self.last_output else {
+        let last = self.last_output;
+        if last.is_none() && self.start.is_none() {
             return Ok(());
-        };
+        }
         let actions = context
             .take_accessibility_actions()
             .unwrap_or_else(|error| {
@@ -1410,7 +1437,16 @@ impl<W: AttachWorker> Application<W> {
                 Vec::new()
             });
         for action in actions {
-            if action.generation == self.semantic_generation {
+            if action.generation != self.semantic_generation {
+                continue;
+            }
+            if let Some(start) = &mut self.start {
+                let now = std::time::Instant::now();
+                if let Some(decision) = start.press(&action.semantic_id, now) {
+                    self.worker.start_decided(decision);
+                }
+                context.request_redraw();
+            } else if let Some(last) = last {
                 self.worker.accessibility(last, action)?;
             }
         }

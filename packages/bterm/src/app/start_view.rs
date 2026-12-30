@@ -3,14 +3,19 @@
 use std::time::{Duration, Instant};
 
 use bmux_frontend_runtime::input::InputEvent;
-use bmux_start_screen::{Input, Outcome, StartScreen};
+use bmux_start_screen::{Card, Input, Outcome, SessionState, StartScreen};
 use bmux_tui::{
-    damage::Damage, geometry::Rect, gpu_layer::GpuLayer, image::ImageKey,
+    damage::Damage,
+    geometry::Rect,
+    gpu_layer::GpuLayer,
+    image::ImageKey,
+    paint::LocalRect,
     presentation::PresentationState,
+    semantic::{SemanticAccessibility, SemanticAction, SemanticRegion, SemanticScene},
 };
 use bterm_native_platform::WindowMetrics;
 use bterm_native_renderer::{NativeRenderer, RenderError};
-use bterm_start_scenes::{Gesture, Scenes, Space};
+use bterm_start_scenes::{Gesture, Scenes, Space, Spot};
 
 use super::start::Decision;
 
@@ -32,6 +37,12 @@ pub(super) struct StartView {
     arrived: Option<Instant>,
     /// Whether the arrival was seen before.
     short: bool,
+    /// Whether nothing moves, for people who want no motion.
+    still: bool,
+    /// What assistive technology is told of the last picture.
+    told: SemanticScene,
+    /// Whether that is still to be said.
+    untold: bool,
 }
 
 impl StartView {
@@ -45,6 +56,9 @@ impl StartView {
             decided: false,
             arrived: None,
             short,
+            still: false,
+            told: SemanticScene::new(),
+            untold: false,
         }
     }
 
@@ -76,8 +90,30 @@ impl StartView {
         }
     }
 
+    /// Do what assistive technology asks of the region `id`.
+    pub(super) fn press(&mut self, id: &str, now: Instant) -> Option<Decision> {
+        self.stirred = now;
+        if self.decided {
+            return None;
+        }
+        let (_, scenes) = self.drawing.as_mut()?;
+        let mut spots = scenes.spots().iter().map(|(spot, _)| *spot);
+        let spot = spots.find(|spot| region_id(*spot) == id)?;
+        let outcome = scenes.press(spot, &mut self.screen)?;
+        Some(self.decide(outcome))
+    }
+
+    /// What there is to tell assistive technology, once.
+    pub(super) fn news(&mut self) -> Option<&SemanticScene> {
+        let news = std::mem::take(&mut self.untold);
+        news.then_some(&self.told)
+    }
+
     /// Whether another picture follows this one by itself.
     pub(super) fn moves(&self, focused: bool, now: Instant) -> bool {
+        if self.still {
+            return self.decided;
+        }
         focused || self.decided || now < self.stirred + SETTLES
     }
 
@@ -90,6 +126,7 @@ impl StartView {
         &mut self,
         renderer: &mut NativeRenderer,
         metrics: WindowMetrics,
+        still: bool,
         now: Instant,
     ) -> Result<Option<Decision>, RenderError> {
         let capabilities = renderer.picture_capabilities();
@@ -112,6 +149,8 @@ impl StartView {
         let Some((_, scenes)) = &mut self.drawing else {
             return Ok(None);
         };
+        self.still = still;
+        scenes.hold_still(still);
         // After a pause it goes on where it was.
         let seconds = self
             .last
@@ -137,6 +176,11 @@ impl StartView {
         if scenes.arrived() {
             self.arrived.get_or_insert(now);
         }
+        let regions: Vec<_> = scenes
+            .spots()
+            .iter()
+            .map(|(spot, place)| region(*spot, &self.screen, cells(*place, [cw, ch], area)))
+            .collect();
         self.presentation.resize(area);
         self.presentation.set_picture_capabilities(capabilities);
         let prepared = self.presentation.prepare(Damage::Full, |cx| {
@@ -150,9 +194,116 @@ impl StartView {
                 z: 0,
                 fallback: None,
             });
+            for region in regions {
+                cx.push_semantic_in(LocalRect::terminal(region.area), region);
+            }
         });
         self.presentation
-            .present_prepared(prepared, |prepared, _| renderer.present(prepared))
+            .present_prepared(prepared, |prepared, _| {
+                if *prepared.semantics() != self.told {
+                    self.told = prepared.semantics().clone();
+                    self.untold = true;
+                }
+                renderer.present(prepared)
+            })
             .map(|_| None)
+    }
+}
+
+fn region_id(spot: Spot) -> String {
+    match spot {
+        Spot::Card(at) => format!("start.card.{at}"),
+        Spot::Accept => "start.accept".into(),
+        Spot::Always => "start.always".into(),
+    }
+}
+
+/// The cells under a place given by its middle and size.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // places in a window
+fn cells([x, y, width, height]: [f32; 4], [cw, ch]: [f32; 2], area: Rect) -> Rect {
+    let left = ((x - width / 2.0) / cw).max(0.0) as u16;
+    let top = ((y - height / 2.0) / ch).max(0.0) as u16;
+    let wide = ((width / cw).ceil() as u16).max(1);
+    let tall = ((height / ch).ceil() as u16).max(1);
+    Rect::new(left, top, wide, tall).intersection(area)
+}
+
+/// What assistive technology says about `spot`.
+fn region(spot: Spot, screen: &StartScreen, area: Rect) -> SemanticRegion {
+    let mut told = SemanticAccessibility {
+        actions: vec![SemanticAction::Focus, SemanticAction::Activate],
+        ..SemanticAccessibility::default()
+    };
+    let role = match spot {
+        Spot::Card(at) => {
+            told.selected = Some(at == screen.selected());
+            told.focused = at == screen.selected();
+            match screen.cards().nth(at) {
+                Some(Card::Session(session)) => {
+                    told.label = Some(session.name.clone());
+                    let state = match session.state {
+                        SessionState::Running => "running",
+                        SessionState::Saved => "saved",
+                    };
+                    let programs = session.programs().join(", ");
+                    let parts = [state, &session.place, &programs, &session.used];
+                    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+                    told.description = Some(parts.join(", "));
+                }
+                _ => told.label = Some("New session".into()),
+            }
+            "tab"
+        }
+        Spot::Accept => {
+            told.label = Some(screen.told().accept.into());
+            told.description = screen.notice().map(str::to_owned);
+            "button"
+        }
+        Spot::Always => {
+            told.label = Some("Always do this".into());
+            told.selected = Some(screen.always());
+            "button"
+        }
+    };
+    let mut region = SemanticRegion::new(region_id(spot), area, role);
+    region.accessibility = Some(told);
+    region
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_reader_hears_which_session_is_chosen_and_what_it_is() {
+        let session = bmux_start_screen::Session {
+            id: "1".into(),
+            name: "work".into(),
+            place: "~/work".into(),
+            state: SessionState::Saved,
+            used: String::new(),
+            activity: 0.0,
+            picture: bmux_start_screen::Picture::default(),
+            moves: None,
+        };
+        let screen = StartScreen::new(vec![session]);
+        let area = Rect::new(1, 2, 3, 4);
+        let card = region(Spot::Card(0), &screen, area).accessibility.unwrap();
+        assert_eq!(card.label.as_deref(), Some("work"));
+        assert_eq!(card.description.as_deref(), Some("saved, ~/work"));
+        assert!(card.focused);
+        let fresh = region(Spot::Card(1), &screen, area).accessibility.unwrap();
+        assert_eq!(fresh.selected, Some(false));
+        let accept = region(Spot::Accept, &screen, area).accessibility.unwrap();
+        assert_eq!(accept.label.as_deref(), Some("Bring back"));
+    }
+
+    #[test]
+    fn places_become_the_cells_they_cover_within_the_window() {
+        let area = Rect::new(0, 0, 20, 10);
+        let place = cells([50.0, 40.0, 40.0, 40.0], [10.0, 20.0], area);
+        assert_eq!(place, Rect::new(3, 1, 4, 2));
+        let outside = cells([190.0, 40.0, 100.0, 40.0], [10.0, 20.0], area);
+        assert_eq!(outside.right(), 20);
     }
 }

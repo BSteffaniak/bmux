@@ -29,8 +29,12 @@ const USUAL: (u16, u16) = (120, 36);
 /// Where a session is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Home {
-    /// On a server that runs, with these roots.
-    Running(RuntimeRoots),
+    /// On a server that runs.
+    Running {
+        /// Its build and target id; `None` for one that was started without bterm.
+        build: Option<(String, String)>,
+        roots: RuntimeRoots,
+    },
     /// In the layout that a server saved.
     Saved {
         /// Its target id.
@@ -87,10 +91,14 @@ pub async fn running(roots: &RuntimeRoots, others: Vec<RuntimeRoots>) -> Vec<Ser
     let others = others
         .into_iter()
         .filter(|roots| roots.runtime_dir.join("server.pid").exists());
+    // A server tells only windows it is attached to how its panes stand, but it saves that.
+    // Without it they are shown beside each other.
+    let arranged = std::sync::Arc::new(arrangements(roots).unwrap_or_default());
     let mut asked = switchy_async::task::JoinSet::new();
     for roots in companions.chain(others) {
+        let arranged = std::sync::Arc::clone(&arranged);
         asked.spawn(async move {
-            switchy_async::time::timeout(ANSWER, ask(&roots))
+            switchy_async::time::timeout(ANSWER, ask(&roots, &arranged))
                 .await
                 .ok()?
                 .ok()
@@ -107,7 +115,7 @@ pub async fn running(roots: &RuntimeRoots, others: Vec<RuntimeRoots>) -> Vec<Ser
     found
 }
 
-async fn ask(roots: &RuntimeRoots) -> Result<Server> {
+async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Result<Server> {
     let mut client = connect_at_paths(&roots.config_paths(), ANSWER).await?;
     let ready = pane_runtime_readiness_v1::client::runtime_readiness(&mut client).await?;
     bmux_error::ensure!(
@@ -121,6 +129,10 @@ async fn ask(roots: &RuntimeRoots) -> Result<Server> {
             && ready.state_dir == roots.state_dir.to_string_lossy(),
         "the server belongs to another installation"
     );
+    let build = |identity: &ManagedTargetIdentity| {
+        Ok::<_, bmux_error::Error>((identity.artifact_set_sha256.clone(), identity.target_id()?))
+    };
+    let build = identity.as_ref().map(build).transpose()?;
     let mut sessions = Vec::new();
     for session in sessions_state::client::list_sessions(&mut client).await? {
         let listed = pane_runtime_state::client::list_panes(&mut client, Some(session.id)).await?;
@@ -134,36 +146,85 @@ async fn ask(roots: &RuntimeRoots) -> Result<Server> {
                     .await?;
             let program = pane.active_command.as_deref().unwrap_or(&pane.shell);
             let text = text.map(|screen| screen.text).unwrap_or_default();
-            shown.push((program_name(program), text));
+            shown.push(Shown {
+                id: pane.id,
+                program: program_name(program),
+                text,
+            });
         }
         sessions.push(Found {
-            home: Home::Running(roots.clone()),
+            home: Home::Running {
+                build: build.clone(),
+                roots: roots.clone(),
+            },
             id: session.id,
             name: session.name,
             cwd: cwd.map(PathBuf::from),
             used: None,
             clients: session.client_count,
-            picture: beside(&shown),
+            picture: arranged
+                .get(&session.id)
+                .and_then(|arranged| arranged.picture(&shown))
+                .unwrap_or_else(|| beside(&shown)),
         });
     }
     Ok(Server { identity, sessions })
 }
 
+/// A pane of a session that runs.
+struct Shown {
+    id: Uuid,
+    program: String,
+    text: String,
+}
+
+impl Shown {
+    fn pane(&self, [column, row, columns, rows]: [u16; 4]) -> Pane {
+        Pane {
+            column,
+            row,
+            columns,
+            rows,
+            program: self.program.clone(),
+            text: lines(&self.text, columns, rows),
+            cursor: None,
+        }
+    }
+}
+
+/// Where a session's panes stand: column, row, columns and rows of each.
+struct Arrangement {
+    columns: u16,
+    rows: u16,
+    panes: Vec<(Uuid, [u16; 4])>,
+}
+
+impl Arrangement {
+    /// The session with what is in its panes now, unless it has others than when this was saved.
+    fn picture(&self, shown: &[Shown]) -> Option<Picture> {
+        let same = self.panes.len() == shown.len();
+        let place = |shown: &Shown| {
+            let mut panes = self.panes.iter();
+            Some(shown.pane(panes.find(|(id, _)| *id == shown.id)?.1))
+        };
+        let panes: Option<Vec<_>> = shown.iter().map(place).collect();
+        Some(Picture {
+            columns: self.columns,
+            rows: self.rows,
+            panes: panes.filter(|_| same)?,
+        })
+    }
+}
+
 /// Panes whose arrangement is not known, side by side in rows of at most three.
-fn beside(panes: &[(String, String)]) -> Picture {
+fn beside(panes: &[Shown]) -> Picture {
     let (columns, rows) = USUAL;
     let across = u16::try_from(panes.len().clamp(1, 3)).unwrap_or(1);
     let down = u16::try_from(panes.len().div_ceil(3).max(1)).unwrap_or(1);
     let (width, height) = (columns / across, (rows / down).max(1));
-    let shown = (0_u16..).zip(panes).map(|(at, (program, text))| Pane {
-        column: at % across * width,
-        row: at / across * height,
-        columns: width,
-        rows: height,
-        program: program.clone(),
-        text: lines(text, width, height),
-        cursor: None,
-    });
+    let shown = (0_u16..)
+        .zip(panes)
+        .map(|(at, pane)| pane.pane([at % across * width, at / across * height, width, height]));
     Picture {
         columns,
         rows,
@@ -287,17 +348,12 @@ struct Outcome {
     recorded_at_ms: u64,
 }
 
-/// The sessions that servers with the configuration sources `scope_id` saved, but for those
-/// whose target is in `live`: their sessions still run.
-///
-/// # Errors
-/// The file of saved layouts is there and cannot be read. A single layout that cannot be
-/// understood is only left out.
-pub fn saved(roots: &RuntimeRoots, scope_id: &str, live: &BTreeSet<String>) -> Result<Vec<Found>> {
+/// What every server of the installation saved, by its target id.
+fn catalog(roots: &RuntimeRoots) -> Result<BTreeMap<String, Entry>> {
     let path = roots.data_dir.join("runtime").join(SAVED);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
     };
     let catalog: Catalog =
@@ -307,8 +363,36 @@ pub fn saved(roots: &RuntimeRoots, scope_id: &str, live: &BTreeSet<String>) -> R
         "{} is of a newer version",
         path.display()
     );
+    Ok(catalog.targets)
+}
+
+/// How the panes of every saved session stand.
+fn arrangements(roots: &RuntimeRoots) -> Result<BTreeMap<Uuid, Arrangement>> {
+    let entries = catalog(roots)?.into_values();
+    let sessions = entries.filter_map(|entry| panes(&entry.envelope));
+    Ok(sessions
+        .flat_map(|panes| panes.sessions)
+        .map(|session| (session.session_id, arrangement(&session)))
+        .collect())
+}
+
+/// The part of a layout that says what is in it and where.
+fn panes(envelope: &CombinedSnapshotEnvelope) -> Option<Panes> {
+    envelope.validate().ok()?;
+    let mut sections = envelope.sections.iter();
+    let section = sections.find(|section| section.id == "bmux.pane_runtime/pane-runtime")?;
+    serde_json::from_slice(&section.bytes).ok()
+}
+
+/// The sessions that servers with the configuration sources `scope_id` saved, but for those
+/// whose target is in `live`: their sessions still run.
+///
+/// # Errors
+/// The file of saved layouts is there and cannot be read. A single layout that cannot be
+/// understood is only left out.
+pub fn saved(roots: &RuntimeRoots, scope_id: &str, live: &BTreeSet<String>) -> Result<Vec<Found>> {
     let mut found = Vec::new();
-    for (target, entry) in catalog.targets {
+    for (target, entry) in catalog(roots)? {
         if entry.identity.scope_id != scope_id || live.contains(&target) {
             continue;
         }
@@ -325,13 +409,11 @@ pub fn saved(roots: &RuntimeRoots, scope_id: &str, live: &BTreeSet<String>) -> R
 }
 
 fn layout(home: &Home, envelope: &CombinedSnapshotEnvelope) -> Option<Vec<Found>> {
-    envelope.validate().ok()?;
+    let panes = panes(envelope)?;
     let section = |id: &str| {
         let mut sections = envelope.sections.iter();
         sections.find(|section| section.id == id)
     };
-    let panes: Panes =
-        serde_json::from_slice(&section("bmux.pane_runtime/pane-runtime")?.bytes).ok()?;
     let names: Vec<Named> = section("bmux.sessions/session-manager")
         .and_then(|section| serde_json::from_slice(&section.bytes).ok())
         .unwrap_or_default();
@@ -374,6 +456,35 @@ fn layout(home: &Home, envelope: &CombinedSnapshotEnvelope) -> Option<Vec<Found>
 
 /// The panes of a saved session where they were.
 fn arranged(session: &SavedSession) -> Picture {
+    let Arrangement {
+        columns,
+        rows,
+        panes,
+    } = arrangement(session);
+    let shown = panes.into_iter().map(|(id, [column, row, columns, rows])| {
+        let pane = session.panes.iter().find(|pane| pane.id == id);
+        let program = pane.map(|pane| {
+            let command = pane.active_command.as_deref();
+            program_name(command.unwrap_or(&pane.shell))
+        });
+        Pane {
+            column,
+            row,
+            columns,
+            rows,
+            program: program.unwrap_or_default(),
+            text: Vec::new(),
+            cursor: None,
+        }
+    });
+    Picture {
+        columns,
+        rows,
+        panes: shown.collect(),
+    }
+}
+
+fn arrangement(session: &SavedSession) -> Arrangement {
     let size = session.attach_viewport.as_ref();
     let (columns, rows) = size
         .map(|size| (size.cols, size.rows))
@@ -381,34 +492,19 @@ fn arranged(session: &SavedSession) -> Picture {
         .unwrap_or(USUAL);
     let mut panes = Vec::new();
     if let Some(root) = &session.layout_root {
-        place(root, [0, 0, columns, rows], &session.panes, &mut panes);
+        place(root, [0, 0, columns, rows], &mut panes);
     }
-    Picture {
+    Arrangement {
         columns,
         rows,
         panes,
     }
 }
 
-fn place(node: &Layout, area: [u16; 4], saved: &[SavedPane], shown: &mut Vec<Pane>) {
+fn place(node: &Layout, area: [u16; 4], placed: &mut Vec<(Uuid, [u16; 4])>) {
     let [column, row, columns, rows] = area;
     match node {
-        Layout::Leaf { pane_id } => {
-            let pane = saved.iter().find(|pane| pane.id == *pane_id);
-            let program = pane.map(|pane| {
-                let command = pane.active_command.as_deref();
-                program_name(command.unwrap_or(&pane.shell))
-            });
-            shown.push(Pane {
-                column,
-                row,
-                columns,
-                rows,
-                program: program.unwrap_or_default(),
-                text: Vec::new(),
-                cursor: None,
-            });
-        }
+        Layout::Leaf { pane_id } => placed.push((*pane_id, area)),
         Layout::Split {
             direction,
             ratio,
@@ -434,8 +530,8 @@ fn place(node: &Layout, area: [u16; 4], saved: &[SavedPane], shown: &mut Vec<Pan
                     )
                 }
             };
-            place(first, one, saved, shown);
-            place(second, other, saved, shown);
+            place(first, one, placed);
+            place(second, other, placed);
         }
     }
 }
@@ -462,7 +558,10 @@ mod tests {
 
     /// The target `name`, as an id is written.
     fn id_of(name: &str) -> String {
-        name.bytes().map(|byte| format!("{byte:02x}")).collect::<String>() + &"0".repeat(64 - 2 * name.len())
+        name.bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+            + &"0".repeat(64 - 2 * name.len())
     }
 
     fn entry(roots: &RuntimeRoots, scope: &str, name: &str, used: u64) -> Value {
@@ -579,6 +678,28 @@ mod tests {
         let root = bmux_test_tmp::FixtureDir::create("bterm-sessions-none").unwrap();
         let roots = RuntimeRoots::from_root(root.path().to_path_buf()).unwrap();
         assert!(saved(&roots, SCOPE, &BTreeSet::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn panes_that_run_stand_where_they_were_saved_unless_there_are_others_now() {
+        let shown = |at: u128| Shown {
+            id: id(at),
+            program: "nvim".into(),
+            text: "text".into(),
+        };
+        let saved = Arrangement {
+            columns: 100,
+            rows: 40,
+            panes: vec![(id(1), [0, 0, 30, 40]), (id(2), [30, 0, 70, 40])],
+        };
+        let picture = saved.picture(&[shown(2), shown(1)]).unwrap();
+        assert_eq!((picture.columns, picture.rows), (100, 40));
+        assert_eq!(
+            (picture.panes[0].column, picture.panes[0].columns),
+            (30, 70)
+        );
+        assert!(saved.picture(&[shown(1)]).is_none());
+        assert!(saved.picture(&[shown(1), shown(3)]).is_none());
     }
 
     #[test]

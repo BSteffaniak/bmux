@@ -58,6 +58,8 @@ pub(super) struct Start {
 /// Where to go.
 enum Goal {
     To(Found),
+    /// To this session, whose server is stopped first, so that this build's can go on with it.
+    Moved(Found),
     Fresh,
 }
 
@@ -104,12 +106,13 @@ impl Start {
         let mut goal = always
             .filter(|_| !self.ask)
             .and_then(|always| automatic(always, &found));
+        let build = request.build();
         let mut notice = None;
         loop {
             let chosen = if let Some(goal) = goal.take() {
                 goal
             } else {
-                let screen = StartScreen::new(shown(&found, now()))
+                let screen = StartScreen::new(shown(&found, build.as_deref(), now()))
                     .in_scene(scene(settings.scene.as_deref(), memory.scene.as_deref()))
                     .with_always(always.is_some_and(|always| always != OnLaunch::Ask))
                     .with_notice(notice.take());
@@ -238,19 +241,24 @@ fn automatic(always: OnLaunch, found: &[Found]) -> Option<Goal> {
     }
 }
 
+fn known(id: &str, found: &[Found]) -> Result<Found> {
+    let mut found = found.iter();
+    let known = found.find(|found| found.id.to_string() == id);
+    known.cloned().context("the chosen session is not known")
+}
+
 fn goal_of(outcome: Outcome, found: &[Found]) -> Result<(Goal, Option<OnLaunch>)> {
+    if let Outcome::Move { id } = &outcome {
+        return Ok((Goal::Moved(known(id, found)?), None));
+    }
     let (id, always) = match outcome {
         Outcome::Open { id, always } | Outcome::BringBack { id, always } => (Some(id), always),
         Outcome::Fresh { always } => (None, always),
+        Outcome::Move { .. } => (None, None),
     };
     let goal = match id {
         None => Goal::Fresh,
-        Some(id) => found
-            .iter()
-            .find(|found| found.id.to_string() == id)
-            .cloned()
-            .map(Goal::To)
-            .context("the chosen session is not known")?,
+        Some(id) => Goal::To(known(&id, found)?),
     };
     let always = always.map(|always| match always {
         Always::Continue => OnLaunch::Continue,
@@ -280,7 +288,7 @@ async fn open(
     let selection = match goal {
         // Another build's server is only joined, never started, stopped or changed.
         Goal::To(Found {
-            home: Home::Running(roots),
+            home: Home::Running { roots, .. },
             ..
         }) if roots != own.roots() => RuntimeSelection::External {
             roots: roots.clone(),
@@ -301,10 +309,29 @@ async fn open(
     }
     let (mut client, preparation) =
         crate::runtime_launch::prepare_native_configured(&selection, configuration).await?;
+    // Only now that this build's server is there does the other one stop.
+    let from = match goal {
+        Goal::To(Found {
+            home: Home::Saved { target, .. },
+            ..
+        }) => Some(target),
+        Goal::Moved(Found {
+            home:
+                Home::Running {
+                    build: Some((_, target)),
+                    roots,
+                },
+            ..
+        }) => {
+            end(roots).await?;
+            Some(target)
+        }
+        _ => None,
+    };
     let session = match goal {
         Goal::Fresh => fresh(&mut client).await?,
-        Goal::To(found) => {
-            if let Home::Saved { target, .. } = &found.home
+        Goal::To(found) | Goal::Moved(found) => {
+            if let Some(target) = from
                 && own_target.as_ref() != Some(target)
             {
                 let adopted = bmux_snapshot_plugin_api::snapshot_adopt_v1::client::adopt(
@@ -333,6 +360,24 @@ async fn open(
         selection,
         session,
     })
+}
+
+/// Stop the server with these `roots`, which saves its layout, and wait until it is gone.
+async fn end(roots: &RuntimeRoots) -> Result<()> {
+    let patience = std::time::Duration::from_secs(20);
+    let mut server =
+        crate::runtime_launch::connect_at_paths(&roots.config_paths(), patience).await?;
+    server.stop_server().await?;
+    drop(server);
+    let gone = async {
+        // One that is just leaving may answer with anything.
+        while !matches!(crate::runtime_launch::stopped(roots).await, Ok(true)) {
+            switchy_async::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    switchy_async::time::timeout(patience, gone)
+        .await
+        .context("its server does not stop")
 }
 
 /// A session with nothing in it yet.
@@ -370,8 +415,23 @@ fn scene(configured: Option<&str>, last: Option<&str>) -> usize {
     }
 }
 
-fn shown(found: &[Found], now: u64) -> Vec<Session> {
+/// How many programs end if the server that `session` runs on is stopped for the build `own`;
+/// `None` if it is of that build, or no companion at all.
+fn moves(session: &Found, found: &[Found], own: Option<&str>) -> Option<usize> {
+    let Home::Running {
+        build: Some((build, _)),
+        ..
+    } = &session.home
+    else {
+        return None;
+    };
+    let there = found.iter().filter(|other| other.home == session.home);
+    (build != own?).then(|| there.map(|other| other.picture.panes.len()).sum())
+}
+
+fn shown(found: &[Found], own: Option<&str>, now: u64) -> Vec<Session> {
     let home = std::env::home_dir();
+    let all = found;
     found
         .iter()
         .map(|found| {
@@ -390,7 +450,7 @@ fn shown(found: &[Found], now: u64) -> Vec<Session> {
                 .map(str::to_owned)
                 .or_else(|| folder.map(|folder| folder.to_string_lossy().into_owned()));
             let state = match found.home {
-                Home::Running(_) => SessionState::Running,
+                Home::Running { .. } => SessionState::Running,
                 Home::Saved { .. } => SessionState::Saved,
             };
             let used = if found.clients > 0 {
@@ -406,6 +466,7 @@ fn shown(found: &[Found], now: u64) -> Vec<Session> {
                 used,
                 activity: activity(found),
                 picture: found.picture.clone(),
+                moves: moves(found, all, own),
             }
         })
         .collect()
@@ -466,7 +527,7 @@ mod tests {
                     roots,
                 }
             } else {
-                Home::Running(roots)
+                Home::Running { build: None, roots }
             },
             id: Uuid::from_u128(id),
             name: Some(name.into()),
@@ -521,7 +582,11 @@ mod tests {
 
     #[test]
     fn sessions_that_nobody_named_are_called_after_their_folder() {
-        let shown = shown(&[found(1, "tab-12", false), found(2, "tab-less", false)], 0);
+        let shown = shown(
+            &[found(1, "tab-12", false), found(2, "tab-less", false)],
+            None,
+            0,
+        );
         assert_eq!(shown[0].name, "project");
         assert_eq!(shown[1].name, "tab-less");
     }
