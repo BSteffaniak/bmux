@@ -138,6 +138,33 @@ fn media_and_supports() {
     assert_eq!(rgb(&style(&s, &tree, "p")), [0, 0, 255, 255]);
 }
 
+/// Rules that are filed by an attribute or the root apply as in the order of the sheet.
+#[test]
+fn rules_by_attribute_and_root() {
+    let s = stylist(
+        "[data-a] { color: rgb(1 0 0) } [DATA-B=x] { color: rgb(2 0 0) } \
+         :root { color: rgb(3 0 0) } [data-a][data-c] { color: rgb(4 0 0) } \
+         * { padding-top: 1px } [data-a] { padding-top: 2px } \
+         :where([data-c]) { padding-left: 3px } :not([data-a]) { padding-left: 4px } \
+         [data-b=y] { color: rgb(5 0 0) }",
+    );
+    let tree = Tree::parse("html#r { p#a[data-a] p#b[data-b=x][data-a] p#c[data-c][data-a] p#n }");
+    let look = |id: &str| {
+        let style = style(&s, &tree, id);
+        let px = |value: &ComputedLengthPercentage| match value {
+            ComputedLengthPercentage::Length(px) => *px,
+            _ => f32::NAN,
+        };
+        let (top, left) = (px(style.padding_top()), px(style.padding_left()));
+        (rgb(&style)[0], top, left)
+    };
+    assert_eq!(look("r"), (3, 1.0, 4.0));
+    assert_eq!(look("a"), (1, 2.0, 0.0));
+    assert_eq!(look("b"), (2, 2.0, 0.0));
+    assert_eq!(look("c"), (4, 2.0, 3.0));
+    assert_eq!(look("n"), (3, 1.0, 4.0));
+}
+
 #[test]
 fn custom_properties_and_var() {
     let s = stylist(

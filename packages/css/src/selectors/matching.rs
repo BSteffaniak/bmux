@@ -56,6 +56,9 @@ pub trait Element: Clone + PartialEq {
     /// namespace. For HTML elements in HTML documents, `local_name` is lowercase.
     fn attribute(&self, namespace: Option<&str>, local_name: &str) -> Option<&str>;
 
+    /// Calls `f` for the local name of each attribute.
+    fn for_each_attribute_name(&self, f: &mut dyn FnMut(&str));
+
     /// State flags for user-action, form and other dynamic pseudo-classes.
     fn state(&self) -> ElementState;
 

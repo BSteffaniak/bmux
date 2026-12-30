@@ -2069,6 +2069,10 @@ impl Element for Hinted<'_> {
         self.el.for_each_class(f);
     }
 
+    fn for_each_attribute_name(&self, f: &mut dyn FnMut(&str)) {
+        self.el.for_each_attribute_name(f);
+    }
+
     fn attribute(&self, namespace: Option<&str>, local_name: &str) -> Option<&str> {
         self.el.attribute(namespace, local_name)
     }

@@ -146,6 +146,11 @@ struct RuleMap {
     by_id: BTreeMap<Arc<str>, Vec<u32>>,
     by_class: BTreeMap<Arc<str>, Vec<u32>>,
     by_name: BTreeMap<Arc<str>, Vec<u32>>,
+    /// By an attribute the element must have (names in lowercase, also those of elements that
+    /// tell cases apart: the selector itself does then).
+    by_attribute: BTreeMap<Arc<str>, Vec<u32>>,
+    /// Those for the root element.
+    root: Vec<u32>,
     universal: Vec<u32>,
 }
 
@@ -154,6 +159,8 @@ impl RuleMap {
         self.by_id.is_empty()
             && self.by_class.is_empty()
             && self.by_name.is_empty()
+            && self.by_attribute.is_empty()
+            && self.root.is_empty()
             && self.universal.is_empty()
     }
 
@@ -181,6 +188,23 @@ impl RuleMap {
             _ => None,
         }) {
             self.by_name.entry(name).or_default().push(index);
+        } else if subject
+            .iter()
+            .any(|s| matches!(s, SimpleSelector::Slotted(_) | SimpleSelector::Part(_)))
+        {
+            // The compound is for the slot or the host, not for the element.
+            self.universal.push(index);
+        } else if subject
+            .iter()
+            .any(|s| matches!(s, SimpleSelector::PseudoClass(PseudoClass::Root)))
+        {
+            self.root.push(index);
+        } else if let Some(name) = subject.iter().find_map(|s| match s {
+            SimpleSelector::Attribute(attribute) => Some(&attribute.name),
+            _ => None,
+        }) {
+            let name = name.to_ascii_lowercase().into();
+            self.by_attribute.entry(name).or_default().push(index);
         } else {
             self.universal.push(index);
         }
@@ -216,6 +240,21 @@ impl RuleMap {
             } else if let Some(list) = self.by_name.get(name) {
                 out.extend_from_slice(list);
             }
+        }
+        if !self.by_attribute.is_empty() {
+            element.for_each_attribute_name(&mut |name| {
+                let list = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                    self.by_attribute.get(name.to_ascii_lowercase().as_str())
+                } else {
+                    self.by_attribute.get(name)
+                };
+                if let Some(list) = list {
+                    out.extend_from_slice(list);
+                }
+            });
+        }
+        if !self.root.is_empty() && element.is_root() {
+            out.extend_from_slice(&self.root);
         }
         out.extend_from_slice(&self.universal);
     }
@@ -1580,12 +1619,11 @@ impl Stylist {
                         &primary,
                         root_style.as_deref(),
                     );
-                    if old.as_ref().is_none_or(|old| {
-                        inherits_differently(old, &primary)
-                            || old.reset.display != primary.reset.display
-                    }) {
-                        children_forced = true;
-                    }
+                    children_forced = children_forced
+                        || old.as_ref().is_none_or(|old| {
+                            inherits_differently(old, &primary)
+                                || old.reset.display != primary.reset.display
+                        });
                     map.styles.insert(id, ElementStyles { primary, pseudos });
                     map.restyled.push(id);
                     stack.push(Frame::Exit(element.clone()));
@@ -1679,13 +1717,13 @@ impl Stylist {
                     }
                 }
                 // Children must recompute when anything they inherit changed.
-                if old.as_ref().is_none_or(|old| {
-                    inherits_differently(old, &primary)
-                        || old.reset.display != primary.reset.display
-                        || old.reset.container_type != primary.reset.container_type
-                }) {
-                    children_forced = true;
-                }
+                // (Not asked when they do already: large maps may have to be compared.)
+                children_forced = children_forced
+                    || old.as_ref().is_none_or(|old| {
+                        inherits_differently(old, &primary)
+                            || old.reset.display != primary.reset.display
+                            || old.reset.container_type != primary.reset.container_type
+                    });
                 if id == root_id
                     && old.as_ref().is_none_or(|old| {
                         (old.inherited.font_size - primary.inherited.font_size).abs() > f32::EPSILON

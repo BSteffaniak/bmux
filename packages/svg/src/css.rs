@@ -118,6 +118,13 @@ impl Element for El<'_> {
         }
     }
 
+    fn for_each_attribute_name(&self, f: &mut dyn FnMut(&str)) {
+        for name in self.doc.attrs(self.id).into_iter().flat_map(|a| a.keys()) {
+            // (`xml:lang` is also asked for as `lang`, in its namespace.)
+            f(name.strip_prefix("xml:").unwrap_or(name));
+        }
+    }
+
     fn attribute(&self, namespace: Option<&str>, local_name: &str) -> Option<&str> {
         match namespace {
             None | Some("") => self.attr(local_name),

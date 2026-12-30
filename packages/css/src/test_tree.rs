@@ -262,6 +262,12 @@ impl Element for Node<'_> {
         }
     }
 
+    fn for_each_attribute_name(&self, f: &mut dyn FnMut(&str)) {
+        for name in self.data().attributes.keys() {
+            f(name);
+        }
+    }
+
     fn attribute(&self, namespace: Option<&str>, local_name: &str) -> Option<&str> {
         if namespace.is_some_and(|ns| !ns.is_empty()) {
             return None;

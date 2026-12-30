@@ -279,6 +279,14 @@ impl Element for ElementRef<'_> {
         }
     }
 
+    fn for_each_attribute_name(&self, f: &mut dyn FnMut(&str)) {
+        if let Some(data) = self.dom.element_data(self.id) {
+            for attribute in &data.attrs {
+                f(self.dom.atom(attribute.name.local));
+            }
+        }
+    }
+
     fn attribute(&self, namespace: Option<&str>, local_name: &str) -> Option<&str> {
         let data = self.dom.element_data(self.id)?;
         // (As in `has_class`: without a search for the atom.)
