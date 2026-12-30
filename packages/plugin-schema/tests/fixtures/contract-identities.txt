@@ -42,6 +42,7 @@ plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-presence-state-v1 ae
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-presence-commands-v1 6d19ab221f7660ed4b0e3dfae13d00180d2458978c56b177c7ce556989040ced
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-view-visibility-v1 2d6d134b4de474b567f575b820dff2e2c6433306885bac6563f5a2a842fb8e63
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-watching-v1/v1 3ab7a6a3fe64d40ce83adf1c87b52efa298d5bb62409502bf601774db74f00fe
+plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-visible-v1/v1 e223b1bd4438e1de38ffa3b6c79194a362b571190913795099d661f6b791af17
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-events e95d79014e0be512843658269a22dc714d1d80fd9bf70b12e951fb9e3c32e4d5
 plugins/clipboard-plugin-api/bpdl/clipboard-plugin.bpdl clipboard-types bb7f0c4a121e473a925a1314d5fdc503a8f218629b5b26dc65d88789080389fc
 plugins/clipboard-plugin-api/bpdl/clipboard-plugin.bpdl clipboard-write/v1 f37aab862e35fe60dcc1bb148d0725343fe002e842f29f2177b6211dff57e2cb

@@ -246,9 +246,11 @@ table.insert(cmds, {
 })
 ```
 
-Animation ticks (`[animation] hz`) pause for an attached client nobody is
-watching: its window is covered, minimized or suspended, or its terminal lost
-focus (the clients plugin's `clients-watching-v1`).
+Animation ticks (`[animation] hz`) pause for an attached client whose
+window nobody can see: it is covered, minimized or suspended (the clients
+plugin's `clients-visible-v1`). A visible bterm window without focus keeps
+moving; other terminals cannot say that they are covered, so there ticks pause
+without focus.
 
 When `bmux_decoration_plugin_renderer` and the attach pipeline are built with
 `image-kitty` and the attached terminal reports Kitty graphics, alpha support,

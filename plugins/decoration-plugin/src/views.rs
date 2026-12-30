@@ -79,7 +79,7 @@ impl Default for ViewRegistry {
 }
 
 impl ViewRegistry {
-    /// Tells every open view's engine to look again at who is watching.
+    /// Tells every open view's engine to look again at who can see.
     pub(super) fn viewers_changed_notifier(&self) -> impl Fn() + Send + Sync + 'static {
         let entries = Arc::downgrade(&self.entries);
         move || {
@@ -352,7 +352,7 @@ impl ViewRegistry {
                     events: Mutex::new(shared.events()),
                     scene_host: Mutex::new(shared.scene_host()),
                     scene_revisions: Arc::clone(&shared.runtime.scene_revisions),
-                    watching: Arc::clone(&shared.runtime.watching),
+                    views: Arc::clone(&shared.runtime.views),
                     ..DecorationRuntime::default()
                 }),
             };
@@ -662,14 +662,14 @@ impl ViewRegistry {
         let events = entry.state.events();
         let scene_host = entry.state.scene_host();
         let scene_revisions = Arc::clone(&entry.state.runtime.scene_revisions);
-        let watching = Arc::clone(&entry.state.runtime.watching);
+        let views = Arc::clone(&entry.state.runtime.views);
         entry.state = SharedState {
             runtime: Arc::new(DecorationRuntime {
                 recipient: Some(caller),
                 events: Mutex::new(events),
                 scene_host: Mutex::new(scene_host),
                 scene_revisions,
-                watching,
+                views,
                 ..DecorationRuntime::default()
             }),
         };

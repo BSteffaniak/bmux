@@ -44,7 +44,7 @@ use switchy_thread::sync::Mutex;
 use switchy_time::Instant;
 
 use arc_swap::ArcSwap;
-use bmux_clients_plugin_api::clients_watching_v1::Watching;
+use bmux_clients_plugin_api::clients_visible_v1::Views;
 use bmux_decoration_plugin_api::decoration_commands::NotifyError;
 use bmux_decoration_plugin_api::decoration_events::{DecorationEvent, PaneEvent};
 use bmux_decoration_plugin_api::decoration_state::{
@@ -136,9 +136,9 @@ struct State {
     /// last pushed to the view's client: renderers run them by themselves.
     built_pulses: BTreeMap<Uuid, Vec<PaintPulse>>,
     published_pulses: Option<BTreeMap<Uuid, Vec<PaintPulse>>>,
-    /// Nobody is looking at what this runtime decorates (the clients plugin's
-    /// `clients-watching-v1`): animation ticks pause until someone is.
-    unwatched: bool,
+    /// Nobody can see what this runtime decorates (the clients plugin's
+    /// `clients-visible-v1`): animation ticks pause until someone can.
+    unseen: bool,
     /// The bus this activation was handed; `None` publishes nothing.
     events: Option<Arc<bmux_plugin::EventBus>>,
     /// The activation's scene host (the host wire sink that delivers
@@ -324,10 +324,10 @@ struct DecorationRuntime {
     /// Private-scene revision source shared with this instance's views.
     scene_revisions: Arc<switchy_thread::sync::atomic::AtomicU64>,
     recipient: Option<Uuid>,
-    /// Who is watching the clients, as the clients plugin last published it;
+    /// Whose window can be seen, as the clients plugin last published it;
     /// shared by an instance's runtimes. `None` (no clients plugin) counts
-    /// everyone as watched.
-    watching: Arc<switchy_thread::sync::RwLock<Option<Arc<Watching>>>>,
+    /// everyone as seen.
+    views: Arc<switchy_thread::sync::RwLock<Option<Arc<Views>>>>,
     hook_scope: u64,
     stopped: switchy_async::sync::watch::Sender<bool>,
     subscription_generation: switchy_async::sync::watch::Sender<u64>,
@@ -352,7 +352,7 @@ impl Default for DecorationRuntime {
             scene_host: Mutex::new(None),
             scene_revisions: Arc::default(),
             recipient: None,
-            watching: Arc::default(),
+            views: Arc::default(),
             hook_scope: next_hook_scope(),
             stopped: switchy_async::sync::watch::channel(false).0,
             subscription_generation: switchy_async::sync::watch::channel(0).0,
@@ -2009,7 +2009,7 @@ fn apply_theme_extension_toml_direct(
 }
 
 fn has_active_animation_demand(state: &State) -> bool {
-    if state.unwatched || state.geometry.is_empty() || state.animation_hz.is_none_or(|hz| hz == 0) {
+    if state.unseen || state.geometry.is_empty() || state.animation_hz.is_none_or(|hz| hz == 0) {
         return false;
     }
     if state.script_backend.is_some()
@@ -3175,7 +3175,7 @@ fn activate_instance(
     // Animation ticks pause while nobody looks at what they animate.
     let shared = state.clone();
     let views = views.viewers_changed_notifier();
-    spawn_watching_subscriber(
+    spawn_views_subscriber(
         state,
         Arc::new(move || {
             let _ = send_engine_fire_and_forget(&shared, DecorationEngineCommand::ViewersChanged);
@@ -3968,57 +3968,57 @@ fn spawn_pane_runtime_focus_state_subscriber(state: SharedState) {
     }
 }
 
-/// Whether anyone looks at what a runtime for `recipient` decorates: a view
-/// is watched unless its client is unwatched; the shared runtime while any
-/// attached client is watched. Without word from the clients plugin
-/// everything is watched.
-fn watched_by(watching: Option<&Watching>, recipient: Option<Uuid>) -> bool {
-    watching.is_none_or(|watching| match recipient {
-        Some(client) => !watching.unwatched.contains(&client),
-        None => !watching.watched.is_empty(),
+/// Whether anyone can see what a runtime for `recipient` decorates: a view
+/// is seen unless its client's window is hidden, with or without focus; the
+/// shared runtime while any attached client's is visible. Without word from
+/// the clients plugin everything is seen.
+fn seen_by(views: Option<&Views>, recipient: Option<Uuid>) -> bool {
+    views.is_none_or(|views| match recipient {
+        Some(client) => !views.hidden.contains(&client),
+        None => !views.visible.is_empty(),
     })
 }
 
 impl SharedState {
-    /// Whether anyone looks at what this runtime decorates now.
-    fn watched(&self) -> bool {
-        let watching = self
+    /// Whether anyone can see what this runtime decorates now.
+    fn seen(&self) -> bool {
+        let views = self
             .runtime
-            .watching
+            .views
             .read()
             .ok()
-            .and_then(|watching| watching.clone());
-        watched_by(watching.as_deref(), self.runtime.recipient)
+            .and_then(|views| views.clone());
+        seen_by(views.as_deref(), self.runtime.recipient)
     }
 }
 
-/// Follow who is watching the clients (`clients-watching-v1`) for this
+/// Follow which clients' windows can be seen (`clients-visible-v1`) for this
 /// activation's runtimes: record each publication where they read it and
 /// tell each engine (`notify`) to look again. Follows the channel each time
 /// the clients plugin registers it (a late or restarted plugin); while it is
-/// not running everything is watched.
-fn spawn_watching_subscriber(state: &SharedState, notify: Arc<dyn Fn() + Send + Sync>) {
+/// not running everything is seen.
+fn spawn_views_subscriber(state: &SharedState, notify: Arc<dyn Fn() + Send + Sync>) {
     let Some(bus) = state.events() else {
         return;
     };
-    let cell = Arc::clone(&state.runtime.watching);
+    let cell = Arc::clone(&state.runtime.views);
     let mut stopped = state.runtime.stopped.subscribe();
-    let record = move |watching: Option<Arc<Watching>>| {
+    let record = move |views: Option<Arc<Views>>| {
         if let Ok(mut slot) = cell.write() {
-            *slot = watching;
+            *slot = views;
         }
         notify();
     };
     let host_async_handle = state.host_async_handle();
     let task = async move {
-        let kind = bmux_clients_plugin_api::clients_watching_v1::STATE_KIND;
+        let kind = bmux_clients_plugin_api::clients_visible_v1::STATE_KIND;
         loop {
             let (initial, mut rx) = switchy_async::select! {
                 _ = stopped.wait_for(|stopped| *stopped) => return,
-                ready = bus.subscribe_state_when_registered::<Watching>(&kind) => match ready {
+                ready = bus.subscribe_state_when_registered::<Views>(&kind) => match ready {
                     Ok(ready) => ready,
                     Err(error) => {
-                        switchy_log::debug!(%error, "watching subscription ended");
+                        switchy_log::debug!(%error, "views subscription ended");
                         return;
                     }
                 },
@@ -4032,17 +4032,17 @@ fn spawn_watching_subscriber(state: &SharedState, notify: Arc<dyn Fn() + Send + 
                 if changed.is_err() {
                     break;
                 }
-                let watching = rx.borrow_and_update().clone();
-                record(Some(watching));
+                let views = rx.borrow_and_update().clone();
+                record(Some(views));
             }
-            // The clients plugin went away: nobody says who is unwatched.
+            // The clients plugin went away: nobody says who is hidden.
             record(None);
         }
     };
     if let Some(async_handle) = host_async_handle {
-        async_handle.spawn_with_name("decoration.watching_subscriber", task);
+        async_handle.spawn_with_name("decoration.views_subscriber", task);
     } else {
-        spawn_host_subscriber("watching subscriber", task);
+        spawn_host_subscriber("views subscriber", task);
     }
 }
 
@@ -7396,7 +7396,7 @@ exited = ""
 
         assert!(has_active_animation_demand(&state));
 
-        state.unwatched = true;
+        state.unseen = true;
         assert!(
             !has_active_animation_demand(&state),
             "nobody looking: no ticks"
@@ -7437,38 +7437,38 @@ exited = ""
         assert_eq!(built.len(), 1);
     }
 
-    /// A view is watched unless its client is unwatched; the shared runtime
-    /// while some attached client is watched; without the clients plugin,
+    /// A view is seen unless its client is hidden; the shared runtime while
+    /// some attached client is visible; without the clients plugin,
     /// everything is.
     #[test]
-    fn who_is_watched_follows_the_clients_publication() {
+    fn who_is_seen_follows_the_clients_publication() {
         let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let watching = Watching {
-            watched: vec![a],
-            unwatched: vec![b],
+        let views = Views {
+            visible: vec![a],
+            hidden: vec![b],
         };
-        assert!(watched_by(Some(&watching), Some(a)));
-        assert!(!watched_by(Some(&watching), Some(b)));
+        assert!(seen_by(Some(&views), Some(a)));
+        assert!(!seen_by(Some(&views), Some(b)));
         assert!(
-            watched_by(Some(&watching), Some(Uuid::from_u128(3))),
+            seen_by(Some(&views), Some(Uuid::from_u128(3))),
             "a client the clients plugin has not seen attach yet"
         );
-        assert!(watched_by(Some(&watching), None));
-        let nobody = Watching {
-            watched: vec![],
-            unwatched: vec![b],
+        assert!(seen_by(Some(&views), None));
+        let nobody = Views {
+            visible: vec![],
+            hidden: vec![b],
         };
-        assert!(!watched_by(Some(&nobody), None));
-        assert!(watched_by(None, None));
-        assert!(watched_by(None, Some(b)));
+        assert!(!seen_by(Some(&nobody), None));
+        assert!(seen_by(None, None));
+        assert!(seen_by(None, Some(b)));
     }
 
-    /// The engine parks its animation timer while nobody watches and takes it
-    /// up again when someone does, following the clients plugin's channel
+    /// The engine parks its animation timer while nobody can see and takes
+    /// it up again when someone can, following the clients plugin's channel
     /// even when it registers after the decoration plugin started.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn animation_pauses_while_nobody_watches() {
-        use bmux_clients_plugin_api::clients_watching_v1::STATE_KIND;
+    async fn animation_pauses_while_nobody_can_see() {
+        use bmux_clients_plugin_api::clients_visible_v1::STATE_KIND;
         let bus = Arc::new(bmux_plugin::EventBus::new());
         let plugin = DecorationPlugin::new();
         plugin.state.set_events(Some(Arc::clone(&bus)));
@@ -7493,24 +7493,24 @@ exited = ""
         let demand = |plugin: &DecorationPlugin| {
             plugin
                 .state
-                .with_state(|state| (state.unwatched, has_active_animation_demand(state)))
+                .with_state(|state| (state.unseen, has_active_animation_demand(state)))
         };
         assert_eq!(demand(&plugin), (false, true), "no clients plugin yet");
 
         let shared = plugin.state.clone();
-        spawn_watching_subscriber(
+        spawn_views_subscriber(
             &plugin.state,
             Arc::new(move || {
                 let _ =
                     send_engine_fire_and_forget(&shared, DecorationEngineCommand::ViewersChanged);
             }),
         );
-        // Registered late, with no client attached: nobody watches.
-        let _sender = bus.register_state_channel::<Watching>(
+        // Registered late, with no client attached: nobody can see.
+        let _sender = bus.register_state_channel::<Views>(
             STATE_KIND,
-            Watching {
-                watched: vec![],
-                unwatched: vec![],
+            Views {
+                visible: vec![],
+                hidden: vec![],
             },
         );
         bmux_test_support::wait::until("the engine to park its animation", || {
@@ -7518,12 +7518,12 @@ exited = ""
         });
         bus.publish_state(
             &STATE_KIND,
-            Watching {
-                watched: vec![Uuid::from_u128(5)],
-                unwatched: vec![],
+            Views {
+                visible: vec![Uuid::from_u128(5)],
+                hidden: vec![],
             },
         )
-        .expect("publish watching");
+        .expect("publish views");
         bmux_test_support::wait::until("the engine to animate again", || {
             demand(&plugin) == (false, true)
         });

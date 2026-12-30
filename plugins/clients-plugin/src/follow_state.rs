@@ -41,9 +41,14 @@ pub struct FollowState {
     /// Clients whose view reported itself hidden (covered, minimized or
     /// suspended) and has not shown again.
     pub hidden_views: BTreeSet<ClientId>,
+    /// Clients whose view reported whether it can be seen: windows. A
+    /// terminal never says that it is covered.
+    pub telling_views: BTreeSet<ClientId>,
     /// The watched and unwatched attached clients as last published
     /// (`clients-watching-v1`); none before the first publication.
     published_watching: Option<Watching>,
+    /// The visible and hidden views as last published (`clients-visible-v1`).
+    published_views: Option<Views>,
     /// Selected-target changes not yet handed to the selection reconciler,
     /// in the order they were made.
     changes: Vec<SelectionChange>,
@@ -55,6 +60,14 @@ pub struct FollowState {
 pub struct Watching {
     pub watched: Vec<Uuid>,
     pub unwatched: Vec<Uuid>,
+}
+
+/// The attached clients whose views can be seen, and those whose cannot: each
+/// in client order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Views {
+    pub visible: Vec<Uuid>,
+    pub hidden: Vec<Uuid>,
 }
 
 /// A client's selected context and session.
@@ -134,6 +147,7 @@ impl FollowState {
         self.attach_detach_allowed.remove(&client_id);
         self.unfocused_terminals.remove(&client_id);
         self.hidden_views.remove(&client_id);
+        self.telling_views.remove(&client_id);
         self.follows.remove(&client_id);
 
         #[allow(clippy::needless_collect)]
@@ -381,6 +395,31 @@ impl FollowState {
         }
         self.published_watching = Some(watching.clone());
         Some(watching)
+    }
+
+    /// Whether `client`'s view cannot be seen. One that never said so may well
+    /// be covered once its terminal lost focus.
+    fn is_hidden(&self, client: ClientId) -> bool {
+        self.hidden_views.contains(&client)
+            || (self.unfocused_terminals.contains(&client) && !self.telling_views.contains(&client))
+    }
+
+    /// Which attached clients' views can be seen, when that differs from what
+    /// was last taken here (always, the first time): what to publish next.
+    pub fn take_views_change(&mut self) -> Option<Views> {
+        let attached = self
+            .connected_clients
+            .iter()
+            .filter(|client| self.attached_stream_session(**client).is_some());
+        let (hidden, visible) = attached
+            .map(|client| client.0)
+            .partition(|client| self.is_hidden(ClientId(*client)));
+        let views = Views { visible, hidden };
+        if self.published_views.as_ref() == Some(&views) {
+            return None;
+        }
+        self.published_views = Some(views.clone());
+        Some(views)
     }
 
     /// Whether the client currently permits detach. Defaults to `true`

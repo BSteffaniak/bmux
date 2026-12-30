@@ -276,8 +276,8 @@ interface clients-view-visibility-v1 {
 // watched while its view is visible and its terminal has focus, unwatched
 // otherwise. Retained state, republished whenever either set changes; both
 // are empty while no client is attached, and when the clients plugin is not
-// running. Work done only for people to see (animation ticks) can pause for
-// an unwatched client, and while no client is watched.
+// running. A window beside the focused one is unwatched and still seen: what
+// it draws goes by `clients-visible-v1`.
 @interface-version(1)
 interface clients-watching-v1 {
     record watching {
@@ -286,6 +286,22 @@ interface clients-watching-v1 {
     }
 
     @state events watching;
+}
+
+// Whether each attached client's view can be seen. A window says so
+// (`set-view-visible`), with or without focus; a terminal cannot, and counts
+// as hidden while it has no focus. Retained state, republished whenever either set changes;
+// both are empty while no client is attached, and when the clients plugin is
+// not running. Work done only for people to see (animation ticks) can pause
+// for a hidden view, and while no view is visible.
+@interface-version(1)
+interface clients-visible-v1 {
+    record views {
+        visible: list<uuid>,
+        hidden: list<uuid>,
+    }
+
+    @state events views;
 }
 
 interface clients-events {
@@ -355,6 +371,7 @@ world clients {
     provide clients-presence-commands-v1;
     provide clients-view-visibility-v1;
     provide clients-watching-v1 capability bmux.clients.read;
+    provide clients-visible-v1 capability bmux.clients.read;
     require capability bmux.contexts.read;
     require capability bmux.contexts.write;
     require capability bmux.contexts.client_selection.v1;

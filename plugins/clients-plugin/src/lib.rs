@@ -51,6 +51,7 @@ use bmux_clients_plugin_api::clients_presence_state_v1::Presence;
 use bmux_clients_plugin_api::clients_selection_commands_v1;
 use bmux_clients_plugin_api::clients_selection_state_v1::{Selection, SelectionError};
 use bmux_clients_plugin_api::clients_state::{ClientQueryError, ClientSummary};
+use bmux_clients_plugin_api::clients_visible_v1::{self, Views};
 use bmux_clients_plugin_api::clients_watching_v1::{self, Watching};
 use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
 use bmux_plugin::{EventBus, ServiceCaller};
@@ -166,8 +167,9 @@ impl ClientEvents {
         }
     }
 
-    /// Publish who is watching (`clients-watching-v1`) when a change made
-    /// under `state`'s write guard changed it. Published under that guard,
+    /// Publish who is watching (`clients-watching-v1`) and whose view can be
+    /// seen (`clients-visible-v1`) when a change made under `state`'s write
+    /// guard changed it. Published under that guard,
     /// so publications keep the order of the changes.
     fn publish_watching(&self, state: &mut FollowState) {
         let Some(bus) = &self.bus else {
@@ -179,6 +181,15 @@ impl ClientEvents {
                 Watching {
                     watched: watching.watched,
                     unwatched: watching.unwatched,
+                },
+            );
+        }
+        if let Some(views) = state.take_views_change() {
+            let _ = bus.publish_state(
+                &clients_visible_v1::STATE_KIND,
+                Views {
+                    visible: views.visible,
+                    hidden: views.hidden,
                 },
             );
         }
@@ -759,6 +770,13 @@ impl Plugin for ClientsPlugin {
                     unwatched: Vec::new(),
                 },
             );
+            bus.register_state_channel::<Views>(
+                clients_visible_v1::STATE_KIND,
+                Views {
+                    visible: Vec::new(),
+                    hidden: Vec::new(),
+                },
+            );
             if let (Some(tasks), Ok(host)) = (cx.tasks(), cx.host()) {
                 spawn_follow_observer(tasks, Arc::clone(bus), self.events(), host)?;
             }
@@ -1202,6 +1220,9 @@ fn set_view_visible(
     let mut state = state.write().map_err(|_| PresenceError::Failed {
         reason: "clients state poisoned".into(),
     })?;
+    if state.connected_clients.contains(&client) {
+        state.telling_views.insert(client);
+    }
     if visible {
         state.hidden_views.remove(&client);
     } else if state.connected_clients.contains(&client) {
@@ -2132,6 +2153,20 @@ mod presence_tests {
     fn watching_is_published_as_views_hide_lose_focus_and_detach() {
         let (a, b, command) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         let bus = Arc::new(EventBus::new());
+        bus.register_state_channel::<Views>(
+            clients_visible_v1::STATE_KIND,
+            Views {
+                visible: Vec::new(),
+                hidden: Vec::new(),
+            },
+        );
+        let (_, seen) = bus
+            .subscribe_state::<Views>(&clients_visible_v1::STATE_KIND)
+            .unwrap();
+        let views = || {
+            let views = seen.borrow();
+            (views.visible.clone(), views.hidden.clone())
+        };
         bus.register_state_channel::<Watching>(
             clients_watching_v1::STATE_KIND,
             Watching {
@@ -2164,9 +2199,13 @@ mod presence_tests {
         assert_eq!(current(), (vec![b], vec![a]));
         set_terminal_focus(&events, Some(b), false).unwrap();
         assert_eq!(current(), (vec![], vec![a, b]));
+        assert_eq!(views(), (vec![], vec![a, b]), "b cannot say it is covered");
+        set_view_visible(&events, Some(b), true).unwrap();
+        assert_eq!(views(), (vec![b], vec![a]), "a window without focus");
         set_terminal_focus(&events, Some(a), false).unwrap();
         set_view_visible(&events, Some(a), true).unwrap();
         assert_eq!(current(), (vec![], vec![a, b]), "visible but unfocused");
+        assert_eq!(views(), (vec![a, b], vec![]));
         set_terminal_focus(&events, Some(a), true).unwrap();
         assert_eq!(current(), (vec![a], vec![b]));
 
@@ -2177,6 +2216,7 @@ mod presence_tests {
         assert_eq!(current(), (vec![], vec![b]));
         let _ = adapter.disconnect_client(ClientId(b));
         assert_eq!(current(), (vec![], vec![]));
+        assert_eq!(views(), (vec![], vec![]));
         assert!(state.read().unwrap().hidden_views.len() <= 1);
         assert_eq!(
             set_view_visible(&events, None, false),
