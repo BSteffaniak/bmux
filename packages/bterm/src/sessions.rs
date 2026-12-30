@@ -14,6 +14,7 @@ use bmux_sessions_plugin_api::sessions_state;
 use bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope;
 use bmux_start_screen::{Color, Pane, Picture, Text};
 use bmux_tabs_plugin_api::tabs_catalog_v1;
+use bmux_workspaces_plugin_api::whole_sessions_state_v1;
 use serde::Deserialize;
 use switchy_uuid::Uuid;
 
@@ -29,7 +30,7 @@ const READ: usize = 6;
 /// The file in which every build's server saves its layout.
 const SAVED: &str = "bmux-managed-snapshots-v1.json";
 /// The attribute of a context that says which panes it shows.
-const BACKED_BY: &str = "bmux.session_id";
+pub(crate) const BACKED_BY: &str = "bmux.session_id";
 /// A picture's size where nobody said how large the session was.
 const USUAL: (u16, u16) = (120, 36);
 
@@ -51,11 +52,13 @@ pub enum Home {
     },
 }
 
-/// A session one could go to: everything its server has, or had when it saved that. It has at
-/// least one tab.
+/// A session one could go to: everything open together, or that was when its server saved it. It
+/// has at least one tab. A server can have several.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
     pub home: Home,
+    /// What somebody named it.
+    pub name: Option<String>,
     /// In their order, those of a workspace together.
     pub tabs: Vec<Tab>,
 }
@@ -105,8 +108,37 @@ pub struct Tab {
 pub struct Server {
     /// Which build's companion it is; `None` for one that was started without bterm.
     pub identity: Option<ManagedTargetIdentity>,
-    /// `None` where nothing is open.
-    pub session: Option<Found>,
+    /// None where nothing is open.
+    pub sessions: Vec<Found>,
+}
+
+/// Which workspaces go together on a server, by its own account.
+struct Whole {
+    name: Option<String>,
+    workspaces: Vec<Uuid>,
+}
+
+/// The sessions that `tabs`, each with its workspace, belong to. All are one where nobody tells
+/// of several: older servers have no others.
+fn grouped(home: &Home, wholes: &[Whole], tabs: Vec<(Option<Uuid>, Tab)>) -> Vec<Found> {
+    let mut found: Vec<(usize, Found)> = Vec::new();
+    for (workspace, tab) in tabs {
+        let mut all = wholes.iter();
+        let of = workspace.and_then(|id| all.position(|whole| whole.workspaces.contains(&id)));
+        let of = of.unwrap_or(0);
+        match found.iter_mut().find(|(at, _)| *at == of) {
+            Some((_, session)) => session.tabs.push(tab),
+            None => found.push((
+                of,
+                Found {
+                    home: home.clone(),
+                    name: wholes.get(of).and_then(|whole| whole.name.clone()),
+                    tabs: vec![tab],
+                },
+            )),
+        }
+    }
+    found.into_iter().map(|(_, session)| session).collect()
 }
 
 /// The sessions of every running companion of the installation that `roots` belong to, and of
@@ -180,6 +212,13 @@ async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Re
     // Every tab in its order. An older server may not tell; it has them all the same.
     let places = tabs_catalog_v1::client::list_tabs(&mut client).await;
     let places = places.ok().and_then(Result::ok).unwrap_or_default();
+    let wholes = whole_sessions_state_v1::client::list_sessions(&mut client).await;
+    let wholes = wholes.ok().and_then(Result::ok).unwrap_or_default();
+    let wholes = wholes.into_iter().map(|whole| Whole {
+        name: whole.name,
+        workspaces: whole.workspace_ids,
+    });
+    let wholes: Vec<_> = wholes.collect();
     let mut tabs = Vec::new();
     for session in sessions_state::client::list_sessions(&mut client).await? {
         let holds = |context: &ContextSummary| {
@@ -236,9 +275,14 @@ async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Re
         build,
         roots: roots.clone(),
     };
-    let tabs: Vec<_> = tabs.into_iter().map(|(_, tab)| tab).collect();
-    let session = (!tabs.is_empty()).then_some(Found { home, tabs });
-    Ok(Server { identity, session })
+    let tabs = tabs.into_iter().map(|(place, tab)| {
+        let place = places.get(place);
+        (place.map(|place| place.workspace_id), tab)
+    });
+    Ok(Server {
+        identity,
+        sessions: grouped(&home, &wholes, tabs.collect()),
+    })
 }
 
 /// A pane of a session that runs.
@@ -402,6 +446,14 @@ struct Named {
     name: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Workspace {
+    id: Uuid,
+    name: Option<String>,
+    /// The session it belongs to; none is the main one.
+    session: Option<Named>,
+}
+
 /// The tabs and which was used last.
 #[derive(Deserialize, Default)]
 struct Contexts {
@@ -487,8 +539,7 @@ pub fn saved(roots: &RuntimeRoots, scope_id: &str, live: &BTreeSet<String>) -> R
         }
         let roots = entry.identity.durable_roots.for_target(&target)?;
         let home = Home::Saved { target, roots };
-        let tabs = layout(&entry.envelope).unwrap_or_default();
-        found.push(Found { home, tabs });
+        found.extend(layout(&entry.envelope, &home).unwrap_or_default());
     }
     // The one used last comes first.
     found.sort_by_key(|found| std::cmp::Reverse(found.used()));
@@ -506,11 +557,11 @@ pub fn without(found: &mut Vec<Found>, mut elsewhere: impl FnMut(Uuid) -> bool) 
     found.retain(|session| !session.tabs.is_empty());
 }
 
-fn layout(envelope: &CombinedSnapshotEnvelope) -> Option<Vec<Tab>> {
+fn layout(envelope: &CombinedSnapshotEnvelope, home: &Home) -> Option<Vec<Found>> {
     let panes = panes(envelope)?;
     let names: Vec<Named> = part(envelope, "bmux.sessions/session-manager");
     let contexts: Contexts = part(envelope, "bmux.contexts/context-state");
-    let workspaces: Vec<Named> = part(envelope, "bmux.workspaces/catalog");
+    let workspaces: Vec<Workspace> = part(envelope, "bmux.workspaces/catalog");
     let Orders { orders } = part(envelope, "bmux.tabs/arrangements");
     // Nothing says when a layout was saved, but the tabs' changes are dated.
     let views: Views = part(envelope, "bmux.tabs/personal-views");
@@ -557,7 +608,37 @@ fn layout(envelope: &CombinedSnapshotEnvelope) -> Option<Vec<Tab>> {
         tabs.push((place.unwrap_or((usize::MAX, usize::MAX)), tab));
     }
     tabs.sort_by_key(|(place, _)| *place);
-    Some(tabs.into_iter().map(|(_, tab)| tab).collect())
+    let tabs = tabs.into_iter().map(|((workspace, _), tab)| {
+        let workspace = workspaces.get(workspace);
+        (workspace.map(|workspace| workspace.id), tab)
+    });
+    Some(grouped(home, &wholes(&workspaces), tabs.collect()))
+}
+
+/// The sessions of saved workspaces.
+fn wholes(workspaces: &[Workspace]) -> Vec<Whole> {
+    let of = |workspace: &Workspace| {
+        let session = workspace.session.as_ref();
+        session.map_or_else(Uuid::nil, |session| session.id)
+    };
+    let mut ids: Vec<Uuid> = Vec::new();
+    let mut wholes: Vec<Whole> = Vec::new();
+    for workspace in workspaces {
+        let id = of(workspace);
+        if let Some(at) = ids.iter().position(|known| *known == id) {
+            wholes[at].workspaces.push(workspace.id);
+        } else {
+            ids.push(id);
+            wholes.push(Whole {
+                name: workspace
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.name.clone()),
+                workspaces: vec![workspace.id],
+            });
+        }
+    }
+    wholes
 }
 
 /// One plugin's part of a layout, empty where it is missing or cannot be understood.
@@ -672,6 +753,51 @@ mod tests {
 
     fn id(at: u128) -> Uuid {
         Uuid::from_u128(at)
+    }
+
+    #[test]
+    fn a_server_has_as_many_sessions_as_its_workspaces_belong_to() {
+        let home = Home::Saved {
+            target: "a".into(),
+            roots: RuntimeRoots::from_root(std::env::temp_dir().join("bterm-wholes")).unwrap(),
+        };
+        let tab = |at: u128, workspace: u128| {
+            let tab = Tab {
+                id: id(at),
+                workspace: None,
+                name: None,
+                later: 0,
+                cwd: None,
+                used: None,
+                clients: 0,
+                picture: Picture::default(),
+            };
+            (Some(id(workspace)), tab)
+        };
+        let side = json!({"id": id(9), "name": "side"});
+        let workspaces: Vec<Workspace> = serde_json::from_value(json!([
+            {"id": id(0), "name": "default"},
+            {"id": id(1), "name": "side", "session": side},
+            {"id": id(2), "name": "mail"},
+            {"id": id(3), "name": "tests", "session": side},
+        ]))
+        .unwrap();
+        let tabs = vec![tab(10, 0), tab(11, 1), tab(12, 2), tab(13, 3)];
+        let told = |wholes: &[Whole]| -> Vec<(Option<String>, Vec<u128>)> {
+            grouped(&home, wholes, tabs.clone())
+                .into_iter()
+                .map(|found| {
+                    let tabs = found.tabs.iter().map(|tab| tab.id.as_u128());
+                    (found.name.clone(), tabs.collect())
+                })
+                .collect()
+        };
+        assert_eq!(
+            told(&wholes(&workspaces)),
+            [(None, vec![10, 12]), (Some("side".into()), vec![11, 13])]
+        );
+        // An older server tells of none: all is one.
+        assert_eq!(told(&[]), [(None, vec![10, 11, 12, 13])]);
     }
 
     /// The target `name`, as an id is written.
@@ -823,8 +949,17 @@ mod tests {
             ),
         ])
         .unwrap();
-        let tabs = layout(&envelope).unwrap();
-        let told: Vec<_> = tabs
+        let sessions = layout(
+            &envelope,
+            &Home::Saved {
+                target: "a".into(),
+                roots: RuntimeRoots::from_root(std::env::temp_dir().join("bterm-order")).unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(sessions.len(), 1);
+        let told: Vec<_> = sessions[0]
+            .tabs
             .iter()
             .map(|tab| (tab.workspace.as_deref(), tab.name.as_deref(), tab.later))
             .collect();

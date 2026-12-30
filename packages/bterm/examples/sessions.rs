@@ -6,6 +6,7 @@ use bterm::runtime_paths::{BtermPaths, RuntimeRoots};
 use bterm::sessions::{Found, Home, running, saved};
 
 fn print(found: &Found) {
+    println!("{}", found.name.as_deref().unwrap_or("(no name)"));
     match &found.home {
         Home::Running { build, .. } => {
             let build = build.as_ref().map_or("no build", |(build, _)| &build[..8]);
@@ -52,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             live.insert(identity.target_id()?);
             scopes.insert(identity.scope_id);
         }
-        server.session.iter().for_each(print);
+        server.sessions.iter().for_each(print);
     }
     println!("asked in {:?}", began.elapsed());
     for scope in scopes {

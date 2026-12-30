@@ -224,7 +224,7 @@ async fn find(
         if let Some(identity) = &server.identity {
             live.insert(identity.target_id()?);
         }
-        found.extend(server.session);
+        found.extend(server.sessions);
     }
     for tab in found.iter_mut().flat_map(|session| &mut session.tabs) {
         tab.used = memory.used.get(&tab.id).copied();
@@ -403,24 +403,20 @@ async fn end(roots: &RuntimeRoots) -> Result<()> {
         .context("its server does not stop")
 }
 
-/// A session with nothing in it yet.
+/// A session with nothing in it yet, beside those its server has.
 async fn fresh(client: &mut bmux_client::BmuxClient) -> Result<Uuid> {
-    let sessions = bmux_sessions_plugin_api::sessions_state::client::list_sessions(client).await?;
-    let names: BTreeSet<_> = sessions
-        .iter()
-        .filter_map(|session| session.name.as_deref())
-        .collect();
-    let name = (1_u32..)
-        .map(|number| format!("tab-{number}"))
-        .find(|name| !names.contains(name.as_str()));
-    let made = bmux_contexts_plugin_api::contexts_commands::client::create_context(
-        client,
-        name,
-        std::collections::BTreeMap::new(),
-    )
-    .await?
-    .map_err(|error| bmux_error::err!("create a session: {error:?}"))?;
-    made.session_id.context("the new session has no id")
+    use bmux_contexts_plugin_api::contexts_state;
+    let made =
+        bmux_workspaces_plugin_api::whole_sessions_commands_v1::client::new_session(client, None)
+            .await?
+            .map_err(|error| bmux_error::err!("create a session: {error:?}"))?;
+    let tab = made.selected_context_id.context("it has no tab")?;
+    let tabs = contexts_state::client::list_contexts(client).await?;
+    let tab = tabs.iter().find(|known| known.id == tab);
+    let shows = tab.and_then(|tab| tab.attributes.get(crate::sessions::BACKED_BY));
+    shows
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .context("the new session has no id")
 }
 
 /// Which scene to begin in: the settings', or the last one, or for `random` another one.
@@ -438,9 +434,10 @@ fn scene(configured: Option<&str>, last: Option<&str>) -> usize {
     }
 }
 
-/// How many programs end if the server that `session` runs on is stopped for the build `own`;
-/// `None` if it is of that build, or no companion at all.
-fn moves(session: &Found, own: Option<&str>) -> Option<usize> {
+/// How many programs end if the server that `session` runs on is stopped for the build `own`,
+/// those of its other ones among `found` included; `None` if it is of that build, or no
+/// companion at all.
+fn moves(session: &Found, found: &[Found], own: Option<&str>) -> Option<usize> {
     let Home::Running {
         build: Some((build, _)),
         ..
@@ -448,7 +445,9 @@ fn moves(session: &Found, own: Option<&str>) -> Option<usize> {
     else {
         return None;
     };
-    let panes = session.tabs.iter().map(|tab| tab.picture.panes.len());
+    let there = found.iter().filter(|other| other.home == session.home);
+    let tabs = there.flat_map(|session| &session.tabs);
+    let panes = tabs.map(|tab| tab.picture.panes.len());
     (build != own?).then(|| panes.sum())
 }
 
@@ -457,6 +456,7 @@ const DEFAULT_WORKSPACE: &str = "default";
 
 fn shown(found: &[Found], own: Option<&str>, now: u64) -> Vec<Session> {
     let home = std::env::home_dir();
+    let all = found;
     let sessions = found.iter().map(|found| {
         let named = |tab: &Tab| {
             tab.workspace
@@ -493,13 +493,13 @@ fn shown(found: &[Found], own: Option<&str>, now: u64) -> Vec<Session> {
         };
         Session {
             id: card_id(found),
-            name: title(&tabs),
+            name: found.name.clone().unwrap_or_else(|| title(&tabs)),
             place: place.unwrap_or_default(),
             state,
             used,
             activity: activity(found),
             tabs,
-            moves: moves(found, own),
+            moves: moves(found, all, own),
         }
     });
     sessions.collect()
@@ -522,7 +522,7 @@ fn tab_name(tab: &Tab) -> String {
     name.unwrap_or_else(|| "shell".into())
 }
 
-/// A session has no name of its own: it is called after its workspaces, or, where nobody made
+/// What a session that nobody named is called: after its workspaces, or, where nobody made
 /// any, its tabs, as many as fit in a title, those used last first.
 fn title(tabs: &[bmux_start_screen::Tab]) -> String {
     /// Letters of a title.
@@ -605,6 +605,7 @@ mod tests {
             } else {
                 Home::Running { build: None, roots }
             },
+            name: None,
             tabs: vec![tab(id, None, name, 0)],
         }
     }
@@ -644,6 +645,33 @@ mod tests {
         assert_eq!(titles(workspaces), "bmux, default");
         let long = "one name that is longer than any title";
         assert_eq!(titles(vec![tab(1, None, long, 0)]), long);
+    }
+
+    #[test]
+    fn a_name_somebody_gave_a_session_is_its_title() {
+        let named = Found {
+            name: Some("the big one".into()),
+            ..found(1, "editor", false)
+        };
+        assert_eq!(shown(&[named], None, 0)[0].name, "the big one");
+    }
+
+    #[test]
+    fn moving_a_session_ends_what_runs_in_the_others_of_its_server() {
+        let on = |build: &str, id: u128| {
+            let mut found = found(id, "one", false);
+            if let Home::Running { build: of, .. } = &mut found.home {
+                *of = Some((build.into(), "target".into()));
+            }
+            found.tabs[0].picture.panes = vec![bmux_start_screen::Pane::default(); 2];
+            found
+        };
+        let all = [on("other", 1), on("other", 2), on("own", 3)];
+        let moves: Vec<_> = shown(&all, Some("own"), 0)
+            .iter()
+            .map(|session| session.moves)
+            .collect();
+        assert_eq!(moves, [Some(4), Some(4), None]);
     }
 
     #[test]
