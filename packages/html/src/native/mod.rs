@@ -20,6 +20,7 @@ mod images;
 mod paint;
 mod parse;
 mod pool;
+pub mod preload;
 mod print;
 mod reconcile;
 mod scroll;
@@ -180,6 +181,8 @@ pub struct NativePage {
     native: NativeDom,
     parser: Option<PausingParser>,
     pending_script: Option<Id>,
+    /// The parser waits for a script that is not there yet: what is parsed is laid out.
+    is_held: bool,
     assets: AssetLoader,
     styles: Styles,
     images: Images,
@@ -301,6 +304,7 @@ impl NativePage {
         let mut page = Self {
             native,
             parser: Some(parser),
+            is_held: false,
             pending_script: pause,
             assets,
             styles: Styles::new(),
@@ -483,7 +487,13 @@ impl NativePage {
 
     /// Bring styles up to date for `viewport`.
     fn restyle(&mut self, viewport: Viewport) {
-        self.finish_parsing();
+        if !self.is_held {
+            self.finish_parsing();
+        }
+        if self.images.note_arrivals(&self.assets) {
+            // Their boxes take their sizes.
+            self.built = None;
+        }
         self.styles.update(
             &mut self.native.dom,
             (&self.native.adopted, self.native.adopted_generation),
@@ -1537,10 +1547,13 @@ impl NativePage {
         };
         self.finish_parsing();
         self.styles.set_media(bmux_css::media::MediaType::Print);
+        // A printed page is whole: it waits for what is still loading.
+        self.assets.wait_for_loads(true);
         self.restyle(viewport);
         // The sizes of images and the like are those of the print styles, whether or not the
         // document was laid out for a screen before.
         self.prepare_replaced(cell, None);
+        self.assets.wait_for_loads(false);
         let source = source::Source {
             dom: &self.native.dom,
             styles: &self.styles,
@@ -3018,7 +3031,9 @@ impl LayoutEngine for NativePage {
     fn needs_layout(&self) -> bool {
         self.progress.pending
             || self.progress.stale
-            || self.parser.is_some()
+            || (self.parser.is_some() && !self.is_held)
+            || self.styles.has_arrivals(&self.assets)
+            || self.images.has_arrivals(&self.assets)
             || self.native.dom.has_pending_invalidations()
             || self.frames_need(|page| page.needs_layout())
             || self
@@ -3122,6 +3137,10 @@ impl Page for NativePage {
         self.finish_parsing();
         reconcile::replace(&mut self.native.dom, source);
         Ok(())
+    }
+
+    fn hold_parser(&mut self, is_held: bool) {
+        self.is_held = is_held;
     }
 
     fn next_parser_script(&mut self) -> Option<NodeId> {

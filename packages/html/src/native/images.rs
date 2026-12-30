@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 #[cfg(not(feature = "svg-raster"))]
 use std::sync::Arc;
 
+use crate::ahead::Awaited;
 use crate::assets::AssetLoader;
 use crate::models::{PixelSize, RasterImage};
 
@@ -44,6 +45,8 @@ pub struct Images {
     loaded: BTreeMap<String, Loaded>,
     /// Bumped when an image finishes loading.
     pub completions: u64,
+    /// Those a layout went on without.
+    awaited: Awaited,
 }
 
 const SIGNATURES: [&[u8]; 5] = [b"\x89PNG", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM"];
@@ -56,11 +59,35 @@ impl Images {
     pub fn get(&mut self, assets: &AssetLoader, src: &str, crossorigin: Option<&str>) -> &Loaded {
         let url = assets.resolve_href(src);
         if !self.loaded.contains_key(&url) {
+            if !assets.load_ahead(&url, bmux_web_fetch::Destination::Image, crossorigin) {
+                // (Laid out like one that cannot be shown until it is there.)
+                self.awaited.add(assets.awaited(
+                    &url,
+                    bmux_web_fetch::Destination::Image,
+                    crossorigin,
+                ));
+                return &Loaded::Failed;
+            }
             let loaded = load(assets, &url, crossorigin);
             self.completions += 1;
             self.loaded.insert(url.clone(), loaded);
         }
         &self.loaded[&url]
+    }
+
+    /// Whether images came that a layout went on without.
+    pub fn has_arrivals(&self, assets: &AssetLoader) -> bool {
+        self.awaited.is_due(|key| assets.is_here(key))
+    }
+
+    /// Has the layout about to start take the images that came. Whether any did.
+    pub fn note_arrivals(&mut self, assets: &AssetLoader) -> bool {
+        let came = self.has_arrivals(assets);
+        if came {
+            self.awaited.clear();
+            self.completions += 1;
+        }
+        came
     }
 
     /// The image at `src`, if it was loaded.

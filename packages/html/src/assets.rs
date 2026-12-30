@@ -32,6 +32,7 @@ use bmux_web_fetch::{
     StaticHost, StreamingTransport, Url,
 };
 
+use crate::ahead::{Ahead, Key, Loaded, Spawn};
 use crate::models::{ErrorKind, HtmlError, PagePolicy, ViolationDetail};
 
 /// The base URL used when the host does not supply one.
@@ -96,6 +97,12 @@ pub struct NetworkHooks {
     /// Called when something came for a script: `Document::next_wake` is due then. It may be
     /// called on any thread, also while the document works, so it must not call the document.
     pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Runs futures beside the page, on what [`Self::streaming`] needs. With both, a document
+    /// loads its stylesheets, scripts and images at the same time, and
+    /// [`crate::Document::layout`] shows what it has instead of waiting for the rest:
+    /// [`Self::wake`] tells when there is more, [`crate::Document::next_wake`] is due then and
+    /// the document's next tick goes on. Without it a document waits for each of them in turn.
+    pub spawn: Option<Spawn>,
     /// The embedder's side of fetch: the clock, `blob:` URLs, other `file:` URLs, other
     /// custom schemes and CSP violation reports. Page assets under the document's
     /// directory are still answered by the resolver first.
@@ -113,6 +120,7 @@ impl std::fmt::Debug for NetworkHooks {
             .field("streaming", &self.streaming.is_some())
             .field("sockets", &self.sockets.is_some())
             .field("wake", &self.wake.is_some())
+            .field("spawn", &self.spawn.is_some())
             .field("host", &self.host.is_some())
             .field("config", &self.config.is_some())
             .finish()
@@ -503,6 +511,8 @@ pub struct AssetLoader {
     refused_address: RefusedAddress,
     /// The network the loader was made with (frames' documents load through it too).
     network: NetworkHooks,
+    /// What loads beside the page.
+    ahead: Option<Arc<Ahead>>,
 }
 
 /// Document state the CSP checks share: `<meta>` policies already applied, the frozen base
@@ -560,6 +570,11 @@ impl Fetchers {
     fn for_url(&self, url: &str, base: &Url) -> &PageFetcher<SharedTransport> {
         let local = Url::parse_with_base(url, Some(base)).is_ok_and(|url| is_local_scheme(&url));
         if local { &self.local } else { &self.network }
+    }
+
+    /// A copy for one fetch, so that nothing waits for the fetchers meanwhile.
+    fn fetcher_for(&self, url: &str, base: &Url) -> PageFetcher<SharedTransport> {
+        self.for_url(url, base).clone()
     }
 
     const fn clients_mut(&mut self) -> [&mut FetchClient; 2] {
@@ -758,6 +773,7 @@ impl AssetLoader {
             fetchers: Arc::new(Mutex::new(Fetchers::new(network, local, hooks))),
             document: Arc::new(Mutex::new(DocumentState::default())),
             reports: hooks.host.clone(),
+            ahead: loads_beside(hooks),
             network: hooks.clone(),
             blobs,
             violations,
@@ -862,9 +878,9 @@ impl AssetLoader {
         if reports.is_empty() {
             return;
         }
-        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        let network = self.network_fetcher();
         for report in &reports {
-            let _ = fetchers.network.send_report(report);
+            let _ = network.send_report(report);
         }
     }
 
@@ -1145,11 +1161,7 @@ impl AssetLoader {
     /// * As [`Self::fetch_for`].
     pub fn fetch_frame(&self, url: &str) -> Result<(String, Vec<u8>, DocumentResponse), HtmlError> {
         let url = self.resolve_href(url);
-        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
-        let result = fetchers
-            .for_url(&url, &self.base)
-            .fetch_frame_document(&url);
-        drop(fetchers);
+        let result = self.fetcher_for(&url).fetch_frame_document(&url);
         let (asset, headers) = result.map_err(|e| error(&url, &e))?;
         let final_url = if asset.url.is_empty() { url } else { asset.url };
         Ok((
@@ -1242,21 +1254,171 @@ impl AssetLoader {
         crossorigin: Option<&str>,
     ) -> Result<Vec<u8>, HtmlError> {
         let url = self.resolve_href(url);
-        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
-        let fetcher = fetchers.for_url(&url, &self.base);
-        let result = crossorigin.map_or_else(
+        let cors = crossorigin.map(cors_mode);
+        if let Some(asset) = self.take_ahead(&url, destination, cors) {
+            return asset.map(|asset| asset.bytes).map_err(|e| error(&url, &e));
+        }
+        let fetcher = self.fetcher_for(&url);
+        let result = cors.map_or_else(
             || fetcher.fetch_asset(&url, destination),
-            |value| {
-                let credentials = if value.trim().eq_ignore_ascii_case("use-credentials") {
-                    bmux_web_fetch::CredentialsMode::Include
-                } else {
-                    bmux_web_fetch::CredentialsMode::SameOrigin
-                };
-                fetcher.fetch_cors_asset(&url, destination, credentials)
-            },
+            |credentials| fetcher.fetch_cors_asset(&url, destination, credentials),
         );
-        drop(fetchers);
         result.map(|asset| asset.bytes).map_err(|e| error(&url, &e))
+    }
+
+    fn fetcher_for(&self, url: &str) -> PageFetcher<SharedTransport> {
+        self.fetchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .fetcher_for(url, &self.base)
+    }
+
+    fn network_fetcher(&self) -> PageFetcher<SharedTransport> {
+        self.fetchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .network
+            .clone()
+    }
+
+    /// The load of an element's subresource that went ahead of it, as long as the policies the
+    /// document added since would have let it through.
+    fn take_ahead(
+        &self,
+        url: &str,
+        destination: Destination,
+        cors: Option<bmux_web_fetch::CredentialsMode>,
+    ) -> Option<Result<bmux_web_fetch::page::Asset, NetworkError>> {
+        let ahead = self.ahead.as_ref()?;
+        let key = Key {
+            url: url.to_string(),
+            destination,
+            cors,
+        };
+        let loaded = ahead.take(&key)?;
+        if loaded.generation != self.csp_generation() {
+            let redirected = loaded
+                .result
+                .as_ref()
+                .is_ok_and(|asset| asset.url != url.split('#').next().unwrap_or(url));
+            if redirected || !self.network_fetcher().admits_asset(url, destination, cors) {
+                return None;
+            }
+        }
+        Some(loaded.result)
+    }
+
+    /// Whether subresources load beside the page (see [`NetworkHooks::spawn`]).
+    #[must_use]
+    pub const fn loads_ahead(&self) -> bool {
+        self.ahead.is_some()
+    }
+
+    /// Starts to load an element's subresource beside the page, unless it did already or cannot.
+    /// Whether [`Self::fetch_element`] gives it without waiting for the network, as far as that
+    /// is known here: what cannot go ahead (other schemes, what a policy refuses, a host
+    /// without [`NetworkHooks::spawn`]) counts as such.
+    #[must_use]
+    pub fn load_ahead(
+        &self,
+        url: &str,
+        destination: Destination,
+        crossorigin: Option<&str>,
+    ) -> bool {
+        let Some(ahead) = &self.ahead else {
+            return true;
+        };
+        let key = self.ahead_key(url, destination, crossorigin);
+        if ahead.knows(&key) {
+            return ahead.is_here(&key);
+        }
+        !self
+            .ahead_of()
+            .is_some_and(|loads| loads.start(&key, false))
+            || ahead.is_here(&key)
+    }
+
+    fn ahead_key(&self, url: &str, destination: Destination, crossorigin: Option<&str>) -> Key {
+        Key {
+            url: self.resolve_href(url),
+            destination,
+            cors: crossorigin.map(cors_mode),
+        }
+    }
+
+    /// [`Self::load_ahead`] for a module script, whose static imports follow it.
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    #[must_use]
+    pub fn load_module_ahead(&self, url: &str, crossorigin: Option<&str>) -> bool {
+        let Some(ahead) = &self.ahead else {
+            return true;
+        };
+        let key = self.ahead_key(url, Destination::Script, crossorigin);
+        if ahead.knows(&key) {
+            return ahead.is_here(&key);
+        }
+        !self.ahead_of().is_some_and(|loads| loads.start(&key, true))
+    }
+
+    /// What a module that went ahead imports statically, as it is written there.
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    #[must_use]
+    pub fn module_imports(&self, url: &str, crossorigin: Option<&str>) -> Option<Arc<[String]>> {
+        self.ahead
+            .as_ref()?
+            .imports(&self.ahead_key(url, Destination::Script, crossorigin))
+    }
+
+    /// The key [`Self::load_ahead`] keeps a load under, to ask [`Self::is_here`] with.
+    #[must_use]
+    pub(crate) fn awaited(
+        &self,
+        url: &str,
+        destination: Destination,
+        crossorigin: Option<&str>,
+    ) -> Key {
+        self.ahead_key(url, destination, crossorigin)
+    }
+
+    pub(crate) fn is_here(&self, key: &Key) -> bool {
+        self.ahead.as_ref().is_none_or(|ahead| ahead.is_here(key))
+    }
+
+    /// Whether the page is to wait for each load beside it now, instead of going on without.
+    pub(crate) fn wait_for_loads(&self, waits: bool) {
+        if let Some(ahead) = &self.ahead {
+            ahead.waits.store(waits, Ordering::Release);
+        }
+    }
+
+    /// How many loads for `destination` go on beside the page.
+    #[must_use]
+    pub fn outstanding(&self, destination: Destination) -> usize {
+        self.ahead
+            .as_ref()
+            .map_or(0, |ahead| ahead.outstanding(destination))
+    }
+
+    /// How many loads beside the page have ended.
+    #[must_use]
+    pub fn arrivals(&self) -> u64 {
+        self.ahead.as_ref().map_or(0, |ahead| ahead.arrivals())
+    }
+
+    /// Waits until more loads than `seen` ended, `limit` at most. Whether they did.
+    #[must_use]
+    pub fn wait_for_arrival(&self, seen: u64, limit: std::time::Duration) -> bool {
+        self.ahead
+            .as_ref()
+            .is_some_and(|ahead| ahead.wait_past(seen, limit))
+    }
+
+    fn ahead_of(&self) -> Option<LoadsAhead> {
+        Some(LoadsAhead {
+            ahead: Arc::downgrade(self.ahead.as_ref()?),
+            fetchers: Arc::downgrade(&self.fetchers),
+            document: Arc::downgrade(&self.document),
+        })
     }
 
     /// Run a script's `fetch()` / XHR request.
@@ -1279,9 +1441,7 @@ impl AssetLoader {
             url: url.as_str().to_string(),
             ..request.clone()
         };
-        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
-        fetchers
-            .network
+        self.network_fetcher()
             .fetch_script(&request)
             .map_err(|e| format!("{}: {}", request.url, e.message))
     }
@@ -1412,6 +1572,123 @@ impl AssetLoader {
             headers,
             body,
         })
+    }
+}
+
+/// The credentials of a `cors` request for a `crossorigin` attribute; `None` without one
+/// (`no-cors`).
+fn cors_mode(crossorigin: &str) -> bmux_web_fetch::CredentialsMode {
+    if crossorigin.trim().eq_ignore_ascii_case("use-credentials") {
+        bmux_web_fetch::CredentialsMode::Include
+    } else {
+        bmux_web_fetch::CredentialsMode::SameOrigin
+    }
+}
+
+/// What loads a document's subresources beside its page, if the host can run them.
+fn loads_beside(hooks: &NetworkHooks) -> Option<Arc<Ahead>> {
+    let spawn = hooks.spawn.clone().filter(|_| hooks.streaming.is_some())?;
+    Some(Arc::new(Ahead::new(spawn, hooks.wake.clone())))
+}
+
+/// What a load beside the page needs of its document. The document does not live longer for it.
+#[derive(Clone)]
+struct LoadsAhead {
+    ahead: std::sync::Weak<Ahead>,
+    fetchers: std::sync::Weak<Mutex<Fetchers>>,
+    document: std::sync::Weak<Mutex<DocumentState>>,
+}
+
+impl LoadsAhead {
+    /// Starts to load `key` (for a module, then what it imports). Whether it did, or is.
+    fn start(&self, key: &Key, is_module: bool) -> bool {
+        let (Some(ahead), Some(fetchers), Some(document)) = (
+            self.ahead.upgrade(),
+            self.fetchers.upgrade(),
+            self.document.upgrade(),
+        ) else {
+            return false;
+        };
+        if ahead.knows(key) {
+            return true;
+        }
+        let is_network =
+            Url::parse(&key.url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+        if !is_network {
+            return false;
+        }
+        let (network, streaming) = {
+            let fetchers = fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(streaming) = fetchers.streaming.clone() else {
+                return false;
+            };
+            (fetchers.network.clone(), streaming)
+        };
+        // What a policy refuses (or reports) is left to the element, which causes it.
+        if !network.admits_asset(&key.url, key.destination, key.cors) {
+            return false;
+        }
+        let generation = document
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .csp_generation;
+        let load = network.open_asset(&streaming, &key.url, key.destination, key.cors);
+        let loads = self.clone();
+        ahead.load(key, load, move |key, result| {
+            let followed = result
+                .as_ref()
+                .ok()
+                .and_then(|asset| loads.follow(&key, is_module, &asset.bytes));
+            if let Some(ahead) = loads.ahead.upgrade() {
+                ahead.finish(&key, Loaded { result, generation }, followed);
+            }
+        })
+    }
+
+    /// Starts to load what a stylesheet or module needs at once. What a module imports.
+    fn follow(&self, key: &Key, is_module: bool, bytes: &[u8]) -> Option<Vec<String>> {
+        let join = |href: &str| {
+            let base = Url::parse(&key.url).ok()?;
+            Some(base.join(href).ok()?.into_string())
+        };
+        if key.destination == Destination::Style {
+            for url in crate::ahead::style_imports(&String::from_utf8_lossy(bytes)) {
+                if let Some(url) = join(&url) {
+                    self.start(
+                        &Key {
+                            url,
+                            cors: None,
+                            ..key.clone()
+                        },
+                        false,
+                    );
+                }
+            }
+        }
+        #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+        if is_module {
+            let imports = bmux_web_api::static_imports(&String::from_utf8_lossy(bytes));
+            for specifier in &imports {
+                // (The page resolves the others with its import map.)
+                if ["/", "./", "../"]
+                    .iter()
+                    .any(|start| specifier.starts_with(start))
+                    && let Some(url) = join(specifier)
+                {
+                    self.start(
+                        &Key {
+                            url,
+                            cors: None,
+                            ..key.clone()
+                        },
+                        true,
+                    );
+                }
+            }
+            return Some(imports);
+        }
+        let _ = is_module;
+        None
     }
 }
 

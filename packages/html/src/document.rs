@@ -9,7 +9,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use bmux_web_fetch::Destination;
 
 use crate::assets::AssetLoader;
 use crate::console::{ConsoleBuffer, bounded};
@@ -18,8 +20,8 @@ use crate::models::{
     Activation, CellPoint, CellRect, ConsoleLevel, ConsoleMessage, Dirty, DispatchOutcome,
     ErrorKind, Focusable, FrameId, HtmlError, InputEvent, IslandId, IslandKind, IslandSource,
     LayoutSnapshot, LinkRegion, Modifiers, NodeId, PixelSize, PointerAction, PointerButton,
-    RasterImage, ScrollGranularity, ScrollRequest, SnapshotOffsets, SnapshotRequest, Viewport,
-    WindowEvent,
+    RasterImage, ScriptProgress, ScrollGranularity, ScrollRequest, SnapshotOffsets,
+    SnapshotRequest, Viewport, WindowEvent,
 };
 use crate::script::ScriptHooks;
 use crate::seams::{
@@ -43,9 +45,32 @@ const SCRIPT_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// The free memory each heap of the allocator may keep.
 #[cfg(any(feature = "native", feature = "scripts"))]
 const FREE_MEMORY_BYTES: usize = 4 * 1024 * 1024;
+/// How long the first layout waits for stylesheets that load beside the page: without them it
+/// would show what they hide, and all of it would move.
+const STYLE_WAIT: Duration = Duration::from_millis(1500);
+/// How long it then waits for scripts, so that a page whose scripts are quick is not shown
+/// before and after them.
+const SCRIPT_WAIT: Duration = Duration::from_millis(150);
+/// How long a tick goes on with the document's own scripts, before the host can show what they
+/// did (a script that takes longer goes on to its end).
+const SCRIPT_SLICE: Duration = Duration::from_millis(150);
 /// Rounds of script requests and `scroll` events per operation (listeners may scroll
 /// again).
 const SCROLL_EVENT_ROUNDS: usize = 8;
+
+/// How far a document is whose scripts, stylesheets and images load beside its page.
+#[derive(Debug, Default)]
+pub struct Loading {
+    /// Whether some of the document's scripts still wait for their turn, while the document is
+    /// shown already.
+    pub scripts_unfinished: bool,
+    /// The loads that had ended when the next of them had to wait for one; `None` if it can run.
+    pub scripts_wait_since: Option<u64>,
+    /// Whether the document was ready to be shown once.
+    pub has_started: bool,
+    /// The loads beside the page that had ended at the last tick.
+    pub seen_arrivals: u64,
+}
 
 /// Everything the worker thread owns for one document.
 pub struct Hosted {
@@ -80,6 +105,8 @@ pub struct Hosted {
     /// Whether the document's scripts still have to run (they run when the
     /// document is first laid out, or first used).
     pub scripts_pending: bool,
+    /// How far a document that loads beside its page is.
+    pub loading: Loading,
     /// A document rectangle to show that the host has not been told about yet (see
     /// [`DispatchOutcome::reveal`]).
     pub reveal: Option<CellRect>,
@@ -115,6 +142,7 @@ impl Hosted {
             dragging: None,
             hovered: None,
             scripts_pending: false,
+            loading: Loading::default(),
             reveal: None,
             repainted: false,
             frame_scope: None,
@@ -132,10 +160,64 @@ impl Hosted {
         if let Some(viewport) = viewport {
             self.script(|engine| engine.laid_out(viewport));
         }
+        if self.assets.loads_ahead() {
+            self.loading.scripts_unfinished = true;
+            self.start();
+            return;
+        }
         self.script(|engine| engine.run_document_scripts());
         // Scripts that were stopped do not keep the rest of the document away.
         crate::finish_parsing(self);
         process_requests(self);
+    }
+
+    /// Gives what loads beside the page a moment to come before the document is first shown,
+    /// and runs its scripts as they do.
+    fn start(&mut self) {
+        if std::mem::replace(&mut self.loading.has_started, true) || !self.assets.loads_ahead() {
+            return;
+        }
+        // simulation-safe: bounds how long the document's own thread waits for its host.
+        let mut until = Instant::now() + STYLE_WAIT;
+        let mut has_styles = false;
+        loop {
+            let seen = self.assets.arrivals();
+            if !has_styles && self.assets.outstanding(Destination::Style) == 0 {
+                has_styles = true;
+                until = Instant::now() + SCRIPT_WAIT;
+            }
+            self.go_on_with_scripts(until);
+            if has_styles && !self.loading.scripts_unfinished {
+                return;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || !self.assets.wait_for_arrival(seen, left) {
+                return;
+            }
+        }
+    }
+
+    /// Runs the document's scripts that can run, until `until`.
+    fn go_on_with_scripts(&mut self, until: Instant) {
+        if !self.scripts_can_go_on() {
+            return;
+        }
+        let seen = self.assets.arrivals();
+        let progress = self.script(|engine| engine.continue_document_scripts(Some(until)));
+        self.loading.scripts_unfinished = !matches!(progress, None | Some(ScriptProgress::Done));
+        self.loading.scripts_wait_since =
+            (progress == Some(ScriptProgress::Waiting)).then_some(seen);
+        // Scripts that were stopped do not keep the rest of the document away.
+        crate::finish_parsing(self);
+        process_requests(self);
+    }
+
+    fn scripts_can_go_on(&self) -> bool {
+        self.loading.scripts_unfinished
+            && self
+                .loading
+                .scripts_wait_since
+                .is_none_or(|seen| seen != self.assets.arrivals())
     }
 
     /// Report an engine diagnostic to the console.
@@ -201,6 +283,9 @@ impl Hosted {
     }
 
     fn drop_script(&mut self) {
+        self.loading.scripts_unfinished = false;
+        // (The rest of the document is there without them.)
+        self.page.borrow_mut().hold_parser(false);
         let engine = self.script.take();
         if let Some(engine) = &engine {
             self.peak_page_memory = engine.peak_page_memory();
@@ -419,6 +504,8 @@ impl Document {
         self.with_page(move |hosted| {
             #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
             let _tick = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Tick);
+            hosted.loading.seen_arrivals = hosted.assets.arrivals();
+            hosted.go_on_with_scripts(Instant::now() + SCRIPT_SLICE);
             let page = hosted.page.borrow_mut().tick(now);
             let scripted = hosted
                 .script(|engine| engine.tick(now))
@@ -594,6 +681,13 @@ impl Document {
     /// * The engine has crashed.
     pub fn next_wake(&self) -> Result<Option<Duration>, HtmlError> {
         self.with_page(|hosted| {
+            // Something came that the page goes on with.
+            if hosted.scripts_can_go_on()
+                || (hosted.loading.seen_arrivals != hosted.assets.arrivals()
+                    && hosted.page.borrow().needs_layout())
+            {
+                return Some(Duration::ZERO);
+            }
             hosted
                 .script
                 .as_ref()
@@ -602,7 +696,7 @@ impl Document {
         })
     }
 
-    /// Whether scripts wait for the network, for hosts that want a page to settle. A response
+    /// Whether scripts or the page's stylesheets wait for the network, for hosts that want a page to settle. A response
     /// that is read in pieces as it comes does not count, as it may have no end. Only requests
     /// through [`crate::NetworkHooks::streaming`] can be open when the document is asked.
     ///
@@ -611,9 +705,11 @@ impl Document {
     /// * The engine has crashed.
     pub fn is_loading(&self) -> Result<bool, HtmlError> {
         self.with_page(|hosted| {
-            hosted.script.as_ref().is_some_and(|engine| {
-                catch_unwind(AssertUnwindSafe(|| engine.is_loading())).unwrap_or(false)
-            })
+            hosted.loading.scripts_unfinished
+                || hosted.assets.outstanding(Destination::Style) > 0
+                || hosted.script.as_ref().is_some_and(|engine| {
+                    catch_unwind(AssertUnwindSafe(|| engine.is_loading())).unwrap_or(false)
+                })
         })
     }
 
@@ -626,9 +722,12 @@ impl Document {
     /// * The engine has crashed.
     pub fn is_receiving(&self) -> Result<bool, HtmlError> {
         self.with_page(|hosted| {
-            hosted.script.as_ref().is_some_and(|engine| {
-                catch_unwind(AssertUnwindSafe(|| engine.is_receiving())).unwrap_or(false)
-            })
+            hosted.loading.scripts_unfinished
+                || hosted.assets.outstanding(Destination::Style) > 0
+                || hosted.assets.outstanding(Destination::Image) > 0
+                || hosted.script.as_ref().is_some_and(|engine| {
+                    catch_unwind(AssertUnwindSafe(|| engine.is_receiving())).unwrap_or(false)
+                })
         })
     }
 
@@ -1302,6 +1401,7 @@ fn fresh_snapshot(hosted: &mut Hosted) -> Option<Arc<LayoutSnapshot>> {
 }
 
 fn layout(hosted: &mut Hosted, viewport: Viewport) -> Result<Arc<LayoutSnapshot>, HtmlError> {
+    hosted.start();
     let mut snapshot = hosted.page.borrow_mut().layout(viewport)?;
     if hosted.script.is_some() {
         // Resize events and observers may change the document; lay it out

@@ -1188,7 +1188,9 @@ impl<E: JsEngine> WebPlatform<E> {
             if !host.is_connected(node) {
                 continue;
             }
-            if !is_blocking && (!script_ready(&self.state, node) || host.holds_scripts()) {
+            // (An import map applies at once; a classic script could ask for styles.)
+            let is_held = classic && (!script_ready(&self.state, node) || host.holds_scripts());
+            if !is_blocking && is_held {
                 self.parser_waits_for = Some((node, classic));
                 return Ok(false);
             }

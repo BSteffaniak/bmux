@@ -1,0 +1,533 @@
+//! Documents whose stylesheets, scripts and images load beside the page
+//! (`NetworkHooks::spawn`): what is shown and run while some of them are not there.
+
+#![cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::poll_fn;
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
+
+use bmux_html::fetch::blocking::block_on;
+use bmux_html::fetch::body::BoxFuture;
+use bmux_html::fetch::headers::HeaderList;
+use bmux_html::fetch::transport::StreamingTransport;
+use bmux_html::fetch::{
+    BlockingTransport, HttpRequest, HttpResponse, NetworkError, NetworkErrorKind,
+};
+use bmux_html::models::{Dirty, LayoutSnapshot, NetworkPolicy, PagePolicy, ScriptPolicy, Viewport};
+use bmux_html::{Document, DocumentResponse, HtmlEngine, NetworkHooks};
+
+const BASE: &str = "https://page.test/";
+
+#[derive(Default)]
+struct State {
+    files: BTreeMap<String, String>,
+    /// What does not come until it is released.
+    held: BTreeSet<String>,
+    wakers: Vec<Waker>,
+    requests: Vec<String>,
+    /// Those that the page waited for.
+    blocking: Vec<String>,
+    open: usize,
+    most_open: usize,
+}
+
+/// A site that answers when the test says so.
+#[derive(Clone, Default)]
+struct Site(Arc<Mutex<State>>);
+
+fn respond(state: &State, url: &str) -> Result<HttpResponse, NetworkError> {
+    let path = url.strip_prefix(BASE).unwrap_or(url);
+    let body = state
+        .files
+        .get(path)
+        .ok_or_else(|| NetworkError::new(NetworkErrorKind::Transport, format!("no {path}")))?;
+    let mut headers = HeaderList::new();
+    headers.append("Access-Control-Allow-Origin", "*");
+    headers.append(
+        "Content-Type",
+        match path.rsplit('.').next() {
+            Some("js") => "text/javascript",
+            Some("css") => "text/css",
+            Some("svg") => "image/svg+xml",
+            _ => "text/plain",
+        },
+    );
+    Ok(HttpResponse::new(200, headers, body.clone().into_bytes()))
+}
+
+impl Site {
+    fn new(files: &[(&str, &str)], held: &[&str]) -> Self {
+        Self(Arc::new(Mutex::new(State {
+            files: files
+                .iter()
+                .map(|(path, body)| ((*path).to_string(), (*body).to_string()))
+                .collect(),
+            held: held.iter().map(ToString::to_string).collect(),
+            ..State::default()
+        })))
+    }
+
+    fn release(&self, path: &str) {
+        let mut state = self.0.lock().unwrap();
+        assert!(state.held.remove(path), "{path} is not held");
+        for waker in state.wakers.drain(..) {
+            waker.wake();
+        }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        let mut requests = self.0.lock().unwrap().requests.clone();
+        requests.sort();
+        requests
+    }
+
+    fn blocking(&self) -> Vec<String> {
+        self.0.lock().unwrap().blocking.clone()
+    }
+
+    fn note(&self, request: &HttpRequest) -> String {
+        let url = request.url.as_str().to_string();
+        let path = url.strip_prefix(BASE).unwrap_or(&url).to_string();
+        self.0.lock().unwrap().requests.push(path.clone());
+        path
+    }
+}
+
+impl StreamingTransport for Site {
+    fn open(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpResponse, NetworkError>> {
+        let site = self.clone();
+        let path = self.note(&request);
+        {
+            let mut state = self.0.lock().unwrap();
+            state.open += 1;
+            state.most_open = state.most_open.max(state.open);
+        }
+        Box::pin(poll_fn(move |cx| {
+            let mut state = site.0.lock().unwrap();
+            if state.held.contains(&path) {
+                state.wakers.push(cx.waker().clone());
+                return Poll::Pending;
+            }
+            state.open -= 1;
+            Poll::Ready(respond(&state, request.url.as_str()))
+        }))
+    }
+}
+
+impl BlockingTransport for Site {
+    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, NetworkError> {
+        let path = self.note(&request);
+        self.0.lock().unwrap().blocking.push(path);
+        let state = self.0.lock().unwrap();
+        respond(&state, request.url.as_str())
+    }
+}
+
+fn load(site: &Site, source: &str, ahead: bool, headers: &[(&str, &str)]) -> Document {
+    let hooks = NetworkHooks {
+        transport: Some(Arc::new(site.clone())),
+        streaming: Some(Arc::new(site.clone())),
+        spawn: ahead.then(|| {
+            Arc::new(|task: bmux_html::Task| {
+                std::thread::spawn(move || block_on(task));
+            }) as bmux_html::Spawn
+        }),
+        ..NetworkHooks::default()
+    };
+    HtmlEngine::native()
+        .with_network(hooks)
+        .load_response(
+            source,
+            Some(BASE),
+            PagePolicy {
+                script: ScriptPolicy::On,
+                network: NetworkPolicy::Allow {
+                    hosts: BTreeSet::new(),
+                },
+                ..PagePolicy::default()
+            },
+            &DocumentResponse::new(
+                200,
+                headers
+                    .iter()
+                    .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                    .collect(),
+            ),
+        )
+        .unwrap()
+}
+
+const VIEW: Viewport = Viewport::new(40, 10);
+
+fn text(document: &Document) -> String {
+    plain(&document.layout(VIEW))
+}
+
+/// The words shown, in order.
+fn plain(snapshot: &LayoutSnapshot) -> String {
+    let mut runs: Vec<_> = snapshot.runs.iter().collect();
+    runs.sort_by_key(|run| (run.origin.row, run.origin.col));
+    let words: Vec<&str> = runs.iter().map(|run| run.text.trim()).collect();
+    words.join(" ").trim().to_string()
+}
+
+/// Goes on until nothing of the page is loading (or `done`).
+fn settle(document: &Document, done: impl Fn(&Document) -> bool) {
+    let started = Instant::now();
+    let mut now = Duration::ZERO;
+    while !done(document) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "does not settle: {} {:?}",
+            log(document),
+            document.take_console()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        now += Duration::from_millis(2);
+        if document.tick(now).unwrap() != Dirty::CLEAN {
+            let _ = document.layout(VIEW);
+        }
+    }
+}
+
+fn is_quiet(document: &Document) -> bool {
+    !document.is_receiving().unwrap() && document.next_wake().unwrap().is_none()
+}
+
+fn log(document: &Document) -> String {
+    document.evaluate("(window.out || []).join(' ')").unwrap()
+}
+
+const LOG: &str = "<script>window.out=[];log=(x)=>out.push(x);\
+    for (const [t,n] of [[document,'readystatechange'],[document,'DOMContentLoaded'],[window,'load']])\
+    t.addEventListener(n,()=>log(n==='readystatechange'?document.readyState:n));</script>";
+
+#[test]
+fn the_document_is_shown_before_its_scripts_come() {
+    let site = Site::new(
+        &[(
+            "a.js",
+            "document.querySelector('p').textContent = 'changed'; log('a')",
+        )],
+        &["a.js"],
+    );
+    let document = load(
+        &site,
+        &format!("{LOG}<p>content</p><script defer src=a.js></script>"),
+        true,
+        &[],
+    );
+    let started = Instant::now();
+    assert_eq!(text(&document), "content");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(document.is_loading().unwrap());
+    assert_eq!(log(&document), "interactive");
+    // Nothing is due until something comes.
+    document.tick(Duration::from_millis(1)).unwrap();
+    text(&document);
+    assert_eq!(document.next_wake().unwrap(), None);
+    site.release("a.js");
+    settle(&document, is_quiet);
+    assert_eq!(text(&document), "changed");
+    assert_eq!(
+        log(&document),
+        "interactive a DOMContentLoaded complete load"
+    );
+    assert!(site.blocking().is_empty());
+}
+
+#[test]
+fn a_quick_page_runs_like_one_that_waits_for_each_script() {
+    let files = [
+        ("one.js", "log('one:' + document.currentScript.id)"),
+        ("defer.js", "log('defer')"),
+        ("async.js", "log('async')"),
+        (
+            "mod.js",
+            "import {b} from './b.js'; import 'bare'; log('mod' + b)",
+        ),
+        ("b.js", "import './c.js'; log('b'); export const b = 1;"),
+        ("c.js", "import './b.js'; log('c')"),
+        ("bare.js", "log('bare')"),
+        (
+            "head.js",
+            "log('head' + document.querySelectorAll('p').length)",
+        ),
+        ("site.css", "p { display: none }"),
+    ];
+    let source = format!(
+        "<link rel=stylesheet href=site.css>{LOG}<script src=head.js></script>\
+         <script type=module src=mod.js></script><script defer src=defer.js></script>\
+         <p>hidden</p><script id=x src=one.js></script>\
+         <script>document.write('<b>written</b>'); log('inline' + document.querySelectorAll('b').length)</script>\
+         <script async src=async.js></script>\
+         <script type=importmap>{{\"imports\":{{\"bare\":\"./bare.js\"}}}}</script>\
+         <script type=module>import './b.js'; log('inline module')</script><i>end</i>"
+    );
+    let results = [false, true].map(|ahead| {
+        let site = Site::new(&files, &[]);
+        let document = load(&site, &source, ahead, &[]);
+        text(&document);
+        settle(&document, is_quiet);
+        assert_eq!(site.blocking().is_empty(), ahead, "{:?}", site.blocking());
+        (log(&document), text(&document), site.requests())
+    });
+    assert!(results[0].0.contains("head0 one:x"), "{}", results[0].0);
+    assert_eq!(results[0].1, "written end");
+    // (Without an order of their own, `async` scripts may come at any time.)
+    let without = |log: &str| log.replace("async ", "");
+    assert_eq!(without(&results[0].0), without(&results[1].0));
+    assert_eq!(results[0].1, results[1].1);
+    assert_eq!(results[0].2, results[1].2);
+}
+
+#[test]
+fn modules_load_at_the_same_time_and_once() {
+    let mut files = vec![("entry.js".to_string(), String::new())];
+    for index in 0..12 {
+        files[0].1.push_str(&format!("import './m{index}.js';"));
+        files.push((
+            format!("m{index}.js"),
+            format!("import './shared.js'; log({index})"),
+        ));
+    }
+    files.push(("shared.js".to_string(), "log('shared')".to_string()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (&**a, &**b)).collect();
+    let held: Vec<String> = (0..12).map(|index| format!("m{index}.js")).collect();
+    let site = Site::new(&files, &held.iter().map(|path| &**path).collect::<Vec<_>>());
+    let document = load(
+        &site,
+        &format!("{LOG}<p>x</p><script type=module src=entry.js></script>"),
+        true,
+        &[],
+    );
+    assert_eq!(text(&document), "x");
+    assert_eq!(site.0.lock().unwrap().most_open, 12);
+    for path in &held {
+        site.release(path);
+    }
+    settle(&document, is_quiet);
+    assert!(log(&document).starts_with("interactive shared 0 1 2 3"));
+    assert_eq!(site.requests().len(), 14);
+    assert!(site.blocking().is_empty());
+}
+
+#[test]
+fn a_slow_stylesheet_does_not_hold_the_page_for_ever() {
+    let site = Site::new(
+        &[
+            ("slow.css", "@import 'more.css'; p { display: none }"),
+            ("more.css", "i { display: none }"),
+            (
+                "a.js",
+                "log(getComputedStyle(document.querySelector('p')).display)",
+            ),
+        ],
+        &["slow.css"],
+    );
+    let document = load(
+        &site,
+        &format!(
+            "<link rel=stylesheet href=slow.css>{LOG}<p>first</p><i>second</i><b>third</b>\
+             <script src=a.js></script>"
+        ),
+        true,
+        &[],
+    );
+    let started = Instant::now();
+    let shown = text(&document);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(document.is_loading().unwrap());
+    // Inline scripts wait for the styles, too, and the parser for them.
+    assert_eq!(shown, "");
+    site.release("slow.css");
+    settle(&document, is_quiet);
+    assert_eq!(text(&document), "third");
+    assert!(log(&document).starts_with("none"), "{}", log(&document));
+    assert!(site.blocking().is_empty());
+}
+
+#[test]
+fn without_scripts_a_page_is_shown_unstyled_when_its_stylesheet_is_slow() {
+    let site = Site::new(&[("slow.css", "p { display: none }")], &["slow.css"]);
+    let document = load(
+        &site,
+        "<link rel=stylesheet href=slow.css><p>first</p><b>second</b>",
+        true,
+        &[],
+    );
+    assert_eq!(text(&document), "first second");
+    site.release("slow.css");
+    settle(&document, is_quiet);
+    assert_eq!(text(&document), "second");
+}
+
+#[test]
+fn what_comes_before_a_blocking_script_is_shown() {
+    let site = Site::new(
+        &[(
+            "a.js",
+            "log(document.querySelectorAll('p').length); document.write('<p>written</p>')",
+        )],
+        &["a.js"],
+    );
+    let document = load(
+        &site,
+        &format!("{LOG}<p>before</p><script src=a.js></script><p>after</p>"),
+        true,
+        &[],
+    );
+    assert_eq!(text(&document), "before");
+    // Layouts and ticks meanwhile do not parse past the script.
+    document.tick(Duration::from_millis(1)).unwrap();
+    assert_eq!(text(&document), "before");
+    site.release("a.js");
+    settle(&document, is_quiet);
+    assert_eq!(
+        document.evaluate("document.body.textContent").unwrap(),
+        "beforewrittenafter"
+    );
+    assert_eq!(text(&document), "before written after");
+    assert!(log(&document).starts_with("1 "), "{}", log(&document));
+}
+
+/// An import map applies at once: the parser does not wait there for stylesheets, as it does at
+/// a classic script that could ask for styles.
+#[test]
+fn an_import_map_does_not_wait_for_stylesheets() {
+    let site = Site::new(
+        &[
+            ("slow.css", "p { color: red }"),
+            ("mapped.js", "export default 'mapped'"),
+        ],
+        &["slow.css"],
+    );
+    let document = load(
+        &site,
+        r#"<script type="importmap">{"imports": {"name": "./mapped.js"}}</script>
+           <link rel=stylesheet href=slow.css><p>shown</p><p id=p>-</p>
+           <script type=module>
+             import name from 'name';
+             document.getElementById('p').textContent = name;
+           </script>"#,
+        true,
+        &[],
+    );
+    assert_eq!(text(&document), "shown -");
+    site.release("slow.css");
+    settle(&document, |document| text(document) == "shown mapped");
+    assert_eq!(log(&document), "");
+}
+
+#[test]
+fn inserted_scripts_and_imports_wait_beside_the_page() {
+    let site = Site::new(
+        &[
+            ("a.js", "log('a')"),
+            ("b.js", "log('b')"),
+            ("c.js", "log('c')"),
+            ("lazy.js", "import './dep.js'; export const v = 'lazy'"),
+            ("dep.js", "log('dep')"),
+        ],
+        &["a.js", "dep.js"],
+    );
+    let document = load(
+        &site,
+        &format!(
+            "{LOG}<p>x</p><script>\
+             const add = (src, ordered) => {{ const s = document.createElement('script'); s.src = src;\
+               if (ordered) s.async = false; s.onload = () => log('loaded ' + src);\
+               s.onerror = () => log('failed ' + src); document.head.append(s); }};\
+             add('a.js', true); add('b.js', true); add('c.js'); add('none.js');\
+             import('./lazy.js').then((m) => log(m.v)); import('./none.js').catch((e) => log(e.name));\
+             log('after')</script>"
+        ),
+        true,
+        &[],
+    );
+    assert_eq!(text(&document), "x");
+    settle(&document, |document| {
+        let log = log(document);
+        log.contains("loaded c.js") && log.contains("TypeError") && log.contains("failed none.js")
+    });
+    let so_far = log(&document);
+    assert!(so_far.starts_with("after"), "{so_far}");
+    for word in ["loaded a.js", "loaded b.js", "dep", "lazy", "complete"] {
+        assert!(!so_far.contains(word), "{word} in {so_far}");
+    }
+    assert!(document.is_loading().unwrap());
+    site.release("dep.js");
+    settle(&document, |document| log(document).ends_with("dep lazy"));
+    site.release("a.js");
+    settle(&document, is_quiet);
+    let end = log(&document);
+    let place = |word: &str| end.find(word).unwrap_or_else(|| panic!("{word} in {end}"));
+    assert!(place(" a ") < place(" b "), "{end}");
+    assert!(place(" b ") < place("complete"), "{end}");
+    assert!(site.blocking().is_empty(), "{:?}", site.blocking());
+}
+
+#[test]
+fn images_take_their_place_when_they_come() {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='64'></svg>";
+    let site = Site::new(&[("a.svg", svg)], &["a.svg"]);
+    let document = load(&site, "<img src=a.svg alt=picture><p>below</p>", true, &[]);
+    let before = document.layout(VIEW);
+    assert_eq!(plain(&before), "below");
+    assert!(!document.is_loading().unwrap() && document.is_receiving().unwrap());
+    site.release("a.svg");
+    settle(&document, is_quiet);
+    let after = document.layout(VIEW);
+    assert!(after.runs[0].origin.row > before.runs[0].origin.row);
+    assert_eq!(site.requests(), ["a.svg"]);
+}
+
+#[test]
+fn policies_hold_for_what_loads_ahead() {
+    let site = Site::new(
+        &[("a.js", "log('a')"), ("b.js", "log('b')"), ("x.css", "p{}")],
+        &[],
+    );
+    let source = format!(
+        "<meta http-equiv=Content-Security-Policy content=\"style-src 'none'\">{LOG}\
+         <script>addEventListener('securitypolicyviolation',(e)=>log(e.blockedURI+e.effectiveDirective));</script>\
+         <link rel=stylesheet href=x.css><p>x</p><script src=a.js></script><script src=b.js></script>"
+    );
+    // Violations are reported as often as without.
+    let logs = [false, true].map(|ahead| {
+        let document = load(
+            &site,
+            &source,
+            ahead,
+            &[(
+                "Content-Security-Policy",
+                "script-src 'unsafe-inline' https://page.test/a.js",
+            )],
+        );
+        text(&document);
+        settle(&document, is_quiet);
+        let mut words: Vec<String> = log(&document).split(' ').map(str::to_string).collect();
+        words.sort();
+        words
+    });
+    assert_eq!(logs[0], logs[1]);
+    assert!(logs[0].contains(&"a".to_string()), "{logs:?}");
+    assert!(!site.requests().contains(&"b.js".to_string()));
+}
+
+#[test]
+fn a_closed_document_gives_up_its_loads() {
+    let site = Site::new(&[("a.js", "")], &["a.js"]);
+    let document = load(&site, "<p>x</p><script async src=a.js></script>", true, &[]);
+    text(&document);
+    let held = Arc::strong_count(&site.0);
+    document.close().unwrap();
+    let started = Instant::now();
+    while Arc::strong_count(&site.0) + 1 >= held {
+        assert!(started.elapsed() < Duration::from_secs(5), "still loads");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

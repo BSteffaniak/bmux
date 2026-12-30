@@ -57,6 +57,7 @@
 
 pub use bmux_html_models as models;
 
+mod ahead;
 mod assets;
 #[cfg(feature = "native")]
 mod cell_sheet;
@@ -95,6 +96,7 @@ mod text_metrics;
 
 use std::sync::Arc;
 
+pub use ahead::{Spawn, Task};
 pub use assets::{
     AssetLoader, AssetRequest, AssetResolver, DEFAULT_BASE, DocumentResponse, NetworkHooks,
     NoAssets, ScriptLocation, ScriptResponse,
@@ -335,6 +337,9 @@ impl HtmlEngine {
             Backend::Native => Document::host("native", move || {
                 let scripting =
                     cfg!(any(feature = "bmux_js", feature = "quickjs")) && assets.runs_scripts();
+                if assets.loads_ahead() {
+                    native::preload::scan(&source, &assets, scripting);
+                }
                 let page = native::NativePage::load(&source, assets.clone(), scripting);
                 let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
                 let mut hosted =
@@ -342,6 +347,9 @@ impl HtmlEngine {
                 #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
                 let frames: Option<quickjs::FramePages> = Some(std::rc::Rc::new(
                     |source: &str, assets: AssetLoader, scripting: bool, memory: u64| {
+                        if assets.loads_ahead() {
+                            native::preload::scan(source, &assets, scripting);
+                        }
                         let page = native::NativePage::load_within(
                             source,
                             assets.clone(),

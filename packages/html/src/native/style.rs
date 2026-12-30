@@ -19,6 +19,7 @@ use bmux_css::values::length::ComputedLengthPercentage;
 use bmux_dom::{Dom as Arena, ElementRef, NodeId as Id};
 use bmux_web_fetch::csp::{CspList, InlineType};
 
+use crate::ahead::Awaited;
 use crate::assets::AssetLoader;
 use crate::models::{CellPixels, ColorScheme};
 use bmux_paint::style::HOST_FOREGROUND;
@@ -301,6 +302,8 @@ pub struct Styles {
     sheets: Vec<(u64, Arc<Stylesheet>)>,
     /// Parsed linked stylesheets by URL, with whether they depend on the viewport.
     linked: BTreeMap<String, Option<(Arc<Stylesheet>, bool)>>,
+    /// The linked stylesheets that styles were made without.
+    awaited: Awaited,
     /// The DOM stylesheet version and adopted sheet generation the sheets were collected at.
     version: Option<(u64, u64)>,
     /// Parsed shadow tree sheets by text fingerprint.
@@ -494,6 +497,7 @@ impl Styles {
             cell_sheet: None,
             sheets: Vec::new(),
             linked: BTreeMap::new(),
+            awaited: Awaited::default(),
             version: None,
             scoped_parsed: BTreeMap::new(),
             viewport_dependent: false,
@@ -603,6 +607,9 @@ impl Styles {
             sheets_changed = true;
         }
         self.refresh_style_gate(assets);
+        if self.has_arrivals(assets) {
+            self.version = None;
+        }
         if self.version != Some((dom.sheet_version(), adopted.1)) {
             self.version = Some((dom.sheet_version(), adopted.1));
             sheets_changed |= self.collect_sheets(dom, assets);
@@ -815,10 +822,16 @@ impl Styles {
             .or_insert_with(|| assets.allows_inline_in(element, InlineType::Style, nonce, text))
     }
 
+    /// Whether linked stylesheets came that the styles were made without.
+    pub fn has_arrivals(&self, assets: &AssetLoader) -> bool {
+        self.awaited.is_due(|key| assets.is_here(key))
+    }
+
     /// Collect `<style>` and `<link rel=stylesheet>` sheets in document order. Returns whether
     /// they changed.
     fn collect_sheets(&mut self, dom: &Arena, assets: &AssetLoader) -> bool {
         let document = dom.document();
+        self.awaited.clear();
         let mut found: Vec<(u64, Arc<Stylesheet>)> = Vec::new();
         let mut dependent = false;
         let base = assets.document_base();
@@ -882,6 +895,20 @@ impl Styles {
                     };
                     let url = assets.resolve_href(&href);
                     let crossorigin = dom.get_attribute(node, "crossorigin");
+                    if !self.linked.contains_key(&url)
+                        && !assets.load_ahead(
+                            &url,
+                            bmux_web_fetch::Destination::Style,
+                            crossorigin.as_deref(),
+                        )
+                    {
+                        self.awaited.add(assets.awaited(
+                            &url,
+                            bmux_web_fetch::Destination::Style,
+                            crossorigin.as_deref(),
+                        ));
+                        continue;
+                    }
                     let sheet = self
                         .linked
                         .entry(url.clone())

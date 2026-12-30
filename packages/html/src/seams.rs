@@ -912,6 +912,13 @@ pub trait Page: StyleEngine + LayoutEngine {
         None
     }
 
+    /// Whether the scripts the parser is paused at wait for the network: until this is called
+    /// with `false`, a layout shows what is parsed so far instead of parsing on. The default
+    /// ignores it.
+    fn hold_parser(&mut self, is_held: bool) {
+        let _ = is_held;
+    }
+
     /// Insert markup at the paused parser's insertion point (`document.write` from a
     /// parser-inserted script). The default ignores it.
     fn parser_write(&mut self, markup: &str) {
@@ -1046,6 +1053,23 @@ pub trait ScriptEngine {
     ///
     /// * The engine stopped (a resource bound was exceeded or it failed).
     fn run_document_scripts(&mut self) -> Result<Dirty, HtmlError>;
+
+    /// [`Self::run_document_scripts`] in steps, for a document that loads its scripts beside
+    /// the page (see [`crate::NetworkHooks::spawn`]): runs those that can run without waiting
+    /// for the network, until `until` at most, in the same order. To be called again until it is
+    /// [`crate::models::ScriptProgress::Done`]. The default runs them all.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::run_document_scripts`].
+    fn continue_document_scripts(
+        &mut self,
+        until: Option<std::time::Instant>,
+    ) -> Result<crate::models::ScriptProgress, HtmlError> {
+        let _ = until;
+        self.run_document_scripts()
+            .map(|_| crate::models::ScriptProgress::Done)
+    }
 
     /// Evaluate a classic script and return its completion value as text.
     ///

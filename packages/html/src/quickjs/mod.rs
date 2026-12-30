@@ -16,7 +16,7 @@ pub mod sockets;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bmux_web_api::{
     BodyRead, FetchAnswer, FrameDocument, LoadedImage, PageRequests, Stopped, TextMetrics,
@@ -28,7 +28,7 @@ use crate::console::{ConsoleBuffer, bounded};
 use crate::models::{
     Activation, CellPoint, ConsoleLevel, ConsoleMessage, Dirty, DispatchFlags, DispatchInit,
     DispatchStep, ErrorKind, EventTargetId, HtmlError, ListenOptions, NodeId, NodeInit, PixelSize,
-    QualifiedAttribute, RasterImage, ResourceLimits, Viewport,
+    QualifiedAttribute, RasterImage, ResourceLimits, ScriptProgress, Viewport,
 };
 use crate::page_memory::{MemoryShare, PageMemory};
 use crate::script::ScriptHooks;
@@ -135,7 +135,7 @@ impl PageHost {
                 ..FrameSource::blank()
             }
         };
-        match self.assets.fetch_frame(&url) {
+        match self.waits.of(|| self.assets.fetch_frame(&url)) {
             Ok((url, bytes, response)) => match framing_allowed(&url, &response, ancestors) {
                 Ok(()) => FrameSource {
                     html: String::from_utf8_lossy(&bytes).into_owned(),
@@ -253,8 +253,28 @@ fn framing_allowed(
     }
 }
 
+/// Told how long a script had to wait for the network in one of the host's calls (shared by a
+/// page and its frames).
+#[derive(Clone, Default)]
+pub struct Waits(Rc<RefCell<Option<ExtendTurn>>>);
+
+type ExtendTurn = Rc<dyn Fn(Duration)>;
+
+impl Waits {
+    fn of<T>(&self, call: impl FnOnce() -> T) -> T {
+        let started = Instant::now();
+        let result = call();
+        let extend = self.0.borrow().clone();
+        if let Some(extend) = extend {
+            extend(started.elapsed());
+        }
+        result
+    }
+}
+
 /// The document as the web platform sees it.
 pub struct PageHost {
+    pub waits: Waits,
     pub page: SharedPage,
     pub assets: AssetLoader,
     pub hooks: ScriptHooks,
@@ -304,6 +324,10 @@ pub struct PageHost {
 }
 
 impl PageHost {
+    fn crossorigin(&self, node: NodeId) -> Option<String> {
+        self.page.borrow().attribute(node, "crossorigin")
+    }
+
     /// Show `page` (a frame's document) in the `<iframe>` `element`, under a new frame id
     /// (past `FrameId::MAX` frames a frame runs but does not show).
     fn show_frame(
@@ -970,7 +994,6 @@ impl WebHost for PageHost {
             )
         };
         let (scripts, opaque) = sandbox_flags(sandbox.as_deref());
-        let base = self.assets.base().to_string();
         // `srcdoc` wins over `src`; a frame with neither (or `about:blank`) is an empty
         // document. Both inherit the parent's origin and policies.
         let mut ancestors = vec![self.origin.clone()];
@@ -983,8 +1006,8 @@ impl WebHost for PageHost {
             response,
         } = self.frame_source(srcdoc, src, &ancestors, within);
         let opaque = opaque || refused;
-        let document_base = if inherit { base } else { url.clone() };
-        let assets = match self.assets.frame(&document_base, inherit, &response) {
+        let base = if inherit { self.assets.base() } else { &url };
+        let assets = match self.assets.frame(base, inherit, &response) {
             Ok(assets) => assets,
             Err(error) => {
                 self.log(
@@ -1015,6 +1038,7 @@ impl WebHost for PageHost {
             Rc::clone(self.network.crowded()),
         );
         let host = Rc::new(Self {
+            waits: self.waits.clone(),
             page,
             assets,
             hooks: self.hooks.clone(),
@@ -1149,9 +1173,42 @@ impl WebHost for PageHost {
     }
 
     fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
-        self.assets
-            .fetch_for(url, bmux_web_fetch::Destination::Script)
+        self.waits
+            .of(|| {
+                self.assets
+                    .fetch_for(url, bmux_web_fetch::Destination::Script)
+            })
             .map_err(|error| error.message)
+    }
+
+    fn load_script_ahead(&self, node: Option<NodeId>, url: &str, is_module: bool) -> bool {
+        let crossorigin = node.and_then(|node| self.crossorigin(node));
+        if is_module {
+            self.assets.load_module_ahead(url, crossorigin.as_deref())
+        } else {
+            self.assets.load_ahead(
+                url,
+                bmux_web_fetch::Destination::Script,
+                crossorigin.as_deref(),
+            )
+        }
+    }
+
+    fn imports_ahead(&self, node: Option<NodeId>, url: &str) -> Option<std::sync::Arc<[String]>> {
+        let crossorigin = node.and_then(|node| self.crossorigin(node));
+        self.assets.module_imports(url, crossorigin.as_deref())
+    }
+
+    fn holds_scripts(&self) -> bool {
+        self.assets.outstanding(bmux_web_fetch::Destination::Style) > 0
+    }
+
+    fn arrivals(&self) -> u64 {
+        self.assets.arrivals()
+    }
+
+    fn watch_waits(&self, extend: Rc<dyn Fn(Duration)>) {
+        *self.waits.0.borrow_mut() = Some(extend);
     }
 
     fn allows_inline_script(&self, node: NodeId, source: &str) -> bool {
@@ -1262,13 +1319,15 @@ impl WebHost for PageHost {
     }
 
     fn fetch_script_element(&self, node: NodeId, url: &str) -> Result<Vec<u8>, String> {
-        let crossorigin = self.page.borrow().attribute(node, "crossorigin");
-        self.assets
-            .fetch_element(
-                url,
-                bmux_web_fetch::Destination::Script,
-                crossorigin.as_deref(),
-            )
+        let crossorigin = self.crossorigin(node);
+        self.waits
+            .of(|| {
+                self.assets.fetch_element(
+                    url,
+                    bmux_web_fetch::Destination::Script,
+                    crossorigin.as_deref(),
+                )
+            })
             .map_err(|error| error.message)
     }
 
@@ -1280,7 +1339,9 @@ impl WebHost for PageHost {
         &self,
         request: &bmux_web_api::FetchRequest,
     ) -> Result<bmux_web_api::FetchResponse, String> {
-        let response = self.assets.fetch_script(&script_request(request))?;
+        let response = self
+            .waits
+            .of(|| self.assets.fetch_script(&script_request(request)))?;
         Ok(bmux_web_api::FetchResponse {
             response_type: response.response_type.to_string(),
             url: response.url,
@@ -1367,8 +1428,11 @@ impl WebHost for PageHost {
             });
         }
         let bytes = self
-            .assets
-            .fetch_for(url, bmux_web_fetch::Destination::Image)
+            .waits
+            .of(|| {
+                self.assets
+                    .fetch_for(url, bmux_web_fetch::Destination::Image)
+            })
             .map_err(|error| error.message)?;
         let image = decode_image(&bytes).ok_or("the image cannot be decoded")?;
         if !self.may_grow(image.rgba.len()) {
@@ -1745,6 +1809,7 @@ impl QuickJs {
         let network =
             requests::Requests::new(limits.max_asset_bytes, assets.wake_host(), Rc::default());
         let host = Rc::new(PageHost {
+            waits: Waits::default(),
             page,
             assets,
             hooks,
@@ -1831,6 +1896,26 @@ impl QuickJs {
 }
 
 impl QuickJs {
+    /// What follows a pass over the document's scripts, however far it came.
+    fn after_scripts(
+        &mut self,
+        progress: Result<ScriptProgress, Stopped>,
+    ) -> Result<ScriptProgress, HtmlError> {
+        crate::apply_document_metadata(
+            &*self.host.page.borrow(),
+            &self.host.assets,
+            crate::MetadataUntil::End,
+        );
+        let progress = progress.map_err(|error| stopped(&error))?;
+        // The document is shown as far as it is while its parser waits.
+        let is_parsing = self.host.is_parsing.get();
+        self.host.page.borrow_mut().hold_parser(is_parsing);
+        if progress == ScriptProgress::Done {
+            self.evaluate_quietly("__bmux.refreshEvalGuard()")?;
+        }
+        Ok(progress)
+    }
+
     fn evaluate_quietly(&mut self, source: &str) -> Result<String, HtmlError> {
         Ok(self
             .platform
@@ -1843,14 +1928,17 @@ impl QuickJs {
 impl ScriptEngine for QuickJs {
     fn run_document_scripts(&mut self) -> Result<Dirty, HtmlError> {
         let result = self.platform.run_document_scripts();
-        crate::apply_document_metadata(
-            &*self.host.page.borrow(),
-            &self.host.assets,
-            crate::MetadataUntil::End,
-        );
-        result.map_err(|error| stopped(&error))?;
-        self.evaluate_quietly("__bmux.refreshEvalGuard()")?;
+        self.after_scripts(result.map(|()| ScriptProgress::Done))?;
         Ok(Dirty::LAYOUT)
+    }
+
+    fn continue_document_scripts(
+        &mut self,
+        until: Option<Instant>,
+    ) -> Result<ScriptProgress, HtmlError> {
+        self.host.page.borrow_mut().hold_parser(false);
+        let result = self.platform.continue_document_scripts(until);
+        self.after_scripts(result)
     }
 
     fn evaluate(&mut self, source: &str) -> Result<String, HtmlError> {
