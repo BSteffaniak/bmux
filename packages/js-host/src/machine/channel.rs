@@ -170,7 +170,7 @@ mod windows {
     };
     use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
     use windows_sys::Win32::System::Pipes::{
-        CreatePipe, PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_WAIT, SetNamedPipeHandleState,
+        CreatePipe, PIPE_NOWAIT, PIPE_READMODE_BYTE, SetNamedPipeHandleState,
     };
 
     use super::{Channel, HANDLES, MODE, Messages};
@@ -232,10 +232,11 @@ mod windows {
         }
     }
 
-    /// Sets whether writing to `pipe` waits until there is room for all, or writes what there is
-    /// room for.
-    pub(in crate::machine) fn set_waiting(pipe: &PipeWriter, waits: bool) -> io::Result<()> {
-        let mode = PIPE_READMODE_BYTE | if waits { PIPE_WAIT } else { PIPE_NOWAIT };
+    /// From now on, writing to `pipe` does not wait: it writes what there is room for, which can be
+    /// nothing. (There is no way back while something is in the pipe: the system says that it is
+    /// busy.)
+    pub(in crate::machine) fn wait_no_longer(pipe: &PipeWriter) -> io::Result<()> {
+        let mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
         let (handle, none) = (pipe.as_raw_handle(), std::ptr::null());
         // SAFETY: `pipe` is open, and the call only reads `mode`.
         match unsafe { SetNamedPipeHandleState(handle, &raw const mode, none, none) } {
@@ -316,17 +317,23 @@ mod windows {
         #[test]
         fn what_there_is_room_for_is_written_at_once_and_survives_the_end() {
             let (mut reader, writer) = new_pipe().unwrap();
-            set_waiting(&writer, false).unwrap();
+            wait_no_longer(&writer).unwrap();
             let all = vec![7; 3 * SIZE as usize];
             assert_eq!((&writer).write(&all[..1000]).unwrap(), 1000);
             let more = (&writer).write(&all).unwrap();
             assert!(more < all.len(), "{more}");
-            set_waiting(&writer, true).unwrap();
-            let rest = std::thread::spawn(move || (&writer).write_all(&all[more..]));
+            // Full, it takes nothing, and that is no error.
+            let mut written = 1000 + more;
+            loop {
+                match (&writer).write(&all).unwrap() {
+                    0 => break,
+                    count => written += count,
+                }
+            }
+            drop(writer);
             let mut read = Vec::new();
             reader.read_to_end(&mut read).unwrap();
-            rest.join().unwrap().unwrap();
-            assert_eq!(read.len(), 1000 + 3 * SIZE as usize);
+            assert_eq!(read.len(), written);
         }
 
         #[test]
@@ -349,7 +356,7 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub(super) use windows::{open, set_waiting};
+pub(super) use windows::{open, wait_no_longer};
 
 #[cfg(all(test, unix))]
 mod tests {

@@ -91,9 +91,15 @@ fn nothing_waits_for_a_quiet_program() {
     check(
         "quiet",
         r#"
-const what = process.argv[2], LONG = 3000;
-if (what === "quiet") setTimeout(() => log(what, "ends", process.connected), LONG);
-else if (what === "deaf") { for (const until = Date.now() + LONG; Date.now() < until;); log(what, "ends"); }
+// These two live until who started them is known to be over.
+const what = process.argv[2], isOver = () => require("fs").existsSync(what.replace("-", "") + ".over");
+if (what === "quiet") {
+  const timer = setInterval(() => {
+    if (process.connected || !isOver()) return;
+    clearInterval(timer);
+    log(what, "ends");
+  }, 20);
+} else if (what === "deaf") { while (!isOver()); log(what, "ends"); }
 else if (what) {
   const c = fork(__filename, [what.slice(1)]);
   c.on("disconnect", () => log("disconnect", c.connected));
@@ -103,16 +109,16 @@ else if (what) {
   const next = ([what, ...rest]) => {
     if (!what) return;
     let text = "";
-    const start = Date.now(), c = cp.spawn(process.execPath, [__filename, what], { stdio: ["ignore", "pipe", "inherit"] });
+    const c = cp.spawn(process.execPath, [__filename, what], { stdio: ["ignore", "pipe", "inherit"], cwd: __dirname });
     c.stdout.on("data", (data) => { text += data; });
-    c.on("exit", (code) => log(code, Date.now() - start < 2500));
+    c.on("exit", (code) => { log(code); require("fs").writeFileSync(require("path").join(__dirname, what.slice(1) + ".over"), ""); });
     c.on("close", () => { log(text); next(rest); });
   };
   next(["-quiet", "-deaf"]);
 }
 "#,
-        "0 true\ndisconnect false\n-quiet is over\nquiet ends false\n\n\
-         0 true\ndisconnect false\n-deaf is over\ndeaf ends\n\n",
+        "0\ndisconnect false\n-quiet is over\nquiet ends\n\n\
+         0\ndisconnect false\n-deaf is over\ndeaf ends\n\n",
     );
 }
 

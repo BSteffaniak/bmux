@@ -222,6 +222,20 @@ impl Child {
     }
 }
 
+/// How often the thread of a full channel looks again at once, since who reads a large message is
+/// quick, and then after a pause.
+#[cfg(windows)]
+const QUICK: u32 = 200;
+
+/// The pause then, which grows: a program that never reads costs next to nothing.
+#[cfg(windows)]
+fn pause(tries: u32) {
+    match tries.checked_sub(QUICK) {
+        None => std::thread::yield_now(),
+        Some(more) => std::thread::sleep(Duration::from_millis(1 << more.min(3))),
+    }
+}
+
 /// This side of a pipe.
 enum Side {
     In(Arc<ChildStdin>),
@@ -273,20 +287,9 @@ impl Side {
     }
 
     /// Writes all of it.
-    fn write(&mut self, bytes: &[u8], quit: &AtomicBool) -> io::Result<()> {
+    fn write(&mut self, mut bytes: &[u8], quit: &AtomicBool) -> io::Result<()> {
         #[cfg(windows)]
-        if let Self::Writer(pipe) = self {
-            let pipe = Arc::clone(pipe);
-            // (If this fails, writing says why.)
-            let _ = super::channel::set_waiting(&pipe, true);
-            let written = self.write_all(bytes, quit);
-            let is_as_before = super::channel::set_waiting(&pipe, false);
-            return written.and(is_as_before);
-        }
-        self.write_all(bytes, quit)
-    }
-
-    fn write_all(&mut self, mut bytes: &[u8], quit: &AtomicBool) -> io::Result<()> {
+        let mut tries = 0;
         while !bytes.is_empty() {
             self.wait(quit, true)?;
             let written = match self {
@@ -298,8 +301,18 @@ impl Side {
                 _ => return Err(io::ErrorKind::Unsupported.into()),
             };
             match written {
+                // It is full, and nothing tells when there is room again.
+                #[cfg(windows)]
+                Ok(0) if matches!(self, Self::Writer(_)) => {
+                    pause(tries);
+                    tries = tries.saturating_add(1);
+                }
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(count) => bytes = bytes.get(count..).unwrap_or_default(),
+                Ok(count) => {
+                    bytes = bytes.get(count..).unwrap_or_default();
+                    #[cfg(windows)]
+                    (tries = 0);
+                }
                 Err(error) if is_passing(&error) => {}
                 Err(error) => return Err(error),
             }
@@ -396,7 +409,7 @@ impl Pipe {
             Side::Channel(socket) => Some(Direct::Channel(Arc::clone(socket))),
             // Else the last message before the end would be lost, which its thread has yet to write.
             #[cfg(windows)]
-            Side::Writer(pipe) if super::channel::set_waiting(pipe, false).is_ok() => {
+            Side::Writer(pipe) if super::channel::wait_no_longer(pipe).is_ok() => {
                 Some(Direct::Channel(Arc::clone(pipe)))
             }
             _ => None,
