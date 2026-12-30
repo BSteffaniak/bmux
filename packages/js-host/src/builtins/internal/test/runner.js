@@ -461,7 +461,8 @@
     #atEnd = [];
 
     // `tell(type, data)` gets what is told, and `ended()` is called after that.
-    constructor({ tell, ended = nothing, file = process.argv[1], names, skipped, only = false, timeout, concurrency = 1, isFile = false }) {
+    constructor({ tell, ended = nothing, file = process.argv[1], names, skipped, only = false, timeout, concurrency = 1, isFile = false, coverage }) {
+      if (coverage !== undefined) this.coverage = new (require("internal/test/coverage").Coverage)(coverage);
       this.#tell = tell;
       this.#ended = ended;
       this.names = names;
@@ -615,7 +616,17 @@
       if (!this.isFile) {
         for (const [word, count] of [["tests", counts.tests], ["suites", counts.suites], ["pass", counts.passed], ["fail", counts.failed], ["cancelled", counts.cancelled], ["skipped", counts.skipped], ["todo", counts.todo], ["duration_ms", duration]]) diagnostic(`${word} ${count}`);
       }
+      if (this.coverage !== undefined) {
+        const { summary, errors } = this.coverage.end();
+        for (const message of errors) {
+          process.exitCode = 1;
+          this.success = false;
+          this.tell("test:diagnostic", { nesting: 0, message, level: "error", ...place });
+        }
+        this.tell("test:coverage", { nesting: 0, summary });
+      }
       this.tell("test:summary", { success: this.success, counts, duration_ms: duration, file: this.file });
+      this.coverage?.close();
       await this.#ended(this.success);
     }
     // Somebody ends the program: tells what ran, and that nothing more does.

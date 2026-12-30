@@ -31,9 +31,9 @@ use args::{Cli, Program};
 use bmux_cli_output::printable;
 use bmux_config_composition::{AppDirs, Platform};
 use bmux_js_host::{
-    Access, Channel, Host, HostOptions, Limits, NativeSystem, Preload, Runner, Stop,
-    coverage_directory, inherited_test_options, inherited_watch, inherited_watch_file,
-    on_script_thread, usual_path,
+    Access, COVERAGE_VARIABLE, Channel, Host, HostOptions, Limits, NativeSystem, Preload, Runner,
+    Stop, coverage_directory, inherited_test_options, inherited_watch, inherited_watch_file,
+    is_coverage_variable, on_script_thread, usual_path,
 };
 use manager::Manager;
 use settings::Around;
@@ -338,6 +338,10 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     let watched_by = inherited_watch(&mut env).filter(|_| channel.is_some());
     let system = Rc::new(NativeSystem::new());
     let directory = directory();
+    // The runner counts by the same files, which go away after it if nobody asked for them.
+    let is_wanted = |node: &AsNode| node.tests.iter().any(|name| name == TEST_COVERAGE);
+    let reads_coverage = node.as_ref().is_some_and(is_wanted);
+    let own_coverage = reads_coverage.then(|| OwnCoverage::new(&mut env)).flatten();
     let coverage = coverage_directory(&mut env, &directory);
     let options = HostOptions {
         argv: script_arguments(program),
@@ -375,7 +379,8 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
     if matches!(program, Program::Inputs) {
         host.open_prompt();
     }
-    let result = host.check_coverage();
+    let result = host.check_coverage(reads_coverage);
+    let result = result.map_err(|stop| own_coverage.as_ref().map_or(stop, OwnCoverage::refused));
     let result = result.and_then(|()| host.preload(&node.preload));
     let result = result.and_then(|()| match program {
         // Node looks further than for this file.
@@ -409,9 +414,56 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         }
     });
     let code = host.finish(result);
+    drop(own_coverage);
     // The process ends next, which gives the heap back faster than freeing it does.
     std::mem::forget(host);
     code
+}
+
+/// The option for a table of what ran.
+const TEST_COVERAGE: &str = "--experimental-test-coverage";
+
+/// A directory for the files of the coverage, as long as this is there.
+struct OwnCoverage(PathBuf);
+
+impl OwnCoverage {
+    /// Makes it known in `env`, unless another one is.
+    fn new(env: &mut Vec<(String, String)>) -> Option<Self> {
+        if coverage_directory(&mut env.clone(), Path::new("")).is_some() {
+            return None;
+        }
+        env.retain(|(name, _)| !is_coverage_variable(name));
+        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let time = time.map_or(0, |time| time.as_nanos());
+        let name = format!("bmux-js-coverage-{}-{time}", std::process::id());
+        let own = usual_path(std::env::temp_dir()).join(name);
+        #[cfg_attr(windows, allow(unused_mut))] // Only Unix has something to set.
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        if let Err(error) = builder.create(&own) {
+            eprintln!("bmux js: no directory for the coverage: {error}");
+            return None;
+        }
+        env.push((COVERAGE_VARIABLE.to_string(), lossy(own.clone().into())));
+        Some(Self(own))
+    }
+
+    /// What a run is told that may not use it.
+    fn refused(&self) -> Stop {
+        let above = self.0.parent().unwrap_or(&self.0).display();
+        Stop::Error(format!(
+            "{TEST_COVERAGE}: this restricted run may not keep the counts in a directory in \
+             '{above}'. Name another one with {COVERAGE_VARIABLE}=DIRECTORY, and allow it with \
+             --allow-fs-read=DIRECTORY and --allow-fs-write=DIRECTORY"
+        ))
+    }
+}
+
+impl Drop for OwnCoverage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A file that is only open while something is added: macOS tells of a change when it is closed.

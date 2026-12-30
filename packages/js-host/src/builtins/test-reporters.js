@@ -69,6 +69,8 @@
           return data.message;
         case "test:watch:drained": return this.#ofFailed();
         case "test:watch:restarted": return `\nRestarted at ${new Date().toLocaleString()}\n`;
+        case "test:coverage":
+          return table(data.summary, process.stdout.columns, inColor).map((one) => `${indent(data.nesting)}${inColor("blue", "\u2139")} ${one}\n`).join("");
         case "test:interrupted":
           return `\n${inColor("yellow", "Interrupted while running:")}\n\n${data.tests.map((one) => `${indent(one.nesting)}\u26a0 ${one.name} (${near(one.file)}:${one.line}:${one.column})\n`).join("")}`;
         default: return "";
@@ -143,6 +145,9 @@
         case "test:stdout":
         case "test:stderr":
           for (const one of data.message.split(/\r?\n/)) if (one !== "") yield `# ${escaped(one)}\n`;
+          break;
+        case "test:coverage":
+          for (const one of table(data.summary)) yield `${deep(data.nesting)}# ${escaped(one)}\n`;
           break;
         case "test:interrupted":
           for (const { name, file, line: row, column } of data.tests) yield `# Interrupted while running: ${escaped(name)} at ${file}:${row}:${column}\n`;
@@ -239,8 +244,87 @@
     yield "</testsuites>\n";
   }
 
-  function lcov() {
-    throw require("internal/stand-ins").unavailable("test/reporters.lcov", ": nothing measures coverage. It");
+  // ---------- Coverage ----------
+
+  // The lines of the table of `summary`, which fits into `columns` if there are so many.
+  function table({ workingDirectory, files, totals }, columns, colored = (color, text) => text) {
+    // Files and directories by name, in the order of the files.
+    const tree = new Map();
+    for (const file of files) {
+      const parts = relative(workingDirectory, file.path).split(/[/\\]/);
+      let at = tree;
+      for (const part of parts.slice(0, -1)) {
+        if (!(at.get(part) instanceof Map)) at.set(part, new Map());
+        at = at.get(part);
+      }
+      at.set(parts.at(-1), file);
+    }
+    const rows = [];
+    const add = (all, depth) => {
+      for (const [name, one] of all) {
+        rows.push({ name, depth, one: one instanceof Map ? undefined : one });
+        if (one instanceof Map) add(one, depth + 1);
+      }
+    };
+    add(tree, 0);
+    const missed = ({ lines }) => {
+      const ranges = [];
+      for (const { line, count } of lines) {
+        if (count > 0) continue;
+        if (ranges.at(-1)?.[1] === line - 1) ranges.at(-1)[1] = line;
+        else ranges.push([line, line]);
+      }
+      return ranges.map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(" ");
+    };
+    const HEAD = ["line %", "branch %", "funcs %"], LAST = "uncovered lines", ALL = "all files";
+    const most = (all) => all.reduce((one, other) => Math.max(one, other), 0);
+    for (const row of rows) row.missed = row.one === undefined ? "" : missed(row.one);
+    // What is between the name and the last column.
+    const between = HEAD.reduce((sum, one) => sum + one.length + 3, 3);
+    let last = Math.max(LAST.length, most(rows.map((row) => row.missed.length)));
+    let first = Math.max(ALL.length, most(rows.map(({ name }) => name.length)) + most(rows.map(({ depth }) => depth)));
+    let width = first + between + last + 1;
+    if (columns > 0) {
+      const half = Math.floor(columns / 2);
+      first = Math.min(first, Math.max(half - 1, Math.min(half, columns - 36 - last)));
+      width = Math.min(first + between + last + 1, columns - 2);
+      last = Math.max(1, Math.min(last, columns - 2 - first - between - 1));
+    }
+    const cut = (text, most) => (text.length > most ? `${text.slice(0, most - 1)}\u2026` : text);
+    const line = (name, values, rest) => {
+      // The name has the color of the lines.
+      const cells = [[name.padEnd(first), values[0]], ...values.map((one, i) => [(typeof one === "number" ? one.toFixed(2) : one ?? "").padStart(HEAD[i].length), one])];
+      return `${cells.map(([text, one]) => (typeof one === "number" ? colored(shade(one), text) : text)).join(" | ")} | ${cut(rest, last)}`;
+    };
+    const shade = (percent) => (percent > 90 ? "green" : percent > 50 ? "yellow" : "red");
+    const of = (one) => [one?.coveredLinePercent, one?.coveredBranchPercent, one?.coveredFunctionPercent];
+    const rule = "-".repeat(Math.max(width, 0));
+    const inTree = ({ name, depth }) => `${" ".repeat(depth)}${name.length > first - depth ? `\u2026${name.slice(name.length - Math.max(first - depth - 1, 0))}` : name}`;
+    return [
+      "start of coverage report", rule, line("file", HEAD, LAST), rule,
+      ...rows.map((row) => line(inTree(row), of(row.one), row.missed)),
+      rule, line(ALL, of(totals), ""), rule, "end of coverage report",
+    ];
+  }
+
+  // The format of the tool of that name.
+  async function* lcov(source) {
+    yield "TN:\n";
+    for await (const { type, data } of source) {
+      if (type !== "test:coverage") continue;
+      const { files, workingDirectory } = data.summary;
+      for (const file of files) {
+        const { functions, branches, lines } = file, nameOf = ({ name }, i) => name || `anonymous_${i}`;
+        yield `${[
+          `SF:${relative(workingDirectory, file.path)}`,
+          ...functions.map((one, i) => `FN:${one.line},${nameOf(one, i)}`), ...functions.map((one, i) => `FNDA:${one.count},${nameOf(one, i)}`),
+          `FNF:${file.totalFunctionCount}`, `FNH:${file.coveredFunctionCount}`,
+          ...branches.map((one, i) => `BRDA:${one.line},${i},0,${one.count}`), `BRF:${file.totalBranchCount}`, `BRH:${file.coveredBranchCount}`,
+          ...lines.map((one) => `DA:${one.line},${one.count}`), `LH:${file.coveredLineCount}`, `LF:${file.totalLineCount}`,
+          "end_of_record",
+        ].join("\n")}\n`;
+      }
+    }
   }
   return { dot, junit, lcov, spec, tap };
 })

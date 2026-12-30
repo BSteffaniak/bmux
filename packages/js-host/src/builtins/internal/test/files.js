@@ -53,13 +53,14 @@
     }
     #start(file) {
       const { cwd, execArgv, argv, env, passedOn, workers, signal, loaded } = this.#options;
+      const { coverage } = this.harness;
       const worker = workers.indexOf(undefined) < 0 ? workers.length : workers.indexOf(undefined);
       workers[worker] = this;
       return new Promise((resolve, reject) => {
         const reader = new Reader((type, data) => this.#take(type, data, file), (message) => this.#put("test:stdout", { file, message }));
         const child = this.#child = spawn(process.execPath, [...execArgv, file, ...argv], {
           cwd, stdio: loaded === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", "ipc"],
-          env: { ...(loaded === undefined ? env : watching().variables(env)), NODE_TEST_CONTEXT: "child-v8", NODE_TEST_WORKER_ID: `${worker + 1}`, BMUX_JS_TEST: ["--test-file", "", ...passedOn.flat()].join("\x1f") },
+          env: { ...(loaded === undefined ? env : watching().variables(env)), ...coverage?.variables, NODE_TEST_CONTEXT: "child-v8", NODE_TEST_WORKER_ID: `${worker + 1}`, BMUX_JS_TEST: ["--test-file", "", ...passedOn.flat()].join("\x1f") },
         });
         if (loaded !== undefined) child.on("message", (message) => loaded(file, watching().filesIn(message)));
         child.stdout.on("data", (bytes) => reader.take(bytes));
@@ -142,6 +143,12 @@
     value.forEach((one, i) => { wantString(one, `${name}[${i}]`); });
     return value;
   };
+  // One pattern or several; none are as if there was no list.
+  function toGlobs(value, name) {
+    if (value === undefined || value === null) return undefined;
+    const all = toList(isArray(value) ? value : [value], name);
+    return all.length > 0 ? all : undefined;
+  }
   function wantShard(shard) {
     wantObject(shard, "options.shard");
     wantInteger(shard.total, "options.shard.total", 1);
@@ -150,7 +157,7 @@
   }
   function wantOptions(options) {
     wantObject(options, "options");
-    const { files, watch, concurrency, isolation = "process", only, forceExit, setup, signal, timeout, shard, coverage, globalSetupPath, rerunFailuresFilePath, env, cwd } = options;
+    const { files, watch, concurrency, isolation = "process", only, forceExit, setup, signal, timeout, shard, coverage, lineCoverage, branchCoverage, functionCoverage, coverageIncludeGlobs, coverageExcludeGlobs, globalSetupPath, rerunFailuresFilePath, env, cwd } = options;
     if (files !== undefined && !isArray(files)) throw invalidType("options.files", "Array", files);
     if (watch !== undefined) wantBoolean(watch, "options.watch");
     if (concurrency !== undefined && concurrency !== null && typeof concurrency !== "boolean") {
@@ -159,6 +166,8 @@
     }
     wantOneOf(isolation, "options.isolation", ["process", "none"]);
     for (const [name, value] of [["only", only], ["forceExit", forceExit], ["coverage", coverage]]) if (value !== undefined) wantBoolean(value, `options.${name}`);
+    for (const [name, value] of [["lineCoverage", lineCoverage], ["branchCoverage", branchCoverage], ["functionCoverage", functionCoverage]]) if (value !== undefined) wantNumber(value, `options.${name}`, 0, 100);
+    for (const [name, value] of [["coverageIncludeGlobs", coverageIncludeGlobs], ["coverageExcludeGlobs", coverageExcludeGlobs]]) toGlobs(value, `options.${name}`);
     if (setup !== undefined && setup !== null) wantFunction(setup, "options.setup");
     wantSignal(signal, "options.signal");
     if (timeout !== undefined && timeout !== null && timeout !== Infinity) wantNumber(timeout, "options.timeout", 0, 2 ** 31 - 1);
@@ -166,7 +175,7 @@
     if (env !== undefined) wantObject(env, "options.env");
     if (shard !== undefined && shard !== null) wantShard(shard);
     const { unavailable } = require("internal/stand-ins");
-    for (const [name, value] of [["watch\" and \"isolation", watch && isolation === "none"], ["coverage", coverage], ["rerunFailuresFilePath", rerunFailuresFilePath]]) {
+    for (const [name, value] of [["watch\" and \"isolation", watch && isolation === "none"], ["rerunFailuresFilePath", rerunFailuresFilePath]]) {
       if (value) throw unavailable("test.run", ` with "${name}"`);
     }
     if (globalSetupPath !== undefined) wantString(globalSetupPath, "options.globalSetupPath");
@@ -177,8 +186,12 @@
     const names = given.toPatterns(options.testNamePatterns, "options.testNamePatterns");
     const skipped = given.toPatterns(options.testSkipPatterns, "options.testSkipPatterns");
     const stream = new TestsStream();
-    const { only = false, timeout } = options;
-    start({ ...options, names, skipped, only, timeout: timeout ?? undefined }, {
+    const { only = false, timeout, lineCoverage: line = 0, branchCoverage: branch = 0, functionCoverage = 0 } = options;
+    const coverage = options.coverage ? {
+      cwd: options.cwd ?? process.cwd(), include: toGlobs(options.coverageIncludeGlobs), exclude: toGlobs(options.coverageExcludeGlobs),
+      thresholds: { line, branch, function: functionCoverage },
+    } : undefined;
+    start({ ...options, coverage, names, skipped, only, timeout: timeout ?? undefined }, {
       tell: (type, data) => stream.tell(type, data),
       ended: () => stream.end(),
       ready: options.setup ? Promise.resolve(stream).then(options.setup) : undefined,
@@ -190,7 +203,7 @@
 
   // Runs what `options` say, and tells `report` of it. Returns the function that ends it early.
   function start(options, report) {
-    const { names, skipped, only, timeout, signal, isolation = "process", concurrency = true, forceExit = false, shard, globalSetupPath: setup, cwd = process.cwd(), watch = false } = options;
+    const { names, skipped, only, timeout, signal, isolation = "process", concurrency = true, forceExit = false, shard, globalSetupPath: setup, cwd = process.cwd(), watch = false, coverage } = options;
     const isApart = isolation === "process";
     if (isApart && process.env.NODE_TEST_CONTEXT !== undefined) {
       process.emitWarning("node:test run() is being called recursively within a test file. skipping running files.");
@@ -210,7 +223,7 @@
     function harnessOf(first, ended) {
       const harness = new Harness({
         ...report, ended, names: isApart ? [] : names, skipped: isApart ? [] : skipped, only: !isApart && only, timeout: isApart ? undefined : timeout,
-        file: path.resolve(cwd, first ?? ""),
+        file: path.resolve(cwd, first ?? ""), coverage,
       });
       if (isApart) harness.root.concurrency = concurrency === true ? Math.max(natives.parallelism() - 1, 1) : Number(concurrency) || 1;
       return harness;
@@ -351,12 +364,16 @@
   function command(patterns) {
     const shard = given.shard();
     if (shard !== undefined) wantShard(shard);
-    const { ready, tell, ended } = toReporters();
+    const coverage = given.coverage();
+    // Reporters are none of what the tests load.
+    if (coverage !== undefined) natives.pauseCoverage(true);
+    const { ready, tell, ended } = toReporters(), goOn = () => natives.pauseCoverage(false);
+    if (coverage !== undefined) ready.then(goOn, goOn);
     let stop;
     try {
       stop = start({
         globPatterns: patterns, names: given.names(), skipped: given.skipped(), only: given.only, timeout: given.timeout, isolation: given.isolation,
-        concurrency: given.concurrency ?? true, forceExit: given.forceExit, shard, globalSetupPath: given.setup, watch: given.watch,
+        concurrency: given.concurrency ?? true, forceExit: given.forceExit, shard, globalSetupPath: given.setup, watch: given.watch, coverage,
       }, {
         tell, ready,
         ended(success) {
@@ -379,5 +396,5 @@
       });
     }
   }
-  return { command, run };
+  return { PATTERNS, command, run };
 })

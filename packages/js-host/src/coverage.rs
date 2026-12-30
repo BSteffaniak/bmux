@@ -41,24 +41,49 @@ pub fn is_variable(name: &str) -> bool {
 pub struct Counting {
     /// Nowhere without one, or once a script said so.
     directory: Cell<Option<PathBuf>>,
+    /// The engine counts, whether or not it goes anywhere.
+    counts: Cell<bool>,
     /// The time in the name of its last file.
     last: Cell<u128>,
     /// The name of the script that is compiled next, if the host wrote it in place of a file.
     ours: Rc<RefCell<Option<String>>>,
+    /// Nothing is counted that is compiled now.
+    is_paused: Rc<Cell<bool>>,
 }
 
 impl Counting {
     /// Has `rt` count what is in files, if there is a directory for it.
     pub fn new(rt: &mut Runtime, directory: Option<PathBuf>) -> Self {
         let own = Self::default();
-        if directory.is_some() {
-            let ours = Rc::clone(&own.ours);
+        if let Some(directory) = directory {
+            own.start(rt, directory);
+        }
+        own
+    }
+
+    /// Has `rt` count from now on what is in files, of the scripts that it did not compile yet.
+    pub fn start(&self, rt: &mut Runtime, directory: PathBuf) {
+        if self.counts.replace(true) {
+            rt.reset_coverage();
+        } else {
+            let (ours, is_paused) = (Rc::clone(&self.ours), Rc::clone(&self.is_paused));
             rt.count_coverage(move |name| {
-                ours.borrow().as_deref() != Some(name) && url_of(name).is_some()
+                let is_left_out = is_paused.get() || ours.borrow().as_deref() == Some(name);
+                !is_left_out && url_of(name).is_some()
             });
         }
-        own.directory.set(directory);
-        own
+        self.directory.set(Some(directory));
+    }
+
+    pub fn directory(&self) -> Option<PathBuf> {
+        let directory = self.directory.take();
+        self.directory.set(directory.clone());
+        directory
+    }
+
+    /// Leaves out what is compiled from now on, or no more.
+    pub fn pause(&self, is_paused: bool) {
+        self.is_paused.set(is_paused);
     }
 
     /// Notes what is compiled next, and whether the host wrote it.
@@ -162,12 +187,13 @@ fn report(scripts: &[ScriptCoverage], time: f64) -> String {
 }
 
 impl Host {
-    /// Looks whether the script may write the files of its coverage, if it has to.
+    /// Looks whether the script may write the files of its coverage, if it has to, and read them,
+    /// if it `reads` them.
     ///
     /// # Errors
     ///
     /// * It may not, which its end would be late to say.
-    pub fn check_coverage(&self) -> Result<(), Stop> {
+    pub fn check_coverage(&self, reads: bool) -> Result<(), Stop> {
         let counting = &self.state.counting;
         let Some(directory) = counting.directory.take() else {
             return Ok(());
@@ -175,6 +201,10 @@ impl Host {
         let machine = &self.state.machine;
         if let Err(why) = machine.may_write(&directory.join("coverage.json")) {
             let text = format!("{VARIABLE}: the coverage cannot be written. {why}");
+            return Err(Stop::Error(text));
+        }
+        if reads && let Err(why) = machine.kind(&directory) {
+            let text = format!("{VARIABLE}: the coverage cannot be read. {why}");
             return Err(Stop::Error(text));
         }
         counting.directory.set(Some(directory));

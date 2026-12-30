@@ -43,7 +43,9 @@ mod works;
 pub use access::{Access, Permissions, Place, Ports};
 pub use bmux_js_resolve::FileKind;
 pub use completion::Completion;
-pub use coverage::coverage_directory;
+pub use coverage::{
+    VARIABLE as COVERAGE_VARIABLE, coverage_directory, is_variable as is_coverage_variable,
+};
 pub use host::{Host, HostOptions, Limits, SCRIPT_STACK_BYTES, Stop, on_script_thread};
 pub use machine::channel::Channel;
 pub use machine::signals::Signals;

@@ -1,0 +1,1374 @@
+### one process, all kinds
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+function f(x) { return x ? 1 : 2; }
+function g(x) {
+  if (x) {
+    return 1;
+  }
+  return 2;
+}
+const h = () => 1; const i = function () {
+  return 3;
+};
+[1, 2].map((x) => x);
+[1, 2].map((x) => {
+  if (x > 5) return 1;
+  return 2;
+});
+for (let i = 0; i < 3; i++) {
+  g(0);
+}
+class A { a = 1; static b = 2; get c() { return 1; } #d() {} }
+try { throw 1; } catch { f(1); }
+module.exports = { f, g };
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### two processes with other branches
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  if (x === 1) {
+    return 1;
+  } else if (x === 2) {
+    return 2;
+  }
+  if (x === 3) return 3;
+  return 2;
+}
+=== a.test.js
+require("./a.js")(1);
+=== b.test.js
+require("./a.js")(2);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### two processes with parts that overlap
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  if (x > 1) {
+    x--;
+    if (x > 1) {
+      x--;
+      if (x > 1) {
+        x--;
+      }
+      x--;
+    }
+    x--;
+  }
+  return 2;
+}
+=== a.test.js
+require("./a.js")(1); require("./a.js")(1);
+=== b.test.js
+require("./a.js")(2); require("./a.js")(2); require("./a.js")(2);
+=== c.test.js
+require("./a.js")(3);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### a function that runs in one of two
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  if (x) {
+    return 1;
+  }
+  return 2;
+};
+function h() {
+  return 1;
+}
+=== a.test.js
+require("./a.js")(1);
+=== b.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### the other way around
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  if (x) {
+    return 1;
+  }
+  return 2;
+};
+=== a.test.js
+require("./a.js");
+=== b.test.js
+require("./a.js")(1);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### same branch in both
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  if (x) {
+    return 1;
+  }
+  for (const y of [1, 2, 3]) {
+    x++;
+  }
+  return 2;
+};
+=== a.test.js
+require("./a.js")(0);
+=== b.test.js
+require("./a.js")(0);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### comments
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+/* node:coverage disable */
+function a() { return 1; }
+/* node:coverage enable */
+function b() {
+  return 1; /* node:coverage ignore next */
+}
+// node:coverage disable
+function c() {}
+// node:coverage enable
+function d(x) {
+  if (x) {
+    /* node:coverage ignore next 2 */
+    return 1;
+  }
+  /* node:coverage ignore next */
+  if (!x) { return 1; }
+
+  /* node:coverage ignore next 1000 */
+  return 2;
+}
+/*node:coverage disable*/
+function e() {}
+/*   node:coverage enable   */
+function f() {}
+/* node:coverage disable */ function g() {}
+function h() {}
+d(0);
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### lines
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+function a() {
+
+
+}
+function b() {  }
+
+   function c() {
+     return 1;
+   }   
+function d(x) { if (x) { return 1; } return 2; } function e() {
+}
+
+d(0);
+=== b.js
+function a() { return 1; }
+=== c.js
+
+=== d.js
+=== e.js
+	function a() {
+	}
+#!x
+=== f.js
+#!/usr/bin/env node
+function a() {
+  return 1;
+}
+=== a.test.js
+require("./a.js");require("./b.js");require("./c.js");require("./d.js");try{require("./e.js")}catch{};require("./f.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### covered parts that are in one only
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  for (let i = 0; i < x; i++) {
+    x + 1;
+  }
+  while (x-- > 3) {
+    x + 1;
+  }
+};
+=== a.test.js
+require("./a.js")(1);
+=== b.test.js
+require("./a.js")(5);
+=== c.test.js
+require("./a.js")(7);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### half overlaps
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  switch (x) {
+    case 1:
+      x++;
+    case 2:
+      x++;
+      break;
+    case 3:
+      x++;
+    case 4:
+      x++;
+    default:
+      x++;
+  }
+  if (x > 5) return 1;
+  x++;
+  if (x > 4) return 1;
+  x++;
+};
+=== a.test.js
+require("./a.js")(1);
+=== b.test.js
+require("./a.js")(3);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### two of three uncovered in one
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  if (x) {
+    if (x > 1) {
+      x++;
+    }
+    if (x > 2) {
+      x++;
+    }
+  }
+  x++;
+};
+=== a.test.js
+require("./a.js")(1);
+=== b.test.js
+require("./a.js")(0);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### two of three uncovered in one, the other first
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  if (x) {
+    if (x > 1) {
+      x++;
+    }
+    if (x > 2) {
+      x++;
+    }
+  }
+  x++;
+};
+=== a.test.js
+require("./a.js")(0);
+=== b.test.js
+require("./a.js")(1);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### a branch covered in one within an uncovered of the other
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+module.exports = function g(x) {
+  if (x) {
+    for (const y of [1, 2, 3]) {
+      x++;
+      if (y === 5) {
+        x++;
+      }
+    }
+  }
+  x++;
+};
+=== a.test.js
+require("./a.js")(0);
+=== b.test.js
+require("./a.js")(1);
+=== c.test.js
+require("./a.js")(1);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### comment forms
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+function z() {}
+/*node:coverage disable*/
+function a() {}
+/*   node:coverage   enable   */
+function b() {}
+/* node:coverage enable */
+function c() {}
+/* node:coverage disable */ /* node:coverage enable */
+function d() {}
+/* node:coverage ignore next 0 */
+function e() {}
+/* node:coverage ignore next 1.5 */
+function f() {}
+function g() {}
+/* node:coverage ignore next -2 */
+function h() {}
+function i() {}
+/* node:coverage ignore next2 */
+function j() {}
+/* node:coverage ignore next  2 */
+function k() {}
+function l() {}
+/* node:coverage ignore next */ function m() {}
+function n() {}
+/* node:coverage ignore next 3 */
+/* node:coverage ignore next */
+function o() {}
+function p() {}
+function q() {}
+/* node:coverage ignore next */
+/* node:coverage disable */
+function r() {}
+/* node:coverage enable */ function s() {}
+function t() {}
+const x = "/* node:coverage disable */";
+function u() {}
+/* node:coverage disabled */
+function v() {}
+/* node:coverage enable */ /* node:coverage disable */
+function w() {}
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### ignored branches
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+function f(x) {
+  /* node:coverage ignore next 3 */
+  if (x) {
+    return 1;
+  }
+  /* node:coverage ignore next 2 */
+  if (x > 1) {
+    return 2;
+  }
+  /* node:coverage disable */
+  if (x > 2) {
+    return 3;
+  }
+  /* node:coverage enable */
+  if (x > 3) {
+    /* node:coverage ignore next */
+    return 3;
+  }
+}
+/* node:coverage ignore next 4 */
+function g(x) { return x ? 1 : 2;
+  return 1;
+}
+
+/* node:coverage ignore next */
+function h(x) { return x ? 1 : 2;
+  return 1;
+}
+f(0); g(0); h(0);
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### no lines
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+/* node:coverage disable */
+function f() {}
+/* node:coverage enable */
+=== b.js
+/* node:coverage disable */ function f() {}
+=== a.test.js
+require("./a.js"); require("./b.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### other names
+--test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=*.js
+=== z.js
+1
+=== b/a.js
+1
+=== a.js
+1
+=== B.js
+1
+=== a.test.js
+require("./z.js"); require("./b/a.js"); require("./a.js"); require("./B.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### all that are found by themselves
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+1
+=== test/helper.js
+1
+=== lib/test/deep.js
+1
+=== test-x.js
+1
+=== x_test.js
+1
+=== x-test.js
+1
+=== x.test.cjs
+1
+=== test.js
+require("./a.js"); for (const x of ["./test/helper.js", "./lib/test/deep.js", "./test-x.js", "./x_test.js", "./x-test.js", "./x.test.cjs", "./tests/a.js", "./__tests__/a.js", "./x.spec.js", "./node_modules/y/a.js", "./lib/node_modules/y/a.js", "../0out.js"]) require(x);
+=== tests/a.js
+1
+=== __tests__/a.js
+1
+=== x.spec.js
+1
+=== node_modules/y/a.js
+1
+=== lib/node_modules/y/a.js
+1
+=== ../0out.js
+1
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### include all
+--test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=**
+=== a.js
+1
+=== node_modules/y/a.js
+1
+=== ../0out.js
+1
+=== a.test.js
+require("./a.js"); require("./node_modules/y/a.js"); require("../0out.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### exclude one
+--test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-exclude=a.js
+=== a.js
+1
+=== b.js
+1
+=== node_modules/y/a.js
+1
+=== a.test.js
+require("./a.js"); require("./node_modules/y/a.js"); require("./b.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### both
+--test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-exclude=**/b.js --test-coverage-include=**/*.js
+=== a.js
+1
+=== b.js
+1
+=== c/b.js
+1
+=== a.test.js
+require("./a.js"); require("./b.js"); require("./c/b.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### absolute
+--test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=/**/b.js
+=== a.js
+1
+=== b.js
+1
+=== a.test.js
+require("./a.js"); require("./b.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### dots
+--test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=./b.js --test-coverage-include=c/../a.js --test-coverage-include=d
+=== a.js
+1
+=== b.js
+1
+=== d/a.js
+1
+=== .e.js
+1
+=== a.test.js
+require("./a.js"); require("./b.js"); require("./d/a.js"); require("./.e.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### dots two
+--test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=*.js --test-coverage-include=d/*
+=== a.js
+1
+=== .e.js
+1
+=== d/.e.js
+1
+=== a.test.js
+require("./a.js"); require("./.e.js");require("./d/.e.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### gone
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+require("fs").unlinkSync(__filename);
+=== b.js
+require("fs").writeFileSync(__filename, "1");
+function x() {
+}
+=== a.test.js
+require("./a.js"); require("./b.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### ignore next forms
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+/* node:coverage ignore next 0 */
+function a() {}
+/* node:coverage ignore next 1.5 */
+function b() {}
+function c() {}
+/* node:coverage ignore next -2 */
+function d() {}
+function e() {}
+/* node:coverage ignore next2 */
+function f() {}
+/* node:coverage ignore next  2 */
+function g() {}
+function h() {}
+/* node:coverage ignore next */ function i() {}
+function j() {}
+/* node:coverage ignore next 3 */
+/* node:coverage ignore next */
+function k() {}
+function l() {}
+function m() {}
+/* node:coverage ignore next 02 */
+function n() {}
+function o() {}
+function p() {}
+/* node:coverage ignore next line */
+function q() {}
+/* node:coverage ignore  next */
+function r() {}
+/*  node:coverage ignore next */
+function s() {}
+/* node:coverage ignore next*/
+function t() {}
+/* node:coverage ignore next 2*/
+function u() {}
+function v() {}
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### ignore and disable
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+/* node:coverage ignore next 2 */
+/* node:coverage disable */
+function b() {}
+function c() {}
+function d() {}
+/* node:coverage enable */
+function e() {}
+/* node:coverage ignore next 3 */
+function f() {}
+/* node:coverage disable */
+function g() {}
+function h() {}
+function i() {}
+/* node:coverage enable */
+/* node:coverage disable */
+/* node:coverage ignore next 2 */
+/* node:coverage enable */
+function j() {}
+function k() {}
+/* node:coverage  disable */
+function l() {}
+/* node:coverage enable */
+/*	node:coverage disable */
+function m() {}
+/* node:coverage enable */
+/* node:coverage disable  */
+function n() {}
+/* node:coverage enable */
+/* node:coverage disable */
+function o() {}
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### order
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== b.js
+1
+=== a.js
+1
+=== A.js
+1
+=== c/a.js
+1
+=== a/b.js
+1
+=== a.b/c.js
+1
+=== a-b/c.js
+1
+=== _.js
+1
+=== 10.js
+1
+=== 9.js
+1
+=== é.js
+1
+=== e.js
+1
+=== f.js
+1
+=== b.test.js
+for (const x of ["b", "a", "A", "c/a", "a/b", "a.b/c", "a-b/c", "_", "10", "9", "é", "e", "f"]) require("./" + x);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### workers
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+const { Worker, isMainThread } = require("worker_threads");
+function f(x) {
+  return x ? 1 : 2;
+}
+f(isMainThread);
+if (isMainThread) new Worker(__filename);
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### children of tests
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+function f(x) {
+  return x ? 1 : 2;
+}
+f(process.argv[2]);
+=== a.test.js
+require("child_process").execFileSync(process.execPath, [__dirname + "/a.js", "1"]);
+=== b.test.js
+const { test } = require("node:test"); test("x", () => { require("./a.js"); });
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### failing
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+function f(x) {
+  return x ? 1 : 2;
+}
+throw 1;
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### several functions at one place, and odd ends
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+const a = { b() {}, get c() { return 1; }, ["d"]: () => {} }; a.c;
+class B { static #x = () => 1; y = 1; static { B.#x(); } }; new B();
+const c = (x = () => 1) => x(); c();
+const d = [1, 2, 3].filter((x) => x > 1)
+  .map((x) => x);
+async function e() { await 1; await 2; return 3; }
+e();
+function* g() { yield 1;
+  yield 2;
+  yield 3;
+}
+g().next();
+label: { if (a) break label; c(); }
+switch (a) { case 1: c(); break; case a: c(); }
+a && a.c || c();
+a.b?.() ?? c();
+try { c(); } catch { c(); } finally { c(); }
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### no code at all
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.test.js
+require("node:test");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### nothing but modules
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== node_modules/y/index.js
+1
+=== a.test.js
+require("y");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### lines of other ends
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.test.js
+for (const x of ["a", "b", "c", "d", "e"]) require("./" + x);
+=== e.js
+"use strict";
+var x; function a() {
+return 1; } function b() {
+  return 1; }
+
+var y;
+=== a.js
+function a() {
+  return 1;
+}
+
+function b() {
+  return 1;
+}
+=== b.js
+function a() {  return 1;}function b() {
+  return 1;
+}
+=== c.js
+function a() {   return 1; } function b() {
+  return 1;
+}== d.js
+﻿function a() {
+  return 1;
+}
+
+
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### lf cr
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+function a() {  return 1;}function b() {
+  return 1;
+}
+var x;
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### lf cr crlf
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+function a() {
+  return 1;
+}
+
+function b() {
+  return 1;
+}
+
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### separators
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+function a() {   return 1; } function b() {
+  return 1;
+}
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### mark
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+﻿
+function a() {
+  return 1;
+}
+
+
+function b() {
+}
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### wide
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+const a = '😀é';
+function b() {
+}
+=== a.test.js
+require("./a.js");
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### empty
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== a.js
+=== b.js
+
+
+=== c.js
+
+=== d.js
+ 
+=== e.js
+// x
+=== a.test.js
+for (const x of ["a", "b", "c", "d", "e"]) require("./" + x);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### map
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== src/a.ts
+// first
+export function f(x: number) {
+  if (x) {
+    return 1;
+  }
+  return 2;
+}
+export function g() {
+  return 1;
+}
+=== dist/a.js
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.f = f;
+exports.g = g;
+// first
+function f(x) {
+    if (x) {
+        return 1;
+    }
+    return 2;
+}
+function g() {
+    return 1;
+}
+//# sourceMappingURL=a.js.map
+=== dist/a.js.map
+{"version":3,"file":"a.js","sourceRoot":"","sources":["../src/a.ts"],"names":[],"mappings":""}
+=== a.test.js
+require("./dist/a.js").f(1);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### all reporters and limits
+--test --experimental-test-coverage --test-reporter=spec
+--test --experimental-test-coverage --test-reporter=tap
+--test --experimental-test-coverage --test-reporter=lcov
+--test --experimental-test-coverage --test-reporter=dot
+--test --experimental-test-coverage --test-reporter=spec --test-coverage-lines=90 --test-coverage-branches=85 --test-coverage-functions=100
+--test --experimental-test-coverage --test-reporter=tap --test-coverage-lines=82 --test-coverage-branches=81.9 --test-coverage-functions=x --test-coverage-include=src/**
+--test --experimental-test-coverage --test-reporter=spec --test-coverage-exclude=src/deep/** --test-coverage-exclude=test/**
+--test --experimental-test-coverage --test-reporter=spec --test-isolation=none
+--experimental-test-coverage --test-reporter=spec test/a.test.js
+--experimental-test-coverage test/no-tests.js
+run.mjs
+=== node_modules/m/index.js
+module.exports = () => 1;
+=== src/a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js
+module.exports = 1;
+=== src/a.js
+// A file with a bit of everything.
+function used(x) {
+  if (x > 1) {
+    return "big";
+  } else {
+    return "small";
+  }
+}
+
+function unused() {
+  return 1;
+}
+
+const both = (x) => x ? 1 : 2;
+
+/* node:coverage disable */
+function ignored() {
+  return 2;
+}
+/* node:coverage enable */
+
+/* node:coverage ignore next */
+function next() { return 3; }
+
+/* node:coverage ignore next 3 */
+function three() {
+  return 3;
+}
+class A {
+  constructor() { this.a = 1; }
+  never() {
+    return 5;
+  }
+}
+new A();
+module.exports = { used, both };
+=== src/deep/b.mjs
+export function whole() { return 1; }
+export const other = () => {
+  return 2;
+};
+=== src/deep/c.ts
+export function typed(a: number): number {
+  if (a > 5) {
+    return a as number;
+  }
+  return 0;
+}
+=== src/never-loaded.js
+function n() {}
+=== test/a.test.js
+const { test } = require("node:test"); const { used, both } = require("../src/a.js"); require("m"); require("../src/a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js");
+test("one", () => { used(5); both(1); });
+test("two", async () => { const b = await import("../src/deep/b.mjs"); b.whole(); });
+=== test/b.test.mjs
+import { test } from "node:test"; import { typed } from "../src/deep/c.ts"; import a from "../src/a.js";
+test("three", () => { typed(1); a.used(0); });
+=== test/no-tests.js
+console.log(1);
+=== run.mjs
+import { run } from "node:test"; import { resolve } from "node:path";
+const files = [resolve("test/a.test.js")], coverage = true, coverageExcludeGlobs = ["*.mjs", "test/**"];
+async function go(name, options) {
+  console.log("##", name);
+  try {
+    for await (const { type, data } of run({ files, coverageExcludeGlobs, ...options })) {
+      if (type === "test:diagnostic" && /Error/.test(data.message)) console.log(data.message, data.level);
+      if (type === "test:coverage") console.log(data.nesting, Object.keys(data).join(), JSON.stringify(data.summary.thresholds), JSON.stringify(data.summary.totals), data.summary.files.map((one) => one.path.split("/").at(-1)).join());
+      if (type === "test:summary") console.log(data.success);
+    }
+  } catch (e) { console.log(e.name, e.code, e.message); }
+  console.log("exit", process.exitCode);
+}
+await go("plain", { coverage });
+await go("again", { coverage });
+await go("off", { coverage: false, lineCoverage: 100, coverageIncludeGlobs: 5 });
+await go("limits", { coverage, lineCoverage: 90, branchCoverage: 10, functionCoverage: 99 });
+await go("patterns", { coverage, coverageIncludeGlobs: "src/**", coverageExcludeGlobs: ["src/deep/**"] });
+await go("empty", { coverage, coverageIncludeGlobs: [] });
+await go("env", { coverage, env: { PATH: process.env.PATH } });
+for (const wrong of [{ coverageIncludeGlobs: 5 }, { coverageExcludeGlobs: [5] }, { lineCoverage: 101 }, { lineCoverage: "5" }, { branchCoverage: -1 }, { functionCoverage: null }, { coverage: 1 }]) await go("wrong", { coverage, ...wrong });

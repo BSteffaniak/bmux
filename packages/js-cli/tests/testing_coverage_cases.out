@@ -1,0 +1,824 @@
+### one process, all kinds
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 21 11 10 18 7 5 85.71428571428571 63.63636363636363 50
+  f@1:1 g@2:3 h@8:0 i@8:0 @11:2 @12:2 <instance_members_initializer>@19:0 <static_initializer>@19:1 get c@19:0 #d@19:0
+  1:1 16:3 1:1 1:0 2:3 3:0 11:2 12:2 13:0 19:0 19:1
+  1:1 2:3 3:3 4:0 5:0 6:3 7:3 8:1 9:0 10:1 11:1 12:1 13:2 14:2 15:1 16:1 17:3 18:3 19:1 20:1 21:1
+{"totals":{"totalLineCount":21,"totalBranchCount":11,"totalFunctionCount":10,"coveredLineCount":18,"coveredBranchCount":7,"coveredFunctionCount":5,"coveredLinePercent":85.71428571428571,"coveredBranchPercent":63.63636363636363,"coveredFunctionPercent":50},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### two processes with other branches
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 9 3 1 7 2 1 77.77777777777779 66.66666666666666 100
+  g@1:2
+  1:2 1:2 6:0
+  1:2 2:2 3:2 4:2 5:2 6:2 7:0 8:0 9:2
+{"totals":{"totalLineCount":9,"totalBranchCount":3,"totalFunctionCount":1,"coveredLineCount":7,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":77.77777777777779,"coveredBranchPercent":66.66666666666666,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### two processes with parts that overlap
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 14 3 1 12 2 1 85.71428571428571 66.66666666666666 100
+  g@1:6
+  1:3 1:6 6:0
+  1:3 2:6 3:6 4:6 5:6 6:6 7:0 8:0 9:6 10:6 11:6 12:6 13:6 14:6
+{"totals":{"totalLineCount":14,"totalBranchCount":3,"totalFunctionCount":1,"coveredLineCount":12,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":85.71428571428571,"coveredBranchPercent":66.66666666666666,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### a function that runs in one of two
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 9 3 2 5 2 1 55.55555555555556 66.66666666666666 50
+  g@1:1 h@7:0
+  1:2 1:1 4:0
+  1:2 2:1 3:1 4:1 5:0 6:2 7:0 8:0 9:0
+{"totals":{"totalLineCount":9,"totalBranchCount":3,"totalFunctionCount":2,"coveredLineCount":5,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":55.55555555555556,"coveredBranchPercent":66.66666666666666,"coveredFunctionPercent":50},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### the other way around
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 6 3 1 5 2 1 83.33333333333334 66.66666666666666 100
+  g@1:1
+  1:2 1:1 4:0
+  1:2 2:1 3:1 4:1 5:0 6:2
+{"totals":{"totalLineCount":6,"totalBranchCount":3,"totalFunctionCount":1,"coveredLineCount":5,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":83.33333333333334,"coveredBranchPercent":66.66666666666666,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### same branch in both
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 9 4 1 7 3 1 77.77777777777779 75 100
+  g@1:6
+  1:2 1:2 5:6 2:0
+  1:2 2:2 3:0 4:0 5:2 6:6 7:6 8:2 9:2
+{"totals":{"totalLineCount":9,"totalBranchCount":4,"totalFunctionCount":1,"coveredLineCount":7,"coveredBranchCount":3,"coveredFunctionCount":1,"coveredLinePercent":77.77777777777779,"coveredBranchPercent":75,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### comments
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 27 4 8 21 2 6 77.77777777777779 50 75
+  a@2:0 b@4:0 c@8:0 d@10:1 e@22:0 f@24:0 g@25:0 h@26:0
+  1:1 10:1 11:0 16:0
+  1:1 4:0 5:0 7:1 8:0 9:1 10:1 11:1 12:0 15:1 17:0 18:0
+{"totals":{"totalLineCount":27,"totalBranchCount":4,"totalFunctionCount":8,"coveredLineCount":21,"coveredBranchCount":2,"coveredFunctionCount":6,"coveredLinePercent":77.77777777777779,"coveredBranchPercent":50,"coveredFunctionPercent":75},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### lines
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 13 3 5 6 2 1 46.15384615384615 66.66666666666666 20
+  a@1:0 b@5:0 c@7:0 d@10:1 e@10:0
+  1:1 10:1 10:0
+  1:0 2:0 3:0 4:0 5:0 6:1 7:1 8:0 9:1 10:1 11:0 12:1 13:1
+b.js 1 1 1 0 1 0 0 100 0
+  a@1:0
+  1:1
+  1:0
+f.js 4 1 1 1 1 0 25 100 0
+  a@2:0
+  1:1
+  1:1 2:0 3:0 4:0
+{"totals":{"totalLineCount":18,"totalBranchCount":5,"totalFunctionCount":7,"coveredLineCount":7,"coveredBranchCount":4,"coveredFunctionCount":1,"coveredLinePercent":38.88888888888889,"coveredBranchPercent":80,"coveredFunctionPercent":14.285714285714285},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### covered parts that are in one only
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 8 4 1 8 4 1 100 100 100
+  g@1:12
+  1:3 1:3 2:12 5:6
+  1:3 2:3 3:12 4:12 5:3 6:6 7:6 8:3
+{"totals":{"totalLineCount":8,"totalBranchCount":4,"totalFunctionCount":1,"coveredLineCount":8,"coveredBranchCount":4,"coveredFunctionCount":1,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### half overlaps
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 19 3 1 19 2 1 100 66.66666666666666 100
+  g@1:2
+  1:2 1:2 17:0
+  1:2 2:2 3:2 4:2 5:2 6:2 7:2 8:2 9:2 10:2 11:2 12:2 13:2 14:2 15:2 16:2 17:2 18:2 19:2
+{"totals":{"totalLineCount":19,"totalBranchCount":3,"totalFunctionCount":1,"coveredLineCount":19,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":100,"coveredBranchPercent":66.66666666666666,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### two of three uncovered in one
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 11 4 1 7 2 1 63.63636363636363 50 100
+  g@1:2
+  1:2 1:2 3:0 6:0
+  1:2 2:2 3:2 4:0 5:0 6:2 7:0 8:0 9:2 10:2 11:2
+{"totals":{"totalLineCount":11,"totalBranchCount":4,"totalFunctionCount":1,"coveredLineCount":7,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":63.63636363636363,"coveredBranchPercent":50,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### two of three uncovered in one, the other first
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 11 4 1 7 2 1 63.63636363636363 50 100
+  g@1:2
+  1:2 1:2 3:0 6:0
+  1:2 2:2 3:2 4:0 5:0 6:2 7:0 8:0 9:2 10:2 11:2
+{"totals":{"totalLineCount":11,"totalBranchCount":4,"totalFunctionCount":1,"coveredLineCount":7,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":63.63636363636363,"coveredBranchPercent":50,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### a branch covered in one within an uncovered of the other
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 11 4 1 9 3 1 81.81818181818183 75 100
+  g@1:6
+  1:3 1:3 3:6 5:0
+  1:3 2:3 3:3 4:6 5:6 6:0 7:0 8:6 9:3 10:3 11:3
+{"totals":{"totalLineCount":11,"totalBranchCount":4,"totalFunctionCount":1,"coveredLineCount":9,"coveredBranchCount":3,"coveredFunctionCount":1,"coveredLinePercent":81.81818181818183,"coveredBranchPercent":75,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### comment forms
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 40 1 24 34 1 18 85 100 75
+  z@1:0 a@3:0 b@5:0 c@7:0 d@9:0 e@11:0 f@13:0 g@14:0 h@16:0 i@17:0 j@19:0 k@21:0 l@22:0 m@23:0 n@24:0 o@27:0 p@28:0 q@29:0 r@32:0 s@33:0 t@34:0 u@36:0 v@38:0 w@40:0
+  1:1
+  1:0 2:1 3:0 4:1 5:0 6:1 7:0 8:1 34:0 35:1 40:0
+{"totals":{"totalLineCount":40,"totalBranchCount":1,"totalFunctionCount":24,"coveredLineCount":34,"coveredBranchCount":1,"coveredFunctionCount":18,"coveredLinePercent":85,"coveredBranchPercent":100,"coveredFunctionPercent":75},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### ignored branches
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 29 12 3 25 9 3 86.20689655172413 75 100
+  f@1:1 g@21:1 h@26:1
+  1:1 1:1 3:0 7:0 11:0 15:0 21:1 21:0 21:0 26:1 26:0 26:0
+  1:1 2:1 6:1 9:0 10:1 15:1 16:0 18:0 19:1 20:1 25:1 27:0 28:1 29:1
+{"totals":{"totalLineCount":29,"totalBranchCount":12,"totalFunctionCount":3,"coveredLineCount":25,"coveredBranchCount":9,"coveredFunctionCount":3,"coveredLinePercent":86.20689655172413,"coveredBranchPercent":75,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### no lines
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 3 1 1 3 1 1 100 100 100
+  f@2:0
+  1:1
+  1:1
+b.js 1 1 1 1 1 0 100 100 0
+  f@1:0
+  1:1
+  1:1
+{"totals":{"totalLineCount":4,"totalBranchCount":2,"totalFunctionCount":2,"coveredLineCount":4,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":50},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### other names
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=*.js
+a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+B.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+z.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":3,"totalBranchCount":3,"totalFunctionCount":0,"coveredLineCount":3,"coveredBranchCount":3,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### all that are found by themselves
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+../0out.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+__tests__/a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+tests/a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+x.spec.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":5,"totalBranchCount":5,"totalFunctionCount":0,"coveredLineCount":5,"coveredBranchCount":5,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### include all
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=**
+../0out.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+node_modules/y/a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":3,"totalBranchCount":3,"totalFunctionCount":0,"coveredLineCount":3,"coveredBranchCount":3,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### exclude one
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-exclude=a.js
+a.test.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+b.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":2,"totalBranchCount":2,"totalFunctionCount":0,"coveredLineCount":2,"coveredBranchCount":2,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### both
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-exclude=**/b.js --test-coverage-include=**/*.js
+a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+a.test.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":2,"totalBranchCount":2,"totalFunctionCount":0,"coveredLineCount":2,"coveredBranchCount":2,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### absolute
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=/**/b.js
+b.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":1,"totalBranchCount":1,"totalFunctionCount":0,"coveredLineCount":1,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### dots
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=./b.js --test-coverage-include=c/../a.js --test-coverage-include=d
+a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":1,"totalBranchCount":1,"totalFunctionCount":0,"coveredLineCount":1,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### dots two
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs --test-coverage-include=*.js --test-coverage-include=d/*
+a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":1,"totalBranchCount":1,"totalFunctionCount":0,"coveredLineCount":1,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### gone
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+b.js 1 1 1 1 1 1 100 100 100
+  x@undefined:0
+  1:1
+  1:1
+{"totals":{"totalLineCount":1,"totalBranchCount":1,"totalFunctionCount":1,"coveredLineCount":1,"coveredBranchCount":1,"coveredFunctionCount":1,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### ignore next forms
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 35 1 22 19 1 5 54.285714285714285 100 22.727272727272727
+  a@2:0 b@4:0 c@5:0 d@7:0 e@8:0 f@10:0 g@12:0 h@13:0 i@14:0 j@15:0 k@18:0 l@19:0 m@20:0 n@22:0 o@23:0 p@24:0 q@26:0 r@28:0 s@30:0 t@32:0 u@34:0 v@35:0
+  1:1
+  1:1 2:0 3:1 4:0 5:0 6:1 7:0 8:0 9:1 10:0 11:1 12:0 13:0 14:1 16:1 20:0 21:1 24:0 25:1 26:0 27:1 28:0 29:1 30:0 31:1 32:0 33:1 34:0 35:0
+{"totals":{"totalLineCount":35,"totalBranchCount":1,"totalFunctionCount":22,"coveredLineCount":19,"coveredBranchCount":1,"coveredFunctionCount":5,"coveredLinePercent":54.285714285714285,"coveredBranchPercent":100,"coveredFunctionPercent":22.727272727272727},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### ignore and disable
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 30 1 14 24 1 8 80 100 57.14285714285714
+  b@3:0 c@4:0 d@5:0 e@7:0 f@9:0 g@11:0 h@12:0 i@13:0 j@18:0 k@19:0 l@21:0 m@24:0 n@27:0 o@30:0
+  1:1
+  1:1 7:0 8:1 15:1 18:0 19:0 20:1 21:0 22:1 23:1 24:0 25:1 26:1 27:0 28:1 29:1
+{"totals":{"totalLineCount":30,"totalBranchCount":1,"totalFunctionCount":14,"coveredLineCount":24,"coveredBranchCount":1,"coveredFunctionCount":8,"coveredLinePercent":80,"coveredBranchPercent":100,"coveredFunctionPercent":57.14285714285714},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### order
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+_.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+10.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+9.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+a-b/c.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+a.b/c.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+A.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+a/b.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+b.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+c/a.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+e.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+é.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+f.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":13,"totalBranchCount":13,"totalFunctionCount":0,"coveredLineCount":13,"coveredBranchCount":13,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### workers
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 6 2 1 6 2 1 100 100 100
+  f@2:2
+  1:2 2:2
+  1:2 2:2 3:2 4:2 5:2 6:2
+{"totals":{"totalLineCount":6,"totalBranchCount":2,"totalFunctionCount":1,"coveredLineCount":6,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### children of tests
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 4 2 1 4 2 1 100 100 100
+  f@1:2
+  1:2 1:2
+  1:2 2:2 3:2 4:2
+{"totals":{"totalLineCount":4,"totalBranchCount":2,"totalFunctionCount":1,"coveredLineCount":4,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### failing
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 4 1 1 1 1 0 25 100 0
+  f@1:0
+  1:1
+  1:0 2:0 3:0 4:1
+{"totals":{"totalLineCount":4,"totalBranchCount":1,"totalFunctionCount":1,"coveredLineCount":1,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":25,"coveredBranchPercent":100,"coveredFunctionPercent":0},"thresholds":{"line":0,"branch":0,"function":0}}
+[1]
+### several functions at one place, and odd ends
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 17 17 12 15 12 11 88.23529411764706 70.58823529411765 91.66666666666666
+  b@1:1 get c@1:2 a@1:0 <static_initializer>@2:1 #x@2:1 <instance_members_initializer>@2:1 c@3:5 x@3:5 @4:3 @5:2 e@6:1 g@8:1
+  1:1 13:0 14:0 15:0 17:0 1:1 1:2 2:1 2:1 2:1 3:5 3:5 4:3 5:2 6:1 8:1 8:0
+  1:1 2:1 3:1 4:1 5:1 6:1 7:1 8:1 9:0 10:0 11:1 12:1 13:1 14:1 15:1 16:1 17:1
+{"totals":{"totalLineCount":17,"totalBranchCount":17,"totalFunctionCount":12,"coveredLineCount":15,"coveredBranchCount":12,"coveredFunctionCount":11,"coveredLinePercent":88.23529411764706,"coveredBranchPercent":70.58823529411765,"coveredFunctionPercent":91.66666666666666},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### no code at all
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+{"totals":{"totalLineCount":0,"totalBranchCount":0,"totalFunctionCount":0,"coveredLineCount":0,"coveredBranchCount":0,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### nothing but modules
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+{"totals":{"totalLineCount":0,"totalBranchCount":0,"totalFunctionCount":0,"coveredLineCount":0,"coveredBranchCount":0,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### lines of other ends
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 7 1 2 2 1 0 28.57142857142857 100 0
+  a@1:0 b@5:0
+  1:1
+  1:0 2:0 3:0 4:1 5:0 6:0 7:1
+b.js 3 1 2 1 1 0 33.33333333333333 100 0
+  a@1:0 b@1:0
+  1:1
+  1:1 2:0 3:0
+{"totals":{"totalLineCount":10,"totalBranchCount":2,"totalFunctionCount":4,"coveredLineCount":3,"coveredBranchCount":2,"coveredFunctionCount":0,"coveredLinePercent":30,"coveredBranchPercent":100,"coveredFunctionPercent":0},"thresholds":{"line":0,"branch":0,"function":0}}
+[1]
+### lf cr
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 4 1 2 2 1 0 50 100 0
+  a@1:0 b@1:0
+  1:1
+  1:1 2:0 3:0 4:1
+{"totals":{"totalLineCount":4,"totalBranchCount":1,"totalFunctionCount":2,"coveredLineCount":2,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":50,"coveredBranchPercent":100,"coveredFunctionPercent":0},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### lf cr crlf
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 8 1 2 3 1 0 37.5 100 0
+  a@1:0 b@5:0
+  1:1
+  1:0 2:0 3:1 4:1 5:0 6:0 7:0 8:1
+{"totals":{"totalLineCount":8,"totalBranchCount":1,"totalFunctionCount":2,"coveredLineCount":3,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":37.5,"coveredBranchPercent":100,"coveredFunctionPercent":0},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### separators
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 3 1 2 1 1 0 33.33333333333333 100 0
+  a@1:0 b@1:0
+  1:1
+  1:1 2:0 3:0
+{"totals":{"totalLineCount":3,"totalBranchCount":1,"totalFunctionCount":2,"coveredLineCount":1,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":33.33333333333333,"coveredBranchPercent":100,"coveredFunctionPercent":0},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### mark
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 8 1 2 3 1 0 37.5 100 0
+  a@2:0 b@7:0
+  1:1
+  1:1 2:0 3:0 4:0 5:1 6:1 7:0 8:0
+{"totals":{"totalLineCount":8,"totalBranchCount":1,"totalFunctionCount":2,"coveredLineCount":3,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":37.5,"coveredBranchPercent":100,"coveredFunctionPercent":0},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### wide
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 3 1 1 1 1 0 33.33333333333333 100 0
+  b@2:0
+  1:1
+  1:1 2:0 3:0
+{"totals":{"totalLineCount":3,"totalBranchCount":1,"totalFunctionCount":1,"coveredLineCount":1,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":33.33333333333333,"coveredBranchPercent":100,"coveredFunctionPercent":0},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### empty
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+b.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+c.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+d.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+e.js 1 1 0 1 1 0 100 100 100
+  1:1
+  1:1
+{"totals":{"totalLineCount":4,"totalBranchCount":4,"totalFunctionCount":0,"coveredLineCount":4,"coveredBranchCount":4,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### map
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+dist/a.js 15 3 2 11 2 1 73.33333333333333 66.66666666666666 50
+  f@6:1 g@12:0
+  1:1 6:1 9:0
+  1:1 2:1 3:1 4:1 5:1 6:1 7:1 8:1 9:1 10:0 11:1 12:0 13:0 14:0 15:1
+{"totals":{"totalLineCount":15,"totalBranchCount":3,"totalFunctionCount":2,"coveredLineCount":11,"coveredBranchCount":2,"coveredFunctionCount":1,"coveredLinePercent":73.33333333333333,"coveredBranchPercent":66.66666666666666,"coveredFunctionPercent":50},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### all reporters and limits
+$ --test --experimental-test-coverage --test-reporter=spec
+✔ one (Nms)
+✔ two (Nms)
+✔ three (Nms)
+1
+✔ test/no-tests.js (Nms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+ℹ start of coverage report
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ file                                                                         | line % | branch % | funcs % | uncovered lines
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ src                                                                          |        |          |         | 
+ℹ  a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js  | 100.00 |   100.00 |  100.00 | 
+ℹ  a.js                                                                        |  86.11 |    80.00 |   75.00 | 10-12 32-33
+ℹ  deep                                                                        |        |          |         | 
+ℹ   b.mjs                                                                      |  75.00 |   100.00 |   50.00 | 3
+ℹ   c.ts                                                                       |  66.67 |    66.67 |  100.00 | 3-4
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ all files                                                                    |  82.98 |    81.82 |   72.73 | 
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ end of coverage report
+[0]
+$ --test --experimental-test-coverage --test-reporter=tap
+TAP version 13
+# Subtest: one
+ok 1 - one
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: two
+ok 2 - two
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: three
+ok 3 - three
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# 1
+# Subtest: test/no-tests.js
+ok 3 - test/no-tests.js
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+1..4
+# tests 4
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms N
+# start of coverage report
+# -----------------------------------------------------------------------------------------------------------------------------
+# file                                                                         | line % | branch % | funcs % | uncovered lines
+# -----------------------------------------------------------------------------------------------------------------------------
+# src                                                                          |        |          |         | 
+#  a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js  | 100.00 |   100.00 |  100.00 | 
+#  a.js                                                                        |  86.11 |    80.00 |   75.00 | 10-12 32-33
+#  deep                                                                        |        |          |         | 
+#   b.mjs                                                                      |  75.00 |   100.00 |   50.00 | 3
+#   c.ts                                                                       |  66.67 |    66.67 |  100.00 | 3-4
+# -----------------------------------------------------------------------------------------------------------------------------
+# all files                                                                    |  82.98 |    81.82 |   72.73 | 
+# -----------------------------------------------------------------------------------------------------------------------------
+# end of coverage report
+[0]
+$ --test --experimental-test-coverage --test-reporter=lcov
+TN:
+SF:src/a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js
+FNF:0
+FNH:0
+BRDA:1,0,0,1
+BRF:1
+BRH:1
+DA:1,1
+LH:1
+LF:1
+end_of_record
+SF:src/a.js
+FN:2,used
+FN:10,unused
+FN:14,both
+FN:17,ignored
+FN:23,next
+FN:26,three
+FN:30,A
+FN:31,never
+FNDA:2,used
+FNDA:0,unused
+FNDA:1,both
+FNDA:0,ignored
+FNDA:0,next
+FNDA:0,three
+FNDA:2,A
+FNDA:0,never
+FNF:8
+FNH:6
+BRDA:1,0,0,2
+BRDA:2,1,0,2
+BRDA:14,2,0,1
+BRDA:14,3,0,0
+BRDA:30,4,0,2
+BRF:5
+BRH:4
+DA:1,2
+DA:2,2
+DA:3,2
+DA:4,2
+DA:5,2
+DA:6,2
+DA:7,2
+DA:8,2
+DA:9,2
+DA:10,0
+DA:11,0
+DA:12,0
+DA:13,2
+DA:14,2
+DA:15,2
+DA:16,2
+DA:21,2
+DA:22,2
+DA:24,2
+DA:25,2
+DA:29,2
+DA:30,2
+DA:31,2
+DA:32,0
+DA:33,0
+DA:34,2
+DA:35,2
+DA:36,2
+LH:31
+LF:36
+end_of_record
+SF:src/deep/b.mjs
+FN:1,whole
+FN:2,other
+FNDA:1,whole
+FNDA:0,other
+FNF:2
+FNH:1
+BRDA:1,0,0,1
+BRDA:1,1,0,1
+BRF:2
+BRH:2
+DA:1,1
+DA:2,1
+DA:3,0
+DA:4,1
+LH:3
+LF:4
+end_of_record
+SF:src/deep/c.ts
+FN:1,typed
+FNDA:1,typed
+FNF:1
+FNH:1
+BRDA:1,0,0,1
+BRDA:1,1,0,1
+BRDA:2,2,0,0
+BRF:3
+BRH:2
+DA:1,1
+DA:2,1
+DA:3,0
+DA:4,0
+DA:5,1
+DA:6,1
+LH:4
+LF:6
+end_of_record
+[0]
+$ --test --experimental-test-coverage --test-reporter=dot
+....
+[0]
+$ --test --experimental-test-coverage --test-reporter=spec --test-coverage-lines=90 --test-coverage-branches=85 --test-coverage-functions=100
+✔ one (Nms)
+✔ two (Nms)
+✔ three (Nms)
+1
+✔ test/no-tests.js (Nms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+ℹ Error: 82.98% line coverage does not meet threshold of 90%.
+ℹ Error: 81.82% branch coverage does not meet threshold of 85%.
+ℹ Error: 72.73% function coverage does not meet threshold of 100%.
+ℹ start of coverage report
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ file                                                                         | line % | branch % | funcs % | uncovered lines
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ src                                                                          |        |          |         | 
+ℹ  a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js  | 100.00 |   100.00 |  100.00 | 
+ℹ  a.js                                                                        |  86.11 |    80.00 |   75.00 | 10-12 32-33
+ℹ  deep                                                                        |        |          |         | 
+ℹ   b.mjs                                                                      |  75.00 |   100.00 |   50.00 | 3
+ℹ   c.ts                                                                       |  66.67 |    66.67 |  100.00 | 3-4
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ all files                                                                    |  82.98 |    81.82 |   72.73 | 
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ end of coverage report
+[1]
+$ --test --experimental-test-coverage --test-reporter=tap --test-coverage-lines=82 --test-coverage-branches=81.9 --test-coverage-functions=x --test-coverage-include=src/**
+TAP version 13
+# Subtest: one
+ok 1 - one
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: two
+ok 2 - two
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# Subtest: three
+ok 3 - three
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+# 1
+# Subtest: test/no-tests.js
+ok 3 - test/no-tests.js
+  ---
+  duration_ms: N
+  type: 'test'
+  ...
+1..4
+# tests 4
+# suites 0
+# pass 4
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms N
+# start of coverage report
+# -----------------------------------------------------------------------------------------------------------------------------
+# file                                                                         | line % | branch % | funcs % | uncovered lines
+# -----------------------------------------------------------------------------------------------------------------------------
+# src                                                                          |        |          |         | 
+#  a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js  | 100.00 |   100.00 |  100.00 | 
+#  a.js                                                                        |  86.11 |    80.00 |   75.00 | 10-12 32-33
+#  deep                                                                        |        |          |         | 
+#   b.mjs                                                                      |  75.00 |   100.00 |   50.00 | 3
+#   c.ts                                                                       |  66.67 |    66.67 |  100.00 | 3-4
+# -----------------------------------------------------------------------------------------------------------------------------
+# all files                                                                    |  82.98 |    81.82 |   72.73 | 
+# -----------------------------------------------------------------------------------------------------------------------------
+# end of coverage report
+[0]
+$ --test --experimental-test-coverage --test-reporter=spec --test-coverage-exclude=src/deep/** --test-coverage-exclude=test/**
+✔ one (Nms)
+✔ two (Nms)
+✔ three (Nms)
+1
+✔ test/no-tests.js (Nms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+ℹ start of coverage report
+ℹ ----------------------------------------------------------------------------------------------------------------------------
+ℹ file                                                                        | line % | branch % | funcs % | uncovered lines
+ℹ ----------------------------------------------------------------------------------------------------------------------------
+ℹ src                                                                         |        |          |         | 
+ℹ  a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js | 100.00 |   100.00 |  100.00 | 
+ℹ  a.js                                                                       |  86.11 |    80.00 |   75.00 | 10-12 32-33
+ℹ ----------------------------------------------------------------------------------------------------------------------------
+ℹ all files                                                                   |  86.49 |    83.33 |   75.00 | 
+ℹ ----------------------------------------------------------------------------------------------------------------------------
+ℹ end of coverage report
+[0]
+$ --test --experimental-test-coverage --test-reporter=spec --test-isolation=none
+1
+✔ one (Nms)
+✔ two (Nms)
+✔ three (Nms)
+✔ test/no-tests.js (Nms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+ℹ start of coverage report
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ file                                                                         | line % | branch % | funcs % | uncovered lines
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ src                                                                          |        |          |         | 
+ℹ  a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js  | 100.00 |   100.00 |  100.00 | 
+ℹ  a.js                                                                        |  86.11 |    83.33 |   75.00 | 10-12 32-33
+ℹ  deep                                                                        |        |          |         | 
+ℹ   b.mjs                                                                      |  75.00 |   100.00 |   50.00 | 3
+ℹ   c.ts                                                                       |  66.67 |    66.67 |  100.00 | 3-4
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ all files                                                                    |  82.98 |    83.33 |   72.73 | 
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ end of coverage report
+[0]
+$ --experimental-test-coverage --test-reporter=spec test/a.test.js
+✔ one (Nms)
+✔ two (Nms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms N
+ℹ start of coverage report
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ file                                                                         | line % | branch % | funcs % | uncovered lines
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ src                                                                          |        |          |         | 
+ℹ  a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js  | 100.00 |   100.00 |  100.00 | 
+ℹ  a.js                                                                        |  80.56 |    66.67 |   75.00 | 6-7 10-12 32-33
+ℹ  deep                                                                        |        |          |         | 
+ℹ   b.mjs                                                                      |  75.00 |   100.00 |   50.00 | 3
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ all files                                                                    |  80.49 |    77.78 |   70.00 | 
+ℹ -----------------------------------------------------------------------------------------------------------------------------
+ℹ end of coverage report
+[0]
+$ --experimental-test-coverage test/no-tests.js
+1
+[0]
+$ run.mjs
+## plain
+true
+0 nesting,summary {"line":0,"branch":0,"function":0} {"totalLineCount":41,"totalBranchCount":9,"totalFunctionCount":10,"coveredLineCount":33,"coveredBranchCount":7,"coveredFunctionCount":7,"coveredLinePercent":80.48780487804879,"coveredBranchPercent":77.77777777777779,"coveredFunctionPercent":70} a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js,a.js,b.mjs
+true
+exit undefined
+## again
+true
+0 nesting,summary {"line":0,"branch":0,"function":0} {"totalLineCount":41,"totalBranchCount":9,"totalFunctionCount":10,"coveredLineCount":33,"coveredBranchCount":7,"coveredFunctionCount":7,"coveredLinePercent":80.48780487804879,"coveredBranchPercent":77.77777777777779,"coveredFunctionPercent":70} a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js,a.js,b.mjs
+true
+exit undefined
+## off
+TypeError ERR_INVALID_ARG_TYPE The "options.coverageIncludeGlobs[0]" property must be of type string. Received type number (5)
+exit undefined
+## limits
+true
+Error: 80.49% line coverage does not meet threshold of 90%. error
+Error: 70.00% function coverage does not meet threshold of 99%. error
+0 nesting,summary {"line":90,"branch":10,"function":99} {"totalLineCount":41,"totalBranchCount":9,"totalFunctionCount":10,"coveredLineCount":33,"coveredBranchCount":7,"coveredFunctionCount":7,"coveredLinePercent":80.48780487804879,"coveredBranchPercent":77.77777777777779,"coveredFunctionPercent":70} a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js,a.js,b.mjs
+false
+exit 1
+## patterns
+true
+0 nesting,summary {"line":0,"branch":0,"function":0} {"totalLineCount":37,"totalBranchCount":7,"totalFunctionCount":8,"coveredLineCount":30,"coveredBranchCount":5,"coveredFunctionCount":6,"coveredLinePercent":81.08108108108108,"coveredBranchPercent":71.42857142857143,"coveredFunctionPercent":75} a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js,a.js
+true
+exit 1
+## empty
+true
+0 nesting,summary {"line":0,"branch":0,"function":0} {"totalLineCount":41,"totalBranchCount":9,"totalFunctionCount":10,"coveredLineCount":33,"coveredBranchCount":7,"coveredFunctionCount":7,"coveredLinePercent":80.48780487804879,"coveredBranchPercent":77.77777777777779,"coveredFunctionPercent":70} a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js,a.js,b.mjs
+true
+exit 1
+## env
+true
+0 nesting,summary {"line":0,"branch":0,"function":0} {"totalLineCount":41,"totalBranchCount":9,"totalFunctionCount":10,"coveredLineCount":33,"coveredBranchCount":7,"coveredFunctionCount":7,"coveredLinePercent":80.48780487804879,"coveredBranchPercent":77.77777777777779,"coveredFunctionPercent":70} a-very-long-name-of-a-file-that-does-not-fit-in-the-table-at-all-by-far.js,a.js,b.mjs
+true
+exit 1
+## wrong
+TypeError ERR_INVALID_ARG_TYPE The "options.coverageIncludeGlobs[0]" property must be of type string. Received type number (5)
+exit 1
+## wrong
+TypeError ERR_INVALID_ARG_TYPE The "options.coverageExcludeGlobs[0]" property must be of type string. Received type number (5)
+exit 1
+## wrong
+RangeError ERR_OUT_OF_RANGE The value of "options.lineCoverage" is out of range. It must be >= 0 && <= 100. Received 101
+exit 1
+## wrong
+TypeError ERR_INVALID_ARG_TYPE The "options.lineCoverage" property must be of type number. Received type string ('5')
+exit 1
+## wrong
+RangeError ERR_OUT_OF_RANGE The value of "options.branchCoverage" is out of range. It must be >= 0 && <= 100. Received -1
+exit 1
+## wrong
+TypeError ERR_INVALID_ARG_TYPE The "options.functionCoverage" property must be of type number. Received null
+exit 1
+## wrong
+TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type number (1)
+exit 1
+[1]

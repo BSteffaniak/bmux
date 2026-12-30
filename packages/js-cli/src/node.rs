@@ -106,7 +106,6 @@ enum Valued {
 }
 
 const NO_DEBUGGER: &str = "it has no debugger";
-const NO_COVERAGE: &str = "nothing measures which code runs";
 const NO_PROFILER: &str = "it has no profiler of V8";
 const NO_HOOKS: &str = "it has no loader hooks";
 const NO_SNAPSHOT: &str = "it makes no snapshots or single programs";
@@ -141,6 +140,7 @@ fn kind(name: &str) -> Kind {
         "--test-only"
         | "--test-force-exit"
         | "--test-update-snapshots"
+        | "--experimental-test-coverage"
         | "--experimental-test-module-mocks" => Kind::Flag(Flag::Test),
         "--test-name-pattern"
         | "--test-skip-pattern"
@@ -151,6 +151,11 @@ fn kind(name: &str) -> Kind {
         | "--test-isolation"
         | "--experimental-test-isolation"
         | "--test-global-setup"
+        | "--test-coverage-include"
+        | "--test-coverage-exclude"
+        | "--test-coverage-lines"
+        | "--test-coverage-branches"
+        | "--test-coverage-functions"
         | "--test-shard" => Kind::Value(Valued::Test),
         "--experimental-vm-modules" => Kind::Flag(Flag::Modules),
         "--watch" => Kind::Flag(Flag::Watch),
@@ -269,9 +274,6 @@ fn kind_by_start(name: &str) -> Kind {
     let starts = |all: &[&str]| all.iter().any(|start| name.starts_with(start));
     if starts(&["--inspect"]) {
         return Kind::Refused(NO_DEBUGGER);
-    }
-    if starts(&["--test-coverage", "--experimental-test-coverage"]) {
-        return Kind::Refused(NO_COVERAGE);
     }
     if starts(&["--cpu-prof", "--heap-prof", "--heapsnapshot", "--prof"]) {
         return Kind::Refused(NO_PROFILER);
@@ -894,8 +896,6 @@ mod tests {
     #[test]
     fn what_cannot_be_done_is_named() {
         for option in [
-            "--experimental-test-coverage",
-            "--test-coverage-lines=80",
             "--test-randomize",
             "--inspect",
             "--inspect-brk=9229",

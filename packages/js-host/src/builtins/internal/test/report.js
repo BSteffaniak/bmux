@@ -40,7 +40,6 @@
     const reporters = given.reporters.length > 0 ? given.reporters : given.destinations.length > 0 ? [] : ["spec"];
     const destinations = given.destinations.length === 0 && reporters.length === 1 ? ["stdout"] : given.destinations;
     if (reporters.length !== destinations.length) throw invalidValue("--test-reporter", given.reporters, "must match the number of specified '--test-reporter-destination'");
-    if (reporters.includes("lcov")) require("test/reporters").lcov();
     const streams = reporters.map(() => new TestsStream());
     const ready = Promise.all(reporters.map(async (name, i) => {
       const reporter = await load(name);
@@ -60,6 +59,7 @@
   // The harness for the program that uses `node:test`.
   function ofProgram(Harness) {
     const options = { names: given.names(), skipped: given.skipped(), only: given.only, timeout: given.timeout };
+    const coverage = given.isFile ? undefined : given.coverage();
     if (given.isFile) {
       const { close, toParent } = require("internal/test/wire");
       process.on("exit", close);
@@ -67,7 +67,7 @@
     }
     const { ready, tell, ended } = toReporters();
     const harness = new Harness({
-      ...options, tell,
+      ...options, tell, coverage,
       ended(success) {
         ended();
         if (!success) process.exitCode = 1;

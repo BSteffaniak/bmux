@@ -161,10 +161,18 @@ It finds, runs and reports tests as Node 24.18 does, each file in a process of i
 `--test-name-pattern`, `--test-skip-pattern`, `--test-only`, `--test-concurrency`,
 `--test-timeout`, `--test-isolation`, `--test-shard`, `--test-global-setup`,
 `--test-force-exit`, `--test-update-snapshots`, and `--test-reporter` with `spec` (which is the
-default), `tap`, `dot`, `junit` or a module, also several with `--test-reporter-destination`.
+default), `tap`, `dot`, `junit`, `lcov` or a module, also several with
+`--test-reporter-destination`. `--experimental-test-coverage` tells which lines, branches and
+functions ran, also with `--test-coverage-include`, `--test-coverage-exclude`,
+`--test-coverage-lines`, `--test-coverage-branches` and `--test-coverage-functions`. The counts
+of `NODE_V8_COVERAGE=DIRECTORY` are for `c8` and other tools.
 
-- There is no coverage, so no `--experimental-test-coverage` and no reporter `lcov`; no
-  `--test-randomize` or `--test-rerun-failures`. They end with an error that says so.
+- Coverage does not follow source maps (Node does with `--enable-source-maps`); that of TypeScript
+  and JSX is about the source by itself. A file that was loaded under several names (`a.js?1`) counts
+  as one, where Node takes the first. `run({ coverage: true })` leaves out what ran before it. A
+  restricted run has to be allowed to read and write the directory of `NODE_V8_COVERAGE`, or, without
+  that, the temporary one; if not, it does not begin.
+- There is no `--test-randomize` or `--test-rerun-failures`. They end with an error that says so.
 - `mock.module()` is only there with `--experimental-test-module-mocks`, as in Node, but there
   are no warnings that it is experimental and that `defaultExport` and `namedExports` are old.
   Exports of a mocked ES module may have names that are no identifiers, and a specifier with a

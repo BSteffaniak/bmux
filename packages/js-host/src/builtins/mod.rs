@@ -200,6 +200,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/test/contexts.js"),
     ),
     (
+        "internal/test/coverage",
+        include_str!("internal/test/coverage.js"),
+    ),
+    (
         "internal/test/failure",
         include_str!("internal/test/failure.js"),
     ),

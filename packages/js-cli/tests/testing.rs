@@ -1,7 +1,8 @@
 //! `node:test`, `node:test/reporters` and `node --test`, compared with what Node 24 does:
 //! `testing_cases.txt` holds files and the commands for them, `testing_cases.out` what Node
-//! printed. The ignored test runs the same with the `node` of `PATH`; with `BMUX_JS_RECORD=1` it
-//! writes the file.
+//! printed, and `testing_coverage_cases.*` the same for `--experimental-test-coverage`. The
+//! ignored test runs the same with the `node` of `PATH`; with `BMUX_JS_RECORD=1` it writes the
+//! files.
 #![cfg(unix)]
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // The files and processes of tests.
 
@@ -14,8 +15,19 @@ use std::process::{Command, Stdio};
 use bmux_test_tmp::FixtureDir;
 
 const OWN: &str = env!("CARGO_BIN_EXE_bmux-js");
-const CASES: &str = include_str!("testing_cases.txt");
-const RECORDED: &str = include_str!("testing_cases.out");
+/// The names of files with cases, what is in them, and what Node printed.
+const CASES: [(&str, &str, &str); 2] = [
+    (
+        "testing_cases",
+        include_str!("testing_cases.txt"),
+        include_str!("testing_cases.out"),
+    ),
+    (
+        "testing_coverage_cases",
+        include_str!("testing_coverage_cases.txt"),
+        include_str!("testing_coverage_cases.out"),
+    ),
+];
 
 /// Files in a directory of their own.
 struct Place {
@@ -61,9 +73,9 @@ impl Place {
 }
 
 /// Runs all cases, each with files in a directory of its own.
-fn all_cases(place: &Place, program: &Path) -> String {
+fn all_cases(place: &Place, program: &Path, cases: &str) -> String {
     let mut all = String::new();
-    for (at, case) in CASES.split("### ").skip(1).enumerate() {
+    for (at, case) in cases.split("### ").skip(1).enumerate() {
         let (title, rest) = case.split_once('\n').unwrap();
         let mut parts = rest.split("\n=== ");
         let commands = parts.next().unwrap();
@@ -170,10 +182,22 @@ fn without_number(line: &str, before: &str, after: &str) -> String {
 
 #[test]
 fn tests_run_as_with_node() {
-    let place = Place::new("own");
-    let found = all_cases(&place, &place.own());
+    let (name, cases, recorded) = CASES[0];
+    compare(name, cases, recorded);
+}
+
+#[test]
+fn coverage_is_told_as_with_node() {
+    let (name, cases, recorded) = CASES[1];
+    compare(name, cases, recorded);
+}
+
+fn compare(name: &str, cases: &str, recorded: &str) {
+    assert!(!recorded.is_empty(), "nothing is recorded of Node");
+    let place = Place::new(name);
+    let found = all_cases(&place, &place.own(), cases);
     let split = |text: &str| -> Vec<String> { text.split("### ").map(str::to_string).collect() };
-    let (found, expected) = (split(&found), split(RECORDED));
+    let (found, expected) = (split(&found), split(recorded));
     assert_eq!(found.len(), expected.len());
     let mut failed = String::new();
     for (found, expected) in found.iter().zip(&expected) {
@@ -187,13 +211,17 @@ fn tests_run_as_with_node() {
 #[test]
 #[ignore = "needs Node in the version of the recording"]
 fn node_does_what_is_recorded() {
-    let place = Place::new("node");
-    let found = all_cases(&place, Path::new("node"));
-    if std::env::var_os("BMUX_JS_RECORD").is_some() {
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testing_cases.out");
-        std::fs::write(file, &found).unwrap();
-    } else {
-        assert_eq!(found, RECORDED);
+    for (name, cases, recorded) in CASES {
+        let place = Place::new(&format!("node-{name}"));
+        let found = all_cases(&place, Path::new("node"), cases);
+        if std::env::var_os("BMUX_JS_RECORD").is_some() {
+            let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join(name);
+            std::fs::write(file.with_extension("out"), &found).unwrap();
+        } else {
+            assert_eq!(found, recorded);
+        }
     }
 }
 
@@ -242,16 +270,15 @@ fn what_cannot_be_done_is_said() {
     place.write("a.js", "require('node:test').test('a', () => {});");
     for (arguments, code, text) in [
         (
-            "--test --experimental-test-coverage a.js",
-            9,
-            "--experimental-test-coverage",
-        ),
-        (
             "--test --test-rerun-failures=x a.js",
             9,
             "--test-rerun-failures",
         ),
-        ("--test --test-reporter=lcov a.js", 1, "coverage"),
+        (
+            "--test --experimental-test-coverage --test-coverage-lines=101 a.js",
+            1,
+            "--test-coverage-lines",
+        ),
         ("--test --test-isolation=x a.js", 9, "--test-isolation"),
         ("--test -e 1", 9, "either --test or --eval"),
     ] {

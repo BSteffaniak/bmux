@@ -114,3 +114,55 @@ fn a_restricted_run_needs_the_directory() {
         1
     );
 }
+
+/// The runner of tests has a directory of its own, which such a run may not use.
+#[test]
+fn a_restricted_run_of_tests_is_told_what_to_allow() {
+    let own = Directory::new("coverage-tests");
+    std::fs::write(own.path().join("a.js"), "module.exports = () => 1;").unwrap();
+    let test = "require('node:test').test('a', () => { require('./a.js')(); });";
+    std::fs::write(own.path().join("a.test.js"), test).unwrap();
+    // Under this name it has Node's options.
+    let name = if cfg!(windows) { "node.exe" } else { "node" };
+    let node = own.path().join(name);
+    std::fs::copy(env!("CARGO_BIN_EXE_bmux-js"), &node).unwrap();
+    let run = |directory: Option<&str>, allowed: &[&str]| {
+        let mut command = Command::new(&node);
+        command
+            .arg("--permission")
+            .args(allowed)
+            .args(["--test", "--test-isolation=none"])
+            .args(["--experimental-test-coverage", "a.test.js"])
+            .current_dir(own.path())
+            .stdin(Stdio::null())
+            .env("NO_COLOR", "1")
+            .env_remove("NODE_V8_COVERAGE");
+        if let Some(directory) = directory {
+            command.env("NODE_V8_COVERAGE", directory);
+        }
+        let output = command.output().unwrap();
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    };
+    let (code, out, error) = run(None, &["--allow-fs-read=*"]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{error}");
+    for part in [
+        "--experimental-test-coverage: this restricted run",
+        "NODE_V8_COVERAGE=DIRECTORY",
+        "--allow-fs-write=DIRECTORY",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    let (code, out, error) = run(Some("cov"), &["--allow-fs-read=*", "--allow-fs-write=cov"]);
+    assert_eq!(code, Some(0), "{out}{error}");
+    assert!(out.contains("start of coverage report"), "{out}{error}");
+    let (code, out, error) = run(
+        Some("cov"),
+        &["--allow-fs-read=a.js", "--allow-fs-write=cov"],
+    );
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{error}");
+    assert!(error.contains("the coverage cannot be read."), "{error}");
+}

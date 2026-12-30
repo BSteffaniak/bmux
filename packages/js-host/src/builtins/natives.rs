@@ -365,6 +365,28 @@ fn define_coverage(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         own.write_coverage(rt);
         Ok(Value::Undefined)
     });
+    // Where the counts go, if they are written.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "coverageDirectory", 0, move |rt, _, _| {
+        let directory = own.counting.directory();
+        Ok(directory.map_or(Value::Undefined, |path| {
+            rt.string_value(&path.to_string_lossy())
+        }))
+    });
+    // `(directory)`: from now on, for what is loaded from now on.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "startCoverage", 1, move |rt, _, args| {
+        let directory = text(rt, args, 0)?;
+        own.counting.start(rt, directory.into());
+        Ok(Value::Undefined)
+    });
+    // `(whether)`: leaves out what is loaded from now on.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "pauseCoverage", 1, move |_, _, args| {
+        own.counting
+            .pause(matches!(args.first(), Some(Value::Bool(true))));
+        Ok(Value::Undefined)
+    });
     let own = Rc::clone(state);
     rt.define_function(natives, "stopCoverage", 0, move |_, _, _| {
         own.counting.stop();

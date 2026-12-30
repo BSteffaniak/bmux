@@ -2,7 +2,7 @@
 // file (see files.js).
 (function (natives, require, process) {
   "use strict";
-  const { invalidValue } = require("internal/errors");
+  const { invalidValue, outOfRange } = require("internal/errors");
   const { isArray } = Array;
 
   // A pattern for names: `/text/flags`, or the text of an expression.
@@ -34,8 +34,20 @@
     return value > 0 ? value : undefined;
   };
 
+  const orNone = (values) => (values.length > 0 ? values : undefined);
+  const limit = (name) => {
+    const value = Math.trunc(Number(last(name) ?? 0)) || 0;
+    if (value < 0 || value > 100) throw outOfRange(name, ">= 0 && <= 100", value);
+    return value;
+  };
+
   return {
     toPatterns,
+    // What is to be told of which parts of the scripts ran, if it is.
+    coverage: () => (last("--experimental-test-coverage") === undefined ? undefined : {
+      cwd: process.cwd(), include: orNone(all("--test-coverage-include")), exclude: orNone(all("--test-coverage-exclude")),
+      thresholds: { line: limit("--test-coverage-lines"), branch: limit("--test-coverage-branches"), function: limit("--test-coverage-functions") },
+    }),
     // Those that the files of a run get, too.
     passedOn: pairs.filter(([name]) => ["--test-name-pattern", "--test-skip-pattern", "--test-only", "--test-timeout", "--test-update-snapshots", "--test-force-exit", "--experimental-test-module-mocks"].includes(name)),
     // Whether a run started this program for one of its files.
