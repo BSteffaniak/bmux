@@ -30745,15 +30745,16 @@ exit 7"#
         assert!(adapter.session_exists(session));
         // The start publishes its outcome before its entry ends (so a caller
         // joining in between reads it), so the entry may outlast the join
-        // briefly.
+        // briefly, and what says that the session starts outlasts the entry.
         bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
-            while !adapter.starts.lock().unwrap().is_empty() {
+            while !adapter.starts.lock().unwrap().is_empty()
+                || !adapter.host.starting_sessions.lock().unwrap().is_empty()
+            {
                 bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
         .expect("the finished start's entry ends");
-        assert_eq!(*adapter.host.starting_sessions.lock().unwrap(), []);
         let removed = adapter
             .inner
             .lock()
