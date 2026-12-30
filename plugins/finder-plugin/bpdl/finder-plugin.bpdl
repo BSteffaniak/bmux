@@ -37,5 +37,11 @@ cli-command views "Switch this attachment to another of your tab views, or creat
     execution caller-process;
 }
 
+cli-command sessions "Go to another session, with all its workspaces and tabs, or make one" {
+    path finder sessions;
+    execution caller-process;
+}
+
+keybinding runtime "s" = sessions;
 keybinding runtime "shift+f" = show;
 keybinding runtime "shift+v" = views;

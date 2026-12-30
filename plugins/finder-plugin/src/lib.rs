@@ -22,6 +22,8 @@ use bmux_plugin_sdk::{
 };
 use bmux_tabs_plugin_api::tabs_list::TabListEntry;
 use bmux_tabs_plugin_api::{tabs_catalog_v1, tabs_personal_attachment, tabs_personal_views};
+use bmux_workspaces_plugin_api::whole_sessions_state_v1::{self, SessionSummary};
+use bmux_workspaces_plugin_api::workspaces_state::{self, WorkspaceSummary};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,6 +89,16 @@ impl FinderPlugin {
         let (prompt, actions) = self.binding.ports()?;
         let host = cx.require_host(&context.command)?;
         show_finder(host, context, &self.tasks, &prompt, actions, mode).await
+    }
+
+    async fn open_sessions(
+        &self,
+        cx: &Call,
+        context: &NativeCommandContext,
+    ) -> Result<i32, PluginCommandError> {
+        let (prompt, actions) = self.binding.ports()?;
+        let host = cx.require_host(&context.command)?;
+        show_sessions(host, &self.tasks, prompt, actions).await
     }
 
     async fn open_views(
@@ -332,6 +344,137 @@ async fn show_views(
     Ok(EXIT_OK)
 }
 
+/// The session the caller is in; `None` where nobody tells.
+async fn current_session(host: &PluginHostServices) -> Option<SessionSummary> {
+    let sessions = whole_sessions_state_v1::v1::Client::remote(host.clone())
+        .list_sessions()
+        .await
+        .ok()?
+        .ok()?;
+    sessions.into_iter().find(|session| session.active)
+}
+
+/// The choice that makes a new session.
+const NEW_SESSION: &str = "new-session";
+
+/// The sessions to go to, each named or called after its workspaces, and a
+/// new one. One without a tab is nothing to go to.
+fn session_options(
+    sessions: &[SessionSummary],
+    workspaces: &[WorkspaceSummary],
+) -> Vec<PromptOption> {
+    let counted = |count: usize, one: &str| match count {
+        1 => format!("1 {one}"),
+        count => format!("{count} {one}s"),
+    };
+    sessions
+        .iter()
+        .filter(|session| !session.tab_ids.is_empty())
+        .map(|session| {
+            let inside = workspaces
+                .iter()
+                .filter(|workspace| session.workspace_ids.contains(&workspace.id));
+            let names: Vec<&str> = inside.map(|workspace| workspace.name.as_str()).collect();
+            let name = session.name.clone().unwrap_or_else(|| names.join(", "));
+            let mut detail = vec![
+                counted(session.workspace_ids.len(), "workspace"),
+                counted(session.tab_ids.len(), "tab"),
+            ];
+            if session.active {
+                detail.push("you are here".into());
+            }
+            PromptOption::new(session.id.to_string(), name).detail(detail.join(" · "))
+        })
+        .chain([PromptOption::new(NEW_SESSION, "New session…")
+            .detail("an empty one, beside those that run")])
+        .collect()
+}
+
+/// The action a session picker choice dispatches; a new one may stay unnamed.
+fn session_action(choice: &str, name: &str) -> Option<String> {
+    if choice == NEW_SESSION {
+        return Some(if name.is_empty() {
+            "plugin:bmux.workspaces:new-session".to_string()
+        } else {
+            format!(
+                "plugin:bmux.workspaces:new-session --name {}",
+                quote_argument(name)
+            )
+        });
+    }
+    let session = Uuid::parse_str(choice).ok()?;
+    Some(format!("plugin:bmux.workspaces:switch-session {session}"))
+}
+
+/// The session picker: a searchable list of the server's sessions. Choosing
+/// one goes to the tab used last in it.
+async fn show_sessions(
+    host: &PluginHostServices,
+    tasks: &FinderTasks,
+    prompt: prompt::PromptPort,
+    actions: action_dispatch::ActionDispatchPort,
+) -> Result<i32, PluginCommandError> {
+    require_runtime()?;
+    let unavailable =
+        |error: String| PluginCommandError::unavailable(format!("sessions unavailable: {error}"));
+    let sessions = whole_sessions_state_v1::v1::Client::remote(host.clone())
+        .list_sessions()
+        .await
+        .map_err(|error| unavailable(error.to_string()))?
+        .map_err(|error| unavailable(format!("{error:?}")))?;
+    let workspaces = workspaces_state::v1::Client::remote(host.clone())
+        .list_workspaces()
+        .await
+        .map_err(|error| unavailable(error.to_string()))?;
+    let request = PromptRequest::search_select("Sessions", session_options(&sessions, &workspaces))
+        .width_range(60, 60)
+        .max_height(20)
+        .message("Go to another session, with all its workspaces and tabs")
+        .submit_label("Go")
+        .search_placeholder("Search sessions");
+    let mut running = tasks
+        .running
+        .lock()
+        .map_err(|_| PluginCommandError::unavailable("finder task owner requires recovery"))?;
+    running.retain(|task| !task.is_finished());
+    if tasks.open.swap(true, Ordering::AcqRel) {
+        return Err(PluginCommandError::unavailable("finder is already open"));
+    }
+    let open = OpenFinder(tasks.open.clone());
+    let response = prompt.submit(request).map_err(|error| {
+        PluginCommandError::unavailable(format!("finder prompt unavailable: {error}"))
+    })?;
+    running.push(rt::spawn_named("finder-sessions", async move {
+        let Ok(PromptResponse::Submitted(PromptValue::Single(choice))) = response.await else {
+            return;
+        };
+        let name = if choice == NEW_SESSION {
+            let named = prompt
+                .request(
+                    PromptRequest::text_input("New Session")
+                        .message("Name the new session, or leave it empty")
+                        .input_placeholder("session name")
+                        .submit_label("Create"),
+                )
+                .await;
+            let Ok(PromptResponse::Submitted(PromptValue::Text(name))) = named else {
+                return;
+            };
+            name.trim().to_string()
+        } else {
+            String::new()
+        };
+        drop(open);
+        if let Some(action) = session_action(&choice, &name)
+            && let Err(error) = actions.dispatch(&action)
+        {
+            warn!(%error, "finder: session switch failed");
+        }
+    }));
+    drop(running);
+    Ok(EXIT_OK)
+}
+
 // Commands may run outside the process owning the reactive catalog. Query
 // the provider so discovery also reflects the invoking client's selection.
 async fn load_windows(host: &PluginHostServices) -> Result<Vec<TabListEntry>, PluginCommandError> {
@@ -368,7 +511,12 @@ async fn show_finder(
     let _workspace_contract = bmux_workspaces_plugin_api::workspaces_state::INTERFACE_ID.as_str();
     let settings =
         FinderSettings::parse(context.settings.as_ref()).map_err(PluginCommandError::failed)?;
-    let tabs = load_windows(host).await?;
+    let mut tabs = load_windows(host).await?;
+    if settings.scope != FinderScope::AllSessions
+        && let Some(own) = current_session(host).await
+    {
+        tabs.retain(|tab| own.workspace_ids.contains(&tab.workspace_id));
+    }
     let active_workspace_id = tabs
         .iter()
         .find(|tab| tab.active)
@@ -444,6 +592,9 @@ async fn show_finder(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FinderScope {
+    /// Every tab of the server.
+    AllSessions,
+    /// Every one of the session one is in.
     AllWorkspaces,
     CurrentWorkspace,
 }
@@ -532,10 +683,11 @@ impl FinderSettings {
         };
         let scope = match table.get("scope").and_then(bmux_toml::Value::as_str) {
             None | Some("all_workspaces") => FinderScope::AllWorkspaces,
+            Some("all_sessions") => FinderScope::AllSessions,
             Some("current_workspace") => FinderScope::CurrentWorkspace,
             Some(other) => {
                 return Err(format!(
-                    "invalid finder scope '{other}' (expected all_workspaces or current_workspace)"
+                    "invalid finder scope '{other}' (expected all_sessions, all_workspaces or current_workspace)"
                 ));
             }
         };
@@ -607,6 +759,7 @@ impl FinderSettings {
 
     const fn message(&self) -> &'static str {
         match self.scope {
+            FinderScope::AllSessions => "Search tabs across all sessions",
             FinderScope::AllWorkspaces => "Search tabs across all workspaces",
             FinderScope::CurrentWorkspace => "Search tabs in the current workspace",
         }
@@ -708,7 +861,7 @@ fn build_entries(
     tabs.iter()
         .filter(|tab| settings.current_tab != CurrentTab::Hidden || !tab.active)
         .filter(|tab| {
-            settings.scope == FinderScope::AllWorkspaces
+            settings.scope != FinderScope::CurrentWorkspace
                 || active_workspace_id == Some(tab.workspace_id)
         })
         .map(|entry| {
@@ -792,6 +945,11 @@ impl declaration::Commands for FinderPlugin {
     async fn add_to_view(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         not_cancelled(cx)?;
         self.open_finder(cx, &context, FinderMode::AddToView).await
+    }
+
+    async fn sessions(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        not_cancelled(cx)?;
+        self.open_sessions(cx, &context).await
     }
 
     async fn views(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {

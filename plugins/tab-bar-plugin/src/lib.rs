@@ -62,7 +62,7 @@ use bmux_tab_bar_plugin_api::{notifications_list, questions_list, status_items_l
 use bmux_tabs_plugin_api::{
     personal_view, tabs_commands, tabs_list, tabs_personal_actions, tabs_personal_labels,
 };
-use bmux_workspaces_plugin_api::{workspaces_commands, workspaces_state};
+use bmux_workspaces_plugin_api::{whole_sessions_state_v1, workspaces_commands, workspaces_state};
 use std::time::Duration;
 use switchy_uuid::Uuid;
 
@@ -627,9 +627,18 @@ impl presentation_actions::v2::PresentationActions for TabBarPlugin {
         cx: &Call,
     ) -> author::Result<Vec<workspaces_state::WorkspaceSummary>> {
         let host = cx.require_host("list-destinations")?;
-        workspaces_state::v1::Client::remote(host.clone())
+        let mut workspaces = workspaces_state::v1::Client::remote(host.clone())
             .list_workspaces()
+            .await?;
+        // Those of the session the tabs are in.
+        if let Ok(Ok(sessions)) = whole_sessions_state_v1::v1::Client::remote(host.clone())
+            .list_sessions()
             .await
+            && let Some(own) = sessions.into_iter().find(|session| session.active)
+        {
+            workspaces.retain(|workspace| own.workspace_ids.contains(&workspace.id));
+        }
+        Ok(workspaces)
     }
 }
 

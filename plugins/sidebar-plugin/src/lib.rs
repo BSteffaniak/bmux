@@ -40,6 +40,7 @@ use bmux_presentation_state::{PresentationEntityRef, PresentationFact, Presentat
 use bmux_tabs_plugin_api::{personal_view, tabs_list, tabs_status};
 use bmux_tui_components::panel_chrome::{PanelShape, WindowControl, WindowControls};
 use bmux_tui_components::virtual_list::ItemCursor;
+use bmux_workspaces_plugin_api::whole_sessions_list_v1;
 use switchy_uuid::Uuid;
 
 const OWNER: &str = "bmux.sidebar";
@@ -501,6 +502,8 @@ struct CompanionState {
     selection_started: std::sync::Arc<switchy_async::sync::Notify>,
     /// This attachment's projection of its personal tab view, when it has
     /// one; it decides which tabs are listed and in what order.
+    /// Which workspaces go together; empty where nobody tells.
+    sessions: Vec<whole_sessions_list_v1::SessionEntry>,
     personal: Option<personal_view::PersonalViewProjection>,
     snapshot: tabs_list::TabListSnapshot,
     /// The highlighted row, moved by the pointer (hover) and the keyboard.
@@ -772,6 +775,7 @@ impl CompanionState {
             optimistic_selected: None,
             selection_started: std::sync::Arc::new(switchy_async::sync::Notify::new()),
             personal: None,
+            sessions: Vec::new(),
             snapshot: tabs_list::TabListSnapshot {
                 tabs: Vec::new(),
                 revision: 0,
@@ -1736,6 +1740,7 @@ impl CompanionState {
                 tab.active = tab.id == optimistic.context_id;
             }
         }
+        personal_tabs::of_one_session(&mut snapshot, &self.sessions);
         self.catalog = catalog;
         if self.snapshot != snapshot {
             let active = |snapshot: &tabs_list::TabListSnapshot| {
@@ -1804,6 +1809,38 @@ impl CompanionState {
 
 /// The next client-local selection. A bus without the channel, or one whose
 /// channel closed, never yields; the catalog flags then stand.
+/// Which workspaces go together: a tab list shows those of one session.
+fn follow_sessions(
+    source: &impl StateSource,
+) -> Result<
+    switchy_async::sync::watch::Receiver<
+        std::sync::Arc<whole_sessions_list_v1::SessionListSnapshot>,
+    >,
+    String,
+> {
+    let none = whole_sessions_list_v1::SessionListSnapshot {
+        sessions: Vec::new(),
+        revision: 0,
+    };
+    follow_state(source, whole_sessions_list_v1::STATE_KIND.as_str(), none)
+        .map_err(|error| format!("following the sessions: {error}"))
+}
+
+fn follow_status(
+    source: &impl StateSource,
+) -> Result<
+    switchy_async::sync::watch::Receiver<std::sync::Arc<tabs_status::TabStatusSnapshot>>,
+    String,
+> {
+    let none = tabs_status::TabStatusSnapshot {
+        tabs: Vec::new(),
+        now_ms: 0,
+        revision: 0,
+    };
+    follow_state(source, tabs_status::STATE_KIND.as_str(), none)
+        .map_err(|error| format!("following tab status: {error}"))
+}
+
 async fn next_selection(slot: &mut Option<SelectionReceiver>) -> Option<Uuid> {
     loop {
         let Some(rx) = slot.as_mut() else {
@@ -1989,17 +2026,9 @@ impl SidebarPresentation {
             no_personal_view(),
         )
         .map_err(|error| format!("following the personal tab view: {error}"))?;
+        let mut sessions_rx = follow_sessions(source)?;
         let mut facts_rx = facts.subscribe();
-        let mut status_rx = follow_state(
-            source,
-            tabs_status::STATE_KIND.as_str(),
-            tabs_status::TabStatusSnapshot {
-                tabs: Vec::new(),
-                now_ms: 0,
-                revision: 0,
-            },
-        )
-        .map_err(|error| format!("following tab status: {error}"))?;
+        let mut status_rx = follow_status(source)?;
         let mut appearance_rx = Some(follow_state(
             source,
             bmux_appearance::RUNTIME_APPEARANCE_STATE_KIND.as_str(),
@@ -2012,6 +2041,9 @@ impl SidebarPresentation {
             .replace(status_rx.borrow_and_update().as_ref().clone());
         companion.selected_context_id = initial_selection;
         companion.set_personal(personal_rx.borrow_and_update().as_ref().clone());
+        companion
+            .sessions
+            .clone_from(&sessions_rx.borrow_and_update().sessions);
         companion.replace_tabs(tabs_rx.borrow_and_update().as_ref().clone());
         let mut sidebar = Self::mount(companion, presentation);
         let ui = sidebar.ui.handle();
@@ -2035,6 +2067,11 @@ impl SidebarPresentation {
                         if result.is_err() { break; }
                         changes.personal =
                             Some(personal_rx.borrow_and_update().as_ref().clone());
+                    }
+                    result = sessions_rx.changed() => {
+                        if result.is_err() { break; }
+                        changes.sessions =
+                            Some(sessions_rx.borrow_and_update().as_ref().clone());
                     }
                     context_id = next_selection(&mut selection_rx) => {
                         changes.selection = Some(SelectionChange(context_id));
@@ -2859,6 +2896,8 @@ struct Changes {
     tabs: Option<tabs_list::TabListSnapshot>,
     /// A new personal view projection for this attachment.
     personal: Option<personal_view::PersonalViewProjection>,
+    /// Which workspaces go together now.
+    sessions: Option<whole_sessions_list_v1::SessionListSnapshot>,
     selection: Option<SelectionChange>,
     status: Option<tabs_status::TabStatusSnapshot>,
     appearance: Option<bmux_appearance::RuntimeAppearance>,
@@ -2873,6 +2912,7 @@ impl CompanionState {
         let Changes {
             tabs,
             personal,
+            sessions,
             selection,
             status,
             appearance,
@@ -2897,6 +2937,7 @@ impl CompanionState {
         if animated
             && tabs.is_none()
             && personal.is_none()
+            && sessions.is_none()
             && selection.is_none()
             && status.is_none()
         {
@@ -2910,7 +2951,12 @@ impl CompanionState {
         if let Some(status) = status {
             self.activity.replace(status);
         }
-        let personal_changed = personal.is_some_and(|projection| self.set_personal(projection));
+        let personal_changed = personal.is_some_and(|projection| self.set_personal(projection))
+            | sessions.is_some_and(|list| {
+                let other = self.sessions != list.sessions;
+                self.sessions = list.sessions;
+                other
+            });
         if status_changed
             && self.settings.grouping == Grouping::Workspace
             && (self.settings.workspace_visibility == WorkspaceVisibility::FollowFocusAndAttention
@@ -4942,6 +4988,7 @@ mod tests {
             state.apply_changes(Changes {
                 tabs: None,
                 personal: None,
+                sessions: None,
                 selection: None,
                 status: Some(status),
                 appearance: None,
@@ -5907,6 +5954,7 @@ mod tests {
         state.apply_changes(Changes {
             tabs: None,
             personal: None,
+            sessions: None,
             selection: None,
             status: Some(tabs_status::TabStatusSnapshot {
                 tabs: vec![tabs_status::TabStatus {

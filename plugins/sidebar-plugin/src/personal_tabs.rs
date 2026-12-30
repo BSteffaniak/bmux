@@ -11,6 +11,7 @@
 //! listed as it is.
 use bmux_tabs_plugin_api::personal_view::PersonalViewProjection;
 use bmux_tabs_plugin_api::tabs_list::{TabListEntry, TabListSnapshot};
+use bmux_workspaces_plugin_api::whole_sessions_list_v1::SessionEntry;
 use switchy_uuid::Uuid;
 
 /// The tabs to list: `catalog` arranged by `personal` when it is present,
@@ -28,6 +29,19 @@ pub fn arrange(
         }
     }
     snapshot
+}
+
+/// Keep the tabs of the session the shown tab is in: another one is other work, which one
+/// goes to as a whole. Without a shown tab all stay.
+pub fn of_one_session(tabs: &mut TabListSnapshot, sessions: &[SessionEntry]) {
+    let Some(shown) = tabs.tabs.iter().find(|tab| tab.active) else {
+        return;
+    };
+    let holds = |session: &&SessionEntry| session.workspace_ids.contains(&shown.workspace_id);
+    if let Some(session) = sessions.iter().find(holds) {
+        tabs.tabs
+            .retain(|tab| session.workspace_ids.contains(&tab.workspace_id));
+    }
 }
 
 fn by_view(catalog: &TabListSnapshot, view: &PersonalViewProjection) -> TabListSnapshot {
@@ -86,6 +100,28 @@ fn by_view(catalog: &TabListSnapshot, view: &PersonalViewProjection) -> TabListS
 mod tests {
     use super::*;
     use bmux_tabs_plugin_api::personal_view::{PersonalViewMember, PersonalViewWorkspace};
+
+    #[test]
+    fn only_the_session_of_the_shown_tab_is_listed() {
+        let session = |id: u128, workspaces: &[u128]| SessionEntry {
+            id: Uuid::from_u128(id),
+            name: None,
+            workspace_ids: workspaces.iter().map(|id| Uuid::from_u128(*id)).collect(),
+        };
+        let sessions = [session(0, &[1, 3]), session(9, &[2])];
+        let mut tabs = TabListSnapshot {
+            tabs: vec![entry(10, "a", 1), entry(20, "b", 2), entry(30, "c", 3)],
+            revision: 1,
+        };
+        of_one_session(&mut tabs, &sessions);
+        assert_eq!(tabs.tabs.len(), 3);
+        tabs.tabs[2].active = true;
+        of_one_session(&mut tabs, &[]);
+        assert_eq!(tabs.tabs.len(), 3);
+        of_one_session(&mut tabs, &sessions);
+        let ids: Vec<_> = tabs.tabs.iter().map(|tab| tab.id.as_u128()).collect();
+        assert_eq!(ids, [10, 30]);
+    }
 
     fn entry(id: u128, name: &str, workspace: u128) -> TabListEntry {
         TabListEntry {
