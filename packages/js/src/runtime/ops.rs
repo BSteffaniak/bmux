@@ -142,6 +142,7 @@ impl Runtime {
 
     /// Defines a builtin method whose function object is made on first observable access (see
     /// `materialize_slot`), named after its key (`[description]` for a symbol).
+    #[inline] // Into `define_method`, which a new realm calls some thousand times.
     pub(crate) fn define_lazy_method(
         &mut self,
         g: Gc,
