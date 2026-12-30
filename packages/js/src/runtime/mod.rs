@@ -735,6 +735,8 @@ pub struct Runtime {
     pub(crate) module_loader: Option<crate::module::Loader>,
     pub(crate) module_code_cache: Option<Rc<dyn ModuleCodeCache>>,
     pub(crate) script_code_cache: Option<Rc<dyn ModuleCodeCache>>,
+    /// What counts how often code runs, if anything does.
+    coverage: Option<Box<crate::coverage::Coverage>>,
     /// `HostEnsureCanCompileStrings` / `HostGetCodeForEval`, when the host supplies them.
     pub(crate) compile_hook: Option<eval::CompileHook>,
     /// Code offered to a code cache, offered again on drop when functions in it were compiled
@@ -912,6 +914,7 @@ impl Runtime {
             module_loader: None,
             module_code_cache: None,
             script_code_cache: None,
+            coverage: None,
             compile_hook: None,
             cached_code: Vec::new(),
             image_code: Vec::new(),
@@ -1454,6 +1457,44 @@ impl Runtime {
         self.module_code_cache = cache;
     }
 
+    /// Counts from now on how often the parts of scripts run that are compiled from now on and
+    /// whose names `wants` wants (see [`crate::coverage`]). They are compiled without a code
+    /// cache. Code that `eval` and the function constructors compile is never counted.
+    pub fn count_coverage(&mut self, wants: impl Fn(&str) -> bool + 'static) {
+        self.coverage = Some(Box::new(crate::coverage::Coverage::new(Box::new(wants))));
+    }
+
+    /// How often the parts of the counted scripts ran. After [`Self::reset_coverage`], only
+    /// functions that ran since then or were not known before are told.
+    #[must_use]
+    pub fn coverage(&self) -> Vec<crate::coverage::ScriptCoverage> {
+        let origin = self.traces.origin.0.as_deref();
+        self.coverage
+            .as_ref()
+            .map_or_else(Vec::new, |all| all.report(origin))
+    }
+
+    /// Sets all counters back to zero.
+    pub fn reset_coverage(&mut self) {
+        if let Some(coverage) = &mut self.coverage {
+            coverage.reset();
+        }
+    }
+
+    /// Whether a script of this name is counted.
+    fn counts(&self, name: &str) -> bool {
+        self.coverage.as_ref().is_some_and(|all| all.wants(name))
+    }
+
+    /// Runs [`crate::bytecode::Instr::Count`].
+    #[cold]
+    #[inline(never)]
+    fn count(&mut self, slot: u32) {
+        if let Some(coverage) = &mut self.coverage {
+            coverage.count(slot);
+        }
+    }
+
     /// Lines printed by the `print` host function (when installed).
     pub fn take_print_output(&mut self) -> Vec<String> {
         std::mem::take(&mut self.print_output)
@@ -1556,7 +1597,8 @@ impl Runtime {
     /// The bytes of scripts, their code and its instances.
     #[inline]
     fn code_bytes(&self) -> usize {
-        self.script_bytes + self.instance_bytes()
+        let coverage = self.coverage.as_ref().map_or(0, |all| all.bytes());
+        self.script_bytes + self.instance_bytes() + coverage
     }
 
     /// Measures the scripts something still uses, after a full collection.

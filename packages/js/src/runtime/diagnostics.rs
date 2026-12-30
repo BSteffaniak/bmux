@@ -186,7 +186,7 @@ type Origin = dyn Fn(&str, u32) -> Option<(std::sync::Arc<str>, u32)>;
 
 /// What [`Runtime::set_code_origin`] was given.
 #[derive(Clone, Default)]
-pub(crate) struct CodeOrigin(Option<Rc<Origin>>);
+pub(crate) struct CodeOrigin(pub(crate) Option<Rc<Origin>>);
 
 impl std::fmt::Debug for CodeOrigin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

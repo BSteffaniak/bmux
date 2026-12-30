@@ -1553,6 +1553,10 @@ define_instrs! {
         dst: Reg,
         idx: u32,
     },
+    /// Counts that this place is reached, by the counter `slot` (see [`crate::coverage`]).
+    Count {
+        slot: u32,
+    },
 }
 
 impl Instr {
@@ -2961,6 +2965,8 @@ pub struct Script {
     pub checked: OnceLock<std::sync::Arc<crate::code_cache::Checked>>,
     /// Where the text is from, if the host said more than the name.
     pub placement: Option<Arc<Placement>>,
+    /// Its number among those that are counted, if it is ([`crate::coverage`]).
+    pub counted: Option<u32>,
 }
 
 /// Where the text of a script is from, besides its name.
@@ -2985,6 +2991,7 @@ impl Script {
             instances: None,
             checked: OnceLock::new(),
             placement,
+            counted: None,
         }
     }
 }

@@ -155,7 +155,8 @@ impl Runtime {
                 source,
                 source_kept,
                 Arc::new(script),
-            );
+            )
+            .counted_new(self.coverage.as_deref_mut());
             c.compile_program(&program).map(FunctionCode::new)
         });
         self.put_arena(arena);
@@ -209,7 +210,11 @@ impl Runtime {
     pub fn eval_script(&mut self, source: &str, name: &str) -> Result<Value, JsError> {
         self.enter_host_call();
         let compiling = crate::probe::phase(crate::probe::Phase::Compile);
-        let code = match self.script_code_cache.clone().filter(|c| c.accepts(source)) {
+        let code = match self
+            .script_code_cache
+            .clone()
+            .filter(|c| c.accepts(source) && !self.counts(name))
+        {
             Some(cache) => {
                 // The code keeps the cache's copy of the source, or shares its own with it.
                 let cached = cache.lookup_shared(source).and_then(|(bytes, shared)| {
@@ -507,6 +512,7 @@ impl Runtime {
                 Arc::from(name),
                 placement,
             )
+            .counted_new(self.coverage.as_deref_mut())
             .compile_function(arena.alloc(function), None)
             .map(FunctionCode::new)
         });

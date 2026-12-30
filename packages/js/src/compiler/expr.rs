@@ -276,6 +276,7 @@ impl<'s> Compiler<'_, 's> {
                 ..
             } if matches!(&**target, Pattern::Expr(t) if matches!(t.unparen(), Expr::Member { .. })) =>
             {
+                self.note_names(target, value);
                 // The stored value need not be copied into a result register.
                 if let Pattern::Expr(t) = &**target
                     && let Some(r) = self.member_ref(t, false, Some(value))?
@@ -290,6 +291,7 @@ impl<'s> Compiler<'_, 's> {
             Expr::Assign {
                 op, target, value, ..
             } => {
+                self.note_names(target, value);
                 if let Pattern::Ident(n, _) = &**target
                     && let Some(reg) = self.plain_local(n)
                     && !assigns(value, n)
@@ -416,10 +418,12 @@ impl<'s> Compiler<'_, 's> {
                 let either = (*op == LogicalOp::Or) == jump_if;
                 if either {
                     let ja = self.cond_jump(a, jump_if)?;
+                    self.count_operand(a, b);
                     let jb = self.cond_jump(b, jump_if)?;
                     Ok(self.chain_jumps(ja, jb))
                 } else {
                     let skip = self.cond_jump(a, !jump_if)?;
+                    self.count_operand(a, b);
                     let jb = self.cond_jump(b, jump_if)?;
                     self.patch_here(skip);
                     Ok(jb)
@@ -643,6 +647,7 @@ impl<'s> Compiler<'_, 's> {
                         target: u32::MAX,
                     }),
                 };
+                self.count_operand(a, b);
                 self.expr(b, dst)?;
                 self.patch_here(j);
             }
@@ -651,9 +656,11 @@ impl<'s> Compiler<'_, 's> {
             } => self.assign(*op, target, value, dst)?,
             Expr::Cond(t, c, a, _) => {
                 let jf = self.cond_jump(t, false)?;
+                self.count_operand(t, c);
                 self.expr_named(c, dst, name)?;
                 let je = self.jmp();
                 self.patch_here(jf);
+                self.count_operand(c, a);
                 self.expr_named(a, dst, name)?;
                 self.patch_here(je);
             }
@@ -661,8 +668,8 @@ impl<'s> Compiler<'_, 's> {
                 callee,
                 args,
                 optional,
-                ..
-            } => self.call(callee, args, *optional, dst)?,
+                span,
+            } => self.call(callee, args, optional.then_some(span.end), dst)?,
             Expr::New { callee, args, span } => {
                 let c = if let Some(c) =
                     self.stable_local(callee, &|n| args.iter().any(|a| assigns(&a.expr, n)))
@@ -712,7 +719,7 @@ impl<'s> Compiler<'_, 's> {
             } => {
                 let obj = self.expr_any(object)?;
                 if *optional {
-                    self.optional_check(obj);
+                    self.optional_check(obj, object, e.span().end);
                 }
                 let position = match self.chain_exits.last() {
                     Some(_) => self.after(object),
@@ -756,7 +763,11 @@ impl<'s> Compiler<'_, 's> {
                 }
             }
             Expr::Paren(inner, _) => self.expr_named(inner, dst, name)?,
-            Expr::Yield { arg, delegate, .. } => {
+            Expr::Yield {
+                arg,
+                delegate,
+                span,
+            } => {
                 if *delegate {
                     self.yield_star(arg.as_deref(), dst)?;
                 } else {
@@ -769,10 +780,12 @@ impl<'s> Compiler<'_, 's> {
                     }
                     self.yield_value(v, dst, false);
                 }
+                self.count_resumed(span.end);
             }
-            Expr::Await(a, _) => {
+            Expr::Await(a, span) => {
                 self.expr(a, dst)?;
                 self.emit(Instr::Await { dst, src: dst });
+                self.count_resumed(span.end);
             }
             Expr::NewTarget(_) => self.load_special(NEW_TARGET, dst),
             Expr::ImportMeta(_) => {
@@ -819,13 +832,18 @@ impl<'s> Compiler<'_, 's> {
         }
     }
 
-    fn optional_check(&mut self, obj: Reg) {
+    /// Leaves the chain if `obj`, the value of `object`, is nullish. What is left out then goes
+    /// to `end`.
+    fn optional_check(&mut self, obj: Reg, object: &'s Expr<'s>, end: u32) {
         let j = self.emit(Instr::JmpNullish {
             src: obj,
             target: u32::MAX,
         });
         if let Some(v) = self.chain_exits.last_mut() {
             v.push(j);
+        }
+        if self.coverage.is_some() {
+            self.count_range(self.after(object), end);
         }
     }
 
@@ -943,7 +961,7 @@ impl<'s> Compiler<'_, 's> {
             };
             if let Some(this) = self.stable_local(object, &|n| later(n) || key_assigns(n)) {
                 if *optional {
-                    self.optional_check(this);
+                    self.optional_check(this, object, callee.span().end);
                 }
                 let f = self.reg();
                 self.member_get(this, prop, f, self.member_position(callee))?;
@@ -966,7 +984,7 @@ impl<'s> Compiler<'_, 's> {
             } => {
                 self.expr(object, this)?;
                 if *optional {
-                    self.optional_check(this);
+                    self.optional_check(this, object, callee.span().end);
                 }
                 self.member_get(this, prop, f, self.member_position(callee))?;
             }
@@ -1035,15 +1053,15 @@ impl<'s> Compiler<'_, 's> {
         &mut self,
         callee: &'s Expr<'s>,
         args: &'s [ExprOrSpread<'s>],
-        optional: bool,
+        optional: Option<u32>,
         dst: Reg,
     ) -> CResult<()> {
         // `eval?.()` is an ordinary (indirect) call.
-        let is_eval = !optional && matches!(callee, Expr::Ident(n, _) if &**n == "eval");
+        let is_eval = optional.is_none() && matches!(callee, Expr::Ident(n, _) if &**n == "eval");
         let (f, this) =
             self.callee_and_this(callee, &|n| args.iter().any(|a| assigns(&a.expr, n)))?;
-        if optional {
-            self.optional_check(f);
+        if let Some(end) = optional {
+            self.optional_check(f, callee, end);
         }
         let pos = places::call(&self.source, callee);
         if args.iter().any(|a| a.spread) {
@@ -1421,7 +1439,7 @@ impl<'s> Compiler<'_, 's> {
                 let o = self.reg();
                 self.expr(object, o)?;
                 if *optional {
-                    self.optional_check(o);
+                    self.optional_check(o, object, arg.span().end);
                 }
                 let k = self.reg();
                 match prop {
@@ -1794,6 +1812,7 @@ impl<'s> Compiler<'_, 's> {
         value: &'s Expr<'s>,
         dst: Reg,
     ) -> CResult<()> {
+        self.note_names(target, value);
         match op {
             AssignOp::Assign => match target {
                 Pattern::Ident(n, span) => {

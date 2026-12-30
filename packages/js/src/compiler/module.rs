@@ -224,6 +224,7 @@ ExportDecl::DefaultDecl(Stmt::Class(_) | Stmt::Function(_))))
                 .push((slot, crate::bytecode::FunctionCode::new(code)));
         }
         let r = self.reg();
+        self.count_whole();
         self.statements(program.body)?;
         self.emit(Instr::LoadUndef { dst: r });
         self.emit(Instr::Return { src: r });

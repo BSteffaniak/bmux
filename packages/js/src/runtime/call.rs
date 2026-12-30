@@ -625,7 +625,8 @@ impl Runtime {
                 &source,
                 source.clone(),
                 code.script.clone(),
-            );
+            )
+            .counted(self.coverage.as_deref_mut());
             c.compile_lazy(func, code, lazy)
         });
         self.put_arena(arena);

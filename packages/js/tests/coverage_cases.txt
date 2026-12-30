@@ -1,0 +1,983 @@
+### if with else
+function f(x) { if (x) { return 1; } else { return 2; } }
+f(1); f(1); f(0);
+---
+-: 1 0-76
+f: 3 0-57, 2 23-36, 1 36-55
+### if without else
+function f(x) { if (x) { x++; } return x; }
+f(0); f(1); f(1);
+---
+-: 1 0-62
+f: 3 0-43, 2 23-31
+### if without braces
+function f(x) { if (x) x++; else x--; if (x > 5) return x; return -x; }
+f(0); f(1); f(1);
+---
+-: 1 0-90
+f: 3 0-71, 2 23-27, 1 27-37, 0 49-58
+### if that returns in both
+function f(x) { if (x) { return 1; } else { return 2; } x = 3; }
+f(0);
+---
+-: 1 0-71
+f: 1 0-64, 0 23-36, 0 55-63
+### if that never
+function f(x) { a(); if (x) { a(); } a(); }
+function a() {}
+f(0);
+---
+-: 1 0-66
+f: 1 0-43, 0 28-36
+a: 2 44-59
+### else if
+function f(x) { if (x === 1) { return 1; } else if (x === 2) { return 2; } else { return 3; } }
+f(1); f(2); f(2);
+---
+-: 1 0-114
+f: 3 0-95, 1 29-42, 2 42-93, 0 74-93
+### return in the middle
+function f(x) { a(); return x; a(); }
+function a() {}
+f(0);
+---
+-: 1 0-60
+f: 1 0-37, 0 30-36
+a: 1 38-53
+### throw
+function f(x) { if (x) throw new Error("x"); return x; }
+f(0); try { f(1); } catch {} a();
+function a() {}
+---
+-: 1 0-107
+f: 2 0-56, 1 23-55
+a: 1 91-106
+### a call that throws
+function f(x) { g(x); h(); }
+function g(x) { throw 1; }
+function h() {}
+try { f(1); } catch { h(); }
+---
+-: 1 0-101
+f: 1 0-28
+g: 1 29-55
+h: 1 56-71
+### conditional
+const f = (x) => x ? 1 : 2, g = (x) => (x) ? (1) : (2);
+f(1); f(1); f(0); g(0);
+---
+-: 1 0-80
+f: 3 10-26, 2 19-22, 1 23-26
+g: 1 32-54, 0 43-48
+### nested conditional
+const f = (x) => x ? x > 1 ? 1 : 2 : 3;
+f(1); f(1); f(0);
+---
+-: 1 0-58
+f: 3 10-38, 2 19-34, 0 27-30, 1 35-38
+### and
+const f = (x) => x && x.y && x.y.z, g = (x) => { if (x && x.y) { x.z = 1; } };
+f({}); f({ y: 1 }); f(0); g(0); g({ y: 1 });
+---
+-: 1 0-124
+f: 3 10-34, 2 19-25, 1 26-34
+g: 2 40-77, 1 55-61, 1 63-75
+### or
+const f = (x) => x || 5 || 6;
+f(1); f(1);
+---
+-: 1 0-42
+f: 2 10-28, 0 19-23, 0 24-28
+### mixed logic
+const f = (a, b, c) => a && b || c;
+f(1, 1, 1); f(0, 1, 1);
+---
+-: 1 0-60
+f: 2 10-34, 1 25-29, 1 30-34
+### nullish
+const f = (x) => x ?? 5;
+f(1); f(null); f(1);
+---
+-: 1 0-46
+f: 3 10-23, 1 19-23
+### logical assignment
+function f(x) { x ||= 2; x &&= 3; x ??= 4; return x; }
+f(1); f(1);
+---
+-: 1 0-67
+f: 2 0-54
+### optional chain
+const f = (x) => x?.a.b, g = (x) => x?.();
+f(null); f(null); g(null);
+---
+-: 1 0-70
+f: 2 10-23, 0 18-21
+g: 1 29-41, 0 37-41
+### default values
+function f(x = a(), { y = a() } = {}) { return x + y; }
+function a() { return 1; }
+f(1); f(1, { y: 1 });
+---
+-: 1 0-105
+f: 2 0-55
+a: 1 56-82
+### for
+function f(n) { for (let i = 0; i < n; i++) { a(); } a(); }
+function a() {}
+f(0); f(3);
+---
+-: 1 0-88
+f: 2 0-59, 3 44-52
+a: 5 60-75
+### for without braces
+function f(n) { let k = 0; for (let i = 0; i < n; i++) k++; return k; }
+f(0); f(3);
+---
+-: 1 0-84
+f: 2 0-71, 3 55-59
+### for that never ran
+function f(n) { for (let i = 0; i < n; i++) { n--; } return n; }
+f(0);
+---
+-: 1 0-71
+f: 1 0-64, 0 44-52
+### for with break and continue
+function f(n) { for (let i = 0; i < n; i++) { if (i === 1) continue; if (i === 3) break; n; } return n; }
+f(9);
+---
+-: 1 0-112
+f: 1 0-105, 4 44-93, 1 59-68, 3 68-82, 1 82-88, 2 88-93
+### for without end
+function f(n) { for (;;) { if (n-- < 0) return n; } }
+f(3);
+---
+-: 1 0-60
+f: 1 0-53, 5 25-51, 1 40-49
+### for of
+function f(all) { for (const one of all) { if (one) { one; } } return 1; }
+f([]); f([1, 0, 1]);
+---
+-: 1 0-96
+f: 2 0-74, 3 41-62, 2 52-60
+### for of with return
+function f(all) { for (const one of all) { return one; } return 1; }
+f([]); f([1, 0, 1]);
+---
+-: 1 0-90
+f: 2 0-68, 1 41-67
+### for in
+function f(all) { for (const one in all) { one; } return 1; }
+f({}); f({ a: 1, b: 2 });
+---
+-: 1 0-88
+f: 2 0-61
+### while
+function f(n) { while (n > 0) { n--; } return n; }
+f(0); f(3);
+---
+-: 1 0-63
+f: 2 0-50, 3 30-38
+### while without braces
+function f(n) { while (n > 0) n--; return n; }
+f(0); f(3);
+---
+-: 1 0-59
+f: 2 0-46, 3 30-34
+### do while
+function f(n) { do { n--; } while (n > 0); return n; }
+f(0); f(3);
+---
+-: 1 0-67
+f: 2 0-54, 4 19-27
+### label
+function f(n) { outer: for (;;) { for (;;) { if (n--) continue outer; break outer; } n = 5; } return n; }
+f(2);
+---
+-: 1 0-112
+f: 1 0-105, 3 32-93, 2 54-69, 1 69-84, 0 84-93
+### switch
+function f(x) { switch (x) { case 1: return 1; case 2: x++; break; case 3: x--; case 4: { x = 0; } default: x = 7; } return x; }
+f(1); f(2); f(3); f(3); f(9);
+---
+-: 1 0-159
+f: 5 0-128, 1 29-46, 1 47-66, 2 67-79, 2 80-98, 3 99-114, 4 116-127
+### switch without default
+function f(x) { switch (x) { case 1: return 1; case 2: return 2; } return x; }
+f(5); f(1);
+---
+-: 1 0-91
+f: 2 0-78, 1 29-46, 0 47-64, 1 66-77
+### switch where all return
+function f(x) { switch (x) { case 1: return 1; default: return 2; } x; }
+f(5); f(1);
+---
+-: 1 0-85
+f: 2 0-72, 1 29-46, 1 47-65, 0 67-71
+### try and catch
+function f(x) { try { if (x) throw 1; a(); } catch (e) { a(); } a(); }
+function a() {}
+f(0); f(0); f(1);
+---
+-: 1 0-105
+f: 3 0-70, 1 29-37, 2 37-45, 1 45-63
+a: 6 71-86
+### try and finally
+function f(x) { try { a(x); } finally { a(0); } a(0); }
+function a(x) { if (x) throw 1; }
+f(0); try { f(1); } catch {} a(0);
+---
+-: 1 0-125
+f: 2 0-55, 1 47-54
+a: 6 56-89, 1 79-87
+### try catch finally
+function f(x) { try { a(x); return 1; } catch { a(0); } finally { a(0); } return 2; }
+function a(x) { if (x) throw 1; }
+f(0); f(0); f(1);
+---
+-: 1 0-138
+f: 3 0-85, 1 40-56, 1 73-84
+a: 7 86-119, 1 109-117
+### catch that returns
+function f(x) { try { a(x); } catch { return 1; } return 2; }
+function a(x) { if (x) throw 1; }
+f(0); f(1);
+---
+-: 1 0-108
+f: 2 0-61, 1 30-60
+a: 2 62-95, 1 85-93
+### functions in functions
+function f() { function g() { return 1; } const h = () => 2; return g; }
+f(); f()();
+---
+-: 1 0-85
+f: 2 0-72
+g: 1 15-41
+h (whole): 0 52-59
+### never called with nested ones
+function f() { function g() { return () => 1; } return g; }
+---
+-: 1 0-60
+f (whole): 0 0-59
+### names of functions
+const a = function () {}, b = () => {}, c = { d() {}, e: () => {}, get f() { return 1; }, ["g" + 1]() {}, h: function i() {} };
+let k; k = () => {}; c.l = () => {}; [() => {}, function () {}];
+a(); b(); c.d(); c.f; (function () {})(); (() => {})();
+---
+-: 1 0-249
+a: 1 10-24
+b: 1 30-38
+d: 1 46-52
+e (whole): 0 57-65
+get f: 1 67-88
+c (whole): 0 90-104
+i (whole): 0 109-124
+k (whole): 0 139-147
+c.l (whole): 0 155-163
+- (whole): 0 166-174
+- (whole): 0 176-190
+-: 1 216-230
+-: 1 236-244
+### classes
+class A { x = 1; static y = 2; static { a(); } constructor() { a(); } m() {} static n() {} #p() {} get g() { return 1; } async o() {} *q() {} }
+class B extends A {}
+class C { z = () => 1; }
+function a() {}
+new A().m(); new B(); new C(); A.n();
+---
+-: 1 0-244
+<instance_members_initializer>: 2 10-15
+<static_initializer>: 1 17-46
+A: 2 47-69
+m: 1 70-76
+n: 1 84-90
+#p (whole): 0 91-98
+get g (whole): 0 99-120
+o (whole): 0 121-133
+q (whole): 0 134-141
+<instance_members_initializer>: 1 175-186
+z (whole): 0 179-186
+a: 3 190-205
+### class with a computed name
+const B = class { ["m" + 1]() { return 1; } };
+new B().m1();
+---
+-: 1 0-61
+B: 1 18-43
+### generators
+function* f(x) { yield 1; if (x) { yield 2; } yield 3; }
+[...f(1)]; f(1).next(); f(0);
+---
+-: 1 0-87
+f: 3 0-56, 1 25-55
+### generator that is closed
+function* f() { try { yield 1; yield 2; } finally { a(); } a(); }
+function a() {}
+for (const one of f()) break;
+---
+-: 1 0-112
+f: 1 0-65, 0 30-42, 0 58-64
+a: 1 66-81
+### async
+async function f(x) { await 1; if (x) { await 2; } return 3; }
+f(0); f(1);
+---
+-: 1 0-75
+f: 2 0-62, 1 38-50
+### async that rejects
+async function f(x) { try { await Promise.reject(1); a(); } catch { a(); } a(); }
+function a() {}
+f();
+---
+-: 1 0-103
+f: 1 0-81, 0 52-60
+a: 2 82-97
+### comments and blanks
+function f(x) { /* a */ if (x) /* b */ { /* c */ } /* d */ else /* e */ { x; } /* f */ return x; /* g */ }
+f(1);
+---
+-: 1 0-113
+f: 1 0-106, 0 50-78
+### not only one byte
+const s = "äöü 😀"; function f(x) { return x ? "é" : "😀"; } const t = "ß";
+f(0); (() => 1)();
+---
+-: 1 0-95
+f: 1 20-60, 0 45-50
+-: 1 83-90
+### a block
+function f() { { let x = 1; } { return 1; } }
+f();
+---
+-: 1 0-51
+f: 1 0-45
+### with nothing to run
+---
+### only a comment
+// x
+---
+-: 1 0-5
+### ends early
+function f() {}
+if (1) { f(); return; }
+f();
+---
+-: 1 0-45, 0 39-44
+f: 1 0-15
+### recursion
+function f(n) { return n < 2 ? n : f(n - 1) + f(n - 2); }
+f(6);
+---
+-: 1 0-64
+f: 25 0-57, 13 29-32, 12 33-54
+### counts of a parent that is the same
+function f(x) { if (x) { a(); if (x) { a(); } } }
+function a() {}
+f(1); f(1);
+---
+-: 1 0-78
+f: 2 0-49
+a: 4 50-65
+### arguments of new Function and eval
+eval("(function g() { return 1; })()"); new Function("return 1")();
+---
+-: 1 0-68
+### sequences and commas
+function f(x) { return x ? (x++, x) : (x--, x), 1; }
+f(1);
+---
+-: 1 0-59
+f: 1 0-52, 0 36-46
+### template
+const f = (x) => `${x ? 1 : 2} ${x && 3}`;
+f(1);
+---
+-: 1 0-49
+f: 1 10-41, 0 26-29
+### object with methods in a call
+[1, 2, 3].map((x) => x * 2).filter(function (x) { return x > 2; }).forEach((x) => { if (x > 5) { x; } });
+---
+-: 1 0-106
+-: 3 14-26
+-: 3 35-65
+-: 2 75-103, 1 95-101
+### loops in loops
+function f(n) { for (let i = 0; i < n; i++) { for (let j = 0; j < i; j++) { if (j) { j; } } } }
+f(4);
+---
+-: 1 0-102
+f: 1 0-95, 4 44-93, 6 74-91, 3 83-89
+### continue at the end
+function f(n) { while (n--) { if (n % 2) { continue; } else { n; } } }
+f(5);
+---
+-: 1 0-77
+f: 1 0-70, 5 28-68, 2 41-54, 3 54-66
+### throw at the end
+function f() { throw 1; }
+try { f(); } catch (e) { e; }
+f;
+---
+-: 1 0-59
+f: 1 0-25
+### uses with if at the top
+let x = 1;
+if (x) { x = 2; } else { x = 3; }
+x ? 1 : 2;
+for (const y of [1, 2]) { y; }
+try { x; } catch { x = 1; }
+---
+-: 1 0-115, 0 28-44, 0 51-54, 2 80-86, 0 98-114
+### a branch after an early return
+function f(x, y) { if (x) return 1; y ? 1 : 2; y && 1; return 3; }
+f(1); f(1); f(0, 1);
+---
+-: 1 0-88
+f: 3 0-66, 2 26-35, 1 35-41, 0 42-45, 1 49-53
+### a call that throws in a branch
+function f(x) { if (x) { t(); } a(); }
+function t() { throw 1; }
+function a() {}
+f(0); try { f(1); } catch {}
+---
+-: 1 0-110
+f: 2 0-38, 1 23-37
+t: 1 39-64
+a: 1 65-80
+### a call that throws in a loop
+function f(x) { while (x--) { t(x); } a(); }
+function t(x) { if (x === 1) throw 1; }
+function a() {}
+f(0); f(1); try { f(2); } catch {}
+---
+-: 1 0-136
+f: 3 0-44, 2 28-43
+t: 2 45-84, 1 74-82
+a: 2 85-100
+### a call that throws in else
+function f(x) { if (x) { a(); } else { t(); } a(); }
+function t() { throw 1; }
+function a() {}
+f(1); try { f(0); } catch {}
+---
+-: 1 0-124
+f: 2 0-52, 1 23-51
+t: 1 53-78
+a: 2 79-94
+### a call that throws in a condition
+function f(x) { x ? t() : 1; a(); }
+function t() { throw 1; }
+function a() {}
+f(0); try { f(1); } catch {}
+---
+-: 1 0-107
+f: 2 0-35, 1 18-23, 1 24-27
+t: 1 36-61
+a: 1 62-77
+### a loop that returns
+function f(n) { for (let i = 0; i < n; i++) { if (i === 2) return i; } a(); }
+function a() {}
+f(1); f(5);
+---
+-: 1 0-106
+f: 2 0-77, 4 44-70, 1 59-68, 1 70-76
+a: 1 78-93
+### a loop with break in the middle
+function f(n) { while (true) { n--; if (n < 0) { break; } n; } a(); return n; }
+function a() {}
+f(2);
+---
+-: 1 0-102
+f: 1 0-79, 3 29-62, 1 47-57, 2 57-62
+a: 1 80-95
+### nested blocks with return
+function f(x) { { { if (x) { return 1; } } } a(); }
+function a() {}
+f(0); f(1); f(1);
+---
+-: 1 0-86
+f: 3 0-51, 2 27-40, 1 44-50
+a: 1 52-67
+### return in a block
+function f() { { return 1; } a(); }
+f();
+---
+-: 1 0-41
+f: 1 0-35, 0 28-34
+### a switch with blocks
+function f(x) { switch (x) { case 1: { return 1; } case 2: { break; } default: { x; } } a(); }
+function a() {}
+f(1); f(2); f(3);
+---
+-: 1 0-129
+f: 3 0-94, 1 29-50, 1 51-69, 1 70-85, 2 87-93
+a: 2 95-110
+### a switch in a loop
+function f(n) { while (n--) { switch (n) { case 1: continue; case 2: break; } a(); } }
+function a() {}
+f(4);
+---
+-: 1 0-109
+f: 1 0-86, 4 28-84, 1 43-60, 1 61-75, 3 77-84
+a: 3 87-102
+### an empty switch
+function f(x) { switch (x) { } switch (x) { case 1: } return 1; }
+f(1); f(0);
+---
+-: 1 0-78
+f: 2 0-65, 1 44-51
+### try in a loop
+function f(n) { while (n--) { try { if (n === 1) continue; a(); } finally { a(); } a(); } a(); }
+function a() {}
+f(4);
+---
+-: 1 0-119
+f: 1 0-96, 4 28-89, 1 49-58, 3 58-66, 3 82-89
+a: 11 97-112
+### a try that never ran
+function f(x) { if (x) return; try { a(); } catch { a(); } finally { a(); } a(); }
+function a() {}
+f(1);
+---
+-: 1 0-105
+f: 1 0-82, 0 30-81
+a (whole): 0 83-98
+### catch in catch
+function f() { try { t(); } catch { try { t(); } catch { a(); } a(); } a(); }
+function t() { throw 1; }
+function a() {}
+f();
+---
+-: 1 0-125
+f: 1 0-77
+t: 2 78-103
+a: 3 104-119
+### yield in branches
+function* f(x) { while (x--) { yield x; } try { yield 9; } finally { x = yield 1; } yield 2; return 3; }
+const g = f(2); g.next(); g.next(); g.next();
+---
+-: 1 0-151
+f: 1 0-104, 2 29-41, 0 56-103
+### await in a loop
+async function f(x) { for await (const one of x) { await one; } for (const one of x) { await one; } a(); }
+function a() {}
+f([1, 2]);
+---
+-: 1 0-134
+f: 1 0-106, 2 49-63, 2 85-99
+a: 1 107-122
+### label of a block
+function f(x) { one: { if (x) break one; a(); } a(); }
+function a() {}
+f(0); f(1); f(1);
+---
+-: 1 0-89
+f: 3 0-54, 2 30-40, 1 40-47
+a: 4 55-70
+### label of a loop with break
+function f(x) { one: for (;;) { while (true) { if (x) break one; x = 1; } } a(); }
+function a() {}
+f(0); f(1);
+---
+-: 1 0-111
+f: 2 0-82, 3 45-73, 2 54-64, 1 64-73
+a: 2 83-98
+### logic in conditions
+function f(a, b, c) { if (a && b || c) { return a || (b && c); } while (a && b) { b = 0; } return !(a && (b || c)); }
+f(1, 1, 0); f(0, 0, 0); f(1, 0, 0);
+---
+-: 1 0-154
+f: 3 0-117, 2 28-32, 2 33-37, 1 39-64, 0 50-61, 2 64-74, 1 74-78, 0 80-90, 2 90-102, 1 102-113
+### conditions in arguments
+function f(x) { return a(x ? 1 : 2, x || 3, x?.y, x?.[0], x?.y(), x?.y.z.w); }
+function a() {}
+f(0); f(null); f({ y() {} });
+---
+-: 1 0-125
+f: 1 0-78, 0 27-30, 0 67-70
+a (whole): 0 79-94
+y (whole): 0 114-120
+### optional calls
+function f(x) { x.y?.(1); x?.z?.w; return x?.a?.b.c?.(); }
+f({ }); f(null ?? { y() {}, a: null });
+---
+-: 1 0-99
+f: 2 0-58, 1 19-24, 0 30-33, 0 46-49, 0 51-55
+y: 1 79-85
+### parentheses and comments around operators
+const f = (x) => (x /* a ? */) /* b */ ? /* c */ (1) /* : */ : /* d */ (2), g = (x) => (x) /* && */ && /* e */ (3);
+f(1); g(0);
+---
+-: 1 0-128
+f: 1 10-74, 0 61-74
+g: 1 80-114, 0 100-114
+### a chain of the same operator
+const f = (a, b, c, d) => a || b || c || d;
+f(1); f(0, 1); f(0, 0, 0);
+---
+-: 1 0-71
+f: 3 10-42, 2 28-32, 1 33-37, 1 38-42
+### mixed nullish
+const f = (a, b, c) => (a ?? b) || c;
+f(1); f(null, 0);
+---
+-: 1 0-56
+f: 2 10-36, 1 26-30, 1 32-36
+### a condition in a condition
+function f(x) { return x ? (x > 1 ? "a" : "b") : (x === 0 ? "c" : "d"); }
+f(0); f(1); f(1);
+---
+-: 1 0-92
+f: 3 0-73, 2 25-46, 0 34-39, 1 47-70, 0 64-69
+### with statement
+function f(x) { with (x) { if (y) { y; } } return 1; }
+f({ y: 1 }); f({ y: 0 });
+---
+-: 1 0-81
+f: 2 0-54, 1 34-40
+### an else that returns
+function f(x) { if (x) { a(); } else { return 1; } a(); }
+function a() {}
+f(1); f(0); f(0);
+---
+-: 1 0-92
+f: 3 0-57, 1 23-31, 2 31-50, 1 50-56
+a: 2 58-73
+### if with nothing
+function f(x) { if (x); else; if (x) {} return 1; }
+f(1); f(0); f(0);
+---
+-: 1 0-70
+f: 3 0-51, 1 22-23, 0 23-29, 1 37-39
+### loops with nothing
+function f(x) { while (x--); for (;;) if (x++ > 3) break; do ; while (x-- > 0); return 1; }
+f(1); f(3);
+---
+-: 1 0-104
+f: 2 0-91, 4 27-28, 12 38-57, 2 51-57, 12 61-62
+### functions at the end of what returned
+function f() { return g(); function g() { return 1; } }
+f();
+---
+-: 1 0-61
+f: 1 0-55
+g: 1 27-53
+### debugger and empty statements
+function f() { ; debugger;; return 1; ; }
+f();
+---
+-: 1 0-47
+f: 1 0-41
+### functions in branches
+function f(x) { if (x) { function g() { return 1; } return g; } return () => 1; }
+f(1)(); f(0);
+---
+-: 1 0-96
+f: 2 0-81, 1 23-80
+g: 1 25-51
+- (whole): 0 71-78
+### a throw in the middle
+function f() { a(); throw 1; a(); }
+function a() {}
+try { f(); } catch {}
+---
+-: 1 0-74
+f: 1 0-35, 0 28-34
+a: 1 36-51
+### a loop whose test throws
+function f(x) { while (x.y.z) { a(); } a(); }
+function a() {}
+try { f({}); } catch {}
+---
+-: 1 0-86
+f: 1 0-45, 0 30-44
+a (whole): 0 46-61
+### a class in a branch
+function f(x) { return x ? class { m() { return 1; } } : class A { static { a(); } }; }
+function a() {}
+f(1); f(0);
+---
+-: 1 0-116
+f: 2 0-87, 1 25-54, 1 55-84
+m (whole): 0 35-52
+<static_initializer>: 1 67-82
+a: 1 88-103
+### arrows with branches
+const f = (x) => { if (x) return; }, g = async (x) => { await x; }, h = async (x) => x && (await x);
+f(1); g(1); h(0);
+---
+-: 1 0-119
+f: 1 10-35
+g: 1 41-66
+h: 1 72-99, 0 87-99
+### a getter and a setter with branches
+const o = { get a() { return this.b ? 1 : 2; }, set a(x) { if (x) { this.b = x; } } };
+o.a = 0; o.a; o.a = 1; o.a;
+---
+-: 1 0-115
+get a: 2 12-46, 1 36-39, 1 40-43
+set a: 2 48-83, 1 66-81
+### names from assignments
+const a = {}, b = { c: {} }; let d, e;
+a.f = function () {}; b.c.d = () => {}; a["g"] = () => {}; a[1] = () => {}; a[d] = () => {}; exports.h = () => {};
+module.exports = function () {}; module.exports.x = class { m() {} }; a.prototype = {}; a.prototype.k = function () {};
+a.l = { m: () => {}, n() {} }; a.o = [() => {}]; a.p = (() => {}); a.q = e || (() => {}); a.r = a.s = () => {};
+(function () { this.t = () => {}; this.u.v = () => {}; }).call({ u: {} }); a.w = d ? () => {} : () => {}; a.x ??= () => {};
+a.f(() => {}, function () {}); a.y = Object(() => {}); let z = Object(() => {}); a.z = async () => {}; a.aa = function b() {};
+---
+-: 1 0-637, 0 469-479
+a.f: 1 45-59
+b.c.d (whole): 0 69-77
+a.g (whole): 0 88-96
+a.<computed> (whole): 0 105-113
+a.<computed> (whole): 0 122-130
+exports.h (whole): 0 144-152
+module.exports (whole): 0 171-185
+m (whole): 0 214-220
+a.k (whole): 0 258-272
+m (whole): 0 285-293
+n (whole): 0 295-301
+a.o (whole): 0 312-320
+-: 0 330-338
+-: 0 353-361
+a.r.a.s (whole): 0 376-384
+-: 1 387-442
+t (whole): 0 410-418
+u.v (whole): 0 431-439
+a.w (whole): 0 471-479
+a.w (whole): 0 482-490
+a.x (whole): 0 500-508
+- (whole): 0 514-522
+- (whole): 0 524-538
+- (whole): 0 554-562
+- (whole): 0 580-588
+a.z (whole): 0 597-611
+b (whole): 0 620-635
+### names in functions
+function f() { const o = {}; o.a = () => {}; o.b = { c: () => {} }; return () => {}; }
+f()(); const g = { h: { i: () => {} }, ["j" + 1]: () => {}, [1]: () => {}, 2: () => {}, "k l": () => {} };
+var m = function () { return function () {}; }; m()(); setImmediate(() => {}); new Promise(() => {}).then(() => {}, () => {}); 
+---
+-: 1 0-322
+f: 1 0-86
+o.a (whole): 0 35-43
+c (whole): 0 56-64
+-: 1 75-83
+i (whole): 0 114-122
+g (whole): 0 137-145
+g (whole): 0 152-160
+2 (whole): 0 165-173
+k l (whole): 0 182-190
+m: 1 202-240
+-: 1 223-237
+-: 1 262-270
+-: 1 285-293
+- (whole): 0 300-308
+- (whole): 0 310-318
+### awaits in expressions
+async function f(x) { const a = await x, b = 1; g(await x, 2); return await x; }
+function g() {}
+async function h() { try { g(await Promise.reject(), 1); g(); } catch {} const y = [await 1 , 2]; if (await 0) g(); await 1 }
+async function k() { try { const z = await Promise.reject()
+  g(z); } catch (e) { await 1; } finally { await 2; } }
+f(1); h(); k();
+---
+-: 1 0-355
+f: 1 0-80
+g: 1 81-96
+h: 1 97-222, 0 148-161, 0 208-212
+k: 1 223-338, 0 282-293
+### yields in expressions
+function* f() { const a = yield 1, b = 1; const c = [yield 2, 3]; g(yield, 4); yield* [1, 2]; return yield 5; }
+function g() {}
+for (const n of [1, 2, 3, 4, 5, 6]) { const i = f(); for (let j = 0; j < n; j++) i.next(); }
+---
+-: 1 0-221, 6 164-220, 21 209-218
+f: 6 0-111, 5 33-60, 4 60-73, 3 73-93, 1 93-110
+g: 3 112-127
+### awaits that never end
+async function f() { g(); await new Promise(() => {}); g(); g(); }
+async function h() { g(); g(await new Promise(() => {}) + 1); g(); g(); }
+async function i() { for (;;) { await new Promise(() => {}); g(); } }
+async function j() { for await (const x of [new Promise(() => {})]) { g(); } g(); }
+async function k() { if (await new Promise(() => {})) { g(); } g(); }
+async function l() { await new Promise(() => {}) }
+const m = async () => await new Promise(() => {}), n = async () => { return (await new Promise(() => {}), g()); };
+function g() {}
+f(); h(); i(); j(); k(); l(); m(); n();
+---
+-: 1 0-587
+f: 1 0-66, 0 54-65
+-: 1 44-52
+h: 1 67-140, 0 122-139
+-: 1 113-121
+i: 1 141-210, 0 201-208
+-: 1 191-199
+j: 1 211-294, 0 279-293
+-: 1 267-275
+k: 1 295-364, 0 347-363
+-: 1 338-346
+l: 1 365-415, 0 413-414
+-: 1 404-412
+m: 1 426-465
+-: 1 456-464
+n: 1 471-529, 0 520-528
+-: 1 511-519
+g: 2 531-546
+### try with catch and finally
+function f(x) { try { g(x); } catch { g(0); } finally { g(0); } g(0); }
+function h(x) { for (;;) { try { g(x); break; } catch { g(0); return; } finally { g(0); } } g(0); }
+function g(x) { if (x) throw 1; }
+f(0); f(1); f(1); h(0); h(1); h(1);
+---
+-: 1 0-242
+f: 3 0-71, 2 30-45
+h: 3 72-171, 2 120-143, 0 143-144, 1 163-170
+g: 20 172-205, 4 195-203
+### empty statements in branches
+function f(x) { if (x) ; else { } if (x) { ; } else ; if (x) x; else { ; } while (x--) ; for (;x > 0;) ; return; }
+f(0); f(0); f(1);
+---
+-: 1 0-133
+f: 3 0-114, 1 23-24, 2 24-33, 1 41-46, 0 46-53, 1 61-63, 2 63-74, 1 87-88, 0 103-104
+### class fields
+class A { a = 1; b; static c; static d = () => {}; ["e"] = 2; f = () => {}; #g = 3; static #h = 4; "i" = 5; static async j() {} k; }
+class B { a; } class C { static { } } class D { static a; } class E { a = 1 } class F extends E { b = () => {}; }
+new A(); new A(); new B(); new E(); new F().b();
+---
+-: 1 0-296
+<instance_members_initializer>: 2 10-129
+<static_initializer>: 1 20-97
+d (whole): 0 41-49
+f (whole): 0 66-74
+j (whole): 0 115-127
+<instance_members_initializer>: 1 143-144
+<static_initializer>: 1 158-168
+<static_initializer>: 1 181-189
+<instance_members_initializer>: 2 203-208
+<instance_members_initializer>: 1 231-243
+b: 1 235-243
+### names from other targets
+const a = [{}], f = () => a[0]; let v;
+f().x = () => {}; a[0].b = () => {}; (a).c = () => {}; f(1).y.z = () => {}
+---
+-: 1 0-114
+f: 2 20-30
+f.x (whole): 0 47-55
+a.<computed>.b (whole): 0 66-74
+c (whole): 0 84-92
+f.y.z (whole): 0 105-113
+### names from more targets
+const a = { ["k" + 1]: () => {}, ["l" + 1]() {}, get ["m" + 1]() { return 1; }, n: { ["o" + 1]() {} } }; let v, w;
+v = { ["p" + 1]: () => {} }; a.q = { ["r" + 1]: () => {}, s: { ["t" + 1]: () => {} } }; v = w = () => {}; a.u = v = () => {}; v = a.u2 = () => {};
+a.x = class { ["y" + 1]() {} static ["z" + 1]() {} }; (() => { a.aa = [1, () => {}, () => {}]; })(); a.bb ||= () => {};
+---
+-: 1 0-382
+a (whole): 0 23-31
+a (whole): 0 33-47
+a (whole): 0 49-78
+a.n (whole): 0 85-99
+v (whole): 0 132-140
+a.q (whole): 0 163-171
+a.q.s (whole): 0 189-197
+w (whole): 0 211-219
+v (whole): 0 231-239
+a.u2 (whole): 0 252-260
+a.x (whole): 0 276-290
+a.x (whole): 0 298-312
+-: 1 317-358
+a.aa (whole): 0 336-344
+a.aa (whole): 0 346-354
+a.bb (whole): 0 372-380
+### awaits in branches
+async function f(x) { x && await x; g(); x ? await x : 1; g(); if (x) await x; g(); x || g(await x); g(); }
+async function h(x) { if (x) { await x; } g(); while (x--) { await x; } g(); x = await x || await 1; g(); return x ?? await 2; }
+function g() {}
+f(0); f(1); f(1); h(0); h(1); h(1);
+---
+-: 1 0-289
+f: 3 0-107, 2 24-34, 2 35-53, 1 53-56, 2 70-78, 1 86-99
+h: 3 108-236, 2 137-149, 2 167-179, 0 197-207, 0 208-233
+g: 22 237-252
+### fields without values
+class A { a; } class B { static a; } class C { a; b = 1; } class D { a; constructor() { } }
+new A(); new A(); new C(); new D();
+---
+-: 1 0-128
+<instance_members_initializer>: 2 10-11
+<static_initializer>: 1 25-33
+<instance_members_initializer>: 1 47-55
+<instance_members_initializer>: 1 69-70
+D: 1 72-89
+### nothing after a wait
+async function f(x) { await x }
+async function g(x) { await x; }
+async function h(x) { { await x; } }
+f(new Promise(() => {})); g(new Promise(() => {})); h(new Promise(() => {}));
+---
+-: 1 0-180
+f: 1 0-31, 0 29-30
+g: 1 32-64, 0 62-63
+h: 1 65-101, 0 97-100
+-: 1 116-124
+-: 1 142-150
+-: 1 168-176
+### returned waits
+const p = new Promise(() => {});
+function* a() { return yield 5; }
+function* b() { return yield 5 }
+function* c() { return [yield 5]; }
+function* d() { return (yield 5); }
+function* e() { return yield 5; g(); }
+function* f(x) { if (x) { return yield 5; } g(); }
+function* h() { return 1 + (yield 5); }
+function* i() { return g(yield 5); }
+function* j() { let x = yield 5; }
+function* k() { throw yield 5; }
+function* l() { return 1, yield 5; }
+async function m() { return await p; }
+async function n() { return await p }
+async function o() { return (await p); }
+async function q() { return [await p]; }
+async function r() { return await p; g(); }
+async function s(x) { if (x) { return await p; } g(); }
+async function t() { try { return await p; } catch { g(); } }
+async function u() { throw await p; }
+const v = async () => { return await p; }, w = async () => (await p);
+function* z() { try { return yield 5; } finally { g(); } }
+function* y(x) { while (x) { return yield 5; } }
+function* aa() { yield* [1, 2]; }
+function* bb() { return yield* [1, 2]; }
+function* cc() { { return yield 1; } }
+function g() {}
+for (const one of [a, b, c, d, e, f, h, i, j, k, l, z, y, aa, bb, cc]) one(1).next();
+for (const one of [m, n, o, q, r, s, t, u, v, w]) one(1);
+---
+-: 1 0-1255, 16 1182-1196, 10 1247-1254
+-: 1 22-30
+a: 1 33-66
+b: 1 67-99
+c: 1 100-135, 0 131-134
+d: 1 136-171, 0 167-170
+e: 1 172-210, 0 203-209
+f: 1 211-261, 0 254-260
+h: 1 262-301, 0 297-300
+i: 1 302-338, 0 334-337
+j: 1 339-373, 0 371-372
+k: 1 374-406
+l: 1 407-443
+m: 1 444-482
+n: 1 483-520
+o: 1 521-561, 0 557-560
+q: 1 562-602, 0 598-601
+r: 1 603-646, 0 639-645
+s: 1 647-702, 0 695-701
+t: 1 703-764, 0 748-762
+u: 1 765-802
+v: 1 813-844
+w: 1 850-871
+z: 1 873-931, 0 913-929
+y: 1 932-980
+aa: 1 981-1014, 0 1012-1013
+bb: 1 1015-1055
+cc: 1 1056-1094
+g (whole): 0 1095-1110

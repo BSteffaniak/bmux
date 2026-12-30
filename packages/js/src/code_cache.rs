@@ -1550,6 +1550,7 @@ fn load_code(
                 instances: None,
                 checked: std::sync::OnceLock::new(),
                 placement: None,
+                counted: None,
             }),
             bare: Arc::new(crate::bytecode::Script {
                 source: None,
@@ -1558,6 +1559,7 @@ fn load_code(
                 instances: None,
                 checked: std::sync::OnceLock::new(),
                 placement: None,
+                counted: None,
             }),
             bodies,
             decoded: std::sync::atomic::AtomicUsize::new(

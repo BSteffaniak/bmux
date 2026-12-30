@@ -14,6 +14,8 @@ use crate::string::ConstStr;
 pub struct ClassInfo {
     /// Compiling the class constructor.
     pub is_constructor: bool,
+    /// The class has none in the source.
+    pub is_default: bool,
 }
 
 /// The rest parameter of a synthesized derived constructor.
@@ -60,6 +62,26 @@ fn default_constructor(arena: &crate::arena::Arena, derived: bool, span: Span) -
 }
 
 impl<'s> Compiler<'_, 's> {
+    /// Where a field or static block is for reports, without what ends it.
+    fn part(&self, span: Span) -> Span {
+        let text = self.source.get(span.start as usize..span.end as usize);
+        let text = text
+            .unwrap_or_default()
+            .trim_end_matches(|c: char| c == ';' || c.is_whitespace());
+        let length = u32::try_from(text.len()).unwrap_or(span.end - span.start);
+        Span::new(span.start, span.start + length)
+    }
+
+    /// The initializer of a field without a value, if it is to be counted.
+    fn no_value(&self, span: Span) -> Option<&'s Function<'s>> {
+        self.coverage.as_ref()?;
+        let function = Function {
+            kind: FunctionKind::ClassInitializer,
+            ..default_constructor(self.arena, false, span)
+        };
+        Some(self.arena.alloc(function))
+    }
+
     /// Compiles a class definition into `dst` (the constructor).
     #[allow(clippy::many_single_char_names)] // Short names follow the spec's algorithm steps.
     #[allow(clippy::too_many_lines)] // ClassDefinitionEvaluation is one long ordered algorithm.
@@ -120,6 +142,7 @@ impl<'s> Compiler<'_, 's> {
         };
         let info = ClassInfo {
             is_constructor: true,
+            is_default: c.constructor.is_none(),
         };
         let code = self.compile_function_with(ctor_ref, Some(class_name.clone()), Some(&info))?;
         // Class constructors report the class source text.
@@ -196,6 +219,7 @@ impl<'s> Compiler<'_, 's> {
                 ClassMemberKind::Field => {
                     // Keep the key in a register that lives until the fields are recorded.
                     let k = self.reg();
+                    let value = mem.value.or_else(|| self.no_value(mem.span));
                     match &mem.key {
                         PropKey::Private(n) => self.load_name(&format!("#{n}"), k),
                         key => self.property_key(key, k)?,
@@ -203,13 +227,15 @@ impl<'s> Compiler<'_, 's> {
                     if mem.is_static {
                         statics.push((i, Some(k)));
                     } else {
-                        let init = match &mem.value {
+                        let init = match value {
                             Some(f) => {
                                 self.field_name = match &mem.key {
                                     PropKey::Private(n) => Some(self.name(&format!("#{n}"))),
                                     key => self.key_name(key),
                                 };
+                                self.class_part = Some((c.span.start, false, self.part(mem.span)));
                                 let code = self.compile_function(f, None)?;
+                                self.class_part = None;
                                 self.field_name = None;
                                 let ci = self.konst(Const::Function(code));
                                 let fr = self.reg();
@@ -241,7 +267,7 @@ impl<'s> Compiler<'_, 's> {
             let mem = &c.members[i];
             let sm = self.mark();
             let v = self.reg();
-            match &mem.value {
+            match mem.value.or_else(|| self.no_value(mem.span)) {
                 Some(f) => {
                     if key.is_some() {
                         self.field_name = match &mem.key {
@@ -249,7 +275,9 @@ impl<'s> Compiler<'_, 's> {
                             k => self.key_name(k),
                         };
                     }
+                    self.class_part = Some((c.span.start, true, self.part(mem.span)));
                     let code = self.compile_function(f, None)?;
+                    self.class_part = None;
                     self.field_name = None;
                     let ci = self.konst(Const::Function(code));
                     let fr = self.reg();

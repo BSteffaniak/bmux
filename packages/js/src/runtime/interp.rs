@@ -1505,6 +1505,7 @@ impl Runtime {
         'body: {
             match instr {
                 Instr::Checkpoint | Instr::Debugger => {}
+                Instr::Count { slot } => self.count(slot),
                 Instr::Mov { dst, src } => {
                     let v = r!(src).clone();
                     r!(dst) = v;

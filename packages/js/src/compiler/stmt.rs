@@ -318,6 +318,9 @@ impl<'s> Compiler<'_, 's> {
             }
             Stmt::Var { kind, decls, .. } => {
                 for d in *decls {
+                    if let Some(init) = &d.init {
+                        self.note_names(&d.target, init);
+                    }
                     self.mark_position(d.span.start);
                     let mode = if *kind == VarKind::Var {
                         BindMode::Assign
@@ -433,6 +436,7 @@ impl<'s> Compiler<'_, 's> {
                 }
             }
             Stmt::Return(e, span) => {
+                self.leaves_at = span.end;
                 self.mark_position(span.start);
                 let hint = self.field_name.take();
                 // A local returns from its own register (the routes out of `finally` blocks
@@ -467,10 +471,20 @@ impl<'s> Compiler<'_, 's> {
                 self.mark_position(test.span().start);
                 let jf = self.cond_jump(test, false)?;
                 self.free_to(m);
+                self.count_branch(cons);
                 self.stmt(cons)?;
                 if let Some(a) = alt {
                     let je = self.jmp();
                     self.patch_here(jf);
+                    if self.coverage.is_some() {
+                        let [cons, alt] = [&**cons, &**a].map(crate::coverage::span_of);
+                        if matches!(**a, Stmt::Empty(_)) {
+                            // As in V8, which leaves it out.
+                            let _ = self.slot(cons.end, alt.end);
+                        } else {
+                            self.count(cons.end, alt.end);
+                        }
+                    }
                     self.stmt(a)?;
                     self.patch_here(je);
                 } else {
@@ -489,6 +503,7 @@ impl<'s> Compiler<'_, 's> {
             Stmt::Break(label, _) => self.compile_jump(Route::Break(*label), None),
             Stmt::Continue(label, _) => self.compile_jump(Route::Continue(*label), None),
             Stmt::Throw(e, span) => {
+                self.leaves_at = span.end;
                 self.mark_position(span.start);
                 let r = self.reg();
                 self.expr(e, r)?;
@@ -597,8 +612,9 @@ impl<'s> Compiler<'_, 's> {
             _ => found,
         });
         let region = using.map(|kind| self.open_resources(kind));
-        for s in body {
+        for (at, s) in body.iter().enumerate() {
             self.stmt(s)?;
+            self.count_rest(body, at);
         }
         if let Some(region) = region {
             self.close_resources(&region);
@@ -918,6 +934,7 @@ impl<'s> Compiler<'_, 's> {
                 let to_test = self.jmp();
                 let top = self.here();
                 self.push_loop_target(labels);
+                self.count_branch(body);
                 self.stmt(body)?;
                 let (breaks, continues) = self.pop_loop_target();
                 let test_at = self.here();
@@ -934,6 +951,7 @@ impl<'s> Compiler<'_, 's> {
             Stmt::DoWhile { body, test, .. } => {
                 let top = self.here();
                 self.push_loop_target(labels);
+                self.count_branch(body);
                 self.stmt(body)?;
                 let (breaks, continues) = self.pop_loop_target();
                 for j in continues {
@@ -995,6 +1013,7 @@ impl<'s> Compiler<'_, 's> {
                 let to_test = test.map(|_| self.jmp());
                 let top = self.here();
                 self.push_loop_target(labels);
+                self.count_branch(body);
                 self.stmt(body)?;
                 let (breaks, continues) = self.pop_loop_target();
                 for j in continues {
@@ -1207,6 +1226,7 @@ impl<'s> Compiler<'_, 's> {
             ForHead::Var(kind, p, _) => {
                 if *kind == VarKind::Var {
                     self.bind_pattern(p, val, BindMode::Assign)?;
+                    self.count_branch(body);
                     self.stmt(body)?;
                 } else {
                     let k = if kind.is_constant() {
@@ -1226,6 +1246,7 @@ impl<'s> Compiler<'_, 's> {
                         self.add_resource(Some((*kind, span.start)), val);
                     }
                     self.bind_pattern(p, val, BindMode::Init)?;
+                    self.count_branch(body);
                     self.stmt(body)?;
                     if let Some(region) = region {
                         self.close_resources(&region);
@@ -1235,6 +1256,7 @@ impl<'s> Compiler<'_, 's> {
             }
             ForHead::Target(p) => {
                 self.bind_pattern(p, val, BindMode::Assign)?;
+                self.count_branch(body);
                 self.stmt(body)?;
             }
         }
@@ -1283,8 +1305,10 @@ impl<'s> Compiler<'_, 's> {
                 Some(j) => self.patch_here(j),
                 None => default_pc = Some(self.here()),
             }
-            for s in c.body {
+            self.count(c.span.start, c.span.end);
+            for (at, s) in c.body.iter().enumerate() {
                 self.stmt(s)?;
+                self.count_rest(c.body, at);
             }
         }
         let breaks = match self.f().jumps.pop() {
@@ -1323,8 +1347,10 @@ impl<'s> Compiler<'_, 's> {
             env_depth,
         });
         let start = self.here();
+        let before = handler.map_or(block.span.end, |handler| handler.span.end);
         if handler.is_some() {
             self.try_catch(block, param, handler)?;
+            self.count(before, u32::MAX);
         } else {
             self.block(block)?;
         }
@@ -1341,6 +1367,10 @@ impl<'s> Compiler<'_, 's> {
                 to,
                 from: fin_completion,
             });
+        }
+        if self.coverage.is_some() {
+            let start = places::skip_space(&self.source, before);
+            self.count(start, fin.span.end);
         }
         self.block(fin)?;
         if saved_completion.is_some() {
@@ -1442,6 +1472,10 @@ impl<'s> Compiler<'_, 's> {
         let exc = self.reg();
         self.emit(Instr::Catch { dst: exc });
         if let Some(hb) = handler {
+            if self.coverage.is_some() {
+                let start = places::skip_space(&self.source, block.span.end);
+                self.count(start, hb.span.end);
+            }
             let mut names = Vec::new();
             if let Some(p) = param {
                 p.each_bound_name(&mut |n, _| names.push((n, BindKind::Let)));

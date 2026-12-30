@@ -215,6 +215,8 @@ pub struct SwitchCase<'a> {
     pub test: Option<Expr<'a>>,
     /// Statements.
     pub body: &'a [Stmt<'a>],
+    /// Source range.
+    pub span: Span,
 }
 
 /// The first clause of a `for (;;)`.

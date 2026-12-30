@@ -558,6 +558,7 @@ impl<'a> Parser<'a> {
             let mut cases = self.take_vec();
             let mut seen_default = false;
             while !self.eat(Punct::RBrace)? {
+                let from = self.start();
                 let test = if self.eat_kw("default")? {
                     if seen_default {
                         return self.error("multiple default clauses", self.prev_end);
@@ -576,6 +577,7 @@ impl<'a> Parser<'a> {
                 cases.push(SwitchCase {
                     test,
                     body: self.slice(body),
+                    span: self.span_from(from),
                 });
             }
             Ok(cases)

@@ -1131,6 +1131,7 @@ impl<'a> Parser<'a> {
                     is_static = true;
                 }
             }
+            let first = start;
             // `MethodDefinition` source text starts after `static`.
             let start = if is_static && !self.is(Punct::LBrace) {
                 self.start()
@@ -1262,7 +1263,7 @@ impl<'a> Parser<'a> {
                 is_static,
                 key,
                 value,
-                span: self.span_from(start),
+                span: self.span_from(first),
             });
         }
         Ok((constructor, members))

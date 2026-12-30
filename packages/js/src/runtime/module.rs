@@ -363,7 +363,8 @@ impl Runtime {
                 source,
                 std::sync::Arc::clone(shared),
                 std::sync::Arc::from(name),
-            );
+            )
+            .counted_new(self.coverage.as_deref_mut());
             c.compile_module(&program)
                 .map(|(code, info)| (crate::bytecode::FunctionCode::new(code), info))
         });
@@ -378,7 +379,8 @@ impl Runtime {
         if let Some(&i) = self.modules.by_name.get(&key) {
             return Ok(i);
         }
-        let cache = self.module_code_cache.clone().filter(|c| c.accepts(source));
+        let cache = self.module_code_cache.clone();
+        let cache = cache.filter(|c| c.accepts(source) && !self.counts(name));
         let cached = cache.as_ref().and_then(|c| {
             let (bytes, shared) = c.lookup_shared(source)?;
             let hit =

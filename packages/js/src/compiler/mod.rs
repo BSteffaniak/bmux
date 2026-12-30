@@ -274,6 +274,8 @@ struct FnCtx<'s> {
     /// This is eval code (unresolved names are dynamic).
     is_eval: bool,
     is_module: bool,
+    /// What counts how often parts of it run, if anything does.
+    counted: Option<crate::coverage::Counted>,
     /// Register holding the value of a `return` routed through finally blocks.
     positions: Vec<(u32, u32)>,
     /// String constants' indexes in `consts`, by text.
@@ -299,6 +301,18 @@ pub struct Compiler<'a, 's> {
     plain_sum: Option<&'s crate::ast::Expr<'s>>,
     /// Pending optional-chain short-circuit jumps.
     chain_exits: Vec<Vec<u32>>,
+    /// The counters of the runtime, if this script is counted.
+    coverage: Option<&'a mut crate::coverage::Coverage>,
+    /// The next function is all of a script that is counted.
+    is_whole: bool,
+    /// The start of the class of which a field or a static part is compiled, whether it is
+    /// static, and where that is.
+    class_part: Option<(u32, bool, crate::lexer::Span)>,
+    /// Where the last `return` or `throw` ends: nothing comes after it that an `await` or `yield`
+    /// at its end could go on with.
+    leaves_at: u32,
+    /// Names for reports of functions that have none, by their start.
+    given_names: std::collections::BTreeMap<u32, String>,
     /// The name of the named function expression being compiled (its own binding).
     self_name: Option<Name<'s>>,
     /// Name for anonymous functions returned by a class field initializer.
@@ -526,6 +540,11 @@ impl<'a, 's> Compiler<'a, 's> {
             array_value: None,
             plain_sum: None,
             chain_exits: parts.chain_exits,
+            coverage: None,
+            is_whole: false,
+            class_part: None,
+            leaves_at: u32::MAX,
+            given_names: std::collections::BTreeMap::new(),
             self_name: None,
             field_name: None,
             outer: None,
@@ -538,6 +557,162 @@ impl<'a, 's> Compiler<'a, 's> {
             spare_name_spans: parts.spare_name_spans,
             spare_names: parts.spare_names,
             spare_fn_refs: parts.spare_fn_refs,
+        }
+    }
+
+    /// Counts how often the code runs, if the script is new and one that `coverage` wants.
+    pub(crate) fn counted_new(
+        mut self,
+        coverage: Option<&'a mut crate::coverage::Coverage>,
+    ) -> Self {
+        let Some(coverage) = coverage else {
+            return self;
+        };
+        if let Some(script) = Arc::get_mut(&mut self.script) {
+            script.counted = coverage.script(&script.name, &self.source);
+        }
+        let mut own = self.counted(Some(coverage));
+        own.is_whole = own.coverage.is_some();
+        own
+    }
+
+    /// Counts how often the code runs, if its script is counted.
+    pub(crate) fn counted(mut self, coverage: Option<&'a mut crate::coverage::Coverage>) -> Self {
+        self.coverage = coverage.filter(|_| self.script.counted.is_some());
+        self
+    }
+
+    /// Notes the script or module that is compiled now.
+    fn count_whole(&mut self) {
+        use crate::coverage::Kind;
+        self.is_whole = false;
+        let end = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
+        let span = crate::lexer::Span::new(0, end);
+        if let (Some(coverage), Some(script)) = (&mut self.coverage, self.script.counted) {
+            let counted = coverage.function(script, span, Kind::Whole, &ConstStr::empty());
+            self.f().counted = counted;
+            self.count(0, end);
+        }
+    }
+
+    /// Notes a function. Its counters are those of the function that is compiled now if
+    /// `is_compiled`.
+    fn count_function(
+        &mut self,
+        span: crate::lexer::Span,
+        kind: FunctionKind,
+        name: Option<&ConstStr>,
+        is_compiled: bool,
+    ) {
+        use crate::coverage::Kind;
+        let (Some(coverage), Some(script)) = (&mut self.coverage, self.script.counted) else {
+            return;
+        };
+        let kind = match (kind, self.class_part) {
+            (FunctionKind::Getter, _) => Kind::Getter,
+            (FunctionKind::Setter, _) => Kind::Setter,
+            (FunctionKind::ClassInitializer, Some((class, false, _))) => Kind::Field(class),
+            (FunctionKind::ClassInitializer, Some((class, true, _))) => Kind::Static(class),
+            _ => Kind::Plain,
+        };
+        let span = match (kind, self.class_part) {
+            (Kind::Field(_) | Kind::Static(_), Some((_, _, part))) => part,
+            _ => span,
+        };
+        let given = self.given_names.get(&span.start);
+        let (name, kind) = match (name.filter(|name| !name.is_empty()), given) {
+            (Some(name), _) => (name.clone(), kind),
+            // (That of a getter is told as it is.)
+            (None, Some(given)) => (ConstStr::from_text(given), Kind::Plain),
+            (None, None) => (ConstStr::empty(), kind),
+        };
+        let counted = coverage.function(script, span, kind, &name);
+        if is_compiled {
+            self.f().counted = counted;
+            self.count(span.start, span.end);
+        }
+    }
+
+    /// The code from here on is counted, as that of a range in the source.
+    #[inline]
+    fn count(&mut self, start: u32, end: u32) {
+        if self.coverage.is_some() {
+            self.count_range(start, end);
+        }
+    }
+
+    fn count_range(&mut self, start: u32, end: u32) {
+        if let Some(slot) = self.slot(start, end) {
+            self.emit(Instr::Count { slot });
+        }
+    }
+
+    /// A counter for a range. Without an instruction it stays at zero.
+    fn slot(&mut self, start: u32, end: u32) -> Option<u32> {
+        let (Some(coverage), Some(function)) = (&mut self.coverage, self.fns.last_mut()) else {
+            return None;
+        };
+        function
+            .counted
+            .as_mut()
+            .and_then(|counted| coverage.slot(counted, start, end))
+    }
+
+    /// What follows an `await` or `yield` that ends at `end` is counted.
+    #[inline]
+    fn count_resumed(&mut self, end: u32) {
+        if self.coverage.is_some() {
+            let next = places::skip_space(&self.source, end);
+            let ends = self.source.as_bytes().get(next as usize) == Some(&b';');
+            let start = if ends { next + 1 } else { end };
+            if start != self.leaves_at {
+                self.count_range(start, u32::MAX);
+            }
+        }
+    }
+
+    /// Notes names for functions in `value`, which is assigned to `target`.
+    #[inline]
+    fn note_names(&mut self, target: &crate::ast::Pattern<'s>, value: &crate::ast::Expr<'s>) {
+        if self.coverage.is_none() {
+            return;
+        }
+        let name = match target {
+            crate::ast::Pattern::Ident(name, _) => Some(name.to_string()),
+            target => crate::coverage::target_name(target),
+        };
+        if let Some(name) = name {
+            crate::coverage::name_values(&name, value, 0, &mut |start, name| {
+                self.given_names.entry(start).or_insert(name);
+            });
+        }
+    }
+
+    /// The branch `statement` is counted.
+    #[inline]
+    fn count_branch(&mut self, statement: &'s Stmt<'s>) {
+        if self.coverage.is_some() {
+            let span = crate::coverage::span_of(statement);
+            self.count_range(span.start, span.end);
+        }
+    }
+
+    /// What follows the statement `at` of `body` is counted, if that may be left early.
+    #[inline]
+    fn count_rest(&mut self, body: &'s [Stmt<'s>], at: usize) {
+        if self.coverage.is_some()
+            && let Some(start) = crate::coverage::rest_after(&body[at], &body[at + 1..])
+        {
+            self.count_range(start, u32::MAX);
+        }
+    }
+
+    /// The operand `e` after an operator is counted, with the operator, which comes after `before`.
+    #[inline]
+    fn count_operand(&mut self, before: &'s crate::ast::Expr<'s>, e: &'s crate::ast::Expr<'s>) {
+        if self.coverage.is_some() {
+            let start = places::after(&self.source, before);
+            self.count_range(start, e.span().end);
         }
     }
 
@@ -589,6 +764,7 @@ impl<'a, 's> Compiler<'a, 's> {
             sloppy_eval: false,
             is_eval: false,
             is_module: false,
+            counted: None,
             positions: b.positions,
             str_consts: b.str_consts,
             in_params: false,
@@ -1456,8 +1632,9 @@ impl<'a, 's> Compiler<'a, 's> {
         self.push_fn(FunctionKind::Normal, captures, program.strict);
         self.f().all_captured = dynamic;
         self.f().is_async = program.has_top_level_await;
-        self.compile_script_body(program.body, false)?;
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
+        self.count_whole();
+        self.compile_script_body(program.body, false)?;
         self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false)
     }
 
@@ -1516,8 +1693,9 @@ impl<'a, 's> Compiler<'a, 's> {
         let result = self.reg();
         self.emit(Instr::LoadUndef { dst: result });
         self.completion_reg = Some(result);
-        for s in body {
+        for (at, s) in body.iter().enumerate() {
             self.stmt(s)?;
+            self.count_rest(body, at);
         }
         self.completion_reg = None;
         if is_eval {
@@ -1643,8 +1821,9 @@ impl<'a, 's> Compiler<'a, 's> {
         let result = self.reg();
         self.emit(Instr::LoadUndef { dst: result });
         self.completion_reg = Some(result);
-        for s in body {
+        for (at, s) in body.iter().enumerate() {
             self.stmt(s)?;
+            self.count_rest(body, at);
         }
         self.completion_reg = None;
         self.drop_scope();
@@ -1681,7 +1860,9 @@ impl<'s> Compiler<'_, 's> {
         if let Some(lazy) = &func.lazy
             && class.is_none()
         {
-            return Ok(self.lazy_stub(func, lazy, name, self_name.is_some()));
+            let code = self.lazy_stub(func, lazy, name, self_name.is_some());
+            self.count_function(func.span, func.kind, Some(&code.name), false);
+            return Ok(code);
         }
         let mut captures = self.analysis.captures(func.parsed, func.params, func.body);
         if func.has_direct_eval {
@@ -1696,6 +1877,14 @@ impl<'s> Compiler<'_, 's> {
             f.is_derived = func.kind == FunctionKind::DerivedConstructor;
             f.sloppy_eval = func.has_direct_eval && !func.strict;
         }
+        if std::mem::take(&mut self.is_whole) {
+            self.count_whole();
+        } else if self.coverage.is_some() && class.is_none_or(|class| !class.is_default) {
+            let own = func.name.map(|name| self.cstr(name.0));
+            self.count_function(func.span, func.kind, name.as_ref().or(own.as_ref()), true);
+        }
+        // (Classes in it have parts of their own.)
+        let class_part = self.class_part.take();
         let is_arrow = func.kind == FunctionKind::Arrow;
         let simple = func.simple_params;
         let param_count =
@@ -1993,6 +2182,7 @@ impl<'s> Compiler<'_, 's> {
             is_ctor,
         )?;
         self.completion_reg = saved_completion;
+        self.class_part = class_part;
         let mut code = code;
         // Only a mapped arguments object reads the parameter names.
         if mapped && let Some(c) = Arc::get_mut(&mut code).and_then(|c| c.body.as_deref_mut()) {

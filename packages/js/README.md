@@ -237,6 +237,16 @@ created before the function was set say nothing of `this`, and
 `Error.captureStackTrace` on an
 object that is no error calls it at once.
 
+## Coverage
+
+`Runtime::count_coverage` counts how often each part of the scripts runs that are compiled from
+then on and that its caller wants; `Runtime::coverage` gives the ranges, as V8 has them. Such
+scripts are compiled with one more instruction, `Count`, where a function or a branch starts and
+where code goes on behind a statement that may have been left early (`coverage`). They come from no
+code cache and go to none. All others are compiled as without it. What `eval` and the function
+constructors compile is not counted: it would add counters without end. The counters are part of
+what a script may hold.
+
 ## Disposing of resources
 
 `using` and `await using` (ES2026) are declarations of blocks, function bodies,
