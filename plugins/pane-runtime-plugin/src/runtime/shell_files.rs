@@ -178,6 +178,7 @@ fn install_file(path: &Path, contents: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::process::Command;
 
     fn temporary() -> (switchy_fs::standard::temp_dir::TempDir, PathBuf) {

@@ -2096,7 +2096,9 @@ fn concurrency_gate_for(declaration: &PluginDeclaration) -> ConcurrencyGate {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConcurrencyGate, LoadedPlugin, ProcessWorker};
+    #[cfg(unix)]
+    use super::ProcessWorker;
+    use super::{ConcurrencyGate, LoadedPlugin};
     use crate::{PluginManifest, PluginRegistry, ServiceCaller};
     use bmux_plugin_sdk::{
         ApiVersion, HostMetadata, NativeLifecycleContext, NativeServiceContext, PluginEvent,
