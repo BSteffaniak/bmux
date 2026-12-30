@@ -539,7 +539,18 @@ impl CellText {
     }
 
     fn len(&self) -> usize {
-        self.as_str().len()
+        match self {
+            Self::Inline { len, .. } => usize::from(*len),
+            Self::Heap(text) => text.len(),
+        }
+    }
+
+    fn is_one_character(&self) -> bool {
+        match self {
+            // The first byte of a character says how many it has.
+            Self::Inline { len, bytes } => u32::from(*len) == bytes[0].leading_ones().max(1),
+            Self::Heap(text) => text.chars().nth(1).is_none() && !text.is_empty(),
+        }
     }
 
     /// Heap bytes held; inline text lives in the cell itself.
@@ -676,6 +687,9 @@ impl Cell {
         self.text.as_str() == " " && self.style == StyleId::DEFAULT && !self.wide_continuation
     }
 }
+
+/// The most characters [`PhysicalRow::write_text`] writes in one call.
+const WRITTEN_AT_ONCE: usize = 64;
 
 /// What [`PhysicalRow::write_text`] wrote.
 struct Written {
@@ -872,9 +886,9 @@ impl PhysicalRow {
         self.trim_trailing_blanks();
     }
 
-    /// Write the characters `text` begins with that have a [`lone_width`] and fit in `width`
-    /// columns from `col`, as clearing the cells of each in turn and writing it do (see
-    /// [`Self::write_ascii`]).
+    /// Write the characters `text` begins with, up to [`WRITTEN_AT_ONCE`], that have a
+    /// [`lone_width`] and fit in `width` columns from `col`, as clearing the cells of each in turn
+    /// and writing it do (see [`Self::write_ascii`]).
     fn write_text(&mut self, col: usize, text: &str, style: StyleId, width: usize) -> Written {
         self.mark_changed();
         let mut written = Written {
@@ -882,59 +896,53 @@ impl PhysicalRow {
             bytes: 0,
             characters: 0,
         };
-        for ch in text.chars() {
-            let Some(columns) = lone_width(ch) else { break };
-            let next = written.end + usize::from(columns);
+        // Told once for each: the row is made long enough before anything is written.
+        let mut widths = [1_u8; WRITTEN_AT_ONCE];
+        for (ch, columns) in text.chars().zip(&mut widths) {
+            let Some(lone) = lone_width(ch) else { break };
+            let next = written.end + usize::from(lone);
             if next > width {
                 break;
             }
-            if written.characters == 0 {
-                if col > 0 && self.cells.get(col).is_some_and(Cell::is_wide_continuation) {
-                    self.cells[col - 1] = Cell::blank(style);
-                }
-                if self.cells.len() < col {
-                    self.cells
-                        .resize_with(col, || Cell::blank(StyleId::DEFAULT));
-                }
-            }
-            self.put(
-                written.end,
-                Cell::with_text(CellText::from_char(ch), style, columns),
-                width,
-            );
-            if columns == 2 {
-                self.put(written.end + 1, Cell::spacer(style), width);
-            }
+            *columns = lone;
             written.end = next;
             written.bytes += ch.len_utf8();
             written.characters += 1;
         }
-        if written.characters > 0 {
-            if self
-                .cells
-                .get(written.end)
-                .is_some_and(Cell::is_wide_continuation)
-            {
-                self.cells[written.end] = Cell::blank(style);
+        if written.characters == 0 {
+            return written;
+        }
+        if col > 0 && self.cells.get(col).is_some_and(Cell::is_wide_continuation) {
+            self.cells[col - 1] = Cell::blank(style);
+        }
+        if self.cells.len() < written.end {
+            if self.cells.capacity() < written.end {
+                self.cells
+                    .reserve_exact(width.max(written.end) - self.cells.len());
             }
-            self.trim_trailing_blanks();
-        }
-        written
-    }
-
-    /// Write one cell of a run, at most one past the end. A row that must grow reserves the
-    /// terminal's `width` at once.
-    #[inline]
-    fn put(&mut self, col: usize, cell: Cell, width: usize) {
-        if let Some(target) = self.cells.get_mut(col) {
-            *target = cell;
-            return;
-        }
-        if self.cells.len() == self.cells.capacity() {
             self.cells
-                .reserve_exact(width.max(col + 1) - self.cells.len());
+                .resize_with(written.end, || Cell::blank(StyleId::DEFAULT));
         }
-        self.cells.push(cell);
+        let mut cells = self.cells[col..written.end].iter_mut();
+        for (ch, &columns) in text[..written.bytes].chars().zip(&widths) {
+            if let Some(cell) = cells.next() {
+                *cell = Cell::with_text(CellText::from_char(ch), style, columns);
+            }
+            if columns == 2
+                && let Some(cell) = cells.next()
+            {
+                *cell = Cell::spacer(style);
+            }
+        }
+        if self
+            .cells
+            .get(written.end)
+            .is_some_and(Cell::is_wide_continuation)
+        {
+            self.cells[written.end] = Cell::blank(style);
+        }
+        self.trim_trailing_blanks();
+        written
     }
 
     pub(crate) fn set_cell(&mut self, col: usize, cell: Cell) {
@@ -1272,6 +1280,47 @@ struct CompactCells {
     projected: u32,
 }
 
+/// What storing cells compactly takes, so its one allocation is made at its size.
+struct MeasuredCells {
+    cells: usize,
+    text_len: usize,
+    wide: usize,
+    /// How often the style changes.
+    runs: usize,
+    /// Each cell's text is one character.
+    single: bool,
+}
+
+impl MeasuredCells {
+    /// Measure `cells`, the first of which has `style`; `None` when compact storage cannot hold
+    /// them exactly. The second halves of wide characters are left out when `ROW`, and otherwise
+    /// cannot be held.
+    fn of<const ROW: bool>(cells: &[Cell], style: StyleId) -> Option<Self> {
+        let mut measured = Self {
+            cells: 0,
+            text_len: 0,
+            wide: 0,
+            runs: 0,
+            single: true,
+        };
+        let (mut current, mut held) = (style, true);
+        for cell in cells {
+            if cell.wide_continuation {
+                held &= ROW;
+                continue;
+            }
+            measured.cells += 1;
+            measured.text_len += cell.text.len();
+            measured.single &= cell.text.is_one_character();
+            measured.wide += usize::from(cell.width == 2);
+            measured.runs += usize::from(cell.style != current);
+            current = cell.style;
+            held &= matches!(cell.width, 1 | 2);
+        }
+        held.then_some(measured)
+    }
+}
+
 impl CompactCells {
     /// `cells` stored compactly, or `None` when compact storage cannot hold them exactly.
     fn encode(cells: &[Cell]) -> Option<Self> {
@@ -1289,77 +1338,116 @@ impl CompactCells {
                 ends: false,
             });
         }
-        // Measure the line, so its one allocation is made at its size.
-        let (mut text_len, mut single, mut wide, mut runs) = (0_usize, true, 0_usize, 0_usize);
-        let mut current = style;
-        for cell in cells {
-            if cell.wide_continuation || !(1..=2).contains(&cell.width) {
-                return None;
-            }
-            let text = cell.text();
-            text_len += text.len();
-            single &= text.len() == 1 || (!text.is_empty() && text.chars().nth(1).is_none());
-            wide += usize::from(cell.width == 2);
-            if cell.style != current {
-                runs += 1;
-                current = cell.style;
-            }
+        let measured = MeasuredCells::of::<false>(cells, style)?;
+        let projected = projected_cells(cells);
+        Self::encode_measured::<false>(cells, style, &measured, projected)
+    }
+
+    /// The line a whole row of the screen holds, up to its last cell that shows something:
+    /// [`Self::encode`] of the row without the second halves of its wide characters, which are
+    /// not cells of a line.
+    fn encode_row(cells: &[Cell]) -> Option<Self> {
+        let cells = cells
+            .iter()
+            .rposition(|cell| !cell.is_wide_continuation() && !cell.is_discardable_blank())
+            .map_or(&[][..], |last| &cells[..=last]);
+        let first = cells.iter().find(|cell| !cell.is_wide_continuation());
+        let style = first.map_or(StyleId::DEFAULT, |cell| cell.style);
+        if let Some(bytes) = Self::one_style_ascii(cells, style) {
+            let len = u32::try_from(cells.len()).ok()?;
+            return Some(Self {
+                bytes,
+                len,
+                text_len: len,
+                style,
+                runs: 0,
+                wide: 0,
+                ends: false,
+                projected: len,
+            });
         }
-        let ends = if single { 0 } else { cells.len() };
+        let measured = MeasuredCells::of::<true>(cells, style)?;
+        Self::encode_measured::<true>(cells, style, &measured, measured.cells)
+    }
+
+    /// `cells` as measured, written in one allocation of that size. `ROW` as in
+    /// [`MeasuredCells::of`].
+    fn encode_measured<const ROW: bool>(
+        cells: &[Cell],
+        style: StyleId,
+        measured: &MeasuredCells,
+        projected: usize,
+    ) -> Option<Self> {
+        let MeasuredCells {
+            cells: len,
+            text_len,
+            wide,
+            runs,
+            single,
+        } = *measured;
+        let ends = if single { 0 } else { len };
         let mut bytes = vec![0_u8; text_len + (runs * 2 + wide + ends) * 4];
         let (text, words) = bytes.split_at_mut(text_len);
         let (run_words, rest) = words.split_at_mut(runs * 8);
         let (wide_words, end_words) = rest.split_at_mut(wide * 4);
-        let put = |slot: &mut [u8], value: usize| -> Option<()> {
-            slot.copy_from_slice(&u32::try_from(value).ok()?.to_le_bytes());
-            Some(())
-        };
-        // One byte a cell, as ASCII is: only the styles need a second look.
-        let bytewise = single && text_len == cells.len();
+        let mut wide_words = wide_words.as_chunks_mut::<4>().0.iter_mut();
+        let mut run_words = run_words.as_chunks_mut::<4>().0.iter_mut();
+        let mut end_words = end_words.as_chunks_mut::<4>().0.iter_mut();
+        let (mut offset, mut index, mut current) = (0_usize, 0_u32, style);
+        // One byte a cell, as ASCII is: only the styles need a look at each.
+        let bytewise = single && text_len == len && cells.len() == len;
         if bytewise {
             for (byte, cell) in text.iter_mut().zip(cells) {
-                *byte = cell.text().as_bytes()[0];
+                *byte = match &cell.text {
+                    CellText::Inline { bytes, .. } => bytes[0],
+                    CellText::Heap(text) => text.as_bytes()[0],
+                };
+            }
+            for (index, cell) in (0_u32..).zip(cells) {
+                if cell.style != current {
+                    *run_words.next()? = index.to_le_bytes();
+                    *run_words.next()? = cell.style.0.to_le_bytes();
+                    current = cell.style;
+                }
             }
         }
-        let (mut offset, mut run, mut wide_cell) = (0_usize, 0_usize, 0_usize);
-        current = style;
-        let again = if bytewise && runs + wide == 0 {
-            &[]
-        } else {
-            cells
-        };
-        for (index, cell) in again.iter().enumerate() {
-            if !bytewise {
-                let cell_text = cell.text().as_bytes();
-                text[offset..offset + cell_text.len()].copy_from_slice(cell_text);
-                offset += cell_text.len();
+        for cell in if bytewise { &[] } else { cells } {
+            if ROW && cell.wide_continuation {
+                continue;
             }
-            if ends > 0 {
-                put(&mut end_words[index * 4..index * 4 + 4], offset)?;
+            let end = offset + cell.text.len();
+            if let CellText::Inline { bytes, .. } = &cell.text
+                && let Some(slot) = text.get_mut(offset..offset + size_of::<u32>())
+                && end <= offset + slot.len()
+            {
+                // Four bytes whatever the length, which needs no call; the next cell's text goes
+                // over those that are not this one's.
+                slot.copy_from_slice(&bytes[..size_of::<u32>()]);
+            } else {
+                text[offset..end].copy_from_slice(cell.text().as_bytes());
+            }
+            offset = end;
+            if !single {
+                *end_words.next()? = u32::try_from(offset).ok()?.to_le_bytes();
             }
             if cell.width == 2 {
-                put(&mut wide_words[wide_cell * 4..wide_cell * 4 + 4], index)?;
-                wide_cell += 1;
+                *wide_words.next()? = index.to_le_bytes();
             }
             if cell.style != current {
-                put(&mut run_words[run * 8..run * 8 + 4], index)?;
-                put(
-                    &mut run_words[run * 8 + 4..run * 8 + 8],
-                    cell.style.0 as usize,
-                )?;
-                run += 1;
+                *run_words.next()? = index.to_le_bytes();
+                *run_words.next()? = cell.style.0.to_le_bytes();
                 current = cell.style;
             }
+            index += 1;
         }
-        let projected = projected_cells(cells);
         Some(Self {
             bytes: bytes.into_boxed_slice(),
-            len,
+            len: u32::try_from(len).ok()?,
             text_len: u32::try_from(text_len).ok()?,
             style,
             runs: u32::try_from(runs).ok()?,
             wide: u32::try_from(wide).ok()?,
-            ends: ends > 0,
+            ends: !single,
             projected: u32::try_from(projected).ok()?,
         })
     }
@@ -1486,11 +1574,19 @@ impl CompactCells {
         cells
     }
 
+    /// Whether the cells take one row at `width` even if every wide one is among those projected.
+    const fn fits_one_row(&self, width: usize) -> bool {
+        self.projected as usize + self.wide as usize <= width
+    }
+
     /// The rows the cells project to at `width`, from their widths alone (no decoding).
     fn projected_row_count(&self, width: usize) -> usize {
         // Cells of one column each fill every row but the last.
         if self.wide == 0 {
             return (self.projected as usize).div_ceil(width.max(1)).max(1);
+        }
+        if self.fits_one_row(width) {
+            return 1;
         }
         let mut wide = self
             .words(self.runs as usize * 2, self.wide as usize)
@@ -1626,9 +1722,9 @@ impl LogicalLine {
 
     fn projected_row_count(&self, width: usize) -> usize {
         if let LineCells::Compact(compact) = &self.cells
-            && compact.wide == 0
+            && (compact.wide == 0 || compact.fits_one_row(width))
         {
-            // A division: cheaper than remembering it.
+            // A sum or a division: cheaper than remembering it.
             return compact.projected_row_count(width);
         }
         let cached = *self
@@ -4233,11 +4329,20 @@ impl TerminalGrid {
         } else {
             0
         };
-        row.cells.retain(|cell| !cell.is_wide_continuation());
         // Kept nowhere, a row leaving the screen is final even within an unfinished line, so
         // its text goes at once: an endless line is never held, nor rendered again.
         let handed_over = self.limits.scrollback_rows == 0 && self.evicted_text.is_some();
-        if !wrapped && start == 0 && !handed_over {
+        let whole = !wrapped && start == 0 && !handed_over;
+        if whole && let Some(cells) = CompactCells::encode_row(&row.cells) {
+            row.cells.clear();
+            self.push_history_line(LogicalLine {
+                cells: LineCells::Compact(cells),
+                cached_projection: Mutex::new(None),
+            });
+            return;
+        }
+        row.cells.retain(|cell| !cell.is_wide_continuation());
+        if whole {
             let line = LogicalLine::from_slice(without_trailing_blanks(&row.cells));
             row.cells.clear();
             self.push_history_line(line);
@@ -5861,6 +5966,13 @@ mod tests {
                 Cell::blank(StyleId::DEFAULT),
                 Cell::blank(StyleId::DEFAULT),
             ],
+            vec![
+                Cell::spacer(red),
+                Cell::from_char('a', StyleId::DEFAULT, 1),
+                Cell::blank(StyleId::DEFAULT),
+                Cell::spacer(red),
+            ],
+            vec![Cell::spacer(red)],
         ];
         for scrollback_rows in [0, 1, 10] {
             for collect in [false, true] {
