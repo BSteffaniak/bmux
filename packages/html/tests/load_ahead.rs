@@ -1163,3 +1163,46 @@ fn lines_count_over_a_source_that_comes_in_pieces() {
         );
     }
 }
+
+/// Beacons and reports of policies: nobody waits for them, and they need no page.
+#[test]
+fn what_nobody_waits_for_goes_on_without_the_page() {
+    let site = Site::new(
+        &[("beacon", ""), ("csp", ""), ("late", "")],
+        &["beacon", "csp", "late"],
+    );
+    let policy = "script-src 'self' 'unsafe-inline'; img-src 'none'; report-uri /csp";
+    let document = load(
+        &site,
+        "<p id=out></p><img src=no.png><script>
+            const sent = navigator.sendBeacon('/beacon', 'ping');
+            document.getElementById('out').textContent = 'sent ' + sent;
+        </script>",
+        true,
+        &[("Content-Security-Policy", policy)],
+    );
+    settle(&document, |document| text(document) == "sent true");
+    settle(&document, |_| site.requests() == ["beacon", "csp"]);
+    settle(&document, is_quiet);
+    assert!(!document.is_loading().unwrap());
+    assert_eq!(site.blocking(), Vec::<String>::new());
+    document
+        .evaluate("addEventListener('pagehide', () => navigator.sendBeacon('/late')); 0")
+        .unwrap();
+    document
+        .evaluate("dispatchEvent(new Event('pagehide')); 0")
+        .unwrap();
+    drop(document);
+    let until = Instant::now() + Duration::from_secs(10);
+    while site.requests() != ["beacon", "csp", "late"] {
+        assert!(Instant::now() < until, "it is sent: {:?}", site.requests());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for path in ["beacon", "csp", "late"] {
+        site.release(path);
+    }
+    while site.0.lock().unwrap().open > 0 {
+        assert!(Instant::now() < until, "they end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

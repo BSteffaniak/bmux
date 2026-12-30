@@ -1801,6 +1801,10 @@ impl PageRequests for PageHost {
         Some(id)
     }
 
+    fn send(&self, request: &bmux_web_api::FetchRequest) -> bool {
+        self.assets.send_script(&script_request(request))
+    }
+
     fn open_events(&self, request: &bmux_web_api::EventsRequest) -> Result<u32, String> {
         self.network.admit_events()?;
         let opening = self.assets.open_events(request)?;

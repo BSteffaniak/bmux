@@ -11,7 +11,7 @@
 //!   ([`NetworkHooks::transport`]) or, without one, to the [`AssetResolver`] as before.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
@@ -513,6 +513,31 @@ pub struct AssetLoader {
     network: NetworkHooks,
     /// What loads beside the page.
     ahead: Option<Arc<Ahead>>,
+    /// How many requests are on their way that nobody waits for.
+    asides: Arc<AtomicUsize>,
+}
+
+/// The most requests of a document that nobody waits for at once. Others hold the page.
+const MAX_ASIDES: usize = 64;
+
+/// One of the requests that nobody waits for.
+struct Aside(Arc<AtomicUsize>);
+
+impl Aside {
+    /// `None` if there are too many.
+    fn begin(all: &Arc<AtomicUsize>) -> Option<Self> {
+        all.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < MAX_ASIDES).then_some(count + 1)
+        })
+        .ok()?;
+        Some(Self(Arc::clone(all)))
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Document state the CSP checks share: `<meta>` policies already applied, the frozen base
@@ -808,6 +833,7 @@ impl AssetLoader {
             document: Arc::new(Mutex::new(DocumentState::default())),
             reports: hooks.host.clone(),
             ahead: loads_beside(hooks),
+            asides: Arc::default(),
             network: hooks.clone(),
             blobs,
             violations,
@@ -912,10 +938,49 @@ impl AssetLoader {
         if reports.is_empty() {
             return;
         }
-        let network = self.network_fetcher();
         for report in &reports {
-            let _ = network.send_report(report);
+            if !self.send_aside(|network, streaming| {
+                let sending = network.send_report_with(streaming, report);
+                Box::pin(async move { drop(sending.await) })
+            }) {
+                let _ = self.network_fetcher().send_report(report);
+            }
         }
+    }
+
+    /// Runs what `send` makes beside the page, for nobody: it goes on without the document.
+    /// Whether the host can do that and there are not too many already.
+    fn send_aside(
+        &self,
+        send: impl FnOnce(&PageFetcher<SharedTransport>, &Fetcher<Streaming>) -> crate::ahead::Task,
+    ) -> bool {
+        let Some(spawn) = &self.network.spawn else {
+            return false;
+        };
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(streaming) = &fetchers.streaming else {
+            return false;
+        };
+        let Some(aside) = Aside::begin(&self.asides) else {
+            return false;
+        };
+        let task = send(&fetchers.network, streaming);
+        drop(fetchers);
+        spawn(Box::pin(async move {
+            task.await;
+            drop(aside);
+        }));
+        true
+    }
+
+    /// Sends a script's request, of which nobody reads the response, beside the page (see
+    /// [`Self::open_script`]). Whether that can be done.
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    pub fn send_script(&self, request: &ScriptRequest) -> bool {
+        self.send_aside(|network, streaming| {
+            let sending = network.open_script(streaming, request);
+            Box::pin(async move { drop(sending.await) })
+        })
     }
 
     /// Apply the first `<base href>` of the document (HTML "set the frozen base URL"):

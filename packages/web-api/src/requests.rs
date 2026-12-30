@@ -118,6 +118,14 @@ pub trait PageRequests {
     /// beside the page, and [`crate::WebHost::fetch_request`] has to do it.
     fn open(&self, request: &FetchRequest) -> Option<u32>;
 
+    /// Sends `request`, whose response nobody reads (a beacon), beside the page and without it:
+    /// it goes on when the document is closed. Whether this host does that; if not,
+    /// [`crate::WebHost::fetch_request`] has to do it.
+    fn send(&self, request: &FetchRequest) -> bool {
+        let _ = request;
+        false
+    }
+
     /// Opens an event stream, which is read with [`BodyRead::Events`]. Its head comes only if it
     /// is one.
     ///

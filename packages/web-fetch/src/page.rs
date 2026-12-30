@@ -337,6 +337,24 @@ impl<B: BlockingTransport> PageFetcher<B> {
         Ok(response.status)
     }
 
+    /// As [`Self::send_report`], over `fetcher` and beside the page.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::send_report`], in the future.
+    pub fn send_report_with<U: Transport + 'static>(
+        &self,
+        fetcher: &Fetcher<U>,
+        report: &crate::csp_report::ReportDelivery,
+    ) -> impl Future<Output = Result<u16, NetworkError>> + Send + use<U, B> {
+        let request = report.request().with_client(self.client.clone());
+        let fetcher = fetcher.clone();
+        async move {
+            let mut response = fetcher.fetch(request).await;
+            response.error.take().map_or(Ok(response.status), Err)
+        }
+    }
+
     /// Run a script's `fetch()` / XHR request, and read its whole body.
     ///
     /// # Errors

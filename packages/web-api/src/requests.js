@@ -467,6 +467,11 @@
       // A type that is not CORS-safelisted makes the beacon a CORS request.
       if (!/^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)(;|$)/i.test(extracted.type)) mode = "cors";
     }
+    // (Beside the page, it goes on when the page is left, which is when most are sent.)
+    if (H.fetchSend("POST", url, headerPairs(headers), body, mode, "include", "")) {
+      recordResource(url, "beacon", clock(), 0);
+      return true;
+    }
     beaconBytes += size;
     later(() => {
       beaconBytes -= size;

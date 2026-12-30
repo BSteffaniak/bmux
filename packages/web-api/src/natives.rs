@@ -1536,6 +1536,13 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let id = s.host.requests().and_then(|all| all.open(&request));
         JsResult::Ok(id.map_or(-1.0, f64::from))
     });
+    // fetchSend(as fetchRequest) -> whether it is on its way, with nothing to come of it
+    native!("fetchSend", |s, rt, a| {
+        let request = fetch_request(s, &a)?;
+        let is_sent =
+            crate::frames::is_open(s) && s.host.requests().is_some_and(|all| all.send(&request));
+        JsResult::Ok(is_sent)
+    });
     // eventsOpen(url, withCredentials, lastEventId) -> [the request's number, or "" and why there
     // is none]
     native!("eventsOpen", |s, rt, a| {
