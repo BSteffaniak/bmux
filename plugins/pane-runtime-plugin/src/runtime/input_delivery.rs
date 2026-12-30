@@ -543,12 +543,28 @@ mod tests {
     /// counts before that, or a pane that read everything would be told to have stopped.
     #[switchy_async::test]
     async fn a_write_counts_before_the_delivery_runs_again() {
+        /// Writes once the test lets go of the lock.
+        struct Held(Arc<Mutex<()>>, Recording);
+        impl Write for Held {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                drop(self.0.lock().unwrap());
+                self.1.write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.1.flush()
+            }
+        }
         let output = Output::default();
-        let writer = PtyWriter::new(Box::new(Recording(output.clone())));
+        let hold = Arc::new(Mutex::new(()));
+        let held = Held(Arc::clone(&hold), Recording(output.clone()));
+        let writer = PtyWriter::new(Box::new(held));
         let allowed = Arc::new(AtomicBool::new(true));
         let mut delivery =
             Delivery::start(&writer, Some(authority(&allowed, "denied")), b"line\n".to_vec());
+        let holding = hold.lock().unwrap();
+        // The write cannot end during this poll, however slow this thread is.
         assert!(futures_poll_once(&mut delivery.pending).is_none());
+        drop(holding);
         // Its check, taking the writer, and the write.
         let started = switchy_time::Instant::now();
         while delivery.progress.steps.load(Ordering::SeqCst) < 3 {
