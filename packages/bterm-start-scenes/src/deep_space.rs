@@ -357,7 +357,11 @@ impl Scene for DeepSpace {
         } else {
             format!("{state}   ·   {}", words.used.to_uppercase())
         };
-        let details = words.details.join("   ·   ");
+        // They keep clear of the world beside them.
+        let room = width * mix(0.36, 0.84, tall);
+        let details = lines(&words.details, room / (16.5 * unit * LETTER));
+        let title = 76.0 * unit;
+        let title = title.min(room / (count(&words.title) * LETTER));
         let told = self.told;
         let line = |after: f32| smooth(after, after + 0.45, told) * quiet;
         let left = -width * 0.5 + width * 0.075;
@@ -379,24 +383,29 @@ impl Scene for DeepSpace {
         sprites.push(self.kit.words(
             &tools,
             &words.title,
-            (76.0 * unit, 300, -0.02),
+            (title, 300, -0.02),
             [slide(0.06) - 4.0 * unit, top + 78.0 * unit],
             0.0,
             WHITE,
             line(0.06),
         ));
-        sprites.push(self.kit.words(
-            &tools,
-            &details,
-            (16.5 * unit, 400, 0.0),
-            [slide(0.12), top + 118.0 * unit],
-            0.0,
-            QUIET,
-            line(0.12),
-        ));
+        let row = 25.0 * unit;
+        let mut under = top + 118.0 * unit;
+        for details in &details {
+            sprites.push(self.kit.words(
+                &tools,
+                details,
+                (16.5 * unit, 400, 0.0),
+                [slide(0.12), under],
+                0.0,
+                QUIET,
+                line(0.12),
+            ));
+            under += row;
+        }
 
         // What Enter does: a line that fills with light as the pointer comes.
-        let y = top + 188.0 * unit;
+        let y = under.max(top + 118.0 * unit + row) + 45.0 * unit;
         let over = self.kit.over(Spot::Accept);
         let words = self.kit.words(
             &tools,
@@ -570,4 +579,27 @@ impl Scene for DeepSpace {
             self.dive.value.clamp(0.0, 0.999)
         }
     }
+}
+
+/// How wide a letter is on average, in parts of its size.
+const LETTER: f32 = 0.52;
+
+#[allow(clippy::cast_precision_loss)] // a line of text
+fn count(text: &str) -> f32 {
+    text.chars().count().max(1) as f32
+}
+
+/// `parts` in as many lines as they need, each of about `room` letters.
+fn lines(parts: &[String], room: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for part in parts {
+        match lines.last_mut() {
+            Some(line) if count(line) + count(part) + 7.0 <= room => {
+                line.push_str("   ·   ");
+                line.push_str(part);
+            }
+            _ => lines.push(part.clone()),
+        }
+    }
+    lines
 }
