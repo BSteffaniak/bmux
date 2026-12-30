@@ -1229,6 +1229,7 @@ fn anonymous_style(parent: &ComputedValues, display: Display) -> ComputedValues 
         inherited: parent.inherited.clone(),
         reset,
         custom: parent.custom.clone(),
+        inherits_reset: false,
     }
 }
 

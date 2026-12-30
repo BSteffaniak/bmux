@@ -2,8 +2,10 @@
 //! trees, invalidates on DOM changes, and shares styles between elements with identical
 //! inputs.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::cascade::{
     ApplicableDeclaration, CascadeInputs, FontMetricsProvider, LayerPosition, cascade, cascade_rank,
@@ -142,6 +144,8 @@ struct RuleEntry {
     /// Whether the declarations set `content` (only such rules can make `::before` /
     /// `::after` generate boxes).
     sets_content: bool,
+    /// Whether it is of a user-agent sheet that the host added.
+    is_host: bool,
 }
 
 /// Rules bucketed by the most selective key of their subject compound.
@@ -616,6 +620,7 @@ struct CascadeData {
 
 struct Collector<'a> {
     data: &'a mut CascadeData,
+    is_host: bool,
     device: &'a Device,
     quirks: bool,
     order: u32,
@@ -818,6 +823,7 @@ impl Collector<'_> {
                 sets_content: declarations
                     .iter()
                     .any(|(declaration, _)| declaration.id() == Some(LonghandId::Content)),
+                is_host: self.is_host,
             });
             self.order += 1;
         }
@@ -883,22 +889,56 @@ type PseudoEntry = (Option<Arc<ComputedValues>>, Arc<ComputedValues>);
 /// The most styles one restyle keeps for sharing.
 const SHARING_CACHE_LIMIT: usize = 4096;
 
-/// Whether children of an element with style `new` inherit something else than with `old`.
-fn inherits_differently(old: &ComputedValues, new: &ComputedValues) -> bool {
+/// Whether children of an element with style `new` get something else from it than with `old`.
+/// Some of them `inherit` more than what is inherited by itself when it `is_asked`.
+fn hands_down_differently(old: &ComputedValues, new: &ComputedValues, is_asked: bool) -> bool {
     !Arc::ptr_eq(&old.inherited, &new.inherited) && old.inherited != new.inherited
         || !Arc::ptr_eq(&old.custom, &new.custom) && old.custom != new.custom
+        || old.reset.display != new.reset.display
+        || is_asked && !Arc::ptr_eq(&old.reset, &new.reset) && old.reset != new.reset
 }
 
 /// A style cached for sharing between elements with identical cascade inputs.
-type SharingKey = (usize, Vec<(u32, bool)>, usize, usize, bool);
+type SharingKey = (usize, usize, usize, usize, bool);
+
+/// Such a style, and what the addresses of its key are of, kept alive.
+type SharingEntry = (Arc<ComputedValues>, Option<Arc<ComputedValues>>, Arc<[u32]>);
+
+/// Why an element is styled again though nothing of itself changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Forced {
+    No,
+    /// What it inherits from changed.
+    Parent,
+    /// Something that all elements below another one may refer to changed.
+    Above,
+    /// Other rules may match it.
+    Rules,
+}
+
+/// The rules that matched an element, of the stylist's that have the ID.
+#[derive(Debug, Clone)]
+struct Matched {
+    rules_id: u64,
+    rules: Arc<[u32]>,
+}
 
 /// The computed styles of an element.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ElementStyles {
     /// The element's own style.
     pub primary: Arc<ComputedValues>,
     /// Styles of pseudo-elements that rules target.
     pub pseudos: BTreeMap<PseudoElement, Arc<ComputedValues>>,
+    /// What need not be matched again (elements with the same rules share them). `None` when it
+    /// depends on more than the element's place in the tree.
+    matched: Option<Matched>,
+}
+
+impl PartialEq for ElementStyles {
+    fn eq(&self, other: &Self) -> bool {
+        self.primary == other.primary && self.pseudos == other.pseudos
+    }
 }
 
 /// Computed styles of a tree, keyed by [`StyledElement::opaque_id`], with pending
@@ -911,6 +951,8 @@ pub struct StyleMap {
     /// Elements restyled since [`StyleMap::take_restyled`], in restyle order, and whether
     /// the list is complete (it is not after a full restyle starting from nothing).
     restyled: Vec<u64>,
+    /// Elements with children that `inherit` what is not inherited by itself.
+    asked: BTreeSet<u64>,
 }
 
 impl StyleMap {
@@ -960,6 +1002,7 @@ impl StyleMap {
     pub fn remove(&mut self, id: u64) {
         self.styles.remove(&id);
         self.pending.remove(&id);
+        self.asked.remove(&id);
     }
 
     /// How many styles and pending invalidations it holds.
@@ -978,6 +1021,7 @@ impl StyleMap {
     pub fn retain(&mut self, mut keep: impl FnMut(u64) -> bool) {
         self.styles.retain(|&id, _| keep(id));
         self.pending.retain(|&id, _| keep(id));
+        self.asked.retain(|&id| keep(id));
     }
 
     /// Requests a full restyle.
@@ -1015,6 +1059,13 @@ pub struct Stylist {
     /// Cascade data of each shadow tree's stylesheets.
     scoped: BTreeMap<u64, CascadeData>,
     font_metrics: Option<Arc<dyn FontMetricsProvider + Send + Sync>>,
+    /// What tells these rules from those of before, and of other stylists.
+    rules_id: u64,
+}
+
+fn next_rules_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl std::fmt::Debug for Stylist {
@@ -1040,6 +1091,7 @@ impl Stylist {
             scoped_sheets: BTreeMap::new(),
             scoped: BTreeMap::new(),
             font_metrics: None,
+            rules_id: 0,
         };
         stylist.rebuild();
         stylist
@@ -1154,6 +1206,7 @@ impl Stylist {
         let quirks = self.quirks_mode == QuirksMode::Quirks;
         let mut collector = Collector {
             data: &mut data,
+            is_host: false,
             device: &self.device,
             quirks,
             order: 0,
@@ -1177,6 +1230,7 @@ impl Stylist {
             if repeated && !declares_layers(&sheet.rules) {
                 continue;
             }
+            collector.is_host = sheet.origin == Origin::UserAgent;
             collector.rules(&sheet.rules, sheet.origin, None, None);
         }
         collector.finish_layers();
@@ -1185,6 +1239,7 @@ impl Stylist {
             let mut tree = CascadeData::default();
             let mut collector = Collector {
                 data: &mut tree,
+                is_host: false,
                 device: &self.device,
                 quirks,
                 order: 0,
@@ -1201,6 +1256,7 @@ impl Stylist {
         }
         self.data = data;
         self.scoped = scoped;
+        self.rules_id = next_rules_id();
     }
 
     /// The restyle hint for a class added to or removed from an element.
@@ -1334,12 +1390,14 @@ impl Stylist {
     fn applicable(
         &self,
         matched: &[u32],
+        with_host: bool,
         style_attribute: Option<&Arc<PropertyDeclarationBlock>>,
         hints: Option<&Arc<PropertyDeclarationBlock>>,
     ) -> Vec<ApplicableDeclaration> {
         let entries: Vec<(&RuleEntry, u32)> = matched
             .iter()
             .map(|&index| (&self.data.entries[index as usize], CONTEXT_OWN))
+            .filter(|(entry, _)| with_host || !entry.is_host)
             .collect();
         Self::applicable_entries(&entries, style_attribute, hints)
     }
@@ -1448,7 +1506,7 @@ impl Stylist {
         let matched = self.matched_entries(element, &self.data.rules, &context, &|_| false);
         let style = element.style_attribute();
         let hints = element.presentational_hints();
-        let declarations = self.applicable(&matched, style.as_ref(), hints.as_ref());
+        let declarations = self.applicable(&matched, true, style.as_ref(), hints.as_ref());
         let is_root = element.is_root();
         cascade(
             &declarations,
@@ -1521,18 +1579,49 @@ impl Stylist {
 
     /// Styles (or restyles) the tree under `root`, honouring pending invalidations in `map`
     /// and sharing styles between elements with identical inputs.
-    #[allow(clippy::too_many_lines)]
-    // One traversal loop: matching, sharing, pseudo-elements and propagation share state.
     pub fn restyle<E: StyledElement>(
         &self,
         root: &E,
         map: &mut StyleMap,
         containers: &dyn ContainerSizes<E>,
     ) -> RestyleStats {
+        self.restyle_tree(root, map, containers, None)
+    }
+
+    /// Styles as [`Self::restyle`] does, but without the user-agent sheets that the host added
+    /// and without pseudo-elements: what pages are told of their styles.
+    ///
+    /// `styled` has the styles with these sheets, up to date. The rules that matched its
+    /// elements are not matched again.
+    pub fn restyle_without_host<E: StyledElement>(
+        &self,
+        root: &E,
+        map: &mut StyleMap,
+        styled: &StyleMap,
+        containers: &dyn ContainerSizes<E>,
+    ) -> RestyleStats {
+        self.restyle_tree(root, map, containers, Some(styled))
+    }
+
+    /// The rules in `styles` that matched, when they are still those there are.
+    fn known_rules(&self, styles: Option<&ElementStyles>) -> Option<Arc<[u32]>> {
+        let matched = styles?.matched.as_ref()?;
+        (matched.rules_id == self.rules_id).then(|| Arc::clone(&matched.rules))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    // One traversal loop: matching, sharing, pseudo-elements and propagation share state.
+    fn restyle_tree<E: StyledElement>(
+        &self,
+        root: &E,
+        map: &mut StyleMap,
+        containers: &dyn ContainerSizes<E>,
+        with_host: Option<&StyleMap>,
+    ) -> RestyleStats {
         enum Frame<E> {
-            /// An element, whether its subtree is forced to restyle, and the element it
+            /// An element, why it is forced to restyle, and the element it
             /// inherits from (its flat tree parent).
-            Enter(E, bool, Option<u64>),
+            Enter(E, Forced, Option<u64>),
             Exit(E),
         }
         let mut stats = RestyleStats::default();
@@ -1542,10 +1631,11 @@ impl Stylist {
         let memo = MatchMemo::default();
         // Styles by their cascade inputs, shared by every element of this restyle with the
         // same inputs (parent style, matched rules, style attribute, hints, rootness).
-        // Each entry keeps the parent style its key points at alive, so the address cannot be
-        // reused by another style during the restyle.
-        let mut cache: BTreeMap<SharingKey, (Arc<ComputedValues>, Option<Arc<ComputedValues>>)> =
-            BTreeMap::new();
+        // Each entry keeps the parent style and the rules its key points at alive, so the
+        // addresses cannot be reused by others during the restyle.
+        let mut cache: BTreeMap<SharingKey, SharingEntry> = BTreeMap::new();
+        // The lists of rules that matched, each once.
+        let mut lists: BTreeSet<Arc<[u32]>> = BTreeSet::new();
         // Pseudo-element styles by pseudo-element, originating style and matched rules.
         let mut pseudo_cache: BTreeMap<PseudoKey, PseudoEntry> = BTreeMap::new();
         // Seed the bloom filter with the root's ancestors.
@@ -1559,7 +1649,8 @@ impl Stylist {
             push_hashes(&mut bloom, ancestor, true);
         }
         let root_parent = root.parent_element().map(|parent| parent.opaque_id());
-        let mut stack = vec![Frame::Enter(root.clone(), full, root_parent)];
+        let forced = if full { Forced::Rules } else { Forced::No };
+        let mut stack = vec![Frame::Enter(root.clone(), forced, root_parent)];
         let root_id = {
             let mut top = root.clone();
             while let Some(parent) = top.parent_element() {
@@ -1577,7 +1668,7 @@ impl Stylist {
             };
             let id = element.opaque_id();
             let hint = map.pending.remove(&id).unwrap_or_default();
-            if !forced
+            if forced == Forced::No
                 && hint.is_empty()
                 && map.styles.contains_key(&id)
                 && !element.subtree_needs_restyle()
@@ -1602,12 +1693,22 @@ impl Stylist {
             } else {
                 map.styles.get(&root_id).map(|s| s.primary.clone())
             };
-            let needs =
-                forced || hint.intersects(RestyleHint::SELF) || !map.styles.contains_key(&id);
-            let mut children_forced = forced || hint.intersects(RestyleHint::DESCENDANTS);
+            let needs = forced != Forced::No
+                || hint.intersects(RestyleHint::SELF)
+                || !map.styles.contains_key(&id);
+            let mut children_forced = if hint.intersects(RestyleHint::DESCENDANTS) {
+                Forced::Rules
+            } else if forced == Forced::Parent {
+                // (Decided below.)
+                Forced::No
+            } else {
+                forced
+            };
             if needs {
                 let old = map.styles.get(&id).map(|s| s.primary.clone());
+                let asked_containers = Cell::new(false);
                 let container_check = |entry: &RuleEntry| {
+                    asked_containers.set(true);
                     self.container_rules_match(entry, &element, map, containers)
                 };
                 let style_attribute = element.style_attribute();
@@ -1619,8 +1720,11 @@ impl Stylist {
                     // Shadow trees, hosts with `:host` rules, slotted elements and parts:
                     // rules come from several trees, so these styles are not shared.
                     stats.cascaded += 1;
-                    let entries =
+                    let mut entries =
                         self.shadow_entries(&element, &shadow, &context, &container_check);
+                    if with_host.is_some() {
+                        entries.retain(|(entry, _)| !entry.is_host);
+                    }
                     let declarations = Self::applicable_entries(
                         &entries,
                         style_attribute.as_ref(),
@@ -1637,19 +1741,32 @@ impl Stylist {
                             container,
                         ),
                     ));
-                    let pseudos = self.shadow_pseudos(
-                        &element,
-                        &shadow,
-                        &context,
-                        &primary,
-                        root_style.as_deref(),
-                    );
-                    children_forced = children_forced
-                        || old.as_ref().is_none_or(|old| {
-                            inherits_differently(old, &primary)
-                                || old.reset.display != primary.reset.display
-                        });
-                    map.styles.insert(id, ElementStyles { primary, pseudos });
+                    let pseudos = if with_host.is_some() {
+                        BTreeMap::new()
+                    } else {
+                        self.shadow_pseudos(
+                            &element,
+                            &shadow,
+                            &context,
+                            &primary,
+                            root_style.as_deref(),
+                        )
+                    };
+                    let is_same = |old: &Arc<ComputedValues>| {
+                        !hands_down_differently(old, &primary, map.asked.contains(&id))
+                    };
+                    if !old.as_ref().is_some_and(is_same) {
+                        children_forced = children_forced.max(Forced::Parent);
+                    }
+                    if primary.inherits_reset {
+                        map.asked.extend(parent);
+                    }
+                    let styles = ElementStyles {
+                        primary,
+                        pseudos,
+                        matched: None,
+                    };
+                    map.styles.insert(id, styles);
                     map.restyled.push(id);
                     stack.push(Frame::Exit(element.clone()));
                     push_hashes(&mut bloom, &element, true);
@@ -1664,11 +1781,27 @@ impl Stylist {
                     }
                     continue;
                 }
-                let matched =
-                    self.matched_entries(&element, &self.data.rules, &context, &container_check);
+                let known = with_host.map_or_else(
+                    || {
+                        let is_same =
+                            forced != Forced::Rules && !hint.intersects(RestyleHint::SELF);
+                        let styles = map.styles.get(&id).filter(|_| is_same);
+                        self.known_rules(styles)
+                    },
+                    |with_host| self.known_rules(with_host.styles.get(&id)),
+                );
+                let matched = known.unwrap_or_else(|| {
+                    let rules = &self.data.rules;
+                    let found = self.matched_entries(&element, rules, &context, &container_check);
+                    lists.get(found.as_slice()).cloned().unwrap_or_else(|| {
+                        let list: Arc<[u32]> = found.into();
+                        lists.insert(Arc::clone(&list));
+                        list
+                    })
+                });
                 let key: SharingKey = (
                     parent_style.as_ref().map_or(0, |p| Arc::as_ptr(p) as usize),
-                    matched.iter().map(|&i| (i, false)).collect(),
+                    matched.as_ptr() as usize,
                     style_attribute
                         .as_ref()
                         .map_or(0, |s| Arc::as_ptr(s) as usize),
@@ -1681,7 +1814,7 @@ impl Stylist {
                     && hints.is_none()
                     && !(self.data.has_container_rules && containers.any());
                 let cached = if cacheable {
-                    cache.get(&key).map(|(style, _)| style.clone())
+                    cache.get(&key).map(|(style, ..)| style.clone())
                 } else {
                     None
                 };
@@ -1690,8 +1823,12 @@ impl Stylist {
                     style
                 } else {
                     stats.cascaded += 1;
-                    let declarations =
-                        self.applicable(&matched, style_attribute.as_ref(), hints.as_ref());
+                    let declarations = self.applicable(
+                        &matched,
+                        with_host.is_none(),
+                        style_attribute.as_ref(),
+                        hints.as_ref(),
+                    );
                     let container = Self::nearest_container_size(&element, map, containers);
                     let style = Arc::new(cascade(
                         &declarations,
@@ -1704,12 +1841,13 @@ impl Stylist {
                         ),
                     ));
                     if cacheable && cache.len() < SHARING_CACHE_LIMIT {
-                        cache.insert(key, (style.clone(), parent_style));
+                        cache.insert(key, (style.clone(), parent_style, Arc::clone(&matched)));
                     }
                     style
                 };
                 let mut pseudos = BTreeMap::new();
-                for (pseudo, pseudo_map) in &self.data.pseudo_rules {
+                let pseudo_rules = with_host.is_none().then_some(&self.data.pseudo_rules);
+                for (pseudo, pseudo_map) in pseudo_rules.into_iter().flatten() {
                     if pseudo_map.is_empty() || !pseudo_applies(pseudo, &element, &primary) {
                         continue;
                     }
@@ -1746,21 +1884,42 @@ impl Stylist {
                 }
                 // Children must recompute when anything they inherit changed.
                 // (Not asked when they do already: large maps may have to be compared.)
-                children_forced = children_forced
-                    || old.as_ref().is_none_or(|old| {
-                        inherits_differently(old, &primary)
-                            || old.reset.display != primary.reset.display
-                            || old.reset.container_type != primary.reset.container_type
-                    });
-                if id == root_id
+                let is_same = |old: &Arc<ComputedValues>| {
+                    !hands_down_differently(old, &primary, map.asked.contains(&id))
+                };
+                if children_forced == Forced::No && !old.as_ref().is_some_and(is_same) {
+                    children_forced = Forced::Parent;
+                }
+                if children_forced < Forced::Above
                     && old.as_ref().is_none_or(|old| {
-                        (old.inherited.font_size - primary.inherited.font_size).abs() > f32::EPSILON
+                        let (old_text, text) = (&old.inherited, &primary.inherited);
+                        old.reset.container_type != primary.reset.container_type
+                            || self.data.has_container_rules
+                                && (old.reset.container_name != primary.reset.container_name
+                                    || old.custom != primary.custom)
+                            // Units everywhere depend on the root's font (`rem`, `rlh`).
+                            || id == root_id
+                                && !Arc::ptr_eq(old_text, text)
+                                && (old_text.font_size.to_bits() != text.font_size.to_bits()
+                                    || old_text.line_height != text.line_height
+                                    || old_text.font_family != text.font_family)
                     })
                 {
-                    // rem units everywhere depend on the root font size.
-                    children_forced = true;
+                    children_forced = Forced::Above;
                 }
-                map.styles.insert(id, ElementStyles { primary, pseudos });
+                if primary.inherits_reset {
+                    map.asked.extend(parent);
+                }
+                let matched = (!asked_containers.get()).then_some(Matched {
+                    rules_id: self.rules_id,
+                    rules: matched,
+                });
+                let styles = ElementStyles {
+                    primary,
+                    pseudos,
+                    matched,
+                };
+                map.styles.insert(id, styles);
                 map.restyled.push(id);
             } else {
                 stats.skipped += 1;
@@ -1769,7 +1928,7 @@ impl Stylist {
             push_hashes(&mut bloom, &element, true);
             let mut children = Vec::new();
             // Children nothing forces: only those that may need it.
-            let dirty_only = !children_forced
+            let dirty_only = children_forced == Forced::No
                 && !hint.intersects(RestyleHint::CHILDREN)
                 && element.dirty_style_children(&mut children);
             if !dirty_only {

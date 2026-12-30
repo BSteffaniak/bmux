@@ -759,6 +759,97 @@ fn a_change_of_sheets_restyles_as_much_as_it_has_to() {
     assert!(kinds.iter().all(|&kind| kind > 40), "{kinds:?}");
 }
 
+/// Styles that know which rules matched, with and without a host's sheet, are those that
+/// matching everything gives.
+#[test]
+fn rules_that_matched_are_known_until_something_changes() {
+    const HOST: &str = ":root { color: rgb(1, 2, 3) } * { outline-width: 0 !important }
+        em { color: inherit; padding-top: 1px !important } span::before { content: 'h' }";
+    const PAGE: &str = "html { font-size: 10px } .x { color: blue; --a: 3px } .y { color: red }
+        .z { font-size: 20px; border-top-color: inherit } .x .y { padding-top: var(--a) }
+        p { padding-top: inherit } span { width: 2rem; padding-top: inherit }
+        em { height: 2em; border-top-color: inherit } .x + .z em { width: 9px }
+        #root.y { font-size: 30px } .z span::before { content: 'p'; color: green }
+        .y > * { display: flex } body.z { display: grid }";
+    const LATE: &str = ".y { padding-top: 5px } .x em { color: teal }";
+    let mut seed = 3_u32;
+    let mut next = |below: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (seed >> 16) as usize % below
+    };
+    let host = sheet(HOST, Origin::UserAgent);
+    let page = [sheet(PAGE, Origin::Author), sheet(LATE, Origin::Author)];
+    let device = || Device::with_viewport(800.0, 600.0);
+    let mut tree = Tree::parse(DOC);
+    let mut s = Stylist::new(device());
+    s.set_stylesheets(vec![host.clone(), page[0].clone()]);
+    let (mut map, mut page_map) = (StyleMap::new(), StyleMap::new());
+    let mut is_late = false;
+    for step in 0..2000 {
+        let mut invalid = Vec::new();
+        if next(20) == 0 {
+            is_late = !is_late;
+            let mut all = vec![host.clone(), page[0].clone()];
+            all.extend(is_late.then(|| page[1].clone()));
+            match s.replace_stylesheets(all) {
+                SheetsChange::Nothing => {}
+                SheetsChange::Rules(rules) => {
+                    let reached = s.elements_reached(&tree.node(0), &rules);
+                    invalid.extend(reached.into_iter().map(|id| (id, RestyleHint::SELF)));
+                }
+                SheetsChange::Everything => {
+                    map.invalidate_all();
+                    page_map.invalidate_all();
+                }
+            }
+        }
+        let at = next(tree.len());
+        let class = ["x", "y", "z"][next(3)];
+        let classes = tree.nodes[at].attributes.entry("class".into()).or_default();
+        let mut names: Vec<&str> = classes.split_ascii_whitespace().collect();
+        if let Some(place) = names.iter().position(|name| *name == class) {
+            names.remove(place);
+        } else {
+            names.push(class);
+        }
+        *classes = names.join(" ");
+        invalid.push((at as u64, s.hint_for_class(class)));
+        for (id, hint) in invalid {
+            map.invalidate(id, hint);
+            page_map.invalidate(id, hint);
+        }
+        let root = tree.node(0);
+        s.restyle(&root, &mut map, &NoContainers);
+        if next(3) == 0 {
+            continue;
+        }
+        s.restyle_without_host(&root, &mut page_map, &map, &NoContainers);
+        let mut fresh = Stylist::new(device());
+        let author = &page[..=usize::from(is_late)];
+        for (given, sheets) in [
+            (&map, [std::slice::from_ref(&host), author].concat()),
+            (&page_map, author.to_vec()),
+        ] {
+            let has_host = sheets.len() > author.len();
+            fresh.set_stylesheets(sheets);
+            let mut expected = StyleMap::new();
+            fresh.restyle(&root, &mut expected, &NoContainers);
+            for (id, style) in &expected.styles {
+                let given = &given.styles[id];
+                assert_eq!(
+                    given.primary, style.primary,
+                    "step {step}, {has_host}, {id}"
+                );
+                if has_host {
+                    assert_eq!(given.pseudos, style.pseudos, "step {step}, element {id}");
+                } else {
+                    assert!(given.pseudos.is_empty());
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_late_sheet_reaches_only_its_elements() {
     let tree = Tree::parse(DOC);

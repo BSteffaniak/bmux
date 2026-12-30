@@ -41,6 +41,8 @@ pub struct ComputedValues {
     pub reset: Arc<ResetValues>,
     /// Custom properties.
     pub custom: Arc<CustomProperties>,
+    /// Whether a declaration takes a value of [`Self::reset`] from the parent (`inherit`).
+    pub inherits_reset: bool,
 }
 
 fn initial_structs() -> &'static (
@@ -75,6 +77,7 @@ impl ComputedValues {
             inherited,
             reset: reset.clone(),
             custom: custom.clone(),
+            inherits_reset: false,
         }
     }
 

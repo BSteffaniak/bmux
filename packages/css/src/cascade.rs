@@ -375,6 +375,7 @@ pub fn cascade(
         is_root: inputs.is_root,
     };
     let parent_inherited = parent.inherited.clone();
+    let mut inherits_reset = false;
     let parent_reset = parent.reset.clone();
     let initial_reset_struct = ComputedValues::initial_reset();
     let order = compute_order();
@@ -450,6 +451,7 @@ pub fn cascade(
         } else {
             match (keyword, &effective) {
                 (Some(CssWideKeyword::Inherit), _) => {
+                    inherits_reset = true;
                     inherit_reset(*id, Arc::make_mut(&mut reset), &parent_reset);
                 }
                 (Some(_), _) => {
@@ -480,6 +482,7 @@ pub fn cascade(
         inherited,
         reset,
         custom,
+        inherits_reset,
     };
     adjust(&mut values, inputs);
     values
