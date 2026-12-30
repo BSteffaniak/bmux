@@ -440,6 +440,17 @@ pub(super) fn kill(pid: i32, signal: i32) -> Result<(), i32> {
         signal => Some(Signal::from_named_raw(signal).ok_or(Errno::INVAL)),
     };
     let signal = signal.transpose().map_err(|e| -e.raw_os_error())?;
+    // A signal to this process may come to any of its threads, and elsewhere than on Linux this one
+    // goes on for a while then. One to this thread is there before it does.
+    if let Some(signal) = signal
+        && u32::try_from(pid) == Ok(std::process::id())
+    {
+        // SAFETY: this takes a number, and has no other demands.
+        return match unsafe { libc::raise(signal.as_raw()) } {
+            0 => Ok(()),
+            _ => Err(-Errno::INVAL.raw_os_error()),
+        };
+    }
     let target = Pid::from_raw(pid.saturating_abs());
     let sent = match (target, signal) {
         (None, None) => process::test_kill_current_process_group(),

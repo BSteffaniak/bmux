@@ -584,6 +584,18 @@ fn the_whole_script_ends_before_it_runs_again() {
     assert!(!running.iter().any(|id| is_running(id)));
 }
 
+/// Who is there of a script that is watched, which tells who was stopped if a test hangs.
+fn processes() -> String {
+    let all = Command::new("ps")
+        .args(["-ax", "-o", "pid,ppid,pgid,tpgid,stat,command"])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let is_ours = |line: &&str| ["PGID", "a.js", OWN].iter().any(|part| line.contains(part));
+    let lines: Vec<_> = all.lines().filter(is_ours).collect();
+    lines.join("\n")
+}
+
 /// What a terminal shows up to `end`.
 fn shown(child: &mut PtyProcess, out: &mut String, end: &str) -> String {
     let last = Instant::now() + MOST;
@@ -594,7 +606,7 @@ fn shown(child: &mut PtyProcess, out: &mut String, end: &str) -> String {
         }
         match child.next_event_timeout(last.saturating_duration_since(Instant::now())) {
             Some(PtyEvent::Output(bytes)) => *out += &String::from_utf8_lossy(&bytes),
-            other => panic!("{other:?}, no {end:?}: {out:?}"),
+            other => panic!("{other:?}, no {end:?}: {out:?}\n{}", processes()),
         }
     }
 }
