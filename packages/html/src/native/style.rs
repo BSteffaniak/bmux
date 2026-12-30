@@ -294,6 +294,9 @@ pub struct Styles {
     /// brought up to date lazily, from the same invalidations as `map`.
     page_stylist: Stylist,
     page_map: StyleMap,
+    /// The elements restyled in `map` since `page_map` was brought up to date, and those they
+    /// are in: where it has something to do. (The DOM's own marks are gone by then.)
+    page_dirty: BTreeSet<u64>,
     /// Whether the page stylist's sheets or device must be refreshed.
     page_sheets_stale: bool,
     cell: Option<CellPixels>,
@@ -492,6 +495,7 @@ impl Styles {
                 bmux_css::media::MediaType::Screen,
             )),
             page_map: StyleMap::new(),
+            page_dirty: BTreeSet::new(),
             page_sheets_stale: true,
             cell: None,
             cell_sheet: None,
@@ -518,7 +522,11 @@ impl Styles {
 
     /// How many styles, pending restyles and generated texts are held.
     pub fn held(&self) -> usize {
-        self.map.len() + self.page_map.len() + self.nodes.len() + self.generated.len()
+        self.map.len()
+            + self.page_map.len()
+            + self.page_dirty.len()
+            + self.nodes.len()
+            + self.generated.len()
     }
 
     /// Drop what is held of elements the DOM freed: a page that keeps adding and removing
@@ -531,6 +539,7 @@ impl Styles {
         let alive = |bits: u64| Id::from_bits(bits).is_some_and(|id| dom.is_alive(id));
         self.map.retain(alive);
         self.page_map.retain(alive);
+        self.page_dirty.retain(|&bits| alive(bits));
         self.nodes.retain(|&bits, _| alive(bits));
         self.generated
             .retain(|&key, _| alive(key & !GENERATED_MASK));
@@ -566,12 +575,34 @@ impl Styles {
         }
         let root = dom.document_element(dom.document())?;
         if (self.page_map.has_pending() || self.page_map.primary(root.to_bits()).is_none())
-            && let Some(root) = Hinted::new(dom, root, &self.style_gate)
+            && let Some(mut root) = Hinted::new(dom, root, &self.style_gate)
         {
+            root.dirty = Some(&self.page_dirty);
             self.page_stylist
                 .restyle(&root, &mut self.page_map, &NoContainers);
+            self.page_dirty.clear();
         }
         self.page_map.primary(element.to_bits())
+    }
+
+    /// Notes that `page_map` has to follow the restyle of `restyled`.
+    fn note_page_dirty(&mut self, dom: &Arena, restyled: &[u64]) {
+        if self.page_sheets_stale || self.page_map.is_empty() || self.page_map.restyles_everything()
+        {
+            // It visits every element.
+            self.page_dirty.clear();
+            return;
+        }
+        for &bits in restyled {
+            self.page_dirty.insert(bits);
+            let mut at = Id::from_bits(bits).and_then(|id| dom.flat_tree_parent(id));
+            // (What an element that is noted is in is noted too: one that moved was restyled.)
+            while let Some(parent) = at
+                && self.page_dirty.insert(parent.to_bits())
+            {
+                at = dom.flat_tree_parent(parent);
+            }
+        }
     }
 
     /// Bring styles up to date with the DOM and the viewport. Returns whether any prepared
@@ -654,6 +685,7 @@ impl Styles {
             self.restyle_stats = self.stylist.restyle(&element, &mut self.map, &NoContainers);
         }
         let restyled = self.map.take_restyled();
+        self.note_page_dirty(dom, &restyled);
         let removed = dom.take_removed();
         dom.clear_style_dirty(document);
         // Nothing to prepare when neither the styles nor the DOM changed since last time.
@@ -1724,6 +1756,8 @@ pub struct Hinted<'a> {
     gate: &'a StyleAttributeGate,
     /// A shadow host seen from inside its shadow tree.
     featureless: bool,
+    /// The elements that need a restyle or hold one that does, when the DOM's marks do not say.
+    dirty: Option<&'a BTreeSet<u64>>,
 }
 
 impl PartialEq for Hinted<'_> {
@@ -1741,6 +1775,7 @@ impl<'a> Hinted<'a> {
             id,
             gate,
             featureless: false,
+            dirty: None,
         })
     }
 
@@ -1752,11 +1787,14 @@ impl<'a> Hinted<'a> {
             id: el.id(),
             gate: self.gate,
             featureless: false,
+            dirty: self.dirty,
         })
     }
 
     fn element(&self, id: Option<Id>) -> Option<Self> {
-        Self::new(self.dom, id?, self.gate)
+        let mut element = Self::new(self.dom, id?, self.gate)?;
+        element.dirty = self.dirty;
+        Some(element)
     }
 
     /// The shadow root this element's tree is rooted at, if any.
@@ -2070,7 +2108,10 @@ impl StyledElement for Hinted<'_> {
     }
 
     fn subtree_needs_restyle(&self) -> bool {
-        self.dom.subtree_needs_restyle(self.id)
+        self.dirty.map_or_else(
+            || self.dom.subtree_needs_restyle(self.id),
+            |dirty| dirty.contains(&self.id.to_bits()) || self.dom.is_slot(self.id),
+        )
     }
 
     fn style_children(&self, out: &mut Vec<Self>) {
@@ -2091,7 +2132,8 @@ impl StyledElement for Hinted<'_> {
     }
 
     fn dirty_style_children(&self, out: &mut Vec<Self>) -> bool {
-        if self.featureless {
+        // (`dirty` is asked for each child instead.)
+        if self.featureless || self.dirty.is_some() {
             return false;
         }
         let Some(children) = self.dom.style_dirty_children(self.id) else {

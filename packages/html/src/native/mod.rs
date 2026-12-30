@@ -3529,6 +3529,58 @@ mod tests {
         assert!(listed <= 10 * RECTS, "{listed} children listed");
     }
 
+    /// What changes only a custom property changes those that inherit and use it.
+    #[test]
+    fn a_changed_custom_property_reaches_descendants() {
+        let mut page = page(
+            "<style>#a { --c: red } #a.on { --c: blue } b { color: var(--c) }</style>\
+             <div id=a><p><b id=b>text</b></p></div>",
+        );
+        let color = |page: &mut NativePage| {
+            page.relayout(Viewport::new(60, 20)).expect("layout");
+            let b = page.element_by_id("b").expect("b");
+            page.computed_property(b, "color").expect("color")
+        };
+        assert_eq!(color(&mut page), "rgb(255, 0, 0)");
+        let a = page.element_by_id("a").expect("a");
+        page.set_attribute(a, "class", "on").expect("class");
+        assert_eq!(color(&mut page), "rgb(0, 0, 255)");
+        page.set_attribute(a, "style", "--c: lime").expect("style");
+        assert_eq!(color(&mut page), "rgb(0, 255, 0)");
+    }
+
+    /// Computed values are of the page as it is, however often they were read before.
+    #[test]
+    fn computed_values_follow_changes_further_down() {
+        let mut page = page(
+            "<style>.on { color: blue } .on + i { color: lime } .in i { color: red }</style>\
+             <div id=top><p><b id=b>text</b><i id=i>text</i></p></div><div id=other></div>",
+        );
+        let color = |page: &mut NativePage, id: &str| {
+            let element = page.element_by_id(id).expect("element");
+            page.computed_property(element, "color").expect("color")
+        };
+        page.relayout(Viewport::new(60, 20)).expect("layout");
+        assert_eq!(color(&mut page, "b"), "rgb(0, 0, 0)");
+        let b = page.element_by_id("b").expect("b");
+        page.set_attribute(b, "class", "on").expect("class");
+        assert_eq!(color(&mut page, "b"), "rgb(0, 0, 255)");
+        assert_eq!(color(&mut page, "i"), "rgb(0, 255, 0)");
+        // Restyled twice for the layout before the value is read; moved in between.
+        page.set_attribute(b, "class", "").expect("class");
+        page.relayout(Viewport::new(60, 20)).expect("layout");
+        let (i, other) = (page.element_by_id("i"), page.element_by_id("other"));
+        let (i, other) = (i.expect("i"), other.expect("other"));
+        page.set_attribute(other, "class", "in").expect("class");
+        page.insert_before(other, i, None).expect("append");
+        page.relayout(Viewport::new(60, 20)).expect("layout");
+        assert_eq!(color(&mut page, "b"), "rgb(0, 0, 0)");
+        assert_eq!(color(&mut page, "i"), "rgb(255, 0, 0)");
+        page.set_inner_html(other, "<p><u class=on id=u>new</u></p>")
+            .expect("html");
+        assert_eq!(color(&mut page, "u"), "rgb(0, 0, 255)");
+    }
+
     #[test]
     fn one_child_generates_boxes_when_the_list_has_it() {
         let page = page(

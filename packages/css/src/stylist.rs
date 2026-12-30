@@ -810,6 +810,12 @@ type PseudoEntry = (Option<Arc<ComputedValues>>, Arc<ComputedValues>);
 /// The most styles one restyle keeps for sharing.
 const SHARING_CACHE_LIMIT: usize = 4096;
 
+/// Whether children of an element with style `new` inherit something else than with `old`.
+fn inherits_differently(old: &ComputedValues, new: &ComputedValues) -> bool {
+    !Arc::ptr_eq(&old.inherited, &new.inherited) && old.inherited != new.inherited
+        || !Arc::ptr_eq(&old.custom, &new.custom) && old.custom != new.custom
+}
+
 /// A style cached for sharing between elements with identical cascade inputs.
 type SharingKey = (usize, Vec<(u32, bool)>, usize, usize, bool);
 
@@ -1575,8 +1581,7 @@ impl Stylist {
                         root_style.as_deref(),
                     );
                     if old.as_ref().is_none_or(|old| {
-                        !Arc::ptr_eq(&old.inherited, &primary.inherited)
-                            && old.inherited != primary.inherited
+                        inherits_differently(old, &primary)
                             || old.reset.display != primary.reset.display
                     }) {
                         children_forced = true;
@@ -1675,8 +1680,7 @@ impl Stylist {
                 }
                 // Children must recompute when anything they inherit changed.
                 if old.as_ref().is_none_or(|old| {
-                    !Arc::ptr_eq(&old.inherited, &primary.inherited)
-                        && old.inherited != primary.inherited
+                    inherits_differently(old, &primary)
                         || old.reset.display != primary.reset.display
                         || old.reset.container_type != primary.reset.container_type
                 }) {
