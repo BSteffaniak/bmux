@@ -108,6 +108,40 @@ fn a_module_of_a_hook_imports_files() {
     assert_eq!((&*output, &*errors), ("module\n", ""));
 }
 
+/// The import for which a hook ran a module of its own fails, but that module ran.
+#[test]
+fn what_a_hook_ran_stays_when_an_import_fails() {
+    let code = r#"
+        const { registerHooks } = require("module");
+        const used = [];
+        const use = () => used.push(require("./counted.mjs"));
+        registerHooks({
+            resolve(name, context, next) {
+                if (name === "our:fails") return { url: name, shortCircuit: true };
+                if (name === "./m.mjs") {
+                    use();
+                    return next(require("url").pathToFileURL("./m.mjs").href);
+                }
+                return next(name, context);
+            },
+            load(url, context, next) {
+                if (url !== "our:fails") return next(url, context);
+                const source = "import './m.mjs'; import 'node:nowhere';";
+                return { format: "module", source, shortCircuit: true };
+            },
+        });
+        (async () => {
+            for (let i = 0; i < 2; i++) await import("our:fails").catch((error) => console.log(error.code));
+            use();
+            used.push(await import("./counted.mjs"));
+            console.log(used.length, runs, used.every((one) => one === used[0]));
+        })();
+    "#;
+    let (output, errors) = run(&programs(), &["--eval", code]);
+    let expected = "ERR_UNKNOWN_BUILTIN_MODULE\nERR_UNKNOWN_BUILTIN_MODULE\n4 1 true\n";
+    assert_eq!((&*output, &*errors), (expected, ""));
+}
+
 /// Node 24 ignores them for `import`, but not for `require`.
 #[test]
 fn hooks_change_the_conditions_of_imports() {

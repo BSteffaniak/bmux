@@ -34,6 +34,16 @@ enum ImportBinding {
     Value(Value),
 }
 
+impl Status {
+    /// Its evaluation began, which happens once.
+    const fn has_begun(self) -> bool {
+        matches!(
+            self,
+            Self::Evaluating | Self::EvaluatingAsync | Self::Evaluated
+        )
+    }
+}
+
 /// One module.
 pub struct ModuleRecord {
     name: Rc<str>,
@@ -308,8 +318,12 @@ impl Runtime {
             }
             Err(error) => {
                 // Neither this module nor what loaded since (which may import it) can link, so
-                // the next import of them must load them again.
-                self.modules.by_name.retain(|_, module| *module < idx);
+                // the next import of them must load them again. But what a hook ran meanwhile
+                // stays: it imports none of these, as `link` refuses what is still loading.
+                let Modules {
+                    records, by_name, ..
+                } = &mut self.modules;
+                by_name.retain(|_, module| *module < idx || records[*module].status.has_begun());
                 return Err(error);
             }
         }
@@ -458,6 +472,10 @@ impl Runtime {
         while let Some(m) = stack.pop() {
             if order.contains(&m) {
                 continue;
+            }
+            if self.modules.records[m].status == Status::Loading {
+                let name = Rc::clone(&self.modules.records[m].name);
+                return self.type_error(&format!("module '{name}' is still being loaded"));
             }
             order.push(m);
             stack.extend(self.modules.records[m].requested.iter().copied());

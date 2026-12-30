@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use bmux_js::host::SettledState;
 use bmux_js::inspect::ObjectView;
-use bmux_js::module::{ModuleFailure, ModuleHost, RunNow};
+use bmux_js::module::{ModuleFailure, ModuleHooks, ModuleHost, RunNow};
 use bmux_js::value::{Termination, Throw};
-use bmux_js::{JsError, Realm, Runtime, RuntimeOptions, Value};
+use bmux_js::{JsError, JsResult, Realm, Runtime, RuntimeOptions, Value};
 
 fn runtime() -> Runtime {
     Runtime::new(RuntimeOptions::default())
@@ -608,4 +608,44 @@ fn rejections_have_their_async_context() {
         rt.persistent_value(kept).as_object()
     );
     assert!(rejections[1].context.is_undefined());
+}
+
+/// Hooks that run the waiting jobs while the source of `inner` is asked for.
+struct Busy;
+
+impl ModuleHooks for Busy {
+    fn resolve(
+        &self,
+        _: &mut Runtime,
+        specifier: &str,
+        _: &[(Rc<str>, Rc<str>)],
+        _: &str,
+    ) -> JsResult<(String, String)> {
+        Ok((specifier.to_string(), String::new()))
+    }
+
+    fn fetch(&self, rt: &mut Runtime, name: &str, _: &str) -> JsResult<String> {
+        if name == "outer" {
+            return Ok("import { a } from 'inner'; export const b = a;".to_string());
+        }
+        rt.run_jobs_raw()?;
+        Ok("export const a = 1;".to_string())
+    }
+}
+
+/// An import that a hook lets begin cannot link what waits for that hook.
+#[test]
+fn a_module_that_is_being_loaded_is_not_linked() {
+    let mut rt = runtime();
+    rt.set_module_hooks(Some(Rc::new(Busy)));
+    let code = "const seen = [];
+        import('outer').then((all) => seen.push(all.b));
+        import('outer').catch((error) => seen.push(error.message));";
+    rt.eval_script(code, "main.js").unwrap();
+    rt.run_jobs().unwrap();
+    let seen = rt.eval_script("seen.join()", "seen.js").unwrap();
+    assert_eq!(
+        rt.display_value(&seen),
+        "module 'outer' is still being loaded,1"
+    );
 }
