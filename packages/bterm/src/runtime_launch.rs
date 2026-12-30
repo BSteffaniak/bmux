@@ -29,6 +29,7 @@ const MANAGED_RPC_TIMEOUT: Duration = Duration::from_secs(5);
 mod native_preparation;
 mod process_activity;
 mod startup_budget;
+mod startup_errors;
 mod transport_directory;
 pub use native_preparation::NativePreparation;
 use startup_budget::StartupBudget;
@@ -932,6 +933,8 @@ where
             RuntimeProbe::Absent => break,
         }
     }
+    // The claim is held: until the child writes, nobody does.
+    let said_before = startup_errors::log_end(&spec.diagnostic_file);
     let mut child = PendingChild::spawn(spec, ownership)?;
     let pid = child.process().id();
     if let Some(claim) = &child.ownership
@@ -968,8 +971,9 @@ where
                     Err(error) => break Err(error),
                 }
                 break Err(bmux_error::err!(
-                    "companion exited before readiness: {status}; diagnostics: {}",
-                    spec.diagnostic_file.display()
+                    "companion exited before readiness: {status}; diagnostics: {}{}",
+                    spec.diagnostic_file.display(),
+                    startup_errors::since(&spec.diagnostic_file, said_before)
                 ));
             }
             None => match budget.bound(probe()).await.flatten() {

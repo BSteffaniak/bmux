@@ -676,11 +676,20 @@ async fn concurrent_launchers_spawn_once_and_companion_outlives_result() {
 #[switchy_async::test]
 async fn child_exit_before_readiness_is_not_absence() {
     let root = Root::new();
-    let spec = shell_spec(&root, "exit 23");
+    let spec = shell_spec(
+        &root,
+        "echo 'some output' >&2; echo 'bmux error: no room left' >&2; exit 23",
+    );
+    std::fs::write(&spec.diagnostic_file, "bmux error: of an earlier start\n").unwrap();
     let error = ensure_runtime(&spec, || async { Ok(RuntimeProbe::Absent) })
         .await
-        .unwrap_err();
-    assert!(error.to_string().contains("exited before readiness"));
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("exited before readiness: exit status: 23"));
+    assert!(error.ends_with(&format!(
+        "{}\n  bmux error: no room left",
+        spec.diagnostic_file.display()
+    )));
 }
 
 #[cfg(unix)]
