@@ -14,7 +14,7 @@ use crate::control_contract::provides::appearance_v2::v1::AppearanceV2;
 use crate::control_contract::provides::appearance_v3::v1::AppearanceV3;
 use crate::control_contract::theme_control_v1::Snapshot;
 use crate::looks::{self, Overrides};
-use crate::panel::{Opened, Section, Shown};
+use crate::panel::{self, Opened, Section, Shown};
 use crate::{
     NativeCommandContext, Ports, ThemeHost, ThemeSelection, load_theme_catalog,
     resolve_live_selection,
@@ -257,7 +257,7 @@ pub(super) async fn open_in_window(cx: &Call, arguments: &[String]) -> author::R
     let (plugin, command) = ("bmux.theme".to_owned(), "pick-theme".to_owned());
     clients_run_v1::client::run(&mut host, client, pane, plugin, command, others)
         .await
-        .map_err(|error| author::Error::unavailable(error.to_string()))?
+        .map_err(|error| author::Error::unavailable(panel::text_in_shell(error)))?
         .map_err(author::Error::failed)?;
     Ok(crate::EXIT_OK)
 }

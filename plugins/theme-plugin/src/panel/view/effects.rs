@@ -14,7 +14,7 @@ use bmux_shaders_plugin_api::shaders_types::ParameterKind;
 use super::super::effects::knob::{self, Part};
 use super::super::effects::{self, Effects, LATE, MOVES, Msg as Act, Row};
 use super::super::screen::{Command, Msg, Screen};
-use super::{Frame, Parts, RING, Size, few};
+use super::{Frame, OLDER, Parts, RESTART, RING, Size, say};
 
 const LABEL: u16 = 20;
 
@@ -35,6 +35,10 @@ pub fn body(
 fn cards(screen: &Screen, look: &Palette, frame: &Frame, parts: &mut Parts) -> Option<(u16, u16)> {
     let bg = look.bg;
     let effects = &screen.effects;
+    if !screen.server.is_whole() {
+        say(OLDER, RESTART, look, frame.body, parts);
+        return None;
+    }
     if !effects.possible() || !effects.ready() {
         let (what, how) = if effects.asked && !effects.possible() {
             (
@@ -46,17 +50,7 @@ fn cards(screen: &Screen, look: &Palette, frame: &Frame, parts: &mut Parts) -> O
         } else {
             ("Looking for effects…", "")
         };
-        let cells = frame.body.w.saturating_sub(4).min(60);
-        let lines = wrap(how, cells);
-        let high = few(lines.len()) + 2;
-        let y = frame.body.y + frame.body.h.saturating_sub(high) / 3;
-        let mut out = Paint::new();
-        let center = |text: &str| frame.body.w.saturating_sub(width(text)) / 2;
-        out.text(center(what), 0, what, on(look.fg, bg).bold());
-        for (row, line) in (2..).zip(lines) {
-            out.text(center(&line), row, line, on(look.muted, bg));
-        }
-        parts.push((Rect::new(frame.body.x, y, frame.body.w, high), out.done()));
+        say(what, how, look, frame.body, parts);
         return None;
     }
     let search = Rect::new(

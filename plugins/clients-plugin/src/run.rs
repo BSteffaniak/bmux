@@ -17,6 +17,9 @@ use switchy_uuid::Uuid;
 
 use crate::{ClientsPlugin, target};
 
+/// Windows from before they could be asked say nothing.
+const NO_ANSWER: &str = "The window did not answer. If it is older than the bmux server, open it \
+                         again to use this part. Its session goes on.";
 /// A client looks at what it is sent between two frames, or it is stuck.
 const PATIENCE: Duration = Duration::from_secs(3);
 
@@ -169,9 +172,7 @@ impl clients_run_v1::v1::ClientsRunV1 for ClientsPlugin {
         let _asked = Asked(&self.runs, number);
         Ok(match time::timeout(PATIENCE, taken).await {
             Ok(Ok(())) => Ok(client),
-            _ => Err(format!(
-                "client {client} did not answer; is its window stuck?"
-            )),
+            _ => Err(NO_ANSWER.to_owned()),
         })
     }
 

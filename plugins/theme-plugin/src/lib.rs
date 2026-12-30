@@ -4722,7 +4722,14 @@ mod tests {
             };
             let answers = vec![("crt@window".to_owned(), SlowAnswer::Off)];
             let look = panel::Look::default();
-            let kept = panel::keep_and_tell(&mut control, 3, &look, Some((window, answers))).await;
+            let kept = panel::keep_and_tell(
+                &mut control,
+                panel::Server::Whole,
+                3,
+                &look,
+                Some((window, answers)),
+            )
+            .await;
             assert_eq!(kept.expect("an answer").is_err(), refused);
             let keep = "appearance-v3 keep";
             let told: &[&str] = if refused {
@@ -4731,6 +4738,101 @@ mod tests {
                 &[keep, "shaders-late-v1 answer"]
             };
             assert_eq!(*calls.lock().expect("calls"), told);
+        }
+    }
+
+    /// The bmux server goes on when bmux is updated: what it can do goes on working in new windows.
+    #[switchy_async::test]
+    #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
+    async fn a_window_shows_and_keeps_looks_on_an_older_server() {
+        use control_contract::theme_control_v1::Snapshot;
+        use control_contract::{appearance_v1, appearance_v2};
+        use panel::server::{self, Server};
+        let snapshot = Snapshot {
+            revision: 4,
+            selection: ThemeSelection::Preset {
+                name: "hacker".to_owned(),
+            },
+        };
+        for (kind, expected) in [
+            (
+                Server::Borders,
+                &["appearance-v1 show", "appearance-v1 keep"][..],
+            ),
+            (
+                Server::Themes,
+                &[
+                    "theme-control-v1 preview",
+                    "theme-control-v1 confirm-preview",
+                    "theme-control-v1 current-default",
+                    "theme-control-v1 select-default",
+                ],
+            ),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let observed = calls.clone();
+            let now = snapshot.clone();
+            let router: TestServiceRouter = Arc::new(move |_, _, _, _, interface, operation, _| {
+                let call = format!("{interface} {operation}");
+                let known = match (interface, operation) {
+                    ("appearance-v1", _) if kind == Server::Themes => None,
+                    ("appearance-v1", "window") => Some(encode_service_message(&Ok::<_, String>(
+                        appearance_v1::Window {
+                            id: "one".to_owned(),
+                            window_only: true,
+                            selection: now.selection.clone(),
+                            changes: server::borders_only(&appearance_v2::Changes::default()),
+                        },
+                    ))),
+                    ("appearance-v1", "show") | ("theme-control-v1", "preview") => {
+                        Some(encode_service_message(&Ok::<(), String>(())))
+                    }
+                    ("theme-control-v1", "current" | "current-default") => {
+                        Some(encode_service_message(&now))
+                    }
+                    ("appearance-v1", "keep")
+                    | ("theme-control-v1", "confirm-preview" | "select-default") => {
+                        Some(encode_service_message(&Ok::<_, String>(now.clone())))
+                    }
+                    _ => None,
+                };
+                let known = known.ok_or_else(|| {
+                    // As the server says it.
+                    bmux_plugin_sdk::PluginError::ServiceProtocol {
+                        details: "no checked BPDL provider registered for service route".to_owned(),
+                    }
+                })?;
+                observed.lock().expect("calls").push(call);
+                known
+            });
+            let _router = install_test_service_router(checked_test_router(router));
+            let mut control = PickerControl {
+                transport: PickerTransport::Context(Box::new(picker_context())),
+            };
+            let (window, found) = server::window(&mut control).await.expect("a window");
+            assert_eq!(found, kind);
+            assert_eq!(window.look.selection, snapshot.selection);
+            if kind == Server::Themes {
+                let inputs = PickerInputs {
+                    settings: ThemePluginSettings::default(),
+                    catalog: load_theme_catalog(&[]),
+                    persisted: BTreeMap::new(),
+                };
+                let gallery = server::gallery(&mut control, kind, &inputs).await;
+                let gallery = gallery.expect("a gallery");
+                assert!(gallery.themes.iter().any(|theme| theme.name == "hacker"));
+                assert_eq!(gallery.current, snapshot);
+            }
+            calls.lock().expect("calls").clear();
+            let look = panel::Look {
+                theme: "hacker".to_owned(),
+                ..panel::Look::default()
+            };
+            let shown = server::show(&mut control, kind, 3, &look).await;
+            assert_eq!(shown, Ok(()));
+            let kept = panel::keep_and_tell(&mut control, kind, 3, &look, None).await;
+            assert_eq!(kept, Ok(Ok(())));
+            assert_eq!(*calls.lock().expect("calls"), expected);
         }
     }
 

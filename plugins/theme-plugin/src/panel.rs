@@ -12,6 +12,7 @@
 mod effects;
 mod mini;
 mod screen;
+pub mod server;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -39,8 +40,8 @@ use switchy_log::{debug, warn};
 use switchy_uuid::Uuid;
 
 use crate::control_contract::appearance_v1::client as themes;
-use crate::control_contract::appearance_v2::{Gallery, client as galleries};
-use crate::control_contract::appearance_v3::{self, Window, client as looks};
+use crate::control_contract::appearance_v2::Gallery;
+use crate::control_contract::appearance_v3;
 use crate::control_contract::theme_control_v1::client as control;
 use crate::{
     CONFIGURED_SELECTION, PendingRestores, PickerControl, PickerInputs, PickerPreviewGuard,
@@ -49,6 +50,8 @@ use crate::{
 pub use screen::Look;
 pub use screen::Section;
 use screen::{Ask, Screen};
+use server::text;
+pub use server::{Server, text_in_shell};
 
 /// The window follows this long after the last change, so that passing by a look costs nothing.
 const SETTLE: Duration = Duration::from_millis(70);
@@ -138,6 +141,7 @@ impl Shown {
             screen: screen.handle(),
             opened: None,
             window: None,
+            server: Server::default(),
             themed: Arc::clone(&themed),
             shown: switchy_time::Instant::now(),
             leased: switchy_time::Instant::now(),
@@ -280,6 +284,8 @@ struct Work {
     opened: Option<Opened>,
     /// While the panel is open, and as long as the window has a look of its own.
     window: Option<Known>,
+    /// What the server of that window can do.
+    server: Server,
     themed: Arc<Notify>,
     /// When the window was last given a look: it is announced right after.
     shown: switchy_time::Instant,
@@ -457,20 +463,19 @@ impl Work {
         }
     }
 
-    async fn ask_window(&self) -> Result<Window, String> {
-        looks::window(&mut self.control()?).await.map_err(text)?
-    }
-
     /// Take note of what the window has kept. If its connection was lost since, put back what
     /// that window had; returns whether it was.
     async fn look_after_window(&mut self) -> bool {
-        let Ok(control) = self.control() else {
+        let Ok(mut control) = self.control() else {
             return false;
         };
         // Without an answer there is no connection; the next one announces the colors again.
-        let Ok(now) = self.ask_window().await else {
+        let Ok((now, server)) = server::window(&mut control).await else {
             return false;
         };
+        self.server = server;
+        self.screen
+            .update_if(|screen| std::mem::replace(&mut screen.server, server) != server);
         let before = self.window.replace(Known {
             own: now.window_only.then(|| {
                 let look = now.look;
@@ -554,10 +559,10 @@ impl Work {
 
     /// The gallery, and the shaders the window has kept.
     async fn gallery(&self) -> Result<(Gallery, Option<Chosen>), String> {
-        let gallery = galleries::gallery(&mut self.control()?)
-            .await
-            .map_err(text)??;
-        let window = self.ask_window().await?;
+        let inputs = &self.opened.as_ref().ok_or("the panel is closed")?.inputs;
+        let mut control = self.control()?;
+        let gallery = server::gallery(&mut control, self.server, inputs).await?;
+        let (window, _) = server::window(&mut control).await?;
         Ok((gallery, window.look.effects))
     }
 
@@ -606,9 +611,7 @@ impl Work {
     async fn show(&mut self, look: &Look) {
         let shown = async {
             let token = self.token().await?;
-            looks::show(&mut self.control()?, token, wire(look))
-                .await
-                .map_err(text)?
+            server::show(&mut self.control()?, self.server, token, look).await
         };
         let shown = shown.await;
         self.shown = switchy_time::Instant::now();
@@ -729,7 +732,7 @@ impl Work {
         let answers = window
             .and_then(|window| window.id.parse().ok())
             .map(|window| (window, answers));
-        let kept = keep_and_tell(&mut self.control()?, token, look, answers).await;
+        let kept = keep_and_tell(&mut self.control()?, self.server, token, look, answers).await;
         // The answer says that the preview ended, whether the look was kept or not. Without one,
         // the guard sees to it.
         if let Some(mut preview) = self.preview.take()
@@ -812,13 +815,12 @@ pub async fn drawn_since(control: &mut PickerControl, seen: Option<u64>) -> Resu
 /// lasts as long as the stack that the window has when it hears of it.
 pub async fn keep_and_tell(
     control: &mut PickerControl,
+    server: Server,
     token: u64,
     look: &Look,
     answers: Option<(Uuid, Vec<(String, SlowAnswer)>)>,
 ) -> Result<Result<(), String>, String> {
-    let kept = looks::keep(control, token, wire(look), look.window_only)
-        .await
-        .map_err(text)?;
+    let kept = server::keep(control, server, token, look).await?;
     if let Err(error) = kept {
         return Ok(Err(error));
     }
@@ -843,12 +845,6 @@ fn wire(look: &Look) -> appearance_v3::Look {
         draft: look.draft.clone(),
         effects: look.effects.clone(),
     }
-}
-
-// By value, for `map_err`.
-#[allow(clippy::needless_pass_by_value)]
-fn text(error: impl std::fmt::Display) -> String {
-    error.to_string()
 }
 
 /// What a kept look says beside its theme's name; nothing when that is all of it.

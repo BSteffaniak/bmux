@@ -20,6 +20,7 @@ use switchy_async::sync::mpsc;
 
 use super::effects::{self, Effects as EffectStack};
 use super::mini::{self, Mini, STYLES, style_index};
+use super::server::{OLDER, Server};
 use super::view::{self, Frame};
 use crate::ThemeSelection;
 use crate::control_contract::appearance_v1::{Borders, Colors, Draft, Line, LineChange};
@@ -489,6 +490,8 @@ pub struct Screen {
     pub hidden: bool,
     pub look: Palette,
     pub gallery: Option<Arc<Gallery>>,
+    /// What the window's server can do.
+    pub server: Server,
     pub notice: Option<(String, bool)>,
     /// Something is being kept or saved: no more of it until that is done.
     pub busy: bool,
@@ -520,6 +523,7 @@ impl Screen {
             hidden: false,
             look: Palette::default(),
             gallery: None,
+            server: Server::default(),
             notice: None,
             busy: false,
             section: Section::default(),
@@ -642,9 +646,13 @@ impl Screen {
         }
         (0..SETTINGS.len())
             .filter(|at| {
-                let (name, more, _) = SETTINGS[*at];
+                let (name, more, row) = SETTINGS[*at];
+                let can = match row {
+                    Row::Inside => self.server.is_whole(),
+                    _ => self.server.has_borders(),
+                };
                 let about = format!("{name} {more}").to_lowercase();
-                words.iter().all(|word| about.contains(word.as_str()))
+                can && words.iter().all(|word| about.contains(word.as_str()))
             })
             .collect()
     }
@@ -726,7 +734,7 @@ impl Screen {
 
     /// The settings of the borders in sight.
     pub const fn rows(&self) -> &'static [Row] {
-        if self.gradient() == 2 {
+        let rows: &[Row] = if self.gradient() == 2 {
             &[
                 Row::Pane,
                 Row::Style,
@@ -745,6 +753,10 @@ impl Screen {
                 Row::Gradient,
                 Row::Inside,
             ]
+        };
+        match rows.split_last() {
+            Some((Row::Inside, borders)) if !self.server.is_whole() => borders,
+            _ => rows,
         }
     }
 
@@ -785,7 +797,7 @@ impl Screen {
 
     /// Have the window say what it draws while that is on show.
     fn watch_effects(&self) {
-        if self.open && self.section == Section::Effects {
+        if self.open && self.section == Section::Effects && self.server.is_whole() {
             let _ = self.asks.send(Ask::Effects);
         }
     }
@@ -894,7 +906,10 @@ impl Screen {
         self.setting = None;
         if self.now.theme != name {
             // Whoever never chose a theme here keeps their panes; choosing one means all of it.
-            if self.panes_by == PanesBy::Theme && self.kept.changes.panes.is_none() {
+            if self.server.is_whole()
+                && self.panes_by == PanesBy::Theme
+                && self.kept.changes.panes.is_none()
+            {
                 self.now.changes.panes = (name != self.kept.theme).then_some(true);
             }
             self.now.theme = name;
@@ -908,7 +923,9 @@ impl Screen {
     }
 
     fn set_panes(&mut self, themed: bool) {
-        if self.panes() != themed {
+        if !self.server.is_whole() {
+            self.tell(OLDER, true);
+        } else if self.panes() != themed {
             self.panes_by = PanesBy::Switch;
             self.now.changes.panes = Some(themed);
             self.preview();
@@ -994,6 +1011,9 @@ impl Screen {
             {
                 false
             }
+            Command::Favorite | Command::Edit | Command::Delete if !self.server.has_borders() => {
+                false
+            }
             Command::Reset if self.section == Section::Effects => !self.effects.is_reset(),
             Command::Favorite | Command::Edit => {
                 self.editor.is_none() && chosen.is_some_and(|entry| !entry.name.is_empty())
@@ -1009,6 +1029,10 @@ impl Screen {
 
     fn run(&mut self, command: Command) {
         if !self.can(command) {
+            let needs = matches!(command, Command::Favorite | Command::Edit | Command::Delete);
+            if needs && !self.server.has_borders() {
+                self.tell(OLDER, true);
+            }
             return;
         }
         match command {
@@ -1618,6 +1642,9 @@ impl Screen {
     /// Whether `key` does something among the borders; other keys search.
     fn border_key(&mut self, key: &str, modifiers: AttachInputModifiers) -> bool {
         match key {
+            "enter" if !self.server.has_borders() => self.keep(),
+            "up" | "down" | "left" | "right" | "delete" | "backspace"
+                if !self.server.has_borders() && !modifiers.control => {}
             "up" => self.move_row(-1),
             "down" => self.move_row(1),
             "left" if !modifiers.control => self.change_by(-1),

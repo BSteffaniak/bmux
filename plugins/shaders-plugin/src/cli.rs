@@ -116,9 +116,23 @@ pub async fn panel(cx: &Call, context: &NativeCommandContext) -> Outcome {
         vec!["effects".to_owned()],
     )
     .await
-    .map_err(|error| author::Error::unavailable(error.to_string()))?
+    .map_err(|error| author::Error::unavailable(unanswered(&error.to_string())))?
     .map_err(author::Error::failed)?;
     Ok(0)
+}
+
+/// What to say when no window could be asked. A server from before windows could be asked is said
+/// to be older, as the panel itself says it.
+fn unanswered(error: &str) -> String {
+    // The host of a command line passes on what the server said in words.
+    let older = ["no checked BPDL provider", "no provider for service"];
+    if older.iter().any(|words| error.contains(words)) {
+        "The bmux server is older than this window. Restart it to use this part. `bmux server \
+         stop` ends it, and it starts again with bmux. Saved sessions come back."
+            .to_owned()
+    } else {
+        error.to_owned()
+    }
 }
 
 /// One command for each shader, in the order they are named.
@@ -350,6 +364,14 @@ mod tests {
     fn parse(name: &str, line: &str) -> Result<Vec<ShaderCommand>, String> {
         let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
         commands(name, &Arguments(&words))
+    }
+
+    #[test]
+    fn an_older_server_is_said_to_be_older() {
+        let said = unanswered("denied: no checked BPDL provider registered for service route");
+        assert!(said.starts_with("The bmux server is older than this window."));
+        assert!(!said.contains("BPDL"));
+        assert_eq!(unanswered("connection reset"), "connection reset");
     }
 
     #[test]

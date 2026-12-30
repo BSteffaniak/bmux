@@ -690,6 +690,52 @@ fn a_window_that_knows_nothing_of_late_effects_has_no_row_for_them() {
 }
 
 #[test]
+fn an_older_server_says_so_and_what_it_can_do_stays() {
+    use super::server::Server;
+    for size in [(160, 48), (100, 30), (56, 20)] {
+        let older = |server| {
+            let mut test = Test::new();
+            test.cx = ViewCx::sized(size.0, size.1);
+            test.screen.server = server;
+            test
+        };
+        let says = |test: Test, older: bool| {
+            let drawn = test.drawn(size);
+            let sentence = drawn.contains("server is older");
+            assert_eq!(sentence, older, "{size:?}: {drawn}");
+            assert!(!drawn.contains("cannot draw"), "{size:?}: {drawn}");
+            assert!(!drawn.contains("Panes use the theme"), "{size:?}: {drawn}");
+        };
+        for server in [Server::Themes, Server::Borders] {
+            says(older(server), false);
+            let mut test = older(server);
+            test.press(&["tab"]);
+            assert_eq!(test.asked(), [], "it cannot say what the window draws");
+            says(test, true);
+            let mut test = older(server);
+            test.press(&["tab", "tab"]);
+            assert_eq!(test.screen.section, Section::Borders);
+            says(test, !server.has_borders());
+
+            // Themes are tried and kept, and nothing is asked that it does not know.
+            let mut test = older(server);
+            test.press(&["home", "right"]);
+            let shown = test.last_shown();
+            assert_eq!(shown.changes.panes, None);
+            test.press(&["ctrl+b"]);
+            let notice = test.screen.notice.clone().expect("a notice");
+            assert!(notice.0.contains("older") && notice.1);
+            assert_eq!(test.asked(), []);
+            test.press(&["ctrl+e"]);
+            assert_eq!(test.screen.editor.is_some(), server.has_borders());
+        }
+        let mut test = older(Server::Themes);
+        test.press(&["tab", "tab", "down", "right", "delete", "ctrl+f", "ctrl+x"]);
+        assert_eq!(test.asked(), [], "no borders to change");
+    }
+}
+
+#[test]
 fn a_search_belongs_to_its_section() {
     let mut test = Test::new();
     test.effects();

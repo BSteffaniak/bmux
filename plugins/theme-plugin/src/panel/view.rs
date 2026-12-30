@@ -17,6 +17,7 @@ use super::screen::{
     AXES, Command, Dialog, Editor, Filter, Msg, Pane, Picking, Question, Role, Row, SETTINGS,
     Screen, Section, Spot, title, window,
 };
+use super::server::{OLDER, RESTART};
 use crate::control_contract::appearance_v1::{Colors, Line};
 use crate::control_contract::appearance_v2::Entry;
 
@@ -449,7 +450,9 @@ fn gallery(
     }
     let grid = frame.grid(settings.len(), themes.len());
     if themes.is_empty() {
-        if settings.is_empty() {
+        if screen.search.is_empty() && !screen.server.has_borders() {
+            say(OLDER, RESTART, look, frame.body, parts);
+        } else if settings.is_empty() {
             let y = frame.body.y + frame.body.h / 3;
             let (what, how) = if screen.search.is_empty() {
                 ("No favorites yet", "^F on a theme makes it one")
@@ -570,8 +573,31 @@ fn draw_card(
         .role("option")
 }
 
+/// Say why a section has nothing to show.
+fn say(what: &str, how: &str, look: &Palette, body: Rect, parts: &mut Parts) {
+    let bg = look.bg;
+    let cells = body.w.saturating_sub(4);
+    let title = wrap(what, cells);
+    let below = few(title.len()) + 1;
+    let more = wrap(how, cells.min(60));
+    let high = below + few(more.len());
+    let y = body.y + body.h.saturating_sub(high) / 3;
+    let mut out = Paint::new();
+    let center = |text: &str| body.w.saturating_sub(width(text)) / 2;
+    for (row, line) in (0..).zip(title) {
+        out.text(center(&line), row, line, on(look.fg, bg).bold());
+    }
+    for (row, line) in (below..).zip(more) {
+        out.text(center(&line), row, line, on(look.muted, bg));
+    }
+    parts.push((Rect::new(body.x, y, body.w, high), out.done()));
+}
+
 /// The switch of whether panes use the theme's colors, in one row.
 fn panes_switch(screen: &Screen, look: &Palette, under: Rgb, at: Rect, parts: &mut Parts) {
+    if !screen.server.is_whole() {
+        return;
+    }
     let is_on = screen.panes();
     let mut out = Paint::new();
     let x = switch(&mut out, 0, 0, is_on, look, under);
@@ -828,6 +854,10 @@ fn borders(
     frame: &Frame,
     parts: &mut Parts,
 ) -> Option<(u16, u16)> {
+    if !screen.server.has_borders() {
+        say(OLDER, RESTART, look, frame.body, parts);
+        return None;
+    }
     let bg = look.bg;
     let small = frame.size == Size::Small;
     // There is nothing to search in: the settings begin where the search is.
