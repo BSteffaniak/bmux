@@ -9023,7 +9023,6 @@ dependencies = [
  "bmux_test_tmp",
  "bmux_toml",
  "bmux_tui",
- "bmux_workspaces_plugin_api",
  "bterm_native_platform",
  "bterm_native_renderer",
  "bterm_start_scenes",

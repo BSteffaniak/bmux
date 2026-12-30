@@ -13,7 +13,7 @@ use bmux_pane_runtime_plugin_api::{pane_runtime_readiness_v1, pane_runtime_state
 use bmux_sessions_plugin_api::sessions_state;
 use bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope;
 use bmux_start_screen::{Color, Pane, Picture, Text};
-use bmux_workspaces_plugin_api::workspaces_state;
+use bmux_tabs_plugin_api::tabs_catalog_v1;
 use serde::Deserialize;
 use switchy_uuid::Uuid;
 
@@ -177,9 +177,9 @@ async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Re
     let build = identity.as_ref().map(build).transpose()?;
     // Those used last come first.
     let contexts = contexts_state::client::list_contexts(&mut client).await?;
-    // A server without workspaces has tabs all the same.
-    let workspaces = workspaces_state::client::list_workspaces(&mut client).await;
-    let workspaces = workspaces.unwrap_or_default();
+    // Every tab in its order. An older server may not tell; it has them all the same.
+    let places = tabs_catalog_v1::client::list_tabs(&mut client).await;
+    let places = places.ok().and_then(Result::ok).unwrap_or_default();
     let mut tabs = Vec::new();
     for session in sessions_state::client::list_sessions(&mut client).await? {
         let holds = |context: &ContextSummary| {
@@ -188,11 +188,8 @@ async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Re
         let later = contexts.iter().position(holds);
         let context = later.map(|at| &contexts[at]);
         let place = context.and_then(|context| {
-            let mut all = workspaces.iter().enumerate();
-            all.find_map(|(at, workspace)| {
-                let mut tabs = workspace.tab_ids.iter();
-                Some((at, tabs.position(|tab| *tab == context.id)?))
-            })
+            let id = context.id.to_string();
+            places.iter().position(|place| place.id == id)
         });
         let later = later.unwrap_or(contexts.len());
         let listed = pane_runtime_state::client::list_panes(&mut client, Some(session.id)).await?;
@@ -218,7 +215,7 @@ async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Re
         }
         let tab = Tab {
             id: session.id,
-            workspace: place.map(|(at, _)| workspaces[at].name.clone()),
+            workspace: place.map(|at| places[at].workspace.clone()),
             name: context
                 .and_then(|context| context.name.clone())
                 .or(session.name),
@@ -232,7 +229,7 @@ async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Re
                 .unwrap_or_else(|| beside(&shown)),
         };
         // What has no place comes last.
-        tabs.push((place.unwrap_or((usize::MAX, usize::MAX)), tab));
+        tabs.push((place.unwrap_or(usize::MAX), tab));
     }
     tabs.sort_by_key(|(place, _)| *place);
     let home = Home::Running {

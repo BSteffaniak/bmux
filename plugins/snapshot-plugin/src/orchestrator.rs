@@ -1213,8 +1213,9 @@ impl BmuxSnapshotOrchestrator {
         on_pool("snapshot-adopt", move || catalog.adopt(&target)).await
     }
 
-    /// [`Self::restore_apply`], or with a `target` what that one saved, in a task of its own, which ends the restore even
-    /// if whoever asked for it leaves: one that is abandoned halfway leaves
+    /// [`Self::restore_apply`], or with a `target` what that one saved, in a
+    /// task of its own, which ends the restore even if whoever asked for it
+    /// leaves: one that is abandoned halfway leaves
     /// nothing saved. One that hangs is, `limit` after they left, as it keeps
     /// every save waiting, the final one too.
     ///
