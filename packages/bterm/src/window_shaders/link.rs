@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use bmux_appearance::{RUNTIME_APPEARANCE_STATE_KIND, RuntimeAppearance};
 use bmux_cli::attach::{AsyncServiceClient, EventBus};
-use bmux_plugin_sdk::{EventPayload, TypedServiceClientError};
+use bmux_ipc::ErrorCode;
+use bmux_plugin_sdk::{EventPayload, TypedDispatchClientError, TypedServiceClientError};
 use bmux_render_shaders::Catalog;
 use bmux_shaders_plugin_api::{
     shaders_answers_v1, shaders_chosen_v1, shaders_late_types, shaders_late_v1, shaders_looks_v1,
@@ -224,7 +225,7 @@ impl Link {
                 }
                 Ok(news)
             }
-            Err(error) if error.is_service_absent() => {
+            Err(error) if is_missing(&error) => {
                 self.state().cannot_ask = true;
                 Ok(false)
             }
@@ -401,16 +402,27 @@ where
     Some(feed)
 }
 
+/// Whether the server has no such service. One that checks contracts says so by its code alone.
+fn is_missing(error: &TypedServiceClientError) -> bool {
+    error.is_service_absent()
+        || matches!(
+            error,
+            TypedServiceClientError::Dispatch(TypedDispatchClientError::Server {
+                code: ErrorCode::ServiceIncompatible,
+                ..
+            })
+        )
+}
+
 #[cfg(test)]
 mod tests {
-    use bmux_ipc::ErrorCode;
     use bmux_shaders_plugin_api::shaders_late_types::{Answers, Given, Late, SlowAnswer};
     use bmux_shaders_plugin_api::shaders_types::{Numbered, Orders, ShaderCommand};
 
     use super::*;
 
     /// Tells a server twice what the window draws. Returns what it was asked, and the news.
-    async fn told(knows_late: bool) -> (Vec<String>, News) {
+    async fn told(refuses_late: Option<(ErrorCode, &'static str)>) -> (Vec<String>, News) {
         let (sender, mut requests) = switchy_async::sync::mpsc::channel(4);
         let mut services = AsyncServiceClient::bind(1, sender).unwrap();
         let server = switchy_async::task::spawn(async move {
@@ -427,7 +439,9 @@ mod tests {
                     };
                     let _ = request
                         .respond(Ok(bmux_plugin_sdk::encode_service_message(&orders).unwrap()));
-                } else if knows_late {
+                } else if let Some((code, message)) = refuses_late {
+                    let _ = request.refuse(code, message.into());
+                } else {
                     let answers = Answers {
                         epoch: 7,
                         given: vec![Given {
@@ -440,8 +454,6 @@ mod tests {
                     let _ = request.respond(Ok(
                         bmux_plugin_sdk::encode_service_message(&answers).unwrap()
                     ));
-                } else {
-                    let _ = request.refuse(ErrorCode::NotFound, "no provider for service".into());
                 }
             }
             asked
@@ -464,15 +476,23 @@ mod tests {
     /// A server from before windows asked about late looks changes the shaders as ever.
     #[switchy_async::test]
     async fn a_server_that_knows_no_questions_is_told_the_rest() {
-        let (asked, news) = told(false).await;
-        assert_eq!(news.orders.unwrap().commands.len(), 1);
-        assert_eq!(news.answers, None);
-        assert_eq!(asked.len(), 3, "it is asked once: {asked:?}");
+        for refusal in [
+            (ErrorCode::NotFound, "no provider for service"),
+            (
+                ErrorCode::ServiceIncompatible,
+                "no checked BPDL provider registered for service route",
+            ),
+        ] {
+            let (asked, news) = told(Some(refusal)).await;
+            assert_eq!(news.orders.unwrap().commands.len(), 1);
+            assert_eq!(news.answers, None);
+            assert_eq!(asked.len(), 3, "it is asked once: {asked:?}");
+        }
     }
 
     #[switchy_async::test]
     async fn a_server_that_knows_questions_gives_the_answers() {
-        let (asked, news) = told(true).await;
+        let (asked, news) = told(None).await;
         assert_eq!(asked.len(), 4, "{asked:?}");
         assert_eq!(news.answers.unwrap().given[0].answer, SlowAnswer::Keep);
         assert!(news.orders.is_some());
