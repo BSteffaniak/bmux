@@ -1,0 +1,57 @@
+// What every pass knows of the frame.
+struct Frame {
+    size: vec2f,        // pixels
+    pointer: vec2f,     // pixels
+    light: vec2f,       // where the warm light is, pixels
+    time: f32,
+    dawn: f32,          // how much of the sky is lit, 0 to 1
+    warmth: f32,        // how strong the warm light is
+    dive: f32,          // how far into a session, 0 to 1
+    perspective: f32,   // the eye's distance, pixels
+    seed: f32,
+    night: vec4f,       // linear colours
+    low: vec4f,
+    high: vec4f,
+    warm: vec4f,
+}
+@group(0) @binding(0) var<uniform> frame: Frame;
+
+fn hash(p: vec2f) -> f32 {
+    var q = fract(p * vec2f(123.34, 456.21));
+    q += dot(q, q + 45.32);
+    return fract(q.x * q.y);
+}
+
+fn noise(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(
+        mix(hash(i), hash(i + vec2f(1.0, 0.0)), u.x),
+        mix(hash(i + vec2f(0.0, 1.0)), hash(i + vec2f(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
+fn cloud(p: vec2f) -> f32 {
+    var sum = 0.0;
+    var weight = 0.5;
+    var q = p;
+    for (var i = 0; i < 4; i++) {
+        sum += weight * noise(q);
+        q = mat2x2f(1.6, 1.2, -1.2, 1.6) * q + 7.3;
+        weight *= 0.5;
+    }
+    return sum;
+}
+
+struct Whole {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+}
+
+@vertex
+fn whole(@builtin(vertex_index) index: u32) -> Whole {
+    let uv = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+    return Whole(vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0), uv);
+}

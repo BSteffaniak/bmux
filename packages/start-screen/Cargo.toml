@@ -1,0 +1,17 @@
+[package]
+authors     = { workspace = true }
+categories  = ["command-line-interface", "gui"]
+description = "What bmux's start screen offers and how it answers: sessions, choices, keys and motion"
+edition     = { workspace = true }
+keywords    = ["bmux", "session", "terminal"]
+license     = { workspace = true }
+name        = "bmux_start_screen"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+
+[features]
+default          = []
+fail-on-warnings = []

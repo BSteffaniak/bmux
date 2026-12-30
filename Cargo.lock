@@ -8328,6 +8328,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_start_screen"
+version = "0.0.1-alpha.5"
+
+[[package]]
 name = "bmux_svg"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -9076,6 +9080,25 @@ dependencies = [
  "switchy_error_derive",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "bterm_start_scenes"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_canvas",
+ "bmux_fonts",
+ "bmux_frontend_runtime",
+ "bmux_gpu",
+ "bmux_raster",
+ "bmux_render_policy",
+ "bmux_start_screen",
+ "bmux_tui",
+ "bterm_native_platform",
+ "bterm_native_renderer",
+ "bytemuck",
+ "switchy_async",
+ "wgpu",
 ]
 
 [[package]]

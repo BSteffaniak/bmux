@@ -40,6 +40,7 @@ members = [
     "packages/frontend-runtime",
     "packages/bterm-native-platform",
     "packages/bterm-native-renderer",
+    "packages/bterm-start-scenes",
     "packages/codec",
     "packages/color",
     "packages/codec-derive",
@@ -163,6 +164,7 @@ members = [
     "packages/css",
     "packages/text",
     "packages/dom",
+    "packages/start-screen",
     "packages/svg",
     "packages/layout",
     "packages/js",
@@ -334,6 +336,7 @@ bmux_test_support = { version = "0.0.1-alpha.5", default-features = false, path 
 bmux_test_tmp = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-tmp" }
 bmux_wipe = { version = "0.0.1-alpha.5", default-features = false, path = "packages/wipe" }
 bterm_native_platform = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bterm-native-platform" }
+bterm_start_scenes = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bterm-start-scenes" }
 bterm_native_renderer = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bterm-native-renderer" }
 bytemuck = { version = "1.25", default-features = false }
 memmap2 = { version = "0.9.12", default-features = false }
@@ -493,6 +496,7 @@ bmux_session_models = { version = "0.0.1-alpha.5", default-features = false, pat
 bmux_session_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/session-state" }
 bmux_session_terminal = { version = "0.0.1-alpha.5", default-features = false, path = "packages/session-terminal" }
 bmux_shader_control = { version = "0.0.1-alpha.5", default-features = false, path = "packages/shader-control" }
+bmux_start_screen = { version = "0.0.1-alpha.5", default-features = false, path = "packages/start-screen" }
 bmux_shader_graph = { version = "0.0.1-alpha.5", default-features = false, path = "packages/shader-graph" }
 bmux_share_relay = { version = "0.0.1-alpha.5", default-features = false, path = "packages/share-relay" }
 bmux_simvar_tui = { version = "0.0.1-alpha.5", default-features = false, path = "packages/simvar-tui" }

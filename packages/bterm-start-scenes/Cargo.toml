@@ -1,0 +1,42 @@
+[package]
+authors     = { workspace = true }
+categories  = ["graphics", "gui"]
+description = "The scenes bterm's start screen is drawn in, on the window's GPU"
+edition     = { workspace = true }
+keywords    = ["bmux", "gpu", "terminal", "wgpu"]
+license     = { workspace = true }
+name        = "bterm_start_scenes"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_canvas       = { workspace = true, features = ["system"] }
+bmux_fonts        = { workspace = true, features = ["bundled-nerd-fonts"] }
+bmux_gpu          = { workspace = true }
+bmux_start_screen = { workspace = true }
+bytemuck          = { workspace = true, features = ["derive"] }
+wgpu              = { workspace = true }
+
+[dev-dependencies]
+bmux_frontend_runtime = { workspace = true }
+bmux_raster           = { workspace = true }
+bmux_render_policy    = { workspace = true }
+bmux_tui              = { workspace = true }
+bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
+bterm_native_renderer = { workspace = true }
+switchy_async         = { workspace = true, features = ["owned-driver"] }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_canvas/fail-on-warnings",
+    "bmux_fonts/fail-on-warnings",
+    "bmux_gpu/fail-on-warnings",
+    "bmux_start_screen/fail-on-warnings",
+]
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+reason = "Draws on a GPU for a window; nothing of it runs inside a simulation."
+runs   = false
