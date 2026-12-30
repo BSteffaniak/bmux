@@ -311,6 +311,10 @@ impl Dom for NativeDom {
         self.dom.get_element_by_id(self.dom.document(), id).map(ext)
     }
 
+    fn named_elements(&self, name: &str) -> Vec<NodeId> {
+        self.dom.named_elements(name).into_iter().map(ext).collect()
+    }
+
     fn query_selector_all(&self, selector: &str) -> Result<Vec<NodeId>, HtmlError> {
         self.query_selector_all_in(self.document(), selector)
     }

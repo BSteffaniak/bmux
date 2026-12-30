@@ -81,6 +81,9 @@ pub struct Dom {
     pub(crate) signal_slots: Vec<NodeId>,
     /// `(tree root, id) -> elements`, for documents and shadow roots.
     pub(crate) id_index: BTreeMap<(NodeId, Atom), Vec<NodeId>>,
+    /// `name -> elements` that are globals by that name. Elements stay listed when they lose
+    /// it, leave the tree or are gone; a lookup checks them, and a full list drops them.
+    pub(crate) name_index: BTreeMap<Atom, Vec<NodeId>>,
     pub(crate) invalidations: Vec<Invalidation>,
     /// Connected nodes removed since [`Dom::take_removed`], reported by style flushes;
     /// `None` once more than a bounded number piled up untaken.
@@ -181,6 +184,7 @@ impl Dom {
             slot_states: BTreeMap::new(),
             signal_slots: Vec::new(),
             id_index: BTreeMap::new(),
+            name_index: BTreeMap::new(),
             invalidations: Vec::new(),
             removed: Some(Vec::new()),
             style_marked: Some(Vec::new()),

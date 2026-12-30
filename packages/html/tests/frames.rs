@@ -117,6 +117,17 @@ macro_rules! frames_suite {
             }
 
             #[test]
+            fn the_name_of_a_frame_is_its_window_and_its_id_the_element() {
+                let document = load(
+                    r#"<body><p id=inner></p><iframe id=byid name=byname srcdoc="<p id=inner>in"></iframe></body>"#,
+                );
+                assert_eq!(
+                    eval(&document, "[byid.localName, byname === byid.contentWindow, byname.inner.textContent, inner === document.querySelector('p')].join()"),
+                    "iframe,true,in,true"
+                );
+            }
+
+            #[test]
             fn handlers_of_a_frame_take_their_place_among_its_listeners() {
                 let document = load(
                     r#"<body><script>window.log = [];</script><iframe id=f srcdoc="<head><script>

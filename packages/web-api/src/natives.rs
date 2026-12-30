@@ -1144,6 +1144,13 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("byId", |s, rt, a| JsResult::Ok(
         s.host.element_by_id(&a.string(0)?).map_or(-1.0, number)
     ));
+    native!("named", |s, rt, a| JsResult::Ok(
+        s.host
+            .named_elements(&a.string(0)?)
+            .into_iter()
+            .map(number)
+            .collect::<Vec<_>>()
+    ));
     native!("qsa", |s, rt, a| {
         let selector = a.string(1)?;
         let Some(root) = a.node(0)? else {

@@ -2368,6 +2368,10 @@ impl Dom for NativePage {
         self.native.element_by_id(id)
     }
 
+    fn named_elements(&self, name: &str) -> Vec<NodeId> {
+        self.native.named_elements(name)
+    }
+
     fn query_selector_all(&self, selector: &str) -> Result<Vec<NodeId>, HtmlError> {
         self.native.query_selector_all(selector)
     }

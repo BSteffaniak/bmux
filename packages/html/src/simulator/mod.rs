@@ -855,6 +855,23 @@ impl Dom for SimulatorPage {
             .map(NodeId)
     }
 
+    fn named_elements(&self, name: &str) -> Vec<NodeId> {
+        const NAMED: [&str; 5] = ["embed", "form", "iframe", "img", "object"];
+        let mut all = Vec::new();
+        if !name.is_empty() {
+            self.descendants(DOCUMENT, &mut all);
+        }
+        all.into_iter()
+            .filter(|id| {
+                self.nodes.get(id).is_some_and(|node| {
+                    node.attr("id") == Some(name)
+                        || (node.attr("name") == Some(name) && NAMED.contains(&node.tag.as_str()))
+                })
+            })
+            .map(NodeId)
+            .collect()
+    }
+
     fn query_selector_all(&self, selector: &str) -> Result<Vec<NodeId>, HtmlError> {
         self.query_selector_all_in(NodeId(DOCUMENT), selector)
     }

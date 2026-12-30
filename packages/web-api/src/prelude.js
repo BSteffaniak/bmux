@@ -1926,7 +1926,7 @@
     toString() { return this.href; }
   }
   hyperlinkParts(HTMLAnchorElement);
-  reflect(HTMLAnchorElement, ["target", "rel", "download", "hreflang", "type"]);
+  reflect(HTMLAnchorElement, ["name", "target", "rel", "download", "hreflang", "type"]);
   htmlClass("a", HTMLAnchorElement);
 
   function formOf(el) {
@@ -2183,7 +2183,7 @@
     set height(v) { this.setAttribute("height", v); }
     decode() { return this._decoded() ? Promise.resolve() : Promise.reject(new DOMException("cannot decode", "EncodingError")); }
   }
-  reflect(HTMLImageElement, ["alt", "crossOrigin", "loading", "decoding", "srcset", "sizes"]);
+  reflect(HTMLImageElement, ["name", "alt", "crossOrigin", "loading", "decoding", "srcset", "sizes"]);
   htmlClass("img", HTMLImageElement);
   function scheduleImageLoad(img) {
     later(() => {
@@ -4494,6 +4494,35 @@
 
   G.document = null; // the document's wrapper, when it attaches
   Object.defineProperty(G, "event", { value: undefined, writable: true });
+
+  // ---------- named access on the window ----------
+  // `<p id=out>` is also the global `out`. The window's prototype answers for such names, so
+  // only a name that is no property of the window gets here. (Not on QuickJS: with a proxy there,
+  // its unknown globals would be `undefined` instead of a ReferenceError.)
+  function namedObject(key) {
+    if (typeof key !== "string" || mainDocument < 0) return undefined;
+    const found = [];
+    for (const id of H.named(key)) {
+      // A frame's name stands for its window, before any element.
+      if (H.tag(id) === "iframe" && H.getAttr(id, "name") === key) {
+        const frame = H.frameWindow(id);
+        if (frame) return frame;
+        if (H.getAttr(id, "id") !== key) continue;
+      }
+      found.push(id);
+    }
+    return found.length > 1 ? nodeList(found) : found.length ? wrap(found[0]) : undefined;
+  }
+  if (NATIVE_WRAPPERS) Object.setPrototypeOf(G, new Proxy(Object.create(Object.prototype), {
+    has: (target, key) => key in target || namedObject(key) !== undefined,
+    get: (target, key, receiver) => key in target ? Reflect.get(target, key, receiver) : namedObject(key),
+    getOwnPropertyDescriptor(target, key) {
+      const own = Reflect.getOwnPropertyDescriptor(target, key);
+      if (own || key in target) return own;
+      const value = namedObject(key);
+      return value && { value, writable: true, enumerable: false, configurable: true };
+    },
+  }));
 
   // ---------- unhandled promise rejections ----------
   // HTML's "notify about rejected promises": the engine reports promises rejected without a

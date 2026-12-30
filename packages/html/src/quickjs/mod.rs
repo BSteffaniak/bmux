@@ -734,6 +734,10 @@ impl WebHost for PageHost {
         self.page.borrow().element_by_id(id)
     }
 
+    fn named_elements(&self, name: &str) -> Vec<NodeId> {
+        self.page.borrow().named_elements(name)
+    }
+
     fn query_selector_all(&self, root: NodeId, selector: &str) -> Result<Vec<NodeId>, String> {
         // The platform's document script pass skips scripts the parser already ran.
         if self.hide_parser_ran.get() && selector == "script" {

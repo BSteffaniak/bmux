@@ -2,6 +2,7 @@
 //! steps (id index, class list, style attribute, slots, form state), `DOMTokenList`, and
 //! `getElementById`.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use bmux_css::properties::PropertyDeclarationBlock;
@@ -397,6 +398,15 @@ impl Dom {
                     data.id = id;
                 }
             }
+            "name" => {
+                let named = ["embed", "form", "iframe", "img", "object"];
+                if let Some(value) = value.filter(|value| !value.is_empty())
+                    && named.iter().any(|tag| self.is_html_element(element, tag))
+                {
+                    let name = self.intern(value);
+                    self.name_index_add(element, name);
+                }
+            }
             "class" => {
                 let mut classes: Vec<Atom> = Vec::new();
                 if let Some(value) = value {
@@ -448,6 +458,9 @@ impl Dom {
                 self.mark_attributes_dirty(element);
             }
             return;
+        }
+        if local == "name" {
+            self.update_attribute_caches(element, name.local, new);
         }
         let state_before = connected.then(|| self.element_state(element));
         match local.as_str() {
@@ -624,6 +637,57 @@ impl Dom {
         }
         self.descendants(root)
             .find(|&d| self.element_data(d).and_then(|e| e.id) == Some(atom))
+    }
+
+    /// The elements that `name` stands for as a global of a page, in tree order: those of the
+    /// document with that `id`, and the forms, images, frames and the like with that `name`.
+    #[must_use]
+    pub fn named_elements(&self, name: &str) -> Vec<NodeId> {
+        let Some(atom) = self.lookup_atom(name).filter(|_| !name.is_empty()) else {
+            return Vec::new();
+        };
+        let document = self.document();
+        let ids = self.id_index.get(&(document, atom)).into_iter().flatten();
+        let names = self.name_index.get(&atom).into_iter().flatten();
+        let names = names.filter(|&&node| {
+            self.get(node).is_some_and(|n| {
+                n.flags.contains(NodeFlags::IN_DOCUMENT)
+                    && n.owner == document
+                    && self.attr(node, "name") == Some(name)
+            })
+        });
+        let mut found: Vec<NodeId> = ids.chain(names).copied().collect();
+        if found.len() > 1 {
+            found.sort_unstable();
+            found.dedup();
+            found.sort_by(|&a, &b| {
+                if a == b {
+                    Ordering::Equal
+                } else if self.precedes(a, b) {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
+            });
+        }
+        found
+    }
+
+    /// Lists `element`, which got `name` just now (see `Dom::name_index`).
+    fn name_index_add(&mut self, element: NodeId, name: Atom) {
+        let mut list = self.name_index.remove(&name).unwrap_or_default();
+        if list.len() == list.capacity() {
+            let text = self.atom(name);
+            list.sort_unstable();
+            list.dedup();
+            list.retain(|&node| self.get(node).is_some() && self.attr(node, "name") == Some(text));
+            // (Room for as many again, so the next look at all of them is far off.)
+            list.reserve(list.len().max(4));
+        }
+        if list.last() != Some(&element) {
+            list.push(element);
+        }
+        self.name_index.insert(name, list);
     }
 
     /// The `id` attribute (`""` when absent).
@@ -820,6 +884,38 @@ mod tests {
             dom.set_attribute(el, "a b", "x"),
             Err(DomError::InvalidCharacter)
         );
+    }
+
+    #[test]
+    fn named_elements_are_in_tree_order() {
+        let (mut dom, root) = element();
+        let document = dom.document();
+        let first = dom.create_element(document, "form").unwrap();
+        let second = dom.create_element(document, "a").unwrap();
+        dom.set_attribute(second, "id", "x").unwrap();
+        dom.append_child(root, second).unwrap();
+        assert_eq!(dom.named_elements("x"), [second]);
+        dom.set_attribute(first, "name", "x").unwrap();
+        assert_eq!(dom.named_elements("x"), [second]);
+        dom.insert_before(root, first, Some(second)).unwrap();
+        assert_eq!(dom.named_elements("x"), [first, second]);
+        // A link's name does not count.
+        dom.set_attribute(second, "name", "y").unwrap();
+        assert_eq!(dom.named_elements("y"), []);
+        assert_eq!(dom.named_elements(""), []);
+        dom.remove_attribute(first, "name");
+        assert_eq!(dom.named_elements("x"), [second]);
+        // An element with both counts once, and what lost the name does not pile up.
+        dom.set_attribute(first, "id", "x").unwrap();
+        for _ in 0..1000 {
+            let image = dom.create_element(document, "img").unwrap();
+            dom.set_attribute(image, "name", "x").unwrap();
+            dom.set_attribute(image, "name", "z").unwrap();
+            dom.set_attribute(first, "name", "x").unwrap();
+        }
+        assert_eq!(dom.named_elements("x"), [first, second]);
+        let x = dom.lookup_atom("x").unwrap();
+        assert!(dom.name_index[&x].len() < 20);
     }
 
     #[test]

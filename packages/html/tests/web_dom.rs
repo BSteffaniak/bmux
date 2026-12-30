@@ -518,3 +518,50 @@ fn a_tag_may_have_many_attributes() {
         }
     }
 }
+
+/// (`QuickJS` cannot tell unknown globals from such names.)
+#[cfg(feature = "bmux_js")]
+#[test]
+fn elements_are_globals_by_their_names() {
+    const PAGE: &str =
+        "<body><p id=out></p><form name=f id=g></form><img name=pic><a name=link></a>
+        <i id=two></i><img name=two><b id=toString></b><b id=location></b><p id=own></p>
+        <p id=later></p><p id=lexical></p><p id=late></p>
+        <script>
+          out.textContent = 'x';
+          var own = 1;
+          let lexical = 2;
+          function later() {}
+          late = 3;
+        </script></body>";
+    for engine in engines() {
+        let document = load(&engine, PAGE);
+        let run = |script: &str| document.evaluate(script).unwrap();
+        let cases = [
+            ("out.textContent + typeof out + ('out' in window)", "xobjecttrue"),
+            ("out === document.getElementById('out') && window.out === out", "true"),
+            ("[f === g, f.localName, pic.localName, typeof link].join()", "true,form,img,undefined"),
+            ("two.length + Array.from(two, (node) => node.localName).join()", "2i,img"),
+            ("[own, lexical, typeof later, late].join()", "1,2,function,3"),
+            ("[typeof toString, location === window.location, location.href !== undefined].join()", "function,true,true"),
+            ("Object.hasOwn(window, 'out') + ',' + Object.hasOwn(window, 'late') + ',' + ('nothing' in window)", "false,true,false"),
+            ("Object.keys(window).includes('out')", "false"),
+            ("try { nothing } catch (e) { e.name }", "ReferenceError"),
+            ("typeof nothing + window.nothing + window[Symbol('out')]", "undefinedundefinedundefined"),
+            ("(() => { 'use strict'; try { nothing = 1 } catch (e) { return e.name } })()", "ReferenceError"),
+            ("(() => { 'use strict'; pic = 1; return pic })()", "1"),
+            // Names follow the tree, and only the page's own document counts.
+            ("(() => { out.id = 'moved'; return typeof out + moved.textContent })()", "undefinedx"),
+            ("(() => { moved.remove(); return typeof moved })()", "undefined"),
+            ("(() => { const img = new Image(); img.name = 'fresh'; const before = typeof fresh;
+                document.body.append(img); const there = fresh === img; img.name = 'other';
+                return [before, there, typeof fresh, other === img].join() })()", "undefined,true,undefined,true"),
+            ("(() => { new DOMParser().parseFromString('<p id=inert>', 'text/html'); return typeof inert })()", "undefined"),
+            ("(() => { const t = document.createElement('template'); t.innerHTML = '<p id=inside>';
+                document.body.append(t); return typeof inside })()", "undefined"),
+        ];
+        for (script, expected) in cases {
+            assert_eq!(run(script), expected, "{script}");
+        }
+    }
+}

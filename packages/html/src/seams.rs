@@ -216,6 +216,10 @@ pub trait Dom {
     /// The connected element with an `id`.
     fn element_by_id(&self, id: &str) -> Option<NodeId>;
 
+    /// The elements that `name` stands for as a global of the page, in document order: those
+    /// with that `id`, and the forms, images, frames, embeds and objects with that `name`.
+    fn named_elements(&self, name: &str) -> Vec<NodeId>;
+
     /// Connected elements matching a CSS selector, in document order.
     ///
     /// # Errors
