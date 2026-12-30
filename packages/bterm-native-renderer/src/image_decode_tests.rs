@@ -208,6 +208,49 @@ fn a_replaced_image_shows_the_last_content_there_was() {
     }
 }
 
+/// A new image in the cells of one that is gone shows that one's content until its own is
+/// decoded, and so do those that come after it before that; elsewhere it shows the placeholder.
+#[test]
+fn an_image_that_replaces_another_shows_that_one_until_it_is_decoded() {
+    for side in SIZES {
+        let Some(mut gated) = Gated::new() else {
+            return;
+        };
+        let [red, green, blue] = [RED, GREEN, BLUE].map(|color| png(color, side));
+        let show_as = |gated: &mut Gated, key, payload: &ImagePayload| {
+            let frame = prepare(gated.area, PictureCapabilities::default(), |cx| {
+                show(cx, key, payload);
+            });
+            gated.renderer.present_shared(Arc::clone(&frame)).unwrap();
+            frame
+        };
+        let frame = show_as(&mut gated, "one", &red);
+        let first = gated.begun(&red);
+        gated.land(&first, &frame);
+
+        show_as(&mut gated, "two", &green);
+        assert_eq!(gated.shown(), RED, "{side}: until it is decoded");
+        let second = gated.begun(&green);
+        let frame = show_as(&mut gated, "three", &blue);
+        assert_eq!(gated.shown(), RED, "{side}");
+        // Gone already, but newer than what shows.
+        gated.land(&second, &frame);
+        assert_eq!(gated.shown(), GREEN, "{side}");
+        let third = gated.begun(&blue);
+        gated.land(&third, &frame);
+        assert_eq!(gated.shown(), BLUE, "{side}");
+        gated.renderer.verify_retained_output(&frame).unwrap();
+        assert_eq!(gated.renderer.images.kept_for_successors(), 1);
+
+        // Beside it, or after a frame without it, nothing is replaced.
+        let empty = prepare(gated.area, PictureCapabilities::default(), |_| {});
+        gated.renderer.present_shared(empty).unwrap();
+        assert_eq!(gated.renderer.images.kept_for_successors(), 0);
+        show_as(&mut gated, "four", &png([255; 4], side));
+        assert!(![BLUE, [255; 4]].contains(&gated.shown()), "{side}");
+    }
+}
+
 /// An image no frame has any more is not decoded further, and nothing of it is shown.
 #[test]
 fn a_removed_image_is_cancelled() {

@@ -11,7 +11,10 @@
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[cfg(any(
     feature = "image-sixel",
@@ -138,6 +141,61 @@ impl Payload {
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
+/// An image a pane shows whose content is not here yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AwaitedImage {
+    pub id: u64,
+    cells: Cells,
+}
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+/// Row, column, rows and columns of an image in its pane.
+type Cells = [u16; 4];
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+impl AwaitedImage {
+    pub(super) const fn of(
+        image: &bmux_pane_runtime_plugin_api::attach_image_contents_v1::PaneImage,
+    ) -> Self {
+        Self {
+            id: image.id,
+            cells: [
+                image.position_row,
+                image.position_col,
+                image.cell_rows,
+                image.cell_cols,
+            ],
+        }
+    }
+}
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+const fn cells(image: &AttachPaneImage) -> Cells {
+    [
+        image.position_row,
+        image.position_col,
+        image.cell_rows,
+        image.cell_cols,
+    ]
+}
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
 /// The [`Payload::id`] a background task decoded, and what it is.
 type Decoded = (u64, Result<CheckedPayload, String>);
 
@@ -151,6 +209,11 @@ type Decoded = (u64, Result<CheckedPayload, String>);
 #[derive(Default)]
 pub struct PaneImagePayloads {
     payloads: Vec<Payload>,
+    /// The images the last frame placed for each surface, lowest first, and of which run of the
+    /// pane's program.
+    placed: BTreeMap<Uuid, (Uuid, Vec<AttachPaneImage>)>,
+    /// The panes in which it placed one for another that could not be placed yet.
+    stood_in: BTreeSet<Uuid>,
     frame: u64,
     next_id: u64,
     decoded: Arc<switchy_thread::sync::Mutex<Vec<Decoded>>>,
@@ -165,9 +228,10 @@ pub struct PaneImagePayloads {
 impl PaneImagePayloads {
     /// The placements of every pane image the frame shows, in surface order.
     ///
-    /// An image still being decoded is left out: [`Self::ready`] is notified once it can be
-    /// placed. So is one that cannot be decoded, or that would take the frame past its image
-    /// budget (which is logged); the frame shows the rest.
+    /// An image still being fetched or decoded is left out, and what the last frame placed in
+    /// its cells is placed again if the pane no longer has it: [`Self::ready`] is notified once
+    /// a decoded one can be placed. Left out is also one that cannot be decoded, or that would
+    /// take the frame past its image budget (which is logged); the frame shows the rest.
     pub(super) fn placements(
         &mut self,
         view: &super::state::AttachViewState,
@@ -178,6 +242,8 @@ impl PaneImagePayloads {
         self.frame += 1;
         let mut placements = Vec::new();
         let mut bytes = 0_usize;
+        let mut last_placed = std::mem::take(&mut self.placed);
+        self.stood_in.clear();
         for surface in &layout.scene.surfaces {
             let Some(pane) = surface.pane_id else {
                 continue;
@@ -196,7 +262,11 @@ impl PaneImagePayloads {
                 .get(&pane)
                 .copied()
                 .unwrap_or(Uuid::nil());
-            for image in view.presented_images(pane) {
+            let last = last_placed
+                .remove(&surface.id)
+                .filter(|(of, _)| *of == incarnation)
+                .map_or_else(Vec::new, |(_, images)| images);
+            for image in &self.at_hand(view, pane, last) {
                 let Some(payload) = self.payload(pane, image) else {
                     continue;
                 };
@@ -237,10 +307,64 @@ impl PaneImagePayloads {
                 }
                 bytes += size;
                 placements.extend(strips);
+                let placed = self.placed.entry(surface.id);
+                let (_, placed) = placed.or_insert_with(|| (incarnation, Vec::new()));
+                placed.push(image.clone());
             }
         }
         self.drop_idle();
         placements
+    }
+
+    /// The images of `pane` that can be placed, lowest first. For each that cannot be yet, one of
+    /// `last` in the same cells that the pane no longer has stands in.
+    fn at_hand(
+        &mut self,
+        view: &super::state::AttachViewState,
+        pane: Uuid,
+        mut last: Vec<AttachPaneImage>,
+    ) -> Vec<AttachPaneImage> {
+        let images = view.presented_images(pane);
+        let order: Vec<_> = last.iter().map(|image| image.id).collect();
+        let order = |image: &AttachPaneImage| order.iter().position(|id| *id == image.id);
+        last.retain(|shown| {
+            !(images.iter())
+                .any(|image| image.id == shown.id && Arc::ptr_eq(&image.raw_data, &shown.raw_data))
+        });
+        let mut at_hand = Vec::with_capacity(images.len());
+        for image in images {
+            if !self.is_pending(pane, image) {
+                at_hand.push(image.clone());
+            } else if let Some(stand_in) = take_topmost(&mut last, cells(image)) {
+                at_hand.push(stand_in);
+                self.stood_in.insert(pane);
+            }
+        }
+        if !view.scrollback_active_for(pane) {
+            for image in view.awaited_images.get(&pane).into_iter().flatten() {
+                if let Some(stand_in) = take_topmost(&mut last, image.cells) {
+                    // Below what was above it.
+                    let above = at_hand.iter().position(|it| order(it) > order(&stand_in));
+                    at_hand.insert(above.unwrap_or(at_hand.len()), stand_in);
+                    self.stood_in.insert(pane);
+                }
+            }
+        }
+        at_hand
+    }
+
+    /// Whether the last frame placed an image in `pane` for one it could not place yet.
+    pub(super) fn stood_in(&self, pane: Uuid) -> bool {
+        self.stood_in.contains(&pane)
+    }
+
+    /// Whether `image`, shown in `pane`, is still being decoded.
+    fn is_pending(&mut self, pane: Uuid, image: &AttachPaneImage) -> bool {
+        self.payload(pane, image).is_none()
+            && self
+                .payloads
+                .iter()
+                .any(|payload| payload.checked.is_none() && payload.is_of(image))
     }
 
     /// Notified when an image that a frame left out can be placed.
@@ -339,6 +463,17 @@ impl PaneImagePayloads {
             self.payloads.retain(|payload| payload.frame > dropped);
         }
     }
+}
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+/// Take the topmost of `images` that is in `at`.
+fn take_topmost(images: &mut Vec<AttachPaneImage>, at: Cells) -> Option<AttachPaneImage> {
+    let index = images.iter().rposition(|image| cells(image) == at)?;
+    Some(images.remove(index))
 }
 
 #[cfg(any(

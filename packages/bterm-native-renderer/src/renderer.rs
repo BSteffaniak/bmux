@@ -885,7 +885,7 @@ impl NativeRenderer {
         }
         match self.draw_payload(Some(&place), payload, geometry, measurement)? {
             Pixels::Ready(()) => {
-                self.images.drawn(place, payload);
+                self.images.drawn(&place, payload);
                 return Ok(());
             }
             Pixels::Pending => {

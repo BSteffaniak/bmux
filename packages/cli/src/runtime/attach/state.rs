@@ -1519,6 +1519,14 @@ pub struct AttachViewState {
         feature = "image-iterm2"
     ))]
     pub image_sequences: BTreeMap<Uuid, u64>,
+    /// The images each pane shows whose contents are not here yet: what they replace goes on
+    /// showing until then.
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    pub awaited_images: BTreeMap<Uuid, Vec<super::pane_images::AwaitedImage>>,
     /// Detected host terminal image capabilities.
     #[cfg(any(
         feature = "image-sixel",
@@ -2254,6 +2262,12 @@ impl AttachViewState {
                 feature = "image-kitty",
                 feature = "image-iterm2"
             ))]
+            awaited_images: BTreeMap::new(),
+            #[cfg(any(
+                feature = "image-sixel",
+                feature = "image-kitty",
+                feature = "image-iterm2"
+            ))]
             pane_images: BTreeMap::new(),
             #[cfg(any(
                 feature = "image-sixel",
@@ -2372,6 +2386,18 @@ impl AttachViewState {
     pub fn focused_scrollback_mut(&mut self) -> Option<&mut PaneScrollbackView> {
         let pane_id = self.focused_pane_id()?;
         self.scrollback_for_mut(pane_id)
+    }
+
+    /// Forget the live images of `pane`, those on their way among them.
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    pub(super) fn forget_images(&mut self, pane: Uuid) {
+        self.pane_images.remove(&pane);
+        self.image_sequences.remove(&pane);
+        self.awaited_images.remove(&pane);
     }
 
     /// Live images must never be projected over captured historical text.

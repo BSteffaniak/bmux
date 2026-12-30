@@ -12684,10 +12684,7 @@ fn handle_pane_runtime_plugin_event(
                 feature = "image-kitty",
                 feature = "image-iterm2"
             ))]
-            {
-                view_state.pane_images.remove(&pane_id);
-                view_state.image_sequences.remove(&pane_id);
-            }
+            view_state.forget_images(pane_id);
             view_state
                 .dirty
                 .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
@@ -30444,6 +30441,129 @@ mod tests {
                 assert_eq!(output.matches("a=p").count(), 1, "{output:?}");
             }
         }
+    }
+
+    /// While a pane's new picture is fetched and checked, the one it replaces in the same cells
+    /// stays, below what was above it; one that is gone for good, or was elsewhere, does not.
+    #[cfg(feature = "image-kitty")]
+    #[switchy_async::test]
+    async fn a_picture_stays_until_the_one_that_replaces_it_can_be_shown() {
+        use super::super::pane_images::AwaitedImage;
+        use bmux_attach_image_protocol::AttachPaneImage;
+        use bmux_pane_runtime_plugin_api::attach_image_contents_v1 as contents;
+
+        let (session, pane) = (Uuid::new_v4(), Uuid::from_u128(1));
+        let mut state = AttachViewState::new(bmux_client::AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let layout = retry_test_layout(&mut state, pane, session);
+        // More pixels than are checked within a frame.
+        let large = |id: u64, row: u16| AttachPaneImage {
+            id,
+            protocol: bmux_attach_image_protocol::AttachImageProtocol::KittyGraphics,
+            raw_data: bmux_raster::encode_png(
+                600,
+                600,
+                3,
+                &vec![u8::try_from(id).unwrap(); 600 * 600 * 3],
+            )
+            .unwrap()
+            .into(),
+            compression: bmux_attach_image_protocol::CompressionId::None,
+            position_row: row,
+            position_col: 2,
+            cell_rows: 8,
+            cell_cols: 30,
+            pixel_width: 600,
+            pixel_height: 600,
+        };
+        let small = AttachPaneImage {
+            raw_data: bmux_raster::encode_png(4, 4, 3, &[9; 48]).unwrap().into(),
+            position_col: 5,
+            pixel_width: 4,
+            pixel_height: 4,
+            ..large(9, 2)
+        };
+        let awaited = |image: &AttachPaneImage| {
+            AwaitedImage::of(&contents::PaneImage {
+                id: image.id,
+                protocol: contents::ImageProtocol::KittyGraphics,
+                content: contents::ImageContent {
+                    id: image.id,
+                    length: 1,
+                    checksum: 0,
+                },
+                position_row: image.position_row,
+                position_col: image.position_col,
+                cell_rows: image.cell_rows,
+                cell_cols: image.cell_cols,
+                pixel_width: image.pixel_width,
+                pixel_height: image.pixel_height,
+            })
+        };
+        let shown = |state: &mut AttachViewState| -> Vec<String> {
+            let mut payloads = std::mem::take(&mut state.pane_image_payloads);
+            let placements =
+                payloads.placements(state, &layout, bmux_tui::geometry::Rect::new(0, 0, 80, 24));
+            state.pane_image_payloads = payloads;
+            let ids = placements
+                .iter()
+                .map(|image| image.key.as_str().rsplit(':').next());
+            ids.map(|id| id.unwrap().to_owned()).collect()
+        };
+        // From here on it is known which cells of the pane are seen.
+        state.host_image_caps.kitty_graphics = true;
+        state.dirty.mark_full_frame(AttachDirtySource::ManualRedraw);
+        render_late_image_frame(&mut state, &layout);
+        let ready = state.pane_image_payloads.ready();
+
+        state
+            .pane_images
+            .insert(pane, vec![large(1, 2), small.clone()]);
+        assert_eq!(shown(&mut state), ["9"], "nothing was there before");
+        ready.notified().await;
+        assert_eq!(shown(&mut state), ["1", "9"]);
+
+        // Being fetched, frame after frame, then checked, then there.
+        state.pane_images.insert(pane, vec![small.clone()]);
+        state
+            .awaited_images
+            .insert(pane, vec![awaited(&large(2, 2))]);
+        for _ in 0..3 {
+            assert_eq!(shown(&mut state), ["1", "9"]);
+            assert!(state.pane_image_payloads.stood_in(pane));
+        }
+        state.awaited_images.clear();
+        state
+            .pane_images
+            .insert(pane, vec![large(2, 2), small.clone()]);
+        assert_eq!(shown(&mut state), ["1", "9"]);
+        ready.notified().await;
+        assert_eq!(shown(&mut state), ["2", "9"]);
+        assert!(!state.pane_image_payloads.stood_in(pane));
+
+        // The next one goes elsewhere.
+        state.pane_images.insert(pane, vec![small.clone()]);
+        state
+            .awaited_images
+            .insert(pane, vec![awaited(&large(3, 5))]);
+        assert_eq!(shown(&mut state), ["9"]);
+
+        // Never to come, and then the pane's program is another.
+        state.awaited_images.clear();
+        state.pane_images.insert(pane, vec![large(2, 2)]);
+        assert_eq!(shown(&mut state), ["2"]);
+        state.pane_images.clear();
+        state
+            .awaited_images
+            .insert(pane, vec![awaited(&large(3, 2))]);
+        assert_eq!(shown(&mut state), ["2"]);
+        state
+            .image_execution_incarnations
+            .insert(pane, Uuid::from_u128(2));
+        assert_eq!(shown(&mut state), [] as [&str; 0]);
     }
 
     /// A Kitty image stays on the host through frames that do not change it (no deletion, no

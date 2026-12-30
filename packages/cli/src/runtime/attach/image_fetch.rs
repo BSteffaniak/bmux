@@ -31,6 +31,7 @@ use switchy_uuid::Uuid;
 use super::super::ATTACH_TRANSIENT_STATUS_TTL;
 use super::background_call::BackgroundCall;
 use super::image_pace::{MAX_CALLS, Pace};
+use super::pane_images::AwaitedImage;
 use super::scrollback_fetch::{HISTORY_IMAGES_MISSING, MissingImages, Request};
 use super::state::{AttachDirtySource, AttachViewState};
 
@@ -351,6 +352,16 @@ impl ImageFetch {
                 } else {
                     switchy_log::warn!(%error, "pane images could not be asked for");
                     self.failed = 0;
+                    let panes: Vec<_> = view.awaited_images.keys().copied().collect();
+                    view.awaited_images.clear();
+                    let mut updated = false;
+                    for pane in panes {
+                        updated |= drop_stand_ins(view, pane);
+                    }
+                    return Applied {
+                        updated,
+                        ask_again: false,
+                    };
                 }
                 Applied::default()
             }
@@ -378,6 +389,30 @@ impl ImageFetch {
     }
 
     pub(super) fn answered<C>(
+        &mut self,
+        view: &mut AttachViewState,
+        services: Option<&C>,
+        asked: &Asked,
+        answer: Answer,
+    ) -> Applied
+    where
+        C: TypedDispatchClient + Clone + Send + Sync + 'static,
+    {
+        let awaited: Vec<_> = (asked.panes.iter())
+            .filter(|pane| view.awaited_images.remove(pane).is_some())
+            .copied()
+            .collect();
+        let mut applied = self.take_answer(view, services, asked, answer);
+        for pane in awaited {
+            // What stood in for them goes.
+            if !view.awaited_images.contains_key(&pane) {
+                applied.updated |= drop_stand_ins(view, pane);
+            }
+        }
+        applied
+    }
+
+    fn take_answer<C>(
         &mut self,
         view: &mut AttachViewState,
         services: Option<&C>,
@@ -447,6 +482,8 @@ impl ImageFetch {
                             ready.push(placed(&image, bytes));
                         } else {
                             missing.insert(image.content.id, image.content.clone());
+                            (view.awaited_images.entry(delta.pane_id).or_default())
+                                .push(AwaitedImage::of(&image));
                             self.waiting.push(Waiting {
                                 session: asked.session,
                                 pane: delta.pane_id,
@@ -504,6 +541,7 @@ impl ImageFetch {
                 if view.attached_id == image.session && !has_pane(view, image.pane) {
                     // Closed meanwhile.
                 } else if view.attached_id == image.session && sequence == image.sequence {
+                    no_longer_awaited(view, image.pane, image.image.id);
                     let images = view.pane_images.entry(image.pane).or_default();
                     images.push(placed(&image.image, Arc::clone(bytes)));
                     if let Some(stack) = self.stacks.get(&image.pane) {
@@ -513,7 +551,12 @@ impl ImageFetch {
                 } else {
                     self.stale = true;
                 }
+            } else if matches!(fetched, Fetched::GivenUp)
+                && no_longer_awaited(view, image.pane, image.image.id)
+            {
+                updated |= drop_stand_ins(view, image.pane);
             }
+            // The next answer says what became of one that is gone.
         }
         Applied {
             updated,
@@ -560,6 +603,26 @@ fn place(
     let changed = images.len() != before || !added.is_empty();
     images.extend(added);
     changed && redraw(view, pane)
+}
+
+/// Forget that `pane` awaits the image `id`; whether it did.
+fn no_longer_awaited(view: &mut AttachViewState, pane: Uuid, id: u64) -> bool {
+    let Some(awaited) = view.awaited_images.get_mut(&pane) else {
+        return false;
+    };
+    let before = awaited.len();
+    awaited.retain(|image| image.id != id);
+    let changed = awaited.len() != before;
+    if awaited.is_empty() {
+        view.awaited_images.remove(&pane);
+    }
+    changed
+}
+
+/// Have the next frame do without what stood in for images `pane` no longer awaits, if anything
+/// did.
+fn drop_stand_ins(view: &mut AttachViewState, pane: Uuid) -> bool {
+    view.pane_image_payloads.stood_in(pane) && redraw(view, pane)
 }
 
 /// Put `images` in the order of their ids in `stack`.
@@ -1134,6 +1197,37 @@ mod tests {
 
     fn shown_ids(view: &AttachViewState) -> Vec<u64> {
         shown(view).into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// The view knows which images are awaited until they come, are given up, or an answer has
+    /// others.
+    #[switchy_async::test]
+    async fn awaited_images_are_known_until_they_come_or_never_will() {
+        let (server, mut view) = (Server::default(), view());
+        let mut fetch = ImageFetch::new(false);
+        let picture = noise(1, 5000);
+        let content = Fetched::Content(Arc::from(picture.as_slice()));
+        for (sequence, fetched) in [(1, content), (2, Fetched::GivenUp), (3, Fetched::Gone)] {
+            let came = matches!(fetched, Fetched::Content(_));
+            let kept = matches!(fetched, Fetched::Gone);
+            view.held_images = super::super::held_images::HeldImages::default();
+            server.show(sequence, &[sequence - 1], &[(sequence, 7, &picture)]);
+            let asked = Asked {
+                session: SESSION,
+                panes: vec![PANE],
+                since: vec![sequence - 1],
+            };
+            let answer = request_answer(server.clone(), asked.clone(), false).await;
+            fetch.answered(&mut view, None::<&Server>, &asked, answer.unwrap());
+            assert!(view.awaited_images.contains_key(&PANE), "{sequence}");
+            let applied = fetch.apply(&mut view, None::<&Server>, Progress::Fetched(7, fetched));
+            assert_eq!(applied.updated, came, "{sequence}: nothing stood in");
+            assert_eq!(view.awaited_images.contains_key(&PANE), kept, "{sequence}");
+        }
+        // The next answer has nothing in its place.
+        server.show(4, &[3], &[]);
+        ask(&mut fetch, &mut view, &server).await;
+        assert!(view.awaited_images.is_empty());
     }
 
     /// The server gives images lowest first, and what it removes and adds goes on top.

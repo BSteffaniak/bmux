@@ -448,14 +448,14 @@ enum Progress {
 /// A PNG of the current frame that was not at hand when it was drawn.
 struct Missed {
     id: u64,
-    place: Place,
+    spot: u64,
     source: Source,
     progress: Progress,
     landings: u8,
 }
 
 struct Background {
-    pool: DecodePool<(Place, bool), u64, Source, Landed>,
+    pool: DecodePool<(u64, bool), u64, Source, Landed>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Whether the pool was last asked for something.
     asked: bool,
@@ -478,12 +478,24 @@ pub(crate) struct ImageStore {
     missed: Vec<Missed>,
     next_id: u64,
     inline_left: u64,
-    /// What each image of the frame last showed: drawn until its new content is decoded.
-    shown: BTreeMap<Place, ImagePayload>,
+    spots: BTreeMap<Place, Spot>,
+    next_spot: u64,
+    /// What each spot last showed, by its id: drawn until its new content is decoded.
+    shown: BTreeMap<u64, ImagePayload>,
     on_screen: OnScreen,
     /// The contents the frame shows but there is no room to draw.
     left_out: BTreeSet<(usize, [u32; 2])>,
     room: Room,
+}
+
+/// An image of the frame. One that replaces another in the same cells, under whatever key, has
+/// the id of the one it replaces, and so shows that one's content until its own is decoded.
+#[derive(Clone, Copy)]
+struct Spot {
+    id: u64,
+    destination: Rect,
+    /// Its place among the frame's images, the lowest first.
+    order: usize,
 }
 
 /// What the images of a frame may take together, decoded. One that goes over it would be decoded
@@ -550,32 +562,16 @@ fn placements(frame: &PreparedPresentation) -> impl Iterator<Item = (&str, &Imag
 }
 
 fn is_in(frame: &PreparedPresentation, missed: &Missed) -> bool {
-    let (grid, key) = &missed.place;
     let payload = &missed.source.payload;
-    let scene = frame.image_scene();
-    (grid.is_empty()
-        && scene
-            .get(key)
-            .is_some_and(|image| image.payload == *payload))
-        || scene.placements().any(|image| image.payload == *payload)
+    frame
+        .image_scene()
+        .placements()
+        .any(|image| image.payload == *payload)
         || frame
             .grid_fragments()
             .iter()
             .flat_map(|fragment| fragment.images())
             .any(|image| image.payload == *payload)
-}
-
-fn has_place(frame: &PreparedPresentation, (grid, key): &Place) -> bool {
-    if grid.is_empty() {
-        frame.image_scene().get(key).is_some()
-    } else {
-        frame
-            .grid_fragments()
-            .iter()
-            .filter(|fragment| fragment.id() == grid)
-            .flat_map(|fragment| fragment.images())
-            .any(|image| image.key == *key)
-    }
 }
 
 impl ImageStore {
@@ -647,7 +643,9 @@ impl ImageStore {
             // frame's own images no room is not kept for the time they take.
             if !at_hand(&image.payload)
                 && !self.shown.is_empty()
-                && let Some(last) = self.shown.get(&((*grid).to_owned(), image.key.clone()))
+                && let Some(last) = self
+                    .spot(&((*grid).to_owned(), image.key.clone()))
+                    .and_then(|spot| self.shown.get(&spot))
                 && *last != image.payload
                 && !allocations.contains(&allocation(last))
                 && room.take(last)
@@ -691,23 +689,76 @@ impl ImageStore {
         self.room = Room { textures, atlas };
     }
 
+    #[cfg(test)]
+    pub(crate) fn kept_for_successors(&self) -> usize {
+        self.shown.len()
+    }
+
     /// Whether the current frame shows `payload`, be it only until its successor is decoded.
     pub(crate) fn on_screen(&self, payload: &ImagePayload) -> bool {
         self.on_screen.allocations.contains(&allocation(payload))
             || self.on_screen.payloads.contains(payload)
     }
 
+    /// Find the spots of `frame`'s images: those they had, or those of the images they replace.
+    fn find_spots(&mut self, frame: &PreparedPresentation) {
+        let mut before = std::mem::take(&mut self.spots);
+        let mut new = Vec::new();
+        for (order, (grid, image)) in placements(frame).enumerate() {
+            let place = (grid.to_owned(), image.key.clone());
+            let destination = image.destination;
+            if let Some(Spot { id, .. }) = before.remove(&place) {
+                let spot = Spot {
+                    id,
+                    destination,
+                    order,
+                };
+                self.spots.insert(place, spot);
+            } else {
+                new.push((place, destination, order));
+            }
+        }
+        // Of several in the same cells the topmost was seen, and is replaced first.
+        let mut gone: Vec<_> = before.into_iter().collect();
+        gone.sort_unstable_by_key(|(_, spot)| spot.order);
+        for (place, destination, order) in new.into_iter().rev() {
+            let replaced = gone
+                .iter()
+                .rposition(|((grid, _), spot)| *grid == place.0 && spot.destination == destination);
+            let id = if let Some(replaced) = replaced {
+                gone.remove(replaced).1.id
+            } else {
+                self.next_spot += 1;
+                self.next_spot
+            };
+            let spot = Spot {
+                id,
+                destination,
+                order,
+            };
+            self.spots.insert(place, spot);
+        }
+        let used: BTreeSet<_> = self.spots.values().map(|spot| spot.id).collect();
+        self.shown.retain(|id, _| used.contains(id));
+    }
+
+    fn spot(&self, place: &Place) -> Option<u64> {
+        self.spots.get(place).map(|spot| spot.id)
+    }
+
     fn take_in(&mut self, frame: &PreparedPresentation) -> Arrivals {
         self.inline_left = INLINE_PIXELS;
         let mut arrivals = Arrivals::default();
+        if self.background.is_some() {
+            self.find_spots(frame);
+        }
         let Some(background) = &self.background else {
             return arrivals;
         };
         self.missed.retain(|missed| is_in(frame, missed));
-        self.shown.retain(|place, _| has_place(frame, place));
-        let mut arrived: Vec<(Place, Option<ImagePayload>)> = Vec::new();
+        let mut arrived: Vec<(u64, Option<ImagePayload>)> = Vec::new();
         for done in background.pool.take() {
-            let ((place, _), id) = (done.key, done.content);
+            let ((spot, _), id) = (done.key, done.content);
             let known = self.missed.iter_mut().find(|missed| missed.id == id);
             match (known, done.result) {
                 (Some(known), result) => {
@@ -715,19 +766,21 @@ impl ImageStore {
                         Ok((_, Some(pixels))) => Progress::Ready(pixels),
                         Ok((_, None)) | Err(Panicked) => Progress::Failed,
                     };
-                    arrived.push((place, Some(known.source.payload.clone())));
+                    arrived.push((spot, Some(known.source.payload.clone())));
                 }
                 // Replaced meanwhile: still newer than what the image shows.
-                (None, Ok((source, Some(pixels)))) if has_place(frame, &place) => {
-                    self.shown.insert(place.clone(), source.payload.clone());
+                (None, Ok((source, Some(pixels))))
+                    if self.spots.values().any(|it| it.id == spot) =>
+                {
+                    self.shown.insert(spot, source.payload.clone());
                     self.missed.push(Missed {
                         id,
-                        place: place.clone(),
+                        spot,
                         source,
                         progress: Progress::Ready(pixels),
                         landings: 0,
                     });
-                    arrived.push((place, None));
+                    arrived.push((spot, None));
                 }
                 _ => {}
             }
@@ -736,9 +789,10 @@ impl ImageStore {
             return arrivals;
         }
         let shows = |grid: &str, image: &ImagePlacement| {
-            arrived.iter().any(|((of, key), payload)| {
-                (of == grid && *key == image.key) || payload.as_ref() == Some(&image.payload)
-            })
+            let spot = self.spot(&(grid.to_owned(), image.key.clone()));
+            arrived
+                .iter()
+                .any(|(of, payload)| spot == Some(*of) || payload.as_ref() == Some(&image.payload))
         };
         arrivals.cells = frame
             .image_scene()
@@ -779,10 +833,7 @@ impl ImageStore {
             .map(|missed| {
                 let [width, height] = dimensions(&missed.source.payload);
                 Request {
-                    key: (
-                        missed.place.clone(),
-                        missed.source.alpha == Alpha::Premultiplied,
-                    ),
+                    key: (missed.spot, missed.source.alpha == Alpha::Premultiplied),
                     content: missed.id,
                     source: missed.source.clone(),
                     bytes: width as usize * height as usize * 4,
@@ -807,15 +858,17 @@ impl ImageStore {
     }
 
     /// `payload` was drawn for the image at `place`.
-    pub(crate) fn drawn(&mut self, place: Place, payload: &ImagePayload) {
-        if self.background.is_some() {
-            self.shown.insert(place, payload.clone());
+    pub(crate) fn drawn(&mut self, place: &Place, payload: &ImagePayload) {
+        if self.background.is_some()
+            && let Some(spot) = self.spot(place)
+        {
+            self.shown.insert(spot, payload.clone());
         }
     }
 
-    /// What the image at `place` last showed.
+    /// What the image at `place` last showed, or the one it replaced.
     pub(crate) fn last_shown(&self, place: &Place) -> Option<ImagePayload> {
-        self.shown.get(place).cloned()
+        self.shown.get(&self.spot(place)?).cloned()
     }
 
     fn known(&mut self, payload: &ImagePayload, alpha: Alpha) -> Option<&mut Missed> {
@@ -890,10 +943,11 @@ impl ImageStore {
             known.progress = progress;
             return;
         }
+        let spot = self.spot(place).unwrap_or_default();
         self.next_id += 1;
         self.missed.push(Missed {
             id: self.next_id,
-            place: place.clone(),
+            spot,
             source,
             progress,
             landings: 0,
