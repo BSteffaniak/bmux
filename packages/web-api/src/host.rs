@@ -631,6 +631,9 @@ pub trait WebHost {
     fn holds_scripts(&self) -> bool {
         false
     }
+    /// Waits until [`Self::holds_scripts`] is over, for documents whose scripts run in one go
+    /// (those of frames).
+    fn wait_for_styles(&self) {}
     /// How many loads beside the page have ended so far.
     fn arrivals(&self) -> u64 {
         0

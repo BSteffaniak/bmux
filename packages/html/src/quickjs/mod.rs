@@ -1203,6 +1203,17 @@ impl WebHost for PageHost {
         self.assets.outstanding(bmux_web_fetch::Destination::Style) > 0
     }
 
+    fn wait_for_styles(&self) {
+        while self.holds_scripts() {
+            let seen = self.assets.arrivals();
+            // (One can have come in between.)
+            if self.holds_scripts() {
+                let limit = Duration::from_secs(1);
+                let _ = self.waits.of(|| self.assets.wait_for_arrival(seen, limit));
+            }
+        }
+    }
+
     fn arrivals(&self) -> u64 {
         self.assets.arrivals()
     }

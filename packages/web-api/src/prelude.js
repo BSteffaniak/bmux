@@ -2539,6 +2539,7 @@
   let activeId = -1;
   let currentScript = null;
   let writes = null;
+  let parserScript = null;
   let readyState = "loading";
   let pageHidden = false;
 
@@ -4890,8 +4891,10 @@
     },
     // What the script the parser waits for writes goes to the parser.
     startWrites() { writes = ""; },
-    takeWrites() { const text = writes; writes = null; return text || ""; },
+    takeWrites() { const text = writes; writes = null; parserScript = null; return text || ""; },
     setCurrentScript(id) { currentScript = id < 0 ? null : wrap(id); },
+    // Keeps the script the parser waits for, which may leave the document.
+    parserWaits(id) { parserScript = wrap(id); },
     // Marks a script started; whether it already was.
     markRun(id) { const was = ran.has(id); ran.add(id); return was; },
     scriptDone(id, ok, external) {

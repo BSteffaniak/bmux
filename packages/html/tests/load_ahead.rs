@@ -856,3 +856,173 @@ fn a_referrer_policy_in_the_document_counts_from_its_place() {
         assert_eq!(referred, expected, "ahead: {ahead}");
     }
 }
+
+/// Frames (which only our own engine has) run their scripts in one go.
+#[cfg(feature = "bmux_js")]
+mod frames {
+    use super::*;
+
+    fn frame(source: &str) -> String {
+        let source = format!(
+            "<script>log=parent.log;addEventListener('load',()=>log('loaded'))</script>{source}"
+        );
+        format!(
+            "<iframe onload=\"log('frame')\" srcdoc=\"{}\"></iframe>",
+            source.replace('"', "&quot;")
+        )
+    }
+
+    fn both(files: &[(&str, &str)], source: &str) -> [String; 2] {
+        [false, true].map(|ahead| {
+            let site = Site::new(files, &[]);
+            let document = load(&site, &format!("{LOG}{source}"), ahead, &[]);
+            text(&document);
+            settle(&document, is_quiet);
+            log(&document)
+        })
+    }
+
+    #[test]
+    fn scripts_of_a_frame_keep_their_order() {
+        let files = [
+            (
+                "one.js",
+                "log('one' + document.querySelectorAll('p').length)",
+            ),
+            ("defer.js", "log('defer')"),
+            ("async.js", "log('async')"),
+            ("mod.js", "import {b} from './b.js'; log('mod' + b)"),
+            ("b.js", "log('b'); export const b = 1;"),
+        ];
+        let source = frame(
+            "<script defer src=defer.js></script><script async src=async.js></script>\
+             <script src=one.js></script><p>x</p><script type=module src=mod.js></script>\
+             <script>document.write('<b>y</b>'); log('inline' + document.querySelectorAll('p').length)</script>",
+        );
+        let [plain, ahead] = both(&files, &source);
+        assert!(
+            plain.contains("one0 inline1 async defer b mod1 loaded frame"),
+            "{plain}"
+        );
+        assert_eq!(plain, ahead);
+    }
+
+    #[test]
+    fn scripts_of_a_frame_see_its_styles() {
+        let source = frame(
+            "<link rel=stylesheet href=a.css><p>x</p>\
+             <script>log(getComputedStyle(document.querySelector('p')).display)</script>",
+        );
+        let [plain, ahead] = both(&[("a.css", "p{display:none}")], &source);
+        assert!(plain.contains("none loaded frame complete load"), "{plain}");
+        assert_eq!(plain, ahead);
+    }
+
+    #[test]
+    fn scripts_of_a_frame_wait_for_a_slow_stylesheet() {
+        let site = Site::new(&[("a.css", "p{display:none}")], &["a.css"]);
+        let source = frame(
+            "<p>x</p><script>log('before')</script><link rel=stylesheet href=a.css>\
+             <script>log(getComputedStyle(document.querySelector('p')).display)</script>\
+             <script type=module>log(getComputedStyle(document.querySelector('p')).display)</script>",
+        );
+        let later = site.clone();
+        let releases = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            later.release("a.css");
+        });
+        let document = load(&site, &format!("{LOG}{source}"), true, &[]);
+        text(&document);
+        settle(&document, is_quiet);
+        releases.join().unwrap();
+        assert!(
+            log(&document).contains("before none none loaded frame complete load"),
+            "{}",
+            log(&document)
+        );
+    }
+
+    #[test]
+    fn load_of_a_frame_waits_for_what_its_scripts_inserted() {
+        let source = frame(
+            "<script>const s=document.createElement('script');s.src='late.js';\
+             document.head.append(s)</script>",
+        );
+        let [plain, ahead] = both(&[("late.js", "log('late')")], &source);
+        assert!(plain.contains("late loaded frame complete load"), "{plain}");
+        assert_eq!(plain, ahead);
+    }
+
+    const TWO: &str = "<script>for(const u of ['a.js','b.js']){const s=document.createElement('script');\
+        s.src=u;document.head.append(s)}log('two')</script>";
+
+    #[test]
+    fn a_removed_frame_runs_nothing_that_comes_later() {
+        let site = Site::new(
+            &[("a.js", "log('a')"), ("b.js", "log('b')")],
+            &["a.js", "b.js"],
+        );
+        let document = load(&site, &format!("{LOG}{}", frame(TWO)), true, &[]);
+        text(&document);
+        settle(&document, |document| log(document).contains("two"));
+        assert!(!log(&document).contains("load"), "{}", log(&document));
+        document
+            .evaluate("document.querySelector('iframe').remove()")
+            .unwrap();
+        let _ = document.take_console();
+        site.release("a.js");
+        site.release("b.js");
+        settle(&document, is_quiet);
+        std::thread::sleep(Duration::from_millis(30));
+        settle(&document, is_quiet);
+        let log = log(&document);
+        assert!(!log.contains(" a") && !log.contains(" b"), "{log}");
+        assert!(log.ends_with("complete load"), "{log}");
+        assert_eq!(document.take_console().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_frame_that_removes_itself_runs_nothing_more() {
+        let site = Site::new(
+            &[
+                ("a.js", "log('a');frameElement.remove()"),
+                ("b.js", "log('b');frameElement.remove()"),
+            ],
+            &["a.js", "b.js"],
+        );
+        let document = load(&site, &format!("{LOG}{}", frame(TWO)), true, &[]);
+        text(&document);
+        settle(&document, |document| log(document).contains("two"));
+        assert!(!log(&document).contains("load"), "{}", log(&document));
+        site.release("a.js");
+        site.release("b.js");
+        std::thread::sleep(Duration::from_millis(50));
+        settle(&document, is_quiet);
+        let log = log(&document);
+        assert_eq!(log.contains(" a"), !log.contains(" b"), "{log}");
+    }
+}
+
+/// A script that was taken out of the document while the parser waited for it still runs, as in
+/// other browsers.
+#[test]
+fn a_script_taken_out_while_the_parser_waits_still_runs() {
+    let site = Site::new(&[("a.js", "log('a')")], &["a.js"]);
+    let document = load(
+        &site,
+        &format!("{LOG}<script id=s src=a.js></script><script>log('after')</script>"),
+        true,
+        &[],
+    );
+    text(&document);
+    document
+        .evaluate("document.querySelector('#s').remove()")
+        .unwrap();
+    site.release("a.js");
+    settle(&document, is_quiet);
+    assert!(
+        log(&document).starts_with("a after interactive"),
+        "{}",
+        log(&document)
+    );
+}

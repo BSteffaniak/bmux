@@ -41,6 +41,8 @@ pub struct Frames {
     next: Cell<usize>,
     /// Whether frames wait for the next tick, to load or to have their `load` told.
     work: Cell<bool>,
+    /// Whether the `load` of a document waits for scripts (see [`FrameInfo::load_due`]).
+    loads_due: Cell<bool>,
     /// The next opaque origin's number.
     opaque: Cell<u64>,
 }
@@ -73,6 +75,17 @@ impl Frames {
     #[must_use]
     pub const fn take_work(&self) -> bool {
         self.work.replace(false)
+    }
+
+    /// Whether the `load` of a document waits for scripts.
+    #[must_use]
+    pub const fn has_loads_due(&self) -> bool {
+        self.loads_due.get()
+    }
+
+    /// Notes whether some still do.
+    pub fn set_loads_due(&self, are_due: bool) {
+        self.loads_due.set(are_due);
     }
 
     fn get(&self, id: usize) -> Option<Rc<State>> {
@@ -214,6 +227,8 @@ pub struct FrameInfo {
     news: RefCell<Vec<(NodeId, Option<usize>)>>,
     /// The document has loaded (its window's `load` is due or was fired).
     pub is_loaded: Cell<bool>,
+    /// Its `load` is due, but waits for scripts that scripts inserted, here or in its frames.
+    pub load_due: Cell<bool>,
     /// Its `<iframe>` left the document or shows another one.
     is_closed: Cell<bool>,
     /// All contexts of the page.
@@ -238,6 +253,7 @@ impl FrameInfo {
             waiting: RefCell::default(),
             news: RefCell::default(),
             is_loaded: Cell::new(false),
+            load_due: Cell::new(false),
             is_closed: Cell::new(false),
             frames,
         }
@@ -406,12 +422,74 @@ pub fn open<'js, R: JsRuntime<'js>>(
         Started::Empty => None,
         Started::Loaded(child) => Some(child),
     };
-    let id = child.as_ref().map(|child| child.frame.id);
+    if !child
+        .as_ref()
+        .is_some_and(|child| child.frame.load_due.get())
+    {
+        note_loaded(parent, element, child.as_ref());
+    }
+    Ok(child)
+}
+
+/// Has `load` told at `element`, whose document loaded (or has none).
+fn note_loaded(parent: &State, element: NodeId, child: Option<&Rc<State>>) {
+    let id = child.map(|child| child.frame.id);
     parent.frame.news.borrow_mut().push((element, id));
     if parent.frame.is_loaded.get() {
         parent.frame.frames.work.set(true);
     }
-    Ok(child)
+}
+
+/// Whether the `load` of `state`'s document waits for scripts that scripts inserted, there or in
+/// its frames.
+pub fn is_load_held(state: &State) -> bool {
+    state.waiting_scripts.get() > 0
+        || state
+            .frame
+            .children
+            .borrow()
+            .values()
+            .flatten()
+            .any(|child| child.frame.load_due.get() && is_open(child))
+}
+
+/// Fires `load` of `state`'s document (in its realm), or has it wait ([`is_load_held`]).
+///
+/// # Errors
+///
+/// * A listener hit a resource bound.
+pub fn finish_load<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
+    if !is_open(state) {
+        return Ok(());
+    }
+    if is_load_held(state) {
+        state.frame.load_due.set(true);
+        state.frame.frames.loads_due.set(true);
+        return Ok(());
+    }
+    state.frame.is_loaded.set(true);
+    note_inserted(state);
+    platform::engine_call(rt, "loaded", Vec::new()).map(|_| ())
+}
+
+/// [`finish_load`] of a document whose `load` waited and need not wait longer, and has it told
+/// at its `<iframe>`.
+///
+/// # Errors
+///
+/// * As [`finish_load`].
+pub fn finish_held_load<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
+    // (First: whatever its listeners do, this ends.)
+    state.frame.load_due.set(false);
+    tell_loads(rt, state)?;
+    finish_load(rt, state)?;
+    if !state.frame.load_due.get()
+        && is_open(state)
+        && let Some((parent, element)) = parent_of(state)
+    {
+        note_loaded(&parent, element, Some(state));
+    }
+    Ok(())
 }
 
 fn start<'js, R: JsRuntime<'js>>(rt: &R, parent: &Rc<State>, element: NodeId) -> JsResult<Started> {
@@ -516,6 +594,7 @@ fn new_state(
             waiting: RefCell::default(),
             news: RefCell::default(),
             is_loaded: Cell::new(false),
+            load_due: Cell::new(false),
             is_closed: Cell::new(false),
             frames: Rc::clone(&frames),
         },
@@ -549,12 +628,7 @@ fn run_document<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<(
             tell_loads(rt, state)?;
         }
     }
-    if !is_open(state) {
-        return Ok(());
-    }
-    state.frame.is_loaded.set(true);
-    note_inserted(state);
-    platform::engine_call(rt, "loaded", Vec::new()).map(|_| ())
+    finish_load(rt, state)
 }
 
 /// Opens the browsing context of every `<iframe>` in `state`'s document.

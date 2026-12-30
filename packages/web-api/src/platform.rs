@@ -581,6 +581,19 @@ fn finish_parser_script<'js, R: JsRuntime<'js>>(
     finish_script(rt, state, node, classic, ok)
 }
 
+/// Waits for the stylesheets of `state`'s document, whose styles a script may read, if it has a
+/// link to one so far.
+fn wait_for_styles_before(state: &State) {
+    let host = &state.host;
+    let has_link = || {
+        host.query_selector_all(host.document(), "link[rel~=stylesheet i]")
+            .is_ok_and(|links| !links.is_empty())
+    };
+    if host.holds_scripts() && has_link() {
+        host.wait_for_styles();
+    }
+}
+
 /// The parser's script pass for a frame document, within the current turn (in the frame's
 /// realm): classic scripts in order, then `async`, then `interactive`, then deferred and
 /// module scripts (the caller fires `loaded`).
@@ -591,6 +604,9 @@ fn finish_parser_script<'js, R: JsRuntime<'js>>(
 pub fn run_scripts_in<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()> {
     let host = &state.host;
     while let Some((node, classic)) = next_blocking_script(state) {
+        if classic {
+            wait_for_styles_before(state);
+        }
         if let Some(ok) = start_parser_script(rt, state, node, classic)? {
             finish_parser_script(rt, state, node, classic, ok)?;
         }
@@ -637,6 +653,7 @@ pub fn run_scripts_in<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsRe
     }
     for (node, classic) in deferred {
         if crate::frames::is_open(state) {
+            wait_for_styles_before(state);
             run_one_script(rt, state, node, classic)?;
         }
     }
@@ -1180,18 +1197,21 @@ impl<E: JsEngine> WebPlatform<E> {
     fn run_parser_scripts(&mut self, is_blocking: bool) -> Result<bool, Stopped> {
         loop {
             let waited = self.parser_waits_for.take();
+            let is_new = waited.is_none();
             let Some((node, classic)) = waited.or_else(|| next_blocking_script(&self.state)) else {
                 // (Only a host that takes steps opens a document before its source is there.)
                 return Ok(is_blocking || !self.state.host.awaits_source());
             };
             let host = &self.state.host;
-            // (Another script took it out while it waited.)
-            if !host.is_connected(node) {
-                continue;
-            }
             // (An import map applies at once; a classic script could ask for styles.)
             let is_held = classic && (!script_ready(&self.state, node) || host.holds_scripts());
             if !is_blocking && is_held {
+                // (It runs even if another script takes it out meanwhile.)
+                if is_new {
+                    self.turn(|rt, _| {
+                        engine_call(rt, "parserWaits", vec![rt.number(number(node))]).map(|_| ())
+                    })?;
+                }
                 self.parser_waits_for = Some((node, classic));
                 return Ok(false);
             }
@@ -1326,9 +1346,11 @@ impl<E: JsEngine> WebPlatform<E> {
             }
             return Ok(None);
         }
-        self.state.frame.is_loaded.set(true);
-        crate::frames::note_inserted(&self.state);
-        self.turn(|rt, _| engine_call(rt, "loaded", Vec::new()).map(|_| ()))?;
+        // (Frames can still wait for scripts: `load` follows when they have them.)
+        self.turn(|rt, state| {
+            crate::frames::tell_loads(rt, state)?;
+            crate::frames::finish_load(rt, state)
+        })?;
         Ok(Some(ScriptProgress::Done))
     }
 
@@ -1349,9 +1371,36 @@ impl<E: JsEngine> WebPlatform<E> {
             .sum()
     }
 
-    /// Runs what waited for a load that ended: inserted scripts, each in a turn of its own, and
-    /// `import()`s.
+    /// Runs what waited for a load that ended, then fires the `load` events that waited for it.
     fn run_arrived(&mut self) -> Result<(), Stopped> {
+        self.run_waiting()?;
+        if !self.state.frame.frames.has_loads_due() {
+            return Ok(());
+        }
+        while let Some(document) = self.document_to_load() {
+            self.turn(|rt, _| {
+                crate::runtime::in_realm(rt, document.frame.realm, || {
+                    crate::frames::finish_held_load(rt, &document)
+                })
+            })?;
+        }
+        let are_due = self
+            .documents()
+            .iter()
+            .any(|document| document.frame.load_due.get());
+        self.state.frame.frames.set_loads_due(are_due);
+        Ok(())
+    }
+
+    /// A document whose `load` waited for scripts and need not wait longer.
+    fn document_to_load(&self) -> Option<Rc<State>> {
+        self.documents().into_iter().find(|document| {
+            document.frame.load_due.get() && !crate::frames::is_load_held(document)
+        })
+    }
+
+    /// Runs inserted scripts whose sources came, each in a turn of its own, and `import()`s.
+    fn run_waiting(&mut self) -> Result<(), Stopped> {
         let arrivals = self.arrivals();
         if arrivals == self.seen_arrivals || !self.waits_for_scripts() {
             return Ok(());
@@ -1359,7 +1408,7 @@ impl<E: JsEngine> WebPlatform<E> {
         self.seen_arrivals = arrivals;
         for document in self.documents() {
             // (Each runs one of them at least, and those it inserts are new ones.)
-            while document.waiting_scripts.get() > 0 {
+            while document.waiting_scripts.get() > 0 && crate::frames::is_open(&document) {
                 let ran = self.turn(|rt, _| {
                     crate::runtime::in_realm(rt, document.frame.realm, || {
                         engine_call(rt, "runArrived", Vec::new()).map(|ran| rt.to_bool(&ran))
@@ -1698,6 +1747,7 @@ impl<E: JsEngine> WebPlatform<E> {
             || is_due(&self.state)
             || frames.iter().any(|frame| is_due(frame))
             || (self.waits_for_scripts() && self.arrivals() != self.seen_arrivals)
+            || (self.state.frame.frames.has_loads_due() && self.document_to_load().is_some())
         {
             return Some(self.last_tick);
         }
