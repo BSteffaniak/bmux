@@ -352,9 +352,16 @@ What else differs from Node:
 
 - A server without a host serves on all addresses, as in Node: other computers
   can reach it. That holds for `http`, too. Name `127.0.0.1` or `localhost` if they should not.
-- There are TCP connections only: no paths (Unix sockets, named pipes), no file
+- There are no file
   descriptors, no `localAddress`, `localPort`, `onread` or `reusePort`, no
   `BlockList` and no `SocketAddress`. Each of these throws. `exclusive` does nothing.
+- Sockets with a path are files on Unix (and `\0name` on Linux) and named pipes on Windows. A
+  server that closes removes its file only if that is still the one it made. Relative
+  paths go from the script's working directory; only outside of Linux does the whole path need to fit
+  in the 104 bytes that a socket's path may have.
+- Named pipes are for the user who runs the script alone (`readableAll` and `writableAll` throw
+  there), and those of other computers cannot be opened. As in Node, a pipe has no two sides: after
+  `end`, it closes as soon as nothing came for 50 ms.
 - `ref` and `unref` of a socket count for reading. What is being sent is sent
   before the program ends.
 - A server takes 128 connections before the script hears of them; more wait in the
@@ -365,8 +372,7 @@ What else differs from Node:
 
 **`http`**
 
-- `setGlobalProxyFromEnv`, `WebSocket` and proxies of an `Agent` are missing, and so
-  is `socketPath`.
+- `setGlobalProxyFromEnv`, `WebSocket` and proxies of an `Agent` are missing.
 - A connection reads and checks requests on another thread, with the
   [`switchy_http_wire`](https://github.com/MoosicBox/MoosicBox) crate. The script
   hears of a request when its head is complete, and of the next one on that
@@ -612,6 +618,17 @@ model.
 | `child_process` | programs of `child_process`, `process.kill` of others, `os.setPriority`      |
 | `worker`        | `Worker` of `worker_threads`                                                |
 
+- **A socket with a path** (`net`, `socketPath` of `http`) needs `network`, and `read` and `write`
+  for that path: whoever speaks with a server can have it do things. None of the three opens it alone.
+  With `network` and all files, a script does reach every server of the machine that the person may,
+  such as Docker's (`/var/run/docker.sock`), which can do anything. To serve at a path needs
+  `listen` for all ports, and `write` for the path. What is no file (named pipes of Windows, `\0name` of
+  Linux) is in no directory, so it needs `read` and `write` of everything.
+- Such a path counts where it leads, too, and somebody who puts a link there right after the check
+  gains nothing: on Linux, what was checked is opened first, and that is connected to. Elsewhere it is
+  looked at again after connecting, and the connection closed before anything is sent if it is
+  another. What is left there: whoever changes a path there and back in that time can have a script
+  connect to a socket outside, or leave the file of a server there.
 - `child_process` opens everything to the programs that are started: nothing restricts
   them, and a script can have them do what it may not. `child_process` warns of it when it is
   loaded.

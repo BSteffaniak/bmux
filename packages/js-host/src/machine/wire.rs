@@ -1,4 +1,4 @@
-//! What the connections of a server go over: TCP, or TLS over it.
+//! What the connections of a server go over: a stream, or TLS over it.
 
 use std::io;
 use std::pin::Pin;
@@ -7,29 +7,37 @@ use std::task::{Context, Poll, ready};
 
 use rustls::server::{Accepted, AcceptedAlert, Acceptor, ServerConnection};
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
-use switchy_async::net::TcpStream;
 
+use super::streams::Stream;
 use super::tls::{Facts, Session, Side, no_hello};
 
 /// The most of one read in a handshake.
 const PIECE: usize = 4096;
 
 pub enum Wire {
-    Plain(TcpStream),
+    Plain(Stream),
     Secure(Box<Tls>),
 }
 
 /// TLS after its handshake.
 pub struct Tls {
-    stream: TcpStream,
+    stream: Stream,
     connection: ServerConnection,
     side: Arc<Side>,
     is_shut: bool,
 }
 
 impl Wire {
+    /// See [`Stream::has_sides`].
+    pub const fn has_sides(&self) -> bool {
+        match self {
+            Self::Plain(stream) => stream.has_sides(),
+            Self::Secure(tls) => tls.stream.has_sides(),
+        }
+    }
+
     /// What it is made of. All that was written has to be sent.
-    pub fn apart(self) -> (TcpStream, Option<Box<Session>>) {
+    pub fn apart(self) -> (Stream, Option<Box<Session>>) {
         match self {
             Self::Plain(stream) => (stream, None),
             Self::Secure(tls) => {
@@ -48,7 +56,7 @@ fn invalid(error: rustls::Error) -> io::Error {
 
 /// Sends what `connection` has to send.
 fn poll_sealed(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     connection: &mut ServerConnection,
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<()>> {
@@ -60,7 +68,7 @@ fn poll_sealed(
 
 /// Takes what came. How many bytes that were: none at the end.
 fn poll_came(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     connection: &mut ServerConnection,
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<usize>> {
@@ -82,7 +90,7 @@ fn waiting<T>(result: io::Result<T>) -> Poll<io::Result<T>> {
 
 /// The stream, as rustls reads and writes it.
 struct Way<'a, 'b> {
-    stream: &'a mut TcpStream,
+    stream: &'a mut Stream,
     cx: &'a mut Context<'b>,
 }
 
@@ -201,14 +209,14 @@ enum Stage {
 
 /// A handshake with a client.
 pub struct Handshake {
-    stream: TcpStream,
+    stream: Stream,
     stage: Stage,
     /// Somebody chooses the side by name.
     asks: bool,
 }
 
 impl Handshake {
-    pub fn new(stream: TcpStream, asks: bool) -> Self {
+    pub fn new(stream: Stream, asks: bool) -> Self {
         Self {
             stream,
             stage: Stage::Hello(Box::default()),

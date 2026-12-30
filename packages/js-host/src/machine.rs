@@ -11,10 +11,15 @@ pub mod exchange;
 pub mod files;
 pub mod network;
 pub mod os;
+#[cfg(windows)]
+mod pipes;
 pub mod replies;
 pub mod serve;
 pub mod signals;
+#[cfg(unix)]
+mod socket_files;
 pub mod sockets;
+pub mod streams;
 pub mod tasks;
 mod terminal;
 pub mod threads;
@@ -28,7 +33,6 @@ mod worker;
 use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::io;
-use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -41,7 +45,8 @@ use files::OpenFiles;
 use network::{Network, Times};
 use serve::{Secure, Server};
 use signals::Signals;
-use sockets::{Found, Listener, Listening, Sockets};
+use sockets::{Found, Listener, Listening, Sockets, Spot};
+use streams::{Door, Way};
 use tasks::{Signal, Task};
 use watch::Watcher;
 use worker::Worker;
@@ -496,39 +501,92 @@ impl Machine {
         }))
     }
 
-    /// Serves on a port of `address`, or of all if there is none; `signal` tells of each
-    /// connection. Needs [`Need::Listen`].
+    /// The way to the socket at `path`. Needs [`Need::Network`], and [`Need::Read`] and
+    /// [`Need::Write`] for `path`: who speaks with a server does what that may do.
+    pub fn way(&self, path: &Path) -> Result<Way, Failure> {
+        self.need(Need::Network)?;
+        if !streams::is_file(path) {
+            self.need_everywhere(path)?;
+        }
+        let first = self.reach(Need::Read, path)?;
+        self.reach(Need::Write, path)?;
+        let gone = |need| self.denied(need, path, None);
+        let real = self
+            .reach(Need::Write, &first)
+            .map_err(|_| gone(Need::Write))?;
+        // (It leads to another place than before.)
+        if real != first && !self.permits(Need::Read, None) {
+            return Err(gone(Need::Read).into());
+        }
+        let is_checked = !(self.permits(Need::Read, None) && self.permits(Need::Write, None));
+        Way::new(&real, is_checked)?.ok_or_else(|| gone(Need::Read).into())
+    }
+
+    /// Serves at `spot`; `signal` tells of each connection. Needs [`Need::Listen`], and for a
+    /// path that for every port, and [`Need::Write`] for the path.
     pub fn listen(
         &self,
-        address: Option<IpAddr>,
-        port: u16,
+        spot: &Spot,
         options: Listening,
         signal: Signal,
     ) -> Result<Listener, Failure> {
-        self.may_listen(port)?;
-        Ok(self.sockets()?.listen(address, port, options, signal)?)
+        let door = self.door(spot, options)?;
+        Ok(self.sockets()?.listen(door, signal)?)
     }
 
-    /// A server of HTTP on a port, as [`Self::listen`] has it. Needs [`Need::Listen`].
+    fn door(&self, spot: &Spot, options: Listening) -> Result<Door, Failure> {
+        let (path, modes) = match spot {
+            Spot::Port(address, port) => {
+                self.may_listen(*port)?;
+                return Ok(self.sockets()?.door(*address, *port, options)?);
+            }
+            Spot::Path(path, modes) => (path, *modes),
+        };
+        if !self.permits(Need::Listen, None) {
+            return Err(Failure::Denied(Denied {
+                path: Some(path.clone()),
+                ..self.refused(Need::Listen)
+            }));
+        }
+        if !streams::is_file(path) {
+            self.need_everywhere(path)?;
+        }
+        // Where a link leads must be open, though none is followed: there would be the file.
+        self.reach(Need::Write, path)?;
+        let real = self.reach_entry(Need::Write, path)?;
+        let is_checked = !self.permits(Need::Write, None);
+        let worker = self.sockets()?.worker();
+        worker
+            .within(|| Door::at(&real, options.backlog, modes, is_checked))?
+            .ok_or_else(|| self.denied(Need::Write, path, None).into())
+    }
+
+    /// Fails unless all files may be read and changed: `path` is in no directory that could be
+    /// opened for it.
+    fn need_everywhere(&self, path: &Path) -> Result<(), Denied> {
+        for need in [Need::Read, Need::Write] {
+            if !self.permits(need, None) {
+                return Err(Denied {
+                    path: Some(path.to_path_buf()),
+                    opening: Some("*".into()),
+                    ..self.refused(need)
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// A server of HTTP, as [`Self::listen`] has it. Needs [`Need::Listen`], as that does.
     pub fn serve(
         &self,
-        address: Option<IpAddr>,
-        port: u16,
+        spot: &Spot,
         options: Listening,
         rules: Rules,
         secure: Option<Secure>,
         signal: Signal,
     ) -> Result<Server, Failure> {
-        self.may_listen(port)?;
-        Ok(Server::new(
-            self.sockets()?,
-            address,
-            port,
-            options,
-            rules,
-            secure,
-            signal,
-        )?)
+        let door = self.door(spot, options)?;
+        Ok(Server::new(self.sockets()?, door, rules, secure, signal)?)
     }
 
     fn may_listen(&self, port: u16) -> Result<(), Denied> {

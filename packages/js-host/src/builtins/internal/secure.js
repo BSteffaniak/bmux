@@ -212,8 +212,8 @@
       if (socket[kRaw].destroyed) socket.destroy();
     } else if (socket[kOptions].isServer) socket.destroy(reset("socket hang up"));
     else {
-      const { host, port } = socket[kOptions];
-      socket.destroy(Object.assign(reset("Client network socket disconnected before secure TLS connection was established"), { path: undefined, host, port, localAddress: undefined }));
+      const { host, port, path } = socket[kOptions];
+      socket.destroy(Object.assign(reset("Client network socket disconnected before secure TLS connection was established"), { path, host, port, localAddress: undefined }));
     }
   }
 

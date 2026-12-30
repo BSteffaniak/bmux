@@ -338,7 +338,9 @@ them is, unless that says otherwise. For that `bmux js` looks for `--permission`
 
 The first two and `--allow-listen=PORT` can be repeated. A port is then open
 on every address, and port 0, which is any that is free, needs
-`--allow-listen` alone. Neither that nor `--allow-net` opens the other. An
+`--allow-listen` alone. Neither that nor `--allow-net` opens the other. A socket
+with a path, such as Docker's, needs `--allow-net` and reading and writing that
+path; to serve at one needs `--allow-listen` alone and writing. An
 error for something that is closed names the option that opens it. The
 script's own file is always open, but the modules it loads are not. To
 restrict every run, say so in `bmux.toml`:

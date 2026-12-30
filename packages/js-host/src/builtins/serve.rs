@@ -9,7 +9,7 @@ use bmux_js::{JsResult, Runtime, Value};
 use switchy_http_wire::{Headers, Limits, Version};
 
 use super::files::{Define, bits, done, flag, given, number_of};
-use super::sockets::{address, port, shown};
+use super::sockets::{place, shown};
 use super::{copied, text, tls};
 use crate::held::Held;
 use crate::host::State;
@@ -17,7 +17,6 @@ use crate::machine::exchange::{Event, Rules, Trouble};
 use crate::machine::files::error_number;
 use crate::machine::replies::{Follows, Replies, Reply};
 use crate::machine::serve::{Ending, Said, Secure, Server};
-use crate::machine::sockets::Listening;
 use crate::machine::tls::Side;
 
 /// The most fields of a head. Node drops those beyond as many.
@@ -126,7 +125,7 @@ fn hear(
         };
         let facts = rt.root_table().root(facts);
         let first = vec![number_of(id), Value::from(0_u32), facts.value()];
-        return Ok(shown(rt, all, first));
+        return Ok(shown(rt, all.as_ref().map_or(&[], |all| all), first));
     }
     let mut list = List::new(rt);
     list.add(number_of(id));
@@ -334,25 +333,17 @@ fn define_replies(define: &mut Define<'_>) {
 pub fn define(define: &mut Define<'_>) {
     define_replies(define);
     tls::define(define);
-    // `(tell, address or undefined, port, backlog, whether only IPv6, ...rules, ...secure)`: `[number, handle,
-    // address, port]`. `tell(undefined, said)` hears of all that `hear` lists.
+    // `(tell, ...place, ...rules, ...secure)`: `[number, handle, address, port]`, without the last two
+    // if it has a path. `tell(undefined, said)` hears of all that `hear` lists.
     define.now("serve", |rt, state, args| {
         let tell = rt.root_table().root(given(args, 0));
-        let host = match args.get(1) {
-            None | Some(Value::Undefined) => None,
-            Some(_) => address(rt, args, 1)?,
-        };
-        let port = port(rt, args, 2)?;
-        let options = Listening {
-            backlog: i32::try_from(bits(rt, args, 3)?).unwrap_or(i32::MAX),
-            ipv6_only: flag(args, 4),
-        };
+        let place = place(rt, state, args, 1)?;
         let rules = rules(rt, args, 5)?;
         let secure = secure(rt, state, args, 10)?;
         let (id, signal) = state.works.signal();
-        let server = state
-            .machine
-            .serve(host, port, options, rules, secure, signal);
+        let machine = &state.machine;
+        let server =
+            place.and_then(|(spot, options)| machine.serve(&spot, options, rules, secure, signal));
         done(rt, state, server, |rt, state, server| {
             let address = server.address();
             let server = Rc::new(server);
@@ -363,7 +354,7 @@ pub fn define(define: &mut Define<'_>) {
                 })
             });
             let handle = state.held.add(rt, server);
-            Ok(shown(rt, &[address], vec![number_of(id), handle]))
+            Ok(shown(rt, address.as_slice(), vec![number_of(id), handle]))
         })
     });
     // `(handle, ...rules)`: for connections that come from now on.

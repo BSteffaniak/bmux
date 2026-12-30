@@ -1,4 +1,4 @@
-//! TCP connections and servers, for `net`.
+//! Connections and servers, for `net`.
 //!
 //! Both sides of a connection are used through a lock that is only held for one attempt to read
 //! or write, so that the script's thread can close it at once: a port is then free again.
@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +22,7 @@ use switchy_async::net::{TcpListener, TcpStream};
 use switchy_async::net_runtime::task::JoinHandle;
 use switchy_async::net_runtime::time::sleep;
 
+use super::streams::{Addresses, Door, Stream, Way};
 use super::tasks::{Reply, Signal};
 use super::worker::Worker;
 
@@ -130,10 +132,14 @@ impl Sockets {
         self.socket_of(None)
     }
 
-    pub fn socket_of(&self, stream: Option<TcpStream>) -> Socket {
+    pub fn socket_of(&self, stream: Option<Stream>) -> Socket {
+        let line = Line {
+            stream,
+            ..Line::default()
+        };
         Socket {
             sockets: self.clone(),
-            stream: Arc::new(Mutex::new(stream)),
+            line: Arc::new(Mutex::new(line)),
             tasks: Mutex::default(),
         }
     }
@@ -146,12 +152,8 @@ impl Sockets {
         &self.held
     }
 
-    pub fn listener(
-        &self,
-        address: Option<IpAddr>,
-        port: u16,
-        options: Listening,
-    ) -> io::Result<TcpListener> {
+    /// Opens a port of `address`, or of all if there is none.
+    pub fn door(&self, address: Option<IpAddr>, port: u16, options: Listening) -> io::Result<Door> {
         let listen = |address: IpAddr| listener(SocketAddr::new(address, port), options);
         let socket = match address {
             Some(address) => listen(address)?,
@@ -163,21 +165,16 @@ impl Sockets {
                 listener => listener?,
             },
         };
-        self.worker.within(|| TcpListener::from_std(socket.into()))
+        self.worker
+            .within(|| TcpListener::from_std(socket.into()))
+            .map(Door::Tcp)
     }
 
-    /// Listens on `address`, or on all if there is none; `signal` tells of each connection.
-    pub fn listen(
-        &self,
-        address: Option<IpAddr>,
-        port: u16,
-        options: Listening,
-        signal: Signal,
-    ) -> io::Result<Listener> {
-        let listener = self.listener(address, port, options)?;
-        let address = listener.local_addr()?;
+    /// Takes who comes to `door`; `signal` tells of each connection.
+    pub fn listen(&self, door: Door, signal: Signal) -> io::Result<Listener> {
+        let address = door.address()?;
         let waiting = Arc::new(Mutex::new(Waiting {
-            listener: Some(listener),
+            door: Some(door),
             accepted: VecDeque::new(),
             room: None,
         }));
@@ -200,6 +197,21 @@ pub struct Listening {
     pub ipv6_only: bool,
 }
 
+/// Where a server listens.
+#[derive(Clone, Debug)]
+pub enum Spot {
+    /// On a port of an address, or of all if there is none.
+    Port(Option<IpAddr>, u16),
+    Path(PathBuf, Modes),
+}
+
+/// What everybody may do with the path of a server. Without, that is what the system says.
+#[derive(Clone, Copy, Debug)]
+pub struct Modes {
+    pub readable: bool,
+    pub writable: bool,
+}
+
 fn listener(address: SocketAddr, options: Listening) -> io::Result<socket2::Socket> {
     let kind = Domain::for_address(address);
     let socket = socket2::Socket::new(kind, Type::STREAM, Some(Protocol::TCP))?;
@@ -219,8 +231,8 @@ fn listener(address: SocketAddr, options: Listening) -> io::Result<socket2::Sock
 /// What the script and the task of a server share.
 struct Waiting {
     /// `None` when it is closed.
-    listener: Option<TcpListener>,
-    accepted: VecDeque<(TcpStream, SocketAddr)>,
+    door: Option<Door>,
+    accepted: VecDeque<Stream>,
     /// Whom to wake when there is room for another.
     room: Option<Waker>,
 }
@@ -228,14 +240,14 @@ struct Waiting {
 impl Waiting {
     /// Takes one connection from the system: `Ready(None)` if the server is closed.
     fn accept(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<()>>> {
-        let Some(listener) = &self.listener else {
+        let Some(door) = &mut self.door else {
             return Poll::Ready(None);
         };
         if self.accepted.len() >= QUEUE {
             self.room = Some(cx.waker().clone());
             return Poll::Pending;
         }
-        let accepted = ready!(listener.poll_accept(cx));
+        let accepted = ready!(door.poll_accept(cx));
         Poll::Ready(Some(accepted.map(|one| self.accepted.push_back(one))))
     }
 }
@@ -266,26 +278,27 @@ pub async fn pause() -> bool {
 /// A server. It ends when this goes.
 pub struct Listener {
     sockets: Sockets,
-    address: SocketAddr,
+    address: Option<SocketAddr>,
     waiting: Arc<Mutex<Waiting>>,
     task: JoinHandle<()>,
 }
 
 impl Listener {
-    pub const fn address(&self) -> SocketAddr {
+    /// `None` if it has a path.
+    pub const fn address(&self) -> Option<SocketAddr> {
         self.address
     }
 
     /// The connection that came first.
-    pub fn next(&self) -> Option<(Socket, SocketAddr)> {
+    pub fn next(&self) -> Option<Socket> {
         let mut waiting = lock(&self.waiting);
-        let (stream, address) = waiting.accepted.pop_front()?;
+        let stream = waiting.accepted.pop_front()?;
         let room = waiting.room.take();
         drop(waiting);
         if let Some(room) = room {
             room.wake();
         }
-        Some((self.sockets.socket_of(Some(stream)), address))
+        Some(self.sockets.socket_of(Some(stream)))
     }
 }
 
@@ -293,10 +306,7 @@ impl Drop for Listener {
     fn drop(&mut self) {
         self.task.abort();
         let mut waiting = lock(&self.waiting);
-        let gone = (
-            waiting.listener.take(),
-            std::mem::take(&mut waiting.accepted),
-        );
+        let gone = (waiting.door.take(), std::mem::take(&mut waiting.accepted));
         drop(waiting);
         // The address is free from here on.
         drop(gone);
@@ -311,23 +321,83 @@ enum Side {
     Write,
 }
 
+/// How long nothing may come over a pipe until its end is taken for the end of both sides, as in
+/// Node.
+const QUIET: Duration = Duration::from_millis(50);
+
+/// What the script and the tasks of a connection share.
+#[derive(Default)]
+struct Line {
+    /// `None` while it is not connected, and when it is over.
+    stream: Option<Stream>,
+    /// Both sides were ended together.
+    is_over: bool,
+    /// How many pieces came, and who waits for the next, if one side cannot end alone.
+    came: usize,
+    reader: Option<Waker>,
+}
+
 /// A connection. It is closed when this goes.
 pub struct Socket {
     sockets: Sockets,
-    /// `None` while it is not connected.
-    stream: Arc<Mutex<Option<TcpStream>>>,
+    line: Arc<Mutex<Line>>,
     tasks: Mutex<[Option<JoinHandle<()>>; 2]>,
 }
 
 /// Tries something with a stream, once.
 fn attempt<T>(
-    stream: &Mutex<Option<TcpStream>>,
-    act: impl FnOnce(Pin<&mut TcpStream>) -> Poll<io::Result<T>>,
+    line: &Mutex<Line>,
+    act: impl FnOnce(Pin<&mut Stream>) -> Poll<io::Result<T>>,
 ) -> Poll<io::Result<T>> {
-    lock(stream).as_mut().map_or_else(
+    lock(line).stream.as_mut().map_or_else(
         || Poll::Ready(Err(io::ErrorKind::NotConnected.into())),
         |stream| act(Pin::new(stream)),
     )
+}
+
+/// Reads what comes next; nothing at the end.
+fn receive(line: &Mutex<Line>, cx: &mut Context<'_>) -> Poll<io::Result<Vec<u8>>> {
+    let mut line = lock(line);
+    if line.is_over {
+        return Poll::Ready(Ok(Vec::new()));
+    }
+    let Some(stream) = &mut line.stream else {
+        return Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
+    };
+    let has_sides = stream.has_sides();
+    let piece = ROOM.with_borrow_mut(|room| {
+        room.resize(PIECE, 0);
+        let mut room = ReadBuf::new(room);
+        ready!(Pin::new(stream).poll_read(cx, &mut room))?;
+        Poll::Ready(Ok(room.filled().to_vec()))
+    });
+    if !has_sides {
+        line.came += usize::from(piece.is_ready());
+        line.reader = piece.is_pending().then(|| cx.waker().clone());
+    }
+    drop(line);
+    piece
+}
+
+/// Closes a connection that has no sides, once nothing comes any more.
+async fn close_when_quiet(line: &Mutex<Line>) {
+    let mut came = lock(line).came;
+    loop {
+        sleep(QUIET).await;
+        let mut now = lock(line);
+        if now.came == came {
+            now.is_over = true;
+            let gone = (now.stream.take(), now.reader.take());
+            drop(now);
+            let (stream, reader) = gone;
+            drop(stream);
+            if let Some(reader) = reader {
+                reader.wake();
+            }
+            return;
+        }
+        came = now.came;
+    }
 }
 
 impl Socket {
@@ -340,42 +410,50 @@ impl Socket {
 
     /// Connects it, and tells `reply` when it is.
     pub fn connect(&self, address: SocketAddr, reply: Reply<()>) {
-        let place = Arc::clone(&self.stream);
+        self.connect_by(
+            async move { connect(address).await.map(Stream::Tcp) },
+            reply,
+        );
+    }
+
+    /// The same with what has a path.
+    pub fn connect_to(&self, way: Way, reply: Reply<()>) {
+        self.connect_by(way.connect(), reply);
+    }
+
+    fn connect_by(
+        &self,
+        connecting: impl Future<Output = io::Result<Stream>> + Send + 'static,
+        reply: Reply<()>,
+    ) {
+        let line = Arc::clone(&self.line);
         self.work(Side::Read, async move {
-            reply.send(connect(address).await.map(|stream| {
-                *lock(&place) = Some(stream);
+            reply.send(connecting.await.map(|stream| {
+                lock(&line).stream = Some(stream);
             }));
         });
     }
 
     /// Tells `reply` what came next, which is nothing at the end.
     pub fn read(&self, reply: Reply<Vec<u8>>) {
-        let stream = Arc::clone(&self.stream);
+        let line = Arc::clone(&self.line);
         self.work(Side::Read, async move {
-            let read = poll_fn(|cx| {
-                ROOM.with_borrow_mut(|room| {
-                    room.resize(PIECE, 0);
-                    let mut room = ReadBuf::new(room);
-                    ready!(attempt(&stream, |stream| stream.poll_read(cx, &mut room)))?;
-                    Poll::Ready(Ok(room.filled().to_vec()))
-                })
-            });
-            let result = read.await;
-            drop(stream);
+            let result = poll_fn(|cx| receive(&line, cx)).await;
+            drop(line);
             reply.send(result);
         });
     }
 
     /// Sends `bytes`, and tells `reply` when the system has them all.
     pub fn write(&self, bytes: Vec<u8>, reply: Reply<()>) {
-        let stream = Arc::clone(&self.stream);
+        let line = Arc::clone(&self.line);
         let bytes = Weighed::new(bytes, &self.sockets.held);
         self.work(Side::Write, async move {
             let mut at = 0;
             let write = poll_fn(|cx| {
                 while let Some(rest) = bytes.bytes.get(at..).filter(|rest| !rest.is_empty()) {
                     let rest = portion(rest);
-                    let written = attempt(&stream, |stream| stream.poll_write(cx, rest));
+                    let written = attempt(&line, |stream| stream.poll_write(cx, rest));
                     match ready!(written)? {
                         0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
                         written => at += written,
@@ -384,30 +462,37 @@ impl Socket {
                 Poll::Ready(Ok(()))
             });
             let result = write.await;
-            drop((bytes, stream));
+            drop((bytes, line));
             reply.send(result);
         });
     }
 
     /// Ends this side, and tells `reply` when that is done. The other side may still send.
     pub fn end(&self, reply: Reply<()>) {
-        let stream = Arc::clone(&self.stream);
+        let line = Arc::clone(&self.line);
         self.work(Side::Write, async move {
-            let result = poll_fn(|cx| attempt(&stream, |stream| stream.poll_shutdown(cx))).await;
-            drop(stream);
+            let result = poll_fn(|cx| attempt(&line, |stream| stream.poll_shutdown(cx))).await;
+            let has_sides = lock(&line).stream.as_ref().is_none_or(Stream::has_sides);
             reply.send(result);
+            if !has_sides {
+                close_when_quiet(&line).await;
+            }
         });
     }
 
-    /// Its own address, and the other side's. `None` if it is not connected.
-    pub fn addresses(&self) -> Option<[SocketAddr; 2]> {
-        lock(&self.stream)
-            .as_ref()
-            .and_then(|stream| Some([stream.local_addr().ok()?, stream.peer_addr().ok()?]))
+    /// Its own address, and the other side's. `None` if it is not connected, or has a path.
+    pub fn addresses(&self) -> Addresses {
+        let line = lock(&self.line);
+        line.stream.as_ref()?.addresses().ok()?
     }
 
+    /// Sets what only TCP has.
     fn with(&self, act: impl FnOnce(&TcpStream) -> io::Result<()>) -> io::Result<()> {
-        lock(&self.stream).as_ref().map_or(Ok(()), act)
+        let line = lock(&self.line);
+        line.stream
+            .as_ref()
+            .and_then(Stream::tcp)
+            .map_or(Ok(()), act)
     }
 
     /// Whether small pieces are sent at once.
@@ -442,7 +527,7 @@ impl Drop for Socket {
         for task in tasks.into_iter().flatten() {
             task.abort();
         }
-        let stream = lock(&self.stream).take();
+        let stream = lock(&self.line).stream.take();
         // It is closed here, though its tasks may still have to notice.
         drop(stream);
     }
@@ -500,7 +585,8 @@ mod tests {
         };
         let signal = Pool::default().signal(1);
         let local = Some(Ipv4Addr::LOCALHOST.into());
-        sockets.listen(local, port, options, signal).unwrap()
+        let door = sockets.door(local, port, options).unwrap();
+        sockets.listen(door, signal).unwrap()
     }
 
     /// Runs `test`, which must end.
@@ -519,7 +605,7 @@ mod tests {
     fn a_closed_server_frees_its_port_though_nobody_connected() {
         in_time(|| {
             let sockets = Sockets::new(Rc::new(Worker::new().unwrap()));
-            let port = listen(&sockets, 0).address().port();
+            let port = listen(&sockets, 0).address().unwrap().port();
             for round in 0..20 {
                 let server = listen(&sockets, port);
                 if round % 2 == 0 {
@@ -542,7 +628,7 @@ mod tests {
             worker.spawn(async move { may_go.recv().unwrap() });
             let server = listen(&sockets, 0);
             let clients: Vec<_> = (0..CONNECTIONS)
-                .map(|_| TcpStream::connect(server.address()).unwrap())
+                .map(|_| TcpStream::connect(server.address().unwrap()).unwrap())
                 .collect();
             assert!(server.next().is_none());
             go.send(()).unwrap();
@@ -560,7 +646,12 @@ mod tests {
                 all
             };
             assert_eq!(
-                sorted(accepted.iter().map(|(_, address)| *address).collect()),
+                sorted(
+                    accepted
+                        .iter()
+                        .map(|one| one.addresses().unwrap()[1])
+                        .collect()
+                ),
                 sorted(
                     clients
                         .iter()
@@ -578,7 +669,7 @@ mod tests {
                 let worker = Rc::new(Worker::new().unwrap());
                 let sockets = Sockets::new(Rc::clone(&worker));
                 let server = listen(&sockets, 0);
-                let address = server.address();
+                let address = server.address().unwrap();
                 let is_over = Arc::new(AtomicBool::new(false));
                 let clients: Vec<_> = (0..4)
                     .map(|_| {

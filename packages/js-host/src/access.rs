@@ -276,6 +276,9 @@ impl fmt::Display for Denied {
         let (option, setting) = self.need.opened_by();
         match (self.need, &self.path) {
             (Need::Read, Some(path)) => write!(f, "'{}' may not be read", path.display())?,
+            (Need::Listen, Some(path)) => {
+                write!(f, "'{}' may not be served on", path.display())?;
+            }
             (_, Some(path)) => write!(f, "'{}' may not be changed", path.display())?,
             (Need::Network, None) => f.write_str("The network may not be used")?,
             (Need::Listen, None) => match self.port {

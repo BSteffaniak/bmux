@@ -82,8 +82,6 @@ fn what_cannot_act_yet_says_so() {
                 console.log(error.code, error.message.replace(/^Node's (.*)\(\)( .*)? is not available in bmux js$/, "$1$2"));
             }
         };
-        attempt(() => net.connect("/path"));
-        attempt(() => net.createServer().listen("/path"));
         attempt(() => new net.Socket({ fd: 1 }));
         attempt(() => new (require("tls").TLSSocket)().renegotiate());
         attempt(() => require("tls").createServer().getTicketKeys());
@@ -96,8 +94,6 @@ fn what_cannot_act_yet_says_so() {
         dns.promises.resolve4("localhost").catch((error) => console.log("rejected", error.message));
     "#);
     let expected = [
-        "net.connect with a path",
-        "net.Server.listen with a path",
         "net.Socket with fd or onread",
         "tls.TLSSocket.renegotiate",
         "tls.Server.getTicketKeys",

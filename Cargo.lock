@@ -6634,6 +6634,7 @@ dependencies = [
  "blake2 0.10.6",
  "bmux_js",
  "bmux_js_resolve",
+ "bmux_named_pipe",
  "bmux_terminal",
  "bmux_test_tmp",
  "bmux_ts",

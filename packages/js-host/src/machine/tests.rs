@@ -11,7 +11,7 @@ use std::time::Duration;
 use bmux_js_resolve::FileKind;
 
 use super::files::{Change, Copy, Flags, Subject};
-use super::sockets::{Listener, Listening};
+use super::sockets::{Listener, Listening, Spot};
 use super::tasks::Pool;
 use super::{Failure, Machine};
 use crate::access::{Access, Denied, Need, Permissions, Place, Ports};
@@ -137,7 +137,7 @@ fn needed(name: &str) -> Need {
     match name {
         "kill" | "set_priority" | "spawn" => Need::ChildProcess,
         "start_thread" => Need::Worker,
-        "network" | "connecting" | "look_up" => Need::Network,
+        "network" | "connecting" | "look_up" | "way" => Need::Network,
         "listen" | "serve" => Need::Listen,
         "make_directory" | "make_directories" | "remove_directory" | "remove_file"
         | "remove_all" | "symbolic_link" | "change" => Need::Write,
@@ -150,8 +150,8 @@ fn listen(machine: &Machine, port: u16) -> Result<Listener, Failure> {
         backlog: 1,
         ipv6_only: false,
     };
-    let local = Some(std::net::Ipv4Addr::LOCALHOST.into());
-    machine.listen(local, port, options, Pool::default().signal(1))
+    let spot = Spot::Port(Some(std::net::Ipv4Addr::LOCALHOST.into()), port);
+    machine.listen(&spot, options, Pool::default().signal(1))
 }
 
 fn serve(machine: &Machine, port: u16) -> Result<super::serve::Server, Failure> {
@@ -166,8 +166,8 @@ fn serve(machine: &Machine, port: u16) -> Result<super::serve::Server, Failure> 
         idle_time: Duration::ZERO,
         is_host_optional: false,
     };
-    let local = Some(std::net::Ipv4Addr::LOCALHOST.into());
-    machine.serve(local, port, options, rules, None, Pool::default().signal(1))
+    let spot = Spot::Port(Some(std::net::Ipv4Addr::LOCALHOST.into()), port);
+    machine.serve(&spot, options, rules, None, Pool::default().signal(1))
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn servers_need_their_port() {
         Ok(_) => panic!("not denied"),
     };
     let every = machine(Ports::Every);
-    let port = listen(&every, 0).ok().unwrap().address().port();
+    let port = listen(&every, 0).ok().unwrap().address().unwrap().port();
     assert!(every.permits(Need::Listen, None));
     assert!(matches!(every.connecting(), Err(Failure::Denied(_))));
 
@@ -320,6 +320,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
         ),
         ("spawn", failed(machine.spawn(&a_plan()).err().unwrap())),
         ("start_thread", machine.start_thread(|| {}).unwrap_err()),
+        ("way", failed(machine.way(other).err().unwrap())),
     ];
     let refused: Vec<_> = refused.into_iter().chain(files_refused(&machine)).collect();
     assert!(system.read.borrow().is_empty());
@@ -436,9 +437,12 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "disk.rs",
             "network.rs",
             "os.rs",
+            "pipes.rs",
             "serve.rs",
             "signals.rs",
+            "socket_files.rs",
             "sockets.rs",
+            "streams.rs",
             "terminal.rs",
             "trust.rs",
             "usage.rs",

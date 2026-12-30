@@ -579,3 +579,32 @@ https old server client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNS
 https name client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
 https callback client ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION, server ERR_SSL_UNSUPPORTED_PROTOCOL
 https name, the other way client TLSv1.2, server TLSv1.2
+### tls and https over a path
+const place = require("path").join(require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "js-")), "s");
+const at = process.platform === "win32" ? `\\\\.\\pipe\\${require("path").basename(require("path").dirname(place))}` : place;
+process.on("exit", () => require("fs").rmSync(require("path").dirname(place), { recursive: true }));
+const text = async (stream) => { let all = ""; for await (const piece of stream.setEncoding("utf8")) all += piece; return all; };
+(async () => {
+  const server = https.createServer(certs.leaf, (request, response) => { log(request.socket.encrypted, request.socket.remoteAddress, request.socket.address()); response.end("secure"); }).listen(at);
+  await events.once(server, "listening");
+  for (const agent of [undefined, false]) {
+    const [response] = await events.once(https.get({ socketPath: at, ca: certs.root.cert, agent }), "response");
+    log(response.socket.authorized, await text(response));
+  }
+  server.close();
+  server.closeAllConnections();
+  await events.once(server, "close");
+  const next = tls.createServer(certs.leaf, (socket) => { log(socket.remoteAddress); socket.end("tls"); }).listen(at);
+  await events.once(next, "listening");
+  const socket = tls.connect({ path: at, ca: certs.root.cert });
+  await events.once(socket, "secureConnect");
+  log(socket.authorized, socket.address(), await text(socket));
+  next.close();
+})();
+---
+true undefined {}
+true secure
+true undefined {}
+true secure
+undefined
+true {} tls

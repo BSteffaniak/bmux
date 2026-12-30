@@ -65,7 +65,7 @@ fn plain_path(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<PathBuf> 
 }
 
 /// A path from the script's working directory. An empty one stays that: it names nothing.
-fn path(rt: &mut Runtime, state: &State, args: &[Value], at: usize) -> JsResult<PathBuf> {
+pub fn path(rt: &mut Runtime, state: &State, args: &[Value], at: usize) -> JsResult<PathBuf> {
     let path = plain_path(rt, args, at)?;
     if path.as_os_str().is_empty() || path.is_absolute() {
         return Ok(path);

@@ -2,16 +2,18 @@
 //! the system's error when something fails.
 
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use bmux_js::{JsResult, Runtime, Value};
 
-use super::files::{Define, bits, done, flag, given, nothing, number_of, then};
+use super::files::{Define, bits, done, flag, given, nothing, number_of, path, then};
 use super::{copied, text};
 use crate::host::State;
 use crate::machine::Failure;
-use crate::machine::sockets::{Found, Listening, Socket};
+use crate::machine::sockets::{Found, Listening, Modes, Socket, Spot};
+use crate::machine::streams::LONGEST_PATH;
 use crate::machine::tasks::Reply;
 use crate::modules::denied;
 
@@ -20,8 +22,59 @@ pub fn address(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Option<I
     Ok(text(rt, args, at)?.parse().ok())
 }
 
-pub fn port(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<u16> {
+fn port(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<u16> {
     bits(rt, args, at).map(|port| u16::try_from(port).unwrap_or(0))
+}
+
+/// The path of a socket, which has to be one for the system. (A name that starts with `\0` is
+/// known to Linux alone.)
+fn socket_path(
+    rt: &mut Runtime,
+    state: &State,
+    args: &[Value],
+    at: usize,
+) -> JsResult<Result<PathBuf, Failure>> {
+    let name = text(rt, args, at)?;
+    let is_file =
+        !(cfg!(any(target_os = "linux", target_os = "android")) && name.starts_with('\0'));
+    if is_file && name.contains('\0') || name.len() > LONGEST_PATH {
+        return Ok(Err(
+            std::io::Error::from(std::io::ErrorKind::InvalidInput).into()
+        ));
+    }
+    if is_file {
+        path(rt, state, args, at).map(Ok)
+    } else {
+        Ok(Ok(name.into()))
+    }
+}
+
+/// Where a server is to listen, and how: `address or path or undefined, port, backlog, how`, from
+/// `at` on. `how` adds up: 1 only IPv6, 2 it is a path, which 4 all may read, 8 all may write.
+pub fn place(
+    rt: &mut Runtime,
+    state: &State,
+    args: &[Value],
+    at: usize,
+) -> JsResult<Result<(Spot, Listening), Failure>> {
+    let how = bits(rt, args, at + 3)?;
+    let options = Listening {
+        backlog: i32::try_from(bits(rt, args, at + 2)?).unwrap_or(i32::MAX),
+        ipv6_only: how & 1 != 0,
+    };
+    if how & 2 != 0 {
+        let modes = Modes {
+            readable: how & 4 != 0,
+            writable: how & 8 != 0,
+        };
+        let path = socket_path(rt, state, args, at)?;
+        return Ok(path.map(|path| (Spot::Path(path, modes), options)));
+    }
+    let host = match args.get(at) {
+        None | Some(Value::Undefined) => None,
+        Some(_) => address(rt, args, at)?,
+    };
+    Ok(Ok((Spot::Port(host, port(rt, args, at + 1)?), options)))
 }
 
 /// `[address, port, ...]`
@@ -54,34 +107,27 @@ fn on_socket<T: Send + 'static, A: FnOnce(&Socket, Reply<T>)>(
 }
 
 fn define_servers(define: &mut Define<'_>) {
-    // `(tell, address or undefined, port, backlog, whether only IPv6)`: `[number, address, port]`.
+    // `(tell, ...place)`: `[number, address, port]`, or only the number if it has a path.
     // `tell(undefined, [socket, its address, its port, address, port])` hears of each connection.
     define.now("listen", |rt, state, args| {
         let tell = rt.root_table().root(given(args, 0));
-        let host = match args.get(1) {
-            None | Some(Value::Undefined) => None,
-            Some(_) => address(rt, args, 1)?,
-        };
-        let port = port(rt, args, 2)?;
-        let options = Listening {
-            backlog: i32::try_from(bits(rt, args, 3)?).unwrap_or(i32::MAX),
-            ipv6_only: flag(args, 4),
-        };
+        let place = place(rt, state, args, 1)?;
         let (id, signal) = state.works.signal();
-        let listener = state.machine.listen(host, port, options, signal);
+        let listener =
+            place.and_then(|(spot, options)| state.machine.listen(&spot, options, signal));
         done(rt, state, listener, |rt, state, listener| {
             let address = listener.address();
             let held = Rc::clone(&state.held);
             state.works.last(rt, id, tell, move |rt| {
-                let Some((socket, _)) = listener.next() else {
+                let Some(socket) = listener.next() else {
                     return Ok(Value::Undefined);
                 };
                 let all = socket.addresses();
                 let socket = held.add(rt, Rc::new(socket));
-                // It has none if it is over already.
+                // It has none if it is over already, or has a path.
                 Ok(shown(rt, all.as_ref().map_or(&[], |all| all), vec![socket]))
             });
-            Ok(shown(rt, &[address], vec![number_of(id)]))
+            Ok(shown(rt, address.as_slice(), vec![number_of(id)]))
         })
     });
     // `(number, whether the program goes on for it)`
@@ -94,6 +140,56 @@ fn define_servers(define: &mut Define<'_>) {
         state.works.end_lasting(u64::from(bits(rt, args, 0)?));
         Ok(Value::Undefined)
     });
+}
+
+fn define_connecting(define: &mut Define<'_>) {
+    // `(host)`: its addresses, or why there are none.
+    define.later("lookUp", |rt, state, args| {
+        let host = text(rt, args, 0)?;
+        then(
+            state.machine.look_up(host),
+            |rt, _, found: Found| match found {
+                Ok(all) => {
+                    let roots = rt.root_table();
+                    let all: Vec<_> = all
+                        .iter()
+                        .map(|ip| roots.root(rt.string_value(&ip.to_string())))
+                        .collect();
+                    let all = all.iter().map(bmux_js::host::Rooted::value).collect();
+                    Ok(Value::Object(rt.new_array(all)))
+                }
+                Err(why) => Ok(rt.string_value(&why)),
+            },
+        )
+    });
+    // `(handle, address, port)`
+    define.elsewhere(
+        "connect",
+        |rt, state, args| {
+            let ip = address(rt, args, 1)?;
+            let port = port(rt, args, 2)?;
+            Ok(Ok(on_socket(rt, state, args, move |socket, reply| {
+                if let Some(ip) = ip {
+                    socket.connect(SocketAddr::new(ip, port), reply);
+                }
+            })))
+        },
+        nothing,
+    );
+    // `(handle, path)`
+    define.elsewhere(
+        "connectPath",
+        |rt, state, args| {
+            let path = socket_path(rt, state, args, 1)?;
+            let way = path.and_then(|path| state.machine.way(&path));
+            Ok(way.map(|way| {
+                on_socket(rt, state, args, move |socket, reply| {
+                    socket.connect_to(way, reply);
+                })
+            }))
+        },
+        nothing,
+    );
 }
 
 /// The object with the functions.
@@ -141,39 +237,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
             state.works.keep(id, flag(args, 1));
             Ok(Value::Undefined)
         });
-        // `(host)`: its addresses, or why there are none.
-        define.later("lookUp", |rt, state, args| {
-            let host = text(rt, args, 0)?;
-            then(
-                state.machine.look_up(host),
-                |rt, _, found: Found| match found {
-                    Ok(all) => {
-                        let roots = rt.root_table();
-                        let all: Vec<_> = all
-                            .iter()
-                            .map(|ip| roots.root(rt.string_value(&ip.to_string())))
-                            .collect();
-                        let all = all.iter().map(bmux_js::host::Rooted::value).collect();
-                        Ok(Value::Object(rt.new_array(all)))
-                    }
-                    Err(why) => Ok(rt.string_value(&why)),
-                },
-            )
-        });
-        // `(handle, address, port)`
-        define.elsewhere(
-            "connect",
-            |rt, state, args| {
-                let ip = address(rt, args, 1)?;
-                let port = port(rt, args, 2)?;
-                Ok(Ok(on_socket(rt, state, args, move |socket, reply| {
-                    if let Some(ip) = ip {
-                        socket.connect(SocketAddr::new(ip, port), reply);
-                    }
-                })))
-            },
-            nothing,
-        );
+        define_connecting(define);
         // `(handle)`: what came next, `null` at the end.
         define.elsewhere(
             "read",

@@ -750,7 +750,7 @@
     get _bytesDispatched() { return this[kLine].written; },
     address() {
       const [address, port] = this[kLine].addresses;
-      return { address, family: family(address), port };
+      return address === undefined ? {} : { address, family: family(address), port };
     },
     setNoDelay() { return this; },
     setKeepAlive() { return this; },
@@ -874,9 +874,9 @@
   }
 
   const serving = getOwnPropertyDescriptors({
-    [kServe](address, port, backlog, ipv6Only) {
+    [kServe](address, port, backlog, how) {
       const tell = (error, said) => { if (said) hear(this, said); };
-      const found = host.serve(tell, address, port, backlog, ipv6Only, ...rules(this), ...(this[kSecurity]?.() ?? []));
+      const found = host.serve(tell, address, port, backlog, how, ...rules(this), ...(this[kSecurity]?.() ?? []));
       if (typeof found === "number") return found;
       const [id, handle, own, ownPort] = found;
       this[kHandle] = handle;
@@ -987,6 +987,7 @@
     if (typeof maxConnections === "number" && server._connections >= maxConnections) {
       host.hangUp(server[kHandle], id, AT_ONCE);
       const [localAddress, localPort, remoteAddress, remotePort] = line.addresses;
+      if (localAddress === undefined) return void server.emit("drop");
       server.emit("drop", { localAddress, localPort, localFamily: family(localAddress), remoteAddress, remotePort, remoteFamily: family(remoteAddress) });
       return;
     }

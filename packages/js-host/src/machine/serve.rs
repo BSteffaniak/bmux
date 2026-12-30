@@ -10,20 +10,20 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::{Duration, Instant};
 
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
-use switchy_async::net::{TcpListener, TcpStream};
 use switchy_async::net_runtime::task::{JoinHandle, spawn};
 use switchy_async::net_runtime::time::{Sleep, sleep};
 
 use super::disk;
 use super::exchange::{After, Event, Exchange, PIECE, Rules};
-use super::sockets::{Held, Listening, Socket, Sockets, Weighed, pause, portion};
+use super::sockets::{Held, Socket, Sockets, Weighed, pause, portion};
+use super::streams::{self, Addresses, Stream};
 use super::tasks::Signal;
 use super::tls::{Facts, Session, Side};
 use super::wire::{Handshake, Wire};
@@ -52,13 +52,13 @@ pub enum Said {
     /// There is no connection, as the handshake failed. This is the last.
     Failed(io::Error),
     /// It is there: its own address, and the client's; and what TLS tells of the client.
-    Open([SocketAddr; 2], Option<Box<Facts>>),
+    Open(Addresses, Option<Box<Facts>>),
     Came(Event),
     /// The system has all that was written.
     Sent,
     /// It speaks HTTP no more, as the script asked: the connection, and what came after the
     /// request. This is the last.
-    Freed(TcpStream, Option<Box<Session>>, Vec<u8>),
+    Freed(Stream, Option<Box<Session>>, Vec<u8>),
     /// It is closed, by an error or not. This is the last.
     Closed(Option<io::Error>),
 }
@@ -297,6 +297,8 @@ pub struct Connection<S> {
     reads: bool,
     /// The script was told of the end, and has the last word.
     is_told: bool,
+    /// See [`LINGER`]. `None` if it is over with its last answer.
+    linger: Option<(Duration, usize)>,
     /// A request that waits for room.
     request: Option<Event>,
     closing: Closing,
@@ -318,6 +320,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             tells: false,
             reads: false,
             is_told: false,
+            linger: Some(LINGER),
             request: None,
             closing: Closing::No,
             timer: None,
@@ -502,10 +505,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     return Poll::Pending;
                 }
                 ready!(Pin::new(&mut self.stream).poll_shutdown(cx))?;
-                if self.exchange.has_ended() {
-                    return Poll::Ready(Ok(()));
-                }
-                let (time, bytes) = LINGER;
+                let (time, bytes) = match self.linger {
+                    Some(linger) if !self.exchange.has_ended() => linger,
+                    _ => return Poll::Ready(Ok(())),
+                };
                 self.closing = Closing::Lingering(bytes, Box::pin(sleep(time)));
                 continue;
             }
@@ -539,6 +542,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 
 /// Speaks HTTP until the connection is closed, or free for something else.
 async fn connection(mut connection: Connection<Wire>) {
+    if !connection.stream.has_sides() {
+        connection.linger = None;
+    }
     let result = std::future::poll_fn(|cx| connection.poll_all(cx)).await;
     let Connection {
         id,
@@ -574,7 +580,7 @@ pub struct Secure {
 /// What a server listens with, and the rules of new connections.
 struct Door {
     /// `None` when it is closed.
-    listener: Option<TcpListener>,
+    listener: Option<streams::Door>,
     rules: Rules,
     secure: Option<Secure>,
 }
@@ -583,14 +589,14 @@ struct Door {
 struct Visitor {
     id: u64,
     line: Arc<Line>,
-    addresses: [SocketAddr; 2],
+    addresses: Addresses,
     rules: Rules,
 }
 
 /// Greets a client in TLS; then it is a connection like others.
 async fn greet(
     visitor: Visitor,
-    stream: TcpStream,
+    stream: Stream,
     secure: Secure,
     desk: Arc<Desk>,
     door: Arc<Mutex<Door>>,
@@ -658,7 +664,7 @@ async fn greet(
 
 /// A server of HTTP. It ends with its connections when this goes.
 pub struct Server {
-    address: SocketAddr,
+    address: Option<SocketAddr>,
     door: Arc<Mutex<Door>>,
     desk: Arc<Desk>,
     sockets: Sockets,
@@ -666,19 +672,16 @@ pub struct Server {
 }
 
 impl Server {
-    /// Listens as [`Sockets::listen`] does; `signal` tells of what is said. It speaks TLS if
+    /// Listens at `listener`; `signal` tells of what is said. It speaks TLS if
     /// `secure` says how.
     pub fn new(
         sockets: &Sockets,
-        address: Option<IpAddr>,
-        port: u16,
-        options: Listening,
+        listener: streams::Door,
         rules: Rules,
         secure: Option<Secure>,
         signal: Signal,
     ) -> io::Result<Self> {
-        let listener = sockets.listener(address, port, options)?;
-        let address = listener.local_addr()?;
+        let address = listener.address()?;
         let door = Arc::new(Mutex::new(Door {
             listener: Some(listener),
             rules,
@@ -696,7 +699,8 @@ impl Server {
         })
     }
 
-    pub const fn address(&self) -> SocketAddr {
+    /// `None` if it has a path.
+    pub const fn address(&self) -> Option<SocketAddr> {
         self.address
     }
 
@@ -705,7 +709,7 @@ impl Server {
     }
 
     /// A connection that is free, for `net`.
-    pub fn socket(&self, stream: TcpStream) -> Socket {
+    pub fn socket(&self, stream: Stream) -> Socket {
         self.sockets.socket_of(Some(stream))
     }
 
@@ -757,35 +761,37 @@ async fn accept(door: Arc<Mutex<Door>>, desk: Arc<Desk>, most: usize) {
         let accepted = std::future::poll_fn(|cx| {
             ready!(desk.poll_fewer(most, cx));
             ready!(desk.poll_room(ACCEPTS, cx));
-            let door = lock(&door);
-            let Some(listener) = &door.listener else {
+            let mut door = lock(&door);
+            let Some(listener) = &mut door.listener else {
                 return Poll::Ready(None);
             };
             let accepted = ready!(listener.poll_accept(cx));
             let (rules, secure) = (door.rules, door.secure.clone());
             drop(door);
-            Poll::Ready(Some(accepted.map(|(stream, _)| (stream, rules, secure))))
+            Poll::Ready(Some(accepted.map(|stream| (stream, rules, secure))))
         });
         let error = match accepted.await {
             None => return,
             Some(Err(error)) => error,
-            Some(Ok((stream, rules, secure))) => match (stream.local_addr(), stream.peer_addr()) {
-                (Ok(own), Ok(peer)) => {
+            Some(Ok((stream, rules, secure))) => match stream.addresses() {
+                Ok(addresses) => {
                     // (Without it, answers are slower, not wrong.)
-                    let _ = stream.set_nodelay(true);
+                    if let Some(stream) = stream.tcp() {
+                        let _ = stream.set_nodelay(true);
+                    }
                     let (id, line) = desk.open();
                     if let Some(secure) = secure {
                         let visitor = Visitor {
                             id,
                             line,
-                            addresses: [own, peer],
+                            addresses,
                             rules,
                         };
                         let (desk, door) = (Arc::clone(&desk), Arc::clone(&door));
                         drop(spawn(greet(visitor, stream, secure, desk, door)));
                         continue;
                     }
-                    desk.say(id, Said::Open([own, peer], None));
+                    desk.say(id, Said::Open(addresses, None));
                     let stream = Wire::Plain(stream);
                     let one = Connection::new(id, stream, line, Arc::clone(&desk), rules);
                     drop(spawn(connection(one)));
@@ -817,6 +823,7 @@ mod tests {
 
     use super::super::exchange::{Event, PIECE, Rules, Trouble};
     use super::super::sockets::{Held, Listening, Sockets};
+    use super::super::streams::{self, Stream};
     use super::super::tasks::Pool;
     use super::super::worker::Worker;
     use super::{Connection, Desk, Door, Ending, Line, QUEUE, Said, Server, accept, connection};
@@ -859,7 +866,7 @@ mod tests {
             let line = Arc::new(Line::default());
             let desk = Arc::clone(&self.desk);
             self.worker.within(|| {
-                let stream = Wire::Plain(net::TcpStream::from_std(stream).unwrap());
+                let stream = Wire::Plain(Stream::Tcp(net::TcpStream::from_std(stream).unwrap()));
                 let one = Connection::new(id, stream, Arc::clone(&line), desk, self.rules);
                 self.worker.spawn(connection(one));
             });
@@ -1077,8 +1084,9 @@ mod tests {
         let listener = site.listener.try_clone().unwrap();
         listener.set_nonblocking(true).unwrap();
         let listener = site.worker.within(|| net::TcpListener::from_std(listener));
+        let listener = streams::Door::Tcp(listener.unwrap());
         let door = Arc::new(Mutex::new(Door {
-            listener: Some(listener.unwrap()),
+            listener: Some(listener),
             rules: site.rules,
             secure: None,
         }));
@@ -1116,8 +1124,9 @@ mod tests {
         };
         let local = Some(Ipv4Addr::LOCALHOST.into());
         let signal = Pool::default().signal(1);
-        let server = Server::new(&sockets, local, 0, options, site.rules, None, signal).unwrap();
-        let address = server.address();
+        let door = sockets.door(local, 0, options).unwrap();
+        let server = Server::new(&sockets, door, site.rules, None, signal).unwrap();
+        let address = server.address().unwrap();
         let clients = thread::spawn(move || {
             for _ in 0..ALL {
                 drop(TcpStream::connect(address).unwrap());

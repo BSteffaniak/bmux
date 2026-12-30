@@ -330,3 +330,47 @@ fn a_hundred_threads_at_once() {
         "5050\n",
     );
 }
+
+/// Sockets with a path are closed to threads as to who started them.
+#[cfg(unix)]
+#[test]
+fn threads_reach_no_more_sockets() {
+    let directory = Directory::new("workers-sockets");
+    let root = std::fs::canonicalize(directory.0.path()).unwrap();
+    for name in ["open", "closed"] {
+        std::fs::create_dir(root.join(name)).unwrap();
+    }
+    let _server = std::os::unix::net::UnixListener::bind(root.join("closed/s")).unwrap();
+    std::os::unix::fs::symlink(root.join("closed/s"), root.join("open/link")).unwrap();
+    let open = root.join("open");
+    let code = format!(
+        "(async () => {{
+           const code = `const net = require('net'), root = '{}/';
+             const show = (what, thing, good) => thing.on('error', (error) => tell(what, error.code, error.permission)).on(good, () => {{ tell(what); thing.close(); }});
+             show('open', net.createServer().listen(root + 'open/s').once('listening', () => {{
+               show('link', net.connect(root + 'open/link')).on('close', () => show('closed', require('http').get({{ socketPath: root + 'closed/s' }}))
+                 .on('close', () => show('listen', net.createServer().listen(root + 'closed/new'))));
+             }}), 'listening');`;
+           await run(code, {{ execArgv: ['--allow-fs-read=*', '--allow-fs-write=*'] }}).ended;
+         }})();",
+        root.display()
+    );
+    let read = format!("--allow-fs-read={}", open.display());
+    let write = format!("--allow-fs-write={}", open.display());
+    let options = [
+        "--permission",
+        "--allow-worker",
+        "--allow-net",
+        "--allow-listen",
+        &read,
+        &write,
+    ];
+    let (found, _) = run(&options, &code);
+    assert_eq!(
+        found,
+        "online\nmessage [ 'open' ]\nmessage [ 'link', 'ERR_ACCESS_DENIED', 'FileSystemRead' ]\n\
+         message [ 'closed', 'ERR_ACCESS_DENIED', 'FileSystemRead' ]\n\
+         message [ 'listen', 'ERR_ACCESS_DENIED', 'FileSystemWrite' ]\nexit 0\n"
+    );
+    assert!(!root.join("closed/new").exists());
+}

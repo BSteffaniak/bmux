@@ -1,0 +1,189 @@
+const net = require("net"), http = require("http"), fs = require("fs"), path = require("path"), log = console.log;
+const directory = fs.mkdtempSync(path.join(require("os").tmpdir(), "js-"));
+process.chdir(directory);
+process.on("exit", () => { process.chdir("/"); fs.rmSync(directory, { recursive: true }); });
+const isWindows = process.platform === "win32";
+// The path of a socket, and texts with it as they are elsewhere.
+const at = (name) => (isWindows ? `\\\\.\\pipe\\${path.basename(directory)}-${name}` : name);
+const plain = (text) => (isWindows ? text?.replaceAll(at(""), "") : text);
+const until = (what, name) => new Promise((resolve) => { what.once(name, (...all) => resolve(all)); });
+const show = ({ name, code, syscall, address, port, path: own, message }) => log(name, code, syscall, plain(address), port, own, plain(message));
+const all = async (stream) => { let text = ""; for await (const piece of stream.setEncoding("utf8")) text += piece; return text; };
+### a server and a client meet at a path
+(async () => {
+  let served;
+  const server = net.createServer((socket) => {
+    served = ["server", socket.remoteAddress, socket.remoteFamily, socket.remotePort, socket.localAddress, socket.address(), socket._handle.constructor.name];
+    socket.on("data", (data) => socket.end(`${data}, too`));
+  });
+  log(server.listen(at("a"), () => log("listens", server.listening, plain(server.address()))) === server);
+  await until(server, "listening");
+  for (const options of [[at("a")], [{ path: at("a") }]]) {
+    const socket = net.connect(...options);
+    for (const name of ["lookup", "connectionAttempt", "ready"]) socket.on(name, () => log(name));
+    log(socket.connecting, socket.readyState, socket.pending);
+    await until(socket, "connect");
+    log(socket.remoteAddress, socket.remoteFamily, socket.localPort, socket.address(), socket.readyState, socket.pending);
+    log(socket.setNoDelay() === socket, socket.setKeepAlive(true, 2000) === socket, socket.ref() === socket);
+    socket.write("hello");
+    log(await all(socket), socket.bytesWritten, socket.bytesRead);
+    log(...served);
+  }
+  server.close(() => log("closed", plain(server.address())));
+  const again = net.createServer().listen(at("a"));
+  await until(again, "listening");
+  again.close();
+})();
+---
+true
+listens true a
+true opening true
+ready
+undefined undefined undefined {} open false
+true true true
+hello, too 5 10
+server undefined undefined undefined undefined {} Pipe
+true opening true
+ready
+undefined undefined undefined {} open false
+true true true
+hello, too 5 10
+server undefined undefined undefined undefined {} Pipe
+closed a
+### large pieces come whole
+(async () => {
+  const both = [];
+  process.on("exit", () => log(both.sort()));
+  const server = net.createServer((socket) => { all(socket).then((text) => both.push(["server", text === "x".repeat(3_000_000)])); socket.end("y".repeat(3_000_000)); });
+  await until(server.listen(at("a")), "listening");
+  const socket = net.connect(at("a"));
+  socket.write("x".repeat(3_000_000));
+  const text = await all(socket);
+  both.push(["client", text === "y".repeat(3_000_000)]);
+  socket.end();
+  server.close();
+})();
+---
+[ [ 'client', true ], [ 'server', true ] ]
+### what is not there, and what is taken
+(async () => {
+  show(...await until(net.connect(at("none")), "error"));
+  const server = net.createServer().listen(at("a"));
+  await until(server, "listening");
+  const other = net.createServer().listen(at("a"));
+  show(...await until(other, "error"));
+  log(other.listening, plain(other.address()));
+  other.listen(at("b"), () => { log("then"); other.close(); server.close(); });
+})();
+---
+Error ENOENT connect none undefined undefined connect ENOENT none
+Error EADDRINUSE listen a -1 undefined listen EADDRINUSE: address already in use a
+false a
+then
+### what is no path
+for (const act of [
+  () => net.connect({ path: 5 }), () => net.connect({ path: null }), () => net.connect({}), () => net.createServer().listen({ path: 5 }),
+  () => net.createServer().listen({ path: "" }), () => net.createServer().listen({ path: "12" }),
+]) try { act(); log("nothing"); } catch ({ name, code, message }) { log(name, code, message); }
+---
+TypeError ERR_INVALID_ARG_TYPE The "options.path" property must be of type string. Received type number (5)
+TypeError ERR_MISSING_ARGS The "options" or "port" or "path" argument must be specified
+TypeError ERR_MISSING_ARGS The "options" or "port" or "path" argument must be specified
+TypeError ERR_INVALID_ARG_VALUE The argument 'options' is invalid. Received { path: 5 }
+TypeError ERR_INVALID_ARG_VALUE The argument 'options' is invalid. Received { path: '' }
+TypeError ERR_INVALID_ARG_VALUE The argument 'options' is invalid. Received { path: '12' }
+### only so many connections
+(async () => {
+  const server = net.createServer(() => log("never"));
+  server.maxConnections = 0;
+  server.on("drop", (data) => { log("drop", data); server.close(); });
+  await until(server.listen({ path: at("a"), backlog: 3 }), "listening");
+  const socket = net.connect(at("a"));
+  socket.on("error", () => {});
+  await until(socket, "close");
+  log("closed");
+})();
+---
+drop undefined
+closed
+### a socket with a path is not reset, and a signal closes a server
+(async () => {
+  const controller = new AbortController();
+  const server = net.createServer((socket) => socket.on("error", () => {}).resume()).listen({ path: at("a"), signal: controller.signal });
+  await until(server, "listening");
+  const socket = net.connect(at("a"));
+  await until(socket, "connect");
+  try { socket.resetAndDestroy(); } catch ({ name, code, message }) { log(name, code, message); }
+  socket.destroy();
+  await until(socket, "close");
+  controller.abort();
+  await until(server, "close");
+  log("closed", server.listening);
+})();
+---
+TypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent
+closed false
+### HTTP over a path
+(async () => {
+  const server = http.createServer(async (request, response) => {
+    const { socket } = request;
+    log(request.method, request.url, request.headers.host, request.headers.connection, socket.remoteAddress, socket.localFamily, socket.address());
+    response.end(await all(request) + "!");
+  });
+  await until(server.listen(at("a")), "listening");
+  log(plain(server.address()));
+  const keeps = new http.Agent({ keepAlive: true });
+  const ask = (options, body) => new Promise((resolve, reject) => {
+    http.request({ socketPath: at("a"), method: "POST", ...options }, async (response) => {
+      log(response.statusCode, response.socket.remoteAddress);
+      resolve(await all(response));
+    }).on("error", reject).end(body);
+  });
+  log(await ask({ path: "/a" }, "one"));
+  log(await ask({ path: "/b", agent: false }, "two"));
+  log(await ask({ host: "example.org", port: 99, agent: keeps }, "three"));
+  const reused = new Promise((resolve) => server.once("connection", () => resolve("new")));
+  log(await ask({ host: "example.org", port: 99, agent: keeps }, "x".repeat(200_000)).then((text) => text.length));
+  log(await Promise.race([reused, "same"]));
+  log(Object.keys(keeps.freeSockets).map(plain));
+  log(keeps.getName({ socketPath: "/s", port: 1 }));
+  keeps.destroy();
+  await ask({ socketPath: at("none") }).catch(show);
+  server.close(() => log("closed"));
+})();
+---
+a
+POST /a localhost keep-alive undefined undefined {}
+200 undefined
+one!
+POST /b localhost close undefined undefined {}
+200 undefined
+two!
+POST / example.org:99 keep-alive undefined undefined {}
+200 undefined
+three!
+POST / example.org:99 keep-alive undefined undefined {}
+200 undefined
+200001
+same
+[ 'example.org:99::a' ]
+localhost:1::/s
+Error ENOENT connect none undefined undefined connect ENOENT none
+closed
+### an upgrade over a path
+(async () => {
+  const server = http.createServer();
+  server.on("upgrade", (request, socket) => {
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: upgrade\r\n\r\n");
+    socket.on("data", (data) => socket.end(`${data} back`));
+  });
+  await until(server.listen(at("a")), "listening");
+  const [response, socket] = await until(http.get({ socketPath: at("a"), headers: { connection: "upgrade", upgrade: "x" } }), "upgrade");
+  log(response.statusCode, socket.remoteAddress);
+  socket.write("there");
+  log(await all(socket));
+  server.close();
+})();
+---
+101 undefined
+there back

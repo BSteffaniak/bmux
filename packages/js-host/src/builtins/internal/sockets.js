@@ -33,6 +33,9 @@
     }
   }
 
+  // The same for a socket that has a path.
+  class Pipe extends TCP {}
+
   function wantPort(port, name = "Port", zero = true) {
     const number = typeof port === "string" && port.trim() === "" ? NaN : +port;
     if ((typeof port !== "number" && typeof port !== "string") || number !== number >>> 0 || number > 65535 || (number === 0 && !zero)) {
@@ -316,6 +319,7 @@
       }
     },
     resetAndDestroy() {
+      if (this._handle instanceof Pipe) throw fail(TypeError, "ERR_INVALID_HANDLE_TYPE", "This handle type cannot be sent");
       if (!this._handle && !this.connecting) this.destroy(closed());
       else if (this.connecting) this.once("connect", () => this.resetAndDestroy());
       else {
@@ -354,13 +358,13 @@
     socket[kSent] = 0;
     socket[kReceived] = 0;
     socket[kPeer] = undefined;
-    if (options.path) throw unavailable("net.connect", " with a path");
-    if (options.localAddress !== undefined || options.localPort !== undefined) throw unavailable("net.connect", " with localAddress or localPort");
+    if (!options.path && (options.localAddress !== undefined || options.localPort !== undefined)) throw unavailable("net.connect", " with localAddress or localPort");
     if (callback !== null) socket.once("connect", callback);
     touch(socket);
     socket.connecting = true;
     try {
-      find(socket, options);
+      if (options.path) toPath(socket, options.path);
+      else find(socket, options);
     } catch (error) {
       socket.connecting = false;
       throw error;
@@ -380,9 +384,9 @@
       wantInteger(attempt, "options.autoSelectFamilyAttemptTimeout", 1, 2 ** 31 - 1);
       attempt = Math.max(attempt, 10);
     } else attempt = net.getDefaultAutoSelectFamilyAttemptTimeout();
-    if (port === undefined) throw fail(TypeError, "ERR_MISSING_ARGS", 'The "options" or "port" or "path" argument must be specified');
-    if (typeof port !== "number" && typeof port !== "string") throw invalidType("options.port", ["number", "string"], port);
-    port = wantPort(port);
+    if (port === undefined && options.path == null) throw fail(TypeError, "ERR_MISSING_ARGS", 'The "options" or "port" or "path" argument must be specified');
+    if (port !== undefined && typeof port !== "number" && typeof port !== "string") throw invalidType("options.port", ["number", "string"], port);
+    port = port === undefined ? 0 : wantPort(port);
     const { lookup, family } = options;
     if (lookup != null) wantFunction(lookup, "options.lookup");
     const own = isIP(name);
@@ -419,6 +423,17 @@
     socket.emit("connectionAttempt", address, port, family);
     // (Whoever heard of it may have closed the socket.)
     if (!socket.connecting) return null;
+    return begin(socket, TCP, (tell, native) => later.connect(tell, native, address, port), (number) => errorAt(number, "connect", address, port), done);
+  }
+
+  function toPath(socket, path) {
+    if (typeof path !== "string") throw invalidType("options.path", "string", path);
+    const explain = (number) => errorAt(number, "connect", path, undefined, errors.get(number)?.[0] === "EINVAL" ? "undefined:undefined" : undefined);
+    begin(socket, Pipe, (tell, native) => later.connectPath(tell, native, path), explain, (error) => { if (error) socket.destroy(error); });
+  }
+
+  // Connects `socket` as `start` does it, with a handle that is a `Handle`.
+  function begin(socket, Handle, start, explain, done) {
     let native;
     try {
       native = host.socket();
@@ -427,18 +442,18 @@
       return null;
     }
     if (typeof native === "number") {
-      nextTick(done, errorAt(native, "connect", address, port));
+      nextTick(done, explain(native));
       return null;
     }
-    const handle = new TCP(native);
+    const handle = new Handle(native);
     socket._handle = handle;
-    later.connect((error, result) => {
+    start((error, result) => {
       if (socket._handle !== handle || !socket.connecting) return;
-      if (typeof result === "number") error = errorAt(result, "connect", address, port);
+      if (typeof result === "number") error = explain(result);
       if (!error) return connected(socket, handle, done);
       host.close(native, false);
       done(error);
-    }, native, address, port);
+    }, native);
     return handle;
   }
 
@@ -530,14 +545,17 @@
   }
   inherit(Server, EventEmitter);
 
-  function serve(server, address, port, backlog, ipv6Only) {
+  // How it listens at a path, for the host.
+  const AT_PATH = 2, READABLE = 4, WRITABLE = 8;
+  // (`address` may be a path; `how` is what the host says of it.)
+  function serve(server, address, port, backlog, how) {
     const tell = (error, accepted) => {
       if (!accepted || !server._handle) return;
       accept(server, accepted);
     };
     let found;
     try {
-      found = server[kServe] ? server[kServe](address, port, backlog, ipv6Only) : host.listen(tell, address, port, backlog, ipv6Only);
+      found = server[kServe] ? server[kServe](address, port, backlog, how) : host.listen(tell, address, port, backlog, how);
     } catch (denied) {
       nextTick(() => server.emit("error", denied));
       return;
@@ -549,7 +567,7 @@
       nextTick(() => server.emit("error", error));
       return;
     }
-    server._handle = { id: found[0], address: found[1], port: found[2] };
+    server._handle = { id: found[0], address: found[1], port: found[2], path: how & AT_PATH ? address : undefined };
     if (server._unref) server.unref();
     nextTick(() => {
       if (server._handle) server.emit("listening");
@@ -558,8 +576,10 @@
 
   function accept(server, [native, localAddress, localPort, remoteAddress, remotePort]) {
     const { maxConnections } = server;
+    const isPipe = localAddress === undefined && server._handle.path !== undefined;
     if (typeof maxConnections === "number" && server._connections >= maxConnections) {
       host.close(native, false);
+      if (isPipe) return void server.emit("drop");
       server.emit("drop", {
         localAddress, localPort, localFamily: familyOf(localAddress), remoteAddress, remotePort, remoteFamily: familyOf(remoteAddress),
       });
@@ -567,7 +587,7 @@
     }
     const { allowHalfOpen, pauseOnConnect, noDelay, keepAlive, keepAliveInitialDelay, highWaterMark } = server;
     const socket = new Socket({
-      handle: new TCP(native), allowHalfOpen, noDelay, keepAlive, keepAliveInitialDelay: keepAliveInitialDelay * 1000,
+      handle: isPipe ? new Pipe(native) : new TCP(native), allowHalfOpen, noDelay, keepAlive, keepAliveInitialDelay: keepAliveInitialDelay * 1000,
       readableHighWaterMark: highWaterMark, writableHighWaterMark: highWaterMark,
     });
     server._connections++;
@@ -597,22 +617,30 @@
         port = wantPort(port, "options.port");
         if (options.signal) stopWith(this, options.signal);
         if (!options.host) {
-          serve(this, undefined, port, backlog, Boolean(options.ipv6Only));
+          serve(this, undefined, port, backlog, Number(Boolean(options.ipv6Only)));
           return this;
         }
         const { host: name } = options;
         require("dns").lookup(name, (error, address) => {
           if (error) this.emit("error", error);
-          else serve(this, address, port, backlog, Boolean(options.ipv6Only));
+          else serve(this, address, port, backlog, Number(Boolean(options.ipv6Only)));
         });
         return this;
       }
-      if (options.path && isPath(options.path)) throw unavailable("net.Server.listen", " with a path");
+      if (options.path && isPath(options.path)) {
+        const { path, readableAll, writableAll } = options;
+        if (process.platform === "win32" && (readableAll || writableAll)) throw unavailable("net.Server.listen", " with readableAll or writableAll on Windows");
+        if (options.signal) stopWith(this, options.signal);
+        this._pipeName = path;
+        serve(this, path, -1, backlog, AT_PATH + (readableAll ? READABLE : 0) + (writableAll ? WRITABLE : 0));
+        return this;
+      }
       if (!("port" in options || "path" in options)) throw invalidValue("options", options, 'must have the property "port" or "path"');
       throw invalidValue("options", options);
     },
     address() {
-      if (!this._handle) return null;
+      // (As in Node, a path stays after the end.)
+      if (!this._handle || this._handle.path !== undefined) return this._pipeName ?? null;
       const { address, port } = this._handle;
       return { address, family: familyOf(address), port };
     },

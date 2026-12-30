@@ -59,6 +59,7 @@ rustix = { workspace = true, features = [
 signal-hook = { workspace = true, features = ["iterator"] }
 
 [target.'cfg(windows)'.dependencies]
+bmux_named_pipe = { workspace = true }
 bmux_terminal = { workspace = true }
 switchy_async = { workspace = true, features = ["signal"] }
 windows-sys = { workspace = true, features = [
