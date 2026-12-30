@@ -73,6 +73,8 @@ pub fn take(
             last = Some(scenes.draw(FRAME, &screen, space));
             context.device().poll(wgpu::PollType::wait_indefinitely())?;
             took.push(began.elapsed());
+            // A picture shows everything, however fast this machine is.
+            scenes.finish();
             time += FRAME;
         }
         if let Some(error) = context.take_error() {

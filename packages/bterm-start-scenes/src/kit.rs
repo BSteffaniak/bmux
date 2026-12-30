@@ -1,9 +1,7 @@
 //! What scenes have in common: words, pictures and the name as sprites, what the pointer is over,
 //! and the touches a scene answers to.
 
-use std::collections::HashMap;
-
-use bmux_start_screen::{Input, Session, SessionState, StartScreen};
+use bmux_start_screen::{Input, StartScreen};
 
 use crate::ink::{self, Face, Ink, Type};
 use crate::stage::{Kind, Sprite, TOUCHES};
@@ -67,11 +65,6 @@ pub struct Kit {
     /// What was shown where, for the pointer: middle and size.
     pub spots: Vec<(Spot, [f32; 4])>,
     pub pressed: bool,
-    words: HashMap<(String, u32, u16, Face), Ink>,
-    pictures: HashMap<String, Ink>,
-    pictured: [u32; 2],
-    letters: Vec<(f32, f32, Ink)>,
-    lettered: f32,
     /// Where, how long ago and how strongly it was touched; the newest first.
     touches: Vec<[f32; 4]>,
     trail: [f32; 2],
@@ -83,10 +76,6 @@ impl Kit {
         self.time += seconds;
         self.space = space.pixels();
         self.spots.clear();
-        if self.pictured != space.size {
-            self.pictured = space.size;
-            self.pictures.clear();
-        }
         for touch in &mut self.touches {
             touch[2] += seconds;
         }
@@ -169,7 +158,7 @@ impl Kit {
     /// `text`, its baseline beginning at, centred on or ending at `x` for an `align` of 0 to 1.
     #[allow(clippy::too_many_arguments)] // what it says, how and where
     pub fn words(
-        &mut self,
+        &self,
         tools: &Tools<'_>,
         text: &str,
         (pixels, weight, tracking): Set,
@@ -190,7 +179,7 @@ impl Kit {
     /// Like [`Kit::words`], in the letters of a terminal.
     #[allow(clippy::too_many_arguments)] // what it says, how and where
     pub fn code(
-        &mut self,
+        &self,
         tools: &Tools<'_>,
         text: &str,
         (pixels, weight): (f32, u16),
@@ -210,7 +199,7 @@ impl Kit {
 
     #[allow(clippy::too_many_arguments)] // what it says, how and where
     fn set(
-        &mut self,
+        &self,
         tools: &Tools<'_>,
         text: &str,
         set: Type,
@@ -221,10 +210,12 @@ impl Kit {
     ) -> Sprite {
         let pixels = set.pixels.max(8.0).round();
         let set = Type { pixels, ..set };
-        let key = (text.to_owned(), pixels.to_bits(), set.weight, set.face);
-        let kept = self.words.entry(key);
-        let ink = kept.or_insert_with(|| tools.stage.ink(&tools.pen.words(text, set)));
-        let size = sizes(ink);
+        let shown = tools.studio.borrow_mut().words(text, set);
+        // About as large, until it is there.
+        let guessed = text.chars().map(|_| pixels * 0.54).sum::<f32>() + pixels * 0.4;
+        let size = shown
+            .as_ref()
+            .map_or([guessed, pixels * 1.6], |(ink, _)| sizes(ink));
         // The ink has a fifth of its size of room at each side, and the baseline three quarters
         // down.
         let left = x - (size[0] - pixels * 0.4) * align - pixels * 0.2;
@@ -236,39 +227,31 @@ impl Kit {
         ];
         let mut sprite = Sprite::new(Kind::Ink, middle, size);
         sprite.color = [color[0], color[1], color[2], 1.0];
-        sprite.opacity = opacity;
-        sprite.ink = Some(ink.clone());
+        sprite.opacity = 0.0;
+        if let Some((ink, there)) = shown {
+            sprite.opacity = opacity * there;
+            sprite.ink = Some(ink);
+        }
         sprite
     }
 
-    /// What `session` looks like, as large as the window.
-    pub fn picture(&mut self, tools: &Tools<'_>, session: &Session) -> Ink {
-        let size = self.pictured;
-        let draw = || {
-            let known = session.state == SessionState::Running;
-            tools
-                .stage
-                .ink(&tools.pen.picture(&session.picture, size, known))
-        };
-        let kept = self.pictures.entry(session.id.clone());
-        kept.or_insert_with(draw).clone()
-    }
-
     /// The name and its cursor, and where the cursor is.
-    pub fn mark(&mut self, tools: &Tools<'_>, mark: &Mark) -> (Vec<Sprite>, [f32; 2]) {
-        if (self.lettered - mark.tall).abs() > 0.5 {
-            self.lettered = mark.tall;
-            let inked =
-                |letter: ink::Letter| (letter.left, letter.width, tools.stage.ink(&letter.pixels));
-            self.letters = ink::name(mark.tall).into_iter().map(inked).collect();
-        }
+    pub fn mark(&self, tools: &Tools<'_>, mark: &Mark) -> (Vec<Sprite>, [f32; 2]) {
         let small = mark.tall * mark.shrink;
         let cursor = 0.46;
         let whole = ink::NAME_WIDTH + 0.46 + cursor;
         // It is written from left to right; the cursor goes before.
         let front = mix(whole / 2.0 - cursor / 2.0, whole - cursor, mark.written);
         let mut sprites = Vec::new();
-        for (left, wide, ink) in &self.letters {
+        let mut left = 0.0;
+        for (at, wide) in ink::LETTERS.into_iter().enumerate() {
+            let begins = left;
+            left += wide + ink::LETTER_GAP;
+            let shown = tools.studio.borrow_mut().letter(at, mark.tall.round());
+            let Some((ink, seen)) = shown else {
+                continue;
+            };
+            let left = begins;
             let there = smooth(left + 0.1, left + 0.9, front + 0.35);
             let mut sprite = Sprite::new(
                 Kind::Ink,
@@ -277,14 +260,14 @@ impl Kit {
                     mark.top + (0.5 - ink::LETTER_RISE / 2.0) * small,
                     0.0,
                 ],
-                sizes(ink).map(|side| side * mark.shrink),
+                sizes(&ink).map(|side| side * mark.shrink),
             );
-            sprite.ink = Some(ink.clone());
+            sprite.ink = Some(ink);
             // Hot as it is written, then cooling to white.
             let heat = mark.heat.max(1.0 - there);
             sprite.color = [1.0, mix(0.95, 0.62, heat), mix(0.92, 0.30, heat), 1.0];
             sprite.brightness = mix(0.92, 2.2, heat);
-            sprite.opacity = there * mark.opacity;
+            sprite.opacity = there * seen * mark.opacity;
             sprites.push(sprite);
         }
         let at = [

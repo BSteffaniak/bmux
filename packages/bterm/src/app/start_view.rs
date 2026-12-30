@@ -111,10 +111,14 @@ impl StartView {
 
     /// Whether another picture follows this one by itself.
     pub(super) fn moves(&self, focused: bool, now: Instant) -> bool {
+        let coming = self
+            .drawing
+            .as_ref()
+            .is_some_and(|(_, scenes)| scenes.pending());
         if self.still {
-            return self.decided;
+            return self.decided || coming;
         }
-        focused || self.decided || now < self.stirred + SETTLES
+        focused || self.decided || coming || now < self.stirred + SETTLES
     }
 
     /// Draw the next picture. Where the window's GPU cannot, go on as Enter would.

@@ -184,6 +184,24 @@ struct Pipelines {
     grade: wgpu::RenderPipeline,
 }
 
+/// Puts pixels on the GPU, on any thread.
+#[derive(Clone)]
+pub struct Inker {
+    context: GpuContext,
+    layout: wgpu::BindGroupLayout,
+    smoothly: wgpu::Sampler,
+}
+
+impl Inker {
+    /// Keep `pixels` on the GPU to draw with.
+    pub fn ink(&self, pixels: &Pixels) -> Ink {
+        Ink {
+            size: pixels.size,
+            bind: upload(&self.context, &self.layout, &self.smoothly, pixels),
+        }
+    }
+}
+
 /// Everything the scenes draw with on one GPU context.
 pub struct Stage {
     context: GpuContext,
@@ -192,10 +210,9 @@ pub struct Stage {
     skies: Vec<(Sky, wgpu::RenderPipeline)>,
     frame: wgpu::Buffer,
     frame_bind: wgpu::BindGroup,
-    read_layout: wgpu::BindGroupLayout,
+    inker: Inker,
     beside_layout: wgpu::BindGroupLayout,
     frame_layout: wgpu::BindGroupLayout,
-    smoothly: wgpu::Sampler,
     blank: wgpu::BindGroup,
     targets: Option<Targets>,
     generation: u64,
@@ -262,27 +279,26 @@ impl Stage {
             }],
         });
         let pipelines = Pipelines::new(device, &frame_layout, &read_layout, &beside_layout);
-        let blank = upload(
-            context,
-            &read_layout,
-            &smoothly,
-            &Pixels {
-                size: [1, 1],
-                rgba: vec![0; 4],
-                colored: false,
-            },
-        );
+        let inker = Inker {
+            context: context.clone(),
+            layout: read_layout,
+            smoothly,
+        };
+        let blank = inker.ink(&Pixels {
+            size: [1, 1],
+            rgba: vec![0; 4],
+            colored: false,
+        });
         Self {
             context: context.clone(),
             pipelines,
             skies: Vec::new(),
             frame,
             frame_bind,
-            read_layout,
+            inker,
             beside_layout,
             frame_layout,
-            smoothly,
-            blank,
+            blank: blank.bind,
             targets: None,
             generation: 0,
         }
@@ -306,12 +322,8 @@ impl Stage {
         )
     }
 
-    /// Keep `pixels` on the GPU to draw with.
-    pub fn ink(&self, pixels: &Pixels) -> Ink {
-        Ink {
-            size: pixels.size,
-            bind: upload(&self.context, &self.read_layout, &self.smoothly, pixels),
-        }
+    pub const fn inker(&self) -> &Inker {
+        &self.inker
     }
 
     fn target(&self, size: [u32; 2]) -> Target {
@@ -330,7 +342,7 @@ impl Stage {
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
         Target {
-            read: read(device, &self.read_layout, &view, &self.smoothly),
+            read: read(device, &self.inker.layout, &view, &self.inker.smoothly),
             beside: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &self.beside_layout,
@@ -585,21 +597,39 @@ fn upload(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    // Through a buffer and a submission of its own: the queue's own way holds up frames that are
+    // drawn meanwhile.
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     for (level, (size, rgba)) in (0..).zip(&levels) {
-        context.queue().write_texture(
+        let row = size[0] * 4;
+        let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let mut rows = Vec::with_capacity(padded as usize * size[1] as usize);
+        for line in rgba.chunks_exact(row as usize) {
+            rows.extend_from_slice(line);
+            rows.resize(rows.len() + (padded - row) as usize, 0);
+        }
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: &rows,
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
             wgpu::TexelCopyTextureInfo {
                 mip_level: level,
                 ..texture.as_image_copy()
             },
-            rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size[0] * 4),
-                rows_per_image: None,
-            },
             extent(*size),
         );
     }
+    context.queue().submit([encoder.finish()]);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     read(device, layout, &view, sampler)
 }

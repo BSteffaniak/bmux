@@ -312,7 +312,9 @@ impl Scene for DeepSpace {
             };
             pane.spread = 70.0 * unit;
             pane.more = [f32::from(u8::from(running)) * 0.7, 1.0, 1.0 - dive, -5.0];
-            pane.ink = Some(self.kit.picture(&tools, session));
+            let shown = tools.studio.borrow_mut().picture(session);
+            pane.more[1] = shown.as_ref().map_or(0.0, |(_, there)| *there);
+            pane.ink = shown.map(|(ink, _)| ink);
             let mut shade =
                 Sprite::new(Kind::Shade, [at[0], at[1] + 18.0 * unit, at[2]], pane.size);
             shade.turn = pane.turn;

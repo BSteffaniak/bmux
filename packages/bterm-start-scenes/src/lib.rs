@@ -6,9 +6,12 @@ mod ink;
 mod kit;
 mod living_light;
 mod night_city;
+mod painter;
 mod retro_glass;
 mod stage;
+mod studio;
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use bmux_frontend_runtime::input::{
@@ -18,12 +21,12 @@ use bmux_gpu::{GpuContext, SharedTexture};
 use bmux_start_screen::{Outcome, StartScreen};
 
 use deep_space::DeepSpace;
-use ink::Pen;
 pub use kit::Spot;
 use living_light::LivingLight;
 use night_city::NightCity;
 use retro_glass::RetroGlass;
 use stage::{Frame, Sky, Sprite, Stage};
+use studio::Studio;
 
 /// The window a scene is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,14 +154,13 @@ const STILL: f32 = 2.0;
 /// What a scene makes its letters and pictures with.
 #[derive(Clone, Copy)]
 struct Tools<'a> {
-    pen: &'a Pen,
-    stage: &'a Stage,
+    studio: &'a RefCell<Studio>,
 }
 
 /// The start screen on a window's GPU.
 pub struct Scenes {
     stage: Stage,
-    pen: Pen,
+    studio: RefCell<Studio>,
     scene: Box<dyn Scene>,
     /// Which one it is, as [`StartScreen::scene`] counts them.
     shown: Option<usize>,
@@ -177,6 +179,9 @@ const SCENES: [(&str, Begin); 4] = [
     ("night-city", |short| Box::new(NightCity::new(short))),
 ];
 
+/// How many scenes there are.
+pub const SCENE_COUNT: usize = SCENES.len();
+
 /// What the scenes are called in settings, in order.
 pub fn names() -> impl ExactSizeIterator<Item = &'static str> {
     SCENES.iter().map(|(name, _)| *name)
@@ -186,9 +191,10 @@ impl Scenes {
     /// Draw on `context`. `short` shows the arrival in brief, for people who saw it before.
     #[must_use]
     pub fn new(context: &GpuContext, short: bool) -> Self {
+        let stage = Stage::new(context);
         Self {
-            stage: Stage::new(context),
-            pen: Pen::new(),
+            studio: RefCell::new(Studio::new(stage.inker())),
+            stage,
             scene: SCENES[0].1(short),
             shown: None,
             short,
@@ -232,9 +238,11 @@ impl Scenes {
             self.scene = SCENES[wanted].1(self.short || self.shown.is_some());
             self.shown = Some(wanted);
         }
+        self.studio
+            .get_mut()
+            .begin(if self.still { STILL } else { seconds }, screen, space.size);
         let tools = Tools {
-            pen: &self.pen,
-            stage: &self.stage,
+            studio: &self.studio,
         };
         let mut arranged = self.scene.arrange(seconds, screen, space, tools);
         if self.still {
@@ -246,6 +254,17 @@ impl Scenes {
         let (frame, sprites) = arranged;
         self.stage
             .draw(self.scene.sky(), &frame, &sprites, space.size)
+    }
+
+    /// Whether words or pictures of the last picture are still to come: the next one shows more.
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        self.studio.borrow().pending()
+    }
+
+    /// Wait for them.
+    pub fn finish(&self) {
+        self.studio.borrow().finish();
     }
 
     /// Whether the window is wholly inside the chosen session.

@@ -203,23 +203,18 @@ impl Pen {
     }
 }
 
-/// One letter of the bterm name: where it stands, in heights of a small letter from the name's
-/// left edge, and its pixels, with room around them.
-pub struct Letter {
-    pub left: f32,
-    pub width: f32,
-    pub pixels: Pixels,
-}
-
 /// Room around a letter, and from the top of tall ones to that of small ones.
 pub const LETTER_ROOM: f32 = 0.2;
 pub const LETTER_RISE: f32 = 0.62;
 /// The width of the name without its cursor.
 pub const NAME_WIDTH: f32 = 6.56;
+/// How wide the letters of bterm's name are and how far apart, in heights of a small letter.
+pub const LETTERS: [f32; 5] = [1.0, 0.72, 1.0, 0.6, 1.48];
+pub const LETTER_GAP: f32 = 0.44;
 
-/// The letters of bterm's name, a small one `height` pixels tall: circles and straight lines of
-/// one width, as a compass and a ruler make them.
-pub fn name(height: f32) -> Vec<Letter> {
+/// The letter at `at` of bterm's name with room around it, a small one `height` pixels tall:
+/// circles and straight lines of one width, as a compass and a ruler make them.
+pub fn letter(at: usize, height: f32) -> Pixels {
     use std::f64::consts::{FRAC_PI_2, PI};
     type Drawing = fn(&mut Canvas2d) -> Result<(), bmux_canvas::CanvasError>;
     let b: Drawing = |c| {
@@ -258,36 +253,23 @@ pub fn name(height: f32) -> Vec<Letter> {
         c.line_to(1.48, 1.0);
         Ok(())
     };
-    let gap = 0.44;
-    let mut left = 0.0_f32;
-    let mut letters = Vec::new();
-    for (width, draw) in [(1.0, b), (0.72, t), (1.0, e), (0.6, r), (1.48, m)] {
-        let [wide, tall] = [
-            width + 2.0 * LETTER_ROOM,
-            1.0 + LETTER_RISE + 2.0 * LETTER_ROOM,
-        ];
-        let mut canvas = Canvas2d::new(
-            whole(f64::from(wide * height)),
-            whole(f64::from(tall * height)),
-        );
-        canvas.scale(f64::from(height), f64::from(height));
-        canvas.translate(f64::from(LETTER_ROOM), f64::from(LETTER_ROOM + LETTER_RISE));
-        canvas.set_stroke_color("white");
-        canvas.set_line_width(0.135);
-        canvas.set_line_cap(LineCap::Round);
-        canvas.set_line_join(LineJoin::Round);
-        canvas.begin_path();
-        // The arcs are of fixed, positive radii.
-        draw(&mut canvas).expect("a circle has a radius");
-        canvas.stroke();
-        letters.push(Letter {
-            left,
-            width,
-            pixels: Pixels::of(&canvas, false),
-        });
-        left += width + gap;
-    }
-    letters
+    let wide = LETTERS[at] + 2.0 * LETTER_ROOM;
+    let tall = 1.0 + LETTER_RISE + 2.0 * LETTER_ROOM;
+    let mut canvas = Canvas2d::new(
+        whole(f64::from(wide * height)),
+        whole(f64::from(tall * height)),
+    );
+    canvas.scale(f64::from(height), f64::from(height));
+    canvas.translate(f64::from(LETTER_ROOM), f64::from(LETTER_ROOM + LETTER_RISE));
+    canvas.set_stroke_color("white");
+    canvas.set_line_width(0.135);
+    canvas.set_line_cap(LineCap::Round);
+    canvas.set_line_join(LineJoin::Round);
+    canvas.begin_path();
+    // The arcs are of fixed, positive radii.
+    [b, t, e, r, m][at](&mut canvas).expect("a circle has a radius");
+    canvas.stroke();
+    Pixels::of(&canvas, false)
 }
 
 /// A size in whole pixels.

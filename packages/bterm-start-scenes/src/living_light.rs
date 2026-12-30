@@ -281,7 +281,9 @@ impl Scene for LivingLight {
                 if near > 0.5 { sheen } else { -5.0 },
             ];
             if let Card::Session(session) = card {
-                sprite.ink = Some(self.kit.picture(&tools, session));
+                let shown = tools.studio.borrow_mut().picture(session);
+                sprite.more[1] = shown.as_ref().map_or(0.0, |(_, there)| *there);
+                sprite.ink = shown.map(|(ink, _)| ink);
             }
             // Its shadow on the sky behind it.
             let mut shade = Sprite::new(

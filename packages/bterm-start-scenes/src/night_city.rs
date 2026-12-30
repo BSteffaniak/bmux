@@ -270,7 +270,9 @@ impl Scene for NightCity {
                 -5.0,
             ];
             if let Card::Session(session) = card {
-                sprite.ink = Some(self.kit.picture(&tools, session));
+                let shown = tools.studio.borrow_mut().picture(session);
+                sprite.more[1] = shown.as_ref().map_or(0.0, |(_, there)| *there);
+                sprite.ink = shown.map(|(ink, _)| ink);
             }
 
             // The road holds it upside down.

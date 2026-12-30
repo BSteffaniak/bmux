@@ -516,15 +516,18 @@ impl Scene for RetroGlass {
         channel.spread = 90.0 * unit * (1.0 - dive);
         channel.color = BEAM;
         channel.opacity = shown;
+        let mut received = 1.0;
         let known = match screen.chosen() {
             Card::Session(session) => {
-                channel.ink = Some(self.kit.picture(&tools, session));
+                let picture = tools.studio.borrow_mut().picture(session);
+                received = picture.as_ref().map_or(0.0, |(_, there)| *there);
+                channel.ink = picture.map(|(ink, _)| ink);
                 session.state == SessionState::Running
             }
             Card::Fresh => true,
         };
-        // What is saved comes from far away.
-        let bad = bad.max(if known { 0.0 } else { 0.05 }) * (1.0 - dive);
+        // What is not painted yet snows; what is saved comes from far away.
+        let bad = bad.max(1.0 - received).max(if known { 0.0 } else { 0.05 }) * (1.0 - dive);
         channel.more = [
             bad,
             smooth(0.1, 0.8, dive).max(0.85 * peek),
