@@ -521,6 +521,8 @@ pub struct AssetLoader {
 #[derive(Debug, Default)]
 struct DocumentState {
     meta_seen: BTreeSet<u64>,
+    /// The `<meta name=referrer>` elements that were applied.
+    meta_referrers: BTreeSet<u64>,
     /// Trusted Types policies created so far (`trusted-types` duplicate checks).
     trusted_types_policies: Vec<String>,
     base: Option<Url>,
@@ -940,6 +942,20 @@ impl AssetLoader {
         }
     }
 
+    /// Apply the referrer policy of a `<meta name=referrer>` element `node` once, to the requests
+    /// from now on.
+    pub fn add_meta_referrer_element(&self, node: u64, content: &str) {
+        if !self.state().meta_referrers.insert(node) {
+            return;
+        }
+        if let Some(policy) = meta_referrer(content) {
+            let mut fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+            for client in fetchers.clients_mut() {
+                client.policy_container.referrer_policy = policy;
+            }
+        }
+    }
+
     /// Increases whenever a policy is added to the document's CSP list.
     #[must_use]
     pub fn csp_generation(&self) -> u64 {
@@ -1172,6 +1188,11 @@ impl AssetLoader {
         }
         if inherit {
             let csp = self.csp_list();
+            let referrer = self
+                .network_fetcher()
+                .client()
+                .policy_container
+                .referrer_policy;
             let address = self.address_kind();
             let mut fetchers = loader
                 .fetchers
@@ -1179,6 +1200,7 @@ impl AssetLoader {
                 .unwrap_or_else(PoisonError::into_inner);
             for client in fetchers.clients_mut() {
                 client.policy_container.csp_list = csp.clone();
+                client.policy_container.referrer_policy = referrer;
                 client.address = Some(address);
             }
         }
@@ -1370,6 +1392,33 @@ impl AssetLoader {
             || ahead.is_here(&key)
     }
 
+    /// Starts to load what a scan of the source found (`is_module`: with what it imports), under
+    /// what the document says before it, too.
+    #[cfg(feature = "native")]
+    pub(crate) fn scan_found(
+        &self,
+        before: &Arc<MetaPolicies>,
+        url: &str,
+        destination: Destination,
+        crossorigin: Option<&str>,
+        is_module: bool,
+    ) {
+        if let Some(mut loads) = self.ahead_of() {
+            loads.before = Arc::clone(before);
+            loads.start(&self.ahead_key(url, destination, crossorigin), is_module);
+        }
+    }
+
+    /// Whether the policies let the document have `base` as its base URL. Nothing is reported.
+    #[cfg(feature = "native")]
+    pub(crate) fn admits_base(&self, before: &MetaPolicies, base: &Url) -> bool {
+        let mut network = self.network_fetcher();
+        before.apply(network.client_mut());
+        let client = network.client();
+        let list = &client.policy_container.csp_list;
+        !list.check_base_uri(base, &client.origin).blocked
+    }
+
     fn ahead_key(&self, url: &str, destination: Destination, crossorigin: Option<&str>) -> Key {
         Key {
             url: self.resolve_href(url),
@@ -1460,6 +1509,7 @@ impl AssetLoader {
             ahead: Arc::downgrade(self.ahead.as_ref()?),
             fetchers: Arc::downgrade(&self.fetchers),
             document: Arc::downgrade(&self.document),
+            before: Arc::default(),
         })
     }
 
@@ -1627,6 +1677,46 @@ fn cors_mode(crossorigin: &str) -> bmux_web_fetch::CredentialsMode {
     }
 }
 
+/// The referrer policy of a `<meta name=referrer>`'s `content`, with its older names.
+fn meta_referrer(content: &str) -> Option<ReferrerPolicy> {
+    let content = content.to_ascii_lowercase();
+    match content.as_str() {
+        "" => None,
+        "never" => Some(ReferrerPolicy::NoReferrer),
+        "default" => Some(ReferrerPolicy::StrictOriginWhenCrossOrigin),
+        "always" => Some(ReferrerPolicy::UnsafeUrl),
+        "origin-when-crossorigin" => Some(ReferrerPolicy::OriginWhenCrossOrigin),
+        content => ReferrerPolicy::parse(content),
+    }
+}
+
+/// The policies in the `<meta>` elements of a source that is read ahead of its document.
+#[derive(Debug, Clone, Default)]
+pub struct MetaPolicies {
+    csp: Vec<String>,
+    referrer: Option<ReferrerPolicy>,
+}
+
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+impl MetaPolicies {
+    pub(crate) fn add_csp(&mut self, content: &str) {
+        self.csp.push(content.to_string());
+    }
+
+    pub(crate) fn add_referrer(&mut self, content: &str) {
+        self.referrer = meta_referrer(content).or(self.referrer);
+    }
+
+    fn apply(&self, client: &mut FetchClient) {
+        for content in &self.csp {
+            client.policy_container.csp_list.add_meta(content);
+        }
+        if let Some(referrer) = self.referrer {
+            client.policy_container.referrer_policy = referrer;
+        }
+    }
+}
+
 /// What loads a document's subresources beside its page, if the host can run them.
 fn loads_beside(hooks: &NetworkHooks) -> Option<Arc<Ahead>> {
     let spawn = hooks.spawn.clone().filter(|_| hooks.streaming.is_some())?;
@@ -1639,6 +1729,8 @@ struct LoadsAhead {
     ahead: std::sync::Weak<Ahead>,
     fetchers: std::sync::Weak<Mutex<Fetchers>>,
     document: std::sync::Weak<Mutex<DocumentState>>,
+    /// What the source says before the element, if the document may not know it yet.
+    before: Arc<MetaPolicies>,
 }
 
 impl LoadsAhead {
@@ -1659,13 +1751,14 @@ impl LoadsAhead {
         if !is_network {
             return false;
         }
-        let (network, streaming) = {
+        let (mut network, streaming) = {
             let fetchers = fetchers.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(streaming) = fetchers.streaming.clone() else {
                 return false;
             };
             (fetchers.network.clone(), streaming)
         };
+        self.before.apply(network.client_mut());
         // What a policy refuses (or reports) is left to the element, which causes it.
         if !network.admits_asset(&key.url, key.destination, key.cors) {
             return false;

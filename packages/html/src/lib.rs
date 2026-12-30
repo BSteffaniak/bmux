@@ -594,6 +594,14 @@ pub(crate) fn apply_document_metadata(
         {
             assets.add_meta_csp_element(node.0, &content);
         }
+        if is(node, "meta")
+            && page
+                .attribute(node, "name")
+                .is_some_and(|value| value.eq_ignore_ascii_case("referrer"))
+            && let Some(content) = page.attribute(node, "content")
+        {
+            assets.add_meta_referrer_element(node.0, &content);
+        }
         let mut children = page.children(node);
         children.reverse();
         stack.extend(children);

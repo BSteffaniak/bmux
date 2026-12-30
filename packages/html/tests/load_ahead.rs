@@ -28,6 +28,8 @@ struct State {
     held: BTreeSet<String>,
     wakers: Vec<Waker>,
     requests: Vec<String>,
+    /// Those that say which page they are for.
+    referred: Vec<String>,
     /// Those that the page waited for.
     blocking: Vec<String>,
     open: usize,
@@ -95,7 +97,12 @@ impl Site {
     fn note(&self, request: &HttpRequest) -> String {
         let url = request.url.as_str().to_string();
         let path = url.strip_prefix(BASE).unwrap_or(&url).to_string();
-        self.0.lock().unwrap().requests.push(path.clone());
+        let mut state = self.0.lock().unwrap();
+        state.requests.push(path.clone());
+        if request.headers.get("referer").is_some() {
+            state.referred.push(path.clone());
+        }
+        drop(state);
         path
     }
 }
@@ -766,4 +773,86 @@ fn stylesheets_go_before_scripts_that_can_wait() {
     assert_eq!(asked_for(2), ["a.css", "b.js"]);
     early.source_came("</head>");
     assert_eq!(asked_for(4), ["a.css", "a.js", "b.js", "m.js"]);
+}
+
+/// What the document's own `<meta>` elements say holds for what loads ahead of them, too: nothing
+/// is sent that they forbid.
+#[test]
+fn policies_in_the_document_hold_for_what_loads_ahead() {
+    let source = "<meta name=referrer content=no-referrer>\
+        <meta http-equiv=Content-Security-Policy content=\"style-src 'none'\">\
+        <link rel=stylesheet href=x.css><script src=a.js></script><p>x</p>\
+        <script>fetch('a.txt')</script>";
+    for ahead in [false, true] {
+        let site = Site::new(&[("a.js", ""), ("a.txt", ""), ("x.css", "p{}")], &[]);
+        let document = load(&site, source, ahead, &[]);
+        text(&document);
+        settle(&document, is_quiet);
+        assert_eq!(site.requests(), ["a.js", "a.txt"], "ahead: {ahead}");
+        let referred = site.0.lock().unwrap().referred.clone();
+        assert!(referred.is_empty(), "ahead: {ahead}, {referred:?}");
+    }
+}
+
+/// A `<base>` that a policy refuses gives no addresses to what loads ahead, and frames without an
+/// address of their own keep to what their page says about the referrer.
+#[test]
+fn a_refused_base_and_inherited_policies_hold_for_what_loads_ahead() {
+    let source = "<meta name=referrer content=never>\
+        <meta http-equiv=Content-Security-Policy content=\"base-uri 'none'\">\
+        <base href=/other/><script src=a.js></script><p>x</p>\
+        <iframe srcdoc=\"<script src=b.js></script>\"></iframe>";
+    for ahead in [false, true] {
+        let site = Site::new(&[("a.js", ""), ("b.js", "")], &[]);
+        let document = load(&site, source, ahead, &[]);
+        text(&document);
+        settle(&document, is_quiet);
+        let requests = site.requests();
+        // (`QuickJS` has no frames: there only the scan can find `b.js`.)
+        let requests = requests.join(" ");
+        assert!(
+            requests == "a.js b.js" || (requests == "a.js" && !cfg!(feature = "bmux_js")),
+            "ahead: {ahead}, {requests}"
+        );
+        let referred = site.0.lock().unwrap().referred.clone();
+        assert!(referred.is_empty(), "ahead: {ahead}, {referred:?}");
+    }
+}
+
+/// Scripts that go after the head do so under the policies of the place where they are.
+#[test]
+fn scripts_that_can_wait_keep_the_policies_of_their_place() {
+    let source = "<head><script defer src=a.js></script><meta name=referrer content=never>\
+        <script defer src=b.js></script>\
+        <meta http-equiv=Content-Security-Policy content=\"script-src 'none'\">\
+        <script defer src=c.js></script></head><p>x</p>";
+    let site = Site::new(&[("a.js", ""), ("b.js", ""), ("c.js", "")], &[]);
+    let document = load(&site, source, true, &[]);
+    text(&document);
+    settle(&document, is_quiet);
+    assert_eq!(site.requests(), ["a.js", "b.js"]);
+    assert_eq!(site.0.lock().unwrap().referred, ["a.js"]);
+}
+
+/// `<meta name=referrer>` counts from where it stands, for scripts' own requests, too. The last
+/// one with a known value wins.
+#[test]
+fn a_referrer_policy_in_the_document_counts_from_its_place() {
+    let source = "<script src=a.js></script>\
+        <meta name=Referrer content=no-referrer><meta name=referrer content=nonsense>\
+        <script src=b.js></script>\
+        <meta name=referrer content=never><meta name=referrer content=Origin>\
+        <script src=c.js></script><script>fetch('c.txt')</script>";
+    let files = ["a.js", "b.js", "c.js", "c.txt"].map(|path| (path, ""));
+    for ahead in [false, true] {
+        let site = Site::new(&files, &[]);
+        let document = load(&site, source, ahead, &[]);
+        text(&document);
+        settle(&document, is_quiet);
+        assert_eq!(site.requests().len(), 4, "ahead: {ahead}");
+        let mut referred = site.0.lock().unwrap().referred.clone();
+        referred.sort();
+        let expected = ["a.js", "c.js", "c.txt"];
+        assert_eq!(referred, expected, "ahead: {ahead}");
+    }
 }

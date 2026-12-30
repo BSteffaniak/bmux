@@ -4,13 +4,15 @@
 //! It only starts loads the elements ask for later themselves; what it misses or cannot tell is
 //! fetched then.
 
+use std::sync::Arc;
+
 use bmux_html_parser::tokenizer::{
     SinkResult, State, Tag, TagKind, Token, TokenSink, Tokenizer, TokenizerOpts,
 };
 use bmux_html_parser::{Position, tokenizer::RunResult};
 use bmux_web_fetch::{Destination, Url};
 
-use crate::assets::AssetLoader;
+use crate::assets::{AssetLoader, MetaPolicies};
 
 /// Starts to load the stylesheets, scripts (with `scripting`) and images of `source`.
 pub fn scan(source: &str, assets: &AssetLoader, scripting: bool) {
@@ -29,6 +31,7 @@ impl Scan {
                 assets,
                 scripting,
                 base: None,
+                before: Arc::default(),
                 templates: 0,
                 module: None,
                 later: Some(Vec::new()),
@@ -72,6 +75,8 @@ struct Scanner {
     scripting: bool,
     /// What `<base href>` says.
     base: Option<Url>,
+    /// What the `<meta>` elements so far say.
+    before: Arc<MetaPolicies>,
     /// How many templates are open: nothing in them loads.
     templates: usize,
     /// The text of the inline module being read.
@@ -88,7 +93,8 @@ struct Scanner {
 struct Later {
     url: String,
     crossorigin: Option<String>,
-    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    /// The policies where it stands.
+    before: Arc<MetaPolicies>,
     is_module: bool,
 }
 
@@ -122,20 +128,20 @@ impl Scanner {
 
     fn load(&self, tag: &Tag, name: &str, destination: Destination) {
         if let Some(url) = tag.attr(name).and_then(|href| self.url(href)) {
-            let _ = self
-                .assets
-                .load_ahead(&url, destination, tag.attr("crossorigin"));
+            let crossorigin = tag.attr("crossorigin");
+            self.assets
+                .scan_found(&self.before, &url, destination, crossorigin, false);
         }
     }
 
     fn load_script(&self, script: &Later) {
-        let (url, crossorigin) = (&script.url, script.crossorigin.as_deref());
-        #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
-        if script.is_module {
-            let _ = self.assets.load_module_ahead(url, crossorigin);
-            return;
-        }
-        let _ = (self.assets).load_ahead(url, Destination::Script, crossorigin);
+        self.assets.scan_found(
+            &script.before,
+            &script.url,
+            Destination::Script,
+            script.crossorigin.as_deref(),
+            script.is_module,
+        );
     }
 
     /// Loads a script that nothing waits for.
@@ -143,11 +149,9 @@ impl Scanner {
         let script = Later {
             url,
             crossorigin: crossorigin.map(str::to_string),
-            #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+            before: Arc::clone(&self.before),
             is_module,
         };
-        #[cfg(not(any(feature = "bmux_js", feature = "quickjs")))]
-        let _ = is_module;
         match &mut self.later {
             Some(later) => later.push(script),
             None => self.load_script(&script),
@@ -208,6 +212,19 @@ impl Scanner {
         }
     }
 
+    /// (The document itself takes no policy from a body. Here it only keeps loads back.)
+    fn meta(&mut self, tag: &Tag) {
+        let Some(content) = tag.attr("content") else {
+            return;
+        };
+        if is(tag, "http-equiv", "content-security-policy") {
+            Arc::make_mut(&mut self.before).add_csp(content);
+        }
+        if is(tag, "name", "referrer") {
+            Arc::make_mut(&mut self.before).add_referrer(content);
+        }
+    }
+
     fn start(&mut self, tag: &Tag) -> SinkResult {
         let loads = self.templates == 0;
         if loads && self.later.is_some() && !IN_HEAD.contains(&tag.name.as_str()) {
@@ -218,8 +235,10 @@ impl Scanner {
             "base" if loads && self.base.is_none() => {
                 self.base = tag
                     .attr("href")
-                    .and_then(|href| Url::parse(self.assets.base()).ok()?.join(href.trim()).ok());
+                    .and_then(|href| Url::parse(self.assets.base()).ok()?.join(href.trim()).ok())
+                    .filter(|base| self.assets.admits_base(&self.before, base));
             }
+            "meta" if loads => self.meta(tag),
             "script" => {
                 if loads && self.scripting {
                     self.script(tag);
