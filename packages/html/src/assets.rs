@@ -526,7 +526,7 @@ struct Aside(Arc<AtomicUsize>);
 impl Aside {
     /// `None` if there are too many.
     fn begin(all: &Arc<AtomicUsize>) -> Option<Self> {
-        all.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+        all.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
             (count < MAX_ASIDES).then_some(count + 1)
         })
         .ok()?;
@@ -976,6 +976,7 @@ impl AssetLoader {
     /// Sends a script's request, of which nobody reads the response, beside the page (see
     /// [`Self::open_script`]). Whether that can be done.
     #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    #[must_use]
     pub fn send_script(&self, request: &ScriptRequest) -> bool {
         self.send_aside(|network, streaming| {
             let sending = network.open_script(streaming, request);
@@ -1851,7 +1852,23 @@ impl LoadsAhead {
                 .as_ref()
                 .ok()
                 .and_then(|asset| loads.follow(&key, is_module, &asset.bytes));
-            if let Some(ahead) = loads.ahead.upgrade() {
+            let ahead = loads.ahead.clone();
+            #[cfg(all(feature = "native", feature = "bmux_js"))]
+            if key.destination == Destination::Script
+                && ahead.strong_count() > 0
+                && let Ok(asset) = &result
+                && asset.status < 400
+                && let Ok(source) = std::str::from_utf8(&asset.bytes)
+            {
+                let (source, name) = (source.to_string(), key.url.clone());
+                crate::compile::compile(source, name, is_module, move || {
+                    if let Some(ahead) = ahead.upgrade() {
+                        ahead.finish(&key, Loaded { result, generation }, followed);
+                    }
+                });
+                return;
+            }
+            if let Some(ahead) = ahead.upgrade() {
                 ahead.finish(&key, Loaded { result, generation }, followed);
             }
         })

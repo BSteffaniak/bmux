@@ -1393,6 +1393,30 @@ fn code_cache() -> &'static crate::code_cache::CodeCache {
     CACHE.get_or_init(crate::code_cache::CodeCache::default)
 }
 
+/// The longest source [`compile_ahead`] compiles: all of its functions are, and most of those of
+/// a very large script never run.
+const MAX_AHEAD_SOURCE: usize = 8 * 1024 * 1024;
+
+/// Compiles a script that a page will run, on the calling thread, into the process's code cache.
+///
+/// The page's own thread then only loads the code. Nothing of the script runs, and one that does
+/// not compile is left to the page, which reports it. The thread must have told the engine how
+/// much stack it has ([`set_thread_stack`]).
+pub fn compile_ahead(source: &str, name: &str, is_module: bool) {
+    let cache = code_cache();
+    if !bmux_js::ModuleCodeCache::accepts(&ModuleCache, source)
+        || source.len() > MAX_AHEAD_SOURCE
+        || cache.limit() == 0
+        || cache.lookup(source).is_some()
+    {
+        return;
+    }
+    let source = std::sync::Arc::from(source);
+    if let Some(bytes) = bmux_js::code_cache::compile_shared(&source, name, is_module) {
+        bmux_js::ModuleCodeCache::store_blob(&ModuleCache, &source, bytes);
+    }
+}
+
 /// The bytes the process's `bmux_js` code cache holds, as its bound ([`code_cache_limit`])
 /// counts them (diagnostics and benchmarks).
 ///

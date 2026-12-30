@@ -61,6 +61,8 @@ mod ahead;
 mod assets;
 #[cfg(feature = "native")]
 mod cell_sheet;
+#[cfg(all(feature = "native", feature = "bmux_js"))]
+mod compile;
 mod console;
 mod controls;
 mod document;
