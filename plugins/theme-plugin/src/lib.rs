@@ -4820,7 +4820,20 @@ mod tests {
                 };
                 let gallery = server::gallery(&mut control, kind, &inputs).await;
                 let gallery = gallery.expect("a gallery");
-                assert!(gallery.themes.iter().any(|theme| theme.name == "hacker"));
+                let names: Vec<_> = gallery.themes.iter().map(|theme| &*theme.name).collect();
+                // Those of 17 December 2026: it cannot find any other.
+                let known = [
+                    "cyberpunk",
+                    "default",
+                    "hacker",
+                    "minimal",
+                    "performance",
+                    "pong",
+                    "pulse-border",
+                    "rainbow-snake",
+                    "tetris",
+                ];
+                assert_eq!(names, known);
                 assert_eq!(gallery.current, snapshot);
             }
             calls.lock().expect("calls").clear();

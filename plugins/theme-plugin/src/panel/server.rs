@@ -12,6 +12,7 @@ use crate::control_contract::appearance_v1::{self, client as first};
 use crate::control_contract::appearance_v2::{Changes, Entry, Gallery, client as second};
 use crate::control_contract::appearance_v3::{self, Window, client as third};
 use crate::control_contract::theme_control_v1::{Snapshot, client as control};
+use crate::presets::GALLERY;
 use crate::{
     CONFIGURED_SELECTION, PickerControl, PickerInputs, ThemeSelection, looks, resolve_picker_value,
 };
@@ -19,6 +20,9 @@ use crate::{
 pub const OLDER: &str = "The bmux server is older than this window. Restart it to use this part.";
 pub const RESTART: &str =
     "`bmux server stop` ends it, and it starts again with bmux. Saved sessions come back.";
+
+/// What to say when the gallery leaves out the themes that came after such a server.
+pub const FEWER_THEMES: &str = "More themes are there once the older bmux server is restarted.";
 
 /// What a server can do for the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -177,7 +181,13 @@ fn entry(entry: appearance_v1::Entry) -> Entry {
     }
 }
 
-/// The themes this window knows of, for a server that has no gallery.
+/// Whether a bundled theme is newer than every server that has no gallery: such a server
+/// cannot find it.
+fn came_later(name: &str) -> bool {
+    name == "retro" || GALLERY.iter().any(|(later, _)| *later == name)
+}
+
+/// The themes this window and its server know of, for a server that has no gallery.
 fn known_here(inputs: &PickerInputs, current: Snapshot) -> Result<Gallery, String> {
     let show = |name: &str, description, value: &str| {
         let theme = resolve_picker_value(&inputs.catalog, value, &inputs.settings)?;
@@ -187,7 +197,7 @@ fn known_here(inputs: &PickerInputs, current: Snapshot) -> Result<Gallery, Strin
         .catalog
         .iter()
         // A layer that only colors the input modes is no look.
-        .filter(|theme| theme.name != "mode-aware")
+        .filter(|theme| theme.name != "mode-aware" && !came_later(&theme.name))
         .filter_map(|theme| {
             let selection = ThemeSelection::Preset {
                 name: theme.name.clone(),

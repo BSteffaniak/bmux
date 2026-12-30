@@ -730,6 +730,12 @@ fn an_older_server_says_so_and_what_it_can_do_stays() {
             assert_eq!(test.screen.editor.is_some(), server.has_borders());
         }
         let mut test = older(Server::Themes);
+        test.screen.take(some_themes(), None, true);
+        test.press(&["home"]);
+        assert_eq!(test.screen.notice, None, "it makes room for the keys");
+        test.screen.take(some_themes(), None, true);
+        assert!(test.drawn(size).contains("More themes"), "{size:?}");
+        let mut test = older(Server::Themes);
         test.press(&["tab", "tab", "down", "right", "delete", "ctrl+f", "ctrl+x"]);
         assert_eq!(test.asked(), [], "no borders to change");
     }

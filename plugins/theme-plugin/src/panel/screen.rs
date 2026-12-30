@@ -20,7 +20,7 @@ use switchy_async::sync::mpsc;
 
 use super::effects::{self, Effects as EffectStack};
 use super::mini::{self, Mini, STYLES, style_index};
-use super::server::{OLDER, Server};
+use super::server::{FEWER_THEMES, OLDER, Server};
 use super::view::{self, Frame};
 use crate::ThemeSelection;
 use crate::control_contract::appearance_v1::{Borders, Colors, Draft, Line, LineChange};
@@ -574,6 +574,9 @@ impl Screen {
             self.now = self.kept.clone();
             self.panes_by = PanesBy::Theme;
             self.effects.open(self.now.effects.clone(), now());
+            if !self.server.has_borders() {
+                self.notice = Some((FEWER_THEMES.to_owned(), false));
+            }
         }
         self.gallery = Some(Arc::new(gallery));
         self.top = usize::MAX;
