@@ -136,6 +136,39 @@ impl Arguments {
 }
 
 impl Arguments {
+    /// What another window is started with, which asks what to open: the same configuration,
+    /// and nothing that names a session or a server. `None` in a sandbox, which must not
+    /// reach outside.
+    pub(super) fn another_window(&self) -> Option<Vec<std::ffi::OsString>> {
+        if self.execution_context.is_some() {
+            return None;
+        }
+        let mut arguments = vec!["--start-screen".into()];
+        for (name, path) in [
+            ("--companion", &self.companion),
+            ("--managed-root", &self.managed_root),
+            ("--config", &self.config),
+            ("--bmux-config", &self.bmux_config),
+        ] {
+            if let Some(path) = path {
+                arguments.extend([name.into(), path.into()]);
+            }
+        }
+        for (name, value) in [
+            ("--config-scope", &self.config_scope),
+            ("--config-profile", &self.config_profile),
+            ("--desktop-session", &self.desktop_session),
+        ] {
+            if let Some(value) = value {
+                arguments.extend([name.into(), value.into()]);
+            }
+        }
+        if self.no_bmux_config {
+            arguments.push("--no-bmux-config".into());
+        }
+        Some(arguments)
+    }
+
     pub(super) fn capture_configuration(
         &self,
     ) -> Result<(
@@ -348,6 +381,24 @@ mod tests {
                 .is_err()
         );
         assert!(Arguments::try_parse_from(["bterm", "--runtime-root", "/a"]).is_ok());
+    }
+
+    #[test]
+    fn another_window_keeps_the_configuration_and_asks_what_to_open() {
+        let of = |arguments: &[&str]| {
+            let all = std::iter::once("bterm").chain(arguments.iter().copied());
+            Arguments::try_parse_from(all).unwrap().another_window()
+        };
+        let kept = ["--managed-root", "/m", "--config", "/c", "--no-bmux-config"];
+        let mut asked = vec!["--session", "work"];
+        asked.extend(kept);
+        let another = of(&asked).unwrap();
+        assert_eq!(another[0], "--start-screen");
+        assert_eq!(another[1..], kept);
+        let parsed = Arguments::try_parse_from(std::iter::once("bterm".into()).chain(another));
+        assert!(parsed.unwrap().start_screen);
+        assert_eq!(of(&["--runtime", "default"]).unwrap(), ["--start-screen"]);
+        assert_eq!(of(&["--execution-context", "/sandbox.json"]), None);
     }
 
     /// `--runtime NAME` names a standard runtime, never a path, and excludes explicit roots.

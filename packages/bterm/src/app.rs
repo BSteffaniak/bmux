@@ -252,6 +252,8 @@ pub struct Application<W: AttachWorker> {
     /// The start screen, until the chosen session shows.
     start: Option<start_view::StartView>,
     start_seen_before: bool,
+    /// What another window is started with, where one may be.
+    new_window: Option<Vec<std::ffi::OsString>>,
     /// What is drawn over the output.
     shaders: WindowShaders,
 }
@@ -304,6 +306,7 @@ impl<W: AttachWorker> Application<W> {
             startup_screen: Some(StartupScreen::new(std::time::Instant::now())),
             start: None,
             start_seen_before: false,
+            new_window: None,
             shaders: WindowShaders::new(
                 ShaderConfiguration::default(),
                 None,
@@ -320,10 +323,7 @@ impl<W: AttachWorker> Application<W> {
     ) -> Result<Self> {
         let mut application = Self::new(worker)?;
         application.present_policy = native.window.present_mode.policy();
-        application.shortcuts = crate::window_shortcuts::WindowShortcuts::new(
-            &native.keyboard.toggle_fullscreen,
-            &native.keyboard.toggle_maximized,
-        )?;
+        application.shortcuts = crate::window_shortcuts::WindowShortcuts::new(&native.keyboard)?;
         application.alerts = native.alerts.clone();
         application.cursor = native.cursor.clone();
         application.shaders = WindowShaders::new(
@@ -926,6 +926,11 @@ impl<W: AttachWorker> Application<W> {
                 }
                 Some(crate::window_shortcuts::WindowAction::ToggleMaximized) => {
                     context.toggle_maximized();
+                }
+                Some(crate::window_shortcuts::WindowAction::NewWindow) => {
+                    if let Some(arguments) = &self.new_window {
+                        launch::open_window(arguments.clone());
+                    }
                 }
                 None => {}
             }

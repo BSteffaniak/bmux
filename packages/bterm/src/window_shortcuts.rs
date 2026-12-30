@@ -1,9 +1,10 @@
-//! Shortcuts the window keeps for itself: fullscreen and maximize.
+//! Shortcuts the window keeps for itself: fullscreen, maximize and another window.
 //!
 //! They are matched before keys reach the attachment, so a program in a pane never sees
 //! them; a matched key's repeats and release are consumed with it. Shortcuts are written as
 //! BMUX bindings are (`ctrl+shift+f11`), configured in `[bterm.keyboard]`.
 
+use crate::configuration::KeyboardConfiguration;
 use bmux_error::{Result, bail, ensure};
 use bterm_native_platform::input::{
     InputEvent, KeyPhase, LogicalKey, Modifiers, NamedKey, PhysicalKey,
@@ -14,6 +15,8 @@ use bterm_native_platform::input::{
 pub enum WindowAction {
     ToggleFullscreen,
     ToggleMaximized,
+    /// Another window, which asks what to open.
+    NewWindow,
 }
 
 /// One parsed shortcut: exact modifiers and a key.
@@ -98,15 +101,16 @@ pub struct WindowShortcuts {
 }
 
 impl WindowShortcuts {
-    /// Parse `fullscreen` and `maximize` shortcuts.
+    /// Parse the shortcuts of `keyboard`.
     ///
     /// # Errors
     /// A shortcut does not parse.
-    pub fn new(fullscreen: &[String], maximize: &[String]) -> Result<Self> {
+    pub fn new(keyboard: &KeyboardConfiguration) -> Result<Self> {
         let mut shortcuts = Vec::new();
         for (texts, action) in [
-            (fullscreen, WindowAction::ToggleFullscreen),
-            (maximize, WindowAction::ToggleMaximized),
+            (&keyboard.toggle_fullscreen, WindowAction::ToggleFullscreen),
+            (&keyboard.toggle_maximized, WindowAction::ToggleMaximized),
+            (&keyboard.new_window, WindowAction::NewWindow),
         ] {
             for text in texts {
                 shortcuts.push((parse(text)?, action));
@@ -122,8 +126,8 @@ impl WindowShortcuts {
     ///
     /// # Errors
     /// A shortcut does not parse.
-    pub fn validate(fullscreen: &[String], maximize: &[String]) -> Result<()> {
-        Self::new(fullscreen, maximize).map(drop)
+    pub fn validate(keyboard: &KeyboardConfiguration) -> Result<()> {
+        Self::new(keyboard).map(drop)
     }
 
     /// Whether `event` belongs to a window shortcut (consume it), and the action of a press.
@@ -174,6 +178,16 @@ pub fn default_maximize() -> Vec<String> {
     vec!["ctrl+shift+f10".into()]
 }
 
+/// The shipped shortcut for another window: Cmd+N on macOS, Ctrl+Shift+O elsewhere.
+#[must_use]
+pub fn default_new_window() -> Vec<String> {
+    vec![if cfg!(target_os = "macos") {
+        "super+n".into()
+    } else {
+        "ctrl+shift+o".into()
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,8 +207,11 @@ mod tests {
 
     #[test]
     fn shortcuts_match_exact_modifiers_and_own_their_release() {
-        let mut shortcuts =
-            WindowShortcuts::new(&["ctrl+shift+f11".into()], &["ctrl+shift+f10".into()]).unwrap();
+        let mut shortcuts = WindowShortcuts::new(&KeyboardConfiguration {
+            toggle_fullscreen: vec!["ctrl+shift+f11".into()],
+            ..KeyboardConfiguration::default()
+        })
+        .unwrap();
         let chord = Modifiers {
             control: true,
             shift: true,
@@ -236,7 +253,7 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
-        assert!(WindowShortcuts::validate(&default_fullscreen(), &default_maximize()).is_ok());
+        assert!(WindowShortcuts::validate(&KeyboardConfiguration::default()).is_ok());
         let parsed = parse("super+ctrl+F").unwrap();
         assert!(parsed.modifiers.super_key && parsed.modifiers.control);
         assert_eq!(parsed.key, ShortcutKey::Character("f".into()));

@@ -470,6 +470,7 @@ the pane never sees them:
 [bterm.keyboard]
 toggle_fullscreen = ["ctrl+shift+f11"]  # ctrl+super+f on macOS
 toggle_maximized = ["ctrl+shift+f10"]
+new_window = ["ctrl+shift+o"]           # super+n on macOS; another window, at the start screen
 option_as_alt = "both"                 # macOS: "both", "left", "right" or "none"
 ```
 
@@ -618,7 +619,8 @@ The mouse can choose, go in and turn "always" on, and assistive technology reads
 and presses what is shown. Holding `space` looks closer at the chosen session.
 Where the system asks for less motion, the scenes stand still.
 
-`bterm --start-screen` shows it however that was set. `--session`, `--runtime`,
+`bterm --start-screen`, and the key for a new window (`super+n` on macOS,
+`ctrl+shift+o` elsewhere), show it however that was set. `--session`, `--runtime`,
 `--runtime-root`, slots and sandboxes name what to open, so nothing is asked.
 
 What was chosen is kept in `start.json` in Bterm's state directory. Settings

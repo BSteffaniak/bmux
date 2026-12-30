@@ -125,9 +125,13 @@ fn start(
     let captured = configuration.clone();
     let memory = crate::start_memory::StartMemory::path(&configuration.inputs.paths.state_dir);
     let seen_before = memory.exists();
+    let new_window = arguments.another_window();
     // Whoever says what to open is not asked.
     let named = arguments.session.is_some()
-        || !matches!(request, crate::runtime_selection::RuntimeRequest::Managed { .. });
+        || !matches!(
+            request,
+            crate::runtime_selection::RuntimeRequest::Managed { .. }
+        );
     let (start_link, start) = (!named)
         .then(|| super::start::link(memory, arguments.start_screen))
         .unzip();
@@ -195,6 +199,7 @@ fn start(
         size_file,
         Drawing {
             seen_before,
+            new_window,
             palette,
             gpu,
             pipeline_cache,
@@ -204,6 +209,29 @@ fn start(
             last_shaders,
         },
     )
+}
+
+/// Start this program once more with `arguments`, for another window.
+pub(super) fn open_window(arguments: Vec<std::ffi::OsString>) {
+    let opened = std::env::current_exe().and_then(|program| {
+        // Waited for, so that it never lingers as a zombie once it is closed.
+        std::thread::Builder::new()
+            .name("bterm-new-window".into())
+            .spawn(move || {
+                let mut command = std::process::Command::new(program);
+                bterm_native_renderer::drivers::own_environment(&mut command);
+                let status = command
+                    .args(arguments)
+                    .stdin(std::process::Stdio::null())
+                    .status();
+                if let Err(error) = status {
+                    eprintln!("bterm: cannot open another window: {error}");
+                }
+            })
+    });
+    if let Err(error) = opened {
+        eprintln!("bterm: cannot open another window: {error}");
+    }
 }
 
 /// Which GPU `[rendering]`, `[rendering.bterm]` and the environment choose for the window.
@@ -241,6 +269,8 @@ fn window_options(
 struct Drawing {
     /// Whether somebody saw the start screen arrive before.
     seen_before: bool,
+    /// What another window is started with.
+    new_window: Option<Vec<std::ffi::OsString>>,
     palette: bterm_native_renderer::TerminalPalette,
     gpu: bmux_render_policy::AdapterRequest,
     pipeline_cache: PathBuf,
@@ -267,6 +297,7 @@ fn run_window_prepared(
     let mut application = Application::configured(worker, native, Some(preferences))?;
     application.size_file = size_file;
     application.start_seen_before = drawing.seen_before;
+    application.new_window = drawing.new_window;
     application.palette = drawing.palette;
     application.gpu = drawing.gpu;
     application.pipeline_cache = Some(drawing.pipeline_cache);

@@ -582,6 +582,8 @@ pub struct KeyboardConfiguration {
     pub toggle_fullscreen: Vec<String>,
     /// Shortcuts that maximize the window or restore its size.
     pub toggle_maximized: Vec<String>,
+    /// Shortcuts that open another window, which asks what to open in it.
+    pub new_window: Vec<String>,
 }
 
 impl Default for KeyboardConfiguration {
@@ -590,6 +592,7 @@ impl Default for KeyboardConfiguration {
             option_as_alt: OptionAsAlt::default(),
             toggle_fullscreen: crate::window_shortcuts::default_fullscreen(),
             toggle_maximized: crate::window_shortcuts::default_maximize(),
+            new_window: crate::window_shortcuts::default_new_window(),
         }
     }
 }
@@ -859,10 +862,7 @@ impl ConfigInputs {
         if let Some(runtime) = &native.attach.runtime {
             crate::runtime_paths::validate_runtime_name(runtime)?;
         }
-        crate::window_shortcuts::WindowShortcuts::validate(
-            &native.keyboard.toggle_fullscreen,
-            &native.keyboard.toggle_maximized,
-        )?;
+        crate::window_shortcuts::WindowShortcuts::validate(&native.keyboard)?;
         // Match CLI startup precedence, but use only the captured environment.
         // Pin before snapshotting and hashing so a later ambient SHELL cannot
         // change server behavior while retaining the same managed target ID.
