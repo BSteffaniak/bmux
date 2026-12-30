@@ -40,8 +40,8 @@ whole run, and time for one turn. Every host needs a thread with
   `DecompressionStream`. They are compiled when a script first asks for one.
 - Modules from files: relative, absolute and `file:` specifiers, static and
   dynamic, and JSON modules (with or without `with { type: 'json' }`; other
-  attributes are errors, as in Node, also where a module is loaded already). `import.meta` has `url`, `filename`, `dirname`,
-  `main` and `resolve()`.
+  attributes are errors, as in Node, also where a module is loaded already).
+  `import.meta` has `url`, `filename`, `dirname`, `main` and `resolve()`.
 - Packages in `node_modules`, `#` names and a package's own name, found by Node's
   rules ([`bmux_js_resolve`](../js-resolve/README.md)). Nothing is installed.
 - CommonJS modules, with `require`, `module`, `exports`, `__filename` and
@@ -295,12 +295,20 @@ What else differs from Node:
 
 **`module`**
 
-- Compiled code is not kept (`enableCompileCache()` says it is disabled), and
-  loader hooks in a thread (`register`) do not exist.
+- Compiled code is not kept (`enableCompileCache()` says it is disabled).
 - `stripTypeScriptTypes` erases what [`bmux_ts`](../ts/README.md) does. It has the
   errors of Node, but some of their messages are others, decorators are refused in the
-  mode `strip`, a `;` may stand where a member of a class was, code in the mode `transform` stays on its lines, and there are no source
-  maps.
+  mode `strip`, a `;` may stand where a member of a class was, code in the mode
+  `transform` stays on its lines, and there are no source maps.
+- `register` has its hooks in a thread of their own, which needs the permission
+  `worker` in a restricted run, and gets those of the script and its bound for memory.
+  They see what `import` and `import.meta.resolve` load, after those of `registerHooks`.
+  - The thread that imports waits for them, also at `import()`. So a hook must not
+    wait for a message from it. If nothing is left that the hook could wait for, the
+    import fails (`ERR_LOADER_CHAIN_INCOMPLETE`); in Node it never ends.
+  - Modules of hooks are loaded without the hooks before them, and what a CommonJS module
+    requires goes past them all.
+  - `process.env` there is a copy.
 - `registerHooks` works for `require`, `import`, `require.resolve`,
   `import.meta.resolve` and, from `--require` and `--import`, for the program itself.
   - What a hook loads for itself goes past it, to those that do not run just then. In

@@ -292,6 +292,7 @@ fn start(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
     let run = match rt.to_int32(&given(args, 2))? {
         0 => Run::File(PathBuf::from(what)),
         1 => Run::Code(what),
+        3 => Run::Hooks,
         _ => Run::Module(what, text(rt, args, 4)?),
     };
     let name = text(rt, args, 5)?;
@@ -384,6 +385,11 @@ fn define_threads(define: &mut Define<'_>) {
             life.stop();
         }
         Ok(Value::Undefined)
+    });
+    // `(what stops it)`
+    define.now("hasEnded", |rt, state, args| {
+        let life = state.held.get::<Arc<Life>>(rt, args.first());
+        Ok(Value::Bool(life.is_none_or(|life| life.has_ended())))
     });
     // `[number, name, control, port]` in a thread that a script started.
     define.now("own", |rt, state, _| {

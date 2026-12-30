@@ -1,4 +1,4 @@
-//! `registerHooks` of Node's `module`. The programs are in `hooks`, with what Node 24 prints for
+//! `registerHooks` and `register` of Node's `module`. The programs are in `hooks`, with what Node 24 prints for
 //! them.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // The processes of tests.
 
@@ -9,15 +9,19 @@ fn programs() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hooks")
 }
 
-/// Standard output and error of a run in `directory`.
-fn run(directory: &Path, args: &[&str]) -> (String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_bmux-js"))
+fn program(directory: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bmux-js"));
+    command
         .args(args)
         .current_dir(directory)
         .stdin(Stdio::null())
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap();
+        .env("NO_COLOR", "1");
+    command
+}
+
+/// Standard output and error of a run in `directory`.
+fn run(directory: &Path, args: &[&str]) -> (String, String) {
+    let output = program(directory, args).output().unwrap();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (text(&output.stdout), text(&output.stderr))
 }
@@ -147,4 +151,79 @@ fn hooks_open_nothing() {
         format!("{}\n", ["ERR_ACCESS_DENIED"; 5].join(",")),
         "{errors}"
     );
+}
+
+#[test]
+fn hooks_in_a_thread_are_as_in_node() {
+    let (output, errors) = run(&programs(), &["thread.mjs"]);
+    let expected = lines(include_str!("hooks/thread.out"));
+    for (at, (line, expected)) in output.lines().zip(expected.lines()).enumerate() {
+        assert_eq!(line, expected, "line {}, {errors}", at + 1);
+    }
+    assert_eq!(output.lines().count(), expected.lines().count(), "{errors}");
+}
+
+/// A program that waits for a hook would never end in Node.
+#[test]
+fn a_hook_in_a_thread_that_waits_for_nothing_is_an_error() {
+    let code = r#"
+        const { register, registerHooks } = require("module");
+        const hook = `export async function resolve(name, context, next) {
+            if (name === "never") await new Promise(() => {});
+            if (name === "slow") await new Promise((done) => setTimeout(done, 300));
+            if (name === "exit") process.exit(7);
+            return { url: "data:text/javascript,export default '" + name + "'", shortCircuit: true };
+        }`;
+        register(`data:text/javascript,${encodeURIComponent(hook)}`);
+        (async () => {
+            await import("never").catch((error) => console.log(error.code));
+            console.log((await import("slow")).default);
+            const names = [];
+            registerHooks({ resolve(name, context, next) { names.push(name); return next(name, context); } });
+            console.log((await import("after")).default, names.join());
+            import("exit").then(() => console.log("goes on"));
+        })();
+    "#;
+    let output = program(&programs(), &["--eval", code]).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        text, "ERR_LOADER_CHAIN_INCOMPLETE\nslow\nafter after\n",
+        "{errors}"
+    );
+    assert_eq!(output.status.code(), Some(7), "{errors}");
+}
+
+/// Their thread does what it likes between the imports.
+#[test]
+fn a_program_does_not_wait_for_the_thread_of_hooks() {
+    for work in [
+        "setInterval(() => {}, 1)",
+        "setTimeout(() => { for (;;) {} }, 0)",
+    ] {
+        let code = format!(
+            "require('module').register('data:text/javascript,{}'); console.log('ends')",
+            work.replace(' ', "%20")
+        );
+        let (output, errors) = run(&programs(), &["--eval", &code]);
+        assert_eq!((&*output, &*errors), ("ends\n", ""));
+    }
+}
+
+/// It needs the permission for threads, and has no others than the script.
+#[test]
+fn a_thread_of_hooks_is_restricted_as_the_script() {
+    let hook = "import { readFileSync } from 'fs'; \
+                export function initialize(path) { readFileSync(path); }";
+    let code = format!(
+        "try {{ require('module').register(`data:text/javascript,{hook}`, {{ data: process.argv[1] }}); }} \
+         catch (error) {{ console.log(error.code, error.permission); }}"
+    );
+    let closed = programs().join("m.mjs");
+    let closed = closed.to_str().unwrap();
+    let (output, _) = run(&programs(), &["--permission", "--eval", &code, closed]);
+    assert_eq!(output, "ERR_ACCESS_DENIED WorkerThreads\n");
+    let args = ["--permission", "--allow-worker", "--eval", &code, closed];
+    let (output, errors) = run(&programs(), &args);
+    assert_eq!(output, "ERR_ACCESS_DENIED FileSystemRead\n", "{errors}");
 }

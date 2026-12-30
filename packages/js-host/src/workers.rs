@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bmux_js::Value;
+use bmux_js::{JsError, Value};
 use bmux_js_resolve::FileKind;
 
 use crate::access::Access;
@@ -32,6 +32,8 @@ pub enum Run {
     Code(String),
     /// The source text of a module, and its address.
     Module(String, String),
+    /// Module hooks, which another thread asks (`internal/hooks-thread.js`).
+    Hooks,
 }
 
 /// Everything a thread starts with.
@@ -302,6 +304,13 @@ impl Host {
             }
             Run::Code(code) => self.run_code(code),
             Run::Module(code, name) => self.run_module(code, name),
+            Run::Hooks => {
+                self.guarded(|rt, state| {
+                    let started = state.builtin(rt, "internal/hooks-thread");
+                    started.map(|_| ()).map_err(JsError::from)
+                })?;
+                self.run_event_loop()
+            }
         }
     }
 

@@ -6,6 +6,7 @@
 
   Module.registerHooks = function (hooks) { return require("internal/module-hooks").registerHooks(hooks); };
   Object.defineProperty(Module.registerHooks, "name", { value: "registerHooks" });
+  Module.register = function register(name, parentURL = undefined, options = undefined) { require("internal/module-hooks").register(name, parentURL, options); };
   Module.builtinModules = Object.freeze(natives.moduleNames());
   Module.isBuiltin = function isBuiltin(name) { return typeof name === "string" && natives.isBuiltin(name); };
   Module.createRequire = function (filename) {

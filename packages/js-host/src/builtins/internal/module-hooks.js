@@ -1,7 +1,7 @@
 // `registerHooks` of Node's `module`: functions that a script puts between the names of modules
 // and their sources, in the thread that loads them. The host (hooks.rs) and `commonjs.js` ask here
 // only while there are any.
-(function (natives, require) {
+(function (natives, require, process) {
   "use strict";
   const { fail, described, invalidType } = require("internal/errors");
   const { Buffer } = require("buffer");
@@ -20,7 +20,7 @@
     }
     deregister() {
       registered.delete(this);
-      if (registered.size === 0) natives.setModuleHooks(undefined);
+      if (registered.size === 0 && thread === undefined) natives.setModuleHooks(undefined);
     }
   }
 
@@ -30,7 +30,7 @@
     if (load !== undefined && typeof load !== "function") throw invalidType("hooks.load", "function", load);
     const one = new ModuleHooks(resolve, load);
     registered.set(one, 0);
-    if (registered.size === 1) natives.setModuleHooks(asked);
+    if (registered.size === 1 && thread === undefined) natives.setModuleHooks(asked);
     return one;
   }
 
@@ -107,20 +107,78 @@
 
   function place(name, parentURL, importAttributes) {
     const context = { parentURL, importAttributes, conditions: forImport() };
-    return run("resolve", name, context, (name, { parentURL, conditions }) => {
-      const [url, format] = natives.resolveImport(`${name}`, `${parentURL}`, changed(conditions, forImport));
-      return { __proto__: null, url, format: formatted(url, format), importAttributes: undefined };
-    }, checkedPlace);
+    return run("resolve", name, context, placeInThread, checkedPlace);
+  }
+  function placeByHost(name, { parentURL, conditions }) {
+    const [url, format] = natives.resolveImport(`${name}`, `${parentURL ?? "[main]"}`, changed(conditions, forImport));
+    return { __proto__: null, url, format: formatted(url, format), importAttributes: undefined };
   }
 
   function loaded(url, { format, importAttributes }) {
     const context = new ModuleLoadContext(format, importAttributes, forImport());
-    const result = run("load", url, context, (url, { format, importAttributes }) => {
-      const [text, kind] = read(natives.readImport(url, format ?? undefined), natives.urlToPath(url) ?? url);
-      natives.checkAttributes(url, kind === "json", keys(importAttributes ?? {}).flatMap((key) => [key, `${importAttributes[key]}`]));
-      return { __proto__: null, format: kind, responseURL: url, source: text === null ? null : Buffer.from(text) };
-    }, checkedSource);
+    const result = run("load", url, context, sourceInThread, checkedSource);
     return [result.format, result.source == null ? "" : asText(result.source)];
+  }
+
+  function sourceByHost(url, { format, importAttributes }) {
+    const [text, kind] = read(natives.readImport(url, format ?? undefined), natives.urlToPath(url) ?? url);
+    natives.checkAttributes(url, kind === "json", keys(importAttributes ?? {}).flatMap((key) => [key, `${importAttributes[key]}`]));
+    return { __proto__: null, format: kind, responseURL: url, source: text === null ? null : Buffer.from(text) };
+  }
+
+  // --- Hooks in a thread of their own (hooks-thread.js) ------------------------------------------
+
+  let thread;
+  function started() {
+    if (thread !== undefined) return thread;
+    const { MessageChannel, Worker } = require("worker_threads");
+    const { port1, port2 } = new MessageChannel();
+    const state = new Int32Array(new SharedArrayBuffer(4));
+    const worker = new Worker(natives.hooksThread, { workerData: { port: port2, state }, transferList: [port2], execArgv: [] });
+    // Nobody waits for its end.
+    worker.unref();
+    thread = { port: port1, state, worker, asked: 0 };
+    if (registered.size === 0) natives.setModuleHooks(asked);
+    return thread;
+  }
+
+  // Asks the thread and waits for its answer.
+  function ask(question, moved = []) {
+    const { receiveMessageOnPort } = require("worker_threads");
+    const { port, state, worker } = started();
+    port.postMessage([++thread.asked, ...question], moved);
+    for (let isOver = false; ;) {
+      const seen = Atomics.load(state, 0);
+      const letter = receiveMessageOnPort(port);
+      if (letter !== undefined) {
+        worker[natives.hooksThread]();
+        const [kind, value] = letter.message;
+        if (kind === "exit") process.exit(value);
+        if (kind) return value;
+        throw require("internal/sent-errors").told(value);
+      }
+      if (isOver) throw fail(Error, "ERR_WORKER_NOT_RUNNING", "The thread of the module hooks has ended");
+      isOver = Atomics.wait(state, 0, seen, 200) === "timed-out" && worker[natives.hooksThread]();
+    }
+  }
+
+  function placeInThread(name, context) {
+    if (thread === undefined) return placeByHost(name, context);
+    const { parentURL, importAttributes, conditions } = context;
+    return { __proto__: null, ...ask(["resolve", `${name}`, { conditions, importAttributes: { ...importAttributes }, parentURL }]) };
+  }
+  function sourceInThread(url, context) {
+    if (thread === undefined) return sourceByHost(url, context);
+    const { format, importAttributes } = context;
+    const result = ask(["load", url, { format, importAttributes: { ...importAttributes } }]);
+    if (result.source == null && result.format === "commonjs") return sourceByHost(url, result);
+    if (result.source == null && result.format !== "builtin") throw wrong("string, array buffer, or typed array", "load", "source", result.source);
+    return { __proto__: null, format: result.format, responseURL: url, source: result.source };
+  }
+
+  function register(name, parentURL = undefined, options = undefined) {
+    if (parentURL !== null && typeof parentURL === "object" && !(parentURL instanceof URL)) [options, parentURL] = [parentURL, parentURL.parentURL];
+    ask(["register", `${name}`, `${parentURL ?? "data:"}`, options?.data], options?.transferList);
   }
 
   // How the host and `commonjs.js` ask.
@@ -174,10 +232,7 @@
     // The main file: `[filename, url, format, text]`.
     main(filename, url, isImport) {
       if (isImport) {
-        const place = run("resolve", url, { parentURL: undefined, importAttributes: { __proto__: null }, conditions: forImport() }, (name) => {
-          const [url, format] = natives.resolveImport(`${name}`, "[main]", undefined);
-          return { __proto__: null, url, format: formatted(url, format), importAttributes: undefined };
-        }, checkedPlace);
+        const place = run("resolve", url, { parentURL: undefined, importAttributes: { __proto__: null }, conditions: forImport() }, placeInThread, checkedPlace);
         const [format, text] = loaded(place.url, { importAttributes: { __proto__: null }, ...place });
         return [natives.urlToPath(place.url) ?? place.url, place.url, format, text];
       }
@@ -187,5 +242,6 @@
     },
   };
 
-  return { registerHooks };
+  const crossing = () => require("internal/messages").cross();
+  return { crossing, isBytes, placeByHost, register, registerHooks, sourceByHost };
 })

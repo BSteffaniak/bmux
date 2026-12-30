@@ -1,0 +1,62 @@
+none !! Error ERR_MODULE_NOT_FOUND Cannot find module 'D/nowhere.mjs' imported from D/thread.mjs
+throws !! RangeError undefined at once
+initialize throws !! RangeError undefined later
+a URL => true
+register second => true
+  initialize ["a",1] false 1
+register => true
+  resolve ./m.mjs conditions,importAttributes,parentURL node,import,module-sync,node-addons {} F/m.mjs module
+  load F/m.mjs module {} module Buffer
+./m.mjs => true
+  resolve ./deep.mjs conditions,importAttributes,parentURL node,import,module-sync,node-addons {} F/deep.mjs module
+  load F/deep.mjs module {} module Buffer
+  resolve ./plain.js conditions,importAttributes,parentURL node,import,module-sync,node-addons {} F/plain.js 
+  load F/plain.js  {} commonjs 
+  resolve ./a.cjs conditions,importAttributes,parentURL node,import,module-sync,node-addons {} F/a.cjs commonjs
+  load F/a.cjs commonjs {} commonjs 
+./deep.mjs => true
+  resolve ./t.mts conditions,importAttributes,parentURL node,import,module-sync,node-addons {} F/t.mts module-typescript
+  load F/t.mts module-typescript {} module-typescript Buffer
+./t.mts => true
+  resolve ./plainm.js conditions,importAttributes,parentURL node,import,module-sync,node-addons {} F/plainm.js 
+  load F/plainm.js  {} module Buffer
+./plainm.js => false
+  resolve node:path conditions,importAttributes,parentURL node,import,module-sync,node-addons {} node:path 
+  load node:path  {} builtin 
+node:path => true
+our:module => true
+our:commonjs => true
+our:bytes => true
+our:typed => true
+./nowhere.mjs !! Error ERR_MODULE_NOT_FOUND Cannot find module 'D/nowhere.mjs' imported from D/thread.mjs
+our:json => [1]
+  resolve ./j.json conditions,importAttributes,parentURL node,import,module-sync,node-addons {"type":"json"} F/j.json json
+  load F/j.json json {"type":"json"} json Buffer
+./j.json => {"json":true}
+  resolve ./m.mjs conditions,importAttributes,parentURL node,import,module-sync,node-addons {} F/m.mjs module
+again => "module"
+  resolve ./m.mjs conditions,importAttributes,parentURL node,import,module-sync,node-addons {} F/m.mjs module
+import.meta.resolve => ["our:x","F/m.mjs","F/nowhere.mjs"]
+aa:nothing !! TypeError ERR_INVALID_RETURN_VALUE Expected an object to be returned from the "./thread_hooks.mjs 'resolve' hook's nextResolve()" function but got undefined.
+aa:5 !! TypeError ERR_INVALID_RETURN_VALUE Expected an object to be returned from the "./thread_hooks.mjs 'resolve' hook's nextResolve()" function but got type number (5).
+aa:empty !! Error ERR_LOADER_CHAIN_INCOMPLETE "./thread_hooks.mjs 'resolve'" did not call the next hook in its chain and did not explicitly signal a short circuit. If this is intentional, include `shortCircuit: true` in the hook's return.
+aa:no-url !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "./thread_hooks.mjs 'resolve'" hook but got undefined.
+aa:url-5 !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "./thread_hooks.mjs 'resolve'" hook but got type number (5).
+aa:no-circuit !! Error ERR_LOADER_CHAIN_INCOMPLETE "./thread_hooks.mjs 'resolve'" did not call the next hook in its chain and did not explicitly signal a short circuit. If this is intentional, include `shortCircuit: true` in the hook's return.
+aa:throws !! RangeError OWN mine 1
+aa:null !! undefined undefined null
+aa:not-url !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "./thread_hooks.mjs 'resolve'" hook but got type string ('no url').
+aa:format-5 !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string to be returned for the "format" from the "./thread_hooks.mjs 'resolve'" hook but got type number (5).
+bb:nothing !! TypeError ERR_INVALID_RETURN_VALUE Expected an object to be returned from the "./thread_hooks.mjs 'load' hook's nextLoad()" function but got undefined.
+bb:empty !! Error ERR_LOADER_CHAIN_INCOMPLETE "./thread_hooks.mjs 'load'" did not call the next hook in its chain and did not explicitly signal a short circuit. If this is intentional, include `shortCircuit: true` in the hook's return.
+bb:no-source !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected string, array buffer, or typed array to be returned for the "source" from the "load" hook but got undefined.
+bb:source-5 !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string, an ArrayBuffer, or a TypedArray to be returned for the "source" from the "./thread_hooks.mjs 'load'" hook but got type number (5).
+bb:no-circuit !! Error ERR_LOADER_CHAIN_INCOMPLETE "./thread_hooks.mjs 'load'" did not call the next hook in its chain and did not explicitly signal a short circuit. If this is intentional, include `shortCircuit: true` in the hook's return.
+bb:format-5 !! TypeError ERR_INVALID_RETURN_PROPERTY_VALUE Expected a string to be returned for the "format" from the "./thread_hooks.mjs 'load'" hook but got type number (5).
+bb:unknown !! RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: nonsense for URL bb:unknown
+bb:no-format !! RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: undefined for URL bb:no-format
+  second ./parting.cjs
+  resolve ./parting.cjs conditions,importAttributes,parentURL node,import,module-sync,node-addons {} F/parting.cjs commonjs
+  load F/parting.cjs commonjs {} commonjs 
+both => {"a":1}
+./m.mjs,./deep.mjs,./plain.js,./a.cjs,./t.mts,./plainm.js,node:path,./j.json,./m.mjs,./m.mjs,./parting.cjs

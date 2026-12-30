@@ -4,8 +4,8 @@
   "use strict";
   const { fail } = require("internal/errors");
   const { cross, kit } = require("internal/messages");
-  const types = require("util/types");
-  const { defineProperty, getOwnPropertyNames, getPrototypeOf } = Object;
+  const { written } = require("internal/sent-errors");
+  const { defineProperty } = Object;
   const threads = natives.threads(), crossing = cross();
 
   const [threadId, threadName, control, half] = threads.own();
@@ -15,34 +15,11 @@
 
   // --- Errors ------------------------------------------------------------------------------------
 
-  const CLASSES = new Set(["Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError", "AggregateError"].map((name) => globalThis[name]));
-  // `[true, name of the class, [name, value, whether it is enumerable]...]` of an error, `[false,
-  // value]` of what can be written down, or a text that shows the rest.
-  function written(error) {
-    const packs = crossing.canSend;
-    if (types.isNativeError(error)) {
-      let Class = getPrototypeOf(error)?.constructor;
-      while (typeof Class === "function" && !CLASSES.has(Class)) Class = getPrototypeOf(Class);
-      const properties = [];
-      for (const name of new Set(["stack", ...getOwnPropertyNames(error)])) {
-        let value;
-        try {
-          value = error[name];
-        } catch {
-          continue;
-        }
-        if (types.isNativeError(value)) properties.push([name, written(value), !!Object.getOwnPropertyDescriptor(error, name)?.enumerable, true]);
-        else if (packs(value)) properties.push([name, value, !!Object.getOwnPropertyDescriptor(error, name)?.enumerable, false]);
-      }
-      return [true, Class?.name ?? "Error", properties];
-    }
-    return packs(error) ? [false, error] : natives.inspect(error);
-  }
   // Tells who started this thread of the error that ends it.
   function failed(error) {
     let told;
     try {
-      told = written(error);
+      told = written(error, crossing.canSend);
     } catch {
       told = "an error that cannot be shown";
     }

@@ -4,6 +4,7 @@
   "use strict";
   const { lacking, lazily, refusing } = require("internal/stand-ins");
   const { fail, invalidType, invalidValue } = require("internal/errors");
+  const { told } = require("internal/sent-errors");
   const EventEmitter = require("events");
   const { defineProperty, entries } = Object;
 
@@ -22,8 +23,13 @@
   // The sizes that `resourceLimits` has, in this order.
   const SIZES = ["maxYoungGenerationSizeMb", "maxOldGenerationSizeMb", "codeRangeSizeMb", "stackSizeMb"];
 
+  // The file of the thread that has module hooks, and the name of a method that prints what it
+  // printed by now and says whether it has ended.
+  const HOOKS = natives.hooksThread = Symbol("module hooks");
+
   // What to run of the first argument: `[how, text, address, name in argv]`.
   function program(file, options) {
+    if (file === HOOKS) return [3, "", "", "[module hooks]"];
     if (options.eval) {
       if (typeof file !== "string") throw invalidValue("options.eval", options.eval, "must be false when 'filename' is not a string");
       return [1, file, "", "[worker eval]"];
@@ -58,17 +64,6 @@
     return all;
   }
 
-  // The error that a thread told (`written` in internal/worker.js).
-  function told(error) {
-    if (typeof error === "string") return { [Symbol.for("nodejs.util.inspect.custom")]: () => error };
-    if (!error[0]) return error[1];
-    const Class = globalThis[error[1]] ?? Error;
-    const made = Class === AggregateError ? new Class([]) : new Class();
-    for (const [name, value, enumerable, isError] of error[2]) {
-      defineProperty(made, name, { value: isError ? told(value) : value, writable: true, enumerable, configurable: true });
-    }
-    return made;
-  }
   // The error of a report for people, if the thread ended before it could tell one.
   function reported(report) {
     const [, name, message] = /^(?:Uncaught )?(?:\(in promise\) )?(\w*Error): (.*)$/m.exec(report) ?? [];
@@ -155,7 +150,7 @@
         });
       }
       for (const at of [0, 1]) if (!this.#isPiped[at]) this.#output(at);
-      process.nextTick(() => { process.emit("worker", this); });
+      if (file !== HOOKS) process.nextTick(() => { process.emit("worker", this); });
     }
 
     #input(chunk) {
@@ -172,8 +167,8 @@
       return stream;
     }
     #hear() {
-      const letter = natives.threads().receive(this.#control);
-      if (!letter || this.#id === undefined) return;
+      const letter = this.#id !== undefined && natives.threads().receive(this.#control);
+      if (!letter) return false;
       const [kind] = letter;
       if (kind === PARCEL) {
         const [type, error] = letter[1];
@@ -185,6 +180,7 @@
         if (this.#outputs[at] !== undefined) this.#outputs[at].push(chunk);
         else process[at === 0 ? "stdout" : "stderr"].write(chunk);
       }
+      return true;
     }
     #end(code, why, more) {
       natives.closePort(this.#id);
@@ -206,6 +202,10 @@
       }
     }
 
+    [HOOKS]() {
+      while (this.#hear());
+      return natives.threads().hasEnded(this.#life);
+    }
     postMessage(...args) { this.#port.postMessage(...args); }
     terminate(callback = undefined) {
       if (typeof callback === "function") {

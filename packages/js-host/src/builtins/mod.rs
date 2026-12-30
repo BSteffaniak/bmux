@@ -165,6 +165,14 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/module-hooks",
         include_str!("internal/module-hooks.js"),
     ),
+    (
+        "internal/hooks-thread",
+        include_str!("internal/hooks-thread.js"),
+    ),
+    (
+        "internal/sent-errors",
+        include_str!("internal/sent-errors.js"),
+    ),
     ("internal/watching", include_str!("internal/watching.js")),
     ("internal/webcrypto", include_str!("internal/webcrypto.js")),
     (
