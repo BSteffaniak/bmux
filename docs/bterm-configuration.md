@@ -598,9 +598,25 @@ session used last is chosen already, so Enter goes on where you left off.
 - A saved session is brought back by this build's server: its panes return where
   they were, with shells in their folders. It stays saved for the build that
   saved it, and is only brought back once that build's server has stopped.
+- A running session of another build can move to this one: `ctrl r`, and again to
+  confirm. That ends the other build's server and the programs in **all** its
+  sessions; their panes then open again here, with shells in their folders.
 - "Always do this" does the same at every launch, without the screen: go on in the
   session used last, bring back the one saved last, or start a new one. When that
   is not possible, the screen is there again.
+
+| Key | What it does |
+| --- | --- |
+| arrows | choose another session |
+| letters | find a session by its name, folder or programs |
+| `enter` | go into the chosen one |
+| `ctrl a` | always do this |
+| `ctrl r` | move a running session of another build to this one |
+| `tab` | another scene |
+
+The mouse can choose, go in and turn "always" on, and assistive technology reads
+and presses what is shown. Holding `space` looks closer at the chosen session.
+Where the system asks for less motion, the scenes stand still.
 
 `bterm --start-screen` shows it however that was set. `--session`, `--runtime`,
 `--runtime-root`, slots and sandboxes name what to open, so nothing is asked.
