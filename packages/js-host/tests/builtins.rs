@@ -75,7 +75,7 @@ fn what_is_missing_says_so() {
 #[test]
 fn what_cannot_act_yet_says_so() {
     let refused = run(r#"
-        const http = require("http"), net = require("net"), dns = require("dns");
+        const http = require("http"), net = require("net");
         const { createHook } = require("async_hooks");
         const attempt = (act) => {
             try { act(); console.log("nothing"); } catch (error) {
@@ -85,20 +85,15 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => new net.Socket({ fd: 1 }));
         attempt(() => new (require("tls").TLSSocket)().renegotiate());
         attempt(() => require("tls").createServer().getTicketKeys());
-        attempt(() => dns.reverse("127.0.0.1", () => {}));
-        attempt(() => new dns.Resolver().resolve4("localhost", () => {}));
         attempt(() => createHook({}).enable());
         const socket = new net.Socket();
         socket.on("error", (error) => console.log("error", error.message));
         socket.write("x");
-        dns.promises.resolve4("localhost").catch((error) => console.log("rejected", error.message));
     "#);
     let expected = [
         "net.Socket with fd or onread",
         "tls.TLSSocket.renegotiate",
         "tls.Server.getTicketKeys",
-        "dns.reverse",
-        "dns.Resolver.resolve4",
         "async_hooks.AsyncHook.enable",
     ];
     let lines: Vec<_> = refused.out.lines().collect();
@@ -107,13 +102,7 @@ fn what_cannot_act_yet_says_so() {
         .map(|name| format!("ERR_METHOD_NOT_IMPLEMENTED {name}"))
         .collect();
     assert_eq!(lines[..expected.len()], expected, "{}", refused.err);
-    assert_eq!(
-        lines[expected.len()..],
-        [
-            "error Socket is closed",
-            "rejected Node's dns.promises.resolve4() is not available in bmux js",
-        ]
-    );
+    assert_eq!(lines[expected.len()..], ["error Socket is closed"]);
 
     let extended = run(r#"
         const { builtinModules } = require("module");

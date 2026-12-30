@@ -10,11 +10,13 @@ pub mod datagrams;
 mod disk;
 pub mod exchange;
 pub mod files;
+pub mod names;
 pub mod network;
 pub mod os;
 #[cfg(windows)]
 mod pipes;
 pub mod replies;
+pub mod resolving;
 pub mod serve;
 pub mod signals;
 #[cfg(unix)]
@@ -34,7 +36,7 @@ mod worker;
 use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -46,6 +48,7 @@ use datagrams::{Berth, Datagrams, Group, Options, Sending, Setting};
 use exchange::Rules;
 use files::OpenFiles;
 use network::{Network, Times};
+use resolving::{Asking, Settings};
 use serve::{Secure, Server};
 use signals::Signals;
 use sockets::{Found, Listener, Listening, Sockets, Spot};
@@ -502,6 +505,27 @@ impl Machine {
         Ok(Task::on_open(move || {
             Ok(sockets::addresses(&host).map_err(|error| sockets::why_no_address(&error)))
         }))
+    }
+
+    /// What asks servers for names. Needs [`Need::Network`].
+    pub fn asking(&self) -> Result<Asking, Failure> {
+        self.need(Need::Network)?;
+        Ok(Asking(self.sockets()?.clone()))
+    }
+
+    /// What the system says of the servers that it asks for names. Needs [`Need::Network`]: they
+    /// tell where this computer is.
+    pub fn name_servers(&self) -> Result<Settings, Denied> {
+        self.need(Need::Network)?;
+        Ok(resolving::settings())
+    }
+
+    /// The names that the system's own list has for an address, if it is there. Needs
+    /// [`Need::Network`], as looking up names does, and no more: it is not the script that says
+    /// what is read.
+    pub fn listed_names(&self, address: IpAddr) -> Result<Task<Option<Vec<String>>>, Failure> {
+        self.need(Need::Network)?;
+        Ok(Task::on_open(move || Ok(resolving::listed(address))))
     }
 
     /// The way to the socket at `path`. Needs [`Need::Network`], and [`Need::Read`] and

@@ -78,7 +78,7 @@ A module that cannot be parsed is an error whose message says where.
 ## Node's modules
 
 There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
-`dgram`, `diagnostics_channel`, `domain`, `events`, `fs`, `module`, `os`, `path`, `process`,
+`dgram`, `diagnostics_channel`, `dns`, `dns/promises`, `domain`, `events`, `fs`, `module`, `os`, `path`, `process`,
 `punycode`, `querystring`, `readline`, `readline/promises`, `stream`, `stream/consumers`, `stream/promises`,
 `stream/web`, `string_decoder`, `sys`, `test`, `test/reporters`, `timers`, `timers/promises`, `tty`,
 `url`, `util`, `vm`, `worker_threads` and
@@ -91,7 +91,7 @@ so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
-act yet: `cluster`, `dns`, `dns/promises`, `http2`, `inspector`,
+act yet: `cluster`, `http2`, `inspector`,
 `inspector/promises`, `perf_hooks`, `repl`, `sea`, `trace_events`, `v8` and
 `wasi`.
 [Their list](#modules-that-cannot-act-yet) says what works.
@@ -139,6 +139,24 @@ What else differs from Node:
 **`diagnostics_channel`**
 
 - `inspect` of a channel shows no `_index`.
+
+**`dns`**
+
+- `lookup` asks the system, which tells why it knows no address only in words: each error but
+  `EAI_AGAIN` is `ENOTFOUND`. `hints` change nothing. `lookupService` throws.
+- The `resolve` functions and `reverse` ask the servers of `/etc/resolv.conf` (of its options,
+  only `timeout` counts, as in Node), on Windows those of the networks that are up, or those of
+  `setServers`. On macOS, servers that are only for some names (as a VPN has them) are not known.
+- `reverse` looks into the system's hosts file first. As in Node, the first name there is left
+  out: with `127.0.0.1 localhost` it is an empty array.
+- Each question has a socket of its own, with a port and a number that are random; at most 64 are
+  out at the same time. An answer counts only from the server that was asked, and with the same
+  question; one that is too long for a datagram is fetched over TCP. Nothing checks signatures
+  (DNSSEC), as in Node.
+- Names in answers can hold any byte: `\` is before what means something else, and before the
+  three digits of what is no plain character. The texts of `resolveTxt`, `resolveNaptr` and
+  `resolveCaa` are as they came, one character for each byte.
+- `setServers` refuses a port of 0 or above 65535; Node ends or takes another one.
 
 **`Error`**
 
@@ -562,12 +580,8 @@ terminal that a worker set to raw mode is put right when the worker ends.
 
 These have the names of Node's, their constants, and classes that programs can
 extend. What would really act, also most classes when an object is made, throws
-`ERR_METHOD_NOT_IMPLEMENTED` and names the function; functions of `dns/promises`
-reject with it. This works:
+`ERR_METHOD_NOT_IMPLEMENTED` and names the function. This works:
 
-- **`dns`**: `lookup`, `setDefaultResultOrder` and `Resolver` objects. The system
-  tells why it knows no address only in words, so each error but `EAI_AGAIN` is
-  `ENOTFOUND`; `hints` change nothing.
 - **`http2`**: `constants` and `getDefaultSettings`.
 - **`perf_hooks`**: `performance` with marks, measures and `PerformanceObserver`s of the two. Nothing
   else is recorded, and `supportedEntryTypes` says so. There is no `nodeTiming`, and `timerify`
@@ -622,7 +636,7 @@ model.
 | --------------- | ---------------------------------------------------------------------------- |
 | `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir`, what `fs` reads |
 | `write`         | what `fs` changes                                                            |
-| `network`       | `fetch`, connections of `net` and `http`, sending with `dgram`, looking up names but `localhost` |
+| `network`       | `fetch`, connections of `net` and `http`, sending with `dgram`, asking for names (`localhost` is free for `dns.lookup`) |
 | `listen`        | servers of `net` and `http`, `bind` of `dgram`: each port, or all            |
 | `child_process` | programs of `child_process`, `process.kill` of others, `os.setPriority`      |
 | `worker`        | `Worker` of `worker_threads`                                                |

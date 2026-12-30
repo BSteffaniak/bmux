@@ -1,15 +1,35 @@
-// Node's `dns/promises`. What it cannot look up yet rejects.
+// Node's `dns/promises`.
 (function (natives, require) {
   "use strict";
-  const { lacking, refusing } = require("internal/stand-ins");
+  const { refusing } = require("internal/stand-ins");
+  const { wantString } = require("internal/errors");
+  const { ResolverBase, KINDS, kAsk, chosen, codes, current, reversed, setServers } = require("internal/resolver");
   const dns = require("dns");
-  const NAMES = "resolve resolve4 resolve6 resolveAny resolveCaa resolveCname resolveMx resolveNaptr resolveNs resolvePtr resolveSoa resolveSrv resolveTlsa resolveTxt reverse";
 
-  class Resolver { cancel() {} }
-  lacking(Resolver, "dns.promises.Resolver", NAMES, true);
-  lacking(Resolver, "dns.promises.Resolver", "getServers setServers setLocalAddress");
+  const promised = (resolver, method, name, ttl, asked) => new Promise((resolve, reject) => {
+    resolver[kAsk](method, name, ttl, (error, result) => (error ? reject(error) : resolve(result)), asked);
+  });
 
-  const { getDefaultResultOrder, setDefaultResultOrder } = dns;
+  class Resolver extends ResolverBase {}
+  for (const method of Object.keys(KINDS)) {
+    Object.defineProperty(Resolver.prototype, method, {
+      value: {
+        [method](name, options) {
+          wantString(name, "name");
+          return promised(this, method, name, Boolean(options?.ttl));
+        },
+      }[method], writable: true, configurable: true,
+    });
+  }
+  Object.assign(Resolver.prototype, {
+    reverse(address) {
+      wantString(address, "name");
+      return promised(this, "reverse", address, false, reversed(address));
+    },
+    resolve(name, type = "A") { return Resolver.prototype[chosen(type)].call(this, name); },
+  });
+
+  const { getDefaultResultOrder, setDefaultResultOrder, getServers } = dns;
   function lookup(hostname, options) {
     return new Promise((resolve, reject) => {
       dns.lookup(hostname, options, (error, address, family) => {
@@ -18,10 +38,11 @@
       });
     });
   }
-  const exports = { Resolver, lookup, getDefaultResultOrder, setDefaultResultOrder };
-  for (const name of `lookupService ${NAMES}`.split(" ")) exports[name] = refusing(`dns.promises.${name}`, true);
-  for (const name of Object.keys(dns)) {
-    if (name !== "promises" && typeof dns[name] === "string") exports[name] = dns[name];
+  const functions = {};
+  for (const method of [...Object.keys(KINDS), "resolve", "reverse"]) {
+    functions[method] = { [method](...args) { return Resolver.prototype[method].apply(current(), args); } }[method];
   }
-  return exports;
+  return {
+    Resolver, lookup, lookupService: refusing("dns.promises.lookupService", true), ...functions, getServers, setServers, getDefaultResultOrder, setDefaultResultOrder, ...codes,
+  };
 })

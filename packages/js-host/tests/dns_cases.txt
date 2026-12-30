@@ -1,0 +1,495 @@
+const dns = require("dns"), dgram = require("dgram"), net = require("net"), log = console.log;
+const show = (error) => [error.name, error.code, error.syscall ?? "", error.hostname ?? "", error.message].join(" | ");
+const short = (n) => Buffer.from([n >> 8, n & 255]), long = (n) => Buffer.concat([short(n >>> 16), short(n & 65535)]);
+const text = (value) => Buffer.concat([Buffer.from([Buffer.byteLength(value)]), Buffer.from(value)]);
+const name = (value) => Buffer.concat([...value.split(".").filter(Boolean).map(text), Buffer.from([0])]);
+const TYPES = { A: 1, NS: 2, CNAME: 5, SOA: 6, PTR: 12, MX: 15, TXT: 16, AAAA: 28, SRV: 33, NAPTR: 35, TLSA: 52, CAA: 257 };
+const record = (owner, type, ttl, data) => Buffer.concat([name(owner), short(TYPES[type]), short(1), long(ttl), short(data.length), data]);
+// The name that is asked for.
+const asked = (message) => {
+  const parts = [];
+  for (let at = 12; message[at]; at += message[at] + 1) parts.push(message.toString("latin1", at + 1, at + 1 + message[at]));
+  return parts.join(".");
+};
+const reply = (message, records, flags = 0x8180) =>
+  Buffer.concat([message.subarray(0, 2), short(flags), short(1), short(records.length), long(0), message.subarray(12), ...records]);
+const open = [];
+// A server on this computer. `answer(message, send, from)` gives records or sends something itself.
+const serve = async (answer) => {
+  const server = dgram.createSocket("udp4");
+  server.count = 0;
+  server.on("message", (message, from) => {
+    server.count++;
+    const send = (bytes) => server.send(bytes, from.port, from.address);
+    const records = answer(message, send, from);
+    if (records) send(reply(message, records));
+  });
+  await new Promise((done) => server.bind(0, "127.0.0.1", done));
+  open.push(server);
+  return server;
+};
+const ask = (resolver, method, ...args) => new Promise((done) => {
+  try {
+    resolver[method](...args, (error, ...found) => { log(method, ...args, error ? show(error) : found); done(); });
+  } catch (error) { log(method, ...args, "throws", show(error)); done(); }
+});
+const resolver = (servers, options = { timeout: 20000, tries: 1 }) => {
+  const made = new dns.Resolver(options);
+  made.setServers(servers.map((server) => `127.0.0.1:${server.address().port}`));
+  return made;
+};
+const run = (program) => program().finally(() => { for (const one of open) one.close(); });
+const ALL = ["resolve4", "resolve6", "resolveMx", "resolveTxt", "resolveSrv", "resolveNaptr", "resolveSoa", "resolveNs", "resolveCname", "resolvePtr", "resolveCaa", "resolveTlsa", "resolveAny"];
+### all kinds of records
+run(async () => {
+  const soa = Buffer.concat([name("ns.example.com"), name("host.example.com"), long(4e9), long(2), long(3), long(4), long(5)]);
+  const records = {
+    A: [Buffer.from([1, 2, 3, 4]), Buffer.from([5, 6, 7, 8])],
+    AAAA: [Buffer.from("20010db8000000000000000000000001", "hex")],
+    MX: [Buffer.concat([short(10), name("mail.example.com")]), Buffer.concat([short(0), name("")])],
+    TXT: [Buffer.concat([text("a"), text("béc")]), text("x")],
+    SRV: [Buffer.concat([short(1), short(2), short(3), name("srv.example.com")])],
+    NAPTR: [Buffer.concat([short(1), short(2), text("s"), text("SIP"), text("re"), name("rep.example.com")])],
+    SOA: [soa], NS: [name("ns1.example.com"), name("ns2.example.com")], CNAME: [name("real.example.com")], PTR: [name("host.example.com")],
+    CAA: [Buffer.concat([Buffer.from([128]), text("issue"), Buffer.from("ca.example.com")]), Buffer.concat([Buffer.from([0]), text("other"), Buffer.from([200, 65])])],
+    TLSA: [Buffer.from([3, 1, 1, 9, 8, 7])],
+  };
+  const server = await serve((message) => {
+    const type = message.readUInt16BE(message.length - 4);
+    return Object.keys(TYPES).filter((kind) => TYPES[kind] === type || (type === 255 && kind !== "CNAME" && kind !== "TLSA"))
+      .flatMap((kind) => records[kind].map((data, i) => record(asked(message), kind, 100 + i, data)));
+  });
+  const one = resolver([server]);
+  for (const method of ALL) await ask(one, method, "example.com");
+  await ask(one, "resolve4", "example.com", { ttl: true });
+  await ask(one, "resolve6", "example.com", { ttl: true });
+  await ask(one, "resolve", "example.com");
+  await ask(one, "resolve", "example.com", "MX");
+  await ask(one, "resolve", "example.com", "TXT");
+});
+---
+resolve4 example.com [ [ '1.2.3.4', '5.6.7.8' ] ]
+resolve6 example.com [ [ '2001:db8::1' ] ]
+resolveMx example.com [
+  [
+    { exchange: 'mail.example.com', priority: 10, type: 'MX' },
+    { exchange: '', priority: 0, type: 'MX' }
+  ]
+]
+resolveTxt example.com [ [ [ 'a', 'bÃ©c' ], [ 'x' ] ] ]
+resolveSrv example.com [
+  [
+    {
+      name: 'srv.example.com',
+      port: 3,
+      priority: 1,
+      weight: 2,
+      type: 'SRV'
+    }
+  ]
+]
+resolveNaptr example.com [
+  [
+    {
+      flags: 's',
+      service: 'SIP',
+      regexp: 're',
+      replacement: 'rep.example.com',
+      order: 1,
+      preference: 2,
+      type: undefined
+    }
+  ]
+]
+resolveSoa example.com [
+  {
+    nsname: 'ns.example.com',
+    hostmaster: 'host.example.com',
+    serial: 4000000000,
+    refresh: 2,
+    retry: 3,
+    expire: 4,
+    minttl: 5,
+    type: undefined
+  }
+]
+resolveNs example.com [ [ 'ns1.example.com', 'ns2.example.com' ] ]
+resolveCname example.com [ [ 'real.example.com' ] ]
+resolvePtr example.com [ [ 'host.example.com' ] ]
+resolveCaa example.com [
+  [
+    { critical: 128, type: 'CAA', issue: 'ca.example.com' },
+    { critical: 0, type: 'CAA', other: 'ÈA' }
+  ]
+]
+resolveTlsa example.com [ [ { certUsage: 3, selector: 1, match: 1, data: [ArrayBuffer] } ] ]
+resolveAny example.com [
+  [
+    { address: '1.2.3.4', ttl: 100, type: 'A' },
+    { address: '5.6.7.8', ttl: 101, type: 'A' },
+    { address: '2001:db8::1', ttl: 100, type: 'AAAA' },
+    { exchange: 'mail.example.com', priority: 10, type: 'MX' },
+    { exchange: '', priority: 0, type: 'MX' },
+    { value: 'ns1.example.com', type: 'NS' },
+    { value: 'ns2.example.com', type: 'NS' },
+    { entries: [Array], type: 'TXT' },
+    { entries: [Array], type: 'TXT' },
+    {
+      name: 'srv.example.com',
+      port: 3,
+      priority: 1,
+      weight: 2,
+      type: 'SRV'
+    },
+    { value: 'host.example.com', type: 'PTR' },
+    {
+      flags: 's',
+      service: 'SIP',
+      regexp: 're',
+      replacement: 'rep.example.com',
+      order: 1,
+      preference: 2,
+      type: 'NAPTR'
+    },
+    {
+      nsname: 'ns.example.com',
+      hostmaster: 'host.example.com',
+      serial: 4000000000,
+      refresh: 2,
+      retry: 3,
+      expire: 4,
+      minttl: 5,
+      type: 'SOA'
+    },
+    { critical: 128, type: 'CAA', issue: 'ca.example.com' },
+    { critical: 0, type: 'CAA', other: 'ÈA' }
+  ]
+]
+resolve4 example.com { ttl: true } [
+  [
+    { address: '1.2.3.4', ttl: 100 },
+    { address: '5.6.7.8', ttl: 101 }
+  ]
+]
+resolve6 example.com { ttl: true } [ [ { address: '2001:db8::1', ttl: 100 } ] ]
+resolve example.com [ [ '1.2.3.4', '5.6.7.8' ] ]
+resolve example.com MX [
+  [
+    { exchange: 'mail.example.com', priority: 10, type: 'MX' },
+    { exchange: '', priority: 0, type: 'MX' }
+  ]
+]
+resolve example.com TXT [ [ [ 'a', 'bÃ©c' ], [ 'x' ] ] ]
+### what is asked
+run(async () => {
+  const server = await serve((message) => {
+    log(message.subarray(2).toString("hex"));
+    return [record(asked(message), "A", 1, Buffer.from([1, 2, 3, 4]))];
+  });
+  const one = resolver([server]);
+  for (const name of ["MiXed.com", "bücher.example", "a\\.b.com", "", "localhost", "x.", "1.2.3.4", "under_score.com", "*.x"]) await ask(one, "resolve4", name);
+  for (const name of ["a..b", "a b.com", `${"x".repeat(64)}.com`, "a\\"]) await ask(one, "resolve4", name);
+});
+---
+01000001000000000000056d6978656403636f6d0000010001
+resolve4 MiXed.com [ [ '1.2.3.4' ] ]
+010000010000000000000d786e2d2d62636865722d6b7661076578616d706c650000010001
+resolve4 bücher.example [ [ '1.2.3.4' ] ]
+0100000100000000000003612e6203636f6d0000010001
+resolve4 a\.b.com [ [ '1.2.3.4' ] ]
+010000010000000000000000010001
+resolve4  [ [ '1.2.3.4' ] ]
+01000001000000000000096c6f63616c686f73740000010001
+resolve4 localhost [ [ '1.2.3.4' ] ]
+0100000100000000000001780000010001
+resolve4 x. [ [ '1.2.3.4' ] ]
+0100000100000000000001310132013301340000010001
+resolve4 1.2.3.4 [ [ '1.2.3.4' ] ]
+010000010000000000000b756e6465725f73636f726503636f6d0000010001
+resolve4 under_score.com [ [ '1.2.3.4' ] ]
+01000001000000000000012a01780000010001
+resolve4 *.x [ [ '1.2.3.4' ] ]
+resolve4 a..b Error | EBADNAME | queryA | a..b | queryA EBADNAME a..b
+resolve4 a b.com Error | EBADNAME | queryA | a b.com | queryA EBADNAME a b.com
+resolve4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.com Error | EBADNAME | queryA | xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.com | queryA EBADNAME xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.com
+resolve4 a\ Error | EBADNAME | queryA | a\ | queryA EBADNAME a\
+### the name of an address
+run(async () => {
+  const server = await serve((message) => {
+    log(asked(message));
+    return [record(asked(message), "PTR", 1, name("one.example")), record(asked(message), "PTR", 1, name("two.example"))];
+  });
+  const one = resolver([server]);
+  for (const address of ["1.2.3.4", "2001:db8::1", "2001:DB8:1:2:3:4:5:6", "::", "1::", "::ffff:1.2.3.4", "nope", "1.2.3"]) await ask(one, "reverse", address);
+});
+---
+4.3.2.1.in-addr.arpa
+reverse 1.2.3.4 [ [ 'one.example', 'two.example' ] ]
+1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa
+reverse 2001:db8::1 [ [ 'one.example', 'two.example' ] ]
+6.0.0.0.5.0.0.0.4.0.0.0.3.0.0.0.2.0.0.0.1.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa
+reverse 2001:DB8:1:2:3:4:5:6 [ [ 'one.example', 'two.example' ] ]
+0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa
+reverse :: [ [ 'one.example', 'two.example' ] ]
+0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.ip6.arpa
+reverse 1:: [ [ 'one.example', 'two.example' ] ]
+4.0.3.0.2.0.1.0.f.f.f.f.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa
+reverse ::ffff:1.2.3.4 [ [ 'one.example', 'two.example' ] ]
+reverse nope throws Error | EINVAL | getHostByAddr | nope | getHostByAddr EINVAL nope
+reverse 1.2.3 throws Error | EINVAL | getHostByAddr | 1.2.3 | getHostByAddr EINVAL 1.2.3
+### names with what means something else
+run(async () => {
+  const bytes = (from, count) => Buffer.from(Array.from({ length: count }, (_, i) => from + i));
+  const server = await serve((message) => [record(asked(message), "PTR", 1, Buffer.concat([
+    Buffer.from([63]), bytes(32, 63), Buffer.from([33]), bytes(95, 33), Buffer.from([4]), Buffer.from([0, 9, 200, 255]), Buffer.from([0]),
+  ]))]);
+  await ask(resolver([server]), "resolvePtr", "x");
+});
+---
+resolvePtr x [
+  [
+    ' !\\"#\\$%&\'\\(\\)*+,-\\./0123456789:\\;<=>?\\@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^._`abcdefghijklmnopqrstuvwxyz{|}~\\127.\\000\\009\\200\\255'
+  ]
+]
+### what servers say went wrong
+run(async () => {
+  const server = await serve((message, send) => send(reply(message, [], 0x8180 | Number(asked(message)[1]))));
+  const one = resolver([server]);
+  for (const code of [0, 1, 2, 3, 4, 5, 6, 9]) await ask(one, "resolve4", `c${code}.com`);
+  await ask(one, "resolveAny", "c0");
+  await ask(one, "reverse", "3.3.3.3");
+});
+---
+resolve4 c0.com Error | ENODATA | queryA | c0.com | queryA ENODATA c0.com
+resolve4 c1.com Error | EFORMERR | queryA | c1.com | queryA EFORMERR c1.com
+resolve4 c2.com Error | ESERVFAIL | queryA | c2.com | queryA ESERVFAIL c2.com
+resolve4 c3.com Error | ENOTFOUND | queryA | c3.com | queryA ENOTFOUND c3.com
+resolve4 c4.com Error | ENOTIMP | queryA | c4.com | queryA ENOTIMP c4.com
+resolve4 c5.com Error | EREFUSED | queryA | c5.com | queryA EREFUSED c5.com
+resolve4 c6.com Error | ENODATA | queryA | c6.com | queryA ENODATA c6.com
+resolve4 c9.com Error | ENODATA | queryA | c9.com | queryA ENODATA c9.com
+resolveAny c0 Error | ENODATA | queryAny | c0 | queryAny ENODATA c0
+reverse 3.3.3.3 Error | ENOTFOUND | getHostByAddr | 3.3.3.3 | getHostByAddr ENOTFOUND 3.3.3.3
+### answers with other records
+run(async () => {
+  const server = await serve((message) => [record(asked(message), "CNAME", 50, name("other.com")), record("other.com", "CNAME", 50, name("last.com"))]);
+  const one = resolver([server]);
+  for (const method of ALL.slice(0, -1)) await ask(one, method, "x.com");
+  const second = await serve((message) => [record(asked(message), "CNAME", 50, name("other.com")), record("other.com", "A", 10, Buffer.from([9, 9, 9, 9])), record("other.com", "TXT", 10, text("t"))]);
+  await ask(resolver([second]), "resolve4", "x.com", { ttl: true });
+  await ask(resolver([second]), "resolveTxt", "x.com");
+});
+---
+resolve4 x.com [ [] ]
+resolve6 x.com [ [] ]
+resolveMx x.com [ [] ]
+resolveTxt x.com [ [] ]
+resolveSrv x.com [ [] ]
+resolveNaptr x.com [ [] ]
+resolveSoa x.com Error | EBADRESP | querySoa | x.com | querySoa EBADRESP x.com
+resolveNs x.com Error | ENODATA | queryNs | x.com | queryNs ENODATA x.com
+resolveCname x.com [ [ 'other.com' ] ]
+resolvePtr x.com Error | ENODATA | queryPtr | x.com | queryPtr ENODATA x.com
+resolveCaa x.com [ [] ]
+resolveTlsa x.com [ [] ]
+resolve4 x.com { ttl: true } [ [ { address: '9.9.9.9', ttl: 10 } ] ]
+resolveTxt x.com [ [ [ 't' ] ] ]
+### wrong answers
+run(async () => {
+  const wrong = {
+    short: (message) => [record("x", "A", 1, Buffer.from([1, 2, 3]))], empty: (message) => [record("x", "TXT", 1, Buffer.alloc(0))],
+    text: () => [record("x", "TXT", 1, Buffer.from([5, 65]))],
+    itself: (message) => [Buffer.concat([short(0xc000 | message.length), short(1), short(1), long(5), short(4), long(1)])],
+    lies: (message, send) => send(Buffer.concat([reply(message, []).subarray(0, 6), short(5), long(0), message.subarray(12)])),
+    garbage: (message, send) => send(Buffer.from([message[0], message[1], 1, 2, 3])),
+    tag: () => [record("x", "CAA", 1, Buffer.concat([Buffer.from([0]), text(""), Buffer.from("v")]))],
+  };
+  const server = await serve((message, send, from) => wrong[asked(message)](message, send, from));
+  for (const name of Object.keys(wrong)) await ask(resolver([server]), name === "tag" ? "resolveCaa" : name === "empty" || name === "text" ? "resolveTxt" : "resolve4", name);
+});
+---
+resolve4 short Error | EBADRESP | queryA | short | queryA EBADRESP short
+resolveTxt empty Error | EBADRESP | queryTxt | empty | queryTxt EBADRESP empty
+resolveTxt text Error | EBADRESP | queryTxt | text | queryTxt EBADRESP text
+resolve4 itself Error | EBADRESP | queryA | itself | queryA EBADRESP itself
+resolve4 lies Error | EBADRESP | queryA | lies | queryA EBADRESP lies
+resolve4 garbage Error | EBADRESP | queryA | garbage | queryA EBADRESP garbage
+resolveCaa tag Error | EBADRESP | queryCaa | tag | queryCaa EBADRESP tag
+### answers that nobody asked for
+run(async () => {
+  const address = (last) => record("x", "A", 1, Buffer.from([10, 0, 0, last]));
+  const stranger = await serve(() => undefined);
+  const server = await serve((message, send, from) => {
+    stranger.send(reply(message, [address(1)]), from.port, from.address);
+    const other = Buffer.from(message);
+    other[1] ^= 1;
+    send(reply(other, [address(2)]));
+    const question = Buffer.from(message);
+    question[13] ^= 1;
+    send(reply(question, [address(3)]));
+    setTimeout(() => send(reply(message, [address(4)])), 30);
+  });
+  await ask(resolver([server]), "resolve4", "abc.com");
+});
+---
+resolve4 abc.com [ [ '10.0.0.4' ] ]
+### an answer that is too long for a datagram
+run(async () => {
+  const server = await serve((message, send) => send(reply(message, [], 0x8380)));
+  const long = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.on("data", (data) => {
+      const message = data.subarray(2), all = reply(message, Array.from({ length: 300 }, (_, i) => record(asked(message), "TXT", 1, text(`${i} ${"y".repeat(100)}`))));
+      // In pieces.
+      const whole = Buffer.concat([short(all.length), all]);
+      socket.write(whole.subarray(0, 1));
+      setTimeout(() => socket.write(whole.subarray(1, 1000)), 5);
+      setTimeout(() => socket.end(whole.subarray(1000)), 10);
+    });
+  });
+  // (A port that is free for both kinds.)
+  await new Promise((done, failed) => { long.on("error", failed); long.listen(server.address().port, "127.0.0.1", done); });
+  const found = await new Promise((done) => resolver([server]).resolveTxt("long.com", (error, all) => done(all)));
+  log(found.length, found[299][0].length, found[299][0].slice(0, 6));
+  await new Promise((done) => long.close(done));
+  await ask(resolver([server]), "resolveTxt", "long.com");
+});
+---
+300 104 299 yy
+resolveTxt long.com Error | ECONNREFUSED | queryTxt | long.com | queryTxt ECONNREFUSED long.com
+### several servers
+run(async () => {
+  const address = (message) => [record(asked(message), "A", 1, Buffer.from([7, 7, 7, 7]))];
+  const good = await serve(address), silent = await serve(() => undefined), unsure = await serve((message, send) => send(reply(message, [], 0x8182)));
+  await ask(resolver([silent, good], { timeout: 1000, tries: 5 }), "resolve4", "a.com");
+  await ask(resolver([unsure, good]), "resolve4", "a.com");
+  log(unsure.count);
+  await ask(resolver([silent], { timeout: 20, tries: 2 }), "resolve4", "a.com");
+  const gone = await serve(address), port = gone.address().port;
+  open.pop().close();
+  const last = new dns.Resolver({ timeout: 20000, tries: 1 });
+  last.setServers([`127.0.0.1:${port}`]);
+  await ask(last, "resolve4", "a.com");
+});
+---
+resolve4 a.com [ [ '7.7.7.7' ] ]
+resolve4 a.com Error | ESERVFAIL | queryA | a.com | queryA ESERVFAIL a.com
+1
+resolve4 a.com Error | ETIMEOUT | queryA | a.com | queryA ETIMEOUT a.com
+resolve4 a.com Error | ECONNREFUSED | queryA | a.com | queryA ECONNREFUSED a.com
+### calling off
+run(async () => {
+  const silent = await serve(() => undefined), one = resolver([silent]);
+  one.resolve4("a.com", (error) => log(show(error)));
+  one.resolveMx("b.com", (error) => log(show(error)));
+  try { one.setServers(["1.1.1.1"]); } catch (error) { log(show(error)); }
+  one.cancel();
+  await new Promise(setImmediate);
+  one.setServers(["1.1.1.1"]);
+  log(one.getServers());
+});
+---
+Error | ERR_DNS_SET_SERVERS_FAILED |  |  | c-ares failed to set servers: "There are pending queries." [[ '1.1.1.1' ]]
+Error | ECANCELLED | queryA | a.com | queryA ECANCELLED a.com
+Error | ECANCELLED | queryMx | b.com | queryMx ECANCELLED b.com
+[ '1.1.1.1' ]
+### servers
+const one = new dns.Resolver();
+for (const servers of [["1.2.3.4"], ["1.2.3.4:53"], ["[::1]:5353"], ["::1"], ["[::1]"], ["1.2.3.4:5", "[::2]:53"], [], ["name"], [5], 5, undefined, ["1.2.3.4:x"], ["[1::1"], [""]]) {
+  try { one.setServers(servers); log(servers, one.getServers()); } catch (error) { log(servers, show(error)); }
+}
+dns.setServers(["9.9.9.9", "1.1.1.1:99"]);
+log(dns.getServers(), dns.promises.getServers(), new dns.Resolver().getServers().length > 0);
+---
+[ '1.2.3.4' ] [ '1.2.3.4' ]
+[ '1.2.3.4:53' ] [ '1.2.3.4' ]
+[ '[::1]:5353' ] [ '[::1]:5353' ]
+[ '::1' ] [ '::1' ]
+[ '[::1]' ] [ '::1' ]
+[ '1.2.3.4:5', '[::2]:53' ] [ '1.2.3.4:5', '::2' ]
+[] []
+[ 'name' ] TypeError | ERR_INVALID_IP_ADDRESS |  |  | Invalid IP address: name
+[ 5 ] TypeError | ERR_INVALID_ARG_TYPE |  |  | The "servers[0]" argument must be of type string. Received type number (5)
+5 TypeError | ERR_INVALID_ARG_TYPE |  |  | The "servers" argument must be an instance of Array. Received type number (5)
+undefined TypeError | ERR_INVALID_ARG_TYPE |  |  | The "servers" argument must be an instance of Array. Received undefined
+[ '1.2.3.4:x' ] TypeError | ERR_INVALID_IP_ADDRESS |  |  | Invalid IP address: 1.2.3.4:x
+[ '[1::1' ] TypeError | ERR_INVALID_IP_ADDRESS |  |  | Invalid IP address: [1::1
+[ '' ] TypeError | ERR_INVALID_IP_ADDRESS |  |  | Invalid IP address: 
+[ '9.9.9.9', '1.1.1.1:99' ] [ '9.9.9.9', '1.1.1.1:99' ] true
+### options and arguments
+for (const options of [{ timeout: -2 }, { timeout: "a" }, { timeout: 1.5 }, { tries: 0 }, { tries: "a" }, { maxTimeout: -1 }, { timeout: -1, tries: 3, maxTimeout: 5 }, null, 5, undefined]) {
+  try { new dns.Resolver(options); log("made"); } catch (error) { log(show(error)); }
+}
+const one = new dns.Resolver();
+for (const args of [["1.2.3.4"], ["1.2.3.4", "::1"], ["::1", "1.2.3.4"], ["::1"], ["x"], [5], ["::1", "::1"], ["1.1.1.1", "1.1.1.1"], [], ["1.1.1.1", 5]]) {
+  try { log(...args, one.setLocalAddress(...args)); } catch (error) { log(...args, show(error)); }
+}
+for (const act of [() => one.resolve4("x"), () => one.resolve4(5, () => {}), () => one.resolve("x"), () => one.resolve("x", "A"), () => one.resolve("x", null, () => {}), () => one.resolve("x", "BAD", () => {}),
+  () => one.resolve("x", 5, () => {}), () => one.reverse(5, () => {}), () => one.reverse("1.2.3.4"), () => dns.promises.resolve4(5), () => dns.promises.resolve("x", 5), () => dns.resolveMx("x")]) {
+  try { act(); log("done"); } catch (error) { log(show(error)); }
+}
+const names = (Class) => Object.getOwnPropertyNames(Class.prototype).sort().join();
+log(names(dns.Resolver));
+log(names(dns.promises.Resolver) === names(dns.Resolver), dns.promises === require("dns/promises"));
+---
+RangeError | ERR_OUT_OF_RANGE |  |  | The value of "options.timeout" is out of range. It must be >= -1 && <= 2147483647. Received -2
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "options.timeout" property must be of type number. Received type string ('a')
+RangeError | ERR_OUT_OF_RANGE |  |  | The value of "options.timeout" is out of range. It must be an integer. Received 1.5
+RangeError | ERR_OUT_OF_RANGE |  |  | The value of "options.tries" is out of range. It must be >= 1 && <= 2147483647. Received 0
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "options.tries" property must be of type number. Received type string ('a')
+RangeError | ERR_OUT_OF_RANGE |  |  | The value of "options.maxTimeout" is out of range. It must be >= 0 && <= 4294967295. Received -1
+made
+made
+made
+made
+1.2.3.4 undefined
+1.2.3.4 ::1 undefined
+::1 1.2.3.4 undefined
+::1 undefined
+x TypeError | ERR_INVALID_ARG_VALUE |  |  | Invalid IP address.
+5 TypeError | ERR_INVALID_ARG_TYPE |  |  | The "ipv4" argument must be of type string. Received type number (5)
+::1 ::1 TypeError | ERR_INVALID_ARG_VALUE |  |  | Cannot specify two IPv6 addresses.
+1.1.1.1 1.1.1.1 TypeError | ERR_INVALID_ARG_VALUE |  |  | Cannot specify two IPv4 addresses.
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "ipv4" argument must be of type string. Received undefined
+1.1.1.1 5 TypeError | ERR_INVALID_ARG_TYPE |  |  | The "ipv6" argument must be of type string. Received type number (5)
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "callback" argument must be of type function. Received undefined
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "name" argument must be of type string. Received type number (5)
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "rrtype" argument must be of type string. Received undefined
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "callback" argument must be of type function. Received undefined
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "rrtype" argument must be of type string. Received null
+TypeError | ERR_INVALID_ARG_VALUE |  |  | The argument 'rrtype' is invalid. Received 'BAD'
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "rrtype" argument must be of type string. Received type number (5)
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "name" argument must be of type string. Received type number (5)
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "callback" argument must be of type function. Received undefined
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "name" argument must be of type string. Received type number (5)
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "rrtype" argument must be of type string. Received type number (5)
+TypeError | ERR_INVALID_ARG_TYPE |  |  | The "callback" argument must be of type function. Received undefined
+constructor,resolve,resolve4,resolve6,resolveAny,resolveCaa,resolveCname,resolveMx,resolveNaptr,resolveNs,resolvePtr,resolveSoa,resolveSrv,resolveTlsa,resolveTxt,reverse
+true true
+### promises, and the functions of the module
+run(async () => {
+  const server = await serve((message) => (asked(message) === "none" ? [] : [record(asked(message), "A", 5, Buffer.from([1, 1, 1, 1]))]));
+  const one = new dns.promises.Resolver();
+  one.setServers([`127.0.0.1:${server.address().port}`]);
+  log(await one.resolve4("a.com"), await one.resolve4("a.com", { ttl: true }), await one.resolve("a.com"), await one.resolve("a.com", "A"));
+  for (const act of [() => one.resolveMx("none"), () => one.resolve4("a..b"), () => one.reverse("1.2.3.4")]) await act().then(log, (error) => log(show(error)));
+  dns.setServers(one.getServers());
+  log(await dns.promises.resolve4("b.com"), await new Promise((done) => dns.resolve4("c.com", (error, found) => done(found))));
+  log(await require("util").promisify(dns.resolve4)("d.com"));
+});
+---
+[ '1.1.1.1' ] [ { address: '1.1.1.1', ttl: 5 } ] [ '1.1.1.1' ] [ '1.1.1.1' ]
+Error | ENODATA | queryMx | none | queryMx ENODATA none
+Error | EBADNAME | queryA | a..b | queryA EBADNAME a..b
+Error | ENODATA | getHostByAddr | 1.2.3.4 | getHostByAddr ENODATA 1.2.3.4
+[ '1.1.1.1' ] [ '1.1.1.1' ]
+[ '1.1.1.1' ]
+### many at once
+run(async () => {
+  const server = await serve((message) => [record("x", "TXT", 1, text(asked(message)))]);
+  const one = resolver([server], { timeout: 5000, tries: 4 });
+  const found = await Promise.all(Array.from({ length: 300 }, (_, i) => new Promise((done) => one.resolveTxt(`n${i}`, (error, all) => done(all?.[0][0] === `n${i}`)))));
+  log(found.length, found.every(Boolean));
+});
+---
+300 true

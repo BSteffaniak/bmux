@@ -198,6 +198,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
         define_servers(define);
         super::serve::define(define);
         super::datagrams::define(define, state);
+        super::resolving::define(define);
         // A handle for one connection, which closes when it is gone.
         define.now("socket", |rt, state, _| match state.machine.connecting() {
             Ok(sockets) => Ok(state.held.add(rt, Rc::new(sockets.socket()))),

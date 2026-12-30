@@ -62,6 +62,92 @@ pub const fn network_name(_scope: u32) -> Option<String> {
     None
 }
 
+/// The addresses of the servers for names: of the networks that are up, the preferred ones first.
+#[cfg(windows)]
+pub fn name_servers() -> Vec<String> {
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST,
+        GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    /// How often a list that grew meanwhile is asked for again.
+    const ATTEMPTS: usize = 5;
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut size: u32 = 16 * 1024;
+    for _ in 0..ATTEMPTS {
+        // (Numbers of 8 bytes, as its entries need to be aligned.)
+        let mut room = vec![0_u64; usize::try_from(size).unwrap_or(0).div_ceil(8)];
+        let first = room.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        // SAFETY: the buffer is as long as it says, and aligned for what is written.
+        let result = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_UNSPEC),
+                flags,
+                std::ptr::null(),
+                first,
+                &raw mut size,
+            )
+        };
+        if result == ERROR_BUFFER_OVERFLOW {
+            continue;
+        }
+        if result != ERROR_SUCCESS {
+            return Vec::new();
+        }
+        let mut found: Vec<(u32, String)> = Vec::new();
+        let mut at = first.cast_const();
+        // SAFETY: the system made this list in the buffer, which stays until the end of the loop;
+        // each entry leads to the next, the last to none.
+        while let Some(adapter) = unsafe { at.as_ref() } {
+            at = adapter.Next;
+            if adapter.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            let mut server = adapter.FirstDnsServerAddress.cast_const();
+            // SAFETY: the same for this list.
+            while let Some(one) = unsafe { server.as_ref() } {
+                server = one.Next;
+                let address = one.Address;
+                // SAFETY: it is an address with its length, in the same buffer.
+                let address = unsafe {
+                    socket2::SockAddr::try_init(|storage, length| {
+                        let given = address.iSockaddrLength.min(*length);
+                        std::ptr::copy_nonoverlapping(
+                            address.lpSockaddr.cast::<u8>(),
+                            storage.cast::<u8>(),
+                            usize::try_from(given).unwrap_or(0),
+                        );
+                        *length = given;
+                        Ok(())
+                    })
+                };
+                let Some(address) = address.ok().and_then(|((), address)| address.as_socket())
+                else {
+                    continue;
+                };
+                // (`fec0::/10` is what networks without a server have there.)
+                if matches!(address.ip(), IpAddr::V6(ip) if ip.segments()[0] & 0xffc0 == 0xfec0) {
+                    continue;
+                }
+                let metric = if address.is_ipv4() {
+                    adapter.Ipv4Metric
+                } else {
+                    adapter.Ipv6Metric
+                };
+                let shown = super::datagrams::shown(&address);
+                if !found.iter().any(|(_, other)| *other == shown) {
+                    found.push((metric, shown));
+                }
+            }
+        }
+        found.sort_by_key(|(metric, _)| *metric);
+        return found.into_iter().map(|(_, server)| server).collect();
+    }
+    Vec::new()
+}
+
 /// Memory in bytes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Memory {

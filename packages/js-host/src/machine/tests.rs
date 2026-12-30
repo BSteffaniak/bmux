@@ -138,8 +138,10 @@ fn needed(name: &str) -> Need {
     match name {
         "kill" | "set_priority" | "spawn" => Need::ChildProcess,
         "start_thread" => Need::Worker,
-        "network" | "connecting" | "look_up" | "way" | "sending" | "connect_datagrams"
-        | "set_datagrams" | "join_group" => Need::Network,
+        "network" | "connecting" | "look_up" | "way" | "asking" | "listed_names"
+        | "name_servers" | "sending" | "connect_datagrams" | "set_datagrams" | "join_group" => {
+            Need::Network
+        }
         "datagrams" | "listen" | "serve" => Need::Listen,
         "make_directory" | "make_directories" | "remove_directory" | "remove_file"
         | "remove_all" | "symbolic_link" | "change" => Need::Write,
@@ -288,6 +290,12 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
         ("network", why(machine.network(false))),
         ("connecting", why(machine.connecting())),
         ("look_up", why(machine.look_up("a.invalid".to_string()))),
+        ("asking", why(machine.asking())),
+        (
+            "listed_names",
+            why(machine.listed_names([127, 0, 0, 1].into())),
+        ),
+        ("name_servers", machine.name_servers().unwrap_err()),
         ("listen", why(listen(machine, 0))),
         ("datagrams", why(open_datagrams(machine, bound(0)))),
         ("serve", why(serve(machine, 0))),
@@ -508,6 +516,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "network.rs",
             "os.rs",
             "pipes.rs",
+            "resolving.rs",
             "serve.rs",
             "signals.rs",
             "socket_files.rs",

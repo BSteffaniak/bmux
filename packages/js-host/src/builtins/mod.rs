@@ -14,6 +14,7 @@ pub mod files;
 mod natives;
 mod network;
 mod ports;
+mod resolving;
 mod serve;
 mod sockets;
 pub mod terminals;
@@ -122,6 +123,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/keys", include_str!("internal/keys.js")),
     ("internal/lines", include_str!("internal/lines.js")),
     ("internal/look-up", include_str!("internal/look-up.js")),
+    ("internal/resolver", include_str!("internal/resolver.js")),
     ("internal/messages", include_str!("internal/messages.js")),
     (
         "internal/parse-args",
