@@ -1,0 +1,268 @@
+### what programs ask of modules that cannot act
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+const EE = require("events");
+console.log("# inspector");
+const inspector = require("inspector"), later = require("inspector/promises"), session = new inspector.Session();
+told(() => [inspector.url(), inspector.close(), inspector.console.log("x"), Object.keys(inspector).sort().join()]);
+told(() => Object.keys(inspector.console).sort().join());
+told(() => Object.keys(inspector.Network).sort().join());
+told(() => inspector.waitForDebugger());
+told(() => session.post("Runtime.enable"));
+told(() => session.disconnect());
+told(() => session.connectToMainThread());
+told(() => [session instanceof EE, later.Session === inspector.Session, new later.Session() instanceof inspector.Session]);
+console.log("# trace_events");
+const { createTracing, getEnabledCategories } = require("trace_events");
+for (const options of [undefined, {}, { categories: [] }, { categories: "a" }, { categories: [1] }]) told(() => createTracing(options));
+const tracing = createTracing({ categories: ["node", "v8"] });
+told(() => [tracing, tracing.enabled, tracing.categories, tracing.disable(), getEnabledCategories()]);
+console.log("# cluster");
+const cluster = require("cluster");
+told(() => [cluster.isPrimary, cluster.isMaster, cluster.isWorker, cluster.worker, cluster.workers, cluster.settings, cluster.schedulingPolicy, cluster instanceof EE]);
+told(() => [cluster.setupMaster === cluster.setupPrimary, cluster.Worker.prototype instanceof EE, new cluster.Worker({ id: 3 }), cluster.Worker() instanceof cluster.Worker]);
+cluster.on("setup", (settings) => console.log("setup", settings === cluster.settings));
+told(() => cluster.setupPrimary({ exec: "a.js", silent: true, more: 1 }));
+told(() => [Object.keys(cluster.settings), cluster.settings.exec, cluster.settings.silent, cluster.settings.args, cluster.settings.more]);
+told(() => cluster.disconnect(() => console.log("disconnected")));
+console.log("# dgram, sea");
+const dgram = require("dgram"), sea = require("node:sea");
+for (const type of [undefined, "udp5", { type: 4 }]) told(() => dgram.createSocket(type));
+told(() => dgram.Socket.prototype instanceof EE);
+told(() => sea.isSea());
+for (const name of ["getAsset", "getRawAsset", "getAssetAsBlob", "getAssetKeys"]) for (const key of ["a", 5]) told(() => sea[name](key));
+---
+# inspector
+[
+  undefined,
+  undefined,
+  undefined,
+  'DOMStorage,Network,NetworkResources,Session,close,console,open,url,waitForDebugger'
+]
+assert,clear,context,count,countReset,debug,dir,dirxml,error,group,groupCollapsed,groupEnd,info,log,profile,profileEnd,table,time,timeEnd,timeLog,timeStamp,trace,warn
+dataReceived,dataSent,loadingFailed,loadingFinished,requestWillBeSent,responseReceived,webSocketClosed,webSocketCreated,webSocketHandshakeResponseReceived
+Error ERR_INSPECTOR_NOT_ACTIVE Inspector is not active
+Error ERR_INSPECTOR_NOT_CONNECTED Session is not connected
+undefined
+Error ERR_INSPECTOR_NOT_WORKER Current thread is not a worker
+[ true, false, true ]
+# trace_events
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "options.categories" property must be an instance of Array. Received undefined
+TypeError ERR_TRACE_EVENTS_CATEGORY_REQUIRED At least one category is required
+TypeError ERR_INVALID_ARG_TYPE The "options.categories" property must be an instance of Array. Received type string ('a')
+TypeError ERR_INVALID_ARG_TYPE The "options.categories[0]" property must be of type string. Received type number (1)
+[
+  Tracing { enabled: false, categories: 'node,v8' },
+  false,
+  'node,v8',
+  undefined,
+  undefined
+]
+# cluster
+[ true, true, false, undefined, {}, {}, 2, true ]
+[
+  true,
+  true,
+  Worker {
+    _events: [Object: null prototype] {},
+    _eventsCount: 0,
+    _maxListeners: undefined,
+    exitedAfterDisconnect: undefined,
+    state: 'none',
+    id: 3,
+    Symbol(shapeMode): false,
+    Symbol(kCapture): false
+  },
+  true
+]
+undefined
+[
+  [ 'args', 'exec', 'execArgv', 'silent', 'more' ],
+  'a.js',
+  true,
+  [],
+  1
+]
+undefined
+# dgram, sea
+TypeError ERR_SOCKET_BAD_TYPE Bad socket type specified. Valid types are: udp4, udp6
+TypeError ERR_SOCKET_BAD_TYPE Bad socket type specified. Valid types are: udp4, udp6
+TypeError ERR_SOCKET_BAD_TYPE Bad socket type specified. Valid types are: udp4, udp6
+true
+false
+Error ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION Operation cannot be invoked when not in a single-executable application
+TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string. Received type number (5)
+Error ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION Operation cannot be invoked when not in a single-executable application
+TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string. Received type number (5)
+Error ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION Operation cannot be invoked when not in a single-executable application
+TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string. Received type number (5)
+Error ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION Operation cannot be invoked when not in a single-executable application
+Error ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION Operation cannot be invoked when not in a single-executable application
+setup true
+disconnected
+### what repl has beside a prompt
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+const repl = require("repl");
+for (const code of ["1+1", "{ a: 1 }", "1+", "if (", "'", "(", "await 1", "let a; let a", "return", "}", "/*", "", "a b"]) told(() => [code, repl.isValidSyntax(code)]);
+told(() => { const e = new repl.Recoverable(new SyntaxError("x")); return [e.name, e.message, e.err.message, e instanceof SyntaxError, e.constructor.name, Object.keys(e)]; });
+told(() => [repl.writer({ a: [1, { b: { c: { d: 1 } } }] }), Object.keys(repl.writer.options)]);
+repl.writer.options.depth = 0;
+told(() => repl.writer({ a: { b: 1 } }));
+told(() => [repl.REPL_MODE_SLOPPY, repl.REPL_MODE_STRICT, Object.keys(repl).sort(), repl.REPLServer.prototype instanceof require("readline").Interface]);
+---
+[ '1+1', true ]
+[ '{ a: 1 }', true ]
+[ '1+', false ]
+[ 'if (', false ]
+[ "'", false ]
+[ '(', false ]
+[ 'await 1', true ]
+[ 'let a; let a', false ]
+[ 'return', false ]
+[ '}', false ]
+[ '/*', false ]
+[ '', true ]
+[ 'a b', false ]
+[ 'SyntaxError', '', 'x', true, 'Recoverable', [ 'err' ] ]
+[
+  '{ a: [ 1, { b: [Object] } ] }',
+  [
+    'showHidden',
+    'depth',
+    'colors',
+    'customInspect',
+    'showProxy',
+    'maxArrayLength',
+    'maxStringLength',
+    'breakLength',
+    'compact',
+    'sorted',
+    'getters',
+    'numericSeparator'
+  ]
+]
+{ a: [Object] }
+[
+  Symbol(repl-sloppy),
+  Symbol(repl-strict),
+  [
+    'REPLServer',
+    'REPL_MODE_SLOPPY',
+    'REPL_MODE_STRICT',
+    'Recoverable',
+    'isValidSyntax',
+    'start',
+    'writer'
+  ],
+  true
+]
+### modules under old names
+const stream = require("stream"), http = require("http"), tls = require("tls");
+for (const [name, of] of [["_stream_readable", stream.Readable], ["_stream_writable", stream.Writable], ["_stream_duplex", stream.Duplex], ["_stream_transform", stream.Transform], ["_stream_passthrough", stream.PassThrough]]) console.log(name, require(name) === of);
+for (const [name, of, names] of [["_http_agent", http, "Agent globalAgent"], ["_http_client", http, "ClientRequest"], ["_http_incoming", http, "IncomingMessage"], ["_http_outgoing", http, "OutgoingMessage validateHeaderName validateHeaderValue"], ["_http_server", http, "STATUS_CODES Server ServerResponse"], ["_tls_wrap", tls, "Server TLSSocket connect createServer"], ["_tls_common", tls, "SecureContext createSecureContext"]]) {
+  const old = require(name);
+  console.log(name, names.split(" ").every((one) => old[one] !== undefined && old[one] === of[one]));
+}
+http.globalAgent = new http.Agent();
+console.log(require("_http_agent").globalAgent === http.globalAgent, require("_stream_wrap").name);
+const common = require("_http_common");
+console.log(common.methods.join(), JSON.stringify(common.CRLF), common.chunkExpression, common.continueExpression, common.isLenient());
+console.log(["a b", "ab", ""].map(common._checkIsHttpToken), ["a\n", "a", "\u0100"].map(common._checkInvalidHeaderChar));
+const { translatePeerCertificate } = require("_tls_common");
+console.log(translatePeerCertificate(null), translatePeerCertificate({ subject: "a", infoAccess: "OCSP - URI:http://x\nCA Issuers - URI:http://y\nCA Issuers - URI:z" }));
+---
+_stream_readable true
+_stream_writable true
+_stream_duplex true
+_stream_transform true
+_stream_passthrough true
+_http_agent true
+_http_client true
+_http_incoming true
+_http_outgoing true
+_http_server true
+_tls_wrap true
+_tls_common true
+true JSStreamSocket
+DELETE,GET,HEAD,POST,PUT,CONNECT,OPTIONS,TRACE,COPY,LOCK,MKCOL,MOVE,PROPFIND,PROPPATCH,SEARCH,UNLOCK,BIND,REBIND,UNBIND,ACL,REPORT,MKACTIVITY,CHECKOUT,MERGE,M-SEARCH,NOTIFY,SUBSCRIBE,UNSUBSCRIBE,PATCH,PURGE,MKCALENDAR,LINK,UNLINK,SOURCE,QUERY "\r\n" /(?:^|\W)chunked(?:$|\W)/i /(?:^|\W)100-continue(?:$|\W)/i false
+[ false, true, false ] [ true, false, true ]
+null {
+  subject: 'a',
+  infoAccess: [Object: null prototype] {
+    'OCSP - URI': [ 'http://x' ],
+    'CA Issuers - URI': [ 'http://y', 'z' ]
+  }
+}
+### what a program used
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+const used = process.resourceUsage();
+console.log(Object.keys(used).join(), Object.values(used).every((one) => Number.isSafeInteger(one) && one >= 0), used.userCPUTime > 0, used.maxRSS > 1000 && used.maxRSS < 1e7);
+let sum = 0;
+for (let i = 0; i < 3e5; i++) sum += Math.sqrt(i);
+const after = process.resourceUsage(), { user, system } = process.cpuUsage();
+console.log(after.userCPUTime + after.systemCPUTime > used.userCPUTime + used.systemCPUTime, after.maxRSS >= used.maxRSS, user >= after.userCPUTime, system >= after.systemCPUTime);
+const thread = process.threadCpuUsage(), since = process.cpuUsage(process.cpuUsage());
+console.log(thread.user > 0, thread.system >= 0, since.user < 1e6, since.system < 1e6);
+for (const wrong of [1, {}, { user: 1 }, { user: 1, system: -1 }]) told(() => process.cpuUsage(wrong));
+---
+userCPUTime,systemCPUTime,maxRSS,sharedMemorySize,unsharedDataSize,unsharedStackSize,minorPageFault,majorPageFault,swappedOut,fsRead,fsWrite,ipcSent,ipcReceived,signalsCount,voluntaryContextSwitches,involuntaryContextSwitches true true true
+true true true true
+true true true true
+TypeError ERR_INVALID_ARG_TYPE The "prevValue" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "prevValue.user" property must be of type number. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "prevValue.system" property must be of type number. Received undefined
+RangeError ERR_INVALID_ARG_VALUE The property 'prevValue.system' is invalid. Received -1
+### reports of a program
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+const { report } = process;
+for (const name of ["compact", "excludeNetwork", "excludeEnv", "directory", "filename", "signal", "reportOnFatalError", "reportOnSignal", "reportOnUncaughtException"]) {
+  told(() => [name, report[name]]);
+  told(() => { report[name] = 5; });
+}
+told(() => { report.signal = "SIGX"; });
+told(() => { report.reportOnSignal = false; });
+for (const wrong of [() => report.getReport("x"), () => report.writeReport(5), () => report.writeReport("a", "x")]) told(wrong);
+const all = report.getReport(), { header } = all;
+console.log(header.reportVersion, header.event, header.trigger, header.filename, header.processId === process.pid, header.threadId, header.cwd === process.cwd(), header.nodejsVersion, header.wordSize, header.arch === process.arch, header.platform === process.platform);
+console.log(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(header.dumpEventTime), typeof header.dumpEventTimeStamp, header.commandLine[0] === process.argv[0]);
+console.log(header.cpus.length === require("os").cpus().length, Object.keys(header.cpus[0]).join(), Object.keys(header.networkInterfaces[0] ?? { name: 1, internal: 1, mac: 1, address: 1, netmask: 1, family: 1 }).slice(0, 6).join(), header.host === require("os").hostname());
+console.log(process.platform !== "linux" || (/^2\.\d+$/.test(header.glibcVersionRuntime) && all.sharedObjects.some((file) => /libc\.so/.test(file))));
+console.log(all.javascriptStack.message, all.javascriptStack.stack.length > 0, all.javascriptStack.errorProperties);
+console.log(all.javascriptHeap.usedMemory > 0, all.resourceUsage.rss > 1e6, all.resourceUsage.maxRss > 1e6, typeof all.environmentVariables);
+const own = report.getReport(Object.assign(new TypeError("mine"), { code: "X", n: 5 })).javascriptStack;
+console.log(own.message, own.errorProperties);
+report.excludeEnv = report.excludeNetwork = true;
+const less = report.getReport();
+console.log(less.environmentVariables, less.header.networkInterfaces);
+---
+[ 'compact', false ]
+TypeError ERR_INVALID_ARG_TYPE The "compact" argument must be of type boolean. Received type number (5)
+[ 'excludeNetwork', false ]
+TypeError ERR_INVALID_ARG_TYPE The "excludeNetwork" argument must be of type boolean. Received type number (5)
+[ 'excludeEnv', false ]
+TypeError ERR_INVALID_ARG_TYPE The "excludeEnv" argument must be of type boolean. Received type number (5)
+[ 'directory', '' ]
+TypeError ERR_INVALID_ARG_TYPE The "directory" argument must be of type string. Received type number (5)
+[ 'filename', '' ]
+TypeError ERR_INVALID_ARG_TYPE The "filename" argument must be of type string. Received type number (5)
+[ 'signal', 'SIGUSR2' ]
+TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be of type string. Received type number (5)
+[ 'reportOnFatalError', false ]
+TypeError ERR_INVALID_ARG_TYPE The "trigger" argument must be of type boolean. Received type number (5)
+[ 'reportOnSignal', false ]
+TypeError ERR_INVALID_ARG_TYPE The "trigger" argument must be of type boolean. Received type number (5)
+[ 'reportOnUncaughtException', false ]
+TypeError ERR_INVALID_ARG_TYPE The "trigger" argument must be of type boolean. Received type number (5)
+TypeError ERR_UNKNOWN_SIGNAL Unknown signal: SIGX
+undefined
+TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type object. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "file" argument must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type object. Received type string ('x')
+5 JavaScript API GetReport null true 0 true v24.18.0 64 true true
+true string true
+true model,speed,user,nice,sys,idle,irq name,internal,mac,address,netmask,family true
+true
+Error [ERR_SYNTHETIC]: JavaScript Callstack true { code: 'ERR_SYNTHETIC' }
+true true true object
+TypeError: mine { code: 'X', n: '5' }
+undefined undefined

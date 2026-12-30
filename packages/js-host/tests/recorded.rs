@@ -30,6 +30,16 @@ fn a_console_of_its_own_prints_as_in_node() {
 }
 
 #[test]
+fn domains_get_the_errors_that_node_gives_them() {
+    check_all(include_str!("domain_cases.txt"));
+}
+
+#[test]
+fn modules_that_cannot_act_answer_as_in_node() {
+    check_all(include_str!("stand_ins_cases.txt"));
+}
+
+#[test]
 fn marks_and_measures_are_as_in_node() {
     check_all(include_str!("performance_cases.txt"));
 }

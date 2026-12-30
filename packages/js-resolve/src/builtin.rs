@@ -72,8 +72,9 @@ pub const NAMES: &[&str] = &[
     "zlib",
 ];
 
-/// Those that need `node:`, since packages have these names too.
-pub const WITH_SCHEME: &[&str] = &["sea", "sqlite", "test", "test/reporters"];
+/// Those that need `node:`, since packages have these names too. `sqlite` is not here, as nothing
+/// here can open a database: who tries it takes a package if that fails.
+pub const WITH_SCHEME: &[&str] = &["sea", "test", "test/reporters"];
 
 /// Whether `name` alone is one of Node's modules.
 pub fn is_builtin(name: &str) -> bool {

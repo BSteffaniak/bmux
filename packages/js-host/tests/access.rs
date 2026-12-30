@@ -220,6 +220,47 @@ fn what_is_missing_is_missing_in_a_restricted_run_too() {
 }
 
 #[test]
+fn reports_tell_no_more_than_the_run_may_learn() {
+    let tree = Tree::new("report", &[]);
+    let main = tree.0.join("p/main.js");
+    let code = format!(
+        "{SHOW}process.env.SECRET = 'xyz';
+        const {{ report }} = process, all = report.getReport();
+        console.log(all.environmentVariables, typeof all.header.networkInterfaces, typeof all.sharedObjects);
+        console.log(JSON.stringify(all).includes('xyz'), typeof all.header.glibcVersionRuntime === (process.platform === 'linux' ? 'string' : 'undefined'));
+        show(() => report.writeReport('r.json'));
+        report.excludeEnv = false;
+        console.log(report.getReport().environmentVariables);"
+    );
+    let denied = "false true\nERR_ACCESS_DENIED FileSystemWrite /T/p/r.json\n\
+        '/T/p/r.json' may not be changed in this restricted run. To open it: --allow-fs-write=/T/p\n\
+        undefined\n";
+    assert_eq!(
+        tree.out(&code, &["p"]),
+        format!("undefined undefined undefined\n{denied}")
+    );
+    // Each permission opens its part.
+    let some = Access::Restricted(Permissions {
+        read: vec![Place::Everywhere],
+        network: true,
+        ..Permissions::default()
+    });
+    let run = tree.shown(run_restricted(&main, some));
+    let objects = if cfg!(target_os = "linux") {
+        "object"
+    } else {
+        "undefined"
+    };
+    assert_eq!(run.out, format!("undefined object {objects}\n{denied}"));
+    std::fs::write(
+        &main,
+        "console.log(typeof process.report.getReport().environmentVariables);",
+    )
+    .unwrap();
+    assert_eq!(run_restricted(&main, Access::Open).out, "object\n");
+}
+
+#[test]
 fn imports_need_read_access() {
     let tree = Tree::new("imports", PACKAGES);
     let code = "for (const name of ['./esm.mjs', '../out/m.js', 'dep'])

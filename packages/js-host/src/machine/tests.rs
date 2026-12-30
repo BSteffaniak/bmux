@@ -441,6 +441,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "sockets.rs",
             "terminal.rs",
             "trust.rs",
+            "usage.rs",
             "watch.rs",
             "wire.rs",
             "worker.rs"

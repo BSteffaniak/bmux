@@ -543,5 +543,5 @@
     });
   }
 
-  return { TLSSocket, Server, SecureContext, createSecureContext, convertALPNProtocols, checkServerIdentity, connect, prepare, securityOf, pick, dress, adopt, failure };
+  return { TLSSocket, Server, SecureContext, createSecureContext, convertALPNProtocols, checkServerIdentity, connect, prepare, securityOf, pick, dress, adopt, failure, JSStreamSocket };
 })

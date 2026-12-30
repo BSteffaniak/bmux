@@ -323,22 +323,6 @@ pub const fn umask(_mask: Option<u32>) -> u32 {
     0
 }
 
-/// The processor time of this process, in seconds.
-#[cfg(unix)]
-pub fn cpu_time() -> f64 {
-    let time = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
-    #[allow(clippy::cast_precision_loss)] // Fine for a time.
-    let seconds = time.tv_sec as f64;
-    #[allow(clippy::cast_precision_loss)] // As above.
-    let nanoseconds = time.tv_nsec as f64;
-    nanoseconds.mul_add(1e-9, seconds)
-}
-
-#[cfg(not(unix))]
-pub const fn cpu_time() -> f64 {
-    0.0
-}
-
 /// Sends a signal, or asks whether that would be possible if it is 0. The error is the system's
 /// number, below zero.
 #[cfg(unix)]

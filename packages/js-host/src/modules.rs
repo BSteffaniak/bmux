@@ -275,13 +275,20 @@ impl State {
         files.search(specifier, || self.resolver.require(specifier, from))
     }
 
+    /// The module of Node that `specifier` names, or that there is none with that name.
+    fn find_builtin(&self, specifier: &str) -> Option<Result<Resolved, Error>> {
+        match self.resolver.require(specifier, &self.directory) {
+            Ok(found @ Resolved::Builtin(_)) => Some(Ok(found)),
+            Err(error) if error.code == ErrorCode::UnknownBuiltin => Some(Err(error)),
+            _ => None,
+        }
+    }
+
     fn find(&self, specifier: &str, referrer: &str) -> Result<Resolved, Error> {
         // A module in a URL is nowhere: it knows Node's modules and whole URLs.
         if referrer.starts_with(DATA) {
-            if let Ok(found @ Resolved::Builtin(_)) =
-                self.resolver.require(specifier, &self.directory)
-            {
-                return Ok(found);
+            if let Some(found) = self.find_builtin(specifier) {
+                return found;
             }
             if !specifier.starts_with("file:") {
                 return Err(Error {
@@ -305,10 +312,9 @@ impl State {
         // Node's modules are the same from everywhere, also where there is no working directory.
         let is_other = |base: &Url| base.protocol() != "file:";
         if base.as_ref().is_none_or(is_other)
-            && let Ok(found @ Resolved::Builtin(_)) =
-                self.resolver.require(specifier, &self.directory)
+            && let Some(found) = self.find_builtin(specifier)
         {
-            return Ok(found);
+            return found;
         }
         let base = base.ok_or_else(|| Error {
             code: ErrorCode::ModuleNotFound,

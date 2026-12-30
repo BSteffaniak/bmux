@@ -12,6 +12,10 @@
   return lazily({
     ...recorder,
     constants,
+    eventLoopUtilization: recorder.performance.eventLoopUtilization,
     PerformanceResourceTiming: closed("perf_hooks.PerformanceResourceTiming", recorder.PerformanceEntry),
-  }, { createHistogram: () => require("internal/histogram").createHistogram });
+  }, {
+    createHistogram: () => require("internal/histogram").createHistogram,
+    monitorEventLoopDelay: () => require("internal/histogram").monitorEventLoopDelay,
+  });
 })

@@ -170,5 +170,35 @@
     return new RecordableHistogram(secret, Number(lowest), Number(highest), figures);
   }
 
-  return { createHistogram };
+  // Of the times between the calls of a timer: whatever they are above its own is delay.
+  class ELDHistogram extends Histogram {
+    #resolution;
+    #timer;
+    constructor(by, resolution) {
+      super(by, 1, 3.6e12, 3);
+      this.#resolution = resolution;
+    }
+    enable() {
+      if (this.#timer !== undefined) return false;
+      this.reset();
+      this.#timer = setInterval(() => this._delta(), this.#resolution).unref();
+      return true;
+    }
+    disable() {
+      if (this.#timer === undefined) return false;
+      clearInterval(this.#timer);
+      this.#timer = undefined;
+      return true;
+    }
+    [Symbol.dispose]() { this.disable(); }
+  }
+
+  function monitorEventLoopDelay(options = {}) {
+    wantObject(options, "options");
+    const { resolution = 10 } = options;
+    wantInteger(resolution, "options.resolution", 1);
+    return new ELDHistogram(secret, resolution);
+  }
+
+  return { createHistogram, monitorEventLoopDelay };
 })

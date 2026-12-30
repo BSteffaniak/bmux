@@ -20,6 +20,7 @@ mod terminal;
 pub mod threads;
 pub mod tls;
 pub mod trust;
+mod usage;
 pub mod watch;
 mod wire;
 mod worker;
@@ -49,9 +50,8 @@ use crate::access::{Access, Denied, Need, Permissions, Place};
 use crate::system::{Stream, System, is_plain_name, real_path};
 
 // Facts that every script may know.
-pub use os::{
-    addresses, cpu_time, cpus, groups, id, load, memory, names, resident, umask, uptime, user,
-};
+pub use os::{addresses, cpus, groups, id, load, memory, names, resident, umask, uptime, user};
+pub use usage::{libc_version, shared_objects, thread_times, usage};
 
 /// Links followed to find out where a path leads, as many as Linux follows.
 const MAX_LINKS: usize = 40;

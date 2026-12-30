@@ -57,6 +57,17 @@ const SOURCES: &[(&str, &str)] = &[
     ("events", include_str!("events.js")),
     ("fs", include_str!("fs.js")),
     ("fs/promises", include_str!("fs-promises.js")),
+    ("cluster", include_str!("cluster.js")),
+    ("dgram", include_str!("dgram.js")),
+    ("domain", include_str!("domain.js")),
+    ("inspector", include_str!("inspector.js")),
+    ("repl", include_str!("repl.js")),
+    ("sea", include_str!("sea.js")),
+    ("trace_events", include_str!("trace_events.js")),
+    ("wasi", include_str!("wasi.js")),
+    ("inspector/promises", include_str!("inspector-promises.js")),
+    ("internal/old-names", include_str!("internal/old-names.js")),
+    ("internal/report", include_str!("internal/report.js")),
     ("http", include_str!("http.js")),
     ("http2", include_str!("http2.js")),
     ("https", include_str!("https.js")),
@@ -224,6 +235,20 @@ const SOURCES: &[(&str, &str)] = &[
 
 /// Modules that are a part of another: `(name, module, property)`, or all of it.
 const PARTS: &[(&str, &str, &str)] = &[
+    ("_http_agent", "internal/old-names", "_http_agent"),
+    ("_http_client", "internal/old-names", "_http_client"),
+    ("_http_common", "internal/old-names", "_http_common"),
+    ("_http_incoming", "internal/old-names", "_http_incoming"),
+    ("_http_outgoing", "internal/old-names", "_http_outgoing"),
+    ("_http_server", "internal/old-names", "_http_server"),
+    ("_stream_duplex", "stream", "Duplex"),
+    ("_stream_passthrough", "stream", "PassThrough"),
+    ("_stream_readable", "stream", "Readable"),
+    ("_stream_transform", "stream", "Transform"),
+    ("_stream_wrap", "internal/old-names", "_stream_wrap"),
+    ("_stream_writable", "stream", "Writable"),
+    ("_tls_common", "internal/old-names", "_tls_common"),
+    ("_tls_wrap", "internal/old-names", "_tls_wrap"),
     ("assert/strict", "assert", "strict"),
     ("path/posix", "path", "posix"),
     ("path/win32", "path", "win32"),
@@ -317,6 +342,11 @@ pub fn costly(name: &str) -> &'static [&'static str] {
             "promises",
         ],
         "crypto" => &["subtle", "webcrypto"],
+        "_http_agent" => &["Agent", "globalAgent"],
+        "_http_client" => &["ClientRequest"],
+        "_http_incoming" => &["IncomingMessage"],
+        "_http_outgoing" => &["OutgoingMessage"],
+        "_http_server" => &["Server", "ServerResponse"],
         "http" => &[
             "Agent",
             "ClientRequest",
@@ -704,7 +734,14 @@ mod tests {
             let known = names(name).is_some();
             assert_eq!(known, !name.starts_with("internal/"), "{name}");
         }
-        assert_eq!(names("cluster"), None);
+        // Each that names lead to is here.
+        for name in bmux_js_resolve::NAMES
+            .iter()
+            .chain(bmux_js_resolve::WITH_SCHEME)
+        {
+            assert!(names(name).is_some(), "{name}");
+        }
+        assert_eq!(names("none"), None);
         assert_eq!(names("internal/errors"), None);
     }
 

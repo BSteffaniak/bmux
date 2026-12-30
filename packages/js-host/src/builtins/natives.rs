@@ -208,6 +208,65 @@ fn define_permissions(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     });
 }
 
+/// What the process used, and what it is made of.
+fn define_measures(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
+    // `[user, system]` of this thread, in microseconds.
+    rt.define_function(natives, "threadTimes", 0, |rt, _, _| {
+        Ok(list(rt, machine::thread_times().map(number).into()))
+    });
+    // The numbers of `process.resourceUsage` that are counted, in its order.
+    rt.define_function(natives, "usage", 0, |rt, _, _| {
+        let used = machine::usage();
+        let numbers = [
+            used.user,
+            used.system,
+            used.memory,
+            used.minor_faults,
+            used.major_faults,
+            used.swaps,
+            used.reads,
+            used.writes,
+            used.sent,
+            used.received,
+            used.signals,
+            used.voluntary_switches,
+            used.involuntary_switches,
+        ];
+        Ok(list(rt, numbers.map(number).into()))
+    });
+    rt.define_function(natives, "libcVersion", 0, |rt, _, _| {
+        Ok(optional(rt, machine::libc_version().as_deref()))
+    });
+    // The files of shared libraries, if that is known. They tell of directories: a restricted
+    // run may only ask if it may read everything.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "sharedObjects", 0, move |rt, _, _| {
+        if !own.machine.permits(Need::Read, None) {
+            return Ok(Value::Undefined);
+        }
+        let Some(files) = machine::shared_objects() else {
+            return Ok(Value::Undefined);
+        };
+        let files = files.iter().map(|file| rt.string_value(file)).collect();
+        Ok(list(rt, files))
+    });
+    // When the event loop began and how long it waited, in milliseconds; nothing before.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "loopTimes", 0, move |rt, _, _| {
+        let Some(start) = own.loop_start.get() else {
+            return Ok(Value::Undefined);
+        };
+        let times = [start, own.loop_idle.get(), own.machine.elapsed()];
+        let times = times.map(|time| Value::Number(time.as_secs_f64() * 1000.0));
+        Ok(list(rt, times.into()))
+    });
+    // Whether a text is a script, which may await.
+    rt.define_function(natives, "isInput", 1, |rt, _, args| {
+        let source = text(rt, args, 0)?;
+        Ok(Value::Bool(rt.check_input(&source, true).is_ok()))
+    });
+}
+
 /// What concerns the process.
 fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     rt.define_function(natives, "id", 1, |rt, _, args| {
@@ -221,9 +280,6 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     rt.define_function(natives, "umask", 1, |rt, _, args| {
         let mask = integer(rt, args, 0)?.map(i32::cast_unsigned);
         Ok(Value::from(machine::umask(mask)))
-    });
-    rt.define_function(natives, "cpuTime", 0, |_, _, _| {
-        Ok(Value::Number(machine::cpu_time()))
     });
     rt.define_function(natives, "memoryUsage", 0, |rt, _, _| {
         let used = rt.memory_in_use() as u64;
@@ -253,6 +309,7 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         Ok(Value::Number(f64::from(error)))
     });
     define_permissions(rt, state, natives);
+    define_measures(rt, state, natives);
     let clock = Rc::clone(state);
     rt.define_function(natives, "elapsed", 0, move |rt, _, _| {
         let time = clock.machine.elapsed();

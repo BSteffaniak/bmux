@@ -54,16 +54,13 @@ fn imports_of_some_names_have_the_same_values() {
 #[test]
 fn what_is_missing_says_so() {
     let modules = run(r#"
-        for (const load of [() => require("cluster"), () => require("node:dgram")]) {
-            try { load(); } catch (error) { console.log(error.code, error.message); }
+        for (const name of [...require("module").builtinModules, "node:none"]) {
+            try { require(name); } catch (error) { console.log(name, error.code, error.message); }
         }
-        import("repl").catch((error) => console.log(error.code, error.message));
     "#);
     assert_eq!(
         modules.out,
-        "ERR_UNKNOWN_BUILTIN_MODULE Node's 'cluster' module is not available in bmux js\n\
-         ERR_UNKNOWN_BUILTIN_MODULE Node's 'dgram' module is not available in bmux js\n\
-         ERR_UNKNOWN_BUILTIN_MODULE Node's 'repl' module is not available in bmux js\n"
+        "node:none ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: node:none\n"
     );
     let function = run(r#"
         try { require("util").diff("a", "b"); } catch (error) { console.log(error.code, error.message); }
@@ -335,10 +332,100 @@ fn every_module_has_the_names_of_nodes() {
         let absent = ["http.CloseEvent", "http.MessageEvent", "http.WebSocket"];
         is_zstd
             || name.starts_with("constants.")
+            || name.starts_with("_http_")
             || name == "async_hooks.asyncWrapProviders"
             || absent.contains(&name)
     };
     assert!(missing.iter().all(|name| allowed(name)), "{missing:?}");
+}
+
+/// What the modules that are here so that programs load do not do.
+#[test]
+fn what_would_act_says_what_is_missing() {
+    let run = run(r#"
+        const { Session, open } = require("inspector");
+        const cluster = require("cluster"), dgram = require("dgram"), repl = require("repl");
+        const { HTTPParser, freeParser } = require("_http_common"), { WASI } = require("wasi");
+        for (const act of [
+            () => open(), () => new Session().connect(), () => repl.start(), () => new repl.REPLServer(),
+            () => require("trace_events").createTracing({ categories: ["node"] }).enable(),
+            () => cluster.fork(), () => new cluster.Worker().send(1), () => dgram.createSocket("udp4"),
+            () => new dgram.Socket({ type: "udp6" }),
+            () => new WASI({ version: "preview1" }), () => new HTTPParser(), () => freeParser(),
+            () => new (require("_stream_wrap"))(), () => { process.report.reportOnSignal = true; },
+        ]) {
+            try { act(); console.log("acted", String(act)); } catch ({ code, message }) {
+                console.log(code === "ERR_METHOD_NOT_IMPLEMENTED" ? "" : code, message.replace(" is not available in bmux js", ""));
+            }
+        }
+        console.log(process.report.reportOnSignal);
+    "#);
+    assert_eq!(run.err, "");
+    let refused = [
+        "inspector.open()",
+        "inspector.Session.connect()",
+        "repl.start()",
+        "repl.REPLServer()",
+        "trace_events.Tracing.enable()",
+        "cluster.fork()",
+        "cluster.Worker.send()",
+        "dgram.Socket()",
+        "dgram.Socket()",
+        "wasi.WASI()",
+        "_http_common.HTTPParser()",
+        "_http_common.freeParser()",
+        "tls.JSStreamSocket()",
+        "process.report.reportOnSignal()",
+    ];
+    let mut expected: Vec<_> = refused.map(|name| format!(" Node's {name}")).into();
+    expected.push("false".to_string());
+    assert_eq!(run.out.lines().collect::<Vec<_>>(), expected);
+}
+
+/// Programs that find no `node:sqlite` take a package.
+#[test]
+fn sqlite_is_not_there() {
+    let run = run(r#"
+        const { builtinModules, isBuiltin } = require("module");
+        try { require("node:sqlite"); } catch ({ code }) { console.log(code); }
+        import("node:sqlite").catch(({ code }) => console.log(code));
+        import("data:text/javascript,import 'node:sqlite'").catch(({ code }) => console.log(code));
+        console.log(process.getBuiltinModule("node:sqlite"), isBuiltin("node:sqlite"), builtinModules.some((name) => name.includes("sqlite")));
+    "#);
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        (
+            "ERR_UNKNOWN_BUILTIN_MODULE\nundefined false false\nERR_UNKNOWN_BUILTIN_MODULE\nERR_UNKNOWN_BUILTIN_MODULE\n",
+            ""
+        )
+    );
+}
+
+#[test]
+fn reports_are_written_to_files() {
+    let run = run(r#"
+        const { report } = process, fs = require("fs"), path = require("path");
+        report.directory = fs.mkdtempSync(path.join(require("os").tmpdir(), "js-report-"));
+        const read = (name) => fs.readFileSync(path.join(report.directory, name), "utf8").trim();
+        report.compact = true;
+        console.log(report.writeReport("a.json"), read("a.json").split("\n").length, JSON.parse(read("a.json")).header.filename);
+        report.compact = false;
+        const name = report.writeReport(new Error("given")), { header, javascriptStack } = JSON.parse(read(name));
+        console.log(name.replace(/\d{8}\.\d{6}\.\d+/, "when"), header.trigger, header.filename === name, javascriptStack.message);
+        report.filename = "named.json";
+        console.log(report.writeReport(), fs.readdirSync(report.directory).length);
+        fs.rmSync(report.directory, { recursive: true });
+    "#);
+    assert_eq!(
+        run.out,
+        "a.json 1 a.json\nreport.when.0.001.json API true Error: given\nnamed.json 3\n"
+    );
+    let told = "Node.js report completed\n";
+    assert_eq!(run.err.matches(told).count(), 3, "{}", run.err);
+    assert!(
+        run.err
+            .starts_with("\nWriting Node.js report to file: a.json\n")
+    );
 }
 
 #[test]

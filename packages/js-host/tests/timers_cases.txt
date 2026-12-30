@@ -126,3 +126,61 @@ setTimeout(() => console.log("end"), 10); until(performance.now() + 20);
 ---
 unref
 end
+### how much the event loop has to do
+const { performance: p, monitorEventLoopDelay, eventLoopUtilization } = require("perf_hooks");
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+told(() => [p.eventLoopUtilization(), p.eventLoopUtilization({ idle: 1, active: 1 }), typeof eventLoopUtilization]);
+for (const wrong of [5, { resolution: 0 }, { resolution: "x" }]) told(() => monitorEventLoopDelay(wrong));
+const delay = monitorEventLoopDelay({ resolution: 20 });
+told(() => [delay.count, delay.min, delay.max, delay.enable(), delay.enable(), delay.disable(), delay.disable(), delay.constructor.name, delay.record]);
+const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
+const work = (time) => { const start = p.now(); while (p.now() - start < time); };
+setTimeout(async () => {
+  const first = p.eventLoopUtilization();
+  console.log(Object.keys(first).join(), first.idle >= 90, first.utilization < 1);
+  work(100);
+  const second = p.eventLoopUtilization(), between = p.eventLoopUtilization(second, first), since = p.eventLoopUtilization(first);
+  console.log(between.active >= 90, between.idle, between.utilization, since.active >= between.active);
+  await wait(100);
+  const third = p.eventLoopUtilization(second);
+  console.log(third.idle >= 90, Math.abs(third.utilization - third.active / (third.idle + third.active)) < 1e-9);
+  delay.enable();
+  await wait(200);
+  console.log(delay.count >= 2, delay.min >= 15e6, delay.mean >= 19e6);
+  work(100);
+  await wait(50);
+  console.log(delay.max >= 95e6, delay.percentile(100) === delay.max, delay.exceeds);
+  delay.disable();
+  const { count } = delay;
+  await wait(60);
+  console.log(delay.count === count);
+  delay.reset();
+  console.log(delay.count);
+}, 100);
+---
+[
+  { idle: 0, active: 0, utilization: 0 },
+  { idle: 0, active: 0, utilization: 0 },
+  'function'
+]
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+RangeError ERR_OUT_OF_RANGE The value of "options.resolution" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "options.resolution" property must be of type number. Received type string ('x')
+[
+  0,
+  9223372036854776000,
+  0,
+  true,
+  false,
+  true,
+  false,
+  'ELDHistogram',
+  undefined
+]
+idle,active,utilization true true
+true 0 1 true
+true true
+true true true
+true true 0
+true
+0

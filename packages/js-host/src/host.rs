@@ -170,6 +170,9 @@ pub struct State {
     pub timer_shapes: RefCell<Option<Shapes>>,
     /// What `process.nextTick` queued.
     ticks: RefCell<VecDeque<Callback>>,
+    /// When the event loop began, and how long it waited since then.
+    pub loop_start: Cell<Option<Duration>>,
+    pub loop_idle: Cell<Duration>,
     /// `process.exit` was called.
     exit: Cell<Option<u8>>,
     /// When the turn that runs has to end.
@@ -438,6 +441,8 @@ impl Host {
             timers: RefCell::default(),
             timer_shapes: RefCell::default(),
             ticks: RefCell::default(),
+            loop_start: Cell::default(),
+            loop_idle: Cell::default(),
             exit: Cell::new(None),
             deadline: Cell::default(),
             fatal: RefCell::default(),
@@ -1037,6 +1042,9 @@ impl Host {
     /// Runs the timers that are due and the immediates set before them: one round.
     pub(crate) fn run_round(&mut self) -> Result<(), Stop> {
         let now = self.state.machine.elapsed();
+        if self.state.loop_start.get().is_none() {
+            self.state.loop_start.set(Some(now));
+        }
         let mark = {
             let mut timers = self.state.timers.borrow_mut();
             timers.begin_round(now);
@@ -1173,6 +1181,15 @@ impl Host {
 
     /// Waits, but not past the end of the run, nor after work is done.
     pub(crate) fn wait(&self, duration: Duration) -> Result<(), Stop> {
+        let start = self.state.machine.elapsed();
+        let result = self.wait_idle(duration);
+        let idle = self.state.machine.elapsed().saturating_sub(start);
+        let before = self.state.loop_idle.get();
+        self.state.loop_idle.set(before + idle);
+        result
+    }
+
+    fn wait_idle(&self, duration: Duration) -> Result<(), Stop> {
         if self.state.works.is_heard() {
             return self.wait_for_work(duration);
         }

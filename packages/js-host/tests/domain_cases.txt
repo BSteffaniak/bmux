@@ -1,0 +1,123 @@
+### domains and what is in them
+const EE = require("events"), domain = require("domain");
+const said = (...all) => console.log(...all);
+console.log(process.domain, domain.active, domain._stack, EE.usingDomains, domain.create === domain.createDomain || domain.create().constructor === domain.Domain);
+const d = domain.create();
+said(d.constructor.name, d instanceof EE, Object.keys(d), d.members, d.domain);
+said(d.on("error", (e) => said("error", e?.message ?? e, e?.domain === d, e?.domainThrown, typeof e?.domainBound, e?.domainEmitter?.name, process.domain == null)) === d);
+said(d.run((a, b) => [process.domain === d, domain.active === d, domain._stack.length, a + b], 1, 2), process.domain);
+said(d.run(function () { return this === d; }));
+const inside = d.run(() => new EE()), outside = new EE();
+inside.name = "inside";
+said(inside.domain === d, Object.keys(inside), outside.domain);
+said(inside.emit("error", new Error("of an emitter")), inside.emit("error", "text"));
+inside.on("listen", () => said("listen", process.domain === d));
+said(inside.emit("listen"), process.domain);
+try { outside.emit("error", new Error("of another")); } catch (e) { said("caught", e.message, e.domain); }
+d.add(outside);
+said(d.members.length, outside.domain === d, outside.emit("error", new Error("now")));
+d.remove(outside);
+said(d.members.length, outside.domain);
+const other = domain.create();
+other.add(d);
+said(d.domain === other, other.members[0] === d);
+other.remove(d);
+const bound = d.bind(function (x) { return [this.x, x, process.domain === d]; });
+said(bound.call({ x: 1 }, 2), process.domain, bound.domain === d);
+const intercepted = d.intercept((x) => [x, process.domain === d]);
+said(intercepted(null, 5), intercepted(new Error("first")));
+d.enter();
+other.enter();
+said(domain._stack.length, process.domain === other);
+d.exit();
+said(domain._stack.length, process.domain);
+---
+null null [] true true
+Domain true [ '_events', '_eventsCount', '_maxListeners', 'members' ] [] null
+true
+[ true, true, 1, 3 ] undefined
+true
+true [ '_events', '_eventsCount', '_maxListeners', 'name' ] null
+error of an emitter true false undefined inside true
+error text false undefined undefined undefined true
+false false
+listen true
+true undefined
+caught of another undefined
+error now true false undefined undefined true
+1 true false
+0 null
+true true
+[ 1, 2, true ] undefined true
+error first true false function undefined true
+[ 5, true ] undefined
+2 true
+0 undefined
+### errors of what a domain started
+const EE = require("events"), domain = require("domain");
+const said = (...all) => console.log(...all);
+const d = domain.create(), outer = domain.create(), inner = domain.create();
+d.on("error", (e) => said("error", e?.code ?? e?.message ?? e, e?.domain === d, e?.domainThrown, process.domain));
+outer.on("error", (e) => said("outer", e.message, e.domain === outer));
+inner.on("error", (e) => { said("inner", e.message); throw new Error("again " + e.message); });
+const fail = (text) => { throw new Error(text); };
+const steps = [
+  () => d.run(() => setTimeout(() => { said(process.domain === d); fail("timer"); }, 1)),
+  () => d.run(() => process.nextTick(() => fail("tick"))),
+  () => d.run(() => setImmediate(() => fail("immediate"))),
+  () => d.run(() => void Promise.resolve().then(() => said("promise", process.domain === d))),
+  () => d.run(() => void Promise.reject(new Error("rejected"))),
+  () => d.run(() => void Promise.resolve().then(() => fail("then"))),
+  () => d.run(() => require("fs").readFile("/none", (e) => { said("file", process.domain === d); throw e; })),
+  () => outer.run(() => setTimeout(() => inner.run(() => { said(domain._stack.length); fail("nested"); }), 1)),
+  () => d.run(() => fail("straight")),
+  () => d.run(() => { throw null; }),
+  () => d.run(() => { throw "text"; }),
+  () => { const t = new EE(); d.run(() => setTimeout(() => { t.on("x", () => said("x", process.domain === d)); t.emit("x"); }, 1)); },
+  () => { process.on("uncaughtException", (e) => said("process", e.message, e.domain, process.domain == null)); domain.create().run(() => setTimeout(() => fail("nobody"), 1)); },
+  () => outer.run(() => domain.create().run(() => fail("the next"))),
+  () => said(domain._stack.length),
+];
+let at = 0;
+const next = () => {
+  if (at === steps.length) return;
+  setTimeout(next, 100);
+  said("--", at);
+  steps[at++]();
+};
+next();
+---
+-- 0
+true
+error timer true true undefined
+-- 1
+error tick true true undefined
+-- 2
+error immediate true true undefined
+-- 3
+promise true
+-- 4
+error rejected false undefined undefined
+-- 5
+error then false undefined undefined
+-- 6
+file true
+error ENOENT true true undefined
+-- 7
+2
+inner nested
+outer again nested true
+-- 8
+error straight true true undefined
+-- 9
+error null false undefined undefined
+-- 10
+error text false undefined undefined
+-- 11
+x true
+-- 12
+process nobody undefined true
+-- 13
+outer the next true
+-- 14
+0

@@ -234,10 +234,7 @@ fn what_require_refuses_says_why() {
             "require('./code.node')",
             "Native code cannot be loaded: 'code.node'",
         ),
-        (
-            "require('dgram')",
-            "Node's 'dgram' module is not available in bmux js",
-        ),
+        ("require('node:none')", "No such built-in module: node:none"),
         (
             "require('./lib/needs-waits.mjs')",
             "require() cannot be used on an ES module that waits (top-level await), or imports one \

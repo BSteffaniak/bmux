@@ -125,10 +125,7 @@ fn missing_files_and_packages_say_what_is_missing() {
     for (text, report) in [
         ("import './none.mjs'", not_found.as_str()),
         ("import 'lodash'", "Cannot find package 'lodash'"),
-        (
-            "import 'node:dgram'",
-            "Node's 'dgram' module is not available in bmux js",
-        ),
+        ("import 'node:none'", "No such built-in module: node:none"),
         ("import 'http://x/y.js'", "Only file: URLs can be imported"),
         (
             "import 'D:/x/y.js'",

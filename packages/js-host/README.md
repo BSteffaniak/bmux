@@ -76,7 +76,7 @@ A module that cannot be parsed is an error whose message says where.
 ## Node's modules
 
 There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
-`diagnostics_channel`, `events`, `fs`, `module`, `os`, `path`, `process`,
+`diagnostics_channel`, `domain`, `events`, `fs`, `module`, `os`, `path`, `process`,
 `punycode`, `querystring`, `readline`, `readline/promises`, `stream`, `stream/consumers`, `stream/promises`,
 `stream/web`, `string_decoder`, `sys`, `test`, `test/reporters`, `timers`, `timers/promises`, `tty`,
 `url`, `util`, `vm`, `worker_threads` and
@@ -89,12 +89,12 @@ so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
-act yet: `dns`, `dns/promises`, `http2`, `perf_hooks` and
-`v8`.
+act yet: `cluster`, `dgram`, `dns`, `dns/promises`, `http2`, `inspector`,
+`inspector/promises`, `perf_hooks`, `repl`, `sea`, `trace_events`, `v8` and
+`wasi`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
-The rest cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'cluster'
-module is not available in bmux js". A function that is missing from a module is
+A function that is missing from a module is
 there, but throws when it is called: `ERR_METHOD_NOT_IMPLEMENTED`, "Node's
 util.diff() is not available in bmux js". Missing values are `undefined`.
 `src/builtins/names.txt` lists the names of Node's.
@@ -154,7 +154,7 @@ What else differs from Node:
   they throw for other programs than `bmux js`, and a script that Node started has no
   `process.send`. Sending a socket or server throws. One that Node sends does not arrive, which Node
   warns of; the messages after it do.
-  There is no `cluster`.
+  So `cluster` cannot start others.
 - `fork` passes on the options before the script (`process.execArgv`), such as `--permission` and
   `--max-heap`, but only if `execPath` is `process.execPath`.
 - The channel is always a descriptor of its own, whatever the place of `'ipc'` in `stdio`:
@@ -553,9 +553,22 @@ reject with it. This works:
   `ENOTFOUND`; `hints` change nothing.
 - **`http2`**: `constants` and `getDefaultSettings`.
 - **`perf_hooks`**: `performance` with marks, measures and `PerformanceObserver`s of the two. Nothing
-  else is recorded, and `supportedEntryTypes` says so. There is no `nodeTiming`, and `timerify` and
-  `eventLoopUtilization` throw. `createHistogram` works, but a histogram cannot be sent to another
-  thread.
+  else is recorded, and `supportedEntryTypes` says so. There is no `nodeTiming`, and `timerify`
+  throws. `eventLoopUtilization`, `monitorEventLoopDelay` and `createHistogram` work, but a
+  histogram cannot be sent to another thread.
+- **`cluster`**: this program is the primary one and has no workers: `isPrimary`, `workers`,
+  `setupPrimary` and `disconnect` work, `fork` throws.
+- **`dgram`** and **`wasi`**: their classes. No socket or module can be opened.
+- **`node:sqlite`** is the one module that is not there (`ERR_UNKNOWN_BUILTIN_MODULE`): programs that
+  can do without it try to load it, and take a package such as `better-sqlite3` if that fails.
+- **`inspector`**: `url()` is `undefined`, since no debugger can come. What is told to one
+  (`inspector.console`, `Network`) goes nowhere, as in Node when none is there. `open` and
+  `Session.connect` throw.
+- **`repl`**: `writer`, `isValidSyntax` and `Recoverable`. `start` throws.
+- **`trace_events`**: no category is enabled, and none can be.
+- **`node:sea`**: `isSea()` is `false`, and there are no assets.
+- **Old names** (`_stream_readable`, `_http_agent`, `_tls_wrap` and others) give the parts of
+  `stream`, `http` and `tls` that programs used under them. Node's own helpers beside these throw.
 - **`v8`**: `takeCoverage` and `stopCoverage` do nothing, and `NODE_V8_COVERAGE` neither: no coverage
   is recorded. `serialize`, `deserialize` and their four classes, with the same bytes as Node, but
   for what these tell of how V8 keeps a value (an array that had holes once, a whole number where
@@ -563,6 +576,18 @@ reject with it. This works:
   `startupSnapshot.isBuildingSnapshot`, and `getHeapStatistics` with what scripts hold and may hold
   (`total_heap_size`, `total_physical_size`, `total_available_size`, `used_heap_size` and
   `heap_size_limit`). Its other numbers are not known and 0.
+
+### Domains and measurements
+
+- **`domain`** works, through timers, promises, files, sockets and emitters. Two things differ: timers
+  have no `domain` property, and a domain also gets errors of `queueMicrotask`.
+- **`process.resourceUsage`**, `cpuUsage` and `threadCpuUsage` give what the system counts. On macOS
+  the time of a thread in the system is part of `user`.
+- **`process.report`**: `getReport` and `writeReport` tell of the program, the machine, the stack, the
+  heap and what was used. There is no `nativeStack`, `workers`, `userLimits` or
+  `uvthreadResourceUsage`, and `sharedObjects` only on Linux. No report is written by itself: turning
+  on `reportOnSignal` and the like throws. In a restricted run a report has no variables of the
+  environment, addresses only with `network`, and shared libraries only if everything may be read.
 
 ## Access
 

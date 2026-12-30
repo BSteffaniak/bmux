@@ -76,19 +76,31 @@
   add("memoryUsage", memoryUsage);
   add("availableMemory", function availableMemory() { return natives.machineMemory()[1]; });
   add("constrainedMemory", function constrainedMemory() { return 0; });
-  const cpuUsage = (name) => ({
+  const cpuUsage = (name, times) => ({
     [name](previous) {
-      const user = Math.round(natives.cpuTime() * 1e6);
+      const [user, system] = times();
       if (previous) {
         wantObject(previous, "prevValue");
-        for (const part of ["user", "system"]) wantNumber(previous[part], `prevValue.${part}`, 0);
-        return { user: user - previous.user, system: 0 };
+        for (const part of ["user", "system"]) {
+          wantNumber(previous[part], `prevValue.${part}`);
+          if (previous[part] < 0) throw invalidValue(`prevValue.${part}`, previous[part], "is invalid", RangeError);
+        }
+        return { user: user - previous.user, system: system - previous.system };
       }
-      return { user, system: 0 };
+      return { user, system };
     },
   })[name];
-  add("cpuUsage", cpuUsage("cpuUsage"));
-  add("threadCpuUsage", cpuUsage("threadCpuUsage"));
+  add("cpuUsage", cpuUsage("cpuUsage", natives.usage));
+  add("threadCpuUsage", cpuUsage("threadCpuUsage", natives.threadTimes));
+  add("resourceUsage", function resourceUsage() {
+    const [userCPUTime, systemCPUTime, maxRSS, minorPageFault, majorPageFault, swappedOut, fsRead, fsWrite, ipcSent, ipcReceived, signalsCount,
+      voluntaryContextSwitches, involuntaryContextSwitches] = natives.usage();
+    return {
+      userCPUTime, systemCPUTime, maxRSS, sharedMemorySize: 0, unsharedDataSize: 0, unsharedStackSize: 0, minorPageFault, majorPageFault,
+      swappedOut, fsRead, fsWrite, ipcSent, ipcReceived, signalsCount, voluntaryContextSwitches, involuntaryContextSwitches,
+    };
+  });
+  addLater("report", () => require("internal/report"));
 
   // --- The system ------------------------------------------------------------------------------
 
@@ -281,6 +293,8 @@
 
   // Whether the script took an error that nothing caught.
   function uncaught(error, origin) {
+    // (`domain` is there once a program uses it.)
+    if (natives.inDomain?.(error, origin === "uncaughtException")) return true;
     if (capture !== null) {
       capture(error);
       return true;
@@ -317,6 +331,7 @@
     uncaught: (error) => uncaught(error, "uncaughtException"),
     unhandled(reason, promise) {
       if (process.emit("unhandledRejection", reason, promise)) return true;
+      if (natives.inDomain?.(reason, false)) return true;
       if (!natives.isWorker() && process.listenerCount("uncaughtException") === 0 && process.listenerCount("uncaughtExceptionMonitor") === 0 && capture === null) return false;
       let error = reason;
       if (!(reason instanceof Error)) {

@@ -187,7 +187,19 @@
     }
     [show]() { return ["Performance", { timeOrigin: this.timeOrigin }]; }
   }
-  lacking(Performance, "performance", "eventLoopUtilization markResourceTiming timerify");
+  lacking(Performance, "performance", "markResourceTiming timerify");
+  // How long the event loop worked and waited since it began, or between two such answers.
+  function eventLoopUtilization(util1, util2) {
+    const none = { idle: 0, active: 0, utilization: 0 };
+    const times = natives.loopTimes();
+    if (times === undefined) return none;
+    const [start, idle, now] = times;
+    const told = (idle, active) => ({ idle, active, utilization: active / (idle + active) });
+    if (util2) return told(util1.idle - util2.idle, util1.active - util2.active);
+    const active = now - start - idle;
+    return util1 ? told(idle - util1.idle, active - util1.active) : told(idle, active);
+  }
+  defineProperty(Performance.prototype, "eventLoopUtilization", { value: eventLoopUtilization, writable: true, configurable: true });
   const clock = { value: now, writable: true, configurable: true };
   defineProperty(Performance.prototype, "now", clock);
   finish(Performance, [
