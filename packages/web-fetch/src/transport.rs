@@ -69,6 +69,12 @@ pub trait Transport: Send + Sync {
         &self,
         request: HttpRequest,
     ) -> impl Future<Output = Result<HttpResponse, NetworkError>> + Send;
+
+    /// Connect to the server of `url`, as requests to it are likely to come soon. A transport
+    /// may do nothing. It returns at once, and nobody hears how it went.
+    fn preconnect(&self, url: &Url) {
+        let _ = url;
+    }
 }
 
 /// Performs single HTTP exchanges whose bodies are read while they come.
@@ -82,6 +88,11 @@ pub trait StreamingTransport: Send + Sync {
     /// Bodies hold little: a transport takes no more from the network than a few pieces ahead
     /// of what was read.
     fn open(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpResponse, NetworkError>>;
+
+    /// As [`Transport::preconnect`].
+    fn preconnect(&self, url: &Url) {
+        let _ = url;
+    }
 }
 
 /// Adapts a [`StreamingTransport`] to [`Transport`].
@@ -94,6 +105,10 @@ impl Transport for Streaming {
         request: HttpRequest,
     ) -> impl Future<Output = Result<HttpResponse, NetworkError>> + Send {
         self.0.open(request)
+    }
+
+    fn preconnect(&self, url: &Url) {
+        self.0.preconnect(url);
     }
 }
 

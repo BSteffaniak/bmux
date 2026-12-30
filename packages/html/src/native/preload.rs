@@ -4,12 +4,13 @@
 //! It only starts loads the elements ask for later themselves; what it misses or cannot tell is
 //! fetched then.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bmux_html_parser::tokenizer::{
     SinkResult, State, Tag, TagKind, Token, TokenSink, Tokenizer, TokenizerOpts,
 };
-use bmux_html_parser::{Position, tokenizer::RunResult};
+use bmux_html_parser::{Attribute, Position, tokenizer::RunResult};
 use bmux_web_fetch::{Destination, Url};
 
 use crate::assets::{AssetLoader, MetaPolicies};
@@ -37,6 +38,7 @@ impl Scan {
                 later: Some(Vec::new()),
                 unseen: None,
                 has_content: false,
+                connected: BTreeSet::new(),
             },
             TokenizerOpts::default(),
         ))
@@ -45,6 +47,16 @@ impl Scan {
     pub fn feed(&mut self, piece: &str) {
         self.0.feed(piece);
         self.run();
+    }
+
+    /// What the document's `Link` response field `value` says it will need. (HTML takes
+    /// `preload`, `modulepreload` and `preconnect` from it, not stylesheets.)
+    pub fn link_header(&mut self, value: &str) {
+        for link in header_links(value) {
+            if !has_token(&link, "rel", "stylesheet") {
+                self.0.sink.link(&link);
+            }
+        }
     }
 
     /// Whether there was text or an image to show.
@@ -87,6 +99,50 @@ struct Scanner {
     /// Whether the text being read is not shown: that of the element it names.
     unseen: Option<String>,
     has_content: bool,
+    /// The servers it said to connect to.
+    connected: BTreeSet<String>,
+}
+
+/// How many servers a document may have connected ahead of its requests.
+const MAX_CONNECTED: usize = 8;
+
+/// The links of a `Link` field's `value` (RFC 8288 section 3), as the elements that would say
+/// the same.
+fn header_links(value: &str) -> Vec<Tag> {
+    /// The text until one of `ends` that is not in quotes, and what follows.
+    fn until<'a>(text: &'a str, ends: &[char]) -> (&'a str, &'a str) {
+        let mut is_quoted = false;
+        let end = text.find(|c: char| {
+            is_quoted ^= c == '"';
+            !is_quoted && ends.contains(&c)
+        });
+        text.split_at(end.unwrap_or(text.len()))
+    }
+    let mut links = Vec::new();
+    let mut rest = value;
+    while let Some((_, target)) = rest.split_once('<') {
+        let Some((href, mut parameters)) = target.split_once('>') else {
+            break;
+        };
+        let mut attrs = vec![Attribute::new("href", href)];
+        while let Some(parameter) = parameters.trim_start().strip_prefix(';') {
+            let (text, after) = until(parameter, &[';', ',']);
+            let (name, value) = text.split_once('=').unwrap_or((text, ""));
+            attrs.push(Attribute::new(
+                name.trim().to_ascii_lowercase(),
+                value.trim().trim_matches('"'),
+            ));
+            parameters = after;
+        }
+        links.push(Tag {
+            kind: TagKind::Start,
+            name: "link".to_string(),
+            self_closing: false,
+            attrs,
+        });
+        rest = until(parameters, &[',']).1;
+    }
+    links
 }
 
 /// A script to load.
@@ -203,8 +259,32 @@ impl Scanner {
             if let Some(url) = tag.attr("href").and_then(|href| self.url(href)) {
                 self.load_later(url, None, true);
             }
+        } else if has_token(tag, "rel", "preload") {
+            self.preload(tag);
+        } else if has_token(tag, "rel", "preconnect")
+            && let Some(url) = tag.attr("href").and_then(|href| self.url(href))
+            && self.connected.len() < MAX_CONNECTED
+            && self.connected.insert(url.clone())
+        {
+            self.assets.preconnect(&url);
+        }
+    }
+
+    fn preload(&mut self, tag: &Tag) {
+        // (One for another medium may be for none that applies.)
+        if tag.attr("media").is_some_and(|media| {
+            let media = media.trim();
+            !(media.is_empty()
+                || media.eq_ignore_ascii_case("all")
+                || media.eq_ignore_ascii_case("screen"))
+        }) {
+            return;
+        }
+        if is(tag, "as", "style") {
+            self.load(tag, "href", Destination::Style);
+        } else if is(tag, "as", "image") && tag.attr("imagesrcset").is_none() {
+            self.load(tag, "href", Destination::Image);
         } else if self.scripting
-            && has_token(tag, "rel", "preload")
             && is(tag, "as", "script")
             && let Some(url) = tag.attr("href").and_then(|href| self.url(href))
         {
@@ -310,5 +390,33 @@ impl TokenSink for Scanner {
             _ => {}
         }
         SinkResult::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_of_a_header_are_those_of_elements() {
+        let links = header_links(
+            "</a.css>; rel=preload; as=\"style\", <https://b.example/x,y;z>;rel=\"preconnect\"; \
+             CrossOrigin , </c.js>; title=\"a, <b>; c\"; rel=modulepreload",
+        );
+        let said: Vec<_> = (links.iter())
+            .map(|link| (link.attr("href").unwrap(), link.attr("rel").unwrap()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("/a.css", "preload"),
+                ("https://b.example/x,y;z", "preconnect"),
+                ("/c.js", "modulepreload"),
+            ]
+        );
+        assert_eq!(links[0].attr("as"), Some("style"));
+        assert_eq!(links[1].attr("crossorigin"), Some(""));
+        assert_eq!(header_links("nothing, <open"), []);
+        assert_eq!(header_links("<a>; rel=x <b>").len(), 1);
     }
 }

@@ -100,12 +100,24 @@ impl std::fmt::Debug for EarlyLoads {
 
 impl EarlyLoads {
     #[cfg_attr(not(feature = "native"), allow(clippy::missing_const_for_fn))]
-    pub(crate) fn new(engine: HtmlEngine, assets: AssetLoader) -> Self {
+    pub(crate) fn new(
+        engine: HtmlEngine,
+        assets: AssetLoader,
+        response: &crate::DocumentResponse,
+    ) -> Self {
         #[cfg(feature = "native")]
         let scan = (engine.is_native() && assets.loads_ahead()).then(|| {
             let scripting = HtmlEngine::is_scripting(&assets);
-            crate::native::preload::Scan::new(assets.clone(), scripting)
+            let mut scan = crate::native::preload::Scan::new(assets.clone(), scripting);
+            for (name, value) in &response.headers {
+                if name.eq_ignore_ascii_case("link") {
+                    scan.link_header(value);
+                }
+            }
+            scan
         });
+        #[cfg(not(feature = "native"))]
+        let _ = response;
         Self {
             engine,
             assets,

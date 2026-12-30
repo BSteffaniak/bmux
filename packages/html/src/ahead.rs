@@ -25,8 +25,9 @@ pub type Spawn = Arc<dyn Fn(Task) + Send + Sync>;
 
 /// Loads of one document at the same time.
 const MAX_RUNNING: usize = 24;
-/// While this many more urgent loads run, less urgent ones wait: they would only take
-/// bandwidth from what the page needs first.
+/// While this many stylesheets and scripts load, images wait: from a server that does not mind
+/// what is urgent, they would take bandwidth from what the page needs first. (Scripts do not
+/// wait for stylesheets, which would cost each a round trip.)
 const URGENT_ENOUGH: usize = 3;
 /// Loads a document may have started or kept here at once. Past it, elements fetch as they
 /// need.
@@ -147,7 +148,8 @@ impl Store {
         let mut tasks = Vec::new();
         for urgency in 0..URGENCIES {
             while self.running.iter().sum::<usize>() < MAX_RUNNING
-                && self.running[..urgency].iter().sum::<usize>() < URGENT_ENOUGH
+                && (urgency + 1 < URGENCIES
+                    || self.running[..urgency].iter().sum::<usize>() < URGENT_ENOUGH)
                 && let Some(key) = self.waiting[urgency].pop_front()
             {
                 if let Some(task) = self.start(&key) {

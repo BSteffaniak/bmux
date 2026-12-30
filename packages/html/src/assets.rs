@@ -1409,6 +1409,18 @@ impl AssetLoader {
         }
     }
 
+    /// Connects to the server at `href`, where the page says it will ask for something.
+    #[cfg(feature = "native")]
+    pub(crate) fn preconnect(&self, href: &str) {
+        let streaming = {
+            let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+            fetchers.streaming.clone()
+        };
+        if let (Some(streaming), Ok(url)) = (streaming, Url::parse(href)) {
+            streaming.preconnect(&url);
+        }
+    }
+
     /// Whether the policies let the document have `base` as its base URL. Nothing is reported.
     #[cfg(feature = "native")]
     pub(crate) fn admits_base(&self, before: &MetaPolicies, base: &Url) -> bool {

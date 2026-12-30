@@ -7,6 +7,7 @@
 //! and the document stops running.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -48,9 +49,10 @@ const FREE_MEMORY_BYTES: usize = 4 * 1024 * 1024;
 /// How long the first layout waits for stylesheets that load beside the page: without them it
 /// would show what they hide, and all of it would move.
 const STYLE_WAIT: Duration = Duration::from_millis(1500);
-/// How long it then waits for scripts, so that a page whose scripts are quick is not shown
-/// before and after them.
-const SCRIPT_WAIT: Duration = Duration::from_millis(150);
+/// How long it then waits for scripts, so that a page whose scripts are there is not shown
+/// before and after them. Not longer than a frame or so: browsers show a page before scripts
+/// that still come.
+const SCRIPT_WAIT: Duration = Duration::from_millis(20);
 /// How long a tick goes on with the document's own scripts, before the host can show what they
 /// did (a script that takes longer goes on to its end).
 const SCRIPT_SLICE: Duration = Duration::from_millis(150);
@@ -70,6 +72,8 @@ pub struct Loading {
     pub has_started: bool,
     /// The loads beside the page that had ended at the last tick.
     pub seen_arrivals: u64,
+    /// How many of the host's calls wait for the document's thread.
+    pub calls: Arc<AtomicUsize>,
 }
 
 /// Everything the worker thread owns for one document.
@@ -186,7 +190,7 @@ impl Hosted {
                 has_styles = true;
                 until = Instant::now() + SCRIPT_WAIT;
             }
-            self.go_on_with_scripts(until);
+            self.go_on_with_scripts(until, false);
             if has_styles && !self.loading.scripts_unfinished && !self.awaits_source() {
                 return;
             }
@@ -197,8 +201,10 @@ impl Hosted {
         }
     }
 
-    /// Runs the document's scripts that can run, until `until`.
-    fn go_on_with_scripts(&mut self, until: Instant) {
+    /// Runs the document's scripts that can run, until `until`. If it `yields`, then also not
+    /// after the one that runs while the host calls: it wants to show the document, or to say
+    /// what the user did.
+    fn go_on_with_scripts(&mut self, until: Instant, yields: bool) {
         if self.script.is_none() && self.awaits_source() {
             crate::finish_parsing(self);
         }
@@ -206,7 +212,19 @@ impl Hosted {
             return;
         }
         let seen = self.assets.arrivals();
-        let progress = self.script(|engine| engine.continue_document_scripts(Some(until)));
+        let calls = Arc::clone(&self.loading.calls);
+        let is_over = || {
+            // simulation-safe: bounds how long the document's own thread runs scripts at once.
+            Instant::now() >= until || yields && calls.load(Ordering::Acquire) > 0
+        };
+        let progress = loop {
+            // (One script at a time.)
+            let now = Instant::now();
+            let progress = self.script(|engine| engine.continue_document_scripts(Some(now)));
+            if progress != Some(ScriptProgress::More) || is_over() {
+                break progress;
+            }
+        };
         self.loading.scripts_unfinished = !matches!(progress, None | Some(ScriptProgress::Done));
         self.loading.scripts_wait_since =
             (progress == Some(ScriptProgress::Waiting)).then_some(seen);
@@ -348,6 +366,8 @@ type Factory = Box<dyn FnOnce() -> Result<Hosted, HtmlError> + Send>;
 /// A loaded HTML document.
 pub struct Document {
     jobs: Mutex<Sender<Job>>,
+    /// How many of them wait.
+    calls: Arc<AtomicUsize>,
     crash: Arc<Mutex<Option<String>>>,
     /// The worker thread (detached when the document is dropped, joined by
     /// [`Document::close`]).
@@ -390,16 +410,19 @@ impl Document {
         let (ready, loaded) = sync_channel::<Result<(), HtmlError>>(1);
         let crash = Arc::new(Mutex::new(None));
         let worker_crash = Arc::clone(&crash);
+        let calls = Arc::<AtomicUsize>::default();
+        let worker_calls = Arc::clone(&calls);
         let worker = std::thread::Builder::new()
             .name(format!("bmux-html-{name}"))
             .stack_size(WORKER_STACK_BYTES)
-            .spawn(move || run_worker(factory, &receiver, &ready, &worker_crash))
+            .spawn(move || run_worker(factory, &receiver, &worker_calls, &ready, &worker_crash))
             .map_err(|error| {
                 HtmlError::new(ErrorKind::Load, format!("cannot start worker: {error}"))
             })?;
         match loaded.recv() {
             Ok(Ok(())) => Ok(Self {
                 jobs: Mutex::new(jobs),
+                calls,
                 crash,
                 worker: Some(worker),
             }),
@@ -468,6 +491,7 @@ impl Document {
             hosted.start_scripts(viewport);
             let _ = reply.send(job(hosted));
         });
+        self.calls.fetch_add(1, Ordering::AcqRel);
         let sent = self
             .jobs
             .lock()
@@ -523,7 +547,7 @@ impl Document {
             #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
             let _tick = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Tick);
             hosted.loading.seen_arrivals = hosted.assets.arrivals();
-            hosted.go_on_with_scripts(Instant::now() + SCRIPT_SLICE);
+            hosted.go_on_with_scripts(Instant::now() + SCRIPT_SLICE, true);
             let page = hosted.page.borrow_mut().tick(now);
             let scripted = hosted
                 .script(|engine| engine.tick(now))
@@ -1247,6 +1271,7 @@ pub fn bound_pixels(size: PixelSize, max_px: u64) -> PixelSize {
 fn run_worker(
     factory: Factory,
     jobs: &Receiver<Job>,
+    calls: &Arc<AtomicUsize>,
     ready: &std::sync::mpsc::SyncSender<Result<(), HtmlError>>,
     crash: &Mutex<Option<String>>,
 ) {
@@ -1267,7 +1292,8 @@ fn run_worker(
         catch_unwind(AssertUnwindSafe(factory))
     };
     let mut hosted = match created {
-        Ok(Ok(hosted)) => {
+        Ok(Ok(mut hosted)) => {
+            hosted.loading.calls = Arc::clone(calls);
             let _ = ready.send(Ok(()));
             Some(hosted)
         }
@@ -1284,6 +1310,7 @@ fn run_worker(
         }
     };
     while let Ok(job) = jobs.recv() {
+        calls.fetch_sub(1, Ordering::AcqRel);
         let Some(page) = hosted.as_mut() else {
             // Crashed: dropping the job drops its reply channel, so the caller
             // reads the recorded crash.

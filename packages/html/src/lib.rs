@@ -102,6 +102,18 @@ pub use assets::{
     AssetLoader, AssetRequest, AssetResolver, DEFAULT_BASE, DocumentResponse, NetworkHooks,
     NoAssets, ScriptLocation, ScriptResponse,
 };
+/// Finds the system's fonts, which documents otherwise do when the first of them is laid out.
+/// It reads many small files, so a host calls it on a thread of its own when it starts.
+#[cfg(any(
+    feature = "native",
+    feature = "svg-raster",
+    feature = "bmux_js",
+    feature = "quickjs"
+))]
+pub fn find_fonts() {
+    fonts::page_fonts().prepare();
+}
+
 /// The Fetch Standard implementation documents fetch through (`bmux_web_fetch`), for hosts
 /// that supply a transport or fetch host ([`NetworkHooks`]).
 pub use bmux_web_fetch as fetch;
@@ -317,7 +329,7 @@ impl HtmlEngine {
         response: &DocumentResponse,
     ) -> Result<EarlyLoads, HtmlError> {
         let assets = self.asset_loader(base, policy, response)?;
-        Ok(EarlyLoads::new(self.clone(), assets))
+        Ok(EarlyLoads::new(self.clone(), assets, response))
     }
 
     fn asset_loader(

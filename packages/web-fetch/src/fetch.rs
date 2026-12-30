@@ -219,6 +219,15 @@ impl<T: Transport> Fetcher<T> {
         &self.inner.config
     }
 
+    /// Connect to the server of `url`, if it is one the policy permits to ask
+    /// ([`Transport::preconnect`]).
+    pub fn preconnect(&self, url: &Url) {
+        let network = &self.inner.config.policy.network;
+        if is_http_scheme(url.scheme()) && network.permits_host(url.hostname()) {
+            self.inner.transport.preconnect(url);
+        }
+    }
+
     /// The transport.
     #[must_use]
     pub fn transport(&self) -> &T {
@@ -1032,6 +1041,9 @@ impl<T: Transport> Fetcher<T> {
         let mut response = if let Some(stored) = stored {
             stored
         } else {
+            if !headers.contains("priority") {
+                headers.append("Priority", request.urgency().as_bytes().to_vec());
+            }
             let http_request = HttpRequest {
                 method: request.method.clone(),
                 url: wire_url,

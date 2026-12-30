@@ -437,6 +437,22 @@ pub struct Request {
 }
 
 impl Request {
+    /// How urgent the response is, for the server: a `Priority` field (RFC 9218 section 5), with
+    /// `i` for what is of use before all of it came. A server that sends many responses over one
+    /// connection sends the most urgent first.
+    #[must_use]
+    pub const fn urgency(&self) -> &'static str {
+        match (self.priority, self.destination) {
+            (_, Destination::Document) => "u=0, i",
+            (_, Destination::Style) | (Priority::High, Destination::Script) => "u=0",
+            (Priority::Low, _) => "u=4, i",
+            (_, Destination::Script | Destination::Font) => "u=1",
+            (_, Destination::Image) if !matches!(self.priority, Priority::High) => "u=3, i",
+            (_, Destination::Audio | Destination::Video | Destination::Track) => "u=3, i",
+            _ => "u=1, i",
+        }
+    }
+
     /// A `GET` request for `url` with the spec's defaults.
     #[must_use]
     pub fn new(url: Url) -> Self {

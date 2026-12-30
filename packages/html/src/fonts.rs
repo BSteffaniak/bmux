@@ -74,6 +74,17 @@ pub fn page_fonts() -> &'static PageFonts {
 }
 
 impl PageFonts {
+    /// Finds the platform's fonts and reads the usual ones, before the first page needs them.
+    pub fn prepare(&self) {
+        for family in [Family::Serif, Family::SansSerif, Family::Monospace] {
+            let query = FontQuery {
+                families: vec![family],
+                ..FontQuery::default()
+            };
+            drop(self.select(&query));
+        }
+    }
+
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }

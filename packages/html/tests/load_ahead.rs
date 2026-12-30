@@ -14,7 +14,7 @@ use bmux_html::fetch::body::BoxFuture;
 use bmux_html::fetch::headers::HeaderList;
 use bmux_html::fetch::transport::StreamingTransport;
 use bmux_html::fetch::{
-    BlockingTransport, HttpRequest, HttpResponse, NetworkError, NetworkErrorKind,
+    BlockingTransport, HttpRequest, HttpResponse, NetworkError, NetworkErrorKind, Url,
 };
 use bmux_html::models::{Dirty, LayoutSnapshot, NetworkPolicy, PagePolicy, ScriptPolicy, Viewport};
 use bmux_html::{Document, DocumentResponse, HtmlEngine, NetworkHooks};
@@ -32,6 +32,10 @@ struct State {
     referred: Vec<String>,
     /// Those that the page waited for.
     blocking: Vec<String>,
+    /// What each says about how urgent it is.
+    urgencies: BTreeMap<String, String>,
+    /// The servers to connect to ahead of requests.
+    connected: Vec<String>,
     open: usize,
     most_open: usize,
     is_cacheable: bool,
@@ -102,6 +106,10 @@ impl Site {
         if request.headers.get("referer").is_some() {
             state.referred.push(path.clone());
         }
+        if let Some(urgency) = request.headers.get("priority") {
+            let urgency = String::from_utf8(urgency).unwrap();
+            state.urgencies.insert(path.clone(), urgency);
+        }
         drop(state);
         path
     }
@@ -125,6 +133,11 @@ impl StreamingTransport for Site {
             state.open -= 1;
             Poll::Ready(respond(&state, request.url.as_str()))
         }))
+    }
+
+    fn preconnect(&self, url: &Url) {
+        let mut state = self.0.lock().unwrap();
+        state.connected.push(url.as_str().to_string());
     }
 }
 
@@ -745,6 +758,48 @@ fn an_open_page_without_scripts_shows_what_came() {
     let _ = document.tick(Duration::ZERO);
     assert!(!document.is_unfinished().unwrap());
     assert_eq!(text(&document), "one two");
+}
+
+/// Pages say what they will need in `<link>` elements and in their `Link` response field. All of
+/// it is asked for at once, and the server hears what is most urgent.
+#[test]
+fn hints_are_taken_and_requests_say_how_urgent_they_are() {
+    let names = ["a.css", "b.css", "c.css", "d.css", "a.js", "b.js", "a.svg"];
+    let files = names.map(|name| (name, ""));
+    let site = Site::new(&files, &names);
+    let link = "</a.css>; rel=preload; as=style, <https://cdn.test>; rel=preconnect";
+    let response = DocumentResponse::new(200, vec![("Link".to_string(), link.to_string())]);
+    let mut early = engine(&site, true)
+        .begin_response(Some(BASE), policy(), &response)
+        .unwrap();
+    let asked_for = |count: usize| {
+        let started = Instant::now();
+        while site.requests().len() < count && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        site.requests()
+    };
+    assert_eq!(asked_for(1), ["a.css"]);
+    early.source_came(
+        "<link rel=stylesheet href=a.css><link rel=stylesheet href=b.css>\
+         <link rel=stylesheet href=c.css><link rel=preload as=style href=d.css>\
+         <link rel=preload as=style href=print.css media=print><link rel=preload as=font href=f>\
+         <link rel=preconnect href=https://cdn.test><link rel=preconnect href=//img.test>\
+         <link rel=preconnect href=data:,>\
+         <script src=a.js></script><link rel=preload as=script href=b.js></head><img src=a.svg>",
+    );
+    // Many stylesheets do not hold scripts up. (The image waits.)
+    let expected = ["a.css", "a.js", "b.css", "b.js", "c.css", "d.css"];
+    assert_eq!(asked_for(expected.len()), expected);
+    for name in names {
+        site.release(name);
+    }
+    assert_eq!(asked_for(names.len()).len(), names.len());
+    let state = site.0.lock().unwrap();
+    assert_eq!(state.connected, ["https://cdn.test/", "https://img.test/"]);
+    assert_eq!(state.urgencies["a.css"], "u=0");
+    assert_eq!(state.urgencies["a.js"], "u=1");
+    assert_eq!(state.urgencies["a.svg"], "u=3, i");
 }
 
 /// Scripts that nothing waits for go after the stylesheets, wherever they are in the head.

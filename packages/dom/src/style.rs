@@ -508,20 +508,27 @@ impl Dom {
     }
 
     fn is_default_button(&self, element: NodeId) -> bool {
+        // (Asked first: finding the form's first one can take a walk over the document.)
+        if !self.is_submit_button(element) {
+            return false;
+        }
         let Some(form) = self.form_owner(element) else {
             return false;
         };
         let root = self.root(form);
-        self.descendants(root).find(|&d| {
-            let submit = (self.is_html_element(d, "button")
-                && self.attr(d, "type").is_none_or(|t| {
-                    names::trim_ascii_whitespace(t).eq_ignore_ascii_case("submit")
-                        || !matches!(t.to_ascii_lowercase().as_str(), "reset" | "button")
-                }))
-                || (self.is_html_element(d, "input")
-                    && matches!(self.input_type(d).as_str(), "submit" | "image"));
-            submit && self.form_owner(d) == Some(form)
-        }) == Some(element)
+        self.descendants(root)
+            .find(|&d| self.is_submit_button(d) && self.form_owner(d) == Some(form))
+            == Some(element)
+    }
+
+    fn is_submit_button(&self, element: NodeId) -> bool {
+        (self.is_html_element(element, "button")
+            && self.attr(element, "type").is_none_or(|t| {
+                names::trim_ascii_whitespace(t).eq_ignore_ascii_case("submit")
+                    || !matches!(t.to_ascii_lowercase().as_str(), "reset" | "button")
+            }))
+            || (self.is_html_element(element, "input")
+                && matches!(self.input_type(element).as_str(), "submit" | "image"))
     }
 
     // ----- Dirty bits -------------------------------------------------------------------
