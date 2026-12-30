@@ -69,21 +69,29 @@ impl Shared {
 #[derive(Default)]
 struct Total {
     bytes: Cell<usize>,
-    /// How many there were after the last look for lost handles.
+    /// Those of handles that nothing works for: only they can be lost.
+    idle: Cell<usize>,
+    /// How many idle ones there were after the last look for lost handles.
     before: Cell<usize>,
 }
 
 impl Total {
+    /// Looks for lost handles if there are many more idle ones than after the last time. (Those
+    /// that wait for a thread do not count: many do on a busy machine, and nobody would look.)
+    fn look(&self, rt: &mut Runtime, state: &State) {
+        let idle = self.idle.get();
+        self.before.set(self.before.get().min(idle));
+        if idle > MANY.max(self.before.get().saturating_mul(2)) {
+            rt.collect_garbage();
+            state.held.sweep(rt);
+            self.before.set(self.idle.get());
+        }
+    }
+
     /// Fails, which ends the script, if it holds too much with `more` bytes: they count like
     /// those of its own.
     fn want(&self, rt: &mut Runtime, state: &State, more: usize) -> JsResult<()> {
-        let held = self.bytes.get();
-        self.before.set(self.before.get().min(held));
-        if held > MANY.max(self.before.get().saturating_mul(2)) {
-            rt.collect_garbage();
-            state.held.sweep(rt);
-            self.before.set(self.bytes.get());
-        }
+        self.look(rt, state);
         rt.want_room(self.bytes.get().saturating_add(more))
     }
 }
@@ -95,20 +103,27 @@ struct Handle {
     options: Options,
     /// How many bytes it is counted with.
     weight: Cell<usize>,
+    /// Something works for it, or is to.
+    is_working: Cell<bool>,
     total: Rc<Total>,
 }
 
 impl Handle {
-    fn set_weight(&self, weight: usize) {
-        let others = self.total.bytes.get() - self.weight.replace(weight);
+    fn set(&self, weight: usize, is_working: bool) {
+        let before = self.weight.replace(weight);
+        let others = self.total.bytes.get() - before;
         self.total.bytes.set(others.saturating_add(weight));
+        let was_idle = !self.is_working.replace(is_working);
+        let others = self.total.idle.get() - if was_idle { before } else { 0 };
+        let own = if is_working { 0 } else { weight };
+        self.total.idle.set(others.saturating_add(own));
     }
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
         self.shared.is_closed.store(true, Ordering::Relaxed);
-        self.set_weight(0);
+        self.set(0, false);
     }
 }
 
@@ -224,6 +239,7 @@ fn define_handles(define: &mut Define<'_>) {
             }),
             options,
             weight: Cell::default(),
+            is_working: Cell::default(),
             total: Rc::clone(&total),
         };
         Ok(state.held.add(rt, Rc::new(handle)))
@@ -280,7 +296,7 @@ fn define_work(define: &mut Define<'_>) {
                 Err(broken) => break Err(broken),
             }
         };
-        handle.set_weight(job.packer.weight());
+        handle.set(job.packer.weight(), false);
         drop(job);
         out.shrink_to_fit();
         let outcome = Outcome {
@@ -316,7 +332,7 @@ fn define_work(define: &mut Define<'_>) {
                 weight = weight.saturating_add(own);
             }
             handle.total.want(rt, state, weight)?;
-            handle.set_weight(own.saturating_add(length));
+            handle.set(own.saturating_add(length), true);
         }
         let shared = handle.as_ref().map(|handle| Arc::clone(&handle.shared));
         let start =
@@ -332,9 +348,11 @@ fn define_work(define: &mut Define<'_>) {
                 })
             });
         let handle = handle.map(|handle| Rc::downgrade(&handle));
-        let finish = move |rt: &mut Runtime, _: &State, outcome: Outcome| {
+        let finish = move |rt: &mut Runtime, state: &State, outcome: Outcome| {
             if let Some(handle) = handle.and_then(|handle| handle.upgrade()) {
-                handle.set_weight(outcome.weight);
+                handle.set(outcome.weight, false);
+                // (Others may be lost: nobody has to start more work.)
+                handle.total.look(rt, state);
             }
             outcome.value(rt)
         };

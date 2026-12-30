@@ -152,6 +152,22 @@ fn streams_that_nobody_ends_are_dropped() {
     assert_eq!((run.out.as_str(), run.err.as_str()), ("made\n", ""));
 }
 
+/// All of them wait for a thread at once, however fast the machine is, and none is made after them.
+/// (More would be more than the bound of the script.)
+#[test]
+fn streams_that_are_done_late_are_dropped() {
+    let run = within(
+        300,
+        Limits::default(),
+        r#"
+        const { createDeflate } = require("zlib");
+        let left = 2500;
+        for (let i = 0; i < 2500; i++) createDeflate().write("some", () => { if (--left === 0) console.log("done"); });
+        "#,
+    );
+    assert_eq!((run.out.as_str(), run.err.as_str()), ("done\n", ""));
+}
+
 #[test]
 fn streams_that_are_kept_count_as_memory_of_the_script() {
     let run = within(
