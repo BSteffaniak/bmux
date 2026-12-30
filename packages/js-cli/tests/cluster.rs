@@ -74,7 +74,8 @@ fn workers_do_what_those_of_node_do() {
 /// Clients ask all the time, each over a connection of its own, while workers end and others start:
 /// each gets its answer, and all the workers of the beginning answer some.
 ///
-/// Who works for a moment on each request is asked less than others, so that all come to it.
+/// Who has answered more works longer on each request. So all are asked, also where the system gives
+/// a connection to the one that waited last, as Windows does.
 const LOAD: &str = r#"
 if (isPrimary) {
   const HOW = process.argv[2], WORKERS = 4, CLIENTS = 24, ROUNDS = 6;
@@ -126,7 +127,8 @@ if (isPrimary) {
     cluster.disconnect();
   })();
 } else {
-  const work = () => { const end = Date.now() + 2; while (Date.now() < end); };
+  let answered = 0;
+  const work = () => { const end = Date.now() + Math.min(++answered, 100); while (Date.now() < end); };
   if (process.env.HOW === "net") net.createServer((client) => { work(); client.end(`${worker.id}`); }).listen(0, "127.0.0.1");
   else http.createServer((request, response) => { work(); response.end(`${worker.id}`); }).listen(0, "127.0.0.1");
 }

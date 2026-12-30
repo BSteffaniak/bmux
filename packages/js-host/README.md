@@ -140,6 +140,8 @@ What else differs from Node:
   that wants the same port gets `EADDRINUSE`, unless both set `reuseAddr`.
 - A worker that leaves serves the connections it has taken, and the others take the rest. One that
   is killed loses its own.
+- On Windows, the system gives a connection to the program that began to wait last. As long as one
+  worker keeps up, it gets nearly all; the others get some when it is busy.
 - A worker can have 1024 ports open that it shares; more are `EMFILE`.
 - `cluster.fork` needs the permission to start programs, and a worker is restricted as the
   primary program is. Both check whether they may listen.

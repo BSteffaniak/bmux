@@ -542,6 +542,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "socket_files.rs",
             "sockets.rs",
             "streams.rs",
+            "taking.rs",
             "terminal.rs",
             "trust.rs",
             "usage.rs",

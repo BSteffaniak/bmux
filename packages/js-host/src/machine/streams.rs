@@ -5,6 +5,8 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
+#[cfg(windows)]
+use std::task::Waker;
 use std::task::{Context, Poll};
 
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -22,6 +24,8 @@ use super::sockets::Modes;
 use super::pipes as paths;
 #[cfg(unix)]
 use super::socket_files as paths;
+#[cfg(windows)]
+use super::taking::Taker;
 
 pub use paths::is_file;
 
@@ -148,6 +152,9 @@ pub enum Door {
         listener: TcpListener,
         /// The same, for other programs.
         socket: socket2::Socket,
+        /// Who waits for a connection.
+        #[cfg(windows)]
+        waker: Option<Waker>,
     },
     #[cfg(unix)]
     Unix {
@@ -158,6 +165,9 @@ pub enum Door {
     },
     #[cfg(windows)]
     Pipe(paths::Server),
+    /// A port that others have, too.
+    #[cfg(windows)]
+    Taker(Taker),
     /// Others have the same.
     Shared(Box<Self>),
 }
@@ -176,7 +186,11 @@ impl Door {
         if is_path {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        Ok(Self::Shared(Box::new(Self::tcp(socket)?)))
+        #[cfg(windows)]
+        let door = Self::Taker(Taker::new(socket)?);
+        #[cfg(not(windows))]
+        let door = Self::tcp(socket)?;
+        Ok(Self::Shared(Box::new(door)))
     }
 
     fn copy(&self) -> io::Result<socket2::Socket> {
@@ -187,18 +201,30 @@ impl Door {
             Self::Unix { listener, .. } => SockRef::from(listener).try_clone(),
             #[cfg(windows)]
             Self::Pipe(_) => Err(io::ErrorKind::Unsupported.into()),
+            #[cfg(windows)]
+            Self::Taker(taker) => taker.socket().try_clone(),
         }
     }
 
     /// The socket of `door` for another program, which takes connections as well from then on.
     pub fn share(door: &mut Option<Self>) -> io::Result<socket2::Socket> {
         let open = door.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-        let socket = open.copy()?;
+        let shared = open.copy()?;
+        // (It is taken from in another way from here on, also by who waits already.)
+        #[cfg(windows)]
+        if let Self::Tcp { socket, waker, .. } = open {
+            let (waker, taker) = (waker.clone(), Taker::new(socket.try_clone()?)?);
+            *door = Some(Self::Shared(Box::new(Self::Taker(taker))));
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+            return Ok(shared);
+        }
         *door = door.take().map(|door| match door {
             Self::Shared(_) => door,
             door => Self::Shared(Box::new(door)),
         });
-        Ok(socket)
+        Ok(shared)
     }
 
     pub const fn is_shared(&self) -> bool {
@@ -213,11 +239,26 @@ impl Door {
         Ok(Self::Tcp {
             listener,
             socket: copy,
+            #[cfg(windows)]
+            waker: None,
         })
     }
 
     pub fn poll_accept(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Stream>> {
         match self {
+            #[cfg(windows)]
+            Self::Tcp {
+                listener, waker, ..
+            } => {
+                let accepted = listener.poll_accept(cx);
+                if accepted.is_pending() {
+                    *waker = Some(cx.waker().clone());
+                }
+                accepted.map_ok(|(stream, _)| Stream::Tcp(stream))
+            }
+            #[cfg(windows)]
+            Self::Taker(taker) => taker.poll(cx).map(|taken| Stream::of(taken?, false)),
+            #[cfg(not(windows))]
             Self::Tcp { listener, .. } => listener
                 .poll_accept(cx)
                 .map_ok(|(stream, _)| Stream::Tcp(stream)),
@@ -231,10 +272,32 @@ impl Door {
         }
     }
 
+    /// Ends it. If the system gave this program a connection that nobody has seen yet, it is
+    /// returned, where sockets of the thread for them are made: others do not get it any more.
+    #[cfg(windows)]
+    pub fn finish(mut self) -> Option<Stream> {
+        let Self::Shared(door) = &mut self else {
+            return None;
+        };
+        let Self::Taker(taker) = &mut **door else {
+            return None;
+        };
+        Stream::of(taker.finish()?, false).ok()
+    }
+
+    /// Ends it.
+    #[cfg(not(windows))]
+    pub fn finish(self) -> Option<Stream> {
+        drop(self);
+        None
+    }
+
     /// Its address, unless it has a path.
     pub fn address(&self) -> io::Result<Option<SocketAddr>> {
         match self {
             Self::Tcp { listener, .. } => listener.local_addr().map(Some),
+            #[cfg(windows)]
+            Self::Taker(taker) => Ok(taker.socket().local_addr()?.as_socket()),
             Self::Shared(door) => door.address(),
             #[cfg(any(unix, windows))]
             _ => Ok(None),

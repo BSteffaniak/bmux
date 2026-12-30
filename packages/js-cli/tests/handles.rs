@@ -264,3 +264,74 @@ fn node_can_be_either_end() {
     );
     assert_eq!(there(other, own), "hello from bmux\n   server true\nhere\n");
 }
+
+/// Several programs take connections from one socket. Each answers at any time on those that it
+/// has, also when nobody else connects any more: no program waits for a connection in a way that
+/// stops the rest of it.
+const HELD: &str = r#"
+    const cluster = require("cluster");
+    const { net: useNet, http: useHttp } = { net: require("net"), http: require("http") };
+    const [IS_CLUSTER, IS_HTTP] = [HOW.startsWith("cluster"), HOW.endsWith("http")];
+    const PROGRAMS = 4, ROUNDS = 150, MOST = 8;
+    const make = () => IS_HTTP ? useHttp.createServer({ keepAliveTimeout: 0, requestTimeout: 0 }, (_, response) => response.end(`${process.pid}.`))
+      : useNet.createServer((socket) => socket.on("data", () => socket.write(`${process.pid}.`)));
+    async function first() {
+      const programs = [];
+      const server = IS_CLUSTER ? undefined : make();
+      if (server) await new Promise((done) => server.listen(0, "127.0.0.1", done));
+      let port = server?.address().port;
+      for (let i = 0; i < PROGRAMS; i++) {
+        const one = IS_CLUSTER ? cluster.fork().process : fork(__filename);
+        const isReady = new Promise((done) => one.on("message", (message) => { if (message.port) done(message.port); }));
+        if (server) one.send("take", server);
+        port = await isReady;
+        programs.push(one);
+      }
+      const ask = (socket) => new Promise((done, fail) => {
+        let text = "";
+        socket.on("error", fail).on("close", () => fail(new Error("closed"))).on("data", function hear(piece) {
+          text += piece;
+          if (!text.endsWith(".")) return;
+          socket.removeAllListeners();
+          done();
+        });
+        socket.write("GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+      });
+      const held = [];
+      let asked = 0;
+      for (let round = 0; round < ROUNDS; round++) {
+        held.push(await new Promise((done, fail) => { const socket = useNet.connect(port, "127.0.0.1", () => done(socket)).on("error", fail); }));
+        await Promise.all(held.map(ask));
+        asked += held.length;
+        if (held.length === MOST) held.shift().destroy();
+      }
+      for (const socket of held) socket.destroy();
+      console.log(asked);
+      server?.close();
+      for (const one of programs) one.disconnect();
+      const codes = await Promise.all(programs.map((one) => new Promise((done) => one.on("exit", done))));
+      console.log(codes.join());
+    }
+    function other() {
+      if (IS_CLUSTER) {
+        const server = make().listen(0, "127.0.0.1", () => process.send({ port: server.address().port }));
+      }
+      else process.once("message", (_, taken) => {
+        taken.on("connection", (socket) => socket.on("data", () => socket.write(`${process.pid}.`)));
+        process.once("disconnect", () => taken.close());
+        process.send({ port: taken.address().port });
+      });
+    }
+    if (process.send) other();
+    else first();
+"#;
+
+#[test]
+fn who_shares_a_socket_never_stands_still() {
+    let directory = Directory::new("held");
+    for how in ["cluster-net", "cluster-http", "send-net", "send-http"] {
+        let code = format!("const HOW = '{how}';{HELD}");
+        let output = run(Path::new(OWN), &directory, &code, &[]);
+        assert_eq!(output, "1172\n0,0,0,0\n", "{how}");
+    }
+}

@@ -768,11 +768,17 @@ impl Server {
     /// Takes no more connections. The address is free again. If the socket is shared,
     /// [`Said::Shut`] follows.
     pub fn close(&self) {
-        let mut door = lock(&self.door);
-        let gone = (door.listener.take(), door.last.take());
-        drop(door);
-        drop(gone);
         self.task.abort();
+        let mut door = lock(&self.door);
+        let (listener, last) = (door.listener.take(), door.last.take());
+        let (rules, secure) = (door.rules, door.secure.clone());
+        drop(door);
+        // (Who has taken a connection has to serve it.)
+        self.sockets.worker().within(|| {
+            if let Some(stream) = listener.and_then(streams::Door::finish) {
+                welcome(stream, rules, secure, last, &self.desk, &self.door);
+            }
+        });
     }
 }
 
@@ -784,6 +790,43 @@ impl Drop for Server {
             line.end(Ending::Now);
         }
     }
+}
+
+/// Starts a task for a connection that came.
+fn welcome(
+    stream: Stream,
+    rules: Rules,
+    secure: Option<Secure>,
+    last: Option<Arc<Last>>,
+    desk: &Arc<Desk>,
+    door: &Arc<Mutex<Door>>,
+) {
+    let Ok(addresses) = stream.addresses() else {
+        // It went away before anybody saw it.
+        return;
+    };
+    // (Without it, answers are slower, not wrong.)
+    if let Some(stream) = stream.tcp() {
+        let _ = stream.set_nodelay(true);
+    }
+    let (id, line) = desk.open();
+    if let Some(secure) = secure {
+        let visitor = Visitor {
+            id,
+            line,
+            addresses,
+            rules,
+            last,
+        };
+        let (desk, door) = (Arc::clone(desk), Arc::clone(door));
+        drop(spawn(greet(visitor, stream, secure, desk, door)));
+        return;
+    }
+    desk.say(id, Said::Open(addresses, None));
+    drop(last);
+    let stream = Wire::Plain(stream);
+    let one = Connection::new(id, stream, line, Arc::clone(desk), rules);
+    drop(spawn(connection(one)));
 }
 
 /// Who waits for room to accept connections, among their numbers.
@@ -809,35 +852,10 @@ async fn accept(door: Arc<Mutex<Door>>, desk: Arc<Desk>, most: usize) {
         let error = match accepted.await {
             None => return,
             Some(Err(error)) => error,
-            Some(Ok((stream, rules, secure, last))) => match stream.addresses() {
-                Ok(addresses) => {
-                    // (Without it, answers are slower, not wrong.)
-                    if let Some(stream) = stream.tcp() {
-                        let _ = stream.set_nodelay(true);
-                    }
-                    let (id, line) = desk.open();
-                    if let Some(secure) = secure {
-                        let visitor = Visitor {
-                            id,
-                            line,
-                            addresses,
-                            rules,
-                            last,
-                        };
-                        let (desk, door) = (Arc::clone(&desk), Arc::clone(&door));
-                        drop(spawn(greet(visitor, stream, secure, desk, door)));
-                        continue;
-                    }
-                    desk.say(id, Said::Open(addresses, None));
-                    drop(last);
-                    let stream = Wire::Plain(stream);
-                    let one = Connection::new(id, stream, line, Arc::clone(&desk), rules);
-                    drop(spawn(connection(one)));
-                    continue;
-                }
-                // It went away before anybody saw it.
-                _ => continue,
-            },
+            Some(Ok((stream, rules, secure, last))) => {
+                welcome(stream, rules, secure, last, &desk, &door);
+                continue;
+            }
         };
         if error.kind() != io::ErrorKind::ConnectionAborted && !pause().await {
             return;

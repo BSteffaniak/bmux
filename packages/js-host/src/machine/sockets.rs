@@ -316,8 +316,8 @@ impl Listener {
         let (door, accepted) = (waiting.door.take(), std::mem::take(&mut waiting.accepted));
         drop(waiting);
         let is_shared = door.as_ref().is_some_and(Door::is_shared);
-        drop(door);
-        let sockets = accepted.into_iter().filter(|_| is_shared);
+        let late = door.and_then(|door| self.sockets.worker.within(|| door.finish()));
+        let sockets = accepted.into_iter().filter(|_| is_shared).chain(late);
         sockets
             .map(|stream| self.sockets.socket_of(Some(stream)))
             .collect()

@@ -25,6 +25,8 @@ pub mod signals;
 mod socket_files;
 pub mod sockets;
 pub mod streams;
+#[cfg(windows)]
+mod taking;
 pub mod tasks;
 mod terminal;
 pub mod threads;
