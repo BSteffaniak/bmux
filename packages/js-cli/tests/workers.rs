@@ -166,10 +166,15 @@ fn a_thread_that_cannot_be_ended_holds_nobody_up() {
         "const fs = require('fs'), pipe = require('os').tmpdir() + '/bmux-js-stuck-' + process.pid;
          require('child_process').execFileSync('mkfifo', [pipe]);
          const worker = run(`const fs = require('fs'); tell('opens'); fs.openSync('${pipe}')`);
-         worker.on('message', () => setTimeout(() => {
-           worker.terminate().then(() => console.log('never'));
-           setTimeout(() => { console.log('goes on'); fs.unlinkSync(pipe); process.exit(4); }, 100);
-         }, 300));";
+         // It sleeps once it is in there. (Elsewhere than on Linux, that is only likely.)
+         const sleeps = () => process.platform !== 'linux' || fs.readdirSync('/proc/self/task').some((id) => /^\\d+ .bmux-js-worker. S/.test(fs.readFileSync(`/proc/self/task/${id}/stat`, 'utf8')));
+         worker.on('message', function stop() {
+           setTimeout(() => {
+             if (!sleeps()) return stop();
+             worker.terminate().then(() => console.log('never'));
+             setTimeout(() => { console.log('goes on'); fs.unlinkSync(pipe); process.exit(4); }, 100);
+           }, 300);
+         });";
     let began = Instant::now();
     assert_eq!(
         run(&[], code),

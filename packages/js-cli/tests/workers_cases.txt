@@ -235,13 +235,15 @@ idle exit 1
 1
 ### terminate at once
 (async () => {
-  const worker = new Worker("console.log('never')", { eval: true });
-  worker.on("exit", (code) => console.log("exit", code));
-  console.log(await worker.terminate());
+  const worker = new Worker("Atomics.wait(require('worker_threads').workerData, 0, 0); console.log('never')", { eval: true, workerData: new Int32Array(new SharedArrayBuffer(4)) });
+  let ended;
+  worker.on("exit", (code) => { ended = code; });
+  const code = await worker.terminate();
+  // 0 if it had not begun.
+  console.log(code === ended, [0, 1].includes(code));
 })();
 ---
-exit 0
-0
+true true
 ### unref
 const worker = run("setInterval(() => {}, 1000)");
 worker.unref();
@@ -637,20 +639,20 @@ exit 0
   const later = () => new Promise((resolve) => setTimeout(resolve, 50));
   for (const code of [undefined, "workerData.postMessage(1); workerData.close()", "workerData.postMessage(1)"]) {
     const { port1, port2 } = new MessageChannel();
-    port1.on("close", () => console.log("closed"));
+    const closed = heard(port1, "close").then(() => console.log("closed"));
     if (code === undefined) {
       port2.postMessage(1);
       port2.close();
     } else await run(code, { workerData: port2, transferList: [port2] }).ended;
     await later();
     console.log(receiveMessageOnPort(port1), receiveMessageOnPort(port1));
-    await later();
+    await closed;
   }
   const { port1, port2 } = new MessageChannel();
   port2.postMessage(1);
-  port1.on("close", () => console.log("own close"));
   port1.close();
-  await later();
+  await heard(port1, "close");
+  console.log("own close");
   const other = new MessageChannel();
   other.port1.on("close", () => console.log("never"));
   other.port2.postMessage(1);

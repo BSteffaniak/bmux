@@ -46,13 +46,16 @@ if (process.send) {
   if (what === "removed") { const f = () => {}; process.on("message", f); process.removeListener("message", f); }
   if (what === "ref") { process.channel.ref(); setTimeout(() => { log("unref"); process.channel.unref(); }, 50); }
   if (what === "unref") { process.channel.unref(); process.on("message", () => log("never")); }
-  if (what === "disconnect") process.on("disconnect", () => log("disconnected", process.connected, process.channel));
+  if (what === "disconnect") {
+    process.on("disconnect", () => log("disconnected", process.connected, process.channel));
+    process.send("listens");
+  }
 } else {
   const next = ([what, ...rest]) => {
     if (!what) return;
     const c = fork(__filename, [what]).on("exit", (...a) => { log("exit", ...a); next(rest); });
     if (what === "once") { c.send(1); c.send(2); }
-    if (what === "disconnect") setTimeout(() => c.disconnect(), 50);
+    if (what === "disconnect") c.on("message", () => c.disconnect());
   };
   next(["none", "once", "removed", "ref", "unref", "disconnect"]);
 }
@@ -145,6 +148,8 @@ event Error ERR_IPC_DISCONNECTED IPC channel is already disconnected
 exit 0 null
 ### a message has a turn
 if (process.send) {
+  // Until all messages are there.
+  require("fs").readFileSync(0);
   process.on("uncaughtException", (e) => log("uncaught", e.message));
   process.on("message", (m) => {
     Promise.resolve().then(() => log("micro", m));
@@ -153,8 +158,9 @@ if (process.send) {
     if (m === 3) setTimeout(() => process.disconnect());
   });
 } else {
-  const c = fork(__filename);
+  const c = fork(__filename, { stdio: ["pipe", "inherit", "inherit", "ipc"] });
   for (const i of [1, 2, 3]) c.send(i);
+  c.stdin.end();
 }
 ---
 1
@@ -248,9 +254,11 @@ if (process.send) { process.send("up"); process.on("message", () => {}); }
 else {
   const c = fork(__filename);
   const heard = [];
-  c.on("message", () => { c.kill("SIGKILL"); }).on("disconnect", () => heard.push("disconnect")).on("exit", (...a) => { heard.push(["exit", ...a, c.killed].join()); }).on("close", () => log(heard.sort()));
-  const d = fork(__filename, { timeout: 1000, killSignal: "SIGTERM" });
-  d.on("exit", (...a) => log("time", ...a));
+  c.on("message", () => { c.kill("SIGKILL"); }).on("disconnect", () => heard.push("disconnect")).on("exit", (...a) => { heard.push(["exit", ...a, c.killed].join()); }).on("close", () => {
+    log(heard.sort());
+    const d = fork(__filename, { timeout: 1000, killSignal: "SIGTERM" });
+    d.on("exit", (...a) => log("time", ...a));
+  });
 }
 ---
 [ 'disconnect', 'exit,,SIGKILL,true' ]
@@ -314,17 +322,18 @@ ArrayBuffer { [Uint8Contents]: <00 00 00>, [byteLength]: 3 }
 disconnect
 exit 0 null
 ### what cannot be sent as a value
-if (process.send) {
+if (process.send) process.once("message", () => {
   log(process.env.NODE_CHANNEL_SERIALIZATION_MODE);
   try { process.send({ f() {} }); } catch (e) { log(e.name, e.message); }
   try { process.send({ s: Symbol("s") }); } catch (e) { log(e.name, e.message); }
   process.send({ after: true });
-} else {
+}); else {
   const c = fork(__filename, { serialization: "advanced" });
   try { c.send([new WeakMap()]); } catch (e) { log(e.name, e.message); }
   try { c.send({ get a() { throw new Error("mine"); } }); } catch (e) { log(e.name, e.message); }
   for (const one of [undefined, 5n, () => 1, Symbol("x")]) try { c.send(one); } catch (e) { log(e.name, e.code); }
-  c.on("message", log).on("exit", (...a) => log("exit", ...a));
+  c.on("message", log).on("close", (...a) => log("close", ...a));
+  c.send("go on");
 }
 ---
 Error #<WeakMap> could not be cloned.
@@ -337,7 +346,7 @@ undefined
 Error f() {} could not be cloned.
 Error Symbol(s) could not be cloned.
 { after: true } undefined
-exit 0 null
+close 0 null
 ### values with spawn, and a program of its own
 if (process.send) process.on("message", (m) => { m.set("child", process.pid > 0); process.send(m); process.disconnect(); });
 else {
@@ -354,10 +363,10 @@ if (process.send) {
   process.on("message", (m) => { if (m.last) { process.send(sum); process.disconnect(); } else sum += m.data.length; });
 } else {
   const c = fork(__filename, { serialization: "advanced" });
-  c.on("message", log).on("exit", (...a) => log("exit", ...a));
+  c.on("message", log).on("close", (...a) => log("close", ...a));
   for (let i = 0; i < 3000; i++) c.send({ i, data: Buffer.alloc(i % 700) });
   c.send({ last: true });
 }
 ---
 998500 undefined
-exit 0 null
+close 0 null
