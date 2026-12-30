@@ -367,7 +367,8 @@ impl State {
         conditions: Option<&[String]>,
     ) -> Result<Resolved, Error> {
         // A module in a URL is nowhere: it knows Node's modules and whole URLs.
-        if referrer.starts_with(DATA) || self.virtual_names.borrow().contains(referrer) {
+        let in_url = referrer.starts_with(DATA) || self.virtual_names.borrow().contains(referrer);
+        if in_url {
             if let Some(found) = self.find_builtin(specifier) {
                 return found;
             }
@@ -383,7 +384,7 @@ impl State {
             }
         }
         // Code that is in no file imports from the working directory.
-        let in_no_file = referrer.starts_with('[') || referrer.starts_with(DATA);
+        let in_no_file = referrer.starts_with('[') || in_url;
         let path = self.directory.join(referrer);
         let base = if in_no_file || Path::new(referrer).is_absolute() {
             path_to_url(&path)

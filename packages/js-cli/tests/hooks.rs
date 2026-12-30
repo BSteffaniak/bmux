@@ -92,6 +92,22 @@ fn what_a_hook_loads_goes_past_it() {
     assert!(output.ends_with("\nERR_REQUIRE_CYCLE_MODULE\n"), "{output}");
 }
 
+/// A module that is in no file imports others by their whole URLs.
+#[test]
+fn a_module_of_a_hook_imports_files() {
+    let code = r#"
+        const { registerHooks } = require("module");
+        const file = JSON.stringify(require("url").pathToFileURL("./m.mjs").href);
+        registerHooks({
+            resolve: (name, context, next) => (name === "our:x" ? { url: name, shortCircuit: true } : next(name, context)),
+            load: (url, context, next) => (url === "our:x" ? { format: "module", source: `export { default } from ${file}`, shortCircuit: true } : next(url, context)),
+        });
+        import("our:x").then((all) => console.log(all.default));
+    "#;
+    let (output, errors) = run(&programs(), &["--eval", code]);
+    assert_eq!((&*output, &*errors), ("module\n", ""));
+}
+
 /// Node 24 ignores them for `import`, but not for `require`.
 #[test]
 fn hooks_change_the_conditions_of_imports() {
