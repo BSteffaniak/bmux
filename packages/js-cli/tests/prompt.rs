@@ -40,15 +40,23 @@ impl Prompt {
             _dir: dir,
         };
         prompt.until("Ctrl-D leaves");
+        prompt.is_ready();
         for input in history {
             prompt.keys(&format!("{input}\r"));
             prompt.until("undefined");
+            prompt.is_ready();
         }
         prompt
     }
 
     fn keys(&self, keys: &str) {
         self.child.writer().unwrap().write(keys.as_bytes()).unwrap();
+    }
+
+    /// Waits until it reads keys itself, which it tells the terminal then. Before, the terminal
+    /// keeps some, such as Ctrl-R, for the editing of its own.
+    fn is_ready(&mut self) {
+        self.until("\x1b[?2004h");
     }
 
     /// What it prints up to `end`, and that.
