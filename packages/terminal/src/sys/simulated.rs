@@ -53,22 +53,3 @@ pub fn size() -> io::Result<(u16, u16)> {
     let size = window_size()?;
     Ok((size.columns, size.rows))
 }
-
-/// Write `bytes` to the terminal itself, as to `/dev/tty`.
-#[cfg(unix)]
-pub fn write_terminal(bytes: &[u8]) -> io::Result<()> {
-    Terminal::open()?.write(bytes)
-}
-
-#[cfg(unix)]
-pub fn supports_keyboard_enhancement() -> io::Result<bool> {
-    crate::event::reader::query_keyboard_enhancement()
-}
-
-/// What a terminal answers is not read on a Windows host.
-#[cfg(windows)]
-// The same signature as the Unix implementation, which can fail.
-#[allow(clippy::unnecessary_wraps)]
-pub const fn supports_keyboard_enhancement() -> io::Result<bool> {
-    Ok(false)
-}
