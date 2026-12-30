@@ -997,6 +997,29 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn a_page_whose_scripts_are_stopped_is_shown_to_its_end() {
+                let policy = PagePolicy {
+                    limits: ResourceLimits { script_memory_bytes: 48 * 1024 * 1024, ..ResourceLimits::default() },
+                    ..PagePolicy::default()
+                };
+                let document = engine()
+                    .load(
+                        r#"<body><p>first</p><script>
+                        const hoard = []; for (;;) hoard.push(new Array(1e5).fill(Math.random()));
+                        </script><p>second</p><script>document.body.textContent = 'not run';</script><p>third</p></body>"#,
+                        None,
+                        policy,
+                    )
+                    .unwrap();
+                assert!(!document.scripts_running().unwrap());
+                let shown = text(&document.layout(Viewport::new(40, 9)));
+                for part in ["first", "second", "third"] {
+                    assert!(shown.contains(part), "{shown}");
+                }
+                assert!(!shown.contains("not run"), "{shown}");
+            }
+
+            #[test]
             fn exceeding_the_memory_bound_stops_scripts_and_keeps_the_render() {
                 let policy = PagePolicy {
                     limits: ResourceLimits { script_memory_bytes: 48 * 1024 * 1024, ..ResourceLimits::default() },

@@ -2757,7 +2757,7 @@
     write(...text) { this._write(text, "Document write", ""); }
     writeln(...text) { this._write(text, "Document writeln", "\n"); }
     _write(text, sink, end) {
-      const html = text.map((t) => trusted("TrustedHTML", t, sink)).join("") + end;
+      const html = (ttRequired ? S().complyParts(text, sink) : text.join("")) + end;
       if (writes !== null && this[ID] === mainDocument) { writes += html; return; }
       const b = this.body;
       if (!b) return;

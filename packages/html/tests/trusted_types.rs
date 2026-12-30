@@ -278,6 +278,55 @@ fn the_default_policy_converts_strings_and_report_only_reports() {
     }
 }
 
+/// (What it logs is what Chromium logs.)
+#[test]
+fn trusted_types_guard_what_is_written_to_the_parser() {
+    let page = |policy: &str| {
+        format!(
+            r#"<body><script>
+window.log = [];
+{policy}
+for (const f of ["write", "writeln"]) {{
+  try {{ document[f]("<p>bad", "1</p>"); log.push(f + " ok"); }} catch (e) {{ log.push(f + " " + e.name); }}
+}}
+const mine = trustedTypes.createPolicy("app", {{ createHTML: (s) => s }});
+document.write(mine.createHTML("<p>trusted"), mine.createHTML("</p>"));
+try {{ document.write(mine.createHTML("<p>a"), "bad</p>"); log.push("mixed ok"); }} catch (e) {{ log.push("mixed " + e.name); }}
+</script><p>end</p></body>"#
+        )
+    };
+    let default = r#"trustedTypes.createPolicy("default", { createHTML: (s, type, sink) => {
+        log.push([type, sink, s].join("|")); return s.replace(/bad/g, "good");
+    } });"#;
+    for engine in engines() {
+        for (policy, log, shown) in [
+            (
+                "",
+                "write TypeError,writeln TypeError,mixed TypeError",
+                "trusted,end",
+            ),
+            (
+                default,
+                "TrustedHTML|Document write|<p>bad1</p>,write ok,\
+                 TrustedHTML|Document writeln|<p>bad1</p>,writeln ok,\
+                 TrustedHTML|Document write|<p>abad</p>,mixed ok",
+                "good1,good1,trusted,agood,end",
+            ),
+        ] {
+            let document = run(&engine, &page(policy), &[("Content-Security-Policy", TT)]);
+            assert_eq!(evaluate(&document, "log.join()"), log, "{engine:?}");
+            assert_eq!(
+                evaluate(
+                    &document,
+                    "[...document.querySelectorAll('p')].map((p) => p.textContent).join()"
+                ),
+                shown,
+                "{engine:?}"
+            );
+        }
+    }
+}
+
 /// `eval` of a `TrustedScript` runs its code (HostGetCodeForEval), on the engine with a
 /// compile hook.
 #[cfg(feature = "bmux_js")]

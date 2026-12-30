@@ -180,6 +180,13 @@
     return text;
   }
 
+  // [`comply`] for markup in parts: as a whole, unless every part is a TrustedHTML.
+  function complyParts(parts, sink) {
+    const data = parts.map((part) => dataOf(part, TrustedHTML));
+    if (!data.includes(undefined)) return data.join("");
+    return comply("TrustedHTML", parts.map((part, i) => data[i] === undefined ? String(part) : data[i]).join(""), sink);
+  }
+
   // The page script position compiling a string, for the violation report.
   function scriptPosition() {
     for (const line of String(new NativeError().stack || "").split("\n").slice(1)) {
@@ -254,5 +261,5 @@
     return kind ? comply(kind, value, "Element setAttribute") : value;
   }
 
-  return { constructViolationEvent, comply, compileStrings, guard, trustedAttribute };
+  return { constructViolationEvent, comply, complyParts, compileStrings, guard, trustedAttribute };
 })

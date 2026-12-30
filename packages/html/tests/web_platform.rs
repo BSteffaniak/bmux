@@ -258,6 +258,29 @@ macro_rules! web_platform_suite {
                 );
             }
 
+            /// (What it logs is what Chromium logs.)
+            #[test]
+            fn an_import_map_does_not_end_scripts_that_stop_the_parser() {
+                let document = load(
+                    r#"<body><script>
+                    window.log = []; const n = () => document.querySelectorAll('p').length;
+                    log.push('one ' + n());</script><p>1</p>
+                    <script type="importmap">{"imports": {"lib": "./late.mjs"}}</script><p>2</p>
+                    <script>log.push('two ' + n() + ' ' + document.readyState); document.write('<p>w</p>');</script><p>3</p>
+                    <script type="module">import { late } from 'lib'; log.push('module ' + late + ' ' + n() + ' ' + document.readyState);</script>
+                    <script>log.push('three ' + n() + ' ' + !!document.getElementById('z')); import('lib').then((m) => log.push('dynamic ' + m.late));</script><p id=z>4</p></body>"#,
+                );
+                let _ = document.layout(Viewport::new(40, 10));
+                assert_eq!(
+                    eval(&document, "log.join()"),
+                    "one 0,two 2 loading,three 4 false,dynamic late,module late 5 interactive"
+                );
+                assert_eq!(
+                    eval(&document, "[...document.querySelectorAll('p')].map((p) => p.textContent).join('')"),
+                    "12w34"
+                );
+            }
+
             #[test]
             fn microtasks_run_after_each_listener_of_a_host_event() {
                 let document = load(
