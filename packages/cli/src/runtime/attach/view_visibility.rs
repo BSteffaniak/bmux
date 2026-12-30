@@ -75,6 +75,12 @@ impl ViewVisibility {
         !self.occluded && !self.suspended
     }
 
+    /// Whether a person may see the view, `focused` or not. A terminal never says that it is
+    /// covered, so without focus it counts as that; the server judges alike.
+    pub(super) const fn seen(self, focused: bool) -> bool {
+        self.visible() && (focused || self.tells)
+    }
+
     /// What to tell the server, when that changed since it was last told: it is then taken
     /// as told.
     pub(super) const fn take_report(&mut self) -> Option<bool> {

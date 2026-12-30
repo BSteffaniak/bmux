@@ -11800,13 +11800,14 @@ fn relay_scene_animations(view_state: &mut AttachViewState, payload: &[u8]) {
 const OWED_ANIMATION_RETRY: Duration = Duration::from_millis(33);
 
 /// When a render extension's animation next changes what it draws, while a person can see
-/// this view (its view visible and its terminal focused): nothing is drawn for nobody.
+/// this view ([`ViewVisibility::seen`](super::view_visibility::ViewVisibility::seen)): nothing
+/// is drawn for nobody.
 ///
 /// An extension moves on only when a frame is rendered, so while one is owed (the host still
 /// taking the last, no layout yet) its deadline stays in the past. The loop then looks again
 /// after [`OWED_ANIMATION_RETRY`] rather than spinning on that deadline, or not waking at all.
 fn extension_animation_deadline(view_state: &AttachViewState, now: Instant) -> Option<Instant> {
-    if !view_state.terminal_focused || !view_state.view_visibility.visible() {
+    if !view_state.view_visibility.seen(view_state.terminal_focused) {
         return None;
     }
     let next = view_state
@@ -28668,9 +28669,20 @@ mod tests {
         assert_eq!(extension_animation_deadline(&state, now), Some(now));
 
         state.terminal_focused = false;
-        assert_eq!(extension_animation_deadline(&state, now), None, "unfocused");
-        state.terminal_focused = true;
+        assert_eq!(
+            extension_animation_deadline(&state, now),
+            None,
+            "a terminal without focus may be covered"
+        );
+        state.view_visibility.set_tells();
+        assert_eq!(
+            extension_animation_deadline(&state, now),
+            Some(now),
+            "a window beside the focused one"
+        );
         state.view_visibility.set_occluded(true);
+        assert_eq!(extension_animation_deadline(&state, now), None, "covered");
+        state.terminal_focused = true;
         assert_eq!(extension_animation_deadline(&state, now), None, "covered");
         state.view_visibility.set_occluded(false);
 
