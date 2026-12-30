@@ -27,6 +27,10 @@ use bmux_sessions_plugin_api::sessions_state::{
     self, SessionQueryError, SessionSelector, SessionSummary,
 };
 use bmux_tabs_plugin_api::{tabs_personal_commands, tabs_personal_views};
+use bmux_workspaces_plugin_api::whole_sessions_commands_v1 as whole_commands;
+use bmux_workspaces_plugin_api::whole_sessions_state_v1::{
+    self as whole, SessionSelector as Which,
+};
 use bmux_workspaces_plugin_api::workspaces_commands::{self, WorkspaceAck, WorkspaceCommandError};
 use bmux_workspaces_plugin_api::workspaces_state::{self, WorkspaceSelector};
 use switchy_uuid::Uuid;
@@ -251,6 +255,34 @@ impl Fixture {
             .map(|workspace| {
                 let mark = if workspace.active { "*" } else { "" };
                 format!("{mark}{}:{}", workspace.name, workspace.tab_ids.len())
+            })
+            .collect())
+    }
+
+    fn whole(&self, client: Uuid) -> whole_commands::v1::Client {
+        whole_commands::v1::Client::connect(self.acting(client))
+    }
+
+    async fn sessions(&self, client: Uuid) -> author::Result<Vec<whole::SessionSummary>> {
+        ok(whole::v1::Client::connect(self.acting(client))
+            .list_sessions()
+            .await?)
+    }
+
+    /// Each session's name, workspaces and tabs; the client's own is marked.
+    async fn session_listing(&self, client: Uuid) -> author::Result<Vec<String>> {
+        Ok(self
+            .sessions(client)
+            .await?
+            .into_iter()
+            .map(|session| {
+                format!(
+                    "{}{}:{}:{}",
+                    if session.active { "*" } else { "" },
+                    session.name.as_deref().unwrap_or("-"),
+                    session.workspace_ids.len(),
+                    session.tab_ids.len()
+                )
             })
             .collect())
     }
@@ -558,6 +590,153 @@ async fn old_files_lose_clients_that_are_gone(mode: Mode, data: &Path) -> author
     fixture.host.shutdown().await
 }
 
+fn named(name: &str) -> Which {
+    Which {
+        id: None,
+        name: Some(name.into()),
+    }
+}
+
+const fn main_session() -> Which {
+    Which {
+        id: Some(Uuid::nil()),
+        name: None,
+    }
+}
+
+async fn sessions_keep_their_workspaces_apart(mode: Mode, data: &Path) -> author::Result<()> {
+    let fixture = Fixture::new(mode, data).await?;
+    fixture.attach(ALICE, PRINCIPAL).await?;
+    fixture.attach(BOB, OTHER_PRINCIPAL).await?;
+    assert_eq!(fixture.session_listing(ALICE).await?, ["*-:1:2"]);
+
+    ok(fixture
+        .whole(ALICE)
+        .new_session(Some("side".into()))
+        .await?)?;
+    assert_eq!(
+        fixture.session_listing(ALICE).await?,
+        ["-:1:2", "*side:1:1"]
+    );
+    assert_eq!(fixture.session_listing(BOB).await?, ["*-:1:2", "side:1:1"]);
+    assert_eq!(fixture.listing(ALICE).await?, ["default:2", "*side:1"]);
+
+    // A new workspace joins the session its maker is in.
+    fixture.workspace(ALICE, "tests").await?;
+    fixture.workspace(BOB, "mail").await?;
+    assert_eq!(
+        fixture.session_listing(ALICE).await?,
+        ["-:2:3", "*side:2:2"]
+    );
+
+    // Steps stay inside it.
+    for expected in ["side", "tests", "side"] {
+        ok(fixture.commands(ALICE).next_workspace().await?)?;
+        let listing = fixture.listing(ALICE).await?;
+        assert!(listing.contains(&format!("*{expected}:1")), "{listing:?}");
+    }
+
+    // Going to a session is going to the tab used last in it.
+    let went = ok(fixture.whole(ALICE).switch_session(main_session()).await?)?;
+    assert_eq!(fixture.listing(ALICE).await?[3], "*mail:1");
+    assert!(went.selected_context_id.is_some());
+    let back = ok(fixture.whole(ALICE).switch_session(named("side")).await?)?;
+    assert_eq!(fixture.listing(ALICE).await?[1], "*side:1");
+    assert!(back.selected_context_id.is_some());
+
+    // Names are one session's only.
+    let taken = fixture
+        .whole(ALICE)
+        .new_session(Some("side".into()))
+        .await?;
+    assert!(matches!(
+        taken,
+        Err(WorkspaceCommandError::InvalidName { .. })
+    ));
+    ok(fixture
+        .whole(ALICE)
+        .rename_session(main_session(), "home".into())
+        .await?)?;
+    assert_eq!(
+        fixture.session_listing(ALICE).await?,
+        ["home:2:3", "*side:2:2"]
+    );
+    fixture.host.shutdown().await?;
+
+    // They are there again with the next server.
+    let fixture = Fixture::new(mode, data).await?;
+    let sessions = fixture.sessions(ALICE).await;
+    let names: Vec<_> = sessions?
+        .into_iter()
+        .map(|session| (session.name, session.workspace_ids.len()))
+        .collect();
+    let expected = [("home", 2), ("side", 2)];
+    assert_eq!(
+        names,
+        expected.map(|(name, count)| (Some(name.into()), count))
+    );
+    fixture.host.shutdown().await
+}
+
+async fn closing_a_session_ends_only_its_tabs(mode: Mode, data: &Path) -> author::Result<()> {
+    let fixture = Fixture::new(mode, data).await?;
+    fixture.attach(ALICE, PRINCIPAL).await?;
+    ok(fixture
+        .whole(ALICE)
+        .new_session(Some("side".into()))
+        .await?)?;
+    fixture.workspace(ALICE, "tests").await?;
+
+    // From inside: its client goes to another one first.
+    let went = ok(fixture.whole(ALICE).close_session(named("side")).await?)?;
+    assert!(went.selected_context_id.is_some());
+    assert_eq!(fixture.session_listing(ALICE).await?, ["*-:1:1"]);
+    assert_eq!(fixture.listing(ALICE).await?, ["*default:1"]);
+
+    // The last one leaves an empty one.
+    ok(fixture.whole(ALICE).close_session(main_session()).await?)?;
+    assert_eq!(fixture.session_listing(ALICE).await?, ["*-:1:0"]);
+    fixture.host.shutdown().await
+}
+
+async fn tabs_of_a_closed_workspace_stay_in_its_session(data: &Path) -> author::Result<()> {
+    let fixture = Fixture::new(Mode::Bundled, data).await?;
+    fixture.attach(ALICE, PRINCIPAL).await?;
+    let made = ok(fixture
+        .whole(ALICE)
+        .new_session(Some("side".into()))
+        .await?)?;
+    let first = made.workspace_id.expect("its workspace");
+    fixture.workspace(ALICE, "tests").await?;
+
+    ok(fixture.close(ALICE, first).await?)?;
+    assert_eq!(
+        fixture.session_listing(ALICE).await?,
+        ["-:1:1", "*side:1:2"]
+    );
+
+    // Its only one leaves another, as there are tabs to keep.
+    let tests = fixture.sessions(ALICE).await?[1].workspace_ids[0];
+    ok(fixture.close(ALICE, tests).await?)?;
+    assert_eq!(
+        fixture.session_listing(ALICE).await?,
+        ["-:1:1", "*side:1:2"]
+    );
+
+    // Without a tab, the session ends with it.
+    let only = fixture.sessions(ALICE).await?[1].clone();
+    for tab in only.tab_ids {
+        let which = bmux_contexts_plugin_api::contexts_state::ContextSelector {
+            id: Some(tab),
+            name: None,
+        };
+        ok(fixture.contexts(ALICE).close_context(which, true).await?)?;
+    }
+    ok(fixture.close(ALICE, only.workspace_ids[0]).await?)?;
+    assert_eq!(fixture.session_listing(ALICE).await?, ["*-:1:1"]);
+    fixture.host.shutdown().await
+}
+
 /// Run `scenario` on a data directory of its own.
 async fn run<F: Future<Output = author::Result<()>>>(scenario: impl FnOnce(PathBuf) -> F) {
     let name = format!("workspaces-{}", Uuid::new_v4().simple());
@@ -581,6 +760,11 @@ scenarios! {
     close_viewed => closes_a_workspace_another_client_is_in();
     close_in_view => shows_the_tabs_of_a_closed_workspace();
     restored_tab => places_a_tab_that_names_a_closed_workspace();
+    sessions_bundled => sessions_keep_their_workspaces_apart(Mode::Bundled);
+    sessions_dylib => sessions_keep_their_workspaces_apart(Mode::Dylib);
+    close_session_bundled => closing_a_session_ends_only_its_tabs(Mode::Bundled);
+    close_session_dylib => closing_a_session_ends_only_its_tabs(Mode::Dylib);
+    close_in_session => tabs_of_a_closed_workspace_stay_in_its_session();
     close_retry => a_failed_close_can_be_tried_again();
     reattach_bundled => a_reattached_client_steps_from_where_it_is(Mode::Bundled);
     reattach_dylib => a_reattached_client_steps_from_where_it_is(Mode::Dylib);

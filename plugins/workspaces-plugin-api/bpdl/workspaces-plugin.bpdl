@@ -103,12 +103,80 @@ interface workspaces-list {
     @state events workspace-list-snapshot;
 }
 
+/// Sessions: everything open together. Each workspace belongs to one session,
+/// and a session lasts as long as it has a workspace. The main one has the nil
+/// id; it is all there is until another is made.
+@capability(WORKSPACES_READ)
+@access(observe)
+interface whole-sessions-state-v1 {
+    record session-summary {
+        id: uuid,
+        // None until someone names it.
+        name: string?,
+        workspace-ids: list<uuid>,
+        // Every tab of its workspaces, the one used last first.
+        tab-ids: list<uuid>,
+        // The caller is in it.
+        active: bool,
+    }
+
+    record session-selector {
+        id: uuid?,
+        name: string?,
+    }
+
+    @reentrant query list-sessions()
+        -> result<list<session-summary>, workspaces-state.workspace-query-error>;
+}
+
+@capability(WORKSPACES_WRITE)
+@access(input)
+interface whole-sessions-commands-v1 {
+    record session-ack {
+        id: uuid,
+        // Where the caller is now; none when it did not move.
+        workspace-id: uuid?,
+        selected-context-id: uuid?,
+    }
+
+    // A session with a workspace and a tab of its own; the caller goes there.
+    command new-session(name: string?)
+        -> result<session-ack, workspaces-commands.workspace-command-error>;
+    // The caller goes to the tab used last in it.
+    command switch-session(selector: whole-sessions-state-v1.session-selector)
+        -> result<session-ack, workspaces-commands.workspace-command-error>;
+    @access(manage) command rename-session(selector: whole-sessions-state-v1.session-selector, name: string)
+        -> result<session-ack, workspaces-commands.workspace-command-error>;
+    // Closes every tab in it, and so ends its programs.
+    @access(manage) command close-session(selector: whole-sessions-state-v1.session-selector)
+        -> result<session-ack, workspaces-commands.workspace-command-error>;
+}
+
+/// Which workspaces go together, for whatever shows those of one session.
+interface whole-sessions-list-v1 {
+    record session-entry {
+        id: uuid,
+        name: string?,
+        workspace-ids: list<uuid>,
+    }
+
+    record session-list-snapshot {
+        sessions: list<session-entry>,
+        revision: u64,
+    }
+
+    @state events session-list-snapshot;
+}
+
 /// What `bmux.workspaces` provides to and requires from the host and other plugins.
 world workspaces {
     provide workspaces-state;
     provide workspaces-commands;
     provide workspaces-events capability bmux.workspaces.read;
     provide workspaces-activation-v1;
+    provide whole-sessions-state-v1;
+    provide whole-sessions-commands-v1;
+    provide whole-sessions-list-v1 capability bmux.workspaces.read;
     require capability bmux.clients.read;
     require capability bmux.contexts.read;
     require capability bmux.contexts.write;
@@ -118,6 +186,7 @@ world workspaces {
 
     provide feature bmux.workspaces;
     publish "bmux.workspaces/workspaces-events" forward;
+    publish "bmux.workspaces/whole-sessions-list-v1" state forward;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

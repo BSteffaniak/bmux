@@ -24,6 +24,7 @@ pub mod declaration {
     }
 }
 
+mod sessions;
 mod snapshot;
 
 use bmux_clients_plugin_api::clients_state;
@@ -38,19 +39,25 @@ use bmux_plugin_sdk::{
 };
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use bmux_tabs_plugin_api::tabs_placement_v1;
+use bmux_workspaces_plugin_api::whole_sessions_commands_v1::SessionAck;
+use bmux_workspaces_plugin_api::whole_sessions_list_v1;
+use bmux_workspaces_plugin_api::whole_sessions_state_v1::{SessionSelector, SessionSummary};
 use bmux_workspaces_plugin_api::workspaces_commands::{WorkspaceAck, WorkspaceCommandError};
 use bmux_workspaces_plugin_api::workspaces_events::{self, WorkspaceEvent};
 use bmux_workspaces_plugin_api::workspaces_state::{
     WorkspaceQueryError, WorkspaceSelector, WorkspaceSummary,
 };
 use declaration::provides::{
+    whole_sessions_commands_v1::v1::WholeSessionsCommandsV1,
+    whole_sessions_state_v1::v1::WholeSessionsStateV1,
     workspaces_activation_v1::v1::WorkspacesActivationV1,
     workspaces_commands::v1::WorkspacesCommands, workspaces_state::v1::WorkspacesState,
 };
 use serde::{Deserialize, Serialize};
+use sessions::Session;
 use std::collections::{BTreeMap, BTreeSet};
 use switchy_thread::sync::{
-    Arc, RwLock,
+    Arc, Mutex, RwLock,
     atomic::{AtomicU64, Ordering},
 };
 use switchy_uuid::Uuid;
@@ -112,6 +119,10 @@ struct Connection {
 struct WorkspaceRecord {
     id: Uuid,
     name: String,
+    /// The one it belongs to. Left out for the main one, as catalogs of
+    /// before there were several are.
+    #[serde(default, skip_serializing_if = "Session::is_unsaid")]
+    session: Session,
 }
 
 #[derive(Debug, Default)]
@@ -480,6 +491,8 @@ struct WorkspaceEvents {
     writes: Arc<switchy_async::sync::Mutex<()>>,
     /// Debounced background persistence for navigation history.
     persistence: Arc<HistoryPersistence>,
+    /// Of the last published session list.
+    revision: Arc<Mutex<u64>>,
     /// Reports changes of the catalog, which a snapshot contains.
     snapshot_changes: Option<bmux_plugin::coalesced_report::CoalescedReport>,
 }
@@ -497,15 +510,37 @@ impl WorkspaceEvents {
             states,
             writes: Arc::default(),
             persistence: Arc::default(),
+            revision: Arc::default(),
             snapshot_changes: None,
         }
     }
 
     /// The stored catalog changed.
     fn catalog_changed(&self) {
+        self.publish_sessions();
         if let Some(changes) = &self.snapshot_changes {
             changes.signal();
         }
+    }
+
+    /// Tell which workspaces go together now.
+    fn publish_sessions(&self) {
+        let Some(bus) = &self.bus else { return };
+        // One publisher at a time: the last one tells what is so last.
+        let Ok(mut revision) = self.revision.lock() else {
+            return;
+        };
+        let Some(state) = self.states.get() else {
+            return;
+        };
+        let Ok(records) = state.read().map(|state| state.records.clone()) else {
+            return;
+        };
+        *revision += 1;
+        let _ = bus.publish_state(
+            &whole_sessions_list_v1::STATE_KIND,
+            sessions::snapshot(&records, *revision),
+        );
     }
 
     fn state(&self) -> Result<Arc<RwLock<WorkspaceState>>, String> {
@@ -556,6 +591,8 @@ impl Plugin for WorkspacesPlugin {
         d.provide::<dyn WorkspacesState>()
             .provide::<dyn WorkspacesCommands>()
             .provide::<dyn WorkspacesActivationV1>()
+            .provide::<dyn WholeSessionsStateV1>()
+            .provide::<dyn WholeSessionsCommandsV1>()
             .commands::<dyn declaration::Commands>()
             // The snapshot plugin saves and restores the workspace catalog
             // through its participant point, in either packaging mode.
@@ -609,6 +646,15 @@ impl Plugin for WorkspacesPlugin {
         events.states.install(&state);
         if let Some(bus) = &events.bus {
             bus.register_channel::<WorkspaceEvent>(workspaces_events::EVENT_KIND);
+            let records = state
+                .read()
+                .map_err(|_| PluginCommandError::failed("workspace state lock poisoned"))?
+                .records
+                .clone();
+            bus.register_state_channel::<whole_sessions_list_v1::SessionListSnapshot>(
+                whole_sessions_list_v1::STATE_KIND,
+                sessions::snapshot(&records, 0),
+            );
         }
         if let Some(tasks) = cx.tasks() {
             spawn_history_writer(
@@ -836,6 +882,45 @@ impl WorkspacesActivationV1 for WorkspacesPlugin {
             Ok(client) => activate_tab_for_client(&self.events(), &host, context_id, client).await,
             Err(error) => Err(error),
         })
+    }
+}
+
+impl WholeSessionsStateV1 for WorkspacesPlugin {
+    async fn list_sessions(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Result<Vec<SessionSummary>, WorkspaceQueryError>> {
+        let host = cx.require_host("list-sessions")?.clone();
+        Ok(sessions::list(&self.events(), &host).await)
+    }
+}
+
+type SessionResult = author::Result<Result<SessionAck, WorkspaceCommandError>>;
+
+impl WholeSessionsCommandsV1 for WorkspacesPlugin {
+    async fn new_session(&self, cx: &Call, name: Option<String>) -> SessionResult {
+        let host = cx.require_host("new-session")?.clone();
+        Ok(sessions::create(&self.events(), &host, name).await)
+    }
+
+    async fn switch_session(&self, cx: &Call, selector: SessionSelector) -> SessionResult {
+        let host = cx.require_host("switch-session")?.clone();
+        Ok(sessions::switch(&self.events(), &host, &selector).await)
+    }
+
+    async fn rename_session(
+        &self,
+        cx: &Call,
+        selector: SessionSelector,
+        name: String,
+    ) -> SessionResult {
+        let host = cx.require_host("rename-session")?.clone();
+        Ok(sessions::rename(&self.events(), &host, &selector, &name).await)
+    }
+
+    async fn close_session(&self, cx: &Call, selector: SessionSelector) -> SessionResult {
+        let host = cx.require_host("close-session")?.clone();
+        Ok(sessions::close(&self.events(), &host, &selector).await)
     }
 }
 
@@ -1132,15 +1217,26 @@ async fn new_workspace_for_client(
     let state = events
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
+    let contexts = list_contexts(host).await.unwrap_or_default();
+    let selection = selected_tab(host, client_id).await.ok().flatten();
     let record = {
         let _writes = events.writes.lock().await;
         let name = match name {
             Some(name) => validate_name(&name)?,
             None => free_name(&state.read().map_err(|_| lock_poisoned())?.records),
         };
+        // It joins the session its client is in.
+        let session = {
+            let guard = state.read().map_err(|_| lock_poisoned())?;
+            sessions::of(
+                &guard.records,
+                guard.current_id(client_id, selection, &contexts),
+            )
+        };
         let record = WorkspaceRecord {
             id: Uuid::new_v4(),
             name,
+            session,
         };
         persist_new_workspace(host, &state, record.clone()).await?;
         events.catalog_changed();
@@ -1216,18 +1312,36 @@ async fn kill_workspace(
     let (id, renamed) = {
         // Tabs calls back only for reads, which never take this lock.
         let _writes = events.writes.lock().await;
-        let (id, other) = {
+        let (id, other, others) = {
             let guard = state.read().map_err(|_| lock_poisoned())?;
             let id = guard
                 .resolve(selector)
                 .map(|record| record.id)
                 .ok_or(WorkspaceCommandError::NotFound)?;
-            let mut ids = guard.records.iter().map(|record| record.id);
-            let other = ids.find(|other| *other != id);
+            let session = sessions::of(&guard.records, id).id;
+            // Its tabs stay in its session.
+            let (own, others): (Vec<_>, Vec<_>) = guard
+                .records
+                .iter()
+                .filter(|record| record.id != id)
+                .partition(|record| record.session.id == session);
+            let other = own.first().map(|record| record.id);
+            let others = others.first().map(|record| record.id);
             drop(guard);
-            (id, other)
+            (id, other, others)
         };
-        let fallback_id = match other {
+        // A session without a tab ends with its last workspace.
+        let ends = others.filter(|_| other.is_none());
+        let ends = match ends {
+            Some(others) => {
+                let contexts = list_contexts(host)
+                    .await
+                    .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
+                sessions::is_empty(&contexts, id).then_some(others)
+            }
+            None => None,
+        };
+        let fallback_id = match other.or(ends) {
             Some(other) => other,
             None => add_replacement(events, host, &state, id).await?,
         };
@@ -1295,9 +1409,11 @@ async fn add_replacement(
             DEFAULT_WORKSPACE_NAME.to_string()
         }
     };
+    let session = sessions::of(&state.read().map_err(|_| lock_poisoned())?.records, closing);
     let record = WorkspaceRecord {
         id: Uuid::new_v4(),
         name,
+        session,
     };
     persist_new_workspace(host, state, record.clone()).await?;
     events.catalog_changed();
@@ -1595,12 +1711,18 @@ fn step_target(
     step: Step,
 ) -> Result<Uuid, WorkspaceCommandError> {
     let current = state.current_id(client_id, selection, contexts);
-    let index = state
+    // Those of its session.
+    let session = sessions::of(&state.records, current).id;
+    let records: Vec<_> = state
         .records
+        .iter()
+        .filter(|record| record.session.id == session)
+        .collect();
+    let index = records
         .iter()
         .position(|record| record.id == current)
         .ok_or(WorkspaceCommandError::NotFound)?;
-    let len = state.records.len();
+    let len = records.len();
     let index = match step {
         Step::Next => (index + 1) % len,
         Step::Previous => index.checked_sub(1).unwrap_or(len - 1),
@@ -1610,7 +1732,7 @@ fn step_target(
                 .ok_or(WorkspaceCommandError::NoPreviousWorkspace);
         }
     };
-    Ok(state.records[index].id)
+    Ok(records[index].id)
 }
 
 async fn step_current_client(
@@ -1743,6 +1865,7 @@ fn default_workspace() -> WorkspaceRecord {
     WorkspaceRecord {
         id: Uuid::nil(),
         name: DEFAULT_WORKSPACE_NAME.to_string(),
+        session: Session::default(),
     }
 }
 
@@ -1961,6 +2084,7 @@ mod tests {
             super::WorkspaceRecord {
                 id: switchy_uuid::Uuid::new_v4(),
                 name: "new".into(),
+                session: Session::default(),
             },
         )
         .await;
@@ -1975,6 +2099,7 @@ mod tests {
         let record = |id: u128, name: &str| super::WorkspaceRecord {
             id: switchy_uuid::Uuid::from_u128(id),
             name: name.into(),
+            session: Session::default(),
         };
         let state = super::WorkspaceState {
             records: vec![record(1, "renamed"), record(2, "work"), record(3, "work-2")],
@@ -2353,6 +2478,7 @@ mod tests {
         state.records.push(WorkspaceRecord {
             id: workspace_id,
             name: "second".to_string(),
+            session: Session::default(),
         });
 
         assert!(state.select(first_client, Uuid::nil(), workspace_id));
@@ -2388,6 +2514,7 @@ mod tests {
                 &[WorkspaceRecord {
                     id: workspace_id,
                     name: "second".into(),
+                    session: Session::default(),
                 }],
                 workspace_id
             ),
@@ -2462,6 +2589,7 @@ mod tests {
         WorkspaceRecord {
             id,
             name: format!("workspace-{id}"),
+            session: Session::default(),
         }
     }
 
@@ -2505,6 +2633,7 @@ mod tests {
         let named = |name: &str| WorkspaceRecord {
             id: Uuid::new_v4(),
             name: name.into(),
+            session: Session::default(),
         };
         let mut records = vec![named("default")];
         assert_eq!(free_name(&records), "workspace-2");
@@ -2783,6 +2912,7 @@ mod tests {
         let default = WorkspaceRecord {
             id: Uuid::nil(),
             name: DEFAULT_WORKSPACE_NAME.into(),
+            session: Session::default(),
         };
         let (events, transport) = instance(&host, vec![default]);
         let names = || -> Vec<String> {
@@ -2825,6 +2955,7 @@ mod tests {
         let given = WorkspaceRecord {
             id,
             name: "mine".into(),
+            session: Session::default(),
         };
         assert_eq!(named(closed, vec![given]), None);
     }
@@ -2850,10 +2981,12 @@ mod tests {
                     WorkspaceRecord {
                         id: Uuid::nil(),
                         name: "default".into(),
+                        session: Session::default(),
                     },
                     WorkspaceRecord {
                         id: other,
                         name: "workspace-4".into(),
+                        session: Session::default(),
                     },
                 ],
                 selected_context_by_client_workspace: BTreeMap::from([(
@@ -2911,10 +3044,12 @@ mod tests {
                     WorkspaceRecord {
                         id: first_workspace,
                         name: DEFAULT_WORKSPACE_NAME.to_string(),
+                        session: Session::default(),
                     },
                     WorkspaceRecord {
                         id: second_workspace,
                         name: "second".to_string(),
+                        session: Session::default(),
                     },
                 ],
                 active_by_client: BTreeMap::new(),
@@ -2994,10 +3129,12 @@ mod tests {
                     WorkspaceRecord {
                         id: fallback_workspace,
                         name: DEFAULT_WORKSPACE_NAME.to_string(),
+                        session: Session::default(),
                     },
                     WorkspaceRecord {
                         id: removed_workspace,
                         name: "removed".to_string(),
+                        session: Session::default(),
                     },
                 ],
                 active_by_client: BTreeMap::from([
@@ -3092,10 +3229,12 @@ mod tests {
                     WorkspaceRecord {
                         id: default_ws,
                         name: DEFAULT_WORKSPACE_NAME.into(),
+                        session: Session::default(),
                     },
                     WorkspaceRecord {
                         id: other_ws,
                         name: "other".into(),
+                        session: Session::default(),
                     },
                 ],
                 ..WorkspaceState::default()
@@ -3178,6 +3317,7 @@ mod tests {
         let work = WorkspaceRecord {
             id: Uuid::from_u128(7),
             name: "work".into(),
+            session: Session::default(),
         };
         state.records = state.with_saved(vec![work.clone(), super::default_workspace()]);
         assert_eq!(state.records, [super::default_workspace(), work]);
@@ -3209,14 +3349,17 @@ mod tests {
                     WorkspaceRecord {
                         id: ws_a,
                         name: DEFAULT_WORKSPACE_NAME.into(),
+                        session: Session::default(),
                     },
                     WorkspaceRecord {
                         id: ws_b,
                         name: "b".into(),
+                        session: Session::default(),
                     },
                     WorkspaceRecord {
                         id: ws_c,
                         name: "c".into(),
+                        session: Session::default(),
                     },
                 ],
                 ..WorkspaceState::default()
