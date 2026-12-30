@@ -60,9 +60,9 @@ pub use bmux_html_models as models;
 mod ahead;
 mod assets;
 #[cfg(feature = "native")]
+#[cfg(feature = "native")]
+mod beside;
 mod cell_sheet;
-#[cfg(all(feature = "native", feature = "bmux_js"))]
-mod compile;
 mod console;
 mod controls;
 mod document;

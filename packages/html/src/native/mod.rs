@@ -24,6 +24,7 @@ pub mod preload;
 mod print;
 mod reconcile;
 mod scroll;
+pub mod sheets;
 mod source;
 mod style;
 

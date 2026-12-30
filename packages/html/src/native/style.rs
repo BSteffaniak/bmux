@@ -294,13 +294,10 @@ pub struct Styles {
     map: StyleMap,
     /// The page's own cascade (no cell sheet), for computed values scripts and hosts read:
     /// brought up to date lazily, from the same invalidations as `map`.
-    page_stylist: Stylist,
     page_map: StyleMap,
     /// The elements restyled in `map` since `page_map` was brought up to date, and those they
     /// are in: where it has something to do. (The DOM's own marks are gone by then.)
     page_dirty: BTreeSet<u64>,
-    /// Whether the page stylist's sheets or device must be refreshed.
-    page_sheets_stale: bool,
     cell: Option<CellPixels>,
     cell_sheet: Option<Arc<Stylesheet>>,
     /// Author sheets in document order, with what they were built from.
@@ -460,7 +457,7 @@ fn device(viewport: crate::models::Viewport, media: bmux_css::media::MediaType) 
     device
 }
 
-fn fingerprint(text: &str) -> u64 {
+pub fn fingerprint(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     text.hash(&mut hasher);
@@ -492,13 +489,8 @@ impl Styles {
                 bmux_css::media::MediaType::Screen,
             )),
             map: StyleMap::new(),
-            page_stylist: Stylist::new(device(
-                crate::models::Viewport::new(80, 24),
-                bmux_css::media::MediaType::Screen,
-            )),
             page_map: StyleMap::new(),
             page_dirty: BTreeSet::new(),
-            page_sheets_stale: true,
             cell: None,
             cell_sheet: None,
             sheets: Vec::new(),
@@ -562,18 +554,6 @@ impl Styles {
     /// without the cell sheet (what `getComputedStyle` and hosts read). Call
     /// [`Styles::update`] first.
     pub fn cascaded(&mut self, dom: &Arena, element: Id) -> Option<&Arc<ComputedValues>> {
-        if self.page_sheets_stale {
-            self.page_sheets_stale = false;
-            self.page_stylist.set_device(self.stylist.device().clone());
-            self.page_stylist.set_stylesheets(
-                self.sheets
-                    .iter()
-                    .map(|(_, sheet)| Arc::clone(sheet))
-                    .collect(),
-            );
-            self.page_stylist
-                .set_scoped_stylesheets(self.stylist.scoped_stylesheets().clone());
-        }
         let root = dom.document_element(dom.document())?;
         // (Only what is noted is visited. An element that is pending and was not restyled is not
         // in the tree, and would keep this busy at every call.)
@@ -582,8 +562,8 @@ impl Styles {
             || self.page_map.primary(root.to_bits()).is_none();
         if is_due && let Some(mut root) = Hinted::new(dom, root, &self.style_gate) {
             root.dirty = Some(&self.page_dirty);
-            self.page_stylist
-                .restyle(&root, &mut self.page_map, &NoContainers);
+            self.stylist
+                .restyle_without_host(&root, &mut self.page_map, &self.map, &NoContainers);
             self.page_dirty.clear();
         }
         self.page_map.primary(element.to_bits())
@@ -612,7 +592,6 @@ impl Styles {
     const fn restyle_everything(&mut self) {
         self.map.invalidate_all();
         self.page_map.invalidate_all();
-        self.page_sheets_stale = true;
     }
 
     /// Notes what changes of the DOM have to be restyled for.
@@ -664,7 +643,6 @@ impl Styles {
         // (What changed before is told by the rules there were.)
         self.take_invalidations(dom);
         let changed = self.stylist.replace_scoped_stylesheets(sheets);
-        self.page_sheets_stale |= !changed.is_empty();
         let hosts = changed
             .into_iter()
             .filter_map(Id::from_bits)
@@ -685,7 +663,6 @@ impl Styles {
     fn replace_sheets(&mut self, dom: &mut Arena, sheets: Vec<Arc<Stylesheet>>) {
         // (What changed before is told by the rules there were.)
         self.take_invalidations(dom);
-        self.page_sheets_stale = true;
         let rules = match self.stylist.replace_stylesheets(sheets) {
             SheetsChange::Nothing => return,
             SheetsChange::Everything => return self.restyle_everything(),
@@ -856,13 +833,8 @@ impl Styles {
         let mut parsed = BTreeMap::new();
         let mut parse = |text: &str, cache: &BTreeMap<u64, Arc<Stylesheet>>| {
             let key = fingerprint(text);
-            let sheet = cache.get(&key).cloned().unwrap_or_else(|| {
-                Arc::new(Stylesheet::parse(
-                    text,
-                    Origin::Author,
-                    &mut ParseOptions::default(),
-                ))
-            });
+            let sheet = (cache.get(&key).cloned())
+                .unwrap_or_else(|| super::sheets::parsed(text, None).sheet);
             parsed.insert(key, Arc::clone(&sheet));
             sheet
         };
@@ -966,13 +938,13 @@ impl Styles {
                     if !self.allows_inline_style(assets, Some(node.to_bits()), &nonce, &text) {
                         continue;
                     }
-                    dependent |= viewport_dependent(&text);
                     // Identical text shares one parsed sheet (the stylist then keeps only the
                     // last copy's rules).
                     let key = fingerprint(&text);
                     if let Some((_, sheet)) =
                         found.iter().chain(&self.sheets).find(|(k, _)| *k == key)
                     {
+                        dependent |= super::sheets::is_viewport_dependent(&text);
                         let sheet = Arc::clone(sheet);
                         found.push((key, sheet));
                         continue;
@@ -981,14 +953,9 @@ impl Styles {
                         assets,
                         base: base.clone(),
                     };
-                    let sheet = Stylesheet::parse(
-                        &text,
-                        Origin::Author,
-                        &mut ParseOptions {
-                            import_resolver: Some(&mut imports),
-                        },
-                    );
-                    found.push((key, Arc::new(sheet)));
+                    let parsed = super::sheets::parsed(&text, Some(&mut imports));
+                    dependent |= parsed.is_viewport_dependent;
+                    found.push((key, parsed.sheet));
                 }
                 Some("link") => {
                     let rel = dom.get_attribute(node, "rel").unwrap_or_default();
@@ -1404,22 +1371,6 @@ fn push_children(dom: &Arena, element: Id, stack: &mut Vec<Id>) {
             stack.push(child);
         }
     }
-}
-
-/// Whether a stylesheet's text may depend on the viewport size: media or container queries,
-/// viewport-relative units, or imports (whose text is not checked).
-fn viewport_dependent(text: &str) -> bool {
-    [
-        "@media",
-        "@container",
-        "@import",
-        "vw",
-        "vh",
-        "vmin",
-        "vmax",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle))
 }
 
 /// Whether a `<style>` / `<link>`'s `media` attribute matches the device.
@@ -2340,12 +2291,6 @@ fn linked_sheet(
         assets,
         base: url.to_string(),
     };
-    let sheet = Arc::new(Stylesheet::parse(
-        &text,
-        Origin::Author,
-        &mut ParseOptions {
-            import_resolver: Some(&mut imports),
-        },
-    ));
-    Some((sheet, viewport_dependent(&text)))
+    let parsed = super::sheets::parsed(&text, Some(&mut imports));
+    Some((parsed.sheet, parsed.is_viewport_dependent))
 }

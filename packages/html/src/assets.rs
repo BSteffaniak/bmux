@@ -1854,24 +1854,31 @@ impl LoadsAhead {
                 .ok()
                 .and_then(|asset| loads.follow(&key, is_module, &asset.bytes));
             let ahead = loads.ahead.clone();
-            #[cfg(all(feature = "native", feature = "bmux_js"))]
-            if key.destination == Destination::Script
-                && ahead.strong_count() > 0
-                && let Ok(asset) = &result
-                && asset.status < 400
-                && let Ok(source) = std::str::from_utf8(&asset.bytes)
-            {
-                let (source, name) = (source.to_string(), key.url.clone());
-                crate::compile::compile(source, name, is_module, move || {
-                    if let Some(ahead) = ahead.upgrade() {
-                        ahead.finish(&key, Loaded { result, generation }, followed);
-                    }
-                });
-                return;
+            #[cfg(feature = "native")]
+            let source = result
+                .as_ref()
+                .ok()
+                .filter(|asset| asset.status < 400 && ahead.strong_count() > 0)
+                .filter(|_| {
+                    key.destination == Destination::Style
+                        || cfg!(feature = "bmux_js") && key.destination == Destination::Script
+                })
+                .map(|asset| String::from_utf8_lossy(&asset.bytes).into_owned());
+            #[cfg(feature = "native")]
+            let (is_style, name) = (key.destination == Destination::Style, key.url.clone());
+            let finish = move || {
+                if let Some(ahead) = ahead.upgrade() {
+                    ahead.finish(&key, Loaded { result, generation }, followed);
+                }
+            };
+            #[cfg(feature = "native")]
+            match source {
+                Some(source) if is_style => return crate::beside::parse(source, finish),
+                #[cfg(feature = "bmux_js")]
+                Some(source) => return crate::beside::compile(source, name, is_module, finish),
+                _ => drop(name),
             }
-            if let Some(ahead) = ahead.upgrade() {
-                ahead.finish(&key, Loaded { result, generation }, followed);
-            }
+            finish();
         })
     }
 
